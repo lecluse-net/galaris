@@ -5,7 +5,6 @@ use crate::core::dbadmin::{
     module_actions::{ModuleAction, Phase, Requirement, TransitionSet},
 };
 
-const CHECKSUM: &str = "preserve-equivalent-document-role-capabilities-v1";
 const LEGACY_CAPABILITIES: &[(&str, &str)] = &[
     ("MEMORY_ACCESS", "DOCUMENT_ACCESS"),
     ("MEMORY_EDIT", "DOCUMENT_EDIT"),
@@ -16,23 +15,17 @@ const LEGACY_CAPABILITIES: &[(&str, &str)] = &[
 pub(super) const PRESERVE: ModuleAction = ModuleAction {
     key: "app.document.role_capabilities_preserve",
     phase: Phase::BeforeExpand,
-    checksum: CHECKSUM,
-    compatible_checksums: &[],
-    once_per_checksum: true,
     required: true,
     contractions: &[],
     requires_schema: &[],
     predicate: needs_independence,
     apply: |connection, delta| Box::pin(preserve(connection, delta)),
-    postcondition: |connection, _| Box::pin(preserved(connection)),
+    postcondition: |_, delta| Box::pin(async move { Ok(snapshot(delta)?.is_some()) }),
 };
 
 pub(super) const RESTORE: ModuleAction = ModuleAction {
     key: "app.document.role_capabilities_restore",
     phase: Phase::AfterDataset,
-    checksum: CHECKSUM,
-    compatible_checksums: &[],
-    once_per_checksum: true,
     required: true,
     contractions: &[],
     requires_schema: &[
@@ -58,8 +51,8 @@ pub(super) const RESTORE: ModuleAction = ModuleAction {
         },
     ],
     predicate: needs_independence,
-    apply: |connection, _| Box::pin(restore(connection)),
-    postcondition: |connection, _| Box::pin(restored(connection)),
+    apply: |connection, delta| Box::pin(restore(connection, delta)),
+    postcondition: |connection, delta| Box::pin(restored(connection, delta)),
 };
 
 fn needs_independence(delta: &TransitionSet<'_>) -> bool {
@@ -69,20 +62,12 @@ fn needs_independence(delta: &TransitionSet<'_>) -> bool {
         || delta.table_added("document_urls")
 }
 
-async fn preserved(connection: &mut PgConnection) -> Result<bool, DbAdminError> {
-    let kind: Option<String> = sqlx::query_scalar(
-        "SELECT relkind::text FROM pg_catalog.pg_class WHERE oid =
-            pg_catalog.to_regclass('galaris_migration.document_role_capabilities')",
-    )
-    .fetch_optional(connection)
-    .await?;
-    match kind.as_deref() {
-        None => Ok(false),
-        Some("r") => Ok(true),
-        _ => Err(DbAdminError::Message(
-            "The Document role capability archive must be a table",
-        )),
-    }
+#[derive(Clone, Default)]
+struct Grants(Vec<(i32, String)>);
+
+fn snapshot(delta: &TransitionSet<'_>) -> Result<Option<Grants>, DbAdminError> {
+    Ok(delta.context.lock().map_err(|_| DbAdminError::Message("Cannot read document grants"))?
+        .get::<Grants>().cloned())
 }
 
 async fn preserve(
@@ -107,20 +92,17 @@ async fn preserve(
             "Document role capability preservation requires a complete legacy authorization schema",
         ));
     }
-    crate::core::dbadmin::ensure_schema(connection, "galaris_migration").await?;
-    sqlx::query(
-        "CREATE TABLE galaris_migration.document_role_capabilities (
-             role_id integer NOT NULL,
-             code text NOT NULL,
-             PRIMARY KEY (role_id, code)
-         )",
-    )
-    .execute(&mut *connection)
-    .await?;
-    if fresh_install {
-        return Ok(());
-    }
+    let grants = if fresh_install {
+        Vec::new()
+    } else {
+        capture(connection).await?
+    };
+    delta.context.lock().map_err(|_| DbAdminError::Message("Cannot capture document grants"))?
+        .insert(Grants(grants));
+    Ok(())
+}
 
+async fn capture(connection: &mut PgConnection) -> Result<Vec<(i32, String)>, DbAdminError> {
     // Keep the captured roles and grants stable through the target dataset and restore.
     sqlx::query(
         "LOCK TABLE public.roles, public.privileges, public.role_privileges
@@ -129,61 +111,50 @@ async fn preserve(
     .execute(&mut *connection)
     .await?;
     let (sources, targets): (Vec<_>, Vec<_>) = LEGACY_CAPABILITIES.iter().copied().unzip();
-    sqlx::query(
-        "INSERT INTO galaris_migration.document_role_capabilities (role_id, code)
-         SELECT rp.role_id, mapping.target
+    // An existing target permission belongs to the operator. Recreating
+    // document_urls or another column must never reinstate revoked grants.
+    Ok(sqlx::query_as(
+        "SELECT rp.role_id, mapping.target
          FROM public.role_privileges rp
          JOIN public.privileges p ON p.id = rp.privilege_id
          JOIN unnest($1::text[], $2::text[]) AS mapping(source, target) ON mapping.source = p.code
-         ON CONFLICT DO NOTHING",
+         WHERE NOT EXISTS (SELECT FROM public.privileges WHERE code=mapping.target)",
     )
     .bind(sources)
     .bind(targets)
-    .execute(connection)
-    .await?;
-    Ok(())
+    .fetch_all(connection)
+    .await?)
 }
 
-async fn restored(connection: &mut PgConnection) -> Result<bool, DbAdminError> {
-    if !preserved(connection).await? {
-        return Err(DbAdminError::Message(
-            "The Document role capability archive is missing",
-        ));
-    }
-    let targets: Vec<_> = LEGACY_CAPABILITIES.iter().map(|(_, code)| *code).collect();
-    let (invalid_codes, missing_codes, missing_grants): (bool, bool, bool) = sqlx::query_as(
-        "SELECT coalesce(bool_or(old.role_id IS NULL OR old.code IS NULL OR old.code <> ALL($1::text[])), false),
-                coalesce(bool_or(r.id IS NOT NULL AND p.id IS NULL), false),
-                coalesce(bool_or(r.id IS NOT NULL AND rp.role_id IS NULL), false)
-         FROM galaris_migration.document_role_capabilities old
-         LEFT JOIN public.roles r ON r.id = old.role_id
-         LEFT JOIN public.privileges p ON p.code = old.code
-         LEFT JOIN public.role_privileges rp ON rp.role_id = r.id AND rp.privilege_id = p.id",
-    )
-    .bind(targets)
-    .fetch_one(connection)
-    .await?;
-    if invalid_codes || missing_codes {
-        return Err(DbAdminError::Message(
-            "Document role capability restoration requires a valid archive and target catalogue",
-        ));
-    }
-    Ok(!missing_grants)
+fn grants(delta: &TransitionSet<'_>) -> Result<(Vec<i32>, Vec<String>), DbAdminError> {
+    let saved = snapshot(delta)?.ok_or(DbAdminError::Message("Missing document grant snapshot"))?;
+    Ok(saved.0.into_iter().unzip())
 }
 
-async fn restore(connection: &mut PgConnection) -> Result<(), DbAdminError> {
-    let targets: Vec<_> = LEGACY_CAPABILITIES.iter().map(|(_, code)| *code).collect();
+async fn restored(connection: &mut PgConnection, delta: &TransitionSet<'_>) -> Result<bool, DbAdminError> {
+    let (roles, codes) = grants(delta)?;
+    Ok(sqlx::query_scalar(
+        "SELECT NOT EXISTS (
+         SELECT FROM unnest($1::integer[], $2::text[]) old(role_id,code)
+         JOIN public.roles r ON r.id=old.role_id
+         LEFT JOIN public.privileges p ON p.code=old.code
+         LEFT JOIN public.role_privileges rp ON rp.role_id=r.id AND rp.privilege_id=p.id
+         WHERE rp.role_id IS NULL)",
+    ).bind(roles).bind(codes).fetch_one(connection).await?)
+}
+
+async fn restore(connection: &mut PgConnection, delta: &TransitionSet<'_>) -> Result<(), DbAdminError> {
+    let (roles, codes) = grants(delta)?;
     sqlx::query(
         "INSERT INTO public.role_privileges (role_id, privilege_id)
          SELECT old.role_id, p.id
-         FROM galaris_migration.document_role_capabilities old
-         JOIN public.roles r ON r.id = old.role_id
-         JOIN public.privileges p ON p.code = old.code
-         WHERE p.code = ANY($1::text[])
+         FROM unnest($1::integer[], $2::text[]) old(role_id,code)
+         JOIN public.roles r ON r.id=old.role_id
+         JOIN public.privileges p ON p.code=old.code
          ON CONFLICT DO NOTHING",
-    )
-    .bind(targets)
-    .execute(connection)
-    .await?;
+    ).bind(roles).bind(codes).execute(&mut *connection).await?;
+    if !restored(connection, delta).await? {
+        return Err(DbAdminError::Message("Document privileges could not be transferred"));
+    }
     Ok(())
 }

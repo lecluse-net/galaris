@@ -93,7 +93,7 @@ async fn postgres_memory_contact_managed_manifests_purge_only_retired_owned_inte
     let live = Uuid::new_v4();
     let retired = Uuid::new_v4();
     let interrupted = Uuid::new_v4();
-    let archived_after = Uuid::new_v4();
+    let unreferenced = Uuid::new_v4();
     let body = Uuid::new_v4();
     let revision = Uuid::new_v4();
     let shared_revision = Uuid::new_v4();
@@ -102,7 +102,7 @@ async fn postgres_memory_contact_managed_manifests_purge_only_retired_owned_inte
         (live, false),
         (retired, true),
         (interrupted, true),
-        (archived_after, true),
+        (unreferenced, true),
         (body, true),
         (revision, true),
         (shared_revision, true),
@@ -123,7 +123,7 @@ async fn postgres_memory_contact_managed_manifests_purge_only_retired_owned_inte
 
     let manifest = json!({
         "document_attachments":[{"id":live},{"id":retired}],
-        "retained_document_attachments":[{"id":interrupted},{"id":archived_after}],
+        "retained_document_attachments":[{"id":interrupted},{"id":unreferenced}],
     });
     let shared_note = items::create(&mut tx, agent, owner, &draft("Partage de test"), false).await?;
     let survivor = items::create(&mut tx, agent, owner, &draft("Survivant de test"), false).await?;
@@ -216,36 +216,11 @@ async fn postgres_memory_contact_managed_manifests_purge_only_retired_owned_inte
         None
     );
     assert_eq!(fs::read_to_string(root.join(file_key(shared_revision)))?, CONTENT);
-    sqlx::query("CREATE SCHEMA IF NOT EXISTS galaris_migration")
-        .execute(&pool).await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS galaris_migration.typed_document_sources (
-            source text NOT NULL,identity uuid NOT NULL,snapshot jsonb NOT NULL,
-            digest text NOT NULL,PRIMARY KEY(source,identity))",
-    )
-    .execute(&pool).await?;
-    let mut archive_writer = pool.begin().await?;
-    sqlx::query(
-        "INSERT INTO galaris_migration.typed_document_sources(source,identity,snapshot,digest)
-         VALUES ('dataset_attachments',$1,$2,$3)",
-    )
-    .bind(archived_after)
-    .bind(json!({"file_id": archived_after}))
-    .bind(digest(CONTENT))
-    .execute(&mut *archive_writer).await?;
-    let archive_job = job_for(archived_after);
     assert_eq!(
-        process_managed_cleanup(&pool, root, Some(archive_job)).await?,
-        ManagedCleanup::Deferred
+        process_managed_cleanup(&pool, root, Some(job_for(unreferenced))).await?,
+        ManagedCleanup::Removed
     );
-    archive_writer.commit().await?;
-    sqlx::query("UPDATE galaris_memory_runtime.storage_cleanup SET available_at=now() WHERE id=$1")
-        .bind(archive_job).execute(&pool).await?;
-    assert_eq!(
-        process_managed_cleanup(&pool, root, Some(archive_job)).await?,
-        ManagedCleanup::Retained
-    );
-    assert_eq!(fs::read_to_string(root.join(file_key(archived_after)))?, CONTENT);
+    assert!(!root.join(file_key(unreferenced)).exists());
     assert_eq!(
         purge_orphaned_file(&pool, root, retired, protect_storage_orphan)
             .await

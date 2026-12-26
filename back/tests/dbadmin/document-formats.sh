@@ -162,9 +162,6 @@ test "$(database -c "SELECT starts_with(p.bpmn_xml,w.prefix) AND right(p.bpmn_xm
         '//g:workflow' PASSING XMLPARSE(DOCUMENT p.bpmn_xml) COLUMNS body text PATH 'text()') payload
     WHERE p.code='fixture-formats' AND r.id=md5('process-format-revision')::uuid
       AND x.id=md5('process-format-run')::uuid")" = t
-test "$(database -c "SELECT string_agg(checksum, ',' ORDER BY key) FROM public.dbadmin_actions
-    WHERE key IN ('app.document.format_column','app.process.document_format_constraints')")" = \
-    'document-format-from-original-column-v1,rename-only-document-format-constraints-v1'
 
 document_formats_replay_snapshot() {
     database -c "SELECT jsonb_build_object(
@@ -177,9 +174,7 @@ document_formats_replay_snapshot() {
         'definition',(SELECT to_jsonb(p) FROM public.process_definitions p WHERE p.code='fixture-formats'),
         'process_revision',(SELECT to_jsonb(r) FROM public.process_definition_revisions r
             WHERE r.id=md5('process-format-revision')::uuid),
-        'run',(SELECT to_jsonb(x) FROM public.process_runs x WHERE x.id=md5('process-format-run')::uuid),
-        'journal',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.key) FROM public.dbadmin_actions a
-            WHERE a.key IN ('app.document.format_column','app.process.document_format_constraints'))
+        'run',(SELECT to_jsonb(x) FROM public.process_runs x WHERE x.id=md5('process-format-run')::uuid)
     )"
 }
 document_formats_before_replay=$(document_formats_replay_snapshot)

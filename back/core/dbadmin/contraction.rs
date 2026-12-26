@@ -289,10 +289,10 @@ impl Contractions {
         Ok(())
     }
 
-    pub(super) async fn protect_dependents(
+    pub(super) async fn retirement_blockers(
         &self,
         connection: &mut PgConnection,
-    ) -> Result<(), DbAdminError> {
+    ) -> Result<Vec<String>, DbAdminError> {
         let identities = self
             .0
             .iter()
@@ -301,13 +301,6 @@ impl Contractions {
                 serde_json::json!({"kind": kind, "relation": table, "name": name})
             })
             .collect::<Vec<_>>();
-        let details = catalog::contraction_blockers(connection, &identities).await?;
-        if !details.is_empty() {
-            return Err(DbAdminError::Plan(format!(
-                "Model contraction would affect an undeclared PostgreSQL object: {}",
-                details.join(", ")
-            )));
-        }
-        Ok(())
+        catalog::contraction_blockers(connection, &identities).await
     }
 }

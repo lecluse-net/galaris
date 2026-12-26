@@ -2,16 +2,13 @@
 use sqlx::PgConnection;
 
 use crate::core::dbadmin::{
-    DbAdminError, ddl::Kind, ensure_schema,
+    DbAdminError, ddl::Kind,
     module_actions::{Contraction, ModuleAction, Phase, Requirement},
 };
 
 pub(super) const RETIRE: ModuleAction = ModuleAction {
     key: "app.llm.retire_video_generation",
     phase: Phase::AfterExpand,
-    checksum: "retire-video-output-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[
         Contraction::Column { table: "llms", column: "output_video" },
@@ -37,23 +34,7 @@ pub(super) const RETIRE: ModuleAction = ModuleAction {
     postcondition: |db, _| Box::pin(complete(db)),
 };
 
-// Either column may already be absent on a resumed or partial upgrade.
-const SETTINGS: &str = "
-    SELECT 'llm_profiles' AS source, p.id AS row_key,
-           to_jsonb(p)->'video_generation_llm_id' AS value
-    FROM public.llm_profiles p WHERE to_jsonb(p)->>'video_generation_llm_id' IS NOT NULL
-    UNION ALL
-    SELECT 'llms', m.id, to_jsonb(m)->'output_video'
-    FROM public.llms m WHERE to_jsonb(m)->>'output_video' = 'true'";
-
 async fn retire(db: &mut PgConnection) -> Result<(), DbAdminError> {
-    ensure_schema(db, "galaris_migration").await?;
-    sqlx::query(&format!(
-        "CREATE TABLE IF NOT EXISTS galaris_migration.video_output_settings AS {SETTINGS}"
-    ))
-    .execute(&mut *db)
-    .await?;
-
     // Keep provider and model identities for call history. The former seeded
     // model advertised chat even though video was its only possible output.
     sqlx::query(
@@ -90,22 +71,13 @@ async fn retire(db: &mut PgConnection) -> Result<(), DbAdminError> {
 }
 
 async fn complete(db: &mut PgConnection) -> Result<bool, DbAdminError> {
-    let archived: bool = sqlx::query_scalar(
-        "SELECT to_regclass('galaris_migration.video_output_settings') IS NOT NULL",
-    )
-    .fetch_one(&mut *db)
-    .await?;
-    if !archived {
-        return Ok(false);
-    }
-    Ok(sqlx::query_scalar(&format!(
-        "SELECT NOT EXISTS (({SETTINGS}) EXCEPT TABLE galaris_migration.video_output_settings)
-            AND NOT EXISTS (SELECT FROM public.llm_providers WHERE deleted_at IS NULL
+    Ok(sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM public.llm_providers WHERE deleted_at IS NULL
                             AND (catalog_code='byteplus' OR provider_type='byteplus'))
             AND NOT EXISTS (SELECT FROM public.llms WHERE deleted_at IS NULL
                             AND (primary_capability='video_generation'
                                  OR service_capabilities ? 'video_generation'))"
-    ))
+    )
     .fetch_one(db)
     .await?)
 }
@@ -133,9 +105,7 @@ async fn preserves_analysis_and_retires_output_on_upgrade() -> Result<(), Box<dy
     ).fetch_one(&pool);
     let current = description().await?;
     sqlx::raw_sql(
-        r#"UPDATE dbadmin_actions SET checksum='openrouter-reference-v1'
-           WHERE key='app.llm.initial_configuration';
-           UPDATE services SET description=replace(description,
+        r#"UPDATE services SET description=replace(description,
                'generate sound effects and music.', 'generate sound, music and video.')
            WHERE code='multimedia';
            ALTER TABLE llms ADD COLUMN output_video boolean NOT NULL DEFAULT false;
@@ -185,10 +155,7 @@ async fn preserves_analysis_and_retires_output_on_upgrade() -> Result<(), Box<dy
                     AND deleted_at IS NOT NULL)=2
                AND EXISTS (SELECT FROM llm_providers WHERE catalog_code='byteplus'
                            AND deleted_at IS NOT NULL AND NOT is_active)
-               AND EXISTS (SELECT FROM galaris_migration.video_output_settings a
-                   JOIN llm_profiles p ON a.source='llm_profiles' AND p.id=a.row_key
-                   JOIN llms g ON a.value=to_jsonb(g.id)
-                   WHERE p.code='synthetic-video' AND g.code='synthetic-video')"#,
+               AND to_regnamespace('galaris_migration') IS NULL"#,
         )
         .fetch_one(&pool)
         .await?);

@@ -10,7 +10,6 @@ use uuid::Uuid;
 use super::{
     cleanup_journal::{self, MANAGED},
     legacy_cleanup::canonical_ref,
-    storage_retention::archive_references,
 };
 
 fn attachments(metadata: &Value) -> Option<BTreeSet<Uuid>> {
@@ -109,8 +108,6 @@ pub(super) async fn inventory(
     if !all_manifest.is_empty() {
         return Ok(None);
     }
-    let retained = archive_references(db, &managed, false).await?;
-    managed.retain(|id| !retained.contains(id));
     Ok(Some(Files {
         legacy: bodies.into_keys().collect(),
         managed,

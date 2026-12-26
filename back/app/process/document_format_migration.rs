@@ -16,9 +16,6 @@ const FORMAT_KEY: &str = "document_format";
 pub(super) const TRANSFER: ModuleAction = ModuleAction {
     key: "app.process.document_format_constraints",
     phase: Phase::AfterDataset,
-    checksum: "rename-only-document-format-constraints-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[
         Contraction::Column {

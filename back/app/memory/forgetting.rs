@@ -317,28 +317,15 @@ pub(super) async fn inventory_storage(
     }
     // Revision and current content may share the same locator. Count once
     // inside each forgotten Memory as in the Python resource contract.
-    let protected = if matches!(kind, Projection::Personal)
-        && sqlx::query_scalar::<_, bool>(
-            "SELECT to_regclass('galaris_migration.memory_document_split_rows') IS NOT NULL",
-        )
-        .fetch_one(&mut *db)
-        .await?
-    {
-        "WHERE NOT EXISTS (SELECT FROM galaris_migration.memory_document_split_rows a
-            WHERE a.snapshot->>'provider_code'='native'
-            AND a.snapshot->>'resource_id'=inline.resource_id)"
-    } else {
-        ""
-    };
-    let inline = sqlx::query_scalar(&format!(
+    let inline = sqlx::query_scalar(
         "SELECT count(*) FROM (
             SELECT id,resource_id FROM public.memory_items
                 WHERE (id=$2 OR id=ANY($1)) AND resource_id<>'' AND content IS NOT NULL
             UNION
             SELECT item_id,resource_id FROM public.memory_revisions
                 WHERE (item_id=$2 OR item_id=ANY($1)) AND resource_id<>'' AND content IS NOT NULL
-         ) inline {protected}"
-    ))
+         ) inline"
+    )
     .bind(ids)
     .bind(projection)
     .fetch_one(&mut *db)

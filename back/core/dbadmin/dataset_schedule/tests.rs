@@ -22,7 +22,7 @@ use crate::{
     core::{
         database,
         dbadmin::{
-            DbAdminError, Settings, model, models, module_actions::ModuleReconciler,
+            DbAdminError, Settings, model, module_actions::ModuleReconciler,
             synchronize_modules,
         },
     },
@@ -83,10 +83,6 @@ async fn record(connection: &mut PgConnection, name: &str) -> Result<(), DbAdmin
     Ok(())
 }
 
-static JOURNAL: Module = Module {
-    models: models::JOURNAL,
-    ..Module::new("fixture.journal")
-};
 static LEGACY_FIRST: Module = Module {
     models: &[&PROBE],
     dataset: Some(|context| Box::pin(record(context.connection, "legacy-first"))),
@@ -300,7 +296,7 @@ async fn named_datasets_order_and_isolate_failures() {
             &settings,
             "test",
             false,
-            [&JOURNAL, &LEGACY_FIRST, invalid],
+            [&LEGACY_FIRST, invalid],
         )
         .await
         else {
@@ -326,7 +322,6 @@ async fn named_datasets_order_and_isolate_failures() {
         "test",
         false,
         [
-            &JOURNAL,
             &LEGACY_FIRST,
             &DOWNSTREAM,
             &LEGACY_SECOND,
@@ -353,34 +348,14 @@ async fn named_datasets_order_and_isolate_failures() {
             "independent-reconciler",
         ]
     );
-    let diagnostics: Vec<(String, String, bool, String)> = sqlx::query_as(
-        "SELECT phase,object_name,fatal,message FROM public.dbadmin_issues
-         WHERE run_id=$1::text::uuid ORDER BY phase,object_name",
-    )
-    .bind(&result.run_id)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(diagnostics.len(), 4);
-    for (phase, key, diagnostic) in [
-        ("dataset", OPTIONAL, "SQLSTATE GX001"),
-        ("dataset", BLOCKED, OPTIONAL),
-        ("reconciler", RECONCILER, BLOCKED),
-        ("reconciler", RECONCILER_FAILURE, "reconciler failure ***"),
+    assert_eq!(result.issues.len(), 4);
+    for (key, diagnostic) in [
+        (OPTIONAL, "SQLSTATE GX001"),
+        (BLOCKED, OPTIONAL),
+        (RECONCILER, BLOCKED),
+        (RECONCILER_FAILURE, "reconciler failure ***"),
     ] {
-        assert!(
-            diagnostics.iter().any(|entry| {
-                entry.0 == phase && entry.1 == key && !entry.2 && entry.3.contains(diagnostic)
-            }),
-            "{diagnostics:?}"
-        );
-    }
-    for (_, key, _, message) in &diagnostics {
-        assert!(!message.contains(DIAGNOSTIC_SECRET) && !message.contains('\0'));
-        if key == OPTIONAL {
-            assert_eq!(message.chars().count(), 4_000);
-            assert!(message.ends_with("dataset cleanup trailer ***"));
-        }
+        assert!(result.issues.iter().any(|issue| issue.starts_with(key) && issue.contains(diagnostic)));
     }
     let report = serde_json::to_string(&result).unwrap();
     assert!(!report.contains(DIAGNOSTIC_SECRET));
@@ -425,7 +400,6 @@ async fn named_datasets_order_and_isolate_failures() {
         "test",
         false,
         [
-            &JOURNAL,
             &LEGACY_FIRST,
             &SOURCE,
             &REQUIRE_FAILURE,
@@ -443,13 +417,9 @@ async fn named_datasets_order_and_isolate_failures() {
     assert!(INDEPENDENT_DATASET_RAN.load(Ordering::Relaxed));
     assert!(INDEPENDENT_RECONCILER_RAN.load(Ordering::Relaxed));
     assert!(!DEPENDENT_DATASET_RAN.load(Ordering::Relaxed));
-    let rolled_back: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS (SELECT FROM public.dbadmin_dataset_order_probe)
-           AND EXISTS (SELECT FROM public.dbadmin_issues WHERE run_id=$1::text::uuid
-                       AND phase='dataset' AND object_name=$2 AND fatal AND message LIKE '%SQLSTATE GX001%')
-           AND EXISTS (SELECT FROM public.dbadmin_issues WHERE run_id=$1::text::uuid
-                       AND phase='dataset' AND object_name=$3 AND NOT fatal AND message LIKE '%fixture.optional%')
-           AND NOT EXISTS (SELECT FROM public.dbadmin_issues WHERE run_id=$1::text::uuid AND strpos(message, $4)>0)",
-    ).bind(&fatal.run_id).bind(OPTIONAL).bind(DEPENDENT_AFTER_FAILURE).bind(DIAGNOSTIC_SECRET).fetch_one(&pool).await.unwrap();
-    assert!(rolled_back);
+    assert!(fatal.issues.iter().any(|s| s.starts_with(OPTIONAL) && s.contains("SQLSTATE GX001")));
+    assert!(fatal.issues.iter().any(|s| s.starts_with(DEPENDENT_AFTER_FAILURE) && s.contains(OPTIONAL)));
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT NOT EXISTS (SELECT FROM public.dbadmin_dataset_order_probe)"
+    ).fetch_one(&pool).await.unwrap());
 }

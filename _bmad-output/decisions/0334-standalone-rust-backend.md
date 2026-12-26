@@ -16,8 +16,16 @@ catalogue in public. This keeps PostgreSQL's interpretation of expressions,
 constraints and routines without requiring CREATE SCHEMA on the installed
 database for model comparison. The runtime verifies the packaged reference
 against the model declarations and stages nullable columns in memory.
-A missing or incompatible reference stops synchronization. Archive schemas
-remain the responsibility of individual migrations.
+If the packaged reference is unusable, synchronization recompiles the models
+in a rollback-only schema. Archive schemas remain the responsibility of individual
+migrations.
+
+Synchronization is unattended. It preserves local additions and reconciles managed
+definitions against the live catalogue. A column that cannot become mandatory stays
+nullable with a warning and is retried at the next synchronization. Datasets and
+reconcilers retain their dependency ordering. Transfers must still prove that data
+can be retired safely. Run logs record success and failure independently of the
+transaction outcome. Online compatibility depends on the live model comparison.
 
 The build reference does not pin the runtime PostgreSQL version. Embedded
 installations use PostgreSQL 19 with the volume mounted at `/var/lib/postgresql`.
@@ -95,6 +103,11 @@ include the qualified Rust image. Neither an old environment selector nor the Py
 can select another convergence engine. Historical fixture images can populate their
 own databases using their original tooling. Recovery uses a verified pre-upgrade backup
 and matching images and files, never an old backend on a migrated database.
+
+DbAdmin derives work from the current schema and data. Action handoffs
+live in memory for the transaction. The engine writes outcomes to logs and
+keeps no run tables, action receipts or migration archive in PostgreSQL.
+Full synchronization retires the legacy journal and `galaris_migration`.
 
 Tests use an independent Compose project and disposable PostgreSQL, so qualification
 can run concurrently with the live development stack.

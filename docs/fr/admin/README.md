@@ -353,13 +353,13 @@ Sans ligne correspondante dans le `.env`, le backend applique les valeurs suivan
 | `DB_POOL_PRE_PING` | `true` |
 | `DB_STATEMENT_TIMEOUT_MS` | 120000 ms |
 | `DB_LOCK_TIMEOUT_MS` | 10000 ms |
-| `DBADMIN_COMMAND_TIMEOUT_SECONDS` | 600 secondes |
+| `DBADMIN_COMMAND_TIMEOUT_SECONDS` | 0 (sans limite par défaut) |
 
 Les lignes commentées ou égales à ces valeurs peuvent être retirées sans changer le
 fonctionnement. Les surcharges restent disponibles en cas de besoin, au démarrage :
 la connexion et les opérations DbAdmin doivent fonctionner avant de lire les préférences.
 Les délais SQL et de verrou bornent chaque opération, pas la durée totale d’un agent.
-La convergence du catalogue utilise le délai DbAdmin séparé.
+La synchronisation DbAdmin applique son propre délai par instruction uniquement si une valeur positive est configurée.
 
 ### Langue et recherche
 
@@ -510,8 +510,8 @@ enregistrés, les packages personnels et leurs preuves.
 Les textes courants et historiques des souvenirs, documents et synthèses résident dans
 PostgreSQL. Les fichiers internes et pièces jointes utilisent le registre `files` et
 `/data/files` ; les miniatures utilisent `/data/thumbnails`. Les sources historiques de
-`/data/memory` et les sauvegardes SQL du schéma `galaris_migration` restent conservées
-après migration. Sauvegardez ensemble la base complète et les volumes applicatifs au même
+`/data/memory` restent sur disque. La synchronisation supprime le schéma
+`galaris_migration` et ses anciennes copies SQL. Sauvegardez ensemble la base complète et les volumes applicatifs au même
 point logique. Les [règles de stockage et de migration](../dev/memory-text-storage.md)
 expliquent les copies à conserver ; ne supprimez pas l'ancien répertoire après la mise à jour.
 
@@ -1104,7 +1104,7 @@ restauration PostgreSQL, fichiers, clés de chiffrement et de signature. Voir la
 
 Sauvegardez ensemble :
 
-- PostgreSQL complet, y compris les schémas de preuve et sauvegarde `galaris_migration` ;
+- PostgreSQL complet ;
 - `.env` dans un coffre sécurisé ;
 - le volume Docker `browser_credentials`, avec ses propriétaires et permissions ;
 - le volume ou répertoire `data`, notamment les workspaces, les médias et les données de

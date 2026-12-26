@@ -179,7 +179,7 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
         StatusCode::UNPROCESSABLE_ENTITY
     );
 
-    let (own, old, shared, archived, retained_attachment) = (
+    let (own, old, shared, unreferenced, retained_attachment) = (
         Uuid::new_v4(),
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -190,9 +190,9 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
         own_file,
         old_file,
         shared_file,
-        archived_file,
+        unreferenced_file,
         attachment_file,
-    ] = [own, old, shared, archived, retained_attachment].map(|id| scratch.file(id).unwrap());
+    ] = [own, old, shared, unreferenced, retained_attachment].map(|id| scratch.file(id).unwrap());
     let mut tx = pool.begin().await?;
     let managed_id = Uuid::new_v4();
     sqlx::query("INSERT INTO public.file_stores(id,code) VALUES(gen_random_uuid(),'disk') ON CONFLICT(code) DO NOTHING")
@@ -228,7 +228,7 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
         editor.agent,
         Some(contact),
         shared,
-        archived,
+        unreferenced,
         None,
         json!({}),
     )
@@ -264,26 +264,6 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
         Some("Preserve intact"),
         json!({"document_attachments":[{"id":retained_attachment}]}),
     )
-    .await?;
-    sqlx::query("CREATE SCHEMA IF NOT EXISTS galaris_migration")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS galaris_migration.memory_text_contents (
-          table_name text NOT NULL,row_key uuid NOT NULL,resource_ref text NOT NULL,
-          content text NOT NULL,sha256 text NOT NULL,size_bytes bigint NOT NULL,
-          created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(table_name,row_key))",
-    )
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO galaris_migration.memory_text_contents
-          (table_name,row_key,resource_ref,content,sha256,size_bytes)
-         VALUES('memory_revisions',$1,$2,'Synthetic archive',repeat('0',64),17)",
-    )
-    .bind(archived)
-    .bind(archived.to_string())
-    .execute(&mut *tx)
     .await?;
     grant(&mut tx, editor.role, "MEMORY_EDIT").await?;
     let work = Uuid::new_v4();
@@ -345,7 +325,8 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
     let result = json_body(success, StatusCode::OK).await?;
     assert_eq!(result["forgotten_contact_item_id"], json!(contact));
     assert_eq!(result["forgotten_memories"], 3);
-    assert_eq!(result["resources_deleted"], 4);
+    // Three unshared legacy files, one inline resource and one managed attachment.
+    assert_eq!(result["resources_deleted"], 5);
     assert_eq!(result["cleared"]["work_items"], 1);
     assert!(result["cleared"].get("tasks").is_none());
     let notice = tokio::time::timeout(Duration::from_secs(3), next_memory_notice(&mut notices)).await??;
@@ -403,7 +384,8 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
         );
     }
     assert!(!own_file.exists() && !old_file.exists());
-    for protected in [shared_file, archived_file, attachment_file] {
+    assert!(!unreferenced_file.exists());
+    for protected in [shared_file, attachment_file] {
         assert_eq!(fs::read(protected)?, b"Synthetic legacy bytes");
     }
     assert_eq!(
@@ -431,7 +413,7 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
          WHERE kind='legacy_memory_forget' AND status='success'
          AND ((resource_ref=ANY($1) AND outcome='removed')
          OR (resource_ref=ANY($2) AND outcome='retained'))",
-    ).bind([own, old]).bind([shared, archived]).fetch_one(&pool).await?;
+    ).bind([own, old, unreferenced]).bind([shared]).fetch_one(&pool).await?;
     assert_eq!(successes, 4);
     assert_eq!(
         forget(&edit_token).send().await?.status(),
@@ -442,7 +424,7 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
             "SELECT count(*) FROM galaris_memory_runtime.storage_cleanup
              WHERE kind='legacy_memory_forget' AND resource_ref=ANY($1)"
         )
-        .bind([own, old, shared, archived])
+        .bind([own, old, shared, unreferenced])
         .fetch_one(&pool)
         .await?,
         4

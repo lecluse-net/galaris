@@ -95,7 +95,7 @@ services:
             DB_POOL_PRE_PING: ${DB_POOL_PRE_PING-true}
             DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS-120000}
             DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS-10000}
-            DBADMIN_COMMAND_TIMEOUT_SECONDS: ${DBADMIN_COMMAND_TIMEOUT_SECONDS-600}
+            DBADMIN_COMMAND_TIMEOUT_SECONDS: ${DBADMIN_COMMAND_TIMEOUT_SECONDS-0}
         extra_hosts:
             - "host.docker.internal:host-gateway"
         networks: [galaris_net, executor_net]

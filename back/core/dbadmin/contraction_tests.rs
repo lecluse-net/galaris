@@ -84,9 +84,6 @@ const RETIREMENTS: &[Contraction] = &[
 const COPY: ModuleAction = ModuleAction {
     key: "test.contraction.copy",
     phase: Phase::AfterExpand,
-    checksum: "fixture-copy-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: RETIREMENTS,
     requires_schema: &[
@@ -270,19 +267,20 @@ async fn requires_backfill_and_exact_contraction_scope() {
     assert!(dry.schema_changed && dry.actions.is_empty() && dry.issues.is_empty());
     assert_old_state(&pool).await;
 
-    let rejected = synchronize_catalogue(&pool, &settings, "test", false, &with_unscheduled)
-        .await
-        .unwrap();
-    assert_eq!(rejected.verdict, "fatal");
-    assert!(
-        rejected
-            .issues
-            .iter()
-            .any(|issue| issue.contains("not scheduled")),
-        "{:?}",
-        rejected.issues
-    );
-    assert_old_state(&pool).await;
+    let retained = synchronize_catalogue(&pool, &settings, "test", false, &with_unscheduled)
+        .await.unwrap();
+    assert_eq!(retained.verdict, "converged", "{:?}", retained.issues);
+    assert!(retained.warnings.iter().any(|issue| issue.contains("not scheduled")));
+    let preserved: (i32, i32, Option<i32>, i64) = sqlx::query_as(
+        "SELECT legacy_value, legacy_extra, current_value, (SELECT count(*) FROM contraction_external.audit)
+         FROM dbadmin_contraction_entries JOIN dbadmin_contraction_legacy USING (id)",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(preserved, (8, 24, None, 0));
+    // Restore the original shape to exercise the rollback cases independently.
+    sqlx::raw_sql(
+        "ALTER TABLE public.dbadmin_contraction_entries DROP COLUMN current_value;
+         ALTER SEQUENCE public.dbadmin_contraction_entries_id_seq RENAME TO fixture_legacy_contraction_id_seq;",
+    ).execute(&pool).await.unwrap();
 
     let rejected = synchronize_catalogue(&pool, &settings, "test", false, &model)
         .await
@@ -338,16 +336,13 @@ async fn requires_backfill_and_exact_contraction_scope() {
     .execute(&pool)
     .await
     .unwrap();
-    let rejected = synchronize_catalogue(&pool, &settings, "test", false, &model)
-        .await
-        .unwrap();
-    assert_eq!(rejected.verdict, "fatal");
-    assert!(
-        rejected.issues.iter().any(|issue| issue.contains("2BP01")),
-        "{:?}",
-        rejected.issues
-    );
-    assert_old_state(&pool).await;
+    let retained = synchronize_catalogue(&pool, &settings, "test", false, &model)
+        .await.unwrap();
+    assert_eq!(retained.verdict, "converged", "{:?}", retained.issues);
+    assert!(retained.warnings.iter().any(|issue| issue.contains("legacy_view")));
+    let source: i32 = sqlx::query_scalar("SELECT legacy_value FROM contraction_external.legacy_view")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(source, 8);
 
     sqlx::raw_sql(
         "DROP VIEW contraction_external.legacy_view;
@@ -357,28 +352,21 @@ async fn requires_backfill_and_exact_contraction_scope() {
     .execute(&pool)
     .await
     .unwrap();
-    let rejected = synchronize_catalogue(&pool, &settings, "test", false, &model)
-        .await
-        .unwrap();
-    assert_eq!(rejected.verdict, "fatal");
-    assert!(
-        rejected
-            .issues
-            .iter()
-            .any(|issue| issue.contains("unmanaged_legacy_stats")),
-        "{:?}",
-        rejected.issues
-    );
-    assert_old_state(&pool).await;
+    let retained = synchronize_catalogue(&pool, &settings, "test", false, &model)
+        .await.unwrap();
+    assert_eq!(retained.verdict, "converged", "{:?}", retained.issues);
+    assert!(retained.warnings.iter().any(|issue| issue.contains("unmanaged_legacy_stats")));
+    assert!(!retained.schema_changed);
 
     sqlx::raw_sql(
         "DROP STATISTICS public.unmanaged_legacy_stats;
+         ALTER SEQUENCE public.dbadmin_contraction_entries_id_seq RENAME TO fixture_legacy_contraction_id_seq;
          ALTER TABLE public.dbadmin_contraction_entries ADD COLUMN unmanaged integer DEFAULT 1;
          CREATE SEQUENCE contraction_external.rename_audit;
          CREATE FUNCTION contraction_external.audit_rename() RETURNS event_trigger
              LANGUAGE plpgsql AS $$ BEGIN
                  IF EXISTS (SELECT FROM pg_event_trigger_ddl_commands() WHERE object_identity IN (
-                     'public.dbadmin_contraction_entries_id_seq', 'public.dbadmin_issues_id_seq'
+                     'public.dbadmin_contraction_entries_id_seq'
                  )) THEN
                      PERFORM nextval('contraction_external.rename_audit');
                  END IF;
@@ -389,30 +377,11 @@ async fn requires_backfill_and_exact_contraction_scope() {
     .execute(&pool)
     .await
     .unwrap();
-    let rejected = synchronize_catalogue(&pool, &settings, "test", false, &model)
-        .await
-        .unwrap();
-    assert_eq!(rejected.verdict, "fatal");
-    assert!(
-        rejected
-            .issues
-            .iter()
-            .any(|issue| issue.contains("authorization") && issue.contains("unmanaged")),
-        "{:?}",
-        rejected.issues
-    );
-    assert_old_state(&pool).await;
-    let rename_ran: bool = sqlx::query_scalar("SELECT is_called FROM contraction_external.rename_audit")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(!rename_ran, "a known blocker must prevent the real ALTER SEQUENCE");
+    // An unrelated local column must survive the declared transfer and
+    // must not prevent the real sequence renames.
 
     sqlx::raw_sql(
-        "ALTER TABLE public.dbadmin_contraction_entries DROP COLUMN unmanaged;
-         DROP TABLE public.dbadmin_action_revisions;
-         ALTER SEQUENCE public.dbadmin_issues_id_seq RENAME TO fixture_legacy_issues_id_seq;
-         SELECT setval('contraction_external.rename_audit', 1, false);",
+        "SELECT setval('contraction_external.rename_audit', 1, false);",
     )
         .execute(&pool)
         .await
@@ -427,16 +396,7 @@ async fn requires_backfill_and_exact_contraction_scope() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(rename_effect, (2, true), "only the two real renames may fire the event trigger");
-    let journal_repaired: bool = sqlx::query_scalar(
-        "SELECT to_regclass('public.dbadmin_action_revisions') IS NOT NULL
-            AND pg_get_serial_sequence('public.dbadmin_issues','id')::regclass
-                = 'public.dbadmin_issues_id_seq'::regclass",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(journal_repaired);
+    assert_eq!(rename_effect, (1, true), "only the real rename may fire the event trigger");
     let after: (i32, bool, bool, bool, bool, i64) = sqlx::query_as(
         "SELECT current_value,
             to_regclass('public.dbadmin_contraction_legacy') IS NULL,
@@ -450,6 +410,9 @@ async fn requires_backfill_and_exact_contraction_scope() {
          FROM public.dbadmin_contraction_entries",
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(after, (32, true, true, true, true, 1));
+    let local: i32 = sqlx::query_scalar("SELECT unmanaged FROM public.dbadmin_contraction_entries")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(local, 1);
 
     let replay = synchronize_catalogue(&pool, &settings, "test", false, &model)
         .await

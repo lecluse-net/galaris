@@ -2,8 +2,7 @@
 
 test_connection_singleton_upgrade() {
     local action=app.connection.singleton_uniqueness
-    local checksum=connection-singleton-uniqueness-v1
-    local identity rejected upgraded replayed legacy_unique receipt duplicate invalid preview
+    local identity rejected upgraded replayed legacy_unique duplicate invalid preview
 
     database <<'SQL' >/dev/null
 INSERT INTO public.users(id,email,hashed_password,is_active)
@@ -119,14 +118,9 @@ SQL
     fi
     [[ "$invalid" == *'ck_connection_singleton_key'* ]]
 
-    receipt=$(database -c "SELECT concat_ws('|',phase,checksum,status,attempts,finished_at IS NOT NULL)
-        FROM public.dbadmin_actions WHERE key='$action'")
-    test "$receipt" = "before_expand|$checksum|applied|1|t"
     replayed=$(dbadmin synchronize --mode test)
     [[ "$replayed" == *'"verdict":"converged"'* && "$replayed" == *'"schema_changed":false'* && "$replayed" != *"$action"* ]]
     test "$(connection_singleton_identity service_id)" = "$identity"
-    test "$(database -c "SELECT concat_ws('|',phase,checksum,status,attempts,finished_at IS NOT NULL)
-        FROM public.dbadmin_actions WHERE key='$action'")" = "$receipt"
 
     database <<'SQL' >/dev/null
 DELETE FROM public.connections WHERE agent_id=(SELECT id FROM public.agents WHERE code='connection_singleton_fixture');

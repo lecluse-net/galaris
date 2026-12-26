@@ -90,6 +90,16 @@ SELECT description FROM (
                       AND (r.subid = 0 OR r.subid = i.subid))
       AND NOT EXISTS (SELECT FROM intrinsic r WHERE r.classid = i.classid AND r.objid = i.objid)
     UNION ALL
+    -- A local view must keep working. Retain the source rather than trying
+    -- DROP, which would abort the rest of the synchronization with 2BP01.
+    SELECT DISTINCT pg_catalog.format('dependent view %s', rewrite.ev_class::regclass)
+    FROM roots r JOIN pg_catalog.pg_depend d
+      ON d.refclassid = r.classid AND d.refobjid = r.objid
+        AND (r.subid = 0 OR r.subid = d.refobjsubid)
+    JOIN pg_catalog.pg_rewrite rewrite ON d.classid = 'pg_catalog.pg_rewrite'::regclass
+        AND rewrite.oid = d.objid AND rewrite.rulename = '_RETURN'
+    WHERE d.deptype = 'n'
+    UNION ALL
     SELECT pg_catalog.format('child relation %s', i.inhrelid::regclass)
     FROM roots r JOIN pg_catalog.pg_inherits i ON i.inhparent = r.relation_id
     WHERE r.kind = 'column' OR (r.kind = 'table' AND NOT EXISTS (

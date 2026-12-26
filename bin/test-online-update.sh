@@ -16,6 +16,10 @@ cleanup() {
     local rc=$?
     if [[ -n "${probe:-}" ]]; then kill "$probe" 2>/dev/null || true; fi
     if [[ -n "${transfer:-}" ]]; then wait "$transfer" || true; fi
+    if (( rc != 0 )); then
+        "${base[@]}" logs --timestamps --no-color --tail 40 postgres back 2>&1 |
+            awk -f bin/redact-update-log.awk >&2 || true
+    fi
     if declare -p online_stack >/dev/null 2>&1; then
         "${online_stack[@]}" down -v --remove-orphans || echo 'Fixture cleanup failed' >&2
     else
@@ -42,7 +46,7 @@ fi
 export ONLINE_TEST_IMAGE
 docker image inspect "$ONLINE_TEST_IMAGE" >/dev/null
 work=$(mktemp -d "$TMPDIR/online.XXXXXXXX")
-cp compose.online.yaml front/nginx.conf "$work/"
+cp compose.online.yaml compose.postgres.yaml front/nginx.conf "$work/"
 mkdir "$work/bin"
 cp bin/redact-update-log.awk "$work/bin/"
 source bin/update-journal.sh
@@ -50,7 +54,8 @@ source bin/online-update.sh
 cd "$work"
 update_journal="$work/deployment.log"
 update_phase=preparation
-printf 'POSTGRES_PASSWORD=synthetic-only\n' > .env
+export POSTGRES_PASSWORD=synthetic-only
+printf 'POSTGRES_PASSWORD=%s\n' "$POSTGRES_PASSWORD" > .env
 trap cleanup EXIT
 cat > compose.yaml <<'YAML'
 services:
@@ -59,7 +64,7 @@ services:
     environment: &db
       POSTGRES_DB: rust_test
       POSTGRES_USER: rust_test
-      POSTGRES_PASSWORD: "synthetic-only"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     networks: [galaris_net]
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "rust_test"]
@@ -67,7 +72,17 @@ services:
       timeout: 3s
       retries: 20
   back:
+    # Use the installed stack's startup and shutdown order with our disposable database.
+    extends:
+      file: compose.postgres.yaml
+      service: back
     image: ${ONLINE_TEST_IMAGE}
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "http://127.0.0.1:8000/api/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
     networks: [galaris_net, executor_net]
     environment:
       <<: *db
@@ -205,11 +220,11 @@ sql() {
     "${base[@]}" exec -T postgres psql --no-psqlrc -v ON_ERROR_STOP=1 -U rust_test -d rust_test -c "$1"
 }
 export ONLINE_TEST_IMAGE="$project-backend:after"
-sql 'ALTER TABLE dbadmin_runs ADD COLUMN unexpected_column int'
+sql 'ALTER TABLE users ALTER COLUMN created_at DROP DEFAULT'
 if online_update; then echo 'Schema drift accepted.' >&2; exit 1; fi
 [[ $(online_container back) == "$initial" ]]
-sql 'ALTER TABLE dbadmin_runs DROP COLUMN unexpected_column'
-before=$(sql 'SELECT count(*) FROM dbadmin_runs')
+sql 'ALTER TABLE users ALTER COLUMN created_at SET DEFAULT now()'
+before=$(sql "SELECT 'public.users'::regclass::oid, to_regclass('public.dbadmin_runs')")
 # A failure after a write on the candidate must not replay that request.
 pause_after_routing() {
     if (online_handover() { exit 71; }; online_update); then
@@ -273,7 +288,7 @@ online_resume
 [[ $(fetch '') == a && $(online_container edge) == "$gateway" ]]
 online_proxy active
 authenticated "$api/auth/me/help-dismissals" | jq -e 'sort==["before","during","rollback","stream"]' >/dev/null
-[[ $(sql 'SELECT count(*) FROM dbadmin_runs') == "$before" ]]
+[[ $(sql "SELECT 'public.users'::regclass::oid, to_regclass('public.dbadmin_runs')") == "$before" ]]
 kill -0 "$probe"
 kill "$probe"
 wait "$probe" || true

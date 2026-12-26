@@ -297,8 +297,6 @@ agent=$(jq -er .agent_id ids.json)
 doc=$(jq -er .document_id ids.json)
 dataset=$(jq -er .dataset_id ids.json)
 attachment=$(jq -er .attachment_id ids.json)
-archive=$(jq -er .summary_archive_identity ids.json)
-[[ "$archive" =~ ^[0-9a-f-]{36}$ ]]
 client() { docker exec -i "$api" curl -sS --max-time 12 -H 'Host: localhost:8484' "$@"; }
 check_executors() {
     # Read and use the mounted credentials as the real application user.
@@ -368,22 +366,19 @@ LEFT JOIN public.roles r ON r.id=a.role_id WHERE email IN ('restore-owner@exampl
 SELECT name,md5(value) FROM public.params WHERE name IN ('AUTH_SECRET_KEY','WEB_PUSH_VAPID_KEYS',
     'PROCESS_N8N_API_TOKEN','PROCESS_N8N_WEBHOOK_AUTH_TOKEN') AND value IS NOT NULL ORDER BY name;
 SQL
-    if [[ -n "$(sql -c "SELECT to_regclass('public.document_summary_revisions')")" ]]; then
-        sql -c "SELECT md5(content) FROM public.document_summary_revisions WHERE id='$archive'" >> readings.sql.txt
-    else
-        sql -c "SELECT md5(snapshot->>'content') FROM galaris_migration.document_summary_history_sources
-                WHERE identity='$archive' AND digest=encode(sha256(convert_to(snapshot::text,'UTF8')),'hex')" >> readings.sql.txt
+    if [[ ${2:-} == upgraded ]]; then
+        test "$(sql -c "SELECT to_regnamespace('galaris_migration') IS NULL
+            AND to_regclass('public.dbadmin_actions') IS NULL")" = t
     fi
     if [[ "$version" == main ]]; then
         test "$(sql -c "SELECT status,paused,data->'pause_reasons' FROM public.work WHERE id='00000000-0000-4000-8000-00000000daa2'")" = 'EXEC|t|["user"]'
     fi
     # The historical catalogue removes undeclared parameters on startup.
-    # Require the four real encrypted preferences, both users, work and history.
+    # Require the four real encrypted preferences, both users and work.
     test "$(grep -Ec '^(AUTH_SECRET_KEY|WEB_PUSH_VAPID_KEYS|PROCESS_N8N_API_TOKEN|PROCESS_N8N_WEBHOOK_AUTH_TOKEN)\|[a-f0-9]{32}$' readings.sql.txt)" = 4
     test "$(grep -Ec 'restore-(owner|outsider)@example.com' readings.sql.txt)" = 2
     grep -Fq '00000000-0000-4000-8000-00000000daa1|Synthetic restored work|SUCCESS' readings.sql.txt
-    grep -Eq '^[0-9a-f]{32}$' readings.sql.txt
-    test "$(wc -l < readings.sql.txt)" = 8
+    test "$(wc -l < readings.sql.txt)" = 7
     if [[ -e original.sql.txt ]]; then cmp original.sql.txt readings.sql.txt
     else cp readings.sql.txt original.sql.txt; fi
 }
@@ -495,10 +490,11 @@ SQL
         printf 'SELECT pg_advisory_lock(6749151842021806167);\n\\echo held\n' >&"$input"
         while IFS= read -r -t 15 line <&"$output"; do [[ "$line" == held ]] && break; done
         [[ "${line:-}" == held ]]
-        refuse 'SQLSTATE 55P03'
+        export DBADMIN_COMMAND_TIMEOUT_SECONDS=1.2
+        refuse 'SQLSTATE 57014'
         [[ -d artifacts/.dbadmin-pending ]]
         grep -Eq 'stage=rust-schema .*exit_code=[1-9][0-9]* command=rust-dbadmin-synchronize' artifacts/updates/update-*.log
-        grep -Fq 'SQLSTATE 55P03' artifacts/updates/update-*.log
+        grep -Fq 'SQLSTATE 57014' artifacts/updates/update-*.log
         verify_database "$table"
     )
     test "$(docker inspect --format '{{.State.Status}}' "$old_id")" = exited
@@ -526,7 +522,7 @@ for moment in before after; do
         test "$(docker inspect --format '{{.State.Status}}' "$old_id")" = exited
     fi
     test "$(docker inspect --format '{{.State.Status}}' "$("${current[@]}" ps --all -q back)")" = created
-    verify_database work
+    verify_database work upgraded
     remaining=
 done
 test "$(grep -h 'stage=backend-reset .*exit_code=73 command=remove-previous-server' artifacts/updates/update-*.log | wc -l)" = 2
@@ -543,7 +539,7 @@ check_rust() {
     client -f "$endpoint/health/ready" | jq -e '.status=="ready" and .rollout=="active"' >/dev/null
     check_api
     check_executors
-    verify_database work
+    verify_database work upgraded
     [[ -z "$(sql -c "SELECT to_regclass('public.tasks')")" ]]
     if grep -Fq -f <(printf '%s\n' "$key" rejected-test-credential Restore-drill-password-42!) artifacts/updates/update-*.log; then
         echo 'A rehearsal credential reached the update journal.' >&2

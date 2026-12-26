@@ -1296,7 +1296,16 @@ impl Plan {
             if !matched.contains(key) && !rebuilt_index(actual)
                 && !policy.is_range_constructor(schema, actual)
             {
-                self.drop_object(schema, actual, policy);
+                // Unmanaged attachments can belong to a local extension. Only a
+                // declared retirement transfers ownership to the synchronizer.
+                if !policy.module_scope || policy.contractions.is_some_and(|c| c.object(actual)) {
+                    self.drop_object(schema, actual, policy);
+                } else if actual.sequence_owner.is_some() && after.objects.values().any(|wanted| {
+                    wanted.kind == Kind::Sequence && wanted.sequence_owner == actual.sequence_owner
+                }) {
+                    // Switching counters without proving the alias can reuse IDs.
+                    self.blockers.push(format!("Ambiguous serial sequence ownership: {schema}.{}", actual.name));
+                }
             }
         }
         self.relation_access(schema, before, after, start, &rebuilt_views);
@@ -1604,8 +1613,12 @@ impl Plan {
                 // PostgreSQL removes the inherited column with its last parent declaration.
                 continue;
             }
+            let retiring = policy.contractions.is_some_and(|targets| targets.column(name, column));
+            if policy.module_scope && !retiring {
+                continue;
+            }
             self.remove(
-                policy.prune || policy.contractions.is_some_and(|targets| targets.column(name, column)),
+                policy.prune || retiring,
                 18,
                 Subject::column(schema, name, column),
                 format!(
@@ -2779,7 +2792,11 @@ impl Plan {
                 }
             },
         };
-        let allow = policy.prune || policy.contractions.is_some_and(|targets| targets.object(object));
+        // In module mode, unmatched local objects have already been excluded.
+        // Replacing a declared index or constraint is atomic with its creation.
+        let allow = policy.prune
+            || policy.module_scope && (object.kind == Kind::Index || object.is_constraint())
+            || policy.contractions.is_some_and(|targets| targets.object(object));
         self.remove(allow, order, Subject::object(schema, object), sql);
     }
 

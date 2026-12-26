@@ -13,9 +13,6 @@ use crate::{
 pub(super) const MERGE_LEGACY_CONVERSATION: ModuleAction = ModuleAction {
     key: "app.chat.merge_legacy_conversation",
     phase: Phase::AfterExpand,
-    checksum: "chat-conversation-service-transfer-with-administration-v3",
-    compatible_checksums: &["chat-conversation-service-transfer-v2"],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[

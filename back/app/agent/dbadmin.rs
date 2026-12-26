@@ -12,9 +12,6 @@ use crate::core::dbadmin::{
 pub(super) const INITIAL_TITLES: ModuleAction = ModuleAction {
     key: "app.agent.initial_titles",
     phase: Phase::AfterExpand,
-    checksum: "initial-i18n-mr-ms",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[Requirement {
@@ -47,9 +44,6 @@ async fn initial_titles_complete(db: &mut PgConnection) -> Result<bool, DbAdminE
 pub(super) const PRESERVE_GALARIS_IDENTITY: ModuleAction = ModuleAction {
     key: "app.agent.galaris_identity",
     phase: Phase::AfterExpand,
-    checksum: "global-parameter-preserves-initial-agent-id",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[
         Contraction::Column {

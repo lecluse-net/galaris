@@ -117,9 +117,6 @@ pub(super) const RENAME_PREVIEW: SchemaProjection = SchemaProjection::RenameOwne
 pub(super) const RENAME_PERSISTED_DOMAIN: ModuleAction = ModuleAction {
     key: "app.work.rename_persisted_domain",
     phase: Phase::BeforeExpand,
-    checksum: "rename-work-domain-v3",
-    compatible_checksums: &["rename-work-domain-v1", "rename-work-domain-v2"],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[],

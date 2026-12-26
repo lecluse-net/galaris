@@ -81,8 +81,6 @@ legacy_rust() {
 }
 assert_shared_dbadmin_lock() (
     local holder_pid input output ready failure status=0
-    local before
-    before=$(database -d rust_legacy -c 'SELECT count(*) FROM public.dbadmin_runs')
     coproc MIGRATION_LOCK {
         database -q -d rust_legacy
     }
@@ -94,17 +92,16 @@ assert_shared_dbadmin_lock() (
     IFS= read -r -t 25 ready <&"$output"
     test "$ready" = held
 
-    failure=$(timeout 8s "${compose[@]}" exec -T -e POSTGRES_DB=rust_legacy -e DB_LOCK_TIMEOUT_MS=200 \
+    failure=$(timeout 8s "${compose[@]}" exec -T -e POSTGRES_DB=rust_legacy -e DBADMIN_COMMAND_TIMEOUT_SECONDS=0.2 \
         backend galaris-backend dbadmin synchronize --mode test </dev/null 2>&1) || status=$?
-    if [[ "$status" != 1 || "$failure" != *'SQLSTATE 55P03'* ]]; then
+    if [[ "$status" != 1 || "$failure" != *'SQLSTATE 57014'* ]]; then
         printf 'Rust DbAdmin did not respect the lock held by a concurrent session (status %s): %s\n' "$status" "$failure" >&2
         return 1
     fi
-    test "$(database -d rust_legacy -c 'SELECT count(*) FROM public.dbadmin_runs')" = "$before"
     printf '%s\n' '\q' >&"$input"
     wait "$holder_pid"
     trap - EXIT
-    echo 'Rust DbAdmin respected the PostgreSQL session lock and its PostgreSQL lock timeout.'
+    echo 'Rust DbAdmin respected the PostgreSQL session lock and its explicit statement timeout.'
 )
 legacy_assignment() {
     database -d rust_legacy -c "SELECT u.id, r.id, u.email, r.code, a.is_default

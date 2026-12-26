@@ -3,13 +3,9 @@ dbadmin_final_default() {
     database -c "SELECT column_default FROM information_schema.columns
         WHERE table_schema='public' AND table_name='users' AND column_name='document_open_mode'"
 }
-dbadmin_final_actions() {
-    database -c "SELECT md5(COALESCE(string_agg(to_jsonb(a)::text, '|' ORDER BY key), ''))
-        FROM public.dbadmin_actions a"
-}
+
 
 dbadmin_final_default_before=$(dbadmin_final_default)
-dbadmin_final_actions_before=$(dbadmin_final_actions)
 test -n "$dbadmin_final_default_before"
 database <<'SQL' >/dev/null
 CREATE SCHEMA protocol_dbadmin_final;
@@ -27,24 +23,14 @@ DELETE FROM public.params WHERE name='AUTH_SECRET_KEY';
 SQL
 test "$(database -c 'SELECT count(*) FROM protocol_dbadmin_final.saved_parameter')" = 1
 
-dbadmin_final_status=0
-dbadmin_final_report=$(dbadmin synchronize --mode test 2>&1) || dbadmin_final_status=$?
-if [[ "$dbadmin_final_status" != 1 || "$dbadmin_final_report" != *'"verdict":"fatal"'* ||
-      "$dbadmin_final_report" != *'PostgreSQL schema did not converge'* ||
-      "$dbadmin_final_report" != *'public.users.document_open_mode'* ]]; then
-    printf 'DbAdmin did not reject final schema drift (status %s): %s\n' \
-        "$dbadmin_final_status" "$dbadmin_final_report" >&2
-    exit 1
-fi
+dbadmin_final_report=$(dbadmin synchronize --mode test)
+[[ "$dbadmin_final_report" == *'"verdict":"converged"'* && "$dbadmin_final_report" == *'"schema_changed":true'* ]]
 test "$(dbadmin_final_default)" = "$dbadmin_final_default_before"
-test "$(dbadmin_final_actions)" = "$dbadmin_final_actions_before"
-test "$(database -c "SELECT count(*) FROM public.params WHERE name='AUTH_SECRET_KEY'")" = 0
-test "$(database -c "SELECT EXISTS (SELECT FROM public.dbadmin_issues i JOIN public.dbadmin_runs r ON r.id=i.run_id
-    WHERE i.fatal AND i.message LIKE '%public.users.document_open_mode%'
-    AND r.id=(SELECT id FROM public.dbadmin_runs ORDER BY started_at DESC LIMIT 1))")" = t
+test "$(database -c "SELECT count(*) FROM public.params WHERE name='AUTH_SECRET_KEY'")" = 1
 
 database <<'SQL' >/dev/null
 DROP TRIGGER dbadmin_final_drift ON public.params;
+DELETE FROM public.params WHERE name='AUTH_SECRET_KEY';
 INSERT INTO public.params SELECT * FROM protocol_dbadmin_final.saved_parameter;
 DROP SCHEMA protocol_dbadmin_final CASCADE;
 SQL
@@ -52,14 +38,39 @@ dbadmin_final_report=$(dbadmin synchronize --mode test)
 [[ "$dbadmin_final_report" == *'"verdict":"converged"'* &&
    "$dbadmin_final_report" == *'"schema_changed":false'* ]]
 
-database -c 'CREATE DATABASE dbadmin_empty_journal' >/dev/null
-database -d dbadmin_empty_journal -c 'CREATE TABLE public.dbadmin_runs (
-    id uuid, mode text, verdict text, started_at timestamptz, finished_at timestamptz, summary jsonb)' >/dev/null
-dbadmin_final_status=0
-dbadmin_final_report=$("${compose[@]}" exec -T -e POSTGRES_DB=dbadmin_empty_journal \
-    backend galaris-backend dbadmin status --latest 2>&1) || dbadmin_final_status=$?
-test "$dbadmin_final_status" = 1
-[[ "$dbadmin_final_report" == *'No DbAdmin run has been persisted yet'* ]]
-test "$(database -d dbadmin_empty_journal -c 'SELECT count(*) FROM public.dbadmin_runs')" = 0
-database -c 'DROP DATABASE dbadmin_empty_journal' >/dev/null
-echo 'PostgreSQL final catalogue verification rejected drift, rolled back dataset and actions, and reported an empty status journal.'
+# An upgrade removes legacy state atomically, even with no model delta.
+no_dbadmin_state() {
+    test "$(database -c "SELECT to_regnamespace('galaris_migration') IS NULL
+        AND to_regclass('public.dbadmin_runs') IS NULL
+        AND to_regclass('public.dbadmin_issues') IS NULL
+        AND to_regclass('public.dbadmin_actions') IS NULL
+        AND to_regclass('public.dbadmin_action_revisions') IS NULL")" = t
+}
+no_dbadmin_state
+database <<'SQL' >/dev/null
+CREATE TABLE public.dbadmin_runs(id uuid PRIMARY KEY);
+CREATE TABLE public.dbadmin_issues(id serial PRIMARY KEY, run_id uuid REFERENCES public.dbadmin_runs);
+CREATE TABLE public.dbadmin_actions(key text PRIMARY KEY);
+CREATE TABLE public.dbadmin_action_revisions(id serial PRIMARY KEY, action_key text REFERENCES public.dbadmin_actions);
+INSERT INTO public.dbadmin_actions VALUES ('unknown');
+CREATE SCHEMA galaris_migration;
+CREATE TABLE galaris_migration.video_output_settings(id serial PRIMARY KEY);
+CREATE TABLE galaris_migration.other_archive(id integer REFERENCES galaris_migration.video_output_settings);
+ALTER TABLE public.users ADD COLUMN local_label text DEFAULT 'kept';
+CREATE INDEX local_label_idx ON public.users(local_label);
+ALTER TABLE public.users ALTER COLUMN document_open_mode DROP DEFAULT;
+SQL
+report=$(dbadmin synchronize --mode test --dry-run)
+[[ "$report" == *'"schema_changed":true'* ]]
+test "$(database -c "SELECT key FROM public.dbadmin_actions")" = unknown
+report=$(dbadmin synchronize --mode test)
+[[ "$report" == *'"verdict":"converged"'* && "$report" == *'"schema_changed":true'* ]]
+no_dbadmin_state
+test "$(dbadmin_final_default)" = "$dbadmin_final_default_before"
+test "$(database -c "SELECT to_regclass('public.local_label_idx') IS NOT NULL")" = t
+dbadmin verify-online
+database -c 'ALTER TABLE public.users DROP COLUMN local_label' >/dev/null
+report=$(dbadmin synchronize --mode test)
+[[ "$report" == *'"schema_changed":false'* ]]
+no_dbadmin_state
+echo 'PostgreSQL removed obsolete state, repaired dataset DDL and preserved local additions.'

@@ -18,7 +18,7 @@ tests remain authoritative for behavior.
 - 1 strongly connected components;
 - 0 directly bidirectional frontend pairs;
 - 881 detected HTTP/WebSocket handlers;
-- 253 detected DbAdmin tables;
+- 249 detected DbAdmin tables;
 - 219 detected native MCP tools;
 - 66 detected Vue pages.
 
@@ -26,7 +26,7 @@ tests remain authoritative for behavior.
 
 | Module | Layer | Conditional | Exists | Rust files |
 |---|---|---:|---:|---|
-| `core.dbadmin` | core | no | yes | `backup.rs`, `contraction.rs`, `contraction_tests.rs`, `dataset.rs`, `dataset_schedule.rs`, `diagnostics.rs`, `directory.rs`, `internal_secrets.rs`, `maintenance.rs`, `mod.rs`, `model.rs`, `model_objects_tests.rs`, `models.rs`, `module_actions.rs`, `reference.rs`, `replication.rs`, `roles.rs`, `row_security_tests.rs`, `schema_projection.rs`, `table.rs`, `triggers.rs`, `volume.rs` |
+| `core.dbadmin` | core | no | yes | `backup.rs`, `contraction.rs`, `contraction_tests.rs`, `dataset.rs`, `dataset_schedule.rs`, `diagnostics.rs`, `directory.rs`, `internal_secrets.rs`, `maintenance.rs`, `mod.rs`, `model.rs`, `model_objects_tests.rs`, `module_actions.rs`, `reference.rs`, `replication.rs`, `roles.rs`, `row_security_tests.rs`, `schema_projection.rs`, `table.rs`, `triggers.rs`, `volume.rs` |
 | `core.params` | core | no | yes | `administration.rs`, `crypto.rs`, `definitions.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `prompt.rs`, `routes.rs`, `store.rs`, `web_push.rs` |
 | `core.user` | core | no | yes | `accounts.rs`, `avatars.rs`, `bearer.rs`, `directory.rs`, `invitations.rs`, `lifecycle.rs`, `login.rs`, `mfa.rs`, `mod.rs`, `models.rs`, `password.rs`, `privileges.rs`, `session_reads.rs`, `sessions.rs`, `smtp.rs`, `tokens.rs` |
 | `core.authorize` | core | no | yes | `access_observer_tests.rs`, `accessors.rs`, `account_assignments.rs`, `audience.rs`, `catalogue.rs`, `catalogue_admin.rs`, `default_lists.rs`, `migration.rs`, `mod.rs`, `models.rs`, `privileges.rs` |
@@ -2603,10 +2603,6 @@ No cyclic component detected.
 | `roles` | `ROLE` | `core.authorize` | `back/core/authorize/models.rs:44` |
 | `role_privileges` | `ROLE_PRIVILEGE` | `core.authorize` | `back/core/authorize/models.rs:61` |
 | `assignments` | `ASSIGNMENT` | `core.authorize` | `back/core/authorize/models.rs:72` |
-| `dbadmin_runs` | `RUN` | `core.dbadmin` | `back/core/dbadmin/models.rs:5` |
-| `dbadmin_issues` | `ISSUE` | `core.dbadmin` | `back/core/dbadmin/models.rs:26` |
-| `dbadmin_actions` | `ACTION` | `core.dbadmin` | `back/core/dbadmin/models.rs:45` |
-| `dbadmin_action_revisions` | `REVISION` | `core.dbadmin` | `back/core/dbadmin/models.rs:63` |
 | `params` | `PARAM` | `core.params` | `back/core/params/models.rs:3` |
 | `file_aliases` | `FILE_ALIASES` | `core.storage` | `back/core/storage/models.rs:5` |
 | `file_derivatives` | `FILE_DERIVATIVES` | `core.storage` | `back/core/storage/models.rs:17` |

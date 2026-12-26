@@ -4,7 +4,7 @@ use crate::core::database;
 
 use super::{DefinitionChange, DefinitionKind};
 use crate::core::dbadmin::{
-    DiagnosticPolicy, ResultSummary, Settings, ddl, model, models,
+    DiagnosticPolicy, ResultSummary, Settings, ddl, model,
     module_actions::{ModuleAction, Phase, Schedule, TransitionSet},
 };
 
@@ -16,9 +16,6 @@ const KEY: &str = "test.dbadmin.named_definitions";
 const REPAIR: ModuleAction = ModuleAction {
     key: KEY,
     phase: Phase::BeforeExpand,
-    checksum: "fixture-reference-preparation-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[],
@@ -65,10 +62,6 @@ async fn named_definitions_schedule_before_expand() {
     let mut connection = pool.acquire().await.unwrap();
     let mut transaction = connection.begin().await.unwrap();
     let required = model::StagedColumns::new();
-    sqlx::raw_sql(&model::render(models::JOURNAL, &[], &required))
-        .execute(&mut *transaction)
-        .await
-        .unwrap();
     sqlx::raw_sql(
         "CREATE TABLE public.dbadmin_definition_parent (id integer PRIMARY KEY);
          CREATE TABLE public.dbadmin_definition_entries (
@@ -203,28 +196,19 @@ async fn named_definitions_schedule_before_expand() {
         schema_changed: false,
         required_columns: Vec::new(),
         issues: Vec::new(),
+        warnings: Vec::new(),
         actions: Vec::new(),
         schema_projections: Vec::new(),
-        issue_records: Vec::new(),
+        fatal: false,
     };
     let registered = [&REPAIR];
-    let schedule = Schedule::prepare(
-        &mut transaction,
-        &registered,
-        &delta,
-        &mut summary,
-        diagnostics,
-        false,
-    )
-    .await
-    .unwrap();
+    let schedule = Schedule::prepare(&registered, &delta, &mut summary, diagnostics).unwrap();
     assert_eq!(schedule.before_expand_keys().collect::<Vec<_>>(), [KEY]);
     assert!(
         !(REPAIR.postcondition)(&mut transaction, &delta)
             .await
             .unwrap()
     );
-    schedule.stage(&mut transaction).await.unwrap();
     assert!(
         schedule
             .run(
@@ -257,29 +241,12 @@ async fn named_definitions_schedule_before_expand() {
         !replay_delta.definitions().is_empty(),
         "unrelated changes are still pending"
     );
-    let replay = Schedule::prepare(
-        &mut transaction,
-        &registered,
-        &replay_delta,
-        &mut summary,
-        diagnostics,
-        false,
-    )
-    .await
-    .unwrap();
+    let replay = Schedule::prepare(&registered, &replay_delta, &mut summary, diagnostics).unwrap();
     assert!(
         replay.is_empty(),
         "equal FK and uniqueness must not re-trigger the repair"
     );
-    let (phase, status, attempts): (String, String, i32) =
-        sqlx::query_as("SELECT phase,status,attempts FROM public.dbadmin_actions WHERE key=$1")
-            .bind(KEY)
-            .fetch_one(&mut *transaction)
-            .await
-            .unwrap();
-    assert_eq!(
-        (phase.as_str(), status.as_str(), attempts),
-        ("before_expand", "applied", 1)
-    );
+    assert_eq!(summary.actions.len(), 1);
+    assert_eq!(summary.actions[0].status, "applied");
     transaction.rollback().await.unwrap();
 }

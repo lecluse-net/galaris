@@ -37,9 +37,6 @@ const PARAMS: [(&str, &str); 3] = [
 pub(super) const RENAME_DOMAIN: ModuleAction = ModuleAction {
     key: "app.services.rename_domain",
     phase: Phase::BeforeExpand,
-    checksum: "service-identities-parameters-policies-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[],

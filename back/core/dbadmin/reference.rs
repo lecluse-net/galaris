@@ -1,8 +1,8 @@
 //! Compile PostgreSQL expressions once in the isolated image build. The installed
 //! server compares the resulting catalogue in memory, including staged upgrades.
 use super::{
-    ACTIVE, BTreeMap, Catalogue, Connection, DbAdminError, PgConnection, StagedColumns,
-    catalogue, compile_models, ddl::Schema, fingerprint, model_source, models, prepare_extensions,
+    ACTIVE, Catalogue, Connection, DbAdminError, PgConnection, StagedColumns,
+    catalogue, compile_models, ddl::Schema, fingerprint, model_source, prepare_extensions,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,7 +16,6 @@ const CHECKSUM: &str = "/opt/galaris-dbadmin.sha256";
 struct Reference {
     source: String,
     target: Schema,
-    journal: Schema,
 }
 
 fn source_fingerprint(catalogue: &Catalogue) -> String {
@@ -47,14 +46,10 @@ pub(crate) async fn build_reference() -> Result<(), Box<dyn std::error::Error>> 
         "public", &mut tx, &active.models, &active.enums, &active.objects,
         &active.row_security, &StagedColumns::new(),
     ).await?;
-    let journal = compile_models(
-        "public", &mut tx, models::JOURNAL, &[], &[], &BTreeMap::new(), &StagedColumns::new(),
-    ).await?;
     tx.rollback().await?;
     let reference = Reference {
         source: source_fingerprint(&active),
         target,
-        journal,
     };
     println!("{}", serde_json::to_string(&reference)?);
     Ok(())
@@ -84,32 +79,31 @@ fn decode(bytes: &[u8], checksum: &str) -> Result<Reference, DbAdminError> {
     })
 }
 
-pub(super) fn verify_integrity() -> Result<(), DbAdminError> {
-    reference().map(|_| ())
-}
-
-pub(super) fn journal_target() -> Result<Schema, DbAdminError> {
-    Ok(reference()?.journal.clone())
-}
-
 pub(super) async fn model_target(
-    _connection: &mut PgConnection,
+    connection: &mut PgConnection,
     catalogue: &Catalogue,
     staged: &StagedColumns,
 ) -> Result<Schema, DbAdminError> {
-    let data = reference()?;
-    if data.source != source_fingerprint(catalogue) {
-        // Tests inject synthetic modules that do not exist in the installed binary.
-        #[cfg(test)]
-        return compile_models(
-            &format!("dbadmin_rust_{}", uuid::Uuid::new_v4().simple()),
-            _connection, &catalogue.models, &catalogue.enums, &catalogue.objects,
-            &catalogue.row_security, staged,
-        ).await;
-        #[cfg(not(test))]
-        return Err(DbAdminError::Message("DbAdmin reference does not match the installed models"));
-    }
-    let mut target = data.target.clone();
+    // The packaged reference is an optimization. Never execute an unverified
+    // target. Rebuild it from the binary in a rollback-only schema instead.
+    let cached = reference().and_then(|data| {
+        if data.source == source_fingerprint(catalogue) {
+            Ok(data)
+        } else {
+            Err(DbAdminError::Message("DbAdmin reference does not match the installed models"))
+        }
+    });
+    let mut target = match cached {
+        Ok(data) => data.target.clone(),
+        Err(error) => {
+            tracing::warn!(%error, "Rebuilding DbAdmin reference from installed models");
+            return compile_models(
+                &format!("dbadmin_rust_{}", uuid::Uuid::new_v4().simple()),
+                connection, &catalogue.models, &catalogue.enums, &catalogue.objects,
+                &catalogue.row_security, staged,
+            ).await;
+        }
+    };
     for (table, name) in staged {
         let column = target.tables.get_mut(table)
             .and_then(|table| table.columns.iter_mut().find(|column| column.name == *name))
@@ -124,18 +118,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn valid_json_with_altered_target_or_journal_is_rejected() {
+    fn valid_json_with_altered_target_is_rejected() {
         let bytes = std::fs::read(PATH).unwrap();
         let digest = std::fs::read_to_string(CHECKSUM).unwrap();
         decode(&bytes, digest.trim()).unwrap();
-        for section in ["target", "journal"] {
+        {
             let mut reference: Reference = serde_json::from_slice(&bytes).unwrap();
-            let schema = if section == "target" {
-                &mut reference.target
-            } else {
-                &mut reference.journal
-            };
-            assert!(schema.tables.remove("dbadmin_runs").is_some());
+            assert!(reference.target.tables.remove("users").is_some());
             let changed = serde_json::to_vec(&reference).unwrap();
             assert!(matches!(
                 decode(&changed, digest.trim()),
@@ -145,7 +134,7 @@ mod tests {
     }
 
     /// Compare the entire packaged catalogue to the former PostgreSQL compiler
-    /// on the test server, including nullable expansion and journal bootstrap.
+    /// on the test server, including nullable expansion.
     pub(in crate::core::dbadmin) async fn compare_compilers(db: &mut PgConnection) {
         let active = catalogue(ACTIVE).unwrap();
         let data = reference().unwrap();
@@ -163,11 +152,6 @@ mod tests {
             let packaged = model_target(&mut tx, &active, &staged).await.unwrap();
             assert_eq!(packaged, previous);
         }
-        let journal = compile_models(
-            "dbadmin_rust_comparison", &mut tx, models::JOURNAL, &[], &[],
-            &BTreeMap::new(), &StagedColumns::new(),
-        ).await.unwrap();
-        assert_eq!(data.journal, journal);
         tx.rollback().await.unwrap();
     }
 }

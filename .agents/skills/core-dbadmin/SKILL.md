@@ -20,10 +20,11 @@ Utiliser `database` pour la modélisation et `back-conventions` pour le code Rus
 ## Actions et compatibilité
 
 Définir une clé stable, la phase, les prérequis `requires_schema`, le prédicat
-sur les transitions, le traitement et la postcondition observable. Examiner les
-empreintes déjà inscrites avant de modifier le traitement. Déclarer explicitement
-les contractions protégées. Ne réutiliser un reçu que lorsque son effet reste
-valide sur les données présentes.
+sur les transitions, le traitement et la postcondition observable. Déclarer explicitement
+les retraits protégés. La reprise dépend des données et du schéma réels.
+Aucune table, colonne ou archive SQL ne doit servir de journal DbAdmin.
+Pour transmettre des données entre deux phases d’une même transaction,
+utiliser le contexte en mémoire de `TransitionSet`.
 
 Les phases sont `BeforeExpand`, `AfterExpand`, `AfterDataset` et
 `AfterContract`. Une action avant expansion ne dépend jamais des colonnes à

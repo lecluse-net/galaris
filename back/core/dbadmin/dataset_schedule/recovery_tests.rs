@@ -5,9 +5,9 @@ use crate::{
     core::{
         database,
         dbadmin::{
-            DbAdminError, DiagnosticPolicy, ResultSummary, Settings, latest_summary, model, models,
+            DbAdminError, Settings, model,
             module_actions::{ModuleAction, Phase, Requirement},
-            persist_run, synchronize_modules,
+            synchronize_modules,
         },
     },
     modules::Module,
@@ -29,10 +29,6 @@ const TARGET: model::Model = model::Model {
     indexes: &[],
 };
 
-static JOURNAL: Module = Module {
-    models: models::JOURNAL,
-    ..Module::new("recovery.journal")
-};
 static RECOVERY: Module = Module {
     models: &[&TARGET],
     datasets: &[
@@ -143,9 +139,6 @@ static DEFAULT_WITHOUT_ACTION: Module = Module {
 const DEFAULT_REPAIR: ModuleAction = ModuleAction {
     key: DEFAULT_ACTION_KEY,
     phase: Phase::AfterExpand,
-    checksum: "fixture-explicit-default-backfill-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[Requirement {
@@ -195,11 +188,11 @@ async fn assert_existing_default_is_staged(pool: &PgPool, settings: &Settings) {
         settings,
         "test",
         true,
-        [&JOURNAL, &DEFAULT_WITHOUT_ACTION],
+        [&DEFAULT_WITHOUT_ACTION],
     )
     .await
     .unwrap();
-    assert_eq!(preview.verdict, "staged", "{:?}", preview.issues);
+    assert_eq!(preview.verdict, "converged", "{:?}", preview.issues);
     assert_eq!(preview.required_columns, expected);
     let fresh_column_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM information_schema.columns
@@ -216,12 +209,14 @@ async fn assert_existing_default_is_staged(pool: &PgPool, settings: &Settings) {
         settings,
         "test",
         false,
-        [&JOURNAL, &DEFAULT_WITHOUT_ACTION],
+        [&DEFAULT_WITHOUT_ACTION],
     )
     .await
     .unwrap();
-    assert_eq!(pending.verdict, "staged", "{:?}", pending.issues);
+    assert_eq!(pending.verdict, "converged", "{:?}", pending.issues);
     assert_eq!(pending.required_columns, expected);
+    assert!(pending.warnings.iter().any(|message| message.contains("legacy_value") && message.contains("23502")));
+    assert!(pending.issues.is_empty());
     let result: (Option<String>, String) = sqlx::query_as(
         "SELECT legacy_value,fresh_value
         FROM public.dbadmin_dataset_default_probe WHERE id=1",
@@ -246,7 +241,7 @@ async fn assert_existing_default_is_staged(pool: &PgPool, settings: &Settings) {
         settings,
         "test",
         false,
-        [&JOURNAL, &DEFAULT_WITH_REPAIR],
+        [&DEFAULT_WITH_REPAIR],
     )
     .await
     .unwrap();
@@ -269,7 +264,7 @@ async fn assert_existing_default_is_staged(pool: &PgPool, settings: &Settings) {
         settings,
         "test",
         false,
-        [&JOURNAL, &DEFAULT_WITH_REPAIR],
+        [&DEFAULT_WITH_REPAIR],
     )
     .await
     .unwrap();
@@ -283,57 +278,7 @@ async fn assert_existing_default_is_staged(pool: &PgPool, settings: &Settings) {
     .await
     .unwrap();
     assert_eq!(unchanged, state);
-    let receipt: (String, String, i32) =
-        sqlx::query_as("SELECT phase,status,attempts FROM public.dbadmin_actions WHERE key=$1")
-            .bind(DEFAULT_ACTION_KEY)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    assert_eq!(receipt, ("after_expand".into(), "applied".into(), 1));
-}
-
-async fn assert_latest(pool: &PgPool, result: &ResultSummary) {
-    let summary: serde_json::Value =
-        serde_json::from_str(&latest_summary(pool).await.unwrap().unwrap()).unwrap();
-    assert_eq!(summary["run_id"], result.run_id);
-    assert_eq!(summary["verdict"], result.verdict);
-    assert_eq!(summary["summary"]["issues"], result.issues.len());
-    assert!(summary["finished_at"].is_string());
-}
-
-// Exercise the journal boundary with more diagnostics than an operator can
-// retrieve. The summary still counts every issue, including omitted details.
-async fn assert_bounded_journal(pool: &PgPool, mut result: ResultSummary) {
-    let id = uuid::Uuid::new_v4();
-    result.run_id = id.to_string();
-    let message = "Synthetic diagnostic ".repeat(220);
-    for index in 0..101 {
-        result.issue(
-            "dataset",
-            Some(format!("synthetic.{index}")),
-            false,
-            &message,
-            DiagnosticPolicy::new(""),
-        );
-    }
-    let mut db = pool.acquire().await.unwrap();
-    let started: String = sqlx::query_scalar("SELECT clock_timestamp()::text")
-        .fetch_one(&mut *db)
-        .await
-        .unwrap();
-    persist_run(&mut db, id, &started, "fixture", "target", &result)
-        .await
-        .unwrap();
-    drop(db);
-    assert_latest(pool, &result).await;
-    let details: (i64, i32) = sqlx::query_as(
-        "SELECT count(*),max(char_length(message)) FROM public.dbadmin_issues WHERE run_id=$1",
-    )
-    .bind(id)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert_eq!(details, (100, 4_000));
+    assert!(replay.actions.iter().all(|a| a.key != DEFAULT_ACTION_KEY || a.status == "already_satisfied"));
 }
 
 #[tokio::test]
@@ -351,7 +296,7 @@ async fn degraded_dataset_resumes_without_rewriting_independent_rows() {
             &settings,
             "test",
             false,
-            [&JOURNAL, &RECOVERY, invalid],
+            [&RECOVERY, invalid],
         )
         .await
         else {
@@ -368,11 +313,10 @@ async fn degraded_dataset_resumes_without_rewriting_independent_rows() {
         INSERT INTO public.dbadmin_dataset_recovery_control VALUES (false);")
         .execute(&pool).await.unwrap();
 
-    let degraded = synchronize_modules(&pool, &settings, "test", false, [&JOURNAL, &RECOVERY])
+    let degraded = synchronize_modules(&pool, &settings, "test", false, [&RECOVERY])
         .await
         .unwrap();
     assert_eq!(degraded.verdict, "degraded", "{:?}", degraded.issues);
-    assert_latest(&pool, &degraded).await;
     let initial = rows(&pool).await;
     assert_eq!(
         (initial[0].1.as_str(), initial[1].1.as_str()),
@@ -394,28 +338,15 @@ async fn degraded_dataset_resumes_without_rewriting_independent_rows() {
             format!("{TABLE}.unattributed_value"),
         ]
     );
-    assert!(
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.dbadmin_issues
-        WHERE run_id=$1::text::uuid AND phase='dataset' AND object_name=$2 AND NOT fatal)"
-        )
-        .bind(&degraded.run_id)
-        .bind(OPTIONAL)
-        .fetch_one(&pool)
-        .await
-        .unwrap()
-    );
-
-    assert_bounded_journal(&pool, degraded).await;
+    assert!(degraded.issues.iter().any(|issue| issue.contains(OPTIONAL)));
     sqlx::query("UPDATE public.dbadmin_dataset_recovery_control SET ready=true")
         .execute(&pool)
         .await
         .unwrap();
-    let converged = synchronize_modules(&pool, &settings, "test", false, [&JOURNAL, &RECOVERY])
+    let converged = synchronize_modules(&pool, &settings, "test", false, [&RECOVERY])
         .await
         .unwrap();
     assert_eq!(converged.verdict, "converged", "{:?}", converged.issues);
-    assert_latest(&pool, &converged).await;
     assert!(converged.schema_changed && converged.required_columns.is_empty());
     let recovered = rows(&pool).await;
     assert_eq!(recovered[0], initial[0]);
@@ -426,7 +357,7 @@ async fn degraded_dataset_resumes_without_rewriting_independent_rows() {
     assert_eq!(recovered[1].2, "canonical");
     assert!(staged(&pool).await.is_empty());
 
-    let replay = synchronize_modules(&pool, &settings, "test", false, [&JOURNAL, &RECOVERY])
+    let replay = synchronize_modules(&pool, &settings, "test", false, [&RECOVERY])
         .await
         .unwrap();
     assert_eq!(replay.verdict, "converged", "{:?}", replay.issues);

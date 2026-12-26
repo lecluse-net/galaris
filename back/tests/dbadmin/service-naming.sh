@@ -2,9 +2,8 @@
 
 test_service_naming_upgrade() {
     local action=app.services.rename_domain
-    local checksum=service-identities-parameters-policies-v1
     local policy_action=app.services.retire_conversation_flag
-    local identity_before identity_after rejected upgraded repeated receipt rls_ddl connection_id preview journal
+    local identity_before identity_after rejected retained upgraded repeated rls_ddl connection_id preview
 
     preview=$(dbadmin synchronize --mode test --dry-run)
     [[ "$preview" == *'"verdict":"converged"'* ]]
@@ -135,11 +134,9 @@ SQL
         AND to_regclass('public.ix_connections_tool_id') IS NOT NULL
         AND EXISTS(SELECT FROM public.tools WHERE code='tool_admin' AND global_params ? 'tools.file_indexing_mode')")" = t
 
-    journal=$(database -c 'SELECT count(*) FROM public.dbadmin_runs')
     preview=$(dbadmin synchronize --mode test --dry-run)
     [[ "$preview" == *'"verdict":"converged"'* && "$preview" == *'"schema_changed":true'* &&
         "$preview" == *"\"schema_projections\":[\"$action\"]"* && "$preview" != *'"actions":'* ]]
-    test "$(database -c 'SELECT count(*) FROM public.dbadmin_runs')" = "$journal"
     test "$(database -c "SELECT to_regclass('public.tools') IS NOT NULL AND to_regclass('public.services') IS NULL
         AND EXISTS(SELECT FROM pg_constraint WHERE conrelid='public.connections'::regclass
             AND conname='connections_tool_id_fkey' AND confrelid='public.tools'::regclass)
@@ -168,7 +165,6 @@ SQL
         "$rejected" == *'requires SET on event_triggers'* ]]
     test "$(database -c 'SELECT NOT is_called FROM public.service_naming_ddl_calls')" = t
     test "$(database -c "SELECT current_setting('event_triggers')")" = on
-    test "$(database -c 'SELECT count(*) FROM public.dbadmin_runs')" = "$journal"
     database -c 'CREATE SCHEMA service_naming_ddl_control; DROP SCHEMA service_naming_ddl_control' >/dev/null
     test "$(database -c 'SELECT is_called FROM public.service_naming_ddl_calls')" = t
     database -c 'DROP EVENT TRIGGER service_naming_ddl_guard;
@@ -231,14 +227,9 @@ SQL
 
     rls_ddl=$(dbadmin ddl export public)
     [[ "$(dbadmin ddl diff - <<<"${rls_ddl/\"forced\": true/\"forced\": false}")" == *'NO FORCE ROW LEVEL SECURITY'* ]]
-    receipt=$(database -c "SELECT concat_ws('|',phase,checksum,status,attempts,finished_at IS NOT NULL)
-        FROM public.dbadmin_actions WHERE key='$action'")
-    test "$receipt" = "before_expand|$checksum|applied|1|t"
     repeated=$(dbadmin synchronize --mode test)
     [[ "$repeated" == *'"verdict":"converged"'* && "$repeated" == *'"schema_changed":false'* && "$repeated" != *"$action"* ]]
     test "$(service_naming_identity)" = "$identity_before"
-    test "$(database -c "SELECT concat_ws('|',phase,checksum,status,attempts,finished_at IS NOT NULL)
-        FROM public.dbadmin_actions WHERE key='$action'")" = "$receipt"
 
     database -c 'ALTER TABLE public.services ADD COLUMN conversation_enabled boolean NOT NULL DEFAULT true' >/dev/null
     if rejected=$(dbadmin synchronize --mode test 2>&1); then
@@ -269,11 +260,8 @@ WHERE code='service';
 CREATE SCHEMA protocol_service_naming;
 CREATE VIEW protocol_service_naming.legacy_policy AS SELECT code,conversation_enabled FROM public.services;
 SQL
-    if rejected=$(dbadmin synchronize --mode test 2>&1); then
-        echo 'DbAdmin unexpectedly accepted a dependent view on the old conversation flag.' >&2
-        return 1
-    fi
-    [[ "$rejected" == *'"verdict":"fatal"'* && "$rejected" == *'2BP01'* ]]
+    retained=$(dbadmin synchronize --mode test)
+    [[ "$retained" == *'"verdict":"converged"'* && "$retained" == *'legacy_policy'* ]]
     test "$(database -c "SELECT NOT conversation_enabled FROM protocol_service_naming.legacy_policy
         WHERE code='service'")" = t
     database <<'SQL' >/dev/null
@@ -281,12 +269,8 @@ DROP VIEW protocol_service_naming.legacy_policy;
 DROP SCHEMA protocol_service_naming;
 CREATE STATISTICS public.service_naming_legacy_stats (dependencies) ON id,conversation_enabled FROM public.services;
 SQL
-    if rejected=$(dbadmin synchronize --mode test 2>&1); then
-        echo 'DbAdmin unexpectedly accepted automatic removal of unmanaged statistics.' >&2
-        return 1
-    fi
-    [[ "$rejected" == *'"verdict":"fatal"'* && "$rejected" == *'an undeclared PostgreSQL object'* &&
-        "$rejected" == *'service_naming_legacy_stats'* ]]
+    retained=$(dbadmin synchronize --mode test)
+    [[ "$retained" == *'"verdict":"converged"'* && "$retained" == *'service_naming_legacy_stats'* ]]
     test "$(database -c "SELECT EXISTS(SELECT FROM pg_statistic_ext WHERE stxname='service_naming_legacy_stats')
         AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='public.services'::regclass
             AND attname='conversation_enabled' AND NOT attisdropped)")" = t

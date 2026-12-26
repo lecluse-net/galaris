@@ -255,9 +255,9 @@ sync_catalogue() {
     done
     [[ "${line:-}" == held ]]
     status=0
-    sync_catalogue > lock.log 2>&1 || status=$?
+    "${compose[@]}" run --rm --no-deps -T --pull never -e DBADMIN_COMMAND_TIMEOUT_SECONDS=1 back dbadmin synchronize --mode test > lock.log 2>&1 || status=$?
     test "$status" = 1
-    grep -q 'SQLSTATE 55P03' lock.log
+    grep -q 'SQLSTATE 57014' lock.log
     test -z "$("${compose[@]}" ps --all --quiet back frontend)"
     test "$(work_identity rust_test)" = "$identity"
     test "$(signing_key rust_test)" = "$key"

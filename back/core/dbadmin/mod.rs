@@ -16,11 +16,10 @@ pub mod model;
 mod model_objects_tests;
 #[cfg(test)]
 mod row_security_tests;
-pub mod models;
 pub mod module_actions;
 mod reference;
 pub(crate) use reference::build_reference;
-use reference::{journal_target, model_target};
+use reference::model_target;
 pub mod replication;
 pub mod roles;
 pub mod schema_projection;
@@ -127,21 +126,24 @@ pub struct ResultSummary {
     pub required_columns: Vec<String>,
     pub issues: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     actions: Vec<ActionReport>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     schema_projections: Vec<&'static str>,
     #[serde(skip)]
-    issue_records: Vec<Issue>,
-}
-
-struct Issue {
-    phase: &'static str,
-    object: Option<String>,
     fatal: bool,
-    message: String,
 }
 
 impl ResultSummary {
+    fn warn(&mut self, message: &str, diagnostics: DiagnosticPolicy<'_>) {
+        let message = diagnostics.sanitize(message);
+        if !self.warnings.contains(&message) {
+            tracing::warn!(run_id = %self.run_id, %message, "DbAdmin warning");
+            self.warnings.push(message);
+        }
+    }
+
     fn issue(&mut self, phase: &'static str, object: Option<String>, fatal: bool, message: &str, diagnostics: DiagnosticPolicy<'_>) {
         let message = diagnostics.sanitize(message);
         let object = object.map(|name| diagnostics.sanitize(&name));
@@ -149,21 +151,17 @@ impl ResultSummary {
             Some(object) => format!("{object}: {message}"),
             None => message.clone(),
         });
-        self.issue_records.push(Issue {
-            phase,
-            object,
-            fatal,
-            message,
-        });
+        self.fatal |= fatal;
+        tracing::error!(run_id = %self.run_id, phase, ?object, issue = %message, "DbAdmin synchronization issue");
     }
 
     fn has_fatal(&self) -> bool {
-        self.issue_records.iter().any(|issue| issue.fatal)
+        self.fatal
     }
 }
 
 struct Catalogue {
-    prepare_web_push: bool,
+    full_sync: bool,
     models: Vec<&'static Model>,
     enums: Vec<&'static Enum>,
     objects: Vec<ModuleObject>,
@@ -275,7 +273,6 @@ fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catal
         }
         for &action in module.actions {
             if action.key.is_empty()
-                || action.checksum.is_empty()
                 || actions.insert(action.key, action).is_some()
             {
                 return Err(DbAdminError::Plan(format!(
@@ -318,7 +315,7 @@ fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catal
     let datasets = DatasetSchedule::prepare(datasets, &models)?;
     let reconcilers = module_actions::ordered_reconcilers(reconcilers, datasets.keys())?;
     Ok(Catalogue {
-        prepare_web_push: false,
+        full_sync: false,
         models,
         enums,
         objects,
@@ -342,7 +339,6 @@ async fn model_ddl_from(
 ) -> Result<ddl::Ddl, DbAdminError> {
     let mut transaction = connection.begin().await?;
     driver::postgresql::triggers::protect_simulated_ddl(&mut transaction).await?;
-    reference::verify_integrity()?;
     prepare_extensions(&mut transaction).await?;
     let mut target = model_target(&mut transaction, catalogue, &StagedColumns::new()).await?;
     target.objects.extend(
@@ -364,24 +360,17 @@ async fn model_ddl_from(
 pub(crate) async fn verify_online(pool: &PgPool) -> Result<(), DbAdminError> {
     let catalogue = catalogue(ACTIVE)?;
     let owned = catalogue.models.iter().map(|model| model.table).collect();
-    let mut tx = pool.begin().await?;
+    // Acquire the session lock before taking the snapshot, so a writer
+    // we waited for is visible throughout the read-only verification.
+    let mut db = pool.acquire().await?.detach();
+    lock_session(&mut db, 0).await?;
+    let mut tx = db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx).await?;
-    sqlx::query("SET LOCAL lock_timeout = '500ms'").execute(&mut *tx).await?;
-    let available: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-        .bind(LOCK_KEY).fetch_one(&mut *tx).await?;
-    if !available {
-        return Err(DbAdminError::Message("DbAdmin is busy, retry the online update later"));
-    }
-    let converged = sqlx::query_scalar::<_, bool>(
-        "SELECT verdict='converged' FROM dbadmin_runs ORDER BY started_at DESC, id DESC LIMIT 1",
-    ).fetch_optional(&mut *tx).await?;
-    if converged != Some(true) {
-        return Err(DbAdminError::Message("Online update requires a converged installation"));
-    }
-    reference::verify_integrity()?;
-    let target = model_target(&mut tx, &catalogue, &StagedColumns::new()).await?;
-    module_plan(&mut tx, &target, &owned, &catalogue.enums, None)
+    let live = public_schema(&mut tx).await?;
+    let staged = staged_columns(&catalogue.models, &live);
+    let target = model_target(&mut tx, &catalogue, &staged).await?;
+    ddl::Plan::module(&mut tx, live, &target, &owned, &catalogue.enums, None)
         .await?.check_model_convergence()?;
     tx.rollback().await?;
     Ok(())
@@ -394,7 +383,7 @@ pub async fn synchronize(
     dry_run: bool,
 ) -> Result<ResultSummary, DbAdminError> {
     let mut catalogue = catalogue(ACTIVE)?;
-    catalogue.prepare_web_push = true;
+    catalogue.full_sync = true;
     synchronize_catalogue(pool, settings, mode, dry_run, &catalogue).await
 }
 
@@ -429,6 +418,15 @@ fn model_source(catalogue: &Catalogue) -> String {
     canonical
 }
 
+async fn lock_session(connection: &mut PgConnection, timeout_ms: u128) -> Result<(), DbAdminError> {
+    // Both callers detach the connection, so these settings cannot leak.
+    sqlx::query("SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', '0', false)")
+        .bind(format!("{timeout_ms}ms")).execute(&mut *connection).await?;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(LOCK_KEY).execute(connection).await?;
+    Ok(())
+}
+
 async fn synchronize_catalogue(
     pool: &PgPool,
     settings: &Settings,
@@ -437,7 +435,6 @@ async fn synchronize_catalogue(
     catalogue: &Catalogue,
 ) -> Result<ResultSummary, DbAdminError> {
     let diagnostics = DiagnosticPolicy::new(&settings.database.password);
-    let canonical = model_source(catalogue);
     let encryption = if dry_run {
         None
     } else {
@@ -452,13 +449,7 @@ async fn synchronize_catalogue(
     // Both implementations take the same PostgreSQL session lock. Detaching makes
     // dropping the connection release this lock even when a run is cancelled.
     let mut connection = pool.acquire().await?.detach();
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(LOCK_KEY)
-        .execute(&mut connection)
-        .await?;
-    let started: String = sqlx::query_scalar("SELECT clock_timestamp()::text")
-        .fetch_one(&mut connection)
-        .await?;
+    lock_session(&mut connection, settings.dbadmin_timeout.as_millis()).await?;
     let run_id = Uuid::new_v4();
     let mut result = ResultSummary {
         run_id: run_id.to_string(),
@@ -467,9 +458,10 @@ async fn synchronize_catalogue(
         schema_changed: false,
         required_columns: Vec::new(),
         issues: Vec::new(),
+        warnings: Vec::new(),
         actions: Vec::new(),
         schema_projections: Vec::new(),
-        issue_records: Vec::new(),
+        fatal: false,
     };
     let outcome = converge(
         pool,
@@ -484,65 +476,14 @@ async fn synchronize_catalogue(
         result.verdict = "fatal";
         result.issue("orchestrator", None, true, &error.to_string(), diagnostics);
     }
-    for issue in &result.issues {
-        tracing::error!(%run_id, %issue, "DbAdmin synchronization failed");
-    }
     if !dry_run {
-        let scope = catalogue
-            .models
-            .iter()
-            .map(|model| model.table.to_owned())
-            .chain(catalogue.objects.iter().map(|object| {
-                format!("{}: {}", object.module, object.definition.identity())
-            }))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if let Err(error) = persist_run(
-            &mut connection,
-            run_id,
-            &started,
-            &scope,
-            &canonical,
-            &result,
-        )
-        .await
-        {
-            let issue = diagnostics.sanitize(&format!(
-                "Could not persist DbAdmin journal: {}",
-                DbAdminError::from(error)
-            ));
-            tracing::error!(%run_id, %issue);
-            result.issue("journal", None, true, &issue, diagnostics);
-            result.verdict = "fatal";
+        if result.verdict == "converged" {
+            tracing::info!(%run_id, "DbAdmin synchronization succeeded");
+        } else {
+            tracing::error!(%run_id, verdict = result.verdict, "DbAdmin synchronization incomplete");
         }
     }
     Ok(result)
-}
-
-async fn persist_run(
-    connection: &mut PgConnection,
-    run_id: Uuid,
-    started: &str,
-    scope: &str,
-    canonical: &str,
-    result: &ResultSummary,
-) -> Result<(), sqlx::Error> {
-    let summary = serde_json::json!({
-        "verdict": result.verdict, "issues": result.issues.len(),
-        "fatal_issues": result.issue_records.iter().filter(|issue| issue.fatal).count(),
-        "actions": result.actions.len(), "action_results": result.actions,
-        "required_columns_remaining": result.required_columns, "schema_changed": result.schema_changed,
-    });
-    let mut transaction = connection.begin().await?;
-    sqlx::query("INSERT INTO dbadmin_runs (id, mode, verdict, scope_fingerprint, target_fingerprint, started_at, finished_at, summary) VALUES ($1, $2, $3, $4, $5, $6::text::timestamptz, clock_timestamp(), $7::text::jsonb)")
-        .bind(run_id).bind(result.mode).bind(result.verdict).bind(fingerprint(scope)).bind(fingerprint(canonical))
-        .bind(started).bind(summary.to_string()).execute(&mut *transaction).await?;
-    for issue in result.issue_records.iter().take(100) {
-        sqlx::query("INSERT INTO dbadmin_issues(run_id, phase, object_name, fatal, message) VALUES ($1, $2, $3, $4, $5)")
-            .bind(run_id).bind(issue.phase).bind(&issue.object).bind(issue.fatal).bind(&issue.message)
-            .execute(&mut *transaction).await?;
-    }
-    transaction.commit().await
 }
 
 async fn converge(
@@ -559,24 +500,55 @@ async fn converge(
     let mut transaction = connection.begin().await?;
     let connection = &mut *transaction;
     ddl::use_standard_array_literals(connection).await?;
-    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-        .bind(format!("{}ms", settings.dbadmin_timeout.as_millis()))
-        .execute(&mut *connection)
-        .await?;
     if let Some(encryption) = encryption {
         params::verify_existing_key(connection, encryption).await?;
     } else {
         driver::postgresql::triggers::protect_simulated_ddl(connection).await?;
     }
-    reference::verify_integrity()?;
     prepare_extensions(connection).await?;
+    if catalogue.full_sync {
+        // Only a full synchronization owns the legacy infrastructure.
+        // List the archive tables together so internal foreign keys are fine.
+        // RESTRICT prevents cascading into unrelated user objects.
+        let obsolete: Vec<String> = sqlx::query_scalar(
+            "SELECT format('%I.%I', n.nspname, c.relname)
+             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+             WHERE c.relkind IN ('r','p','f') AND (n.nspname='galaris_migration'
+                OR (n.nspname='public' AND c.relname IN
+                    ('dbadmin_runs','dbadmin_issues','dbadmin_actions','dbadmin_action_revisions')))
+             ORDER BY 1",
+        ).fetch_all(&mut *connection).await?;
+        let archive: bool = sqlx::query_scalar("SELECT to_regnamespace('galaris_migration') IS NOT NULL")
+            .fetch_one(&mut *connection).await?;
+        result.schema_changed |= archive || !obsolete.is_empty();
+        if encryption.is_some() && result.schema_changed {
+            let mut cleanup = connection.begin().await?;
+            let dropped: Result<(), sqlx::Error> = async {
+                if !obsolete.is_empty() {
+                    sqlx::query(&format!("DROP TABLE {} RESTRICT", obsolete.join(", ")))
+                        .execute(&mut *cleanup).await?;
+                }
+                if archive {
+                    sqlx::query("DROP SCHEMA galaris_migration RESTRICT").execute(&mut *cleanup).await?;
+                }
+                Ok(())
+            }.await;
+            if let Err(error) = dropped {
+                cleanup.rollback().await?;
+                result.schema_changed = false;
+                result.warn(&format!("Legacy cleanup deferred: {}", DbAdminError::from(error)), diagnostics);
+            } else {
+                cleanup.commit().await?;
+            }
+        }
+    }
     let live = public_schema(connection).await?;
     let staged = staged_columns(models, &live);
     result.required_columns = required_columns(&staged);
     let mut owned: BTreeSet<_> = registry_tables.into_iter().collect();
     let target = model_target(connection, catalogue, &staged).await?;
     let delta = TransitionSet::new(&live, &target, &staged);
-    let schedule = Schedule::prepare(connection, &catalogue.actions, &delta, result, diagnostics, encryption.is_some()).await?;
+    let schedule = Schedule::prepare(&catalogue.actions, &delta, result, diagnostics)?;
     if encryption.is_none()
         && schedule
             .before_expand_keys()
@@ -596,28 +568,6 @@ async fn converge(
         transaction.rollback().await?;
         return Ok(());
     };
-    if !result.issues.is_empty() {
-        // An unknown optional obligation still prevents model changes that
-        // could retire data it needs. Keep its original journal intact.
-        transaction.rollback().await?;
-        result.verdict = "degraded";
-        return Ok(());
-    }
-
-    if !schedule.is_empty() {
-        if models::JOURNAL
-            .iter()
-            .any(|entry| !live.tables.contains_key(entry.table))
-        {
-            let journal = journal_target()?;
-            let journal_tables = models::JOURNAL.iter().map(|entry| entry.table).collect();
-            let (_, prepare) =
-                plan_expansion(connection, live.clone(), &journal, &journal_tables, &[], &Contractions::default()).await?;
-            result.schema_changed |= !prepare.is_empty();
-            prepare.apply(connection).await?;
-        }
-        schedule.stage(connection).await?;
-    }
     ddl::search_path(connection, "public").await?;
     let ready = schedule
         .run(connection, Phase::BeforeExpand, &delta, result, diagnostics)
@@ -628,7 +578,11 @@ async fn converge(
         // it refers to must survive until the postcondition is satisfied.
         result.schema_changed |= public_schema(connection).await? != live;
         crate::core::store::commit(transaction, pool, &[]).await?;
-        result.verdict = "degraded";
+        result.verdict = if result.actions.iter().any(|a| a.status == "deferred") {
+            "staged"
+        } else {
+            "degraded"
+        };
         return Ok(());
     }
 
@@ -637,13 +591,10 @@ async fn converge(
     if schedule.has_phase(Phase::BeforeExpand) {
         result.schema_changed |= prepared != live;
     }
-    let (expansion, plan) =
+    let (_, plan) =
         plan_expansion(connection, prepared, &target, &owned, &catalogue.enums, contractions).await?;
     result.schema_changed |= !plan.is_empty();
     plan.apply(connection).await?;
-    module_plan(connection, &expansion, &owned, &catalogue.enums, None)
-        .await?
-        .check_model_convergence()?;
     ddl::search_path(connection, "public").await?;
     schedule
         .run(connection, Phase::AfterExpand, &delta, result, diagnostics)
@@ -658,89 +609,83 @@ async fn converge(
         .await?;
     check_action_failures(result)?;
 
-    let mut remaining = StagedColumns::new();
-    for (table, column) in &staged {
-        let query = format!(
-            "SELECT EXISTS (SELECT FROM public.{} WHERE {} IS NULL)",
-            ddl::ident(table),
-            ddl::ident(column)
-        );
-        if sqlx::query_scalar(&query)
-            .fetch_one(&mut *connection)
-            .await?
+    // Tighten each column independently. PostgreSQL checks every row while
+    // holding the DDL lock, including writes concurrent with the backfill.
+    let mut remaining = staged.clone();
+    for entry @ (table, column) in &staged {
+        if !result.issues.is_empty()
+            && !datasets.backfilled.contains(&(table.as_str(), column.as_str()))
         {
-            remaining.insert((table.clone(), column.clone()));
+            continue;
+        }
+        let mut attempt = connection.begin().await?;
+        let statement = format!(
+            "ALTER TABLE ONLY {} ALTER COLUMN {} SET NOT NULL",
+            ddl::qualified("public", table), ddl::ident(column),
+        );
+        match sqlx::query(&statement).execute(&mut *attempt).await {
+            Ok(_) => {
+                attempt.commit().await?;
+                remaining.remove(entry);
+                result.schema_changed = true;
+            }
+            Err(error) => {
+                attempt.rollback().await?;
+                let failure = DbAdminError::from(error);
+                result.warn(&format!(
+                    "Leaving public.{table}.{column} nullable. SET NOT NULL failed: {failure}. Will retry on synchronization."
+                ), diagnostics);
+            }
         }
     }
+    result.required_columns = required_columns(&remaining);
     if result.issues.is_empty() {
-        let contract = !contractions.is_empty() && remaining.is_empty();
-        if contract || remaining != staged {
-            let mut target = model_target(connection, catalogue, &remaining).await?;
-            if contract {
-                ddl::search_path(connection, "public").await?;
-                schedule.verify_contractions(connection, &delta).await?;
-                contractions.protect_dependents(connection).await?;
+        let mut canonical = target.clone();
+        for (table, name) in staged.difference(&remaining) {
+            if let Some(column) = canonical.tables.get_mut(table)
+                .and_then(|table| table.columns.iter_mut().find(|column| column.name == *name))
+            {
+                column.nullable = false;
             }
-            let current = public_schema(connection).await?;
-            if !contract && !contractions.is_empty() {
-                target = contractions.expansion(&current, &target)?;
-            }
-            let finish = ddl::Plan::module(
-                connection,
-                current,
-                &target,
-                &owned,
-                &catalogue.enums,
-                contract.then_some(contractions),
-            )
-            .await?;
-            result.schema_changed |= !finish.is_empty();
-            finish.apply(connection).await?;
-            module_plan(connection, &target, &owned, &catalogue.enums, None)
-                .await?
-                .check_model_convergence()?;
         }
-        result.required_columns = required_columns(&remaining);
-        if remaining.is_empty() {
-            if schedule.has_phase(Phase::AfterContract) {
-                ddl::search_path(connection, "public").await?;
-                schedule
-                    .run(connection, Phase::AfterContract, &delta, result, diagnostics)
-                    .await?;
-                check_action_failures(result)?;
-            }
-            // An action or dataset can change managed DDL after the expansion
-            // check, even on a run that did not have to contract anything.
-            let canonical = if staged.is_empty() {
-                target
+        let mut retired = true;
+        if !contractions.is_empty() {
+            ddl::search_path(connection, "public").await?;
+            schedule.verify_contractions(connection, &delta).await?;
+            let blockers = contractions.retirement_blockers(connection).await?;
+            if blockers.is_empty() {
+                let finish = module_plan(connection, &canonical, &owned, &catalogue.enums, Some(contractions)).await?;
+                result.schema_changed |= !finish.is_empty();
+                finish.apply(connection).await?;
             } else {
-                model_target(connection, catalogue, &remaining).await?
-            };
-            module_plan(connection, &canonical, &owned, &catalogue.enums, None)
-                .await?
-                .check_model_convergence()?;
-        }
-    } else {
-        // A non-fatal contribution may have left semantic work undone even
-        // where historical values are non-NULL. Tighten only columns whose
-        // declared producer completed and whose rows are all filled. Do not
-        // plan other DDL, run after-contract hooks or retire source objects.
-        let mut pending = staged.clone();
-        for entry @ (table, column) in staged.difference(&remaining) {
-            if !datasets.backfilled.contains(&(table.as_str(), column.as_str())) {
-                continue;
+                // Keep the entire transfer source together. A future sync can
+                // retire it once the local dependency is gone.
+                retired = false;
+                owned.retain(|name| !contractions.table(name));
+                result.warn(&format!("Retained migration sources: {}", blockers.join(", ")), diagnostics);
             }
-            sqlx::query(&format!(
-                "ALTER TABLE ONLY {} ALTER COLUMN {} SET NOT NULL",
-                ddl::qualified("public", table), ddl::ident(column),
-            )).execute(&mut *connection).await?;
-            pending.remove(entry);
-            result.schema_changed = true;
         }
-        result.required_columns = required_columns(&pending);
+        if retired && schedule.has_phase(Phase::AfterContract) {
+            ddl::search_path(connection, "public").await?;
+            schedule
+                .run(connection, Phase::AfterContract, &delta, result, diagnostics)
+                .await?;
+            check_action_failures(result)?;
+        }
+        // A callback can have changed managed DDL. Repair it without replaying
+        // callbacks or data writes. Never loop on a trigger that undoes DDL.
+        let repair = module_plan(connection, &canonical, &owned, &catalogue.enums, None).await?;
+        if !repair.is_empty() {
+            repair.apply(connection).await?;
+            result.schema_changed = true;
+            let residual = module_plan(connection, &canonical, &owned, &catalogue.enums, None).await?;
+            if let Err(error) = residual.check_model_convergence() {
+                result.warn(&error.to_string(), diagnostics);
+            }
+        }
     }
-    let verdict = verdict(result, &remaining);
-    if catalogue.prepare_web_push && verdict == "converged" {
+    let verdict = verdict(result);
+    if catalogue.full_sync && verdict == "converged" {
         params::web_push::prepare_startup(connection, encryption)
             .await
             .map_err(|error| DbAdminError::Plan(format!("Web Push startup: {error}")))?;
@@ -761,14 +706,8 @@ fn check_action_failures(result: &ResultSummary) -> Result<(), DbAdminError> {
     Ok(())
 }
 
-fn verdict(result: &ResultSummary, remaining: &StagedColumns) -> &'static str {
-    if !result.issues.is_empty() {
-        "degraded"
-    } else if remaining.is_empty() {
-        "converged"
-    } else {
-        "staged"
-    }
+fn verdict(result: &ResultSummary) -> &'static str {
+    if result.issues.is_empty() { "converged" } else { "degraded" }
 }
 
 async fn preview(
@@ -798,7 +737,7 @@ async fn preview(
     result.required_columns = required_columns(&staged);
     let target = model_target(&mut simulated, catalogue, &staged).await?;
     let delta = TransitionSet::new(&live, &target, &staged);
-    let projected = Schedule::prepare(&mut simulated, &catalogue.actions, &delta, result, diagnostics, false).await?;
+    let projected = Schedule::prepare(&catalogue.actions, &delta, result, diagnostics)?;
     let contractions = projected.contractions();
     owned.extend(contractions.retired_tables());
     let live = reconcile_serial_sequence_names(&mut simulated, live, &target, contractions, result).await?;
@@ -824,7 +763,8 @@ fn finish_preview(
     if !plan.blockers.is_empty() {
         return Err(DbAdminError::Plan(plan.blockers.join("\n")));
     }
-    result.verdict = verdict(result, staged);
+    result.required_columns = required_columns(staged);
+    result.verdict = verdict(result);
     Ok(())
 }
 
@@ -942,7 +882,6 @@ async fn compile_models(
     sqlx::query("SET LOCAL default_tablespace = ''")
         .execute(&mut *transaction)
         .await?;
-    #[cfg(test)]
     if schema != "public" {
         sqlx::query(&format!("CREATE SCHEMA {}", ddl::ident(schema)))
             .execute(&mut *transaction)
@@ -1118,14 +1057,6 @@ async fn prepare_extensions(connection: &mut PgConnection) -> Result<(), DbAdmin
         .await?;
     }
     Ok(())
-}
-
-pub async fn latest_summary(pool: &PgPool) -> Result<Option<String>, DbAdminError> {
-    Ok(sqlx::query_scalar(
-        "SELECT jsonb_build_object('run_id', id, 'mode', mode, 'verdict', verdict, 'started_at', started_at, 'finished_at', finished_at, 'summary', summary)::text FROM dbadmin_runs ORDER BY started_at DESC, id DESC LIMIT 1",
-    )
-    .fetch_optional(pool)
-    .await?)
 }
 
 fn fingerprint(value: &str) -> String {

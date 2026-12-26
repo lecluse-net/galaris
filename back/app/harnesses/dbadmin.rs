@@ -29,9 +29,6 @@ async fn retire_assignments(db: &mut PgConnection) -> Result<(), DbAdminError> {
 pub(super) static ARCHIVE_HERMES: ModuleAction = ModuleAction {
     key: "app.harnesses.archive_hermes",
     phase: Phase::AfterExpand,
-    checksum: "copy-legacy-rows-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: HERMES_CONTRACTIONS,
     requires_schema: &[],

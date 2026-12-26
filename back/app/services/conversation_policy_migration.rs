@@ -8,9 +8,6 @@ use crate::core::dbadmin::{
 pub(super) const RETIRE_CONVERSATION_FLAG: ModuleAction = ModuleAction {
     key: "app.services.retire_conversation_flag",
     phase: Phase::AfterExpand,
-    checksum: "explicit-conversation-tool-policy-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[Contraction::RenamedColumn {
         from_table: "tools",

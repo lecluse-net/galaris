@@ -1,19 +1,10 @@
 # Run after the first Rust synchronization in the PostgreSQL test harness.
 
 mail_snapshot_key=bridge.mail.backfill_outbound_agent_snapshots
-mail_snapshot_checksum=agent-id-and-display-label-from-connection-v1
-mail_snapshot_journal() {
-    database -c "SELECT concat_ws('|',phase,checksum,status,attempts) FROM public.dbadmin_actions
-        WHERE key='$mail_snapshot_key'"
-}
-test -z "$(mail_snapshot_journal)"
 database -c 'ALTER TABLE public.mail_outbound_deliveries DROP COLUMN agent_id' >/dev/null
 mail_snapshot_empty=$(dbadmin synchronize --mode test)
 [[ "$mail_snapshot_empty" == *'"verdict":"converged"'* &&
    "$mail_snapshot_empty" == *"\"key\":\"$mail_snapshot_key\",\"phase\":\"after_expand\",\"status\":\"already_satisfied\""* ]]
-test "$(mail_snapshot_journal)" = "after_expand|$mail_snapshot_checksum|already_satisfied|0"
-test "$(database -c "SELECT required FROM public.dbadmin_action_revisions
-    WHERE action_key='$mail_snapshot_key' AND checksum='$mail_snapshot_checksum'")" = t
 
 database <<'SQL' >/dev/null
 WITH fixture_user AS (
@@ -64,7 +55,6 @@ test "$(database -c "SELECT count(*) FROM information_schema.columns WHERE
 mail_snapshot_run=$(dbadmin synchronize --mode test)
 [[ "$mail_snapshot_run" == *'"verdict":"converged"'* &&
    "$mail_snapshot_run" == *"\"key\":\"$mail_snapshot_key\",\"phase\":\"after_expand\",\"status\":\"applied\""* ]]
-test "$(mail_snapshot_journal)" = "after_expand|$mail_snapshot_checksum|applied|1"
 
 mail_snapshot_rows() {
     database -c "SELECT delivery.idempotency_key, coalesce(agent.code,'-'), delivery.agent_label,
@@ -80,8 +70,7 @@ mail_snapshot_run=$(dbadmin synchronize --mode test)
 # Other modules can report a satisfied postcondition without running a handler.
 [[ "$mail_snapshot_run" == *'"verdict":"converged"'* && "$mail_snapshot_run" == *'"schema_changed":false'* &&
    "$mail_snapshot_run" != *'"status":"applied"'* &&
-   "$mail_snapshot_run" != *"\"key\":\"$mail_snapshot_key\""* ]]
-test "$(mail_snapshot_journal)" = "after_expand|$mail_snapshot_checksum|applied|1"
+   "$mail_snapshot_run" == *"\"key\":\"$mail_snapshot_key\""* ]]
 test "$(mail_snapshot_rows)" = "$mail_snapshot_expected"
 
 database <<'SQL' >/dev/null
@@ -89,15 +78,12 @@ UPDATE public.mail_outbound_deliveries
 SET agent_id=(SELECT id FROM public.agents WHERE code='mail-action-historical')
 WHERE idempotency_key='mail-action-historic-label';
 UPDATE public.mail_outbound_deliveries SET agent_id=NULL WHERE idempotency_key='mail-action-legacy';
-UPDATE public.dbadmin_actions SET status='deferred', finished_at=NULL
-WHERE key='bridge.mail.backfill_outbound_agent_snapshots';
 SQL
 mail_snapshot_historical_xmin=$(database -c "SELECT xmin FROM public.mail_outbound_deliveries
     WHERE idempotency_key='mail-action-historic-label'")
 mail_snapshot_run=$(dbadmin synchronize --mode test)
 [[ "$mail_snapshot_run" == *'"verdict":"converged"'* && "$mail_snapshot_run" == *'"schema_changed":false'* &&
    "$mail_snapshot_run" == *"\"key\":\"$mail_snapshot_key\",\"phase\":\"after_expand\",\"status\":\"applied\""* ]]
-test "$(mail_snapshot_journal)" = "after_expand|$mail_snapshot_checksum|applied|2"
 test "$(mail_snapshot_rows)" = "${mail_snapshot_expected/historic-label|mail-action-source/historic-label|mail-action-historical}"
 test "$(database -c "SELECT xmin FROM public.mail_outbound_deliveries
     WHERE idempotency_key='mail-action-historic-label'")" = "$mail_snapshot_historical_xmin"
@@ -113,4 +99,4 @@ DELETE FROM public.agents WHERE code IN ('mail-action-source','mail-action-histo
 DELETE FROM public.titles WHERE label='Mail action fixture';
 DELETE FROM public.users WHERE email='mail-action-owner@example.invalid';
 SQL
-echo 'Mail module action backfilled connected legacy deliveries, preserved historical snapshots and resumed the stored checksum.'
+echo 'Mail module action backfilled connected legacy deliveries, preserved historical snapshots and repaired a missing snapshot without a schema change.'

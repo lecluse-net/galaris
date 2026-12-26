@@ -18,9 +18,6 @@ pub(super) const LEGACY_UNIQUE: RetireUnique = RetireUnique {
 pub(super) const MIGRATE_SINGLETON_UNIQUENESS: ModuleAction = ModuleAction {
     key: "app.connection.singleton_uniqueness",
     phase: Phase::BeforeExpand,
-    checksum: "connection-singleton-uniqueness-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[Requirement {

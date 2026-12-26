@@ -7,11 +7,8 @@ use crate::core::dbadmin::{
 
 const GLOBAL: &str = "uq_llm_provider_catalog_code";
 const OWNER: &str = "uq_llm_provider_chatgpt_owner";
+#[cfg(test)]
 const LEGACY: &str = "(catalog_code) WHERE (deleted_at IS NULL)";
-const PREVIOUS_GLOBAL: &str =
-    "(catalog_code) WHERE ((deleted_at IS NULL) AND ((catalog_code)::text <> 'openai-codex'::text))";
-const PREVIOUS_OWNER: &str =
-    "(user_id) WHERE ((deleted_at IS NULL) AND ((catalog_code)::text = 'openai-codex'::text))";
 // Preview and expansion run before the data rename. Enforce one account
 // per owner across both spellings while the old rows are still present.
 const GLOBAL_TARGET: &str =
@@ -24,8 +21,6 @@ pub(super) const PERSONAL_INDEXES: SplitUniqueIndex = SplitUniqueIndex {
     table: "llm_providers",
     original: GLOBAL,
     additional: OWNER,
-    legacy: LEGACY,
-    previous_pair: (PREVIOUS_GLOBAL, PREVIOUS_OWNER),
     replacement: GLOBAL_TARGET,
     complement: OWNER_TARGET,
     unexpected: UNEXPECTED,
@@ -34,9 +29,6 @@ pub(super) const PERSONAL_INDEXES: SplitUniqueIndex = SplitUniqueIndex {
 pub(super) const PERSONAL_CHATGPT_UNIQUENESS: ModuleAction = ModuleAction {
     key: "app.llm.coexist_provider_catalog_index",
     phase: Phase::BeforeExpand,
-    checksum: "coexist-personal-chatgpt-provider-index-v2",
-    compatible_checksums: &["coexist-personal-codex-provider-index-v1"],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[Requirement {
@@ -59,9 +51,6 @@ pub(super) const PERSONAL_CHATGPT_UNIQUENESS: ModuleAction = ModuleAction {
 pub(super) const RENAME_CHATGPT: ModuleAction = ModuleAction {
     key: "app.llm.rename_chatgpt_provider",
     phase: Phase::AfterExpand,
-    checksum: "openai-chatgpt-catalogue-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[
@@ -89,7 +78,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_original_partial_index_is_recognized_for_replacement() {
+    fn index_comparison_checks_the_table_columns_and_predicate() {
         let legacy = format!("CREATE UNIQUE INDEX {GLOBAL} ON public.llm_providers USING btree {LEGACY}");
         assert!(PERSONAL_INDEXES.matches_definition(&legacy, GLOBAL, LEGACY));
         assert!(!PERSONAL_INDEXES.matches_definition(&legacy, GLOBAL, GLOBAL_TARGET));

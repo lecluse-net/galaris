@@ -103,13 +103,13 @@ async fn postgres_memory_contact_forget_purges_only_committed_owned_legacy_resou
     let owned = Uuid::new_v4();
     let historical = Uuid::new_v4();
     let shared = Uuid::new_v4();
-    let archived = Uuid::new_v4();
+    let unreferenced = Uuid::new_v4();
     let symlinked = Uuid::new_v4();
     let unrelated = Uuid::new_v4();
     for (index, (current, older)) in [
         (owned, Some(historical)),
         (shared, None),
-        (archived, None),
+        (unreferenced, None),
         (symlinked, None),
     ]
     .into_iter()
@@ -119,33 +119,12 @@ async fn postgres_memory_contact_forget_purges_only_committed_owned_legacy_resou
         seal(&mut tx, agent, contact, item, &format!("fixture:{index}")).await?;
     }
     let survivor = locator(&mut tx, agent, owner, unrelated, Some(shared)).await?;
-    sqlx::query("CREATE SCHEMA IF NOT EXISTS galaris_migration")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS galaris_migration.memory_text_contents (
-          table_name text NOT NULL,row_key uuid NOT NULL,resource_ref text NOT NULL,
-          content text NOT NULL,sha256 text NOT NULL,size_bytes bigint NOT NULL,
-          created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(table_name,row_key))",
-    )
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO galaris_migration.memory_text_contents
-          (table_name,row_key,resource_ref,content,sha256,size_bytes)
-         VALUES('memory_revisions',$1,$2,'Synthetic archive',$3,17)",
-    )
-    .bind(archived)
-    .bind(archived.to_string())
-    .bind(digest("Synthetic archive"))
-    .execute(&mut *tx)
-    .await?;
     tx.commit().await?;
     for id in [
         owned,
         historical,
         shared,
-        archived,
+        unreferenced,
         unrelated,
         contact_bytes,
     ] {
@@ -203,7 +182,9 @@ async fn postgres_memory_contact_forget_purges_only_committed_owned_legacy_resou
         process_legacy_cleanup(&pool, root, Some(job_for(historical))).await?,
         LegacyCleanup::Idle,
     );
-    for id in [shared, archived] {
+    assert_eq!(process_legacy_cleanup(&pool, root, Some(job_for(unreferenced))).await?, LegacyCleanup::Removed);
+    {
+        let id = shared;
         assert_eq!(
             process_legacy_cleanup(&pool, root, Some(job_for(id))).await?,
             LegacyCleanup::Retained,

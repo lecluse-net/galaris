@@ -98,6 +98,13 @@ data protections.
 - DbAdmin works from the actual PostgreSQL state and the target database model.
   Never gate an update on source code or file fingerprints, or on an allowlist
   of prior builds. Preserve service availability during online updates.
+  DbAdmin updates are unattended and idempotent. Never ask an operator how to
+  reconcile the schema. Preserve local additions, repair managed definitions
+  when possible and warn if a column must remain nullable. Use the live schema
+  and data to resume work. Never persist DbAdmin state in PostgreSQL or
+  recreate the retired galaris_migration schema. Keep handoffs in memory
+  within the transaction and report outcomes in logs. Protect source data
+  until a transfer is proven.
 - Follow the [installation and upgrade rules](.agents/skills/general/references/installation.md)
   when changing those operations. Never use `make uninstall FORCE` for diagnosis.
 

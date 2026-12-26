@@ -31,23 +31,13 @@ revision. Search indexes remain projections; they never supply the read payload.
 The DbAdmin reconciler `app.memory.live_contacts` removes previous copies without
 changing identities or linked memories.
 
-## Migration without deleting sources
+## Upgrading older installations
 
-`app.memory.content_migration` registers the DbAdmin action
-`app.memory.inline_text_contents`, triggered by the new columns. Stop old writers
-before the initial switch; `make update` applies the changes before starting the API.
-Do not transfer while an old backend is still writing.
-
-The migration processes batches of 100 rows and verifies SHA-256 and exact UTF-8 bytes.
-It compares SQL values with an immutable backup in
-`galaris_migration.memory_text_contents`. A missing source, changed hash, invalid text
-or NUL character stops the transfer without deleting its source. Errors roll back;
-replay preserves the backup and never replaces content legitimately changed later.
-
-This migration deletes no files from `/data/memory`. Archived resources and legacy
-Dataset sources remain available. Back up PostgreSQL **with `galaris_migration`** and
-retained source files until their removal is explicitly decided. Attachments remain
-in their existing file storage; external providers are neither downloaded nor rewritten.
+Back up the complete database and volumes together before upgrading.
+Synchronization removes the `galaris_migration` schema, including historical
+text copies. Current content and revisions remain in application tables.
+Source files under `/data/memory` stay on disk. Forget operations check live
+references to protect shared files.
 
 See [rich content](../user/rich-content.md) and
 [decision 0188](../../../_bmad-output/decisions/0188-inline-memory-and-document-text.md).

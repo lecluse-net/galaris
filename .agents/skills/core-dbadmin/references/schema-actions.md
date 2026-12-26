@@ -5,97 +5,34 @@ et anciens « scripts manuels » qui doivent se lancer lorsque les modèles chan
 
 ## Détection disponible
 
-Le prédicat d'une `DbAdminAction` reçoit le `SchemaTransitionSet` calculé une seule fois avant la
-première application Atlas. Il peut actuellement détecter :
-
-- tables ajoutées ou retirées ;
-- colonnes ajoutées ou retirées ;
-- colonnes qui doivent devenir `NOT NULL` ;
-- différences d'ENUM.
-
-Les changements de type, index, clé étrangère, contrainte et valeur par défaut ne sont pas encore
-des signaux typés, même si Atlas sait les appliquer. Étendre d'abord le snapshot,
-`SchemaTransitionSet` et les tests si une action doit dépendre d'un tel signal ; ne pas inférer ce
-changement par une heuristique fragile.
+Le prédicat d’une `ModuleAction` reçoit le `TransitionSet` calculé avant
+la première transformation. Utiliser les méthodes sur les tables, les
+colonnes, les énumérations et les définitions de contraintes et d’index
+dans `back/core/dbadmin/module_actions.rs`.
 
 ## Contrat d'une action
 
-Une action possède une clé stable, une phase, un checksum de comportement, un prédicat pur, un
-handler async idempotent et une postcondition async qui prouve l'état métier final.
+Une action déclare une clé, une phase, un prédicat sur le delta initial,
+ses prérequis, un traitement et une postcondition observable. Chaque passage
+doit pouvoir repartir de la base réelle après une interruption.
 
-- Vérifier la postcondition avant d'écrire permet de récupérer un crash après commit.
-- Garder le checksum inchangé tant qu'une action est `running`, `deferred` ou `failed`. DbAdmin
-  refuse la disparition ou la modification d'une obligation inachevée.
-- Ne pas prendre le journal DbAdmin comme vérité métier : seule la postcondition fait foi.
-- `required=True` rend une exception fatale ; une postcondition encore fausse produit un état
-  différé et devra converger lors d'une synchronisation ultérieure.
-- Ne jamais inclure de secret ou de donnée sensible dans les exceptions et journaux.
-
-Le checksum n'est pas un numéro de migration. Une action terminée peut redevenir applicable sur
-une autre base ou après un changement de branche si le delta et la postcondition l'exigent.
-
-## Choisir la phase
-
-| Phase | Usage |
+| Phase Rust | Usage |
 |---|---|
-| `BEFORE_EXPAND` | lire ou sauvegarder une ancienne représentation avant Atlas |
-| `AFTER_EXPAND` | backfiller une structure nouvellement créée ou temporairement nullable |
-| `AFTER_DATASET` | transformer avec des références permanentes fraîchement convergées |
-| `AFTER_CONTRACT` | vérifier ou nettoyer après la cible finale |
+| `BeforeExpand` | Lire les données sources ou préparer les objets existants |
+| `AfterExpand` | Renseigner une colonne nouvellement créée ou encore nullable |
+| `AfterDataset` | Utiliser les données de référence actualisées |
+| `AfterContract` | Nettoyer après le retrait des anciennes structures |
 
-Toutes les phases voient le delta initial. Deux actions placées dans des phases différentes ont
-des sessions différentes. Une table `TEMP` ne transporte donc pas les données entre phases.
+Les actions exécutées pendant une synchronisation partagent le contexte
+en mémoire de `TransitionSet`. Une nouvelle synchronisation repart sans ce
+contexte. Tester le rejeu après annulation et après validation, y compris si
+l’administrateur a révoqué un droit entre deux passages.
 
-Pour une sauvegarde intermédiaire, utiliser un schéma durable hors de la cible `public`, par
-exemple `galaris_migration`, avec une clé de reprise et une postcondition d'intégrité. Ne pas ajouter
-la table de sauvegarde aux métadonnées `Base`. Décider explicitement de sa conservation pour audit
-ou de son nettoyage après validation.
+Une colonne encore nullable peut déclencher un remplissage via
+`requires_backfill`. Si PostgreSQL refuse le passage à `NOT NULL`, la
+synchronisation émet un avertissement et réessaie au passage suivant.
 
-## Nouvelle colonne obligatoire
-
-DbAdmin ajoute d'abord une nouvelle colonne `NOT NULL` comme nullable. Une action
-`AFTER_EXPAND` remplit les lignes existantes. La postcondition compte les valeurs manquantes ; le
-dernier passage Atlas resserre la nullabilité seulement lorsque ce compte atteint zéro.
-
-Le prédicat doit viser `required_columns` ou `column_added()` avec la clé exacte. Tester le cas
-applicable, le cas sans delta et une seconde exécution déjà satisfaite.
-
-## Opération volumineuse
-
-Avant l'implémentation, estimer le nombre de lignes, le coût des index, les verrous et la durée
-acceptable avant le démarrage d'Uvicorn. Le verrou consultatif DbAdmin couvre tout le pipeline.
-
-- Préférer les opérations SQL ensemblistes lorsqu'elles sont bornées et sûres.
-- Pour un volume important, rendre le travail reprenable à partir de l'état des données ou d'un
-  checkpoint durable ; ne jamais dépendre d'une variable en mémoire.
-- Limiter chaque transaction et éviter de charger la table entière dans l'ORM.
-- Une action différée n'est pas une boucle automatique : planifier et vérifier les
-  synchronisations suivantes jusqu'à satisfaction de la postcondition.
-- Si la transformation ne peut raisonnablement finir avant le service, livrer d'abord une
-  structure compatible, faire converger les données de façon reprenable, puis contracter lors
-  d'une livraison ultérieure.
-
-## Contraction destructive : règle impérative
-
-Une action indispensable `BEFORE_EXPAND` en échec arrête maintenant le DDL. Le premier passage
-Atlas préserve tables et colonnes sources ; une contribution différée empêche leur contraction.
-Ce garde ne garantit pas qu'un changement de type est sans perte : les conversions sensibles
-doivent toujours disposer d'une préparation adaptée.
-
-Une colonne requise sans défaut sur une table remplie est créée nullable pendant le backfill.
-Un backfill incomplet (`STAGED`) ou une contraction en échec bloque le démarrage : seul
-`converged` retourne zéro. Atlas vérifie l'expansion et le schéma final. Réserver le caractère indispensable aux objets ou préparations sans lesquels
-l'application ne peut pas fonctionner ou les données seraient menacées.
-
-Les phases de préparation, expansion, transfert et contraction peuvent converger dans la même
-synchronisation lorsque leurs préconditions sont prouvées. Pour un changement de type qui ne
-peut pas être converti sans perte avec cette reprise, procéder en plusieurs livraisons :
-
-1. conserver l'ancien objet dans le modèle et ajouter la nouvelle structure ;
-2. sauvegarder si nécessaire, backfiller et prouver la convergence ;
-3. déployer et observer l'utilisation de la nouvelle représentation ;
-4. retirer l'ancien objet du modèle dans une livraison ultérieure ;
-5. nettoyer la sauvegarde seulement après validation explicite.
-
-Ajouter un test PostgreSQL réel qui démontre la conservation des données et, lorsque pertinent,
-un aller-retour entre les deux états de schéma.
+Pour un transfert volumineux, privilégier les opérations ensemblistes ou
+les lots idempotents. Conserver la source tant que la destination est
+incomplète. Déclarer les retraits avec `Contraction` et vérifier la
+conservation des données sur PostgreSQL jetable.

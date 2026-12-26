@@ -136,7 +136,7 @@ calendar_legacy_blocked() {
         return 1
     fi
     test "$(calendar_legacy_database -c "SELECT to_regnamespace('dbadmin_calendar_legacy') IS NULL
-        AND NOT EXISTS (SELECT FROM public.dbadmin_actions WHERE key='$calendar_legacy_key')")" = t
+        AND to_regclass('public.dbadmin_actions') IS NULL")" = t
     test "$(calendar_legacy_database -c "SELECT 'public.calendar_triggers'::regclass::oid")" = "$calendar_legacy_oid"
 }
 
@@ -147,7 +147,7 @@ calendar_legacy_preview=$(calendar_legacy_dbadmin synchronize --mode test --dry-
    "$calendar_legacy_preview" == *"\"schema_projections\":[\"$calendar_legacy_key\",\"app.work.rename_persisted_domain\"]"* &&
    "$calendar_legacy_preview" != *'"actions":'* ]]
 test "$(calendar_legacy_database -c "SELECT to_regnamespace('dbadmin_calendar_legacy') IS NULL
-    AND NOT EXISTS (SELECT FROM public.dbadmin_actions WHERE key='$calendar_legacy_key')")" = t
+    AND to_regclass('public.dbadmin_actions') IS NULL")" = t
 test "$(calendar_legacy_rows public calendar_feeds)" = "$calendar_legacy_feeds"
 test "$(calendar_legacy_rows public calendar_triggers)" = "$calendar_legacy_receipts"
 calendar_legacy_blocked 'cannot preserve write access for 1 feed(s) or automatic actions for 1 feed(s)'
@@ -241,8 +241,6 @@ test "$(calendar_legacy_rows public tasks)" = "$calendar_legacy_tasks"
 calendar_legacy_database <<'SQL' >/dev/null
 UPDATE public.calendar_triggers SET lease_token=NULL, lease_expires_at=NULL
 WHERE id='00000000-0000-4000-8000-000000003035';
-INSERT INTO public.dbadmin_actions (key,phase,checksum,status)
-VALUES ('app.calendar.archive_legacy_agendas','before_expand','calendar-0.3.1-read-only-feeds-and-completed-receipts-v1','deferred');
 SQL
 calendar_legacy_receipts=$(calendar_legacy_rows public calendar_triggers)
 
@@ -264,8 +262,6 @@ test "$(calendar_legacy_database -c "SELECT source_kind,writable,actions_enabled
 test "$(calendar_legacy_database -c "SELECT count(*) FROM public.calendar_triggers")" = 0
 test "$(calendar_legacy_database -c "SELECT attnotnull FROM pg_attribute
     WHERE attrelid='public.calendar_triggers'::regclass AND attname='event_id'")" = t
-test "$(calendar_legacy_database -c "SELECT checksum,status,attempts FROM public.dbadmin_actions WHERE key='$calendar_legacy_key'")" = \
-    'calendar-0.3.1-read-only-feeds-and-dispatch-receipts-v2|applied|1'
 
 calendar_legacy_second=$(calendar_legacy_dbadmin synchronize --mode test)
 [[ "$calendar_legacy_second" == *'"verdict":"converged"'* && "$calendar_legacy_second" == *'"schema_changed":false'* &&

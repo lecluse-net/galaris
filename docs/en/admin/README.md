@@ -344,12 +344,12 @@ When no corresponding line exists in `.env`, the backend uses these defaults:
 | `DB_POOL_PRE_PING` | `true` |
 | `DB_STATEMENT_TIMEOUT_MS` | 120000 ms |
 | `DB_LOCK_TIMEOUT_MS` | 10000 ms |
-| `DBADMIN_COMMAND_TIMEOUT_SECONDS` | 600 seconds |
+| `DBADMIN_COMMAND_TIMEOUT_SECONDS` | 0 (unlimited by default) |
 
 Commented lines or values matching these defaults can be removed without changing
 behavior. Startup overrides remain available when needed: database connections and
 DbAdmin operations must work before preferences can be read. SQL and lock deadlines
-bound individual operations, not entire agent runs; Database convergence uses the separate DbAdmin deadline.
+bound individual operations. DbAdmin synchronization uses a separate per-statement timeout only when configured with a positive value.
 
 ### Language and Search
 
@@ -490,8 +490,8 @@ Dream learning settings and preserves stored thresholds, personal packages and e
 
 Current and historical memory, document and synthesis text resides in PostgreSQL.
 Internal files and attachments use the `files` registry and `/data/files`; thumbnails
-use `/data/thumbnails`. Historical `/data/memory` sources and SQL backups in the
-`galaris_migration` schema remain after migration. Back up the complete database and
+use `/data/thumbnails`. Historical `/data/memory` sources remain on disk.
+Synchronization deletes the `galaris_migration` schema and its SQL archives. Back up the complete database and
 application volumes at the same logical point. The [text storage and migration rules](../dev/memory-text-storage.md)
 explain which copies to retain; do not delete the old directory after updating.
 
@@ -1070,7 +1070,7 @@ restore, files, encryption keys and signing keys. See
 
 Back up together:
 
-- the complete PostgreSQL database, including the `galaris_migration` evidence and backup schema;
+- the complete PostgreSQL database;
 - `.env` in a secure vault;
 - the Docker `browser_credentials` volume, preserving ownership and permissions;
 - the `data` volume or directory, especially workspaces, media, and embedded SSH Executor data;

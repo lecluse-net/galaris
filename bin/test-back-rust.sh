@@ -4245,7 +4245,7 @@ test "$(database -c "SELECT relreplident FROM pg_class WHERE oid = 'public.users
 test "$(database -c "SELECT count(*) FROM pg_statistic_ext WHERE stxname = 'external_user_statistics'")" = 1
 test "$(database -c "SELECT has_schema_privilege('protocol_namespace_reader', 'public', 'CREATE')")" = t
 test "$(database -c "SELECT value FROM params WHERE name = 'AUTH_SECRET_KEY'")" = "$previous_key"
-[[ "$(dbadmin status --latest)" == *'"verdict": "converged"'* ]]
+dbadmin verify-online
 if "${compose[@]}" exec -T -e ENCRYPTION_MASTER_KEY='a different synthetic master key for rejection' backend \
     galaris-backend dbadmin synchronize --mode test; then
     echo 'DbAdmin unexpectedly accepted a different master key.' >&2
@@ -4340,11 +4340,8 @@ database <<'SQL' >/dev/null
 ALTER TABLE public.users ALTER COLUMN hashed_password DROP NOT NULL;
 UPDATE public.users SET hashed_password = NULL WHERE email = 'reader@example.invalid';
 SQL
-if staged=$(dbadmin synchronize --mode test); then
-    echo 'DbAdmin unexpectedly finalized a required column with missing data.' >&2
-    exit 1
-fi
-[[ "$staged" == *'"verdict":"staged"'* && "$staged" == *'users.hashed_password'* ]]
+staged=$(dbadmin synchronize --mode test)
+[[ "$staged" == *'"verdict":"converged"'* && "$staged" == *'"warnings":'*'users.hashed_password'* ]]
 database -c "UPDATE public.users SET hashed_password = 'synthetic' WHERE email = 'reader@example.invalid'" >/dev/null
 [[ "$(dbadmin synchronize --mode test)" == *'"verdict":"converged"'* ]]
 test "$(database -c "SELECT attnotnull FROM pg_attribute WHERE attrelid = 'public.users'::regclass AND attname = 'hashed_password'")" = t

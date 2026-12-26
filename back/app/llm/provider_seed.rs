@@ -8,9 +8,6 @@ use crate::core::dbadmin::module_actions::{ModuleAction, Phase, Requirement};
 pub(super) const INITIAL_CONFIGURATION: ModuleAction = ModuleAction {
     key: "app.llm.initial_configuration",
     phase: Phase::AfterExpand,
-    checksum: "openrouter-reference-v2",
-    compatible_checksums: &["openrouter-reference-v1"],
-    once_per_checksum: true,
     required: true,
     contractions: &[],
     requires_schema: &[
@@ -116,9 +113,6 @@ async fn initial_exists(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Err
 pub(super) const PROFILE_CODES: ModuleAction = ModuleAction {
     key: "app.llm.profile_codes",
     phase: Phase::AfterExpand,
-    checksum: "ascii-stable-codes-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[Requirement {

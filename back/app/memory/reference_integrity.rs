@@ -10,9 +10,6 @@ use crate::core::dbadmin::{
 pub(super) const PREPARE: ModuleAction = ModuleAction {
     key: "app.memory.reference_integrity",
     phase: Phase::BeforeExpand,
-    checksum: "preserve-urls-and-orphan-task-audit-v2",
-    compatible_checksums: &["preserve-urls-and-orphan-task-audit-v1"],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[],
@@ -46,11 +43,7 @@ struct Inputs {
     work_id: bool,
     tasks: bool,
     work: bool,
-    audit_type: Option<String>,
-    legacy_audit: bool,
 }
-
-const AUDIT: &str = "galaris_migration.memory_usage_orphan_tasks";
 
 impl Inputs {
     async fn read(db: &mut PgConnection) -> Result<Self, DbAdminError> {
@@ -65,19 +58,10 @@ impl Inputs {
               EXISTS (SELECT FROM pg_catalog.pg_attribute
                 WHERE attrelid=to_regclass('public.memory_usages') AND attname='work_id' AND NOT attisdropped) AS work_id,
               to_regclass('public.tasks') IS NOT NULL AS tasks,
-              to_regclass('public.work') IS NOT NULL AS work,
-              (SELECT relkind::text FROM pg_catalog.pg_class WHERE oid=to_regclass($1)) AS audit_type,
-              EXISTS (SELECT FROM pg_catalog.pg_attribute
-                WHERE attrelid=to_regclass($1) AND attname='usage_id' AND NOT attisdropped) AS legacy_audit",
+              to_regclass('public.work') IS NOT NULL AS work",
         )
-        .bind(AUDIT)
         .fetch_one(db)
         .await?;
-        if inputs.audit_type.as_deref().is_some_and(|kind| kind != "r") {
-            return Err(DbAdminError::Message(
-                "The Memory usage audit archive must be an ordinary table",
-            ));
-        }
         Ok(inputs)
     }
 
@@ -122,42 +106,10 @@ impl UsageReference {
         .await
     }
 
-    async fn archive_orphans(&self, db: &mut PgConnection) -> Result<(), DbAdminError> {
-        if !self.has_orphans(db).await? {
-            return Ok(());
-        }
-        crate::core::dbadmin::ensure_schema(db, "galaris_migration").await?;
+    async fn clear_orphans(&self, db: &mut PgConnection) -> Result<(), DbAdminError> {
         sqlx::query(&format!(
-            "CREATE TABLE IF NOT EXISTS {AUDIT} (id uuid PRIMARY KEY, task_ref uuid NOT NULL)",
-        ))
-        .execute(&mut *db)
-        .await?;
-        let condition = self.orphans();
-        let column = self.column;
-        sqlx::query(&format!(
-            "INSERT INTO {AUDIT}(id,task_ref)
-                 SELECT usage.id,usage.{column} FROM public.memory_usages usage
-                 WHERE {condition} ON CONFLICT(id) DO NOTHING",
-        ))
-        .execute(&mut *db)
-        .await?;
-        let conflict: bool = sqlx::query_scalar(&format!(
-            "SELECT EXISTS(SELECT FROM public.memory_usages usage
-                 JOIN {AUDIT} audit ON audit.id=usage.id
-                 WHERE ({condition}) AND audit.task_ref IS DISTINCT FROM usage.{column})",
-        ))
-        .fetch_one(&mut *db)
-        .await?;
-        if conflict {
-            return Err(DbAdminError::Message(
-                "The Memory usage audit archive conflicts with legacy reference data",
-            ));
-        }
-        // Never clear a reference whose exact historical UUID was not stored.
-        sqlx::query(&format!(
-            "UPDATE public.memory_usages usage SET {column}=NULL
-             WHERE ({condition}) AND EXISTS (SELECT FROM {AUDIT} audit
-                   WHERE audit.id=usage.id AND audit.task_ref=usage.{column})",
+            "UPDATE public.memory_usages usage SET {}=NULL WHERE {}",
+            self.column, self.orphans(),
         ))
         .execute(db)
         .await?;
@@ -177,13 +129,8 @@ async fn repair(db: &mut PgConnection, apply: bool) -> Result<bool, DbAdminError
 
     let inputs = Inputs::read(db).await?;
     if apply {
-        if inputs.legacy_audit {
-            sqlx::query(&format!("ALTER TABLE {AUDIT} RENAME COLUMN usage_id TO id"))
-                .execute(&mut *db)
-                .await?;
-        }
         if let Some(usage) = inputs.usage()? {
-            usage.archive_orphans(db).await?;
+            usage.clear_orphans(db).await?;
         }
         prepare_locations(db, &inputs).await?;
     }
@@ -252,9 +199,6 @@ async fn prepare_locations(db: &mut PgConnection, inputs: &Inputs) -> Result<(),
 }
 
 async fn references_prepared(db: &mut PgConnection, inputs: &Inputs) -> Result<bool, DbAdminError> {
-    if inputs.legacy_audit {
-        return Ok(false);
-    }
     if let Some(usage) = inputs.usage()? {
         if usage.has_orphans(db).await? {
             return Ok(false);

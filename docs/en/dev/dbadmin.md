@@ -56,8 +56,8 @@ policies and receipts. An unresolved conflict rolls back the transaction.
 
 The image build compiles the Rust models in the `public` schema of a disposable
 PostgreSQL 17 instance with networking disabled. It packages the normalized
-catalogue and the journal table definitions in `/opt/galaris-dbadmin.json`.
-Rebuild the server image after changing models. Before preparing extensions,
+catalogue in `/opt/galaris-dbadmin.json`.
+Rebuild the server image after changing models. Before using the file,
 DbAdmin checks the SHA-256 digest of the entire file. The PostgreSQL version used
 at build time does not restrict the connected server version. DbAdmin compares
 the live catalogue with the declared models. The checksum shipped in the same image
@@ -65,19 +65,31 @@ detects file corruption. Authenticity depends on the provenance of the image.
 DbAdmin also checks the declaration fingerprint and adjusts the target in memory
 for columns that need a backfill before they become mandatory.
 
-Model export and comparison with the installed database require no scratch
-schema. The `vector` and `pg_trgm` extensions must already exist or the role
+Synchronization runs unattended. It preserves local columns and indexes outside
+the model and repairs managed definitions. If a column cannot become `NOT NULL`,
+it remains nullable. The report lists `warnings` and `required_columns`. Other
+operations continue. The next synchronization retries without inventing missing
+values. A transfer must succeed before its source can be retired.
+
+DbAdmin derives pending work from the live schema and data. Actions share
+intermediate data in memory during the transaction. Logs and the JSON report
+record the outcome. The first actual synchronization removes the four old
+journal tables and the `galaris_migration` schema with its archives. External
+dependencies may defer cleanup. A dry run leaves all data intact.
+ `verify-online`
+waits for the lock and checks the installed structure independently of the last
+report. If the packaged reference is unusable, synchronization tries to rebuild
+it in a rollback-only schema. This fallback requires permission to create a
+schema. With a valid reference, no scratch schema is needed. The `vector` and `pg_trgm` extensions must already exist or the role
 must be able to install them. If the role cannot create schemas, provision
-`galaris_memory_runtime` for the cleanup journal and `galaris_migration`
-for data preservation in advance. The update role must be able to manage
-their objects. Some historical migrations, including the calendar migration,
+`galaris_memory_runtime` for the cleanup journal in advance. The update role must be able to manage
+its objects. Some historical migrations, including the calendar migration,
 still require permission to create their own archive schema.
 
 `synchronize --dry-run` calculates the plan from the catalogue projected by
 modules when the migration prerequisites are met. It simulates the Services, connections,
 calendar, LLM provider indexes, and Work preparations in a rolled-back transaction. The `schema_projections`
-field lists the preparations it simulated. Application checks, data merges, and
-journal writes take place during the actual upgrade. Calendar data can therefore
+field lists the preparations it simulated. Application checks and data merges take place during the actual upgrade. Calendar data can therefore
 block an upgrade after a successful structural preview. When the PostgreSQL role
 can change `event_triggers`, DbAdmin disables event triggers for the simulation.
 Otherwise, an enabled DDL event trigger blocks the preview.

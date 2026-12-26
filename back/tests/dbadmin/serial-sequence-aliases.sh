@@ -12,7 +12,7 @@ if collision=$(dbadmin synchronize --mode test --dry-run 2>&1); then
     echo 'DbAdmin incorrectly accepted an occupied serial sequence name' >&2
     exit 1
 fi
-[[ "$collision" == *'Removal needs explicit authorization'*'fixture legacy\group sequence'* ]]
+[[ "$collision" == *'Ambiguous serial sequence ownership'*'fixture legacy\group sequence'* ]]
 database -c 'DROP SEQUENCE public.agent_groups_id_seq' >/dev/null
 
 database <<'SQL' >/dev/null
@@ -23,7 +23,7 @@ if ambiguous=$(dbadmin synchronize --mode test --dry-run 2>&1); then
     echo 'DbAdmin incorrectly accepted ambiguous sequence ownership' >&2
     exit 1
 fi
-[[ "$ambiguous" == *'Removal needs explicit authorization'*'fixture legacy\group sequence'* ]]
+[[ "$ambiguous" == *'Ambiguous serial sequence ownership'*'fixture legacy\group sequence'* ]]
 database <<'SQL' >/dev/null
 ALTER EXTENSION vector DROP SEQUENCE public.fixture_extra_group_sequence;
 DROP SEQUENCE public.fixture_extra_group_sequence;
@@ -34,7 +34,7 @@ if unrelated=$(dbadmin synchronize --mode test --dry-run 2>&1); then
     echo 'DbAdmin incorrectly accepted ownership without a matching serial default' >&2
     exit 1
 fi
-[[ "$unrelated" == *'Removal needs explicit authorization'*'fixture legacy\group sequence'* ]]
+[[ "$unrelated" == *'Ambiguous serial sequence ownership'*'fixture legacy\group sequence'* ]]
 database -c "ALTER TABLE ONLY public.agent_groups ALTER COLUMN id
     SET DEFAULT nextval('public.\"fixture legacy\group sequence\"')" >/dev/null
 

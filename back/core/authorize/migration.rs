@@ -8,7 +8,7 @@ use crate::core::dbadmin::{
 #[cfg(test)]
 mod tests;
 
-// Keep the migration key, checksum and mapping compatible with the Python
+// Keep the migration key and mapping compatible with the Python
 // implementation. The marker on each role is what prevents restoring a grant
 // that an administrator revoked after the original migration.
 const DOMAIN_GRANTS: &[(&str, &[&str])] = &[
@@ -130,9 +130,6 @@ const PRIVILEGE_CODES: Requirement = Requirement {
 pub(crate) const DOMAIN_PROJECTION: ModuleAction = ModuleAction {
     key: "core.authorize.split_domain_privileges",
     phase: Phase::AfterDataset,
-    checksum: "explicit-capability-projection",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[DOMAIN_MARKER, ROLE_GRANTS, PRIVILEGE_CODES],
@@ -144,9 +141,6 @@ pub(crate) const DOMAIN_PROJECTION: ModuleAction = ModuleAction {
 pub(crate) const FUNCTIONAL_ISOLATION: ModuleAction = ModuleAction {
     key: "core.authorize.functional_isolation",
     phase: Phase::AfterDataset,
-    checksum: "functional-read-write-domains",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[

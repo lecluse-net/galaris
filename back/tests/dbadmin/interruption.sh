@@ -5,7 +5,7 @@ dbadmin_interruption_test() (
     local cli="${GALARIS_RUST_TEST_NETWORK}-interrupt-cli"
     local synchronization_lock=6749151842021806167 barrier_lock=7241836137
     local created=false started=false holder_pid= input= output= ready=
-    local report baseline_status baseline_runs sentinel observed= second
+    local report sentinel observed= second
     local -a runtime=(docker run --pull=never --read-only --network "$GALARIS_RUST_TEST_NETWORK"
         -e APP_ENV=test -e LOG_LEVEL=ERROR -e POSTGRES_HOST=postgres -e "POSTGRES_DB=$target"
         -e POSTGRES_USER=rust_test -e 'POSTGRES_PASSWORD=synthetic@rust:test/only'
@@ -49,16 +49,15 @@ dbadmin_interruption_test() (
     created=true
     report=$(interrupt_cli synchronize --mode test)
     [[ "$report" == *'"verdict":"converged"'* ]]
-    baseline_status=$(interrupt_cli status --latest)
-    [[ "$baseline_status" == *'"verdict": "converged"'* ]]
-    baseline_runs=$(interrupt_db -c 'SELECT count(*) FROM public.dbadmin_runs')
-    [[ "$baseline_runs" == 1 ]]
 
     interrupt_db <<'SQL' >/dev/null
 INSERT INTO public.users (email, hashed_password, is_active)
 VALUES ('dbadmin-interrupt@example.invalid', 'synthetic', true);
 INSERT INTO public.params (name, value) VALUES ('DBADMIN_INTERRUPTION_SENTINEL', 'preserve');
 ALTER TABLE public.users DROP COLUMN document_library_mode;
+CREATE SCHEMA galaris_migration;
+CREATE TABLE galaris_migration.history AS SELECT 42 AS id;
+CREATE TABLE public.dbadmin_actions AS SELECT 'legacy' AS key;
 CREATE SCHEMA protocol_dbadmin_interrupt;
 CREATE TABLE protocol_dbadmin_interrupt.marker (observed boolean NOT NULL);
 DO $$ BEGIN
@@ -128,13 +127,13 @@ SQL
         sleep .2
     done
     [[ "$observed" == t ]]
-    [[ "$(interrupt_cli status --latest)" == "$baseline_status" ]]
-    [[ "$(interrupt_db -c 'SELECT count(*) FROM public.dbadmin_runs')" == "$baseline_runs" ]]
     observed=$(interrupt_db -c "SELECT
       NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.users'::regclass
          AND attname = 'document_library_mode' AND NOT attisdropped)
       AND NOT EXISTS (SELECT 1 FROM public.params WHERE name = 'PLATFORM_SMTP_USERNAME')
       AND NOT EXISTS (SELECT 1 FROM protocol_dbadmin_interrupt.marker)
+      AND EXISTS (SELECT FROM galaris_migration.history WHERE id=42)
+      AND EXISTS (SELECT FROM public.dbadmin_actions WHERE key='legacy')
       AND EXISTS (SELECT 1 FROM public.users WHERE email = 'dbadmin-interrupt@example.invalid')")
     [[ "$observed" == t && "$(independent_state)" == "$sentinel" ]]
 
@@ -144,6 +143,8 @@ SQL
     observed=$(interrupt_db -c "SELECT
       EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.users'::regclass
          AND attname = 'document_library_mode' AND attnotnull AND atthasdef)
+      AND to_regnamespace('galaris_migration') IS NULL
+      AND to_regclass('public.dbadmin_actions') IS NULL
       AND EXISTS (SELECT 1 FROM public.users WHERE email = 'dbadmin-interrupt@example.invalid'
          AND document_library_mode = 'folders')
       AND EXISTS (SELECT 1 FROM public.params WHERE name = 'PLATFORM_SMTP_USERNAME')")
@@ -151,6 +152,5 @@ SQL
     second=$(interrupt_cli synchronize --mode test)
     [[ "$second" == *'"verdict":"converged"'* && "$second" == *'"schema_changed":false'* ]]
     [[ "$(independent_state)" == "$sentinel" ]]
-    [[ "$(interrupt_db -c 'SELECT count(*) FROM public.dbadmin_runs')" == "$((baseline_runs + 2))" ]]
-    echo 'PostgreSQL DbAdmin SIGKILL (137) rolled back schema and datasets, released the lock, kept the last valid receipt and replayed without rewriting independent data.'
+    echo 'PostgreSQL DbAdmin SIGKILL (137) rolled back schema and datasets, released the lock and replayed without rewriting independent data.'
 )

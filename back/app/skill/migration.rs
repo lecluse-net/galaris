@@ -14,9 +14,6 @@ const LEGACY_SCOPE: &str = "tools.management_scope";
 pub(super) const RENAME_TOOL: ModuleAction = ModuleAction {
     key: "app.skill.rename_tool",
     phase: Phase::AfterExpand,
-    checksum: "same-tool-id-explicit-legacy-active-all-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[

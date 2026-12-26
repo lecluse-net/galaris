@@ -12227,34 +12227,6 @@
         "table": "assignments"
       },
       {
-        "constant": "RUN",
-        "file": "back/core/dbadmin/models.rs",
-        "line": 5,
-        "module": "core.dbadmin",
-        "table": "dbadmin_runs"
-      },
-      {
-        "constant": "ISSUE",
-        "file": "back/core/dbadmin/models.rs",
-        "line": 26,
-        "module": "core.dbadmin",
-        "table": "dbadmin_issues"
-      },
-      {
-        "constant": "ACTION",
-        "file": "back/core/dbadmin/models.rs",
-        "line": 45,
-        "module": "core.dbadmin",
-        "table": "dbadmin_actions"
-      },
-      {
-        "constant": "REVISION",
-        "file": "back/core/dbadmin/models.rs",
-        "line": 63,
-        "module": "core.dbadmin",
-        "table": "dbadmin_action_revisions"
-      },
-      {
         "constant": "PARAM",
         "file": "back/core/params/models.rs",
         "line": 3,
@@ -12354,7 +12326,6 @@
           "mod.rs",
           "model.rs",
           "model_objects_tests.rs",
-          "models.rs",
           "module_actions.rs",
           "reference.rs",
           "replication.rs",

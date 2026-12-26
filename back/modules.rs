@@ -51,7 +51,7 @@ pub const ACTIVE: &[Module] = &[
     Module {
         name: "core.dbadmin",
         enums: &[],
-        models: dbadmin::models::JOURNAL,
+        models: &[],
         privileges: &[],
         dataset: None,
         ..Module::new("core.dbadmin")

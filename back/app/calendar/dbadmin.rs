@@ -164,9 +164,6 @@ pub(super) const ARCHIVE_PREVIEW: ArchiveLegacy = ArchiveLegacy {
 pub(super) const MIGRATE_CALENDAR_031: ModuleAction = ModuleAction {
     key: "app.calendar.archive_legacy_agendas",
     phase: Phase::BeforeExpand,
-    checksum: "calendar-0.3.1-read-only-feeds-and-dispatch-receipts-v2",
-    compatible_checksums: &["calendar-0.3.1-read-only-feeds-and-completed-receipts-v1"],
-    once_per_checksum: false,
     required: true,
     contractions: &[],
     requires_schema: &[],

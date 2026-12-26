@@ -63,9 +63,9 @@ la transaction.
 
 La construction de l’image compile les modèles Rust dans le schéma `public`
 d’une instance PostgreSQL 17 jetable, hors réseau. Elle embarque le catalogue
-normalisé et celui des tables du journal dans `/opt/galaris-dbadmin.json`.
+normalisé dans `/opt/galaris-dbadmin.json`.
 Après une modification des modèles, reconstruisez l’image du serveur.
-Avant de préparer les extensions, DbAdmin vérifie le SHA-256 du fichier complet.
+DbAdmin vérifie le SHA-256 du fichier avant de l’utiliser.
 La version de PostgreSQL utilisée pour construire la référence ne limite pas celle
 du serveur connecté. DbAdmin compare le catalogue réel aux modèles déclarés.
 La somme de contrôle livrée dans la même image détecte une corruption du fichier.
@@ -73,12 +73,27 @@ L’authenticité repose sur la provenance de l’image. DbAdmin vérifie aussi
 l’empreinte des déclarations et adapte la cible en mémoire pour les colonnes
 à remplir avant de les rendre obligatoires.
 
-L’export des modèles et la comparaison avec la base installée ne créent aucun
-schéma de travail. Les extensions `vector` et `pg_trgm` doivent être présentes
+La synchronisation est automatique. Elle conserve les colonnes et index locaux
+hors modèle et répare les définitions gérées. Si une colonne ne peut pas passer
+en `NOT NULL`, elle reste nullable. Le rapport indique `warnings` et
+`required_columns`. Les autres opérations continuent et la synchronisation
+suivante réessaie sans modifier les valeurs manquantes de sa propre initiative.
+Un transfert doit toujours réussir avant le retrait de sa source.
+
+DbAdmin déduit les opérations à reprendre du schéma et des données.
+Les actions partagent leurs données intermédiaires en mémoire pendant la
+transaction. Le rapport JSON et les logs indiquent les résultats. La première
+synchronisation effective retire les quatre anciennes tables du journal
+et le schéma `galaris_migration` avec ses archives. Une dépendance externe
+peut différer le nettoyage. La simulation laisse les données intactes.
+`verify-online` attend le verrou et vérifie directement la structure installée,
+indépendamment du dernier bilan. Si la référence embarquée est inutilisable,
+la synchronisation tente de la reconstruire dans un schéma temporaire
+annulé en fin de transaction. Ce secours nécessite le droit de créer un schéma.
+Avec une référence valide, aucun schéma de travail n’est nécessaire. Les extensions `vector` et `pg_trgm` doivent être présentes
 ou le rôle doit pouvoir les installer. Si le rôle ne peut pas créer de schémas,
-préparez à l’avance `galaris_memory_runtime` pour le journal de nettoyage
-et `galaris_migration` pour la conservation des données. Le rôle de mise à jour
-doit pouvoir gérer leurs objets. Certaines migrations historiques, notamment
+préparez à l’avance `galaris_memory_runtime` pour le journal de nettoyage. Le rôle de mise à jour
+doit pouvoir gérer ses objets. Certaines migrations historiques, notamment
 celle des agendas, créent leur propre archive et exigent encore ce droit.
 
 `synchronize --dry-run` calcule le plan sur le catalogue projeté par les
@@ -86,7 +101,7 @@ modules lorsque les préconditions de migration sont satisfaites. Il simule les 
 Services, des connexions, des agendas, des index des fournisseurs LLM et du domaine Work
 dans une transaction annulée. La
 sortie `schema_projections` indique les préparations simulées. Les actions
-métier, la fusion des données et la mise à jour du journal appartiennent à
+métier et la fusion des données appartiennent à
 l’application réelle. Un agenda dont les données bloquent la migration peut
 donc passer la prévisualisation de structure. Si le rôle PostgreSQL peut modifier
 `event_triggers`, DbAdmin désactive les triggers d’événements pour la simulation.

@@ -10,15 +10,11 @@ SQL
 }
 
 test_document_capability_upgrade() {
-    local preview upgraded recovery retained rejected
+    local preview upgraded retained
     local restore_key=app.document.role_capabilities_restore
     local preserve_key=app.document.role_capabilities_preserve
-    local checksum=preserve-equivalent-document-role-capabilities-v1
     database <<'SQL' >/dev/null
 DROP TABLE public.document_urls;
-DROP TABLE galaris_migration.document_role_capabilities;
-DELETE FROM public.dbadmin_actions WHERE key IN
-    ('app.document.role_capabilities_preserve', 'app.document.role_capabilities_restore');
 DELETE FROM public.privileges
 WHERE code IN ('DOCUMENT_ACCESS','DOCUMENT_EDIT','DOCUMENT_ADMIN','DOCUMENT_ASSIGN_ALL_USERS');
 INSERT INTO public.privileges (code, display_name) VALUES ('MEMORY_ASSIGN_ALL_USERS', 'Synthetic legacy right');
@@ -68,30 +64,12 @@ SQL
        "$upgraded" == *"\"key\":\"$restore_key\",\"phase\":\"after_dataset\",\"status\":\"applied\""* ]]
     test "$(database -c "SELECT to_regclass('public.document_urls') IS NOT NULL
         AND NOT EXISTS(SELECT FROM public.privileges WHERE code='MEMORY_ASSIGN_ALL_USERS')")" = t
-    test "$(database -c "SELECT count(*) FROM public.dbadmin_actions a
-        JOIN public.dbadmin_action_revisions r ON r.action_key=a.key AND r.checksum=a.checksum
-        WHERE a.key IN ('$preserve_key','$restore_key') AND a.checksum='$checksum'
-            AND a.status='applied' AND a.finished_at IS NOT NULL AND r.required")" = 2
     test "$(document_fixture_grants document_fixture_reader)" = DOCUMENT_ACCESS
     test "$(document_fixture_grants document_fixture_editor)" = DOCUMENT_ASSIGN_ALL_USERS,DOCUMENT_EDIT
     test "$(document_fixture_grants document_fixture_administrator)" = DOCUMENT_ADMIN
     test -z "$(document_fixture_grants document_fixture_unrelated)"
     database -c 'DROP EVENT TRIGGER document_capability_fixture_retire;
         DROP SCHEMA document_capability_fixture CASCADE' >/dev/null 2>&1
-
-    # Resume a recorded Python-compatible unfinished operation without a schema delta.
-    database <<'SQL' >/dev/null
-DELETE FROM public.role_privileges rp USING public.roles r, public.privileges p
-WHERE rp.role_id=r.id AND rp.privilege_id=p.id
-  AND r.code='document_fixture_editor' AND p.code='DOCUMENT_EDIT';
-UPDATE public.dbadmin_actions SET status='failed',finished_at=NULL
-WHERE key='app.document.role_capabilities_restore';
-SQL
-    recovery=$(dbadmin synchronize --mode test)
-    [[ "$recovery" == *'"schema_changed":false'* &&
-       "$recovery" == *"\"key\":\"$restore_key\",\"phase\":\"after_dataset\",\"status\":\"applied\""* &&
-       "$recovery" != *"$preserve_key"* ]]
-    test "$(document_fixture_grants document_fixture_editor)" = DOCUMENT_ASSIGN_ALL_USERS,DOCUMENT_EDIT
 
     # A repaired table must not regrant permissions revoked after completion.
     database <<'SQL' >/dev/null
@@ -101,42 +79,10 @@ WHERE rp.role_id=r.id AND rp.privilege_id=p.id
 DROP TABLE public.document_urls;
 SQL
     retained=$(dbadmin synchronize --mode test)
-    [[ "$retained" == *'"verdict":"converged"'* && "$retained" == *'"schema_changed":true'* &&
-       "$retained" != *"$restore_key"* && "$retained" != *"$preserve_key"* ]]
+    [[ "$retained" == *'"verdict":"converged"'* && "$retained" == *'"schema_changed":true'* ]]
     test -z "$(document_fixture_grants document_fixture_reader)"
 
     database <<'SQL' >/dev/null
-ALTER TABLE galaris_migration.document_role_capabilities RENAME TO document_capability_fixture_saved;
-UPDATE public.dbadmin_actions SET status='deferred',finished_at=NULL
-WHERE key='app.document.role_capabilities_restore';
-SQL
-    if rejected=$(dbadmin synchronize --mode test 2>&1); then
-        echo 'DbAdmin restored Document capabilities without a complete archive.' >&2
-        return 1
-    fi
-    [[ "$rejected" == *'"verdict":"fatal"'* && "$rejected" == *'Document role capability archive is missing'* ]]
-    test -z "$(document_fixture_grants document_fixture_reader)"
-
-    database <<'SQL' >/dev/null
-ALTER TABLE public.role_privileges RENAME TO document_capability_fixture_grants;
-UPDATE public.dbadmin_actions SET status='failed',finished_at=NULL
-WHERE key='app.document.role_capabilities_preserve';
-SQL
-    if rejected=$(dbadmin synchronize --mode test 2>&1); then
-        echo 'DbAdmin treated a damaged legacy authorization schema as an empty database.' >&2
-        return 1
-    fi
-    [[ "$rejected" == *'"verdict":"fatal"'* && "$rejected" == *'requires a complete legacy authorization schema'* ]]
-    test "$(database -c "SELECT to_regclass('public.role_privileges') IS NULL
-        AND to_regclass('galaris_migration.document_role_capabilities') IS NULL")" = t
-    database <<'SQL' >/dev/null
-ALTER TABLE public.document_capability_fixture_grants RENAME TO role_privileges;
-ALTER TABLE galaris_migration.document_capability_fixture_saved RENAME TO document_role_capabilities;
-UPDATE public.dbadmin_actions SET status='applied',finished_at=clock_timestamp()
-WHERE key IN ('app.document.role_capabilities_preserve','app.document.role_capabilities_restore');
-DELETE FROM galaris_migration.document_role_capabilities archived USING public.roles r
-WHERE archived.role_id=r.id AND r.code IN
-    ('document_fixture_reader','document_fixture_editor','document_fixture_administrator','document_fixture_unrelated');
 DELETE FROM public.roles WHERE code IN
     ('document_fixture_reader','document_fixture_editor','document_fixture_administrator','document_fixture_unrelated');
 SQL

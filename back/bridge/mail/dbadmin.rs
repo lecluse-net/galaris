@@ -10,10 +10,7 @@ const OUTBOUND_DELIVERIES: &str = "mail_outbound_deliveries";
 pub(super) const BACKFILL_OUTBOUND_AGENT_SNAPSHOTS: ModuleAction = ModuleAction {
     key: "bridge.mail.backfill_outbound_agent_snapshots",
     phase: Phase::AfterExpand,
-    checksum: "agent-id-and-display-label-from-connection-v1",
-    compatible_checksums: &[],
     required: true,
-    once_per_checksum: false,
     contractions: &[],
     requires_schema: &[
         Requirement {
@@ -41,10 +38,8 @@ pub(super) const BACKFILL_OUTBOUND_AGENT_SNAPSHOTS: ModuleAction = ModuleAction 
             column: None,
         },
     ],
-    predicate: |delta| {
-        !delta.table_added(OUTBOUND_DELIVERIES)
-            && delta.column_added(OUTBOUND_DELIVERIES, "agent_id")
-    },
+    // A previous expansion may already have created the column.
+    predicate: |delta| !delta.table_added(OUTBOUND_DELIVERIES),
     apply: |connection, _| Box::pin(backfill_agent_snapshots(connection)),
     postcondition: |connection, _| Box::pin(all_connected_deliveries_have_agents(connection)),
 };

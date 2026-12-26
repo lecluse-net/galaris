@@ -114,9 +114,14 @@ impl ArchiveLegacy {
                     column,
                 })
                 .collect();
-            Contractions::new(retired)
-                .protect_dependents(connection)
-                .await?;
+            let blockers = Contractions::new(retired).retirement_blockers(connection).await?;
+            if !blockers.is_empty() {
+                // Relocation and trimming are one atomic archive operation.
+                return Err(DbAdminError::Plan(format!(
+                    "Model contraction would affect an undeclared PostgreSQL object: {}",
+                    blockers.join(", ")
+                )));
+            }
             for column in obsolete {
                 sqlx::query(&format!(
                     "ALTER TABLE {retained} DROP COLUMN {} RESTRICT",

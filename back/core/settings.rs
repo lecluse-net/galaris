@@ -105,14 +105,14 @@ impl Settings {
                 ));
             }
         };
-        let dbadmin_timeout = value("DBADMIN_COMMAND_TIMEOUT_SECONDS", "600")?
+        let dbadmin_timeout = value("DBADMIN_COMMAND_TIMEOUT_SECONDS", "0")?
             .parse::<f64>()
             .ok()
-            .filter(|seconds| (1.0..=86_400.0).contains(seconds))
-            .map(Duration::from_secs_f64)
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+            .filter(|duration| duration.as_millis() <= i32::MAX as u128)
             .ok_or(InvalidSetting(
                 "DBADMIN_COMMAND_TIMEOUT_SECONDS",
-                "must be between 1 and 86400 seconds",
+                "must be a nonnegative PostgreSQL timeout in seconds",
             ))?;
 
         Ok(Self {

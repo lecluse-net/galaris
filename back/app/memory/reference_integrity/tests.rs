@@ -138,11 +138,7 @@ async fn postgres_memory_reference_preparation_preserves_urls_usage_and_replay()
          ALTER TABLE public.memory_urls DROP CONSTRAINT ck_memory_urls_nonempty;
          ALTER TABLE public.memory_usages DROP CONSTRAINT memory_usages_work_id_fkey;
          ALTER TABLE public.memory_usages RENAME COLUMN work_id TO task_id;
-         ALTER TABLE public.work RENAME TO tasks;
-         CREATE SCHEMA IF NOT EXISTS galaris_migration;
-         DROP TABLE IF EXISTS galaris_migration.memory_usage_orphan_tasks;
-         CREATE TABLE galaris_migration.memory_usage_orphan_tasks
-             (usage_id uuid PRIMARY KEY,task_ref uuid NOT NULL);",
+         ALTER TABLE public.work RENAME TO tasks;",
     )
     .execute(&mut *tx)
     .await?;
@@ -183,34 +179,7 @@ async fn postgres_memory_reference_preparation_preserves_urls_usage_and_replay()
     .bind(live_work)
     .fetch_one(&mut *tx)
     .await?;
-    let prior_usage = Uuid::new_v4();
-    let prior_ref = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO galaris_migration.memory_usage_orphan_tasks(usage_id,task_ref)
-         VALUES($1,$2),($3,$4)",
-    )
-    .bind(prior_usage)
-    .bind(prior_ref)
-    .bind(unknown_usage)
-    .bind(Uuid::new_v4())
-    .execute(&mut *tx)
-    .await?;
     assert!(!repair(&mut tx, false).await?);
-    let mut rejected = tx.begin().await?;
-    assert!(matches!(
-        repair(&mut rejected, true).await,
-        Err(DbAdminError::Message(_))
-    ));
-    rejected.rollback().await?;
-    assert_eq!(
-        catalog_location(&mut tx, duplicate_entry).await?,
-        Some(higher)
-    );
-    sqlx::query("DELETE FROM galaris_migration.memory_usage_orphan_tasks WHERE usage_id=$1")
-        .bind(unknown_usage)
-        .execute(&mut *tx)
-        .await?;
-
     let mut trial = tx.begin().await?;
     assert!(repair(&mut trial, true).await?);
     assert_eq!(
@@ -259,17 +228,12 @@ async fn postgres_memory_reference_preparation_preserves_urls_usage_and_replay()
                 .fetch_one(&mut *tx)
                 .await?;
         assert_eq!(valid, live_work);
-        let archived: Vec<(Uuid, Uuid)> =
-            sqlx::query_as("SELECT id,task_ref FROM galaris_migration.memory_usage_orphan_tasks")
-                .fetch_all(&mut *tx)
-                .await?;
-        assert_eq!(archived.len(), 2);
-        assert!(archived.contains(&(unknown_usage, missing_task)));
-        assert!(archived.contains(&(prior_usage, prior_ref)));
+        assert!(sqlx::query_scalar::<_, bool>("SELECT to_regnamespace('galaris_migration') IS NULL")
+            .fetch_one(&mut *tx).await?);
     }
 
     // The Work action has renamed the original table/column. A later real
-    // Work FK delta must still archive a newly encountered historical orphan.
+    // Work FK delta must still clear a newly encountered historical orphan.
     sqlx::raw_sql(
         "ALTER TABLE public.tasks RENAME TO work;
          ALTER TABLE public.memory_usages RENAME COLUMN task_id TO work_id;",
@@ -282,25 +246,17 @@ async fn postgres_memory_reference_preparation_preserves_urls_usage_and_replay()
         .bind(missing_work)
         .execute(&mut *tx)
         .await?;
-    // Use a different Usage id; the archive of the first observation remains immutable.
-    let modern_usage: Uuid = sqlx::query_scalar(
-        "UPDATE public.memory_usages SET id=gen_random_uuid() WHERE id=$1 RETURNING id",
-    )
-    .bind(unknown_usage)
-    .fetch_one(&mut *tx)
-    .await?;
     assert!(!repair(&mut tx, false).await?);
     assert!(repair(&mut tx, true).await?);
-    let snapshot: (Option<Uuid>, Uuid, Uuid) = sqlx::query_as(
-        "SELECT usage.work_id,audit.task_ref,valid.work_id FROM public.memory_usages usage
-         JOIN galaris_migration.memory_usage_orphan_tasks audit ON audit.id=usage.id
+    let snapshot: (Option<Uuid>, Uuid) = sqlx::query_as(
+        "SELECT usage.work_id,valid.work_id FROM public.memory_usages usage
          JOIN public.memory_usages valid ON valid.id=$2 WHERE usage.id=$1",
     )
-    .bind(modern_usage)
+    .bind(unknown_usage)
     .bind(known_usage)
     .fetch_one(&mut *tx)
     .await?;
-    assert_eq!(snapshot, (None, missing_work, live_work));
+    assert_eq!(snapshot, (None, live_work));
     tx.rollback().await?;
     Ok(())
 }

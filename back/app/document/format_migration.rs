@@ -13,9 +13,6 @@ const MAPPED_FORMAT: &str = "CASE document_type
 pub(super) const TRANSFER: ModuleAction = ModuleAction {
     key: "app.document.format_column",
     phase: Phase::AfterExpand,
-    checksum: "document-format-from-original-column-v1",
-    compatible_checksums: &[],
-    once_per_checksum: false,
     required: true,
     contractions: &[
         Contraction::Column {

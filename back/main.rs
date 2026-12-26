@@ -1368,15 +1368,6 @@ async fn command(
             println!("{}", serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?);
             Ok(ExitCode::SUCCESS)
         }
-        ["dbadmin", "status"] | ["dbadmin", "status", "--latest"] => {
-            let latest = dbadmin::latest_summary(pool).await.map_err(|error| error.to_string())?;
-            println!("{}", latest.as_deref().unwrap_or("null"));
-            if latest.is_none() {
-                eprintln!("No DbAdmin run has been persisted yet");
-                return Ok(ExitCode::FAILURE);
-            }
-            Ok(ExitCode::SUCCESS)
-        }
         ["dbadmin", "verify-online"] => {
             dbadmin::verify_online(pool).await.map_err(|error| error.to_string())?;
             println!("Installed schema converged (read only)");
@@ -1403,7 +1394,7 @@ async fn command(
             Ok(if result.verdict == "converged" { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         _ => Err(concat!(
-            "Usage: galaris-backend dbadmin [synchronize [--dry-run] [--mode MODE] | status --latest",
+            "Usage: galaris-backend dbadmin [synchronize [--dry-run] [--mode MODE]",
             " | ddl models | ddl (filters|positions) FILE|DIRECTORY|- | ddl reorder DDL POSITIONS",
             " | ddl filter FILE|DIRECTORY|- FILTERS|-",
             " | ddl split FILE|- DIRECTORY [--update] | ddl assemble DIRECTORY",

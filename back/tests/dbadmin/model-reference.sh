@@ -7,7 +7,6 @@ CREATE EXTENSION pg_trgm;
 CREATE ROLE model_updater LOGIN PASSWORD 'synthetic-preview-only';
 ALTER SCHEMA public OWNER TO model_updater;
 CREATE SCHEMA galaris_memory_runtime AUTHORIZATION model_updater;
-CREATE SCHEMA galaris_migration AUTHORIZATION model_updater;
 SQL
 test "$(database -d model_preview -c "SELECT has_database_privilege('model_updater',current_database(),'CREATE')")" = f
 model_preview_dbadmin() {
@@ -22,15 +21,21 @@ installed=$(model_preview_dbadmin synchronize --mode test)
 [[ "$installed" == *'"verdict":"converged"'* ]]
 database -d model_preview <<'SQL' >/dev/null
 ALTER TABLE public.users ALTER COLUMN email DROP NOT NULL;
+DROP INDEX public.ix_users_display_name;
+CREATE INDEX ix_users_display_name ON public.users (email);
+ALTER TABLE public.users ADD COLUMN local_annotation text DEFAULT 'local';
+CREATE INDEX local_annotation_index ON public.users(local_annotation);
 INSERT INTO public.users(id,email,hashed_password,is_active)
 VALUES (910000007,NULL,'synthetic',true);
 SQL
-if pending=$(model_preview_dbadmin synchronize --mode test); then
-    echo 'DbAdmin unexpectedly accepted an incomplete backfill.' >&2
-    exit 1
-fi
-jq -e '.verdict == "staged" and .required_columns == ["users.email"]' <<<"$pending" >/dev/null
-test "$(database -d model_preview -c 'SELECT email IS NULL FROM public.users WHERE id=910000007')" = t
+pending=$(model_preview_dbadmin synchronize --mode test)
+jq -e '.verdict == "converged" and .required_columns == ["users.email"] and (.warnings | any(contains("users.email")))' <<<"$pending" >/dev/null
+test "$(database -d model_preview -c "SELECT email IS NULL AND local_annotation = 'local'
+    FROM public.users WHERE id=910000007")" = t
+test "$(database -d model_preview -c "SELECT pg_get_indexdef('public.ix_users_display_name'::regclass) LIKE '%(display_name)'
+    AND to_regclass('public.local_annotation_index') IS NOT NULL")" = t
+model_preview_dbadmin verify-online
+model_preview_dbadmin synchronize --mode test | jq -e '.verdict == "converged" and (.schema_changed | not) and (.warnings | length > 0)' >/dev/null
 database -d model_preview -c "UPDATE public.users SET email='backfill@example.invalid' WHERE id=910000007" >/dev/null
 repaired=$(model_preview_dbadmin synchronize --mode test)
 [[ "$repaired" == *'"verdict":"converged"'*'"schema_changed":true'* ]]
@@ -87,7 +92,7 @@ if duplicate=$(database -d model_preview -c "UPDATE llm_providers SET user_id=91
     exit 1
 fi
 [[ "$duplicate" == *'uq_llm_provider_chatgpt_owner'* ]]
-# A same-named index with a different predicate must survive both paths.
+# A modified index is repaired automatically. Preview leaves it in place.
 database -d model_preview <<'SQL' >/dev/null
 BEGIN;
 -- Retire the extra template so the intentionally stricter index can be installed.
@@ -97,16 +102,11 @@ CREATE UNIQUE INDEX uq_llm_provider_catalog_code ON public.llm_providers (catalo
 COMMIT;
 SQL
 unexpected_indexes=$(provider_indexes)
-for mode in preview apply; do
-    options=()
-    if [[ "$mode" == preview ]]; then options+=(--dry-run); fi
-    if rejected=$(model_preview_dbadmin synchronize --mode test "${options[@]}" 2>&1); then
-        echo "Unexpected provider index accepted during $mode." >&2
-        exit 1
-    fi
-    [[ "$rejected" == *'Unrecognized definition of the legacy LLM provider catalogue index'* ]]
-    test "$(provider_indexes)" = "$unexpected_indexes"
-done
+model_preview_dbadmin synchronize --mode test --dry-run | jq -e '.schema_changed' >/dev/null
+test "$(provider_indexes)" = "$unexpected_indexes"
+model_preview_dbadmin synchronize --mode test | jq -e '.verdict == "converged" and .schema_changed' >/dev/null
+test "$(provider_indexes | grep -c 'CREATE UNIQUE INDEX.*openai-chatgpt')" = 2
+model_preview_dbadmin synchronize --mode test | jq -e '.verdict == "converged" and (.schema_changed | not)' >/dev/null
 database -c 'DROP DATABASE model_preview' >/dev/null
 database -c 'DROP ROLE model_updater' >/dev/null
 echo 'Model export, installation, upgrade and replay succeeded without database CREATE privileges.'
