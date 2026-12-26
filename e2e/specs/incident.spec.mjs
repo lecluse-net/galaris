@@ -1,6 +1,9 @@
 import { test, expect } from '@playwright/test'
 import { fixtureClient, seedAccount } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
+import { prepareClipboard } from '../clipboard.mjs'
+
+const trace = { result: { error: 'Synthetic timeout', success: false } }
 
 async function seedJournal() {
   const account = await seedAccount()
@@ -24,6 +27,8 @@ async function seedJournal() {
     ]])
     expect(rows).toHaveLength(2)
     const [first, other] = rows
+    await db.query(`INSERT INTO failure_incident_traces(incident_id, schema_version, payload, content_hash, byte_size)
+      VALUES ($1, 'galaris.failure-trace/v1', $2, repeat('a', 64), octet_length($2::jsonb::text))`, [first.id, trace])
     return {
       ...account,
       incident_id: first.id, pattern_id: first.pattern_id, incident_message: first.error_message,
@@ -34,7 +39,8 @@ async function seedJournal() {
   }
 }
 
-test('the failure journal can remove one group and then empty the remaining journal', async ({ page }) => {
+test('the failure journal can copy a trace, remove one group and then empty the remaining journal', async ({ page, context, browserName }) => {
+  await prepareClipboard(context, browserName)
   const fixture = await seedJournal()
   await page.addLocatorHandler(notificationPrompt(page), prompt =>
     prompt.getByRole('button', { name: /^(Plus tard|Later)$/, exact: true }).click())
@@ -63,6 +69,18 @@ test('the failure journal can remove one group and then empty the remaining jour
   const occurrence = occurrenceTable.getByText(fixture.incident_message, { exact: true })
   const otherOccurrence = occurrenceTable.getByText(fixture.other_message, { exact: true })
   await expect(occurrence).toBeVisible()
+
+  await occurrence.click()
+  const detail = page.getByRole('dialog')
+  const editor = detail.getByRole('textbox', { name: 'JSON' })
+  await expect(editor).not.toBeEditable()
+  const copy = detail.getByRole('button', { name: /Copier/ })
+  await copy.press('Enter')
+  const displayed = await editor.inputValue()
+  expect(JSON.parse(displayed)).toEqual(trace)
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(displayed)
+  await copy.press('Escape')
+  await expect(detail).toBeHidden()
 
   const emptyLog = content.getByRole('button', { name: 'Vider le journal des erreurs' })
   const confirmation = page.getByRole('dialog', { name: 'Vider le journal des erreurs ?' })

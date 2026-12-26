@@ -317,9 +317,9 @@
             </q-banner>
             <div class="row items-center justify-between q-mb-sm">
               <div class="text-subtitle1 text-weight-bold">{{ t('incidents.fullTrace') }}</div>
-              <div class="text-caption text-grey-7">{{ formatBytes(selectedIncident.trace_byte_size) }} · {{ selectedIncident.trace_content_hash }}</div>
+              <div class="text-caption text-grey-7 trace-metadata">{{ formatBytes(selectedIncident.trace_byte_size) }} · {{ selectedIncident.trace_content_hash }}</div>
             </div>
-            <pre class="trace-view">{{ JSON.stringify(selectedIncident.trace, null, 2) }}</pre>
+            <CodeEditor :model-value="JSON.stringify(selectedIncident.trace, null, 2)" language="json" readonly />
           </q-card-section>
         </div>
       </q-card>
@@ -372,7 +372,7 @@ import { sessionGeneration } from '@/core/api'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useQuasar, type QTableColumn, type QTableProps } from 'quasar'
-import { PageHeader, formatFileSize, showConfirmationDialog } from '@/core/util'
+import { CodeEditor, PageHeader, formatFileSize, showConfirmationDialog } from '@/core/util'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import {
   incidentService,
@@ -751,16 +751,7 @@ function formatBytes(value: number): string {
   white-space: pre-wrap;
 }
 
-.trace-view {
-  overflow: auto;
-  margin: 0;
-  padding: 16px;
-  border-radius: 8px;
-  color: #d1d5db;
-  background: #111827;
-  font-size: 0.78rem;
-  line-height: 1.5;
-  white-space: pre-wrap;
+.trace-metadata {
   overflow-wrap: anywhere;
 }
 </style>
