@@ -243,7 +243,7 @@ impl ClaudeDriver {
 }
 
 impl InferenceDriver for ClaudeDriver {
-    fn stream(&self, request: InferenceRequest) -> DriverStream {
+    fn stream(&self, mut request: InferenceRequest) -> DriverStream {
         let config = Arc::clone(&self.config);
         Box::pin(try_stream! {
             let prefix = match request.origin {
@@ -274,6 +274,9 @@ impl InferenceDriver for ClaudeDriver {
             }) {
                 Err(InferenceError::Forbidden)?;
             }
+            // Mounted tools also validate the effort against their claim.
+            // Only the signed gateway origin carries it to the provider.
+            request.parameters.additional.remove("reasoning_effort");
             if !matches!(request.output, Output::Text)
                 || request.parameters.temperature.is_some()
                 || request.parameters.top_p.is_some()

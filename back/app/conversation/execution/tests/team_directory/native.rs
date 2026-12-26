@@ -446,14 +446,21 @@ async fn journey(scenario: Scenario) -> Result<(), Box<dyn std::error::Error>> {
     }
     let attempts = if codex { 7u32 } else { 2u32 };
     deep.request_limit = Some(attempts);
+    if matches!(scenario, Scenario::Image(Some(false))) {
+        deep.reasoning_effort = Some("high".into());
+    }
     sqlx::query(
         "UPDATE deep_submissions SET inference_admission = inference_admission || $2 WHERE id=$1",
     )
     .bind(deep.submission_id)
-    .bind(json!({"request_limit":attempts,"tool_call_limit":attempts-1,"tool_calls_used":0}))
+    .bind(json!({"request_limit":attempts,"tool_call_limit":attempts-1,"tool_calls_used":0,
+        "reasoning_effort":deep.reasoning_effort}))
     .execute(&pool)
     .await?;
     let mut request = room.request(deep.origin(), deep.submission_id, "conversation.deep");
+    if let Some(effort) = &deep.reasoning_effort {
+        request.parameters.additional.insert("reasoning_effort".into(), json!(effort));
+    }
     request.deadline_seconds = Some(30.0);
     queue_deep_fixture(&pool, &store, &encryption, deep.clone(), &request).await;
     let mut answered = false;

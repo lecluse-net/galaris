@@ -444,9 +444,6 @@ impl ClaudeExecution {
                 DirectoryGrant::None => {}
             }
         }
-        // The signed origin already carries the effort checked by the claim.
-        // The gateway applies it to the protected model for every call.
-        request.parameters.additional.remove("reasoning_effort");
         let run_id = request.run_id;
         let scope = EmbeddedReceiptScope::new(
             &request,
