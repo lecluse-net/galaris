@@ -19,7 +19,7 @@ pub(super) async fn arm(
     snapshot: &Value,
     native: &mut Value,
 ) -> Result<Next, sqlx::Error> {
-    if node.started || node.waiting || snapshot["http_dispatch_runtime"] != "rust"
+    if node.started || node.waiting || !native_launch::interactive(snapshot)
         || !native_launch::still_allowed(db, id, snapshot, true).await?
     {
         return fail(db, id, "process_unavailable").await;
@@ -65,11 +65,11 @@ pub(super) async fn poll(
         return Ok(Next::Release);
     }
     let runner = Runner::configured().filter(|r| job["origin"] == r.identity());
-    let plan = Plan::running(&run.launch_snapshot["definition"]["graph"], run.id, run.launcher_agent_id);
+    let plan = Plan::in_run(&run.launch_snapshot, run.id, run.launcher_agent_id);
     let key = job["node"].as_str().unwrap_or_default().to_owned();
     let mut payload = None;
     if job["stop"].is_null() {
-        if age >= 960 || run.launch_snapshot["http_dispatch_runtime"] != "rust"
+        if age >= 960 || !native_launch::interactive(&run.launch_snapshot)
             || !native_launch::still_allowed(&mut tx, run.id, &run.launch_snapshot, true).await?
         {
             job["stop"] = json!("error");

@@ -10,7 +10,7 @@ et métriques. Voir la [décision 0198](../../../../_bmad-output/decisions/0198-
 
 Le catalogue humain `/processes/catalogue` réunit définitions natives et externes. Les droits,
 la recherche, le moteur et l’archivage sont filtrés en SQL avant le comptage et la pagination.
-Seule la page demandée reçoit les compteurs et la dernière exécution, sans BPMN ni données
+Seule la page demandée reçoit les compteurs et la dernière exécution, sans définition ni données
 d’exécution. Les runs natifs héritent des droits de la définition ; les runs externes gardent
 le périmètre de leurs agents lanceurs. Le compteur de réponses humaines compte les runs actifs
 avec une question Process en attente ou une dernière tentative humaine en attente, sans
@@ -21,6 +21,11 @@ Process persiste l'attente et appelle un port injecté ; Conversation envoie une
 Messenger, retrouve les attentes du participant et interprète ses messages et fichiers.
 Le résultat validé et le reçu de réponse sont atomiques ; aucun formulaire Process ne reçoit
 de réponse humaine. Voir la [décision 0192](../../../../_bmad-output/decisions/0192-process-human-interactions-through-messaging.md).
+
+Lors d'une réponse libre, le serveur vérifie la tentative et le destinataire,
+puis demande au modèle d'évaluer si les réponses de cette demande suffisent.
+Une réponse incomplète garde la demande ouverte. Le bouton d'un IF humain
+exprime directement la décision. Voir la [décision 0353](../../../../_bmad-output/decisions/0353-process-execution-compatibility.md).
 
 Le moteur natif ajoute le [profil de données v2](../../dev/native-processes.md) :
 registre `variables` déclaré sur le processus, partagé par les activités et boucles,
@@ -35,7 +40,7 @@ une opération explicite via File Sharing. Le profil historique v1 reste interpr
 Les phases de calcul utilisent le port de runner et un worker Monty neuf. Une activité
 Python isolée utilise le superviseur distant via TLS. Galaris associe chaque capacité
 MCP/REST déclarée à l'invocation et consigne son intention et son reçu. La qualification
-sur une VM dédiée et le runtime `runsc` est suivie dans le plan BPMN.
+sur une VM dédiée et le runtime `runsc` est suivie dans le plan de qualification des processus.
 
 Un appel d’outil retourne directement une sortie structurée. Les workflows métier, par exemple
 ceux gérés dans n8n, utilisent un `ProcessRun` durable afin que l’agent puisse attendre,
@@ -54,7 +59,7 @@ Agent runtime
    → app.process (définition + run + événement + job de démarrage)
    → registry d’engine
       ├── bridge.n8n
-      ├── moteur BPMN natif Galaris
+      ├── moteur de processus Galaris
       └── fake engine de test
    → callback ou refresh périodique
    → transition durable + output/error nettoyé
@@ -140,7 +145,7 @@ pour les limites de l'interprétation assistée et le périmètre des outils con
 
 Le service `process` regroupe les fonctions de découverte, lancement et suivi et les commandes
 natives de définition, activités et débogage, sous les droits propres du processus.
-Voir le [profil BPMN](../../dev/native-processes.md). L’inventaire du prompt est produit depuis la même
+Voir le [profil des processus](../../dev/native-processes.md). L’inventaire du prompt est produit depuis la même
 projection que le serveur MCP ; il ne cite donc aucune fonction inactive, incompatible avec le
 runtime, désactivée ou retirée du scope du travail.
 

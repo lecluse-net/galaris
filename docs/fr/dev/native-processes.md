@@ -1,6 +1,6 @@
 <p align="right"><strong>Français</strong> · <a href="../../en/dev/native-processes.md">English</a></p>
 
-# Profils BPMN natifs et contrats de données
+# Profils des processus internes et contrats de données
 
 ## Profil du serveur Rust
 
@@ -11,12 +11,22 @@ vérifie aussi les activités, les droits et les services nécessaires. Une tâc
 MCP ou REST enregistrée dans l’éditeur ne garantit donc pas un plan exécutable.
 
 - Une tâche agent peut utiliser un rôle affecté à l’agent lanceur. Au lancement
-  HTTP, `actor_assignments` peut lier un tel rôle à ce même agent. Le moteur
-  refuse une délégation à un autre agent. Une tâche humaine exige un utilisateur
-  désigné. En v1, sa réponse est du texte libre sans variable de sortie déclarée.
-- Pour un CASE WHEN sans modèle, les conditions XPath se limitent à `true()`
-  et `false()`. Le retour `loop_return` relie le calcul de la branche Oui à sa
-  décision IF en code. Les cycles arbitraires restent exclus.
+  HTTP, `actor_assignments` peut lier ce rôle au même agent. Le moteur refuse
+  une délégation à un autre agent. Une tâche humaine exige un destinataire
+  vérifié. Le modèle évalue la complétude d’une réponse libre. Une réponse
+  incomplète laisse la tâche ouverte. Un bouton de décision exprime directement
+  le choix de la personne.
+- Le [dossier de préparation](../../../back/app/process/mcp/preparation.rs)
+  conserve les réponses valides dans le Chat. Le serveur vérifie la provenance,
+  les droits et la version des pièces. Une action de préparation ne lance
+  aucune activité.
+- Un CASE sans modèle accepte les constantes `true()`, `false()` et les
+  conditions sur des entrées sélectionnées telles que `input.total > 0`.
+  La première condition vraie l’emporte. Le retour `loop_return` relie
+  le calcul de la branche Oui à sa décision IF en code.
+  Les [boucles](../../../back/app/process/execution_plan/iteration.rs)
+  FOR et FOREACH parcourent le tableau initial. WHILE relit les valeurs
+  courantes avant chaque passage. Les cycles arbitraires restent exclus.
 - La règle Complex Error couvre une seule bordure d’erreur interruptive sur un
   sous-processus séquentiel sans effet métier, de 1 à 128 instances. La
   condition accepte les deux constantes booléennes ou une égalité entre

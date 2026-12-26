@@ -234,7 +234,7 @@ export function unifyProcessActors(root: BpmnGraph): BpmnGraph {
       else if (existing.kind !== role.kind || existing.name !== role.name || existing.agent_id !== role.agent_id
         || existing.user_id !== role.user_id || existing.color !== role.color) {
         if (usesPerformer(graph)) {
-          // BPMN XPath performers can select the original role ID from a runtime value.
+          // XPath performers can select the original role ID from a runtime value.
           local.push(role)
           keys.delete(role.id)
           continue
@@ -260,6 +260,7 @@ export function unifyProcessActors(root: BpmnGraph): BpmnGraph {
 
 export function automaticActivity(node: BpmnNode): boolean {
   return ['tool_call', 'rest', 'code', 'python', 'program'].includes(node.kind)
+    || ['for', 'while', 'foreach'].includes(node.kind) && !node.multi_instance && !node.standard_loop
     || node.kind === 'if' && node.config.mode === 'code'
     || ['globalScriptTask', 'globalBusinessRuleTask'].includes(node.global_task?.kind ?? '')
 }
@@ -538,7 +539,7 @@ export function connectActivities(graph: BpmnGraph, source: string, target: stri
   return { ...graph, flows: [...graph.flows, { id: identity('flow'), source, target, ...outputFields(from.kind, outcome) }] }
 }
 
-// The editor carries the trigger on the link. BPMN stores it as an intermediate catch.
+// The editor carries the trigger on the link. The saved definition stores it as an intermediate catch.
 export function expandBranchWaits(graph: BpmnGraph): BpmnGraph {
   const nodes = graph.nodes.map(node => node.body ? { ...node, body: expandBranchWaits(node.body) } : node)
   const flows = graph.flows.flatMap(flow => {
@@ -577,7 +578,7 @@ export function collapseBranchWaits(graph: BpmnGraph): BpmnGraph {
   }
 }
 
-// Saved BPMN coordinates use the original diagram origin.
+// Saved coordinates use the original diagram origin.
 export const savedDiagramOffset = 240
 export const nodeStartX = savedDiagramOffset + 50
 export const attachedEventSize = 36

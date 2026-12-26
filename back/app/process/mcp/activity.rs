@@ -39,9 +39,7 @@ impl Activity {
         let [(run, node, attempt, graph, previous, key, launcher)] = rows.as_slice() else {
             return Err(DENIED);
         };
-        let task = graph["nodes"]
-            .as_array()
-            .and_then(|nodes| nodes.iter().find(|n| n["id"] == *key))
+        let task = crate::app::process::execution_plan::iteration::activity(graph,key)
             .filter(|n| n["kind"] == "task")
             .ok_or(DENIED)?;
         let actor = &task["config"]["actor"];
@@ -75,7 +73,7 @@ impl Activity {
             let declaration = registry.iter().find(|v| v["name"] == *name).ok_or(DENIED)?;
             if !matches!(
                 declaration["type"].as_str(),
-                Some("string" | "int" | "bool")
+                Some("string" | "int" | "bool" | "float" | "date" | "datetime" | "array" | "object")
             ) {
                 return Err(DENIED);
             }

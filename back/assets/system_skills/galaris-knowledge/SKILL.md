@@ -17,7 +17,7 @@ product behavior; it does not prove a particular user's rights or an installatio
 - A **Conversation** carries interactive exchanges. A **Work** owns tracked work, attempts,
   progress and waiting states. A **Goal** owns a durable objective and successive work cycles.
   Use work items for one-off tracked work and Goals for enduring objectives requiring successive cycles.
-- A **Process** is a predefined business workflow with its own BPMN, history and rights. Agents
+- A **Process** is a predefined business workflow with its own diagram, history and rights. Agents
   can launch authorized processes; Process administration is a separate delegated capability.
   Its definition and run state do not need a backing Document or Dataset.
 - **Memory** preserves personal, agent-scoped governed facts. **Documents** hold authored content, revisions

@@ -134,6 +134,8 @@ struct Flow {
     condition: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     called_start_event_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    foreach_branch: Option<String>,
     loop_return: LoopEdge,
 }
 
@@ -739,8 +741,23 @@ fn node<'xml>(
         }
         config = serde_json::from_str(&configuration.text).ok()?;
         if let Some(embedded) = embedded {
-            // Legacy expression loops are outside the executable profile.
-            if !config.is_empty() {
+            if let Some(marker) = config.remove("loop_kind") {
+                if repeated.is_some() || !settings.typed() {
+                    return None;
+                }
+                kind = match marker.as_str()? {
+                    "for" => "for",
+                    "while" => "while",
+                    _ => return None,
+                };
+                if !super::execution_plan::iteration::valid_config(
+                    kind,
+                    &config,
+                    &selections.inputs,
+                ) {
+                    return None;
+                }
+            } else if !config.is_empty() {
                 return None;
             } else if repeated.is_some() {
                 // The owner imports repeated embedded activities as FOR.
@@ -766,7 +783,22 @@ fn node<'xml>(
     }
     // The historical author stored both variants under the standard BPMN
     // activity tags. Only the extension distinguishes their contracts.
-    if kind == "program" && config.get("activity_kind").and_then(Value::as_str) == Some("python") {
+    if kind == "if" && config.get("activity_kind").is_some_and(|v| v == "foreach") {
+        config.remove("activity_kind");
+        kind = "foreach";
+        let array = config.get("array_variable")?.as_str()?;
+        let item = config.get("item_variable")?.as_str()?;
+        if !settings.typed()
+            || config.len() != 2
+            || array == item
+            || !registry.is_array(array)?
+            || registry.is_array(item).is_none()
+        {
+            return None;
+        }
+    } else if kind == "program"
+        && config.get("activity_kind").and_then(Value::as_str) == Some("python")
+    {
         config.remove("activity_kind");
         kind = "python";
     } else if matches!(kind, "tool_call" | "program") {
@@ -777,23 +809,49 @@ fn node<'xml>(
     } else {
         None
     };
+    // The editor used to keep the inactive mode's settings. Never use
+    // an actor as authority for a calculation, or run code on a human gate.
+    if kind == "if"
+        && config.get("mode").is_some_and(|mode| mode == "human")
+        && config.get("code").is_some_and(Value::is_string)
+    {
+        config.remove("code");
+    }
+    if kind == "if"
+        && config.get("mode").is_some_and(|mode| mode == "code")
+        && let Some(actor) = config.remove("actor").filter(|v| !v.is_null())
+    {
+        actors.get(actor.as_str()?)?;
+    }
     let model = matches!(kind, "if" | "task")
         && super::execution_plan::model_condition(&config, kind == "task");
-    let cases = kind == "if" && settings.token_semantics == "bpmn" && xpath_cases(&config);
-    if kind == "if" && settings.token_semantics == "bpmn" && !model && !cases {
+    let cases = kind == "if" && xpath_cases(&config);
+    if kind == "if"
+        && settings.token_semantics == "bpmn"
+        && !model
+        && !cases
+        && !matches!(
+            config.get("mode").and_then(Value::as_str),
+            Some("code" | "human")
+        )
+    {
         return None;
     }
     if model || cases {
-        if !settings.typed() || repeated.is_some() || kind=="if" && !selections.outputs.is_empty() {
+        if let Some(role) = config.get("actor") {
+            actors.get(role.as_str()?)?;
+        }
+        if !settings.typed() || repeated.is_some() || kind == "if" && !selections.outputs.is_empty()
+        {
             return None;
         }
-    }else if matches!(kind, "task" | "human_task") {
+    } else if matches!(kind, "task" | "human_task") {
         let prompt = config.get("prompt")?.as_str()?;
         if trim_legacy(prompt).is_empty()
-            || config
-                .keys()
-                .any(|key| !matches!(key.as_str(), "prompt" | "actor")
-                    && !(key == "prompt_media_type" && config[key] == "text/html"))
+            || config.keys().any(|key| {
+                !matches!(key.as_str(), "prompt" | "actor")
+                    && !(key == "prompt_media_type" && config[key] == "text/html")
+            })
         {
             return None;
         }
@@ -816,6 +874,9 @@ fn node<'xml>(
         }
     } else if matches!(kind, "tool_call" | "program" | "rest" | "code") {
         activities::read(kind, &mut config, settings.typed(), actors)?;
+        if kind == "code" {
+            config.remove("actor");
+        }
     } else if kind == "if" && config.get("mode").and_then(Value::as_str) == Some("human") {
         human::binary_config(&config, &selections.inputs)?;
         if !settings.typed()
@@ -890,7 +951,7 @@ fn node<'xml>(
         {
             return None;
         }
-    } else if !matches!(kind, "call" | "for" | "while") && !config.is_empty() {
+    } else if !matches!(kind, "call" | "for" | "while" | "foreach") && !config.is_empty() {
         return None;
     }
     if !selections.admits(registry, kind, settings.typed(), repeated.is_some()) {
@@ -923,6 +984,7 @@ fn flow(element: &Element) -> Option<Flow> {
         return None;
     }
     let mut loop_return = LoopEdge::Plain(false);
+    let mut foreach_branch = None;
     let (condition, called_start_event_id) = match element.items.as_slice() {
         [] => (None, None),
         [condition]
@@ -939,6 +1001,17 @@ fn flow(element: &Element) -> Option<Flow> {
             loop_return = LoopEdge::Return(serde_json::from_str(&extension.items[0].text).ok()?);
             (None, None)
         }
+        [extension]
+            if extension.is(BPMN, "extensionElements")
+                && extension.only(&[])
+                && extension.quiet()
+                && matches!(extension.items.as_slice(), [item]
+                if item.is(GALARIS, "foreachBranch") && item.only(&[]) && item.leaf()
+                    && matches!(item.text.as_str(), "each" | "done")) =>
+        {
+            foreach_branch = Some(extension.items[0].text.clone());
+            (None, None)
+        }
         [extension] => (None, Some(calls::named_entry(extension)?)),
         _ => return None,
     };
@@ -949,8 +1022,50 @@ fn flow(element: &Element) -> Option<Flow> {
         target: element.attr("targetRef")?.into(),
         condition,
         called_start_event_id,
+        foreach_branch,
         loop_return,
     })
+}
+
+fn foreach_bodies(
+    nodes: &[Node],
+    flows: &[Flow],
+    ids: &BTreeMap<&str, usize>,
+    outgoing: &[Vec<usize>],
+) -> Option<HashSet<usize>> {
+    let mut bodies = HashSet::new();
+    for node in nodes.iter().filter(|n| n.kind == "foreach") {
+        let branch = |label| {
+            flows
+                .iter()
+                .find(|f| f.source == node.id && f.foreach_branch.as_deref() == Some(label))
+        };
+        let each = branch("each")?;
+        let done = branch("done")?;
+        let item = node.config.get("item_variable")?.as_str()?;
+        let mut pending = vec![*ids.get(each.target.as_str())?];
+        let mut body = HashSet::new();
+        while let Some(index) = pending.pop() {
+            if body.insert(index) {
+                if nodes[index].id == done.target
+                    || nodes[index].selections.outputs.iter().any(|k| k == item)
+                {
+                    return None;
+                }
+                pending.extend(&outgoing[index]);
+            }
+        }
+        for flow in flows {
+            if flow.id != each.id
+                && body.contains(ids.get(flow.target.as_str())?)
+                    != body.contains(ids.get(flow.source.as_str())?)
+            {
+                return None;
+            }
+        }
+        bodies.extend(body);
+    }
+    Some(bodies)
 }
 
 fn topology(nodes: &[Node], flows: &[Flow], token_semantics: &str) -> Option<()> {
@@ -968,7 +1083,10 @@ fn topology(nodes: &[Node], flows: &[Flow], token_semantics: &str) -> Option<()>
             ids.get(flow.source.as_str())?,
             ids.get(flow.target.as_str())?,
         );
-        if source == target || !pairs.insert((source, target)) {
+        if source == target || !pairs.insert((source, target)) && nodes[source].kind != "if" {
+            return None;
+        }
+        if (nodes[source].kind == "foreach") != flow.foreach_branch.is_some() {
             return None;
         }
         if flow.called_start_event_id.is_some()
@@ -1010,22 +1128,45 @@ fn topology(nodes: &[Node], flows: &[Flow], token_semantics: &str) -> Option<()>
     }
     let mut start = None;
     let mut ends = 0;
+    let bodies = foreach_bodies(nodes, flows, &ids, &outgoing)?;
     for (index, node) in nodes.iter().enumerate() {
         if let Some(ports) = node.config.get("case_when")
-            && (node.kind != "if" || !(super::execution_plan::model_condition(&node.config, false)
-                || xpath_cases(&node.config) && flows.iter().filter(|f| f.source == node.id)
-                    .filter_map(|f| f.condition.as_deref()).all(|text| xpath_boolean(text).is_some()))
-                || !super::execution_plan::valid_cases(ports, flows.iter()
-                    .filter(|f| f.source == node.id)
-                    .map(|f| (f.id.as_str(), f.condition.as_deref()))))
+            && (node.kind != "if"
+                || !(super::execution_plan::model_condition(&node.config, false)
+                    || xpath_cases(&node.config)
+                        && flows
+                            .iter()
+                            .filter(|f| f.source == node.id)
+                            .filter_map(|f| f.condition.as_deref())
+                            .all(|text| {
+                                super::execution_plan::condition::valid_case(
+                                    text,
+                                    &node.selections.inputs,
+                                )
+                            }))
+                || !super::execution_plan::valid_cases(
+                    ports,
+                    flows
+                        .iter()
+                        .filter(|f| f.source == node.id)
+                        .map(|f| (f.id.as_str(), f.condition.as_deref())),
+                ))
         {
             return None;
         }
         match (node.kind, incoming[index], outgoing[index].len()) {
             ("start", 0, 1..) if start.is_none() => start = Some(index),
-            ("end", 1.., 0) => ends += 1,
-            ("code", 1, 0) if flows.iter().any(|edge| edge.source == node.id
-                && matches!(edge.loop_return, LoopEdge::Return(_))) => (),
+            ("end", 1.., 0) if bodies.contains(&index) && node.selections.outputs.is_empty() => (),
+            ("end", 1.., 0) if !bodies.contains(&index) => ends += 1,
+            ("foreach", 1.., 2) => (),
+            ("task" | "human_task" | "code" | "python", 1.., 0) if bodies.contains(&index) => (),
+            ("code", 1, 0)
+                if flows.iter().any(|edge| {
+                    edge.source == node.id && matches!(edge.loop_return, LoopEdge::Return(_))
+                }) =>
+            {
+                ()
+            }
             (
                 "task" | "human_task" | "call" | "tool_call" | "rest" | "program" | "code"
                 | "python" | "subprocess" | "for" | "while" | "timer" | "event_none" | "event_wait",
@@ -1041,7 +1182,7 @@ fn topology(nodes: &[Node], flows: &[Flow], token_semantics: &str) -> Option<()>
                 1..,
                 1..,
             ) if node.repetition.is_none() => (),
-            ("if", 1, count)
+            ("if", 1.., count)
                 if count >= 2
                     && conditional[index] == count - 1
                     && (count == 2
@@ -1176,12 +1317,16 @@ fn find_node<'a>(workflow: &'a mut Workflow, target: &str) -> Option<&'a mut Nod
     None
 }
 
-fn has_flow(workflow: &Workflow, target: &str) -> bool {
-    workflow.flows.iter().any(|flow| flow.id == target)
-        || workflow.nodes.iter().any(|node| {
-            node.body
-                .as_ref()
-                .is_some_and(|body| has_flow(body, target))
+fn find_flow<'a>(workflow: &'a mut Workflow, target: &str) -> Option<&'a mut Flow> {
+    workflow
+        .flows
+        .iter_mut()
+        .find(|f| f.id == target)
+        .or_else(|| {
+            workflow
+                .nodes
+                .iter_mut()
+                .find_map(|node| find_flow(node.body.as_mut()?, target))
         })
 }
 
@@ -1217,7 +1362,8 @@ fn layout(diagram: &Element, process: &str, workflow: &mut Workflow) -> Option<(
                 || item.attr("isExpanded").is_some_and(|value| {
                     value != "false"
                         || node.body.is_none()
-                        || node.kind != "subprocess" && node.repetition.is_none()
+                        || !matches!(node.kind, "subprocess" | "for" | "while")
+                            && node.repetition.is_none()
                 })
             {
                 return None;
@@ -1239,10 +1385,7 @@ fn layout(diagram: &Element, process: &str, workflow: &mut Workflow) -> Option<(
             let width = number(bounds, "width")?;
             node.diagram_width = (width != 160.0).then_some(width);
         } else if item.is(DIAGRAM, "BPMNEdge") {
-            if !item.only(&["id", "bpmnElement"])
-                || !has_flow(workflow, target)
-                || item.items.len() < 2
-            {
+            if !item.only(&["id", "bpmnElement"]) || item.items.len() < 2 {
                 return None;
             }
             let mut points = Vec::new();
@@ -1254,11 +1397,12 @@ fn layout(diagram: &Element, process: &str, workflow: &mut Workflow) -> Option<(
                 {
                     return None;
                 }
-                points.push(Waypoint { x: number(point, "x")?, y: number(point, "y")? });
+                points.push(Waypoint {
+                    x: number(point, "x")?,
+                    y: number(point, "y")?,
+                });
             }
-            if let Some(flow) = workflow.flows.iter_mut().find(|f| f.id == target) {
-                flow.waypoints = points;
-            }
+            find_flow(workflow, target)?.waypoints = points;
         } else {
             return None;
         }

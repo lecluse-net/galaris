@@ -56,14 +56,7 @@ pub(super) async fn advance(
         return match status.as_deref() {
             Some("SUCCESS") => {
                 let value = &node.context["activity_result"]["output"];
-                let Some(values) = value.as_object() else {
-                    return Ok(Outcome::Failed);
-                };
-                let output = values
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v["value"].clone()))
-                    .collect();
-                Ok(Outcome::Result(Value::Object(output)))
+                Ok(Outcome::Result(value.clone()))
             }
             Some("DISPATCH") if node.context["activity_question"]["status"] == "answered" => {
                 let Some(key) = key else {

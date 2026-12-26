@@ -60,7 +60,7 @@ async fn health(
 ) -> Result<Json<Health>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, READ).await?;
     let message = match service_code.as_str() {
-        "galaris" => "Durable internal BPMN engine",
+        "galaris" => "Galaris process engine",
         "fake" => localized(
             &headers,
             [

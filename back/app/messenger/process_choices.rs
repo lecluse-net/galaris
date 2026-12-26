@@ -103,6 +103,87 @@ pub(crate) struct Request {
     prompt_message_id: Option<String>,
 }
 impl Participant {
+    /// Use the same input that established the participant and the current
+    /// request. An unrelated prior message cannot complete this activity.
+    pub(crate) async fn contribution(
+        &self,
+        tx: &mut Tx<'_>,
+        round: Uuid,
+    ) -> Result<Value, InferenceError> {
+        sqlx::query_scalar(
+            "SELECT jsonb_build_object('text',m.text,'attachments',coalesce(m.metadata->'resource_uris','[]'::jsonb))
+             FROM public.conversation_round_messages l
+             JOIN public.messenger_messages m ON l.message_id=m.id
+             JOIN public.messenger_users u ON u.id=m.sender_messenger_user_id
+             WHERE l.round_id=$1 AND l.role='input' AND m.messenger_room_id=$2
+               AND m.requester_user_id=$3 AND m.connection_id=$4 AND m.service_id=$5
+               AND m.direction='inbound' AND m.platform='internal' AND m.status='admitted'
+               AND m.deleted_at IS NULL AND u.galaris_user_id=$3 AND NOT u.is_ai AND u.deleted_at IS NULL
+             ORDER BY m.journal_position DESC LIMIT 1 FOR SHARE OF l,m,u",
+        )
+        .bind(round).bind(self.room).bind(self.user).bind(self.connection).bind(self.service)
+        .fetch_optional(&mut **tx).await.map_err(db)?.ok_or(DENIED)
+    }
+
+    /// Keep a link to this participant's contribution, never an inferred
+    /// answer. Only a later reply to this exact open activity can use it.
+    pub(crate) async fn remember_contribution(
+        &self,
+        tx: &mut Tx<'_>,
+        request: &Request,
+        round: Uuid,
+    ) -> Result<(), InferenceError> {
+        let count = sqlx::query(
+            "UPDATE public.messenger_interactions SET metadata=jsonb_set(metadata,'{reply_rounds}',
+                CASE WHEN metadata->'reply_rounds' ? ($2::uuid)::text THEN metadata->'reply_rounds'
+                     ELSE coalesce(metadata->'reply_rounds','[]'::jsonb)||to_jsonb($2::uuid) END)
+             WHERE id=$1 AND status='PENDING' AND kind='process_human_activity' AND free_text
+               AND metadata->'native_human'='true' AND metadata->'attempt_id'=to_jsonb($1::uuid)
+               AND agent_id=$3 AND connection_id=$4 AND service_id=$5 AND room_id=$6 AND user_id=$7
+               AND (expires_at IS NULL OR expires_at>clock_timestamp())",
+        )
+        .bind(request.id)
+        .bind(round)
+        .bind(self.agent)
+        .bind(self.connection)
+        .bind(self.service)
+        .bind(self.room.to_string())
+        .bind(&self.external)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        if count != 1 {
+            return Err(DENIED);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn earlier_answers(
+        &self,
+        tx: &mut Tx<'_>,
+        request: &Request,
+        current: Uuid,
+    ) -> Result<Vec<String>, InferenceError> {
+        let Some(ids) = request.metadata.get("reply_rounds") else {
+            return Ok(Vec::new());
+        };
+        let ids = serde_json::from_value::<Vec<Uuid>>(ids.clone()).map_err(|_| DENIED)?;
+        sqlx::query_scalar(
+            "SELECT m.text FROM public.conversation_round_messages l
+             JOIN public.messenger_messages m ON l.message_id=m.id
+             JOIN public.messenger_users u ON u.id=m.sender_messenger_user_id
+             WHERE l.round_id=ANY($1) AND l.round_id<>$7 AND l.role='input' AND m.messenger_room_id=$2
+               AND m.requester_user_id=$3 AND m.connection_id=$4 AND m.service_id=$5
+               AND m.direction='inbound' AND m.platform='internal' AND m.status='admitted'
+               AND m.deleted_at IS NULL AND u.galaris_user_id=$3 AND u.external_id=$6 AND u.service_id=$5
+               AND NOT u.is_ai AND u.deleted_at IS NULL AND trim(m.text)<>''
+             ORDER BY m.journal_position FOR SHARE OF l,m,u",
+        ).bind(ids).bind(self.room).bind(self.user).bind(self.connection)
+         .bind(self.service).bind(&self.external).bind(current)
+         .fetch_all(&mut **tx).await.map_err(db)
+    }
+
     pub(crate) async fn request(
         &self,
         tx: &mut Tx<'_>,
@@ -134,6 +215,60 @@ impl Participant {
         }
         Ok(request)
     }
+
+    /// Accept an upload from the current reply, or one explicitly associated
+    /// with a previous incomplete answer to this same pending attempt.
+    pub(crate) async fn reply_media(
+        &self,
+        tx: &mut Tx<'_>,
+        round: Uuid,
+        attempt: Uuid,
+        uri: &str,
+    ) -> Result<Option<String>, InferenceError> {
+        let row: Option<(Uuid, String, Value)> = sqlx::query_as(
+            "SELECT f.id,f.media_type,m.metadata#>'{process_upload,role}'
+             FROM public.conversation_round_messages l
+             JOIN public.messenger_messages m ON m.id=l.message_id
+             JOIN public.messenger_users u ON u.id=m.sender_messenger_user_id
+             JOIN public.messenger_message_files a ON a.message_id=m.id
+             JOIN public.files f ON f.id=a.file_id
+             JOIN public.file_aliases alias ON alias.file_id=f.id AND alias.uri=$7
+             WHERE l.role='input' AND m.messenger_room_id=$2
+               AND m.connection_id=$3 AND m.service_id=$4 AND m.requester_user_id=$5
+               AND m.platform='internal' AND m.direction='inbound' AND m.status='admitted'
+               AND m.deleted_at IS NULL AND u.galaris_user_id=$5 AND u.service_id=$4
+               AND NOT u.is_ai AND u.deleted_at IS NULL AND m.metadata ? 'rust_chat_file'
+               AND m.metadata#>'{process_upload,request}'=to_jsonb($6::uuid)
+               AND m.metadata->'resource_uris' ? $7
+               AND (l.round_id=$1 OR EXISTS(
+                   SELECT FROM public.messenger_interactions i WHERE i.id=$6 AND i.status='PENDING'
+                     AND i.agent_id=$8 AND i.connection_id=$3 AND i.service_id=$4 AND i.room_id=$2::uuid::text
+                     AND i.metadata->'reply_rounds' ? l.round_id::text AND i.metadata->'assigned_user_id'=to_jsonb($5::integer)
+                     AND i.metadata->'native_human'='true' AND i.metadata->'attempt_id'=to_jsonb(i.id)))
+               AND EXISTS (SELECT FROM public.conversation_round_messages cur
+                   JOIN public.messenger_messages latest ON latest.id=cur.message_id
+                   WHERE cur.round_id=$1 AND cur.role='input' AND latest.direction='inbound'
+                     AND latest.messenger_room_id=$2 AND latest.deleted_at IS NULL AND latest.requester_user_id=$5
+                     AND latest.journal_position>=m.journal_position
+                     AND NOT EXISTS (SELECT FROM public.messenger_messages newer
+                        WHERE newer.messenger_room_id=$2 AND newer.direction='inbound'
+                        AND newer.deleted_at IS NULL AND newer.journal_position>latest.journal_position))
+             FOR SHARE OF l,m,u,a,f,alias",
+        )
+        .bind(round).bind(self.room).bind(self.connection).bind(self.service)
+        .bind(self.user).bind(attempt).bind(uri).bind(self.agent)
+        .fetch_optional(&mut **tx).await.map_err(db)?;
+        let Some((file, media, role)) = row else {
+            return Ok(None);
+        };
+        let role = serde_json::from_value(role).map_err(|_| DENIED)?;
+        let resolved = super::native_resources::resolve_chat_file(
+            tx, self.room, self.agent, self.user, role, uri,
+        )
+        .await?;
+        Ok(resolved.filter(|(id, _)| *id == file).map(|_| media))
+    }
+
     pub(crate) async fn resolve(
         &self,
         tx: &mut Tx<'_>,

@@ -1,4 +1,4 @@
-/** BPMN editor snapshot attached to a single Chat message. */
+/** Process editor snapshot attached to a single Chat message. */
 export interface ProcessEditorContext {
   code: string | null
   revision: number | null

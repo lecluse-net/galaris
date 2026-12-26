@@ -609,9 +609,18 @@ async fn submit(
     if matches!(pending, Some(PendingInteraction::Unresolved)) {
         return Err(Rejection::QuestionConflict(language));
     }
-    if pending.is_some() && separate_request {
-        return Err(Rejection::Unsupported);
-    }
+    // Only an actual upload answering one unambiguous file request may
+    // accompany a pending interaction. References and commands stay separate.
+    let process_reply = match &pending {
+        Some(PendingInteraction::Process { file_request: Some(request) })
+            if !file_ids.is_empty() && body.resource_uris.is_empty()
+                && !work.requested() && !contains_directive(standard.text) =>
+        {
+            Some((*request, actor.role_id.ok_or(Rejection::Denied)?))
+        }
+        Some(_) if separate_request => return Err(Rejection::Unsupported),
+        _ => None,
+    };
     if raw.displayed_repository.is_some() && !matches!(mode, Mode::Deep { .. }) {
         return Err(Rejection::Unsupported);
     }
@@ -658,7 +667,7 @@ async fn submit(
                 }
             }
         }
-        if resources.len() == 1 && let Some(file_id) = publication.image {
+        if process_reply.is_none() && resources.len() == 1 && let Some(file_id) = publication.image {
             image = Some(journal::ImageBinding { file_id, role_id });
         }
         if image.is_some() && crate::core::storage::configured_image_root().is_none() {
@@ -685,6 +694,7 @@ async fn submit(
         attachment,
         file_ids,
         &body.resource_uris,
+        process_reply,
     )
     .await?;
     if !file_ids.is_empty() {

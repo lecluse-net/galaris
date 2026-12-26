@@ -14,7 +14,7 @@ pub(in crate::app::process::bpmn_linear_compiler) fn binary_config(
     inputs: &[String],
 ) -> Option<()> {
     if config.keys().any(|key| {
-        !matches!(
+        !(key == "prompt_media_type" && config[key] == "text/html") && !matches!(
             key.as_str(),
             "mode" | "actor" | "prompt" | "human_prompt_variable"
         )

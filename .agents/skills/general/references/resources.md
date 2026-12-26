@@ -7,7 +7,7 @@ binary content references an immutable `core.storage` file retained by its revis
 The former `app.dataset` package and `data://` URI remain compatibility surfaces.
 Personal memories belong to one agent in `app.memory` and cannot be shared. A native
 graph reference may point to an authorized Document, but never owns its content or permissions.
-Native Process definitions are BPMN stored directly in `process_definitions.bpmn_xml`,
+Galaris stores internal process definitions as XML in `process_definitions.bpmn_xml`,
 with Process-owned history and grants. Never persist a Process definition as a Document
 or add its executable editor to the Documents library. Data documents belong in that
 library alongside Text documents. A Text document may reference Data values or attach a

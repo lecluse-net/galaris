@@ -152,7 +152,7 @@ async fn deliver(tx: &mut Tx<'_>, id: Uuid) -> Result<(), InferenceError> {
     {
         return Err(InferenceError::Forbidden);
     }
-    let (text, resources) = outputs::present(tx, &run, target.agent_id, user).await?;
+    let (text, resources) = outputs::present(tx, &run, room, target.agent_id, user).await?;
     let message = publish_reply(
         tx,
         Reply {

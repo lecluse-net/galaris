@@ -426,13 +426,13 @@ test('saved BPMN without an editable graph shows the original diagram without en
   await mount(page, 'app/process/components/NativeProcessEditor.vue', {
     props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'],
   })
-  const diagram = page.getByRole('region', { name: 'BPMN process diagram' })
+  const diagram = page.getByRole('region', { name: 'Process diagram' })
   const review = diagram.getByRole('button', { name: 'Review sample · review' })
   await expect(review).toBeVisible()
   await review.press('Delete')
   await expect(review).toBeVisible()
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Download BPMN' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Download process XML' })).toBeVisible()
   await diagram.screenshot({ path: testInfo.outputPath('saved-bpmn.png') })
   await page.setViewportSize({ width: 390, height: 900 })
   await page.evaluate(() => window.testApp.dark(true))
@@ -443,10 +443,10 @@ test('saved BPMN without an editable graph shows the original diagram without en
   const comparison = page.getByRole('region', { name: 'Revision diagram' })
   await page.getByRole('button', { name: /Jan 2, 2026/ }).click()
   await expect(comparison.getByRole('button', { name: 'Previous review · review' })).toBeVisible()
-  await expect(comparison.getByRole('button', { name: 'Download BPMN' })).toBeVisible()
+  await expect(comparison.getByRole('button', { name: 'Download process XML' })).toBeVisible()
   await page.getByRole('button', { name: /Jan 1, 2026/ }).click()
-  await expect(comparison.getByRole('region', { name: 'BPMN process diagram' })).toHaveCount(0)
-  await expect(comparison.getByRole('button', { name: 'Download BPMN' })).toBeVisible()
+  await expect(comparison.getByRole('region', { name: 'Process diagram' })).toHaveCount(0)
+  await expect(comparison.getByRole('button', { name: 'Download process XML' })).toBeVisible()
   expect(writes).toEqual([])
 })
 
@@ -738,7 +738,7 @@ test('a return-to-test link replaces the body continuation and keeps its pause a
   await open()
   await page.getByRole('button', { name: 'Output of Task', exact: true })
     .dragTo(page.getByRole('button', { name: 'Input of More batches?', exact: true }))
-  const link = page.getByRole('region', { name: 'BPMN process diagram' })
+  const link = page.getByRole('region', { name: 'Process diagram' })
     .getByRole('button', { name: 'Return to test', exact: true })
   await expect(link).toBeVisible()
   await page.getByRole('spinbutton', { name: 'Pause between iterations' }).fill('2')
@@ -754,13 +754,13 @@ test('a return-to-test link replaces the body continuation and keeps its pause a
   await open()
   await page.getByRole('button', { name: 'Fit the diagram', exact: true }).click()
   await expect(link).toBeVisible()
-  await page.getByRole('region', { name: 'BPMN process diagram' }).screenshot({ path: testInfo.outputPath('return-to-test-light.png') })
+  await page.getByRole('region', { name: 'Process diagram' }).screenshot({ path: testInfo.outputPath('return-to-test-light.png') })
   await page.evaluate(() => window.testApp.dark(true))
   await page.setViewportSize({ width: 390, height: 844 })
   await link.click()
   await expect(page.getByRole('spinbutton', { name: 'Pause between iterations' })).toHaveValue('2')
   await expect(page.getByRole('combobox', { name: 'Time unit' }).locator('..')).toContainText('months')
-  await page.getByRole('region', { name: 'BPMN process diagram' }).screenshot({ path: testInfo.outputPath('return-to-test-mobile-dark.png') })
+  await page.getByRole('region', { name: 'Process diagram' }).screenshot({ path: testInfo.outputPath('return-to-test-mobile-dark.png') })
 })
 
 for (const variant of ['named', 'default', 'complex']) test(`changing a multi-instance count preserves the imported ${variant} completion signal`, async ({ page }) => {
@@ -806,7 +806,7 @@ for (const variant of ['named', 'default', 'complex']) test(`changing a multi-in
     expect(writes.at(-1).graph.nodes.find(node => node.id === 'notice').completion_signal).toEqual(completionSignal)
     await open()
     await page.getByRole('button', { name: 'First completion · notice', exact: true }).click()
-    const field = page.getByRole('combobox', { name: 'BPMN Signal', exact: true })
+    const field = page.getByRole('combobox', { name: 'Process signal', exact: true })
     await expect(page.getByText('Default multi-instance completion signal', { exact: true })).toBeVisible()
     await page.evaluate(() => window.testApp.dark(true))
     await page.setViewportSize({ width: 390, height: 844 })
@@ -900,7 +900,7 @@ test('a default completion boundary stays intact until its invalid signal is rep
   await expect(page.getByText('Enable a default completion signal on the attached activity, or change its Signal boundary.', { exact: true })).toBeVisible()
   expect(writes).toHaveLength(0)
   await page.getByRole('button', { name: 'Completion handler · notice', exact: true }).click()
-  await expect(page.getByRole('combobox', { name: 'BPMN Signal', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Process signal', exact: true })).toBeVisible()
   const createSignal = page.getByRole('button', { name: 'Create a Signal', exact: true })
   await createSignal.click()
   await page.getByRole('textbox', { name: 'Signal name', exact: true }).fill('Synthetic separate signal')
@@ -954,7 +954,7 @@ for (const [option, settings] of [
   await savedNode.click()
   await expect(waitFor).toHaveValue(option)
   if (option === 'At least…') await expect(minimum).toHaveValue('3')
-  const diagram = page.getByRole('region', { name: 'BPMN process diagram' })
+  const diagram = page.getByRole('region', { name: 'Process diagram' })
   await diagram.screenshot({ path: testInfo.outputPath('synchronization-light.png') })
   await page.evaluate(() => window.testApp.dark(true))
   await page.setViewportSize({ width: 390, height: 844 })
@@ -985,7 +985,7 @@ test('the editor can populate the body of an imported empty subprocess', async (
   const subprocess = writes[0].graph.nodes.find(node => node.kind === 'subprocess')
   expect(subprocess.body.nodes.map(node => node.kind)).toEqual(['start', 'end'])
   expect(subprocess.body.flows).toHaveLength(1)
-  await page.getByRole('region', { name: 'BPMN process diagram' }).screenshot({ path: testInfo.outputPath('subprocess-body.png') })
+  await page.getByRole('region', { name: 'Process diagram' }).screenshot({ path: testInfo.outputPath('subprocess-body.png') })
 })
 
 test('the editor creates and reopens a standard BPMN sequence flow cycle', async ({ page }, testInfo) => {
@@ -1007,7 +1007,7 @@ test('the editor creates and reopens a standard BPMN sequence flow cycle', async
   expect(graphSaved.flows.some(flow => flow.source === 'work' && flow.target === 'end')).toBe(true)
   await open()
   await expect(page.getByRole('button', { name: 'Flow from work to work', exact: true })).toBeAttached()
-  const diagram = page.getByRole('region', { name: 'BPMN process diagram' })
+  const diagram = page.getByRole('region', { name: 'Process diagram' })
   await page.getByRole('button', { name: 'Fit the diagram', exact: true }).click()
   await diagram.screenshot({ path: testInfo.outputPath('sequence-cycle-light.png') })
   await page.evaluate(() => window.testApp.dark(true))
@@ -1038,7 +1038,7 @@ test('an existing multi-instance work keeps its data bindings when edited and re
   await choose('Instance source', 'One per array item')
   await choose('List to process', 'batches')
   await choose('Current item variable', 'current')
-  const diagram = page.getByRole('region', { name: 'BPMN process diagram' })
+  const diagram = page.getByRole('region', { name: 'Process diagram' })
   const settings = page.getByRole('dialog', { name: 'Activity settings', exact: true })
   await settings.getByRole('combobox', { name: 'Output variables', exact: true }).click()
   await expect(page.getByRole('option', { name: 'result', exact: true })).toBeVisible()
@@ -1103,7 +1103,7 @@ test('a FOREACH inserted from the diagram keeps its branches and bindings after 
   await page.getByRole('button', { name: 'Process item output of For each item', exact: true }).click()
   await page.getByRole('button', { name: 'Task', exact: true }).click()
   await page.getByLabel('Task instructions', { exact: true }).fill('Process the current synthetic batch.')
-  const diagram = page.getByRole('region', { name: 'BPMN process diagram' })
+  const diagram = page.getByRole('region', { name: 'Process diagram' })
   await page.getByRole('dialog', { name: 'Activity settings', exact: true }).getByRole('combobox', { name: 'Input variables', exact: true }).click()
   await page.getByRole('option', { name: 'current', exact: true }).click()
   await page.keyboard.press('Escape')
@@ -1522,7 +1522,10 @@ test('decision CASE saves the question, selected data and distinct choices witho
   await page.keyboard.press('Escape')
   const criteria = page.getByRole('textbox', { name: /When to choose/ })
   await criteria.first().fill('Above twenty')
-  await criteria.last().pressSequentially('Ten to twenty')
+  // Keep typing while the previously dismissed variable menu would refocus.
+  await criteria.last().pressSequentially('Ten to twenty', { delay: 25 })
+  await expect(criteria.last()).toBeFocused()
+  await expect(criteria.last()).toHaveValue('Ten to twenty')
   await saveDiagram(page)
   await expect.poll(() => writes.length).toBe(1)
   const saved = writes[0].graph
@@ -2635,3 +2638,53 @@ test('run progress explains messaging waits and controls the same run through co
   expect(commands).toEqual(['pause', 'resume', 'cancel'])
   await page.screenshot({ path: test.info().outputPath('stopped-process-progress.png'), fullPage: true, animations: 'disabled' })
 })
+
+for (const [kind, label] of [['for', 'Loop over a list'], ['while', 'Repeat while true']]) {
+  test(`the editor saves and reopens the ${kind} body with its own inputs`, async ({ page }, testInfo) => {
+    const value = graph()
+    value.schema_version = 'galaris.bpmn/v2'
+    value.token_semantics = 'bpmn'
+    value.variables = [{ name: 'lines', type: 'array', nullable: false }, { name: 'current', type: 'int', nullable: false }]
+    const cycle = {
+      id: 'cycle', kind, title: '', inputs: kind === 'for' ? ['lines'] : [],
+      config: kind === 'for' ? { items: '[]', item_variable: 'current' } : { condition: 'false' },
+      body: { schema_version: 'galaris.bpmn/v2', token_semantics: 'bpmn',
+        nodes: [{ id: 'body_start', kind: 'start' }, { id: 'body_end', kind: 'end' }],
+        flows: [{ id: 'step', source: 'body_start', target: 'body_end' }],
+      },
+    }
+    value.nodes[1] = { ...value.nodes[1], ...cycle, id: 'work' }
+    cycle.body.nodes = cycle.body.nodes.map((node, i) => ({
+      ...node, title: '', config: {}, x: 60 + i * 240, y: 100,
+    }))
+    const writes = await definitionFixtures(page, true, 'task', true, { graph: value })
+    const open = () => mount(page, 'app/process/components/NativeProcessEditor.vue', {
+      props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'],
+    })
+    await open()
+    await page.getByRole('button', { name: label + ' · work', exact: true }).click()
+    const list = page.getByRole('textbox', { name: 'Array expression', exact: true })
+    const condition = page.getByRole('textbox', { name: 'Condition for repeating' })
+    if (kind === 'for') {
+      await list.fill('input.lines')
+    } else {
+      await condition.fill('index < 3')
+    }
+    await page.getByRole('button', { name: 'Edit loop body', exact: true }).press('Enter')
+    await expect(page.getByRole('button', { name: 'Output of Start', exact: true })).toBeVisible()
+    await saveDiagram(page)
+    await expect.poll(() => writes.length).toBe(1)
+    const saved = writes[0].graph.nodes.find(node => node.kind === kind)
+    expect(saved.body.nodes.map(node => node.kind)).toEqual(['start', 'end'])
+    expect(saved.body.flows).toHaveLength(1)
+    if (kind === 'for') expect(saved).toMatchObject({ inputs: ['lines'], config: { items: 'input.lines', item_variable: 'current' } })
+    else expect(saved.config.condition).toBe('index < 3')
+    await open()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.getByRole('button', { name: 'Fit the diagram', exact: true }).click()
+    await page.getByRole('button', { name: `${label} · ${saved.id}`, exact: true }).click()
+    if (kind === 'for') await expect(list).toHaveValue('input.lines')
+    else await expect(condition).toHaveValue('index < 3')
+    await page.screenshot({ path: testInfo.outputPath(kind + '-body-mobile.png'), animations: 'disabled' })
+  })
+}

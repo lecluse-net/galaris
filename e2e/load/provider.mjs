@@ -61,6 +61,7 @@ function completion(messages, tools) {
 export async function startProvider() {
   let failure
   let calls = 0
+  const activityMessages = []
   const server = createServer(async (req, res) => {
     try {
       const path = req.url.split('?')[0]
@@ -80,6 +81,7 @@ export async function startProvider() {
         const complete = tools.find(t => t.name?.endsWith('process_activity_complete'))
         if (complete && !messages.some(message => Array.isArray(message.content)
           && message.content.some(part => part.type === 'tool_result'))) {
+          activityMessages.push(messages)
           return replyMessages(res, model, tool(id, complete.name, { output: {} }), id)
         }
         return replyMessages(res, model, { content: 'Synthetic mission complete.' }, id)
@@ -108,6 +110,7 @@ export async function startProvider() {
   await once(server, 'listening')
   return {
     seed,
+    activityMessages,
     async close() {
       const closed = once(server, 'close')
       server.close()

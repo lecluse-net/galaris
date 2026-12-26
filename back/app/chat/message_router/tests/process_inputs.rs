@@ -167,6 +167,136 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
         );
         assert_eq!(count.load(Ordering::SeqCst), 3 + usize::from(enabled));
         assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.conversation_round_messages WHERE round_id=$1 AND role='output')").bind(round).fetch_one(&pool).await?);
+        if enabled {
+            // Recreate the final Chat turn just before its input is consumed.
+            // A worker must still be able to lock the committed run when the
+            // turn holds the room and has verified its launch receipt.
+            let mut chat = pool.begin().await?;
+            sqlx::query("SELECT id FROM messenger_rooms WHERE id=$1 FOR NO KEY UPDATE")
+                .bind(room)
+                .execute(&mut *chat)
+                .await?;
+            sqlx::query("UPDATE conversation_round_messages SET consumed_at=NULL WHERE round_id=$1 AND role='input'")
+                .bind(round).execute(&mut *chat).await?;
+            let run: Uuid = sqlx::query_scalar(
+                "SELECT process_run_id FROM conversation_process_links WHERE round_id=$1",
+            )
+            .bind(round)
+            .fetch_one(&mut *chat)
+            .await?;
+            let prepared = Box::pin(crate::app::process::mcp::preparation::inputs(
+                &mut chat,
+                agent,
+                user,
+                room,
+                round,
+                json!({"workflow_id":code}),
+            ))
+            .await?;
+            prepared
+                .verify(&mut chat, true, &json!({"run_id":run}))
+                .await?;
+            assert!(
+                prepared
+                    .verify(&mut chat, true, &json!({"run_id":Uuid::new_v4()}))
+                    .await
+                    .is_err()
+            );
+            // An editor save cannot change the contract of an admitted run,
+            // including when the original Chat receipt is replayed.
+            sqlx::query("UPDATE process_definitions SET revision=revision+1,label='Later edition' WHERE code=$1")
+                .bind(&code).execute(&mut *chat).await?;
+            let replay = Box::pin(crate::app::process::mcp::preparation::inputs(
+                &mut chat,
+                agent,
+                user,
+                room,
+                round,
+                json!({"workflow_id":code}),
+            ))
+            .await?;
+            assert_eq!(replay.prompt, prepared.prompt);
+            replay
+                .verify(&mut chat, true, &json!({"run_id":run}))
+                .await?;
+            let mut worker = pool.begin().await?;
+            sqlx::query("SELECT id FROM process_runs WHERE id=$1 FOR UPDATE NOWAIT")
+                .bind(run)
+                .fetch_one(&mut *worker)
+                .await?;
+            worker.rollback().await?;
+            sqlx::query("UPDATE process_definitions SET archived=true WHERE code=$1")
+                .bind(&code)
+                .execute(&mut *chat)
+                .await?;
+            assert!(matches!(
+                Box::pin(crate::app::process::mcp::preparation::inputs(
+                    &mut chat,
+                    agent,
+                    user,
+                    room,
+                    round,
+                    json!({"workflow_id":code}),
+                ))
+                .await,
+                Err(crate::app::harness::contracts::InferenceError::Forbidden)
+            ));
+            chat.rollback().await?;
+        } else if policy == "disabled" {
+            // Read the dossier, release all locks during inference, then
+            // race its answer against a manual correction in another request.
+            let mut first = pool.begin().await?;
+            sqlx::query("UPDATE conversation_round_messages SET consumed_at=NULL WHERE round_id=$1 AND role='input'")
+                .bind(round).execute(&mut *first).await?;
+            let run: Uuid = sqlx::query_scalar(
+                "SELECT process_run_id FROM conversation_process_links WHERE round_id=$1",
+            )
+            .bind(round)
+            .fetch_one(&mut *first)
+            .await?;
+            let old = Box::pin(crate::app::process::mcp::preparation::inputs(
+                &mut first,
+                agent,
+                user,
+                room,
+                round,
+                json!({"workflow_id":code}),
+            ))
+            .await?;
+            first.rollback().await?;
+
+            let mut next = pool.begin().await?;
+            sqlx::query("UPDATE conversation_round_messages SET consumed_at=NULL WHERE round_id=$1 AND role='input'")
+                .bind(round).execute(&mut *next).await?;
+            let manual = json!({"amount":{"type":"int","value":0}});
+            let revision: i32 = sqlx::query_scalar("UPDATE process_runs SET input=$2,data=$2,
+                data_revision=data_revision+1,launch_snapshot=jsonb_set(launch_snapshot,'{input}',$2)
+                WHERE id=$1 AND status='waiting' RETURNING data_revision")
+                .bind(run).bind(&manual).fetch_one(&mut *next).await?;
+            let current = Box::pin(crate::app::process::mcp::preparation::inputs(
+                &mut next,
+                agent,
+                user,
+                room,
+                round,
+                json!({"workflow_id":code}),
+            ))
+            .await?;
+            let prompt: Value = serde_json::from_str(&current.prompt)?;
+            assert_ne!(old.prompt, current.prompt);
+            assert_eq!(prompt["known_values"], manual);
+            assert_eq!(prompt["current_run_revision"], revision);
+            let late = json!({"action":"collect","launch_requested":true,"single_launch":true,"values":{"amount":17}});
+            assert!(matches!(
+                Box::pin(old.apply(&mut next, &late, &Default::default())).await,
+                Err(crate::app::harness::contracts::InferenceError::Forbidden)
+            ));
+            let persisted: (Value, i32, bool) = sqlx::query_as("SELECT input,data_revision,
+                EXISTS(SELECT FROM process_start_jobs WHERE run_id=$1) FROM process_runs WHERE id=$1")
+                .bind(run).fetch_one(&mut *next).await?;
+            assert_eq!(persisted, (manual, revision, false));
+            next.rollback().await?;
+        }
         provider.abort();
     }
     // A human Process reply must reach the Chat interpreter. The Work

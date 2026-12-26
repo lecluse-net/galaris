@@ -35,20 +35,20 @@ fn request_error(message: String) -> ApiError {
 
 fn check(id: &str, name: Option<&str>, refs: &[&str]) -> Result<(), ApiError> {
     if !ncname(id) || id.chars().count() > 2048 {
-        return Err(request_error(format!("Invalid BPMN identifier: {id}")));
+        return Err(request_error(format!("Invalid process identifier: {id}")));
     }
     if name.is_some_and(|s| s.chars().count() > 1000)
         || refs
             .iter()
             .any(|s| s.is_empty() || s.chars().count() > 2048)
     {
-        return Err(invalid("Invalid BPMN conversation name or reference"));
+        return Err(invalid("Invalid process conversation name or reference"));
     }
     Ok(())
 }
 
 fn occupied(id: &str) -> ApiError {
-    request_error(format!("BPMN identifier is already used: {id}"))
+    request_error(format!("Process identifier is already used: {id}"))
 }
 
 // Process each wave of ready parents in request order, like TopologicalSorter.
@@ -73,7 +73,7 @@ fn order(requests: &[Request]) -> Result<Vec<usize>, ApiError> {
         pending.extend(&dependents[i]);
     }
     if order.len() != requests.len() {
-        return Err(invalid("BPMN conversations cannot contain each other"));
+        return Err(invalid("Process conversations cannot contain each other"));
     }
     Ok(order)
 }
@@ -104,7 +104,7 @@ fn references(
                 .iter()
                 .any(|s| s.is_empty() || s.chars().count() > 2048)
         {
-            return Err(invalid("Invalid BPMN conversation references"));
+            return Err(invalid("Invalid process conversation references"));
         }
         let existing: Vec<_> = node.into_iter().flat_map(|n| children(n, tags)).collect();
         if existing
@@ -164,17 +164,17 @@ pub(in crate::app::process::collaborations) fn edit(
             .unwrap_or_else(|| Value::Array(Vec::new()))
     };
     let requests: Vec<Request> = serde_json::from_value(input("conversation_nodes"))
-        .map_err(|_| invalid("Invalid BPMN conversation node"))?;
+        .map_err(|_| invalid("Invalid process conversation node"))?;
     let links: Vec<Link> = serde_json::from_value(input("conversation_links"))
-        .map_err(|_| invalid("Invalid BPMN conversation link"))?;
+        .map_err(|_| invalid("Invalid process conversation link"))?;
     if requests.is_empty() && links.is_empty() {
         return Ok(xml.to_owned());
     }
-    let doc = Document::parse(xml).map_err(|_| invalid("Invalid BPMN XML"))?;
+    let doc = Document::parse(xml).map_err(|_| invalid("Invalid process XML"))?;
     let root = doc.root_element();
     let collaboration = children(root, &["collaboration", "globalConversation"])
         .find(|n| n.attribute("id") == Some(identity))
-        .ok_or_else(|| invalid("Unknown BPMN collaboration"))?;
+        .ok_or_else(|| invalid("Unknown process collaboration"))?;
     let elements: HashMap<_, _> = root
         .descendants()
         .filter(|n| {
@@ -209,14 +209,14 @@ pub(in crate::app::process::collaborations) fn edit(
             .or_else(|| existing.map(|n| n.tag_name().name()))
             .unwrap_or("conversation");
         if !KINDS.contains(&kind) {
-            return Err(invalid("Invalid BPMN conversation kind"));
+            return Err(invalid("Invalid process conversation kind"));
         }
         let parent = match r.parent_ref.as_deref() {
             Some(id) if created.contains_key(id) => {
                 let p: usize = created[id];
                 if requests[p].kind.as_deref() != Some("subConversation") {
                     return Err(request_error(format!(
-                        "Unknown BPMN parent Sub-Conversation: {id}"
+                        "Unknown process parent Sub-Conversation: {id}"
                     )));
                 }
                 if existing.is_some() {
@@ -233,7 +233,7 @@ pub(in crate::app::process::collaborations) fn edit(
                         || scope.contains(p) && p.tag_name().name() == "subConversation"
                 })
                 .ok_or_else(|| {
-                    request_error(format!("Unknown BPMN parent Sub-Conversation: {id}"))
+                    request_error(format!("Unknown process parent Sub-Conversation: {id}"))
                 })?,
             None if raw.get("parent_ref").is_none() => {
                 existing.and_then(|n| n.parent()).unwrap_or(collaboration)

@@ -105,6 +105,6 @@ impl<'input> Bundle<'input> {
         }) {
             return Ok(());
         }
-        Err(invalid("Invalid imported BPMN reference"))
+        Err(invalid("Invalid imported process reference"))
     }
 }

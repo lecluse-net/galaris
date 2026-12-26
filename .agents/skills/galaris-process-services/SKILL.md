@@ -56,9 +56,12 @@ vers `app.process` et les façades métier au lieu de posséder un second état 
 
 Un processus métier porte un workflow défini indépendamment des fonctions qui exécutent
 ses activités. Les workflows externes sont notamment exécutés par n8n. Le moteur natif Galaris
-exécute le profil BPMN décrit dans `docs/fr/dev/native-processes.md` : Process possède son BPMN,
-son historique, les données et fichiers de ses runs ; ne pas les stocker dans Documents
-ou Dataset. La création dans le catalogue exige `PROCESS_EDIT` ou `PROCESS_ADMIN`
+exécute les processus Galaris décrits dans `docs/fr/dev/native-processes.md`. Process possède
+ses définitions, leur historique, les données et fichiers des exécutions. Préserver les
+identifiants de sérialisation des définitions historiques. Employer les termes de l'éditeur
+Galaris pour décrire les fonctionnalités. Vérifier le parcours depuis la collecte des entrées
+jusqu'au résultat avec `make tests-process-journeys`. Conserver les définitions et exécutions
+dans Process. La création dans le catalogue exige `PROCESS_EDIT` ou `PROCESS_ADMIN`
 dans tous les environnements.
 Ne jamais envelopper une fonction, un tool MCP ou une opération technique dans une
 `ProcessDefinition` ou un `ProcessRun`. Leur durée, leurs callbacks, leurs retries ou leur

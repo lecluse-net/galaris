@@ -171,6 +171,16 @@ fn attachment(row: Value) -> Result<Value> {
     Ok(item)
 }
 
+pub(super) async fn reply_names(
+    tx: &mut Tx<'_>, run: Uuid, agent: i32, user: i32, references: &[String],
+) -> Result<Vec<(String, String)>> {
+    let files: Vec<_> = references.iter().filter_map(|uri| match parse(uri) {
+        Ok(Target::Attachment(id, file)) if id == run => Some(file),
+        _ => None,
+    }).collect();
+    attachments::reply_names(tx, run, agent, user, &files).await
+}
+
 pub(super) async fn matching(
     tx: &mut Tx<'_>,
     agent: i32,

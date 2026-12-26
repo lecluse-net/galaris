@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div @pointerdown.capture="holdRow">
     <q-banner v-if="error" role="alert" class="q-mb-sm">
       {{ t('nativeProcesses.error') }}
       <template #action><q-btn color="primary" outline :label="t('nativeProcesses.retry')" @click="load" /></template>
@@ -104,6 +104,32 @@ const loading = ref(false), error = ref(false)
 const view = useProcessCatalogueStore()
 const { pagination, expanded } = storeToRefs(view)
 let generation = 0
+let pressedRow: Promise<void> | undefined
+let releaseRow: (() => void) | undefined
+
+// Blurring the filter can start a request between pointerdown and click.
+// Keep the pressed row under the pointer until the browser delivers the click.
+function holdRow(event: PointerEvent): void {
+  if (!event.isPrimary || event.button !== 0 || !(event.target instanceof Element)
+    || !event.target.closest('.process-row')) return
+  releaseRow?.()
+  const { pointerId } = event
+  const events = new AbortController()
+  const options = { capture: true, signal: events.signal }
+  pressedRow = new Promise(resolve => {
+    const release = () => {
+      events.abort()
+      releaseRow = undefined
+      pressedRow = undefined
+      resolve()
+    }
+    releaseRow = release
+    const end = (up: PointerEvent) => { if (up.pointerId === pointerId) release() }
+    window.addEventListener('pointerup', end, options)
+    window.addEventListener('pointercancel', end, options)
+    window.addEventListener('blur', release, { signal: events.signal })
+  })
+}
 const rows = computed(() => items.value.flatMap(item => item.code
   ? [{ ...item, key: `native-${item.id}`, editorUrl: `/process/internal/${item.code}` }] : []))
 const hasFilters = computed(() => !!view.filter || view.archive !== 'active')
@@ -125,6 +151,10 @@ async function load(): Promise<void> {
     const result = await catalogueService.list({ page: pagination.value.page, page_size: pagination.value.rowsPerPage,
       sort_by: sort, descending: pagination.value.descending ?? false, search: view.filter ?? '',
       archive: view.archive })
+    if (pressedRow && token === generation) {
+      await pressedRow
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    }
     if (token !== generation) return
     items.value = result.items
     pagination.value = { ...pagination.value, page: result.page, rowsPerPage: result.page_size, rowsNumber: result.total }
@@ -135,14 +165,15 @@ function request(value: { pagination: { page: number; rowsPerPage: number; sortB
   pagination.value = { ...pagination.value, ...value.pagination }; void load()
 }
 watch(() => [view.filter, view.archive, view.sessionRevision] as const, (current, previous) => {
-  // A debounced input flushes on blur. Keep row targets stable through that click;
-  // only a session change must immediately discard the previous resource data.
-  if (current[2] !== previous[2]) items.value = []
+  if (current[2] !== previous[2]) {
+    releaseRow?.()
+    items.value = []
+  }
   pagination.value.page = 1; void load()
 })
 useProcessRunRefresh(load, loading)
 onMounted(load)
-onBeforeUnmount(() => { generation++ })
+onBeforeUnmount(() => { generation++; releaseRow?.() })
 defineExpose({ reload: load })
 </script>
 

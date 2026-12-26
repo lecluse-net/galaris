@@ -100,7 +100,9 @@ imports in bootstrap code.
 - Bridges translate protocols through `app.messenger`. Preserve original media URIs.
   Reserve Galaris names for the built-in Service. Select Services by exact `service_code`
   and bind approval to the authorized account. Treat returned URIs as opaque.
-- Keep native BPMN in Process. Never wrap standalone tools or technical operations in a
+- Model business processes in Process using Galaris concepts and vocabulary. The exchange
+  format is an implementation detail. Preserve existing files without treating standards
+  conformance as a product goal. Never wrap standalone tools or technical operations in a
   Process. Keep `process-runner/` independent. Never execute user code on the server
   or mount the runner's Docker socket in the application.
 - Follow [resource ownership](.agents/skills/general/references/resources.md) for Documents,

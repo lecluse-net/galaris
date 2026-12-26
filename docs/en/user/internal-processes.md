@@ -2,6 +2,54 @@
 
 # Internal business processes
 
+A Galaris process describes who takes part, which inputs are needed and what
+happens next. The editor saves the diagram. Each launch has its own data,
+history and attachments.
+
+## Prepare a request in Chat
+
+For example, ask your agent to review an expense. Include the amount and date.
+If the expense policy is already in your documents, explain how to find it.
+Attach the invoice if you have it.
+
+1. The agent finds the process and checks the inputs selected on **Start**.
+   A launch request reserves a waiting run. No business activity has started.
+2. The agent looks for missing files in accessible sources. If two files match,
+   clarify which one to use, for example “the March invoice”. The agent can
+   only retrieve a private file when its permissions allow access.
+3. Supply the missing fields. A negative answer or a zero amount is a value.
+   Correct an invalid date. When a field allows an absent value, say so
+   explicitly, for example “no comment”.
+4. Launch requires valid inputs and a clear request for one execution. The
+   agent keeps earlier answers. You may withdraw consent, resume later or
+   cancel preparation.
+
+If you have the required rights, open the waiting run to correct a value or
+upload a file. **Save input** keeps it waiting. **Start this process** releases
+that same run. If someone edited it concurrently, reopen the input to review
+the latest value before correcting it.
+
+## Understand a step
+
+Existing FOR and WHILE steps have bodies you can reopen and edit. The
+palette offers FOREACH for processing a list.
+
+| Need | Step | Behavior |
+| --- | --- | --- |
+| Take one of two branches | **Decision** (IF) | A true or false result selects the next step. In human mode, the person selects a button. |
+| Apply the first matching rule | **Choose a case** (CASE) | Put conditions in priority order and configure a default exit. When two conditions match, the first wins. |
+| Collect an answer or file | **Human task** | The recipient replies in Chat. The decision model checks whether the answer is sufficient. “I'll do it tomorrow” keeps the task open. An explicit refusal can be a complete answer. |
+| Assign work to an agent | **Task** | The agent receives the selected inputs and submits the requested outputs. The next step waits for validated results. |
+| Repeat a sequence for every row | **Loop over a list** (FOR) | Check the array expression, such as `input.lines`. An empty array goes straight to the next step. |
+| Show the item path on the diagram | **For each item** (FOREACH) | Connect the item branch and the list completion exit. Each row gets a pass, including zero values. |
+| Repeat while a condition holds | **Repeat while true** (WHILE) | Test before each pass. Select the inputs used by the condition, such as `input.remaining > 0`, and make sure a step updates the value. |
+
+The current item is local to the pass. Use a separate variable to accumulate
+a total. For example, two rows of 2 and 3 increase an initial total of 0 to 5.
+A subsequent loop adding 1 while the total is below 7 runs twice.
+
+## Find a process
+
 Diagrams and their thumbnails share the same styling in light and dark themes. A color
 dot identifies the responsible actor in the diagram. The **Yes** and **No** labels appear
 beside their connections. A **Decision** displays its custom title when provided.
@@ -9,7 +57,7 @@ beside their connections. A **Decision** displays its custom title when provided
 In run details, files offer **Rename** when you have Process control rights. This changes
 their display and download name without changing their content, URI, variables or run state.
 
-Processes are managed exclusively in **Processes**. They own their BPMN definitions and
+Processes are managed exclusively in **Processes**. They own their process definitions and
 history and never appear in the **Documents** library, which contains HTML. Their JSON
 run variables and attachment links belong directly to Process.
 
@@ -42,25 +90,27 @@ users with the `PROCESS_EDIT` or `PROCESS_ADMIN` privilege.
 
 ## Build and save
 
-When a BPMN file contains several processes, the import API accepts the XML
+Available settings depend on the selected node and definition. Some options below apply to older imported diagrams. Validation checks structure. Launch also checks executable activities, permissions and available services.
+
+When a process XML file contains several processes, the import API accepts the XML
 identifier of the process to open in `process_ref`. The other processes,
 participants and message flows remain in the saved file when you edit the
 selected process.
 
 Open **Create an internal process** to start with a Start and an End Event.
 Add activities along the connections, then use **Validate** and **Save**.
-Validation identifies BPMN structure errors and the elements to fix.
-**Download BPMN** exports the complete file for the last saved revision.
+Validation identifies structural errors in the diagram and the elements to fix.
+**Download process XML** exports the complete file for the last saved revision.
 Historical files that cannot be displayed in the editor remain downloadable.
-[Import a BPMN file through the API](../dev/native-processes.md#bpmn-model-projection)
+[Import a process XML file through the API](../dev/native-processes.md#bpmn-model-projection)
 
-If the model imports other BPMN files, submit them with the main file
+If the model imports other XML files, submit them with the main file
 through the API. The revision saves and restores the referenced files together.
 **Validate** uses these files for the open revision. The engine reads the
 process’s messages, signals, and event definitions, including Link, from
 these files. A Call Activity can also reference a process in them with
 `calledElement`. Its data associations can supply inputs and retrieve outputs
-under different names in the calling process. In BPMN XML, an XPath
+under different names in the calling process. In process XML, an XPath
 transformation can combine several values before sending or retrieving them.
 If the XML defines several input sets, the call uses the first one whose
 required values are available.
@@ -69,15 +119,15 @@ in the order of the original collection.
 A Call Activity can also reuse a Global Script Task defined in the XML
 or in an imported file. Execution continues in the same process.
 A Global User Task appears in the assigned person's work list. The reply
-uses the work's port names, and the BPMN associations pass the result back
+uses the work's port names, and the associations pass the result back
 to the calling process.
 A Global Business Rule Task can delegate its calculation to a Service
 operation. The call uses that Service's permissions.
 [Validate a multi-file model](../dev/native-processes.md#bpmn-model-projection)
 
-A Message Flow connects two participants in a Collaboration. The BPMN file
+A Message Flow connects two participants in a Collaboration. The process XML file
 retains its Collaborations and Message Flows.
-If the processes are in different BPMN files, attach the collaboration’s
+If the processes are in different XML files, attach the collaboration’s
 source files to each revision. At runtime, a Message Flow can resume the
 recipient process or start it through a Message Start Event.
 If two pools use the same process, a flow attached to the recipient
@@ -128,8 +178,8 @@ condition is true. You can select a **Default flow** for cases where no
 condition matches. When a gateway merges branches into a single outgoing
 flow, it forwards each arrival independently.
 
-Existing BPMN gateways keep their settings in the editor. The
-[native BPMN profile](../dev/native-processes.md) describes their rules.
+Existing gateways keep their settings in the editor. The
+[Galaris execution profile](../dev/native-processes.md) describes their rules.
 
 An activity with multiple outputs can carry XPath conditions directly.
 Select the activity or one of its links to edit them. At completion, the
@@ -137,7 +187,7 @@ process follows outgoing flows with a true condition and unconditional
 flows. Select a **Default flow** for cases where no other flow applies.
 A small diamond marks a conditional flow, and a slash marks the default.
 
-In a new definition or an imported BPMN process, connect an output to an upstream
+In a new definition or an imported process, connect an output to an upstream
 activity to repeat the work. With an **Exclusive gateway**, put the repetition
 condition on a flow and select the exit as the **Default flow**. To pause before
 the next iteration, insert an intermediate **Timer** on the returning path.
@@ -167,14 +217,14 @@ If the list changes before you confirm, the editor shows the updated list for re
 chain at 32 nested executions.
 Use the agent’s calendar to schedule a follow-up.
 
-BPMN diagrams can run without **Start** and **End** events. Remove both to start
+Process diagrams can run without **Start** and **End** events. Remove both to start
 all activities without an incoming flow together and complete the run when
 its last path finishes. To restore an explicit start, use
 the first activity's input port, then add at least one **End**. You can add
 another **Start** at the input port of a branch without an incoming flow.
 An API launch selects the run's start and follows the paths from that event.
 
-For an activity whose BPMN already defines a conditional loop, edit the
+For an activity that already defines a conditional loop, edit the
 **XPath condition**, such as `$remaining > 0`, in its settings.
 **Test before the first iteration** skips the body when the condition is false.
 Otherwise, the first iteration runs before the test. **Maximum iterations**
@@ -186,12 +236,12 @@ With **Integer variable**, select the variable that holds the instance count,
 such as `instance_count`. The engine reads it when the activity starts. A value
 of `0` takes the outgoing flow immediately.
 With **XPath expression**, enter a calculation such as `$instance_count + 1`
-that returns a non-negative integer. BPMN stores it in `loopCardinality`.
+that returns a non-negative integer. The XML stores it in `loopCardinality`.
 The engine uses the initial result throughout the loop.
 
 **Finish after this many instances** advances the flow at the threshold. In
 parallel mode, the outgoing flow waits until the remaining instances have
-stopped. In BPMN XML, an XPath `completionCondition` can also use the counters
+stopped. In process XML, an XPath `completionCondition` can also use the counters
 and results collected so far to decide when to continue. With no completion
 condition, the loop waits for every instance.
 In sequential mode, `numberOfInstances` counts the instances already created.
@@ -211,7 +261,7 @@ the same signal. After each completion, every rule whose condition is true
 emits its signal. With zero rules, the activity completes without emitting a
 signal.
 
-If the imported BPMN contains a completion rule that emits a message,
+If the imported process contains a completion rule that emits a message,
 **Edit completion rules** displays its **Emitted Message** and allows you to
 change its XPath condition. The Message Flow can start the receiving
 participant's process.
@@ -457,7 +507,7 @@ matches a name and a correlation value such as the order number. The integration
 observes delivery must send the signal to that run. The run panel shows the reason for
 waiting. An active wait survives a restart.
 
-An imported BPMN collaboration can connect an intermediate **Send a BPMN
+An imported collaboration can connect an intermediate **Send a process
 message** event to a Message wait with a Message Flow. Import the same document
 and select each of the two processes in turn. When the sender reaches the event,
 the receiver resumes if both definitions share an owner and both runs share a
@@ -471,7 +521,7 @@ If the message can start the process in several ways, flows into the receivers
 can identify the senders. For example, a direct flow from the backup supplier
 reserves a start for that supplier even if the primary supplier uses the same
 Message.
-In an imported model, BPMN operation references can also distinguish two
+In an imported model, operation references can also distinguish two
 starts that use the same message and sender.
 The same mechanism connects imported **Send work items** and **Receive work items**.
 An event-based gateway can continue on receipt or on timeout, whichever comes first.
@@ -484,8 +534,8 @@ An imported XPath transformation can build the message from multiple
 properties or extract a field on receipt. For example, a receiving work can
 write the order number into its variable.
 Imported XPath assignments can also update specific fields within an object.
-They run in the order given in the BPMN.
-An imported flow into an existing wait can also declare a BPMN correlation
+They run in the order given in the process XML.
+An imported flow into an existing wait can also declare a correlation
 key. Expressions in the receiver's subscription match values extracted from
 the message against its current data. For example, the order number and region
 can form a composite key even when they sit inside a nested object. The
@@ -497,7 +547,7 @@ A Message Flow targeting a **Message Start** or a **Receive Task** imported
 with `instantiate="true"` creates a new receiver run. The
 receiving definition must be imported and active. An ordinary Start Event on
 the same definition still supports manual launches. When several Message Start
-Events in the same definition belong to a BPMN Conversation, a shared key lets
+Events in the same definition belong to a Conversation, a shared key lets
 later Messages open their branch in the active run. A **Message End** sends
 its message when a token reaches the end. Imported Message events can use a
 direct data association to pass the same types as Send and Receive work items.
@@ -514,12 +564,12 @@ or signals and trigger cancellation. The Cancel branch opens after
 compensation completes.
 A Multiple End can also request compensation explicitly. When it waits for
 the handler, its parent subprocess resumes afterward.
-Two results can use the same message when distinct BPMN operations identify
+Two results can use the same message when distinct operations identify
 their receivers.
 An exclusive Event-Based Gateway imported with `instantiate="true"` can also
 start a run. The received Message determines which branch of the gateway runs.
 A parallel Event-Based Gateway starts on the first Message and waits for the
-Messages on its other branches. Messages with matching BPMN keys reach the
+Messages on its other branches. Messages with matching keys reach the
 same run. Flows can also use the same correlation value configured on their
 senders.
 Retrying reuses the Messages already received by the starting branches and
@@ -558,14 +608,11 @@ revisions appear. The footer shows the displayed range, total and page navigatio
 
 ## Launch and observe
 
-Ask the agent to launch the process from Chat. The agent gathers the required information
-and files, prepares the initial process variables and launches the latest saved version.
-If the process offers several **Start** events, name the one to use. Chat collects
-that event’s inputs and keeps the same preparation in later messages. If the inputs
-change during collection, compatible answers are retained. Execution starts when the
-inputs required by the current version are complete.
-The process page provides editing and observation without a manual launch form.
-Calls forward their local inputs and integrate validated outputs. If an imported BPMN call
+In Chat, supply the missing answer or attachment to resume the same preparation.
+Open the waiting run to see whether it needs initial inputs or a reply to an
+activity. After launch, the run shows the steps taken and outstanding requests.
+
+Calls forward their local inputs and integrate validated outputs. If an imported call
 offers multiple starts, open the settings for the flow entering **Call process** and enter the
 **Called Start Event ID**. Children own independent data.
 
@@ -672,7 +719,7 @@ children and retain estimated-cost information. Recovery reattaches admitted wor
 Service effects without certain receipts are never blindly replayed.
 Billed cost and inference value are separate, including subscription calls. The table
 details these measurements for each occurrence, including loops and retries. Archiving
-a definition preserves its BPMN, history and run links.
+a definition preserves its diagram, history and run links.
 
 **Restart from the beginning** opens a new run. Its confirmation explains that
 completed activities can run again and repeat their effects. **Continue from the failed
@@ -704,7 +751,7 @@ Secrets remain in Connections. Service nodes call declared MCP operations. REST 
 their execution agent's connection and paths relative to the configured API; HTTP errors
 stop the activity. Isolated calculations have time and memory limits.
 Documentary programs require their separately qualified
-executor; its absence is reported. See the [native BPMN profile](../dev/native-processes.md).
+executor; its absence is reported. See the [Galaris execution profile](../dev/native-processes.md).
 
 Each Document, Dataset and process definition retains independent sharing. Changing access to one resource does not change access to another linked resource. Upgrades preserve existing permissions, including team access. See the [sharing mechanism](../dev/sharing.md).
 

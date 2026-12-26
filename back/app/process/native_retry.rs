@@ -86,7 +86,7 @@ impl Source {
         }
         if !snapshot["compensation_source"].is_null() {
             return Err(invalid(
-                "A BPMN compensation is launched by its calling process",
+                "A process compensation is launched by its calling process",
             ));
         }
         if self.parent_run_id.is_some()

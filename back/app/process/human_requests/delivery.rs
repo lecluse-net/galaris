@@ -31,7 +31,10 @@ const CLOSE: &str =
 
 const SEND: &str =
     "a.status='human_waiting' AND n.status='waiting' AND r.status='running' AND r.deleted_at IS NULL
-      AND n.context->'native_human'=to_jsonb(a.id) AND r.launch_snapshot->>'http_dispatch_runtime'='rust'
+      AND n.context->'native_human'=to_jsonb(a.id)
+      AND (r.launch_snapshot->>'http_dispatch_runtime'='rust'
+           OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'native_dossier'
+               AND r.launch_snapshot->'native_participant'=to_jsonb(r.requester_user_id)))
       AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
       AND r.engine_metadata#>>'{native,wait_refresh_at}'='infinity'
       AND n.context->>'human_request_sent' IS NULL";
@@ -65,7 +68,7 @@ pub(super) async fn claim(
     let (columns, condition) = if close {
         ("'{}'::jsonb AS input,'{}'::jsonb AS snapshot,'{}'::jsonb AS data", CLOSE)
     } else {
-        ("a.input,r.launch_snapshot AS snapshot,r.data", SEND)
+        ("a.input,r.launch_snapshot AS snapshot,r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data", SEND)
     };
     sqlx::query_as(&format!(
         "SELECT n.id AS node,n.node_key AS key,n.context,a.id AS attempt,
@@ -85,7 +88,10 @@ impl Entry {
             return self.withdraw(tx).await;
         }
         let graph = &self.snapshot["definition"]["graph"];
-        let Some(plan) = Plan::from_frozen(graph) else {
+        if !native_launch::interactive(&self.snapshot) {
+            return Ok(false);
+        }
+        let Some(plan) = Plan::in_run(&self.snapshot, self.run, self.agent) else {
             return Ok(false);
         };
         let Some(spec) = plan.human_decision(&self.key, &self.data) else {
@@ -111,9 +117,7 @@ impl Entry {
         } else if graph["schema_version"] == "galaris.bpmn/v1" {
             Value::Null
         } else {
-            let Some(activity) = graph["nodes"]
-                .as_array()
-                .and_then(|nodes| nodes.iter().find(|n| n["id"] == self.key))
+            let Some(activity) = crate::app::process::execution_plan::iteration::activity(graph,&self.key)
             else {
                 return Ok(false);
             };

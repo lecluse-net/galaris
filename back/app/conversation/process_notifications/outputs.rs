@@ -163,6 +163,7 @@ async fn describe(tx: &mut Tx<'_>, agent: i32, user: i32, uri: &str) -> Option<S
 pub(super) async fn present(
     tx: &mut Tx<'_>,
     run: &Terminal,
+    room: Uuid,
     agent: i32,
     user: i32,
 ) -> Result<(String, Vec<String>), InferenceError> {
@@ -176,8 +177,20 @@ pub(super) async fn present(
     } else {
         "Attachment unavailable"
     };
+    let rows = flatten(output, run.typed);
+    let references: Vec<_> = rows.iter().filter(|row| row.resource).map(|row| row.text.clone())
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let mut uploads = if references.is_empty() {
+        BTreeMap::new()
+    } else {
+        let mut probe = tx.begin().await.map_err(storage)?;
+        match crate::app::file_share::process_reply_names(&mut probe, room, run.run_id, agent, user, &references).await {
+            Ok(names) => { probe.commit().await.map_err(storage)?; names }
+            Err(_) => { probe.rollback().await.map_err(storage)?; BTreeMap::new() }
+        }
+    };
     let mut labels = BTreeMap::new();
-    for (index, row) in flatten(output, run.typed).into_iter().enumerate() {
+    for (index, row) in rows.into_iter().enumerate() {
         text.push_str(if index == 0 { "\n\n" } else { "\n" });
         if !row.label.is_empty() {
             text.push_str(&row.label);
@@ -187,7 +200,10 @@ pub(super) async fn present(
             text.push_str(&row.text);
             continue;
         }
-        if !labels.contains_key(&row.text) {
+        if let Some(name) = uploads.remove(&row.text) {
+            resources.push(row.text.clone());
+            labels.insert(row.text.clone(), Some(name));
+        } else if !labels.contains_key(&row.text) {
             // Preserve the text when one provider refuses the attachment or
             // fails its SQL lookup. No provider receives a network call here.
             let mut probe = tx.begin().await.map_err(storage)?;

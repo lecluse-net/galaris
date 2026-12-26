@@ -77,7 +77,7 @@ Les contrôles de livraison figurent dans le chapitre [Exploitation](#exploitati
 | **Plan / travail délégué** | Une décomposition réelle du travail | Chaque étape devient un travail suivi avec ses dépendances, ses critères et ses livrables. |
 | **Goal / objectif** | Une finalité poursuivie sur plusieurs cycles | Relance du travail selon une fréquence ou un objectif parent ; juge l’avancement et conserve un suivi. |
 | **Cycle d’objectif** | Un passage de travail et d’évaluation | Relie un travail à un verdict et prépare la suite du Goal. |
-| **Process / processus** | Un workflow métier interne BPMN ou externe | Possède une définition et des exécutions suivies ; le moteur natif orchestre activités IA, humaines, outils, code, branches et sous-processus. |
+| **Process / processus** | Un processus métier interne ou externe | Possède une définition et des exécutions suivies ; le moteur natif orchestre activités IA, humaines, outils, code, branches et sous-processus. |
 | **Acteur de processus** | Un rôle nommé humain ou agent | Affecte les activités à leur exécutant ; les variables d’entrée/sortie déterminent le contrat de chaque activité. |
 | **Dépôt de code** | Un checkout Git de la Console SSH | S’ouvre dans VS Code OSS depuis le chat, avec droits propres et référence `galaris://code/<uuid>`. |
 | **Fichier interne** | Des octets immuables sous `file://<uuid>` | Possède un nom modifiable, des métadonnées et des références métier ; son accès suit ses propriétaires ou les ressources qui le retiennent. |
@@ -108,7 +108,7 @@ flowchart TD
     Y --> T
     T --> P[Plan et travaux délégués]
     T --> O[Outils et collègues]
-    C --> X[Processus BPMN ou externe]
+    C --> X[Processus interne ou externe]
     O --> X
     O --> D[Documents et fichiers]
     T --> F[Résultat et livraison]
@@ -4473,15 +4473,15 @@ Sources : [calendrier](../architecture/flows/calendar.md), [API](../../../back/a
 ### Définitions et affectations
 
 Un processus métier porte un workflow défini indépendamment des fonctions de ses activités.
-Les workflows s’exécutent dans le moteur BPMN natif Galaris ou via n8n ; une fonction MCP, une génération média ou une opération
+Les workflows s’exécutent dans le moteur natif de Galaris ou via n8n ; une fonction MCP, une génération média ou une opération
 Lab, même longue et récupérable, conserve son état dans son domaine sans créer de définition ou
 run Process. Le registre permet plusieurs moteurs simultanés, choisis par le Service de chaque
 définition. Un autre logiciel exige un bridge installé conforme au contrat commun ; le
 [guide des moteurs externes](../dev/process-engines.md) décrit cette intégration.
 
-Un Process interne possède son BPMN, ses révisions, son propriétaire et ses droits dans Process.
+Un Process interne possède sa définition, ses révisions, son propriétaire et ses droits dans Process.
 Un Process externe référence un outil moteur et un identifiant de workflow, avec un libellé,
-une description et une affectation à un agent. Ni définition BPMN ni données de run ne sont des Documents.
+une description et une affectation à un agent. Les définitions et les données d’exécution restent dans Process.
 
 - Lister les moteurs/outils de processus et tester leur santé : joignabilité, authentification
   et support de l’annulation.
@@ -4635,7 +4635,7 @@ un run terminal utilise ses entrées et la dernière définition, avec une nouve
 Les quanta et leases techniques ne sont pas des plafonds métier de durée, coût ou itérations.
 
 Sources : [parcours natif](../user/internal-processes.md), [profils et moteur](../dev/native-processes.md),
-[BPMN et activités](../../../back/app/process/mod.rs),
+[Processus et activités](../../../back/app/process/mod.rs),
 contrats exercés,
 échanges humains,
 questions d’activité.
@@ -4717,7 +4717,7 @@ des dix mécanismes d’évaluation IA. Un agent peut créer un Dataset privé d
 synthétiques avec sorties exactes attendues facultatives, ou générer **1 à 20 cas** depuis le
 contrat d’entrée du processus avec le modèle Lab. Le Dataset de campagne est un document
 Données JSON `data://` de la bibliothèque commune, avec ses propres droits et révisions.
-Il est réutilisable ; la définition BPMN et les données de chaque exécution restent dans
+Il est réutilisable ; la définition du processus et les données de chaque exécution restent dans
 Process, indépendamment de ce jeu d’entrées.
 
 Lancer une campagne admet de vrais runs, avec la dernière définition enregistrée à chaque
@@ -5112,7 +5112,7 @@ Sources : [dashboard](../../../back/app/dashboard/mod.rs), [appels LLM](../../..
 | Persistance | PostgreSQL/pgvector, SQLx, transactions, historique et verrouillage optimiste ; leases et claims pour répartir les exécutions durables. DbAdmin dérive le schéma et applique les contributions idempotentes. |
 | Orchestration | Agent fournit façade, registre, résolution, dispatcher, planner et résultat ; Harness exécute Rig Core ou Claude Agent embarqué ; travail possède états, tentatives et scheduler. Les drivers rendent un unique résultat terminal après leurs événements. |
 | Messages | Messenger possède conversations, capacités, journal entrant et déduplication ; les bridges traduisent les protocoles. Les fichiers conservent leur URI et provenance dans la chronologie. |
-| Ressources | Document possède les documents typés, Memory les souvenirs personnels, Process le BPMN et ses runs, Storage les octets. File Sharing unifie leurs URI sans déplacer leur autorité ni leurs droits. |
+| Ressources | Document possède les documents typés, Memory les souvenirs personnels, Process les définitions et les exécutions, Storage les octets. File Sharing unifie leurs URI sans déplacer leur autorité ni leurs droits. |
 | Interface | Vue/Quasar, Pinia, routes dérivées des fichiers, navigation déclarée, catalogue i18n par domaine et composants partagés chargés à la demande ; contrôles de parité FR/EN, thème et frontière mobile communs. |
 | Composition frontend | Les pages réunissant plusieurs domaines appartiennent au shell `app.index` ; composants et états restent dans leurs domaines et sont consommés par des surfaces publiques. Le graphe courant ne conserve ni cycle entre modules frontend ni import privé inter-domaines. |
 | Temps réel | Abonnements autorisés par domaine, événements après commit, deltas de progression bornés et resynchronisation par snapshot/cursor ; reconnexion sans restauration d’un droit révoqué. |
@@ -5243,7 +5243,7 @@ n’emportent pas systématiquement ces corps. Les documents Données partagent 
 `document_revisions` avec les Textes ; leurs sources historiques restent archivées et vérifiées.
 Les résumés et mots-clés sont courants, sans versions propres. Les Contacts sont reconstruits
 en JSON depuis le carnet canonique à chaque lecture, sans copie de contenu dans Memory ;
-Process conserve BPMN, révisions, variables, liens de fichiers et reçus séparément.
+Process conserve à part les définitions, les révisions, les variables, les liens de fichiers et les reçus.
 
 **`core.storage`** possède le registre des fichiers, empreintes SHA-256, tailles, noms et alias.
 Le driver livré est disque, avec octets immuables répartis par UUID ; `file://` n’est pas un accès
@@ -5253,7 +5253,7 @@ le nom officiel. Seul un fichier sans référence protectrice devient purgeable 
 interdit la réutilisation de l’UUID et un reconciler reprend les effacements interrompus.
 Le volume d’octets et les miniatures peuvent être séparés de PostgreSQL.
 
-Les transferts DbAdmin de textes, fichiers, Datasets, BPMN et partages utilisent obligations
+Les transferts DbAdmin de textes, fichiers, Datasets, processus et partages utilisent obligations
 durables, lots transactionnels, vérification d’identité/empreinte et rejeu idempotent. Ils conservent
 les preuves et sources requises, refusent les collisions ou absences inattendues et ne téléchargent
 pas les ressources externes pour les migrer. La première bascule exige l’arrêt des anciens writers.
@@ -5278,7 +5278,7 @@ Le précontrôle Git et l’installation gardent leurs diagnostics directs ; ces
 garantissent pas une écriture après arrêt brutal ou perte du stockage.
 
 Sources : [textes en base](../dev/memory-text-storage.md), [fichiers et reprise](../dev/file-storage.md),
-[Datasets](../dev/datasets.md), [BPMN](../dev/native-processes.md), [partages](../dev/sharing.md),
+[Datasets](../dev/datasets.md), [Processus](../dev/native-processes.md), [partages](../dev/sharing.md),
 [mise à jour](../dev/reliability-operations.md), [éditeurs SSH](../admin/code-editor.md).
 
 La topologie applicative prise en charge reste **un serveur Rust actif par installation** : les
@@ -5518,7 +5518,7 @@ nom du jeton utilisé et conserve le fournisseur et le modèle réellement solli
 | Preuve de livraison | Artefact actif et reçu concordants pour la validation du plan ; un autre fichier livré ne valide pas le résultat demandé. |
 | Samba | SMB 2–3 signé, chiffrement SMB 3 optionnel, compte distant et TCP 445 joignable ; aucun montage ni lien public. |
 | Réseau messagerie | WhatsApp exige HTTPS public ; OneBot une adresse joignable. Les avertissements de l’interface ne certifient pas la connectivité. |
-| Processus natifs | Sous-ensemble BPMN exécutable v1/v2, avec données propres aux runs. Un résultat d’effet incertain exige une réconciliation. Les retries et handlers de secours automatiques sont indisponibles. |
+| Processus natifs | Profils d’exécution v1 et v2 avec des données propres à chaque exécution. Un résultat d’effet incertain exige une réconciliation. Les retries et handlers de secours automatiques sont indisponibles. |
 | Python natif | Calcul pur Monty borné et isolé ; ni CPython généraliste, ni packages, réseau ou capacités hôte implicites. Une activité Programme nécessite un exécuteur qualifié. |
 | Espace de code | Checkout SSH existant et runtime code-server requis ; droits de dépôt indépendants, pas de coédition des buffers ni d’autorisation implicite de publier. L’aperçu Markdown natif reste limité sous Firefox. |
 | Fichiers internes | `file://` identifie des octets immuables, sans ouvrir le disque de l’hôte ; propriétaires et références métier gouvernent chaque lecture. |
@@ -5845,10 +5845,10 @@ l’interface humaine et ne sont pas exposés comme fonctions MCP.
 | Fonction | Famille | Action et résultat |
 |---|---|---|
 | `file_read` | `file_sharing` | Lire l’avancement opérationnel, les attentes, dernières activités et actions disponibles d’un run autorisé. |
-| `file_read` | `file_sharing` | Lire BPMN courant, graphe, instructions et acteurs pour auditer une définition accessible. |
-| `process_create` | `process` | Créer un processus BPMN privé depuis un graphe ou XML, avec code immuable. |
+| `file_read` | `file_sharing` | Lire le XML enregistré, le graphe, les instructions et les acteurs pour auditer une définition accessible. |
+| `process_create` | `process` | Créer un processus privé depuis un graphe ou XML, avec code immuable. |
 | `process_update` | `process` | Modifier une définition avec révision attendue ; les runs actifs gardent leur graphe figé. |
-| `process_validate` | `process` | Valider graphe ou BPMN sans sauvegarde ni effet métier. |
+| `process_validate` | `process` | Valider le graphe ou le XML sans sauvegarde ni effet métier. |
 | `process_history` | `process` | Lire les sauvegardes paginées de la définition. |
 | `process_restore` | `process` | Restaurer une sauvegarde comme nouvelle version courante sous contrôle de révision. |
 | `process_archive` | `process` | Archiver ou réactiver une définition sans effacer ses runs. |
@@ -6057,7 +6057,7 @@ d’activation et de configuration restent celles du runtime.
 | `app.file_share` | [Façade des ressources, fichiers, catalogue privé, indexation et transferts](#fichiers) |
 | `app.console` | [SSH, SFTP, terminal et commandes durables](#console) |
 | `app.code` | [Dépôts SSH, découverte Git, sessions VS Code, droits et reprise](#console) |
-| `app.process` | [Catalogue, BPMN natif, variables, activités humaines/IA/MCP/REST/code, runs, débogage et moteurs externes](#processus) |
+| `app.process` | [Catalogue, processus internes, variables, activités humaines/IA/MCP/REST/code, runs, débogage et moteurs externes](#processus) |
 | `app.multimedia` | [Analyse audio et vidéo, création de sons et de musique](#medias) |
 | `app.mcp` | [Serveur unifié et tokens par agent](#outils) |
 | `bridge.n8n` | [Workflows externes](#processus) |

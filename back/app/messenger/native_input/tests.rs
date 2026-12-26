@@ -71,6 +71,57 @@ pub(crate) async fn fixture(db: &mut Tx<'_>) -> Result<Target, Box<dyn std::erro
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_chat_room_creation_shares_current_identities_with_membership_readers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let settings = Settings::from_env()?;
+    assert_eq!(settings.app_env, "test");
+    assert_eq!(settings.database.name, "rust_test");
+    let pool = crate::core::database::pool(&settings.database);
+    let mut setup = pool.begin().await?;
+    let target = fixture(&mut setup).await?;
+    setup.commit().await?;
+
+    // A human activity opens a second room while Chat is still delivering
+    // the launch receipt to the first one.
+    let mut creator = pool.begin().await?;
+    let direct = native_room::lock_connection(&mut creator, target.agent_id)
+        .await?
+        .unwrap();
+    let room = direct
+        .create(&mut creator, target.requester, None, None, true)
+        .await?
+        .unwrap();
+    assert_ne!(target.room_id, room);
+    let identities = [target.sender_id, target.agent_identity];
+    let mut reader = pool.begin().await?;
+    let mutable = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM public.messenger_users WHERE id=ANY($1) FOR NO KEY UPDATE SKIP LOCKED",
+    )
+    .bind(&identities[..])
+    .fetch_all(&mut *reader)
+    .await?;
+    assert!(
+        mutable.is_empty(),
+        "both identities must remain protected from edits"
+    );
+    let visible = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM public.messenger_users WHERE id=ANY($1) FOR SHARE NOWAIT",
+    )
+    .bind(&identities[..])
+    .fetch_all(&mut *reader)
+    .await?;
+    assert_eq!(visible.len(), identities.len());
+    let existing = lock_target(&mut reader, target.room_id, target.requester)
+        .await?
+        .unwrap();
+    assert_eq!([existing.sender_id, existing.agent_identity], identities);
+    reader.rollback().await?;
+    creator.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_work_message_controls_and_receipt_replay_survive_the_rename()
 -> Result<(), Box<dyn std::error::Error>> {
     let settings = Settings::from_env()?;

@@ -96,7 +96,7 @@ identifiant pour lire ou remplacer un nœud, ou `<id>/body_html` pour cibler son
 `file_create(path="data://", name=..., content=...)` crée un Dataset JSON indépendant.
 Le document Données possède son contenu, ses droits, son historique et ses pièces jointes.
 Le JSON reste libre et valide après chaque écriture. L'ancien `document_type="dataset"` dans
-`document://` reste un accès de compatibilité limité aux alias vérifiés. Les définitions BPMN
+`document://` reste un accès de compatibilité limité aux alias vérifiés. Les définitions de processus
 appartiennent à Processus. `file_list` découvre les définitions lisibles sous `galaris://processes/`
 et les exécutions sous `galaris://processes/runs/`. `file_read` utilise l’URI exacte.
 

@@ -116,6 +116,14 @@ pub(super) async fn execute(
             }
             None
         }
+        InferenceOrigin::Standalone if binding.process_reply_agent().is_some() => {
+            if !super::worker::owns_reply_decision(
+                claim.lease.inference_id, request, &claim.authority, &binding, &claim.request,
+            ) {
+                return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
+            }
+            None
+        }
         InferenceOrigin::Standalone if binding.process_agent().is_some() => {
             if !super::process::owns_gate(
                 claim.lease.inference_id,
@@ -450,13 +458,14 @@ impl DecisionExecution<'_> {
             run_id: self.original.run_id,
             work_id: self.subject.map(|scope| scope.0),
             work_attempt_id: self.subject.map(|scope| scope.1),
-            conversation_round_id: None,
+            conversation_round_id: self.binding.process_reply_agent().map(|_| self.original.run_id),
             deep_session_id: None,
             deep_submission_id: None,
             agent_id: self
                 .subject
                 .map(|scope| scope.2)
                 .or_else(|| self.binding.process_agent())
+                .or_else(|| self.binding.process_reply_agent())
                 .or_else(|| self.binding.dream_agent())
                 .or_else(|| self.binding.memory_scope().map(|scope| scope.0))
                 .or_else(|| self.binding.contact_agent()),
@@ -498,6 +507,7 @@ impl DecisionExecution<'_> {
                 .store
                 .start_decision_call_in(
                     &mut tx,
+                    self.encryption,
                     &self.claim.lease,
                     &self.binding,
                     permit,

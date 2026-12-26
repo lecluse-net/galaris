@@ -25,6 +25,8 @@ enum Kind {
     Datetime,
     #[serde(rename = "File")]
     File,
+    #[serde(rename = "Document")]
+    Document,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -40,6 +42,8 @@ pub(super) struct Variable {
     nullable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document_format: Option<String>,
     #[serde(
         default,
         deserialize_with = "declared_default",
@@ -109,7 +113,7 @@ fn typed_value(value: &Value, depth: u8, remaining: &mut usize) -> Option<Kind> 
         Kind::Bool => raw.is_boolean(),
         Kind::Datetime => raw.as_str().is_some_and(timers::data_datetime),
         // These declarations use the shared Process validator below.
-        Kind::Date | Kind::File => false,
+        Kind::Date | Kind::File | Kind::Document => false,
         Kind::Array => raw
             .as_array()?
             .iter()
@@ -147,11 +151,11 @@ impl Registry {
             {
                 return None;
             }
-            if matches!(variable.kind, Kind::Date | Kind::File) {
+            if matches!(variable.kind, Kind::Date | Kind::File | Kind::Document) {
                 if !super::call_profile::declarations(&[serde_json::to_value(variable).ok()?]) {
                     return None;
                 }
-            } else if variable.mime_type.is_some() {
+            } else if variable.mime_type.is_some() || variable.document_format.is_some() {
                 return None;
             } else if let Some(default) = &variable.default {
                 // Conservative below the owner's 2 MB envelope after JSON

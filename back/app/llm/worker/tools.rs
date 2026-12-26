@@ -96,7 +96,7 @@ fn single_turn(context: &Context, call: &EffectCall, binding: &Binding) -> Optio
         _ if native::is_mail_read(name) => Some(Single::Mail),
         "mail_reply" | "mail_forward" | "mail_send" | "mail_set_flags" | "mail_move"
         | "mail_trash" => Some(Single::MailChange),
-        "process_prepare" => Some(Single::Process),
+        "process_prepare" | "process_respond" => Some(Single::Process),
         "process_start_conversation" if matches!(context, Context::Conversation { .. }) => {
             Some(Single::ConversationStart)
         }
@@ -594,9 +594,13 @@ impl Turn {
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             return Box::pin(mail::prepare(tx,self,chain,call,binding,encryption.ok_or(InferenceError::Forbidden)?)).await;
         }
-        if single == Some(Single::Process) {
+        if single == Some(Single::Process)
+            && let Some((call,binding)) = batch.queued.front()
+            && Box::pin(process::needs_assessment(tx, &self.context, binding, call)).await?
+        {
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
-            return Box::pin(process::prepare(tx,store,inference,self,chain,call,binding)).await;
+            return Box::pin(process::prepare(tx,store,inference,self,chain,call,binding,
+                encryption.ok_or(InferenceError::Forbidden)?)).await;
         }
         if single == Some(Single::Summary) {
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;

@@ -27,6 +27,42 @@ impl Attachment {
     }
 }
 
+/// A Chat result can name an attachment only while both the launching agent
+/// and the original human participant can still read this exact run.
+pub(crate) async fn reply_names(
+    tx: &mut Tx<'_>,
+    run: Uuid,
+    agent: i32,
+    user: i32,
+    files: &[Uuid],
+) -> Result<Vec<(String, String)>, InferenceError> {
+    use super::{LOCKED_NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rights = crate::core::authorize::lock_granted_codes_in(tx, user, None,
+        &["PROCESS_READ","PROCESS_EDIT","PROCESS_ADMIN","AGENT_MANAGE_ALL"])
+        .await.map_err(super::storage)?;
+    if !["PROCESS_READ","PROCESS_EDIT","PROCESS_ADMIN"].iter().any(|key| rights.contains(*key)) {
+        return Ok(Vec::new());
+    }
+    let allowed = sqlx::query_scalar::<_, bool>(&format!(
+        "{PRINCIPALS}
+         SELECT {LOCKED_NATIVE_ACL} FROM public.process_runs r
+         JOIN public.process_definitions d ON d.id=r.process_id {SHARE_CONFIG}
+         WHERE r.id=$1 AND r.requester_user_id=$2 AND r.deleted_at IS NULL
+           AND r.launcher_agent_id=$6 AND r.engine_code='galaris' AND r.status='success'
+           AND d.deleted_at IS NULL AND d.code IS NOT NULL FOR SHARE OF r,d"
+    )).bind(run).bind(user).bind(rights.contains("AGENT_MANAGE_ALL"))
+        .bind(None::<i32>).bind(rights.contains("PROCESS_ADMIN")).bind(agent)
+        .fetch_optional(&mut **tx).await.map_err(super::storage)?;
+    if allowed != Some(true) {
+        return Ok(Vec::new());
+    }
+    Ok(selected(tx, agent, run, Some(files), 0, files.len() as i64)
+        .await?.into_iter().map(|item| (item.uri, item.name)).collect())
+}
+
 async fn selected(
     tx: &mut Tx<'_>,
     agent: i32,

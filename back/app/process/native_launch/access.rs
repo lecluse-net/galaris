@@ -1,9 +1,8 @@
 use super::*;
 use crate::app::process::{
     definition_owner::manages_agent,
-    mcp,
+    definition_store, mcp,
     run_access::{Grants, NATIVE_ACL, NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG},
-    definition_store,
 };
 use sqlx::{Acquire, PgConnection};
 
@@ -37,7 +36,9 @@ pub(in crate::app::process) async fn authorize_launch(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Process not found"))?;
-    let id = definition_store::Definition::read(tx, code, actor, grants.management()).await?.id;
+    let id = definition_store::Definition::read(tx, code, actor, grants.management())
+        .await?
+        .id;
     let row:Definition=sqlx::query_as(
         "SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,s.code AS engine
          FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id
@@ -52,21 +53,30 @@ pub(in crate::app::process) async fn check_plan(
     agent: i32,
     plan: &Plan,
 ) -> Result<(), ApiError> {
+    check_requester(tx, actor.user.id, actor.role_id, agent, plan).await
+}
+
+pub(in crate::app::process) async fn check_requester(
+    tx: &mut Tx<'_>,
+    user: i32,
+    role: Option<i32>,
+    agent: i32,
+    plan: &Plan,
+) -> Result<(), ApiError> {
     if !plan.is_interactive() {
         return Err(invalid("Unsupported native Process plan"));
     }
     if plan.uses_python && crate::app::process::python_runner::Runner::configured().is_none() {
         return Err(invalid("A dedicated HTTPS Python runner is required"));
     }
-    let user = actor.user.id;
     if !plan.is_local() && !manages_agent(tx, agent, user, false).await? {
         return Err(denied());
     }
-    if plan.has_agent_tasks() && !work_allowed(tx, agent, user, actor.role_id).await? {
+    if plan.has_agent_tasks() && !work_allowed(tx, agent, user, role).await? {
         return Err(denied());
     }
     for recipient in plan.human_assignees() {
-        if !crate::app::agent::dialogue::lock_human_dialogue(tx,agent,recipient).await? {
+        if !crate::app::agent::dialogue::lock_human_dialogue(tx, agent, recipient).await? {
             return Err(denied());
         }
     }
@@ -116,6 +126,15 @@ pub(in crate::app::process) async fn still_allowed(
     }
     if owner_required && snapshot["native_work_requester"] != user {
         return Ok(false);
+    }
+    if super::conversation(snapshot) {
+        let visible = super::scheduled_admission::visible_definition(&mut tx, agent, id, false)
+            .await?
+            .is_some_and(|definition| {
+                definition.engine == "galaris" && snapshot["workflow_id"] == definition.workflow
+            });
+        tx.commit().await?;
+        return Ok(visible);
     }
     let acl = if snapshot["http_retry_source"].is_string() {
         NATIVE_WRITE_ACL

@@ -26,10 +26,10 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new().route("/api/processes/internal/validate", post(validate))
 }
 
-const PROVIDE: &str = "Provide either a graph or BPMN XML";
-const SELECTION: &str = "A BPMN process selection requires XML";
-const PROFILE: &str = "Invalid BPMN or unsupported Process authoring profile";
-const SCHEMA: &str = "BPMN 2.0.2 XML Schema rejected the document";
+const PROVIDE: &str = "Provide either a process diagram or process XML";
+const SELECTION: &str = "Selecting a process requires XML";
+const PROFILE: &str = "The process diagram is invalid or contains unsupported activities";
+const SCHEMA: &str = "The XML does not match the process schema";
 type Prepared = (String, Option<Value>, Value);
 
 fn invalid(message: &'static str) -> ApiError {
@@ -71,7 +71,7 @@ fn validate_shape(body: &Value) -> Result<(), ApiError> {
                 .is_some_and(|map| map.is_empty())))
         || (!body["location"].is_null() && body["imports"].is_null())
     {
-        return Err(invalid("Only standalone BPMN documents are supported"));
+        return Err(invalid("Only standalone process documents are supported"));
     }
     Ok(())
 }
@@ -103,7 +103,7 @@ pub(super) fn model(xml: &str) -> Option<Value> {
         || model["graph"]["nodes"].as_array()?.iter().any(|node| {
             !matches!(
                 node["kind"].as_str(),
-                Some("start" | "end" | "subprocess" | "error_boundary" | "event_none" | "task" | "human_task" | "tool_call" | "rest" | "python" | "code" | "parallel" | "if")
+                Some("start" | "end" | "subprocess" | "error_boundary" | "event_none" | "task" | "human_task" | "tool_call" | "rest" | "python" | "code" | "parallel" | "if" | "for" | "while" | "foreach")
             )
         })
     {

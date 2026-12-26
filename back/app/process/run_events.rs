@@ -61,7 +61,7 @@ impl Signal {
             ));
         }
         if self.signal_ref.is_some() {
-            return Err(invalid("Qualified Signals are broadcast by BPMN events"));
+            return Err(invalid("Qualified Signals are broadcast by process events"));
         }
         let mut event = json!({"event_id":self.event_id});
         if let Some(raw) = self.correlation {
@@ -77,7 +77,7 @@ impl Signal {
         if let Some(reference) = self.message_ref {
             if self.name.is_some() {
                 return Err(invalid(
-                    "Select either a signal name or a BPMN Message reference",
+                    "Select either a signal name or a process message reference",
                 ));
             }
             if !reference.as_object().is_some_and(|o| o.len() == 2)
@@ -88,7 +88,7 @@ impl Signal {
                     .as_str()
                     .is_some_and(|id| identifier(id, true))
             {
-                return Err(invalid("Invalid BPMN Message reference"));
+                return Err(invalid("Invalid process message reference"));
             }
             event["message_ref"] = reference;
             if let Some(payload) = self.payload {

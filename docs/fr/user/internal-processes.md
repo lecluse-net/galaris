@@ -2,6 +2,56 @@
 
 # Processus métier internes
 
+Un processus Galaris décrit qui intervient, quelles données sont nécessaires et
+quelle étape vient ensuite. L'éditeur enregistre le diagramme. Chaque lancement
+crée une exécution avec ses propres données, son historique et ses pièces jointes.
+
+## Préparer une demande dans le Chat
+
+Par exemple, demandez à votre agent de vérifier une note de frais. Précisez le
+montant et la date. Si la procédure applicable existe déjà dans vos documents,
+indiquez comment la retrouver. Joignez la facture si vous l'avez sous la main.
+
+1. L'agent retrouve le processus et vérifie les entrées choisies sur **Début**.
+   La demande de lancement réserve une exécution en attente. Aucune activité
+   métier n'est encore partie.
+2. L'agent recherche les pièces manquantes parmi les sources accessibles. Deux
+   pièces plausibles appellent une question. Précisez par exemple « celle de mars ».
+   Une pièce privée reste inaccessible à l'agent tant que ses droits ne le permettent pas.
+3. Complétez uniquement les champs demandés. Une réponse négative ou un montant
+   nul compte comme une valeur. Une date impossible demande une correction.
+   Si le champ accepte une absence, dites explicitement « aucun commentaire ».
+4. Le lancement nécessite des entrées valides et une demande claire de lancer une
+   seule fois. L'agent conserve les réponses déjà reçues. Vous pouvez retirer votre
+   accord, poursuivre plus tard ou annuler la préparation.
+
+Si vous avez les droits nécessaires, ouvrez l'exécution en attente pour saisir une
+correction ou déposer un fichier. **Enregistrer la donnée** conserve le dossier
+en attente. **Démarrer ce processus** lance ce même dossier. En cas de modification
+simultanée, rouvrez la donnée pour voir la dernière valeur avant de la corriger.
+
+## Comprendre une étape
+
+Dans un diagramme existant, FOR et WHILE possèdent un corps que vous pouvez
+rouvrir et modifier. La palette propose FOREACH pour parcourir une liste.
+
+| Besoin | Étape | Comportement |
+| --- | --- | --- |
+| Suivre l'une de deux branches | **Décision** (IF) | Le résultat vrai ou faux choisit la suite. En mode humain, la personne choisit elle-même un bouton. |
+| Appliquer la première règle qui convient | **Choix par cas** (CASE) | Classez les conditions par priorité et prévoyez une sortie par défaut. Si deux conditions sont vraies, la première l'emporte. |
+| Obtenir une réponse ou une pièce | **Tâche humaine** | Le destinataire répond dans le Chat. Le modèle décisionnel vérifie si la réponse suffit. « Je m'en occupe demain » laisse la tâche ouverte. Un refus explicite peut constituer une réponse complète. |
+| Confier une action à un agent | **Tâche** | L'agent reçoit les entrées sélectionnées et remet les sorties attendues. La suite attend leur validation. |
+| Répéter un groupe d'étapes pour chaque ligne | **Boucle sur une liste** (FOR) | Vérifiez l'expression du tableau, par exemple `input.lignes`. Un tableau vide passe directement à la suite. |
+| Montrer le traitement de chaque ligne sur le diagramme | **Pour chaque élément** (FOREACH) | Reliez la branche de traitement et la sortie de fin de liste. Chaque ligne produit un passage, y compris si sa valeur vaut zéro. |
+| Répéter tant qu'une condition est vraie | **Répéter tant que** (WHILE) | Le test précède chaque passage. Sélectionnez les entrées utilisées, par exemple `input.reste > 0`, et prévoyez une étape qui modifie la valeur testée. |
+
+Dans ces boucles, la variable courante est locale au passage. Utilisez une
+autre variable pour conserver un cumul. Par exemple, deux lignes de 2 et 3
+portent un total initial de 0 à 5. Une boucle qui ajoute 1 tant que le total
+est inférieur à 7 s'exécute ensuite deux fois.
+
+## Retrouver un processus
+
 Les diagrammes et leurs miniatures utilisent la même charte graphique, en clair comme en sombre.
 Dans le diagramme, une pastille identifie l’acteur responsable d’un nœud. Les sorties **Oui**
 et **Non** sont indiquées à l’écart des traits. Un nœud **Décision** affiche son titre
@@ -11,7 +61,7 @@ Dans le suivi d’une exécution, les fichiers proposent **Renommer** si vous av
 de contrôle du processus. Cette action change leur nom affiché et téléchargé sans modifier
 leur contenu, leur URI, les variables ni l’état de l’exécution.
 
-Les processus sont gérés exclusivement dans **Processus**. Leur définition BPMN et leur
+Les processus sont gérés exclusivement dans **Processus**. Leur définition et leur
 historique leur appartiennent ; ils ne figurent jamais dans la bibliothèque **Documents**,
 qui contient du HTML. Les variables et les pièces jointes de chaque run sont stockées directement dans Process.
 
@@ -46,7 +96,9 @@ environnements, pour les utilisateurs disposant du privilège `PROCESS_EDIT` ou 
 
 ## Construire et enregistrer
 
-Pour un fichier BPMN qui contient plusieurs processus, l’API d’import accepte
+Les réglages disponibles dépendent du type de nœud et de la définition ouverte. Certaines options décrites ici concernent les anciens diagrammes importés. La validation du fichier vérifie sa structure. Le lancement vérifie aussi les activités exécutables, les accès et les services disponibles.
+
+Pour un fichier XML qui contient plusieurs processus, l’API d’import accepte
 l’identifiant XML du processus à ouvrir dans `process_ref`. Les autres processus,
 les participants et les flux de message restent dans le fichier enregistré
 quand vous éditez le processus sélectionné.
@@ -54,19 +106,19 @@ quand vous éditez le processus sélectionné.
 Ouvrez **Créer un processus interne** pour partir d’un diagramme avec un début
 et une fin. Ajoutez les activités au fil des connexions, puis utilisez
 **Valider** et **Enregistrer**. La validation indique les erreurs de structure
-BPMN et les éléments à corriger. **Télécharger le BPMN** exporte le fichier
+du diagramme et les éléments à corriger. **Télécharger le processus en XML** exporte le fichier
 complet de la dernière révision enregistrée. Si un fichier historique ne peut
 pas être affiché dans l’éditeur, il reste téléchargeable.
-[Importer un fichier BPMN par l’API](../dev/native-processes.md#bpmn-model-projection)
+[Importer un fichier XML par l’API](../dev/native-processes.md#bpmn-model-projection)
 
-Si le modèle importe d’autres fichiers BPMN, fournissez-les avec le fichier
+Si le modèle importe d’autres fichiers XML, fournissez-les avec le fichier
 principal via l’API. Les fichiers référencés sont enregistrés avec la révision
 et restaurés avec elle. **Valider** utilise ces fichiers pour la révision
 ouverte. Le moteur y retrouve les messages, les signaux et les définitions
 d’événements utilisés par le processus, y compris les Link. Une activité d’appel
 peut aussi désigner un processus de ces fichiers avec `calledElement`. Ses
 associations de données peuvent transmettre des entrées et récupérer des
-sorties dont le nom diffère dans le processus appelant. Dans le XML BPMN, une
+sorties dont le nom diffère dans le processus appelant. Dans le XML, une
 transformation XPath peut aussi combiner plusieurs valeurs avant de les
 transmettre ou de les récupérer.
 Si plusieurs ensembles d’entrée sont définis dans le XML, l’appel utilise le
@@ -77,15 +129,15 @@ Une activité d’appel peut aussi réutiliser une tâche de script globale
 définie dans le XML ou dans un fichier importé. L’exécution se poursuit
 dans le même processus.
 Une tâche utilisateur globale apparaît dans la file de la personne désignée.
-La réponse utilise les noms des ports du travail, puis les associations BPMN
+La réponse utilise les noms des ports du travail, puis les associations
 transmettent le résultat au processus appelant.
 Une tâche globale de règles métier peut confier son calcul à une opération
 de Service. Les autorisations du Service s’appliquent à cet appel.
 [Validation d’un modèle multifichier](../dev/native-processes.md#bpmn-model-projection)
 
 Un flux de message relie deux participants d’une collaboration. Les
-collaborations et leurs flux de message sont conservés dans le fichier BPMN.
-Si les deux processus se trouvent dans des fichiers BPMN différents,
+collaborations et leurs flux de message sont conservés dans le fichier XML.
+Si les deux processus se trouvent dans des fichiers XML différents,
 joignez les sources de la collaboration à la révision de chacun. À
 l’exécution, un flux de message peut reprendre le processus destinataire
 ou le démarrer sur un événement de début Message.
@@ -139,8 +191,8 @@ dont la condition est vraie est suivi. Vous pouvez désigner un **Flux par
 défaut** pour le cas où aucune condition ne correspond. Une passerelle qui
 réunit des branches vers un seul flux transmet chaque arrivée séparément.
 
-Les passerelles BPMN déjà présentes dans un diagramme gardent leurs
-réglages dans l’éditeur. Le [profil BPMN natif](../dev/native-processes.md)
+Les passerelles déjà présentes dans un diagramme gardent leurs
+réglages dans l’éditeur. Le [profil du moteur Galaris](../dev/native-processes.md)
 détaille leurs règles.
 
 Une activité avec plusieurs sorties peut porter directement des conditions
@@ -150,7 +202,7 @@ est vraie sont suivies. Choisissez un **Flux par défaut** pour le cas où
 aucune autre sortie ne s’applique. Le petit losange marque une sortie
 conditionnelle et la barre oblique marque le flux par défaut.
 
-Dans une nouvelle définition ou un processus BPMN importé, reliez une sortie à une
+Dans une nouvelle définition ou un processus importé, reliez une sortie à une
 activité en amont pour répéter le traitement. Avec une **Passerelle exclusive**,
 placez la condition de répétition sur un flux et désignez le flux qui quitte la
 boucle comme **Flux par défaut**. Pour faire une pause, insérez un événement
@@ -185,7 +237,7 @@ liste actualisée. **Valider** signale aussi les appels circulaires, par exemple
 `A → B → A`. Le moteur limite les appels imbriqués à 32 exécutions dans une même chaîne.
 Pour planifier une relance, utilisez l’agenda de l’agent.
 
-Les diagrammes BPMN peuvent fonctionner sans événements **Début** et **Fin**.
+Les diagrammes de processus peuvent fonctionner sans événements **Début** et **Fin**.
 Lorsque vous retirez les deux, les activités sans flux entrant démarrent
 ensemble et l’exécution se termine lorsque le dernier chemin aboutit.
 Pour rétablir un début explicite, utilisez le point d’entrée de la première
@@ -193,7 +245,7 @@ activité, puis ajoutez au moins une **Fin**. Vous pouvez ajouter un autre
 **Début** au point d’entrée d’une branche sans flux entrant. Un lancement
 par API choisit alors le début du run et démarre les chemins qui en partent.
 
-Pour une activité dont le BPMN contient déjà une répétition conditionnelle,
+Pour une activité dont le diagramme contient déjà une répétition conditionnelle,
 les paramètres permettent de modifier la **Condition XPath**, par exemple
 `$remaining > 0`. **Tester avant la
 première itération** permet de passer directement à la suite si la condition
@@ -207,7 +259,7 @@ d’instances, par exemple `instance_count`. Le moteur lit sa valeur au démarra
 de l’activité. Avec `0`, le flux poursuit directement.
 Avec **Expression XPath**, saisissez un calcul comme `$instance_count + 1`
 qui renvoie un entier positif ou nul. Il est enregistré dans
-`loopCardinality` en BPMN. Le moteur utilise le résultat initial pendant
+`loopCardinality` dans le XML. Le moteur utilise le résultat initial pendant
 toute la boucle.
 
 **Terminer après ce nombre d’instances** permet de poursuivre quand le seuil
@@ -233,7 +285,7 @@ plusieurs règles et réutiliser le même signal. Après chaque achèvement,
 chaque règle vraie émet son signal. Avec zéro règle, l’activité termine sans
 émettre de signal.
 
-Si le BPMN importé contient une règle d’achèvement qui émet un message,
+Si le diagramme importé contient une règle d’achèvement qui émet un message,
 **Modifier les règles d’achèvement** affiche le **Message émis** et permet de
 modifier sa condition XPath. Le flux de message peut démarrer le processus
 du participant destinataire.
@@ -516,8 +568,8 @@ un événement** attend un nom précis et une valeur de corrélation, par exempl
 de commande. L’intégration qui observe la livraison doit transmettre le signal à ce run.
 Le suivi affiche le motif de l’attente. Une attente armée survit au redémarrage.
 
-Une collaboration BPMN importée peut relier un événement intermédiaire
-**Émettre un message BPMN** à une attente Message par un flux de message. Importez
+Une collaboration importée peut relier un événement intermédiaire
+**Émettre un message** à une attente Message par un flux de message. Importez
 le même document en sélectionnant chacun des deux processus. Lorsque le processus
 émetteur atteint l’événement, le destinataire reprend automatiquement si les
 deux définitions ont le même propriétaire et les deux exécutions le même agent
@@ -531,7 +583,7 @@ Si le message peut démarrer le processus de plusieurs façons, les flux
 reliés aux réceptions permettent de distinguer les émetteurs. Par exemple,
 un flux direct depuis le fournisseur de secours réserve un démarrage à ce
 fournisseur, même si le fournisseur principal utilise le même Message.
-Dans un modèle importé, les références d’opération BPMN peuvent aussi
+Dans un modèle importé, les références d’opération peuvent aussi
 distinguer deux démarrages qui partagent le même message et le même émetteur.
 Le même mécanisme relie les **Travaux d’envoi** et les **Travaux de réception**
 importées. Une passerelle événementielle peut poursuivre à la réception ou
@@ -545,9 +597,9 @@ Une transformation XPath importée peut composer le message à partir de
 plusieurs propriétés ou extraire un champ à la réception. Par exemple,
 le travail de réception peut écrire le seul numéro de commande dans sa variable.
 Les affectations XPath importées peuvent aussi modifier des champs précis
-d’un objet. Elles s’appliquent dans l’ordre indiqué dans le BPMN.
+d’un objet. Elles s’appliquent dans l’ordre indiqué dans le diagramme.
 Un flux importé vers une attente existante peut aussi déclarer une clé de
-corrélation BPMN. Les expressions de l’abonnement du destinataire comparent
+corrélation. Les expressions de l’abonnement du destinataire comparent
 les valeurs extraites du message à ses données courantes. Par exemple, le
 numéro de commande et la région, y compris dans un objet imbriqué, peuvent
 former ensemble la clé. Le message
@@ -560,7 +612,7 @@ importée avec `instantiate="true"` crée une exécution chez le destinataire.
 Le processus destinataire doit être importé et actif. Quand une
 définition contient aussi un début ordinaire, ce début reste utilisable pour
 lancer le processus manuellement. Lorsque plusieurs débuts Message de la même
-définition appartiennent à une Conversation BPMN, une clé commune permet aux
+définition appartiennent à une Conversation, une clé commune permet aux
 messages suivants d’ouvrir leur branche dans l’exécution déjà active.
 Une **Fin Message** émet son message
 lorsqu’un jeton atteint la fin. Les événements Message importés peuvent transmettre
@@ -579,14 +631,14 @@ des messages ou signaux et déclencher l’annulation. La branche d’annulation
 s’ouvre une fois les compensations terminées.
 Une fin Multiple peut aussi déclencher explicitement une compensation. Si
 elle attend la fin du gestionnaire, le sous-processus parent reprend ensuite.
-Deux résultats peuvent utiliser le même message si des opérations BPMN
+Deux résultats peuvent utiliser le même message si des opérations
 distinctes permettent d’identifier leurs réceptions.
 Une passerelle événementielle exclusive importée avec `instantiate="true"`
 peut aussi démarrer une exécution. Le message reçu détermine quelle branche
 de la passerelle démarre.
 Une passerelle événementielle parallèle démarre sur le premier message et attend
 les messages des autres branches. Les messages rejoignent la même exécution
-quand leurs clés BPMN concordent. Les flux peuvent aussi utiliser une même
+quand leurs clés concordent. Les flux peuvent aussi utiliser une même
 valeur de corrélation configurée sur leurs émetteurs.
 Une relance réutilise les messages déjà reçus par les branches de démarrage
 et conserve les attentes pour les messages encore manquants.
@@ -630,17 +682,16 @@ affichées. Le pied indique aussi la plage affichée, le total et les flèches d
 
 ## Lancer et suivre
 
-Demandez à l'agent de lancer le processus depuis le Chat. L'agent recueille les informations
-et les fichiers nécessaires, prépare les variables d'entrée déclarées et lance la dernière
-version enregistrée. Si le processus propose plusieurs événements **Début**,
-indiquez celui à utiliser. Le Chat recueille les entrées de ce début et reprend
-le même dossier lors des échanges suivants. Si les entrées changent pendant la collecte,
-les réponses encore compatibles sont conservées. L’exécution démarre quand les
-entrées requises par la version courante sont complètes. La page des processus sert à l'édition et au suivi, sans formulaire
-de lancement manuel. Un appel transmet ses entrées locales à
-l'enfant et intègre ses sorties validées. Pour un appel BPMN importé dont l’enfant propose plusieurs débuts,
-ouvrez les réglages du flux qui arrive sur **Appeler un processus** et renseignez
-**Identifiant du début appelé**. Chaque enfant conserve ses propres données.
+Dans le Chat, retrouvez le même dossier en précisant la réponse ou la pièce
+qui manquait. Le statut **En attente** permet de distinguer la collecte initiale
+d'une demande en cours de traitement. Une fois le lancement confirmé, le suivi
+affiche les étapes parcourues et les interventions encore attendues.
+
+Un appel transmet ses entrées locales au processus appelé et intègre ses
+sorties validées. Pour un appel importé dont le processus propose plusieurs
+débuts, ouvrez les réglages du flux qui arrive sur **Appeler un processus**
+et renseignez **Identifiant du début appelé**. Chaque exécution conserve ses
+propres données.
 
 Chaque run conserve son graphe de départ et ses variables dans son champ `data`.
 Une table de pièces jointes relie les fichiers à ce run. Aucun Dataset n'est créé.
@@ -760,7 +811,7 @@ et conserve la distinction des coûts estimés. Une reprise réattache les trava
 un effet Service sans reçu certain n'est pas rejoué automatiquement.
 Le montant facturé et la valeur d'inférence sont séparés, notamment sous abonnement.
 La table détaille ces mesures pour chaque occurrence, y compris les boucles et retries.
-Archiver une définition conserve son BPMN, son historique et les liens de ses runs.
+Archiver une définition conserve son diagramme, son historique et les liens de ses runs.
 
 **Relancer depuis le début** ouvre une nouvelle exécution. La confirmation rappelle
 qu’elle peut rejouer des étapes terminées et répéter leurs effets. **Reprendre à l’étape
@@ -796,7 +847,7 @@ déclarées. L'activité API REST utilise la connexion de son agent et une requ�
 à l'API configurée ; un refus HTTP arrête l'activité. Les calculs isolés ont des limites de temps et de mémoire.
 Les programmes
 documentaires nécessitent leur exécuteur qualifié séparé ; son absence est signalée.
-Les conventions sont détaillées dans le [profil BPMN natif](../dev/native-processes.md).
+Les conventions sont détaillées dans le [profil du moteur Galaris](../dev/native-processes.md).
 
 Chaque document, jeu de données et définition de processus conserve un partage indépendant. Modifier les droits d’une ressource ne modifie pas ceux d’une autre ressource liée. La mise à jour conserve les partages existants, y compris les accès par groupe. Voir le [mécanisme de partage](../dev/sharing.md).
 

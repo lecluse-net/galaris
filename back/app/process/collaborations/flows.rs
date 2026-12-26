@@ -244,9 +244,9 @@ impl<'a, 'i: 'a> Model<'a, 'i> {
             } else if !self.imported(participant, raw) {
                 let mut key = vec![cid.into(), "participant".into(), id.into()];
                 let reason = if self.bundle.is_some() {
-                    format!("Invalid BPMN processRef on participant {id}")
+                    format!("Invalid process processRef on participant {id}")
                 } else {
-                    let reason = format!("Unknown BPMN processRef: {raw}");
+                    let reason = format!("Unknown process processRef: {raw}");
                     key.push(reason.clone());
                     reason
                 };
@@ -282,7 +282,7 @@ impl<'a, 'i: 'a> Model<'a, 'i> {
                 && self.definition(flow, raw, "message")?.is_none()
                 && !self.imported(flow, raw)
             {
-                let reason = format!("Unknown BPMN messageRef: {raw}");
+                let reason = format!("Unknown process messageRef: {raw}");
                 let mut error_key = key.clone();
                 error_key.push(if self.bundle.is_some() {
                     "messageRef".into()
@@ -334,7 +334,7 @@ impl<'a, 'i: 'a> Model<'a, 'i> {
                 key.extend([direction.to_owned(), kind.to_owned()]);
                 errors.push((
                     key,
-                    format!("Invalid BPMN message flow endpoint: {id} ({direction}: {name})"),
+                    format!("Invalid process message flow endpoint: {id} ({direction}: {name})"),
                 ));
                 continue 'flows;
             }
@@ -348,7 +348,7 @@ impl<'a, 'i: 'a> Model<'a, 'i> {
                 };
                 errors.push((
                     key,
-                    format!("BPMN message flow {id} requires two {qualifier} pools"),
+                    format!("Process message flow {id} requires two {qualifier} pools"),
                 ));
                 continue;
             }
@@ -374,7 +374,7 @@ impl<'a, 'i: 'a> Model<'a, 'i> {
             key.extend(flows);
             errors.push((
                 key,
-                format!("BPMN event {event} allows at most one {role} Message Flow"),
+                format!("Process event {event} allows at most one {role} Message Flow"),
             ));
         }
         errors.extend(conversation::errors(

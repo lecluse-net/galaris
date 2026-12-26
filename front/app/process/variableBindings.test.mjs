@@ -146,3 +146,22 @@ test('a task output alone never makes a variable a process output or adds a gene
   assert.deepEqual(variableUsage(selected, 'result', 'outputs'), ['["work"]', '["end"]'])
   assert.equal(Object.hasOwn(selected, 'outputs'), false)
 })
+
+test('renaming a declared list preserves its existing loop binding', () => {
+  const loop = node('cycle', { kind: 'for', inputs: ['counter', 'rows'], config: { items: 'data.rows.value', item_variable: 'current' } })
+  const variables = [{ name: 'counter', type: 'int' }, { name: 'rows', type: 'array' }, { name: 'current', type: 'int' }]
+  const source = { variables, nodes: [loop], flows: [] }
+  const renamed = updateProcessVariables(source, variables.map(v => v.name === 'rows' ? { ...v, name: 'batches' } : v))
+  assert.deepEqual(renamed.nodes[0].inputs, ['counter', 'batches'])
+  assert.equal(renamed.nodes[0].config.items, 'input.batches')
+  assert.equal(updateProcessVariables(source, variables.slice(2)).nodes[0].config.items, '')
+  assert.equal(loop.config.items, 'data.rows.value')
+})
+
+test('a condition can use selected inputs on a case node without changing ordinary routing', () => {
+  const value = graph()
+  value.nodes.push(node('route', { kind: 'if', exclusive_gateway: {}, config: { case_when: ['one', 'two'] } }))
+  value.nodes.push(node('ordinary', { kind: 'if', exclusive_gateway: {} }))
+  const updated = setVariableUsage(value, 'result', 'inputs', ['["route"]', '["ordinary"]'])
+  assert.deepEqual(variableUsage(updated, 'result', 'inputs'), ['["route"]'])
+})

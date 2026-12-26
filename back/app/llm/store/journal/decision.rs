@@ -62,6 +62,7 @@ impl InferenceStore {
     pub(crate) async fn start_decision_call_in(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
+        encryption: Option<&crate::core::params::crypto::Encryption>,
         lease: &Lease,
         binding: &DecisionProfileBinding,
         permit: &DecisionPermit,
@@ -83,6 +84,10 @@ impl InferenceStore {
         if preview_binding.lab_run().is_some() {
             authorize_lab(transaction, lease.inference_id, &original_scope.request, &original_authority)
                 .await?;
+        } else if preview_binding.process_reply_agent().is_some() {
+            Box::pin(crate::app::llm::worker::authorize_reply_decision(
+                transaction, lease.inference_id, &original_authority, &preview.request, encryption,
+            )).await.map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
         } else if preview_binding.process_agent().is_some() {
             crate::app::llm::process::authorize(
                 transaction,
@@ -186,7 +191,7 @@ impl InferenceStore {
             || admission.agent_id != scope.agent_id
             || admission.work_id != scope.work_id
             || admission.work_attempt_id != scope.work_attempt_id
-            || admission.conversation_round_id.is_some()
+            || admission.conversation_round_id != binding.process_reply_agent().map(|_| scope.request.run_id)
             || admission.deep_session_id.is_some()
             || admission.deep_submission_id.is_some()
         {
@@ -451,6 +456,15 @@ fn decision_scope(
             }
             (None, None, None)
         }
+        InferenceOrigin::Standalone if binding.process_reply_agent().is_some() => {
+            let agent = binding.process_reply_agent().ok_or_else(invalid)?;
+            if !crate::app::llm::worker::owns_reply_decision(
+                operation.id, &original, &authority, &binding, request,
+            ) || request["agent_id"].as_i64() != Some(i64::from(agent)) {
+                return Err(invalid());
+            }
+            (None, None, Some(agent))
+        }
         InferenceOrigin::Standalone if binding.process_agent().is_some() => {
             let agent = binding.process_agent().ok_or_else(invalid)?;
             if !crate::app::llm::process::owns_gate(operation.id, &original, &authority, &binding)
@@ -545,6 +559,7 @@ fn decision_request_trace(
     if binding.contact_agent().is_none()
         && binding.lab_run().is_none()
         && binding.process_agent().is_none()
+        && binding.process_reply_agent().is_none()
         && binding.dream_agent().is_none()
     {
         request["correlation_ref"] = json!(binding.selector);
@@ -653,7 +668,8 @@ async fn decision_leg(
            AND c.requester_user_id=$4 AND c.purpose=$5
            AND c.work_id IS NOT DISTINCT FROM $6 AND c.work_attempt_id IS NOT DISTINCT FROM $7
            AND c.agent_id IS NOT DISTINCT FROM $8
-           AND c.conversation_round_id IS NULL AND c.deep_session_id IS NULL AND c.deep_submission_id IS NULL
+           AND c.conversation_round_id IS NOT DISTINCT FROM $9
+           AND c.deep_session_id IS NULL AND c.deep_submission_id IS NULL
            AND request.payload->>'runtime'='rust'
            AND request.payload#>>'{request,decision_leg}' IS NOT NULL",
     )
@@ -665,6 +681,7 @@ async fn decision_leg(
     .bind(scope.work_id)
     .bind(scope.work_attempt_id)
     .bind(scope.agent_id)
+    .bind(binding.process_reply_agent().map(|_| scope.request.run_id))
     .fetch_optional(connection)
     .await?;
     match leg {

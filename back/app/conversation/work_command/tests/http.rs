@@ -152,11 +152,16 @@ async fn explicit_chat(pool: PgPool) {
         Some(encryption.clone()),
         shutdown.clone(),
     ));
-    let inference = tokio::spawn(worker::serve(
-        pool.clone(),
-        Some(encryption.clone()),
-        shutdown.clone(),
-    ));
+    let start_inference = || {
+        let stop = shutdown.child_token();
+        let handle = tokio::spawn(worker::serve(
+            pool.clone(),
+            Some(encryption.clone()),
+            stop.clone(),
+        ));
+        (stop, handle)
+    };
+    let (stop_inference, inference) = start_inference();
     let notifications = tokio::spawn(work_notifications::serve(pool.clone(), shutdown.clone()));
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
@@ -196,13 +201,22 @@ async fn explicit_chat(pool: PgPool) {
             HIDDEN_HIGH,
             "high",
             true,
-            Some("medium"),
-            "direct-submit:5e5e5cd3f7a0755fd73445a41c237804",
+            // Make the explicit override distinguishable both from the
+            // requested model tier and from the bundled client's default.
+            Some("low"),
+            "direct-submit:97e77f764cf5fca0cc5e97f3bcec325c",
         ),
     ];
     for (number, (text, visible, effort, hidden, reasoning, action)) in
         cases.into_iter().enumerate()
     {
+        if hidden {
+            // A legacy assignment must not redirect a newly prepared Work.
+            crate::app::mcp::system::ensure_system_token(&pool, source.agent, &encryption)
+                .await
+                .unwrap();
+            assign_external_executor(&pool, source.agent, &upstream_url).await;
+        }
         let payload = json!({
             "client_message_id":Uuid::new_v4(),"text":text,"text_format":"composer",
             "work_requested":hidden,"expected_deep":false,"language":"en",
@@ -244,6 +258,7 @@ async fn explicit_chat(pool: PgPool) {
             assert_eq!(metadata["work_requested"], true);
         }
         assert_eq!(seal["reasoning_effort_override"], json!(reasoning));
+        assert!(seal.get("external_target").is_none());
         assert_eq!(seal["round"]["reasoning_effort"], json!(reasoning));
         assert_eq!(request["parameters"]["reasoning_effort"], json!(reasoning));
         let (status, repeated) = send(client, &endpoint, &sender, &payload).await;
@@ -271,7 +286,7 @@ async fn explicit_chat(pool: PgPool) {
                 StatusCode::CONFLICT
             );
             let mut changed_reasoning = payload.clone();
-            changed_reasoning["reasoning_effort_override"] = json!("low");
+            changed_reasoning["reasoning_effort_override"] = json!("medium");
             assert_eq!(
                 send(client, &endpoint, &sender, &changed_reasoning).await.0,
                 StatusCode::CONFLICT
@@ -319,8 +334,8 @@ async fn explicit_chat(pool: PgPool) {
                 .await
                 .unwrap();
         assert_eq!(stored_reasoning.as_deref(), reasoning);
+        assert_eq!(identity["reasoning_effort"], json!(reasoning));
         if let Some(reasoning) = reasoning {
-            assert_eq!(identity["reasoning_effort"], reasoning);
             let trace_reasoning: Value = sqlx::query_scalar(
                 "SELECT execution_result#>'{messages,0,tool_arguments,reasoning_effort_override}'
                  FROM public.conversation_rounds WHERE id=$1",
@@ -432,17 +447,17 @@ async fn explicit_chat(pool: PgPool) {
         [
             None,
             None,
-            // The pinned Claude client supplies its own default for the first execution.
-            Some("high".to_owned()),
+            // The first Work has no override. Only the pinned client
+            // supplies the default seen by the upstream provider.
             Some("medium".to_owned()),
-            Some("medium".to_owned()),
+            Some("low".to_owned()),
+            Some("low".to_owned()),
         ]
     );
-    // The operator changes the executor while the user's Chat remains open.
-    // Preparation still uses the standard model, execution moves to the external harness.
-    crate::app::mcp::system::ensure_system_token(&pool, source.agent, &encryption)
-        .await.unwrap();
-    assign_external_executor(&pool, source.agent, &upstream_url).await;
+    // A preparation committed before the driver change retains its target.
+    // Seed this historical state before any worker can claim the request.
+    stop_inference.cancel();
+    inference.await.unwrap();
     let payload = json!({
         "client_message_id":Uuid::new_v4(),"text":format!("@work {SOURCE_TEXT}"),
         "text_format":"composer","expected_deep":false,"language":"en",
@@ -452,6 +467,8 @@ async fn explicit_chat(pool: PgPool) {
     assert_eq!(status, StatusCode::CREATED, "{accepted}");
     let input = serde_json::from_value(accepted["id"].clone()).unwrap();
     let panel_anchor = input;
+    seed_historical_target(&pool, source.agent, input, &encryption).await;
+    let (stop_inference, inference) = start_inference();
     let delivery = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Some(delivery) = delivered(&pool, input).await {
@@ -489,6 +506,8 @@ async fn explicit_chat(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(calls, 0);
+    stop_inference.cancel();
+    inference.await.unwrap();
     // Drop the permit for the previous preparation. Block the next one until
     // its original assignment has been replaced by an equivalent-looking row.
     provider.started.try_acquire().unwrap().forget();
@@ -499,6 +518,8 @@ async fn explicit_chat(pool: PgPool) {
     let (status, accepted) = send(client, &endpoint, &sender, &replaced).await;
     assert_eq!(status, StatusCode::CREATED, "{accepted}");
     let input: Uuid = serde_json::from_value(accepted["id"].clone()).unwrap();
+    seed_historical_target(&pool, source.agent, input, &encryption).await;
+    let (_, inference) = start_inference();
     tokio::time::timeout(Duration::from_secs(10), provider.started.acquire())
         .await
         .unwrap()
@@ -533,6 +554,29 @@ async fn explicit_chat(pool: PgPool) {
     work_panel::exercise(&pool,client,&endpoint,&source,&key,panel_anchor,delivery.work).await;
     server.abort();
     upstream.abort();
+}
+
+async fn seed_historical_target(pool: &PgPool, agent: i32, input: Uuid, encryption: &Encryption) {
+    let mut tx = pool.begin().await.unwrap();
+    let endpoint = crate::app::harnesses::external::resolve(&mut tx, agent, Some(encryption))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(endpoint.target.principal.is_some());
+    let updated = sqlx::query(
+        "UPDATE public.llm_inferences
+         SET authority=jsonb_set(authority,'{origin_claim,external_target}',$2::jsonb)
+         WHERE authority->'conversation_input_id'=to_jsonb($1::uuid)
+           AND request->>'purpose'='conversation.work_objective'
+           AND NOT (authority->'origin_claim' ? 'external_target')",
+    )
+    .bind(input)
+    .bind(json!(endpoint.target))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    tx.commit().await.unwrap();
 }
 
 async fn assign_external_executor(pool: &PgPool, agent: i32, upstream_url: &str) {

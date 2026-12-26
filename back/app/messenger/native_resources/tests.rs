@@ -123,6 +123,10 @@ async fn postgres_chat_image_resolution_holds_the_published_source_and_current_g
     let target = native_input::lock_target(&mut db, room, requester)
         .await?
         .unwrap();
+    let image = Uuid::new_v4();
+    let audio = Uuid::new_v4();
+    let uri = target.file_uri(image);
+    let audio_uri = target.file_uri(audio);
     let message = native_input::insert(
         &mut db,
         &target,
@@ -133,7 +137,7 @@ async fn postgres_chat_image_resolution_holds_the_published_source_and_current_g
             expected_deep: None,
             reply: None,
             language: "en",
-            resource_uris: &[],
+            resource_uris: &[audio_uri.clone(), uri.clone()],
             displayed_repository: None,
             project_task_id: None,
             context_hash: None,
@@ -143,8 +147,6 @@ async fn postgres_chat_image_resolution_holds_the_published_source_and_current_g
     )
     .await?
     .unwrap();
-    let image = Uuid::new_v4();
-    let audio = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO public.files (id,name,media_type,size_bytes,sha256,backend,storage_key)
          VALUES ($1,'synthetic.png','image/png',80,repeat('0',64),'disk',$2),
@@ -156,16 +158,17 @@ async fn postgres_chat_image_resolution_holds_the_published_source_and_current_g
     .bind(format!("unopened-{audio}"))
     .execute(&mut *db)
     .await?;
-    let uri = format!("chat://chat:direct:{agent}:{requester}:{room}/{image}");
+    assert_eq!(uri, format!("chat://chat:direct:{agent}:{requester}:{room}/{image}"));
     let other_uri = format!("chat://chat:direct:{agent}:{requester}:{other}/{image}");
-    let audio_uri = target.file_uri(audio);
     let mut broken = db.begin().await?;
     assert!(native_input::publish_post(
-        &mut broken, &target, message, None, None, &[image, Uuid::new_v4()], &[],
+        &mut broken, &target, message, None, None, &[image, Uuid::new_v4()], &[], None,
     ).await.is_err());
     broken.rollback().await?;
     // Neither the first file nor its alias was retained from the rejected pair.
-    native_input::publish_post(&mut db, &target, message, None, None, &[audio, image], &[]).await?;
+    let attempt = Uuid::new_v4();
+    native_input::publish_post(&mut db, &target, message, None,
+        Some(serde_json::json!([{},{}])), &[audio, image], &[], Some((attempt, reader))).await?;
     let linked: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT f.id,f.kind FROM public.messenger_message_files l
          JOIN public.messenger_files f ON f.id=l.file_id WHERE l.message_id=$1 ORDER BY l.position",
@@ -175,6 +178,32 @@ async fn postgres_chat_image_resolution_holds_the_published_source_and_current_g
     .await?;
     assert_eq!(linked, [(audio, "audio".to_owned()), (image, "image".to_owned())]);
     crate::core::storage::add_alias(&mut db, image, &other_uri).await?;
+    {
+        let mut reply = db.begin().await?;
+        let round = Uuid::new_v4();
+        sqlx::query("WITH r AS (
+            INSERT INTO public.conversation_rounds(id,room_id,requester_user_id,language,status)
+            VALUES($1,$2,$3,'en','COMPLETED') RETURNING id)
+            INSERT INTO public.conversation_round_messages(round_id,message_id,role,sequence)
+            SELECT id,$4,'input',1 FROM r")
+            .bind(round).bind(room).bind(requester).bind(message).execute(&mut *reply).await?;
+        let participant = crate::app::messenger::process_choices::Participant::lock(
+            &mut reply, agent, requester, room,
+        ).await?;
+        assert_eq!(participant.reply_media(&mut reply, round, attempt, &uri).await?.as_deref(), Some("image/png"));
+        assert_eq!(participant.reply_media(&mut reply, round, attempt, &audio_uri).await?.as_deref(), Some("audio/ogg"));
+        for (turn, request, resource) in [
+            (Uuid::new_v4(), attempt, &uri),
+            (round, Uuid::new_v4(), &uri),
+            (round, attempt, &other_uri),
+        ] {
+            assert!(participant.reply_media(&mut reply, turn, request, resource).await?.is_none());
+        }
+        sqlx::query("DELETE FROM public.assignments WHERE user_id=$1 AND role_id=$2")
+            .bind(requester).bind(reader).execute(&mut *reply).await?;
+        assert!(participant.reply_media(&mut reply, round, attempt, &uri).await?.is_none());
+        reply.rollback().await?;
+    }
     assert_eq!(
         resolve_chat_image(&mut db, room, agent, requester, reader, &uri).await?,
         Some(image)

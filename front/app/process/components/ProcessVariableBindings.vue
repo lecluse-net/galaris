@@ -1,8 +1,9 @@
 <template>
   <div v-if="directions.length" class="variable-bindings">
+    <!-- A deferred menu refocus can steal keystrokes from the next field. -->
     <q-select v-for="direction in directions" :key="direction"
       :model-value="direction === 'inputs' ? inputs : outputs" :options="options(direction)"
-      multiple use-chips use-input input-debounce="0" emit-value map-options outlined dense hide-bottom-space
+      multiple use-chips use-input input-debounce="0" :transition-duration="0" emit-value map-options outlined dense hide-bottom-space
       :readonly="readonly" :label="t(`nativeProcesses.variables.${direction}`)"
       @filter="(value, update) => update(() => { searches[direction] = value })"
       @update:model-value="update(direction, $event)" />

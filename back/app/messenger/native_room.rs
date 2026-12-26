@@ -161,9 +161,10 @@ async fn identity(
     } else {
         display_name
     };
-    // Most new rooms reuse two exact canonical actors. Lock those rows
-    // without rewriting them. A concurrent insert can still win the unique
-    // key after this snapshot, so reconcile it in the next statement.
+    // Chat membership reads may already hold the human while the room
+    // creator has read the agent. Share unchanged identities with those
+    // readers while still blocking edits. A concurrent insert can still
+    // win the unique key, so reconcile it in the next statement.
     let ready = sqlx::query_scalar(
         "WITH known AS MATERIALIZED (
              SELECT id FROM public.messenger_users
@@ -171,7 +172,7 @@ async fn identity(
                AND agent_id IS NOT DISTINCT FROM $5::integer
                AND galaris_user_id IS NOT DISTINCT FROM $6::integer
                AND is_ai=($5 IS NOT NULL) AND deleted_at IS NULL AND deleted_by IS NULL
-             FOR UPDATE
+             FOR SHARE
          ), inserted AS (
              INSERT INTO public.messenger_users
                  (id, service_id, external_id, display_name, agent_id, galaris_user_id, is_ai)

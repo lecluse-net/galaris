@@ -263,7 +263,7 @@ pub(crate) async fn voice_channel(
 pub(crate) enum PendingInteraction {
     Goal(Uuid),
     Choice(Uuid),
-    Process,
+    Process { file_request: Option<Uuid> },
     Clarification(clarification::Pending),
     Unresolved,
 }
@@ -271,6 +271,7 @@ pub(crate) enum PendingInteraction {
 #[derive(FromRow)]
 struct Waiting {
     process: bool,
+    file_request: Option<Uuid>,
     goal: Option<Uuid>,
     choice: Option<Uuid>,
     // Only populated when every pending interaction is a Work question.
@@ -282,9 +283,11 @@ async fn waiting_interactions(
     target: &Target,
 ) -> Result<Option<Waiting>, sqlx::Error> {
     sqlx::query_as::<_, Waiting>(
-        "SELECT bool_and(COALESCE(kind='process_human_activity' AND free_text AND user_id=$6
+        r#"SELECT bool_and(COALESCE(kind='process_human_activity' AND free_text AND user_id=$6
                   AND metadata->'interpretation_required'='true'::jsonb
                   AND metadata->'assigned_user_id'=to_jsonb($7::integer), false)) AS process,
+                 CASE WHEN count(*)=1 AND bool_and(metadata @> '{"native_human":true,"outputs":[{"type":"File"}]}'::jsonb)
+                     THEN min(id::text)::uuid END AS file_request,
                  CASE WHEN count(*)=1 AND bool_and(kind='goal_referrer_question' AND free_text AND metadata ? 'native_referrer')
                      THEN min(id::text)::uuid END AS goal,
                  CASE WHEN count(*)=1 AND bool_and(kind='tool_action_authorization' AND NOT free_text AND user_id=$6 AND metadata->'native_decision'='true'::jsonb)
@@ -303,7 +306,7 @@ async fn waiting_interactions(
             AND (i.metadata->'native_decision' IS DISTINCT FROM 'true'::jsonb OR EXISTS (
               SELECT FROM public.service_action_authorizations a WHERE a.interaction_id=i.id AND a.status='pending'
                 AND a.agent_id=$3 AND a.approver_user_id=$7 AND (a.expires_at IS NULL OR a.expires_at>clock_timestamp())))
-          HAVING count(*) > 0",
+          HAVING count(*) > 0"#,
     )
     .bind(target.connection_id)
     .bind(target.service_id)
@@ -342,7 +345,7 @@ pub(crate) async fn interaction_for_text(
         return Ok(Some(PendingInteraction::Goal(id)));
     }
     if waiting.process {
-        return Ok(Some(PendingInteraction::Process));
+        return Ok(Some(PendingInteraction::Process { file_request: waiting.file_request }));
     }
     if separate_request || reply.is_some() {
         return Ok(waiting.clarifications.is_none().then_some(PendingInteraction::Unresolved));
@@ -900,6 +903,7 @@ pub(crate) async fn publish_post(
     source: Option<Value>,
     files: &[Uuid],
     references: &[String],
+    process_reply: Option<(Uuid, i32)>,
 ) -> Result<(), sqlx::Error> {
     let mut metadata = json!({});
     if let Some(topic) = topic {
@@ -909,6 +913,9 @@ pub(crate) async fn publish_post(
     if let Some(source) = source {
         metadata["rust_chat_file"] = source;
         metadata["chat_references"] = json!(references);
+        if let Some((request, role)) = process_reply {
+            metadata["process_upload"] = json!({"request":request,"role":role});
+        }
     }
     if topic.is_some() || !files.is_empty() {
         sqlx::query(

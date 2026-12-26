@@ -37,7 +37,7 @@
               :readonly="!canWrite || saving || Boolean(definition && !definition.can_manage)" @update:model-value="selectOwner">
             </OwnerSelect>
           </div>
-          <div class="col-12">
+          <div class="col-12 process-sharing-field">
             <ResourceSharingPanel v-if="definition && !sharingPending" :lock-version="definition.lock_version" :item-id="String(definition.id)" :editable="canWrite" :reader="readSharing" :writer="writeSharing">
               <template #avatar="{ recipient, size }">
                 <AgentAvatar v-if="recipient.kind === 'agent'" :agent-id="recipient.id" :name="recipient.label" :has-avatar="recipient.has_avatar" :size="size" />
@@ -338,7 +338,7 @@
                             :aria-label="t('nativeProcesses.caseWhen.remove', { number: index + 1 })" @click="removeCase(id)" />
                         </div>
                         <q-input v-if="flow" :model-value="flow.condition ?? ''" outlined dense :readonly="!editable"
-                          :label="t(currentMode === 'llm' ? 'nativeProcesses.caseCriterion' : 'nativeProcesses.xor.conditionFor', { target: flowDestination(flow.target) })"
+                          :label="t(currentMode === 'llm' ? 'nativeProcesses.caseCriterion' : 'nativeProcesses.caseCondition', { target: flowDestination(flow.target) })"
                           @update:model-value="setFlowCondition(id, $event)" />
                         <div v-else class="text-caption">{{ t('nativeProcesses.caseWhen.unconnected') }}</div>
                       </div>
@@ -1352,12 +1352,19 @@ function confirmCallImpact(cause: unknown, action: 'save' | 'archive' | 'restore
   impactDialog = dialog
   return true
 }
-function apply(value: NativeDefinition): void {
+type ModeDrafts = Map<string, BpmnNode['config']>
+function apply(value: NativeDefinition, modeDrafts?: ModeDrafts): void {
   validatedDraft.value = null; regressionOpen.value = false; testFailures.value = 0
   inactiveFields.clear()
   definition.value = value
   ownerSelection.value = value.owner ? ownerKey(value.owner) : ''
   graph.value = value.graph ? collapseBranchWaits(unifyProcessActors(value.graph)) : emptyGraph()
+  if (modeDrafts?.size) {
+    for (const { key, node } of variableConsumers(graph.value)) {
+      const saved = modeDrafts.get(key)
+      if (saved) node.config = { ...saved, ...node.config }
+    }
+  }
   title.value = value.title; description.value = value.description ?? ''
   setBodyPath([])
   invalidDrafts.value = {}; drafts.value = {}; declarationDrafts.value = {}
@@ -1434,7 +1441,7 @@ async function selectOwner(key: string): Promise<void> {
   try {
     const result = await service.transferOwner(record.code, selected, record.lock_version)
     if (token !== generation) return
-    // Ownership changes do not rebase an unsaved BPMN draft onto a newer revision.
+    // Ownership changes do not rebase an unsaved process draft onto a newer revision.
     definition.value = { ...record, owner: result.owner, lock_version: result.lock_version,
       can_write: result.can_write, can_manage: result.can_manage }
     ownerSelection.value = result.owner ? ownerKey(result.owner) : ''
@@ -1577,7 +1584,7 @@ function assertDrafts(): void {
   if (Object.entries(invalidDrafts.value).some(([key, invalid]) => invalid && !hiddenPythonMappings.has(key)))
     throw new Error(t('processes.invalidJson'))
 }
-function graphForSave(): BpmnGraph {
+function graphForSave(modeDrafts?: ModeDrafts): BpmnGraph {
   const scopes = [graph.value]
   while (scopes.length) {
     const scope = scopes.pop()!
@@ -1597,13 +1604,32 @@ function graphForSave(): BpmnGraph {
     }
   }
   const candidate = persistLayout(expandBranchWaits(persistLayout(graph.value)))
-  for (const node of candidate.nodes) {
-    if (node.kind !== 'if' || processingMode(node) !== 'llm') continue
+  for (const { node, key } of variableConsumers(candidate)) {
+    if (!['if', 'task', 'human_task', 'code', 'python'].includes(node.kind)) continue
+    const mode = processingMode(node)
     // Keep inactive drafts in the editor only.
-    node.config = { ...node.config }
-    delete node.config.code
-    delete node.config.human_prompt_variable
-    delete node.config.actor
+    const original = node.config
+    node.config = { ...original }
+    if (mode !== 'code') {
+      delete node.config.code
+      delete node.config.dataset_code
+    } else {
+      delete node.config.prompt_media_type
+    }
+    if (mode !== 'llm') {
+      delete node.config.llm_profile
+      delete node.config.llm_id
+      if (caseWhenOutputs(node)) {
+        delete node.config.prompt
+        delete node.config.prompt_media_type
+      }
+    }
+    if (mode !== 'human') delete node.config.human_prompt_variable
+    if (mode === 'code' || node.kind === 'if' && mode === 'llm') delete node.config.actor
+    if (modeDrafts) {
+      const inactive = Object.entries(original).filter(([field]) => !Object.hasOwn(node.config, field))
+      if (inactive.length) modeDrafts.set(key, Object.fromEntries(inactive))
+    }
   }
   return candidate
 }
@@ -1691,7 +1717,8 @@ async function save(confirmedImpact?: string, confirmedTests = false): Promise<v
     const record = definition.value
     const ownership = { agent_id: launcherAgentId.value!, owner: owner.value, owner_id: ownerId.value! }
     assertDrafts()
-    const data = { title: title.value, description: description.value, graph: graphForSave() }
+    const modeDrafts: ModeDrafts = new Map()
+    const data = { title: title.value, description: description.value, graph: graphForSave(modeDrafts) }
     const result = record
       ? await service.save(record.code, { ...data, expected_revision: record.revision,
         ...(confirmedImpact ? { confirm_call_impact: confirmedImpact } : {}) })
@@ -1708,7 +1735,7 @@ async function save(confirmedImpact?: string, confirmedTests = false): Promise<v
       result.can_manage = shared.can_manage
       sharingPending.value = false
     }
-    apply(result); $q.notify({ message: t('nativeProcesses.saved'), color: 'positive' })
+    apply(result, modeDrafts); $q.notify({ message: t('nativeProcesses.saved'), color: 'positive' })
     if (!props.code) await router.replace(`/process/internal/${result.code}`)
   } catch (cause) {
     if (token === generation && !confirmCallImpact(cause, 'save', review => {
@@ -1865,6 +1892,8 @@ onBeforeUnmount(() => { generation++; archiveDialog?.hide(); revisionDialog?.hid
 .process-editor-workspace { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 16px; }
 .process-editor-workspace--chat { grid-template-columns: minmax(0, 1fr) minmax(300px, 34%); }
 .editor-content { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+/* The dense sharing field loads asynchronously above the diagram. */
+.process-sharing-field { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(40px, auto); }
 .process-editor-chat {
   height: min(72dvh, 800px);
   position: sticky;

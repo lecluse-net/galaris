@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 mod engine;
-mod expressions;
+pub(super) mod expressions;
 pub(super) fn condition_valid(condition: &str) -> bool {
     expressions::valid(condition)
 }
@@ -37,7 +37,7 @@ pub(super) fn routes() -> Router<AppState> {
 fn invalid() -> ApiError {
     ApiError::new(
         StatusCode::UNPROCESSABLE_ENTITY,
-        "Invalid Process simulation or unsupported BPMN profile",
+        "Invalid Process simulation or unsupported process profile",
     )
 }
 

@@ -1,4 +1,4 @@
-//! Durable Process execution for the local and model-backed BPMN profile.
+//! Durable execution for local and model-backed processes.
 //! Each transition commits the marking and its journal together.
 
 mod activities;
@@ -111,7 +111,8 @@ async fn transition(
 ) -> Result<Option<Next>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let run: Option<Run> = sqlx::query_as(&format!(
-        "SELECT r.id,r.process_id,r.launcher_agent_id,r.status,r.launch_snapshot,r.engine_metadata,r.input,r.data
+        "SELECT r.id,r.process_id,r.launcher_agent_id,r.status,r.launch_snapshot,r.engine_metadata,r.input,
+          r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data
          {ELIGIBLE} AND ($2::uuid IS NULL OR r.id=$2)
            AND (r.engine_metadata#>>'{{native,lease_until}}' IS NULL
                 OR (r.engine_metadata#>>'{{native,lease_until}}')::timestamptz <= now())
@@ -125,14 +126,14 @@ async fn transition(
     if let Some(run) = run {
         let job = &run.engine_metadata["native"]["python"];
         if job.is_object() && job["stopped"] != true {
-            return python::poll(tx, pool, run).await.map(Some);
+            return Box::pin(python::poll(tx, pool, run)).await.map(Some);
         }
         if job["stop"] == "cancelled" {
             super::scheduled_control::finish_python_cancel(&mut tx, run.id).await?;
             tx.commit().await?;
             return Ok(Some(Next::Release));
         }
-        let next = advance(&mut tx, pool, run, key).await?;
+        let next = Box::pin(advance(&mut tx, pool, run, key)).await?;
         tx.commit().await?;
         Ok(Some(next))
     } else {
@@ -146,36 +147,28 @@ async fn advance(
     mut run: Run,
     key: Option<&Encryption>,
 ) -> Result<Next, sqlx::Error> {
-    let db = &mut **tx;
-    let Some(plan) = run
-        .launch_snapshot
-        .pointer("/definition/graph")
-        .and_then(|graph| Plan::running(graph, run.id, run.launcher_agent_id))
-        .filter(|p| p.is_scheduled() || run.launch_snapshot["http_dispatch_runtime"]=="rust" && p.is_interactive())
+    let interactive = super::native_launch::interactive(&run.launch_snapshot);
+    let Some(plan) = Plan::in_run(&run.launch_snapshot, run.id, run.launcher_agent_id)
+        .filter(|p| p.is_scheduled() || interactive && p.is_interactive())
     else {
-        return fail(db, run.id, "invalid_launch_snapshot").await;
+        return fail(tx, run.id, "invalid_launch_snapshot").await;
     };
-    if run.launch_snapshot["http_dispatch_runtime"] == "rust"
-        && (run.status == "queued" || plan.has_files())
-        && !super::native_launch::still_allowed(db, run.id, &run.launch_snapshot, !plan.is_local())
+    if interactive
+        && (run.status == "queued" || plan.has_file_inputs())
+        && !super::native_launch::still_allowed(tx, run.id, &run.launch_snapshot, !plan.is_local())
             .await?
     {
-        return fail(db, run.id, "process_unavailable").await;
+        return fail(tx, run.id, "process_unavailable").await;
     }
-    if plan.has_files()
-        && (run.launch_snapshot["http_dispatch_runtime"] != "rust"
+    if plan.has_file_inputs()
+        && (!interactive
             || !plan.files_unchanged(&run.launch_snapshot["input"], &run.input)
             || !plan.files_unchanged(&run.input, &run.data)
-            || !super::run_inputs::verify_files(
-                db,
-                run.id,
-                &run.launch_snapshot["definition"]["graph"],
-                &run.input,
-            )
-            .await?)
+            || !files_available(tx, &run).await?)
     {
-        return fail(db, run.id, "process_attachment_unavailable").await;
+        return fail(tx, run.id, "process_attachment_unavailable").await;
     }
+    let db = &mut **tx;
     if run.status == "queued" {
         return initialize(db, &run, &plan).await;
     }
@@ -233,7 +226,14 @@ async fn advance(
     let mut node_output = None;
     let graph = &run.launch_snapshot["definition"]["graph"];
     let mut next_order = node.admission_order + 1;
-    let mut transition = if let Some(schedule) = super::bpmn_linear_compiler::timer_cycle::parse(graph) {
+    let mut transition = if plan.iterates(&node.node_key) {
+        let Some((next, output)) = plan.step_iteration(&node.node_key, &run.data, native) else {
+            return fail(db, run.id, "invalid_iteration_input").await;
+        };
+        context["iteration"] = output.clone();
+        node_output = Some(output);
+        Some(next)
+    } else if let Some(schedule) = super::bpmn_linear_compiler::timer_cycle::parse(graph) {
         if node.node_key == schedule.scope {
             match timer_cycle::advance(db, run.id, node, &schedule, native, &mut context).await? {
                 timer_cycle::Progress::Sleep(delay) => return Ok(Next::After(delay)),
@@ -352,24 +352,26 @@ async fn advance(
             super::human_requests::arm(db, run.id, node.id, spec).await?;
             return Ok(Next::Release);
         }
-        let Some(result)=super::human_requests::receipt(db,node.id,&spec).await? else {
-            return fail(db,run.id,"invalid_human_receipt").await;
+        let Some(result) = super::human_requests::receipt(db, node.id, &spec).await? else {
+            return fail(db, run.id, "invalid_human_receipt").await;
         };
-        if !spec.binary && run.launch_snapshot["definition"]["graph"]["schema_version"] == "galaris.bpmn/v1" {
+        if !spec.binary
+            && run.launch_snapshot["definition"]["graph"]["schema_version"] == "galaris.bpmn/v1"
+        {
             if !super::human_requests::valid_summary(&result) {
-                return fail(db,run.id,"invalid_human_receipt").await;
+                return fail(db, run.id, "invalid_human_receipt").await;
             }
         } else if !spec.binary {
-            let Some(values) = result.as_object() else { return fail(db,run.id,"invalid_human_receipt").await; };
-            let raw = Value::Object(values.iter().map(|(key,value)|(key.clone(),value["value"].clone())).collect());
-            let Some(patch)=plan.model_outputs(&node.node_key,&raw,&run.data) else {
-                return fail(db,run.id,"invalid_human_receipt").await;
+            let Some(patch) = plan.activity_outputs(&node.node_key, &result, &run.data) else {
+                return fail(db, run.id, "invalid_human_receipt").await;
             };
-            if json!(patch)!=result {return fail(db,run.id,"invalid_human_receipt").await;}
-            super::decisions::apply(db,run.id,node.id,&run.data,&patch).await?;
+            super::decisions::apply(db, run.id, node.id, &run.data, &patch).await?;
         }
-        transition=plan.human_continuation(&node.node_key,result["decision"]["value"].as_bool().unwrap_or(false));
-        node_output=Some(result);
+        transition = plan.human_continuation(
+            &node.node_key,
+            result["decision"]["value"].as_bool().unwrap_or(false),
+        );
+        node_output = Some(result);
     } else if let Some(spec) = plan.agent_task(&node.node_key, &run.data) {
         let Some(requester) = run.launch_snapshot["native_work_requester"]
             .as_i64()
@@ -380,10 +382,12 @@ async fn advance(
         // Continue observing already admitted Work until it settles. A new
         // admission requires the original human's live grants.
         if !node.started && run.launch_snapshot["mcp_rest"].is_object() {
-            if !super::native_launch::work_allowed(tx, run.launcher_agent_id, requester, None).await? {
+            if !super::native_launch::work_allowed(tx, run.launcher_agent_id, requester, None)
+                .await?
+            {
                 return fail(tx, run.id, "activity_owner_unavailable").await;
             }
-        } else if !node.started && run.launch_snapshot["http_dispatch_runtime"] == "rust" {
+        } else if !node.started && interactive {
             if !super::native_launch::still_allowed(db, run.id, &run.launch_snapshot, true).await? {
                 return fail(db, run.id, "process_unavailable").await;
             }
@@ -413,12 +417,9 @@ async fn advance(
             activities::Outcome::Deferred => return Ok(Next::After(Duration::from_secs(2))),
             activities::Outcome::Failed => return fail(tx, run.id, "activity_work_failed").await,
             activities::Outcome::Result(value) => {
-                let Some(patch) = plan.model_outputs(&node.node_key, &value, &run.data) else {
+                let Some(patch) = plan.activity_outputs(&node.node_key, &value, &run.data) else {
                     return fail(tx, run.id, "activity_work_failed").await;
                 };
-                if json!(patch) != node.context["activity_result"]["output"] {
-                    return fail(tx, run.id, "activity_work_failed").await;
-                }
                 super::decisions::apply(tx, run.id, node.id, &run.data, &patch).await?;
                 sqlx::query("UPDATE public.process_node_attempts SET status='completed',finished_at=clock_timestamp(),receipt=$2 WHERE node_run_id=$1 AND status='accepted'").bind(node.id).bind(json!(patch)).execute(&mut **tx).await?;
                 node_output = Some(Value::Object(patch));
@@ -590,12 +591,29 @@ async fn advance(
     })
 }
 
+async fn files_available(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run: &Run,
+) -> Result<bool, sqlx::Error> {
+    let snapshot = &run.launch_snapshot;
+    if super::native_launch::with_dossier(snapshot) {
+        return super::mcp::preparation::verify_sources(
+            tx,
+            run.launcher_agent_id,
+            run.id,
+            snapshot,
+        )
+        .await;
+    }
+    super::run_inputs::verify_files(tx, run.id, &snapshot["definition"]["graph"], &run.input).await
+}
+
 async fn initialize(db: &mut PgConnection, run: &Run, plan: &Plan) -> Result<Next, sqlx::Error> {
     if run.launch_snapshot["event_dispatch_runtime"] == "rust" {
         if !plan.is_local() || !super::signal_starts::still_allowed(db, run.id).await? {
             return fail(db, run.id, "process_unavailable").await;
         }
-    } else if run.launch_snapshot["http_dispatch_runtime"] != "rust" {
+    } else if !super::native_launch::interactive(&run.launch_snapshot) {
         let allowed = visible_definition(
             db,
             run.launcher_agent_id,

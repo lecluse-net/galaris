@@ -1245,7 +1245,7 @@ Après la mise à jour, retrouvez Texte et Données dans **Connaissances → Doc
 un document existant, ses pièces jointes et ses droits avec le compte concerné. Les anciens
 liens Dataset et les URI `data://` restent utilisables. Les résumés deviennent des métadonnées
 courantes ; l’historique restaurable concerne le contenu. Les procédures apprises se retrouvent
-dans les compétences personnelles, avec leurs preuves et réglages. Les définitions BPMN et
+dans les compétences personnelles, avec leurs preuves et réglages. Les définitions de processus et
 les données des runs restent dans Process. Consultez les guides [Documents](../user/documents.md),
 [Données](../user/datasets.md) et [Compétences](../user/skills.md) pour ces parcours.
 

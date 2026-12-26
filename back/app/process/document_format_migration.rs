@@ -161,7 +161,7 @@ fn rename_bpmn(source: &str) -> Result<Option<String>, DbAdminError> {
         return Ok(None);
     }
     let document = roxmltree::Document::parse(source)
-        .map_err(|_| DbAdminError::Message("Invalid persisted BPMN XML or unsupported DOCTYPE"))?;
+        .map_err(|_| DbAdminError::Message("Invalid stored process XML or unsupported DOCTYPE"))?;
     // The parser rejects DTD entities by default but admits an empty declaration.
     // In a valid XML document, a DOCTYPE token can only occur in the prolog.
     if has_doctype(&source[..document.root_element().range().start]) {

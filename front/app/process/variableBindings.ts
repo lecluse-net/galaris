@@ -6,6 +6,13 @@ export interface VariableConsumer { key: string; path: string[]; node: BpmnNode 
 const inputReferences = { human_prompt_variable: 'string', correlation_variable: 'string', date_variable: 'datetime' } as const
 const foreachReferences = { array_variable: 'array', item_variable: null } as const
 
+function collectionName(expression: string): string {
+  const value = expression.trim()
+  if (value.startsWith('[')) return ''
+  return value.startsWith('data.') && value.endsWith('.value') ? value.slice(5, -6)
+    : value.replace(/^(?:input\.|data\.|\$)/, '')
+}
+
 export function isInstanceCountVariable(variable: ProcessVariable): boolean {
   return variable.type === 'int' && /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(variable.name)
 }
@@ -23,7 +30,7 @@ export function allowsNodeVariableDirection(node: BpmnNode, direction: VariableD
   if (node.compensation_event || node.cancel_event) return false
   if (node.start_event === 'escalation') return false
   if (node.start_event === 'timer' && !nested) return false
-  const decisionCase = Array.isArray(node.config.case_when) && node.config.ai_mode === 'llm'
+  const decisionCase = Array.isArray(node.config.case_when)
   return (!node.exclusive_gateway || decisionCase) && !node.end_event && !node.instantiate && node.start_event !== 'error' && node.start_event !== 'message' && node.start_event !== 'signal' && !(node.body && node.standard_loop)
     && allowsVariableDirection(node.kind, direction, node.multi_instance, name)
 }
@@ -44,6 +51,10 @@ export function withVariableBindings(node: BpmnNode, direction: VariableDirectio
   if (direction === 'inputs' && node.throw_results)
     values = [...new Set([...values, ...node.throw_results.flatMap(result => eventDataVariables(result.data))])]
   const config = { ...node.config }
+  if (direction === 'inputs' && node.kind === 'for' && typeof config.items === 'string') {
+    const name = collectionName(config.items)
+    if (name && !values.includes(name)) config.items = ''
+  }
   if (direction === 'inputs') for (const key of Object.keys(inputReferences)) {
     const value = config[key]
     if (typeof value !== 'string' || values.includes(value)) continue
@@ -127,7 +138,14 @@ export function updateProcessVariables(graph: BpmnGraph, variables: ProcessVaria
   function visit(body: BpmnGraph): BpmnGraph {
     return { ...body, nodes: body.nodes.map(node => {
       const config = { ...node.config }
-      for (const [key, type] of Object.entries(node.kind === 'foreach' ? foreachReferences : inputReferences)) {
+      if (node.kind === 'for' && typeof config.items === 'string') {
+        const name = collectionName(config.items)
+        if (name) {
+          const array = compatibleReference(name, 'array')
+          if (array !== name) config.items = array ? 'input.' + array : ''
+        }
+      }
+      for (const [key, type] of Object.entries(node.kind === 'foreach' || node.kind === 'for' ? foreachReferences : inputReferences)) {
         const value = config[key]
         if (typeof value !== 'string') continue
         const name = compatibleReference(value, type)

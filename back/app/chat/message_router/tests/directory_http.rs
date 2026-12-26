@@ -479,6 +479,10 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
             };
             json!({"client_message_id":Uuid::new_v4(),"text":text,"expected_deep":false})
         } else if deep {
+            // Isolate the directory allowlist from shared skill file readers.
+            crate::app::skill::disable_shared_for_test(&pool, agent)
+                .await
+                .unwrap();
             if let Some(model) = deep_model {
                 sqlx::query(
                     "UPDATE llm_profiles p SET text_standard_llm_id=$1 FROM agents a
@@ -498,7 +502,8 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
                 deep_model = Some(model);
             }
             sqlx::query("INSERT INTO public.connection_function_state (connection_id,function_name,enabled,state)
-              VALUES ($1,'team_list',true,'enabled'),($1,'team_members',false,'disabled'),($1,'agent_list',false,'disabled')")
+              VALUES ($1,'team_list',true,'enabled'),($1,'team_members',false,'disabled'),
+                     ($1,'agent_list',false,'disabled'),($1,'agent_get',false,'disabled')")
                 .bind(connection).execute(&pool).await.unwrap();
             json!({"client_message_id":Uuid::new_v4(),"text":"@deep List my teams.", "text_format":"composer"})
         } else {

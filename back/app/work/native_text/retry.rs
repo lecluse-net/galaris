@@ -282,6 +282,15 @@ impl Candidate {
     }
 }
 
+// New Works can use a profile with a legacy external assignment. A manual
+// retry of a failed embedded attempt requires an embedded assignment.
+async fn require_embedded_retry(tx: &mut Tx<'_>, agent: i32) -> Result<(), LaunchError> {
+    match crate::app::agent::lock_driver(tx, agent).await?.as_deref() {
+        Some("internal" | "claude_embedded") => Ok(()),
+        _ => Err(LaunchError::Unsupported),
+    }
+}
+
 pub(in crate::app::work) async fn enqueue(
     tx: &mut Tx<'_>,
     scope: Scope,
@@ -301,7 +310,7 @@ pub(in crate::app::work) async fn enqueue(
     }
     // Refuse a known harness mismatch before consuming the failed revision.
     // The scheduler checks again because assignments can change after enqueue.
-    catalog::embedded_agent(tx, work.agent_id).await?;
+    require_embedded_retry(tx, work.agent_id).await?;
     sqlx::query(
         "UPDATE public.work SET status='DISPATCH',paused=false,cancel_requested=false,
              lease_owner=$2,execution_result=NULL,feedback=NULL,last_error=NULL,
@@ -382,6 +391,9 @@ async fn authorize_restart(
     }
     if manual && let Some(task) = work.project_task_id {
         initial::authorize_project(tx, user, role, task).await?;
+    }
+    if work.previous_status.as_deref() == Some("ERROR") {
+        require_embedded_retry(tx, work.agent_id).await?;
     }
     Ok(())
 }

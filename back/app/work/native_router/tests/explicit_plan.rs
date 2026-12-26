@@ -98,6 +98,10 @@ async fn postgres_work_http_explicit_plan_skips_dispatch_and_reuses_the_active_a
     let signing_key = params::auth_key(&pool, &encryption).await.unwrap();
     let token = token(owner, &email, role, &signing_key);
     let shutdown = CancellationToken::new();
+    let gateway =
+        crate::app::llm::embedded_anthropic::fixture::gateway(&pool, &encryption, &shutdown)
+            .await
+            .unwrap();
     let state = AppState {
         pool: pool.clone(),
         secure_cookies: false,
@@ -272,11 +276,16 @@ async fn postgres_work_http_explicit_plan_skips_dispatch_and_reuses_the_active_a
         outcome["execution_result"]["metadata"]["child_work_ids"],
         json!([first.0, second.0])
     );
+    // The gateway records the executor's parent attempt on its first event.
+    // Planning and synthesis link the logical attempt directly.
     let journal: Vec<(Uuid, String, i32, bool)> = sqlx::query_as(
         "SELECT c.work_id,c.purpose,c.llm_id,COALESCE(c.status='completed' AND i.status='completed'
+                AND i.request->>'purpose'=c.purpose AND i.authority->>'source_id'=c.work_id::text
                 AND a.result IS NOT NULL AND a.final_sequence IS NOT NULL,false)
          FROM public.llm_calls c
-         LEFT JOIN public.llm_inference_attempts a ON a.id=c.inference_attempt_id
+         LEFT JOIN public.llm_call_events e ON e.call_id=c.id AND e.sequence=1
+         LEFT JOIN public.llm_inference_attempts a ON a.id=COALESCE(
+             c.inference_attempt_id,(e.payload#>>'{producer,parent,attempt_id}')::uuid)
          LEFT JOIN public.llm_inferences i ON i.id=a.inference_id
          WHERE c.work_id=ANY($1) ORDER BY c.started_at,c.id",
     )
@@ -333,6 +342,7 @@ async fn postgres_work_http_explicit_plan_skips_dispatch_and_reuses_the_active_a
     shutdown.cancel();
     work_worker.await.unwrap();
     inference_worker.await.unwrap();
+    gateway.abort();
     server.abort();
     upstream.abort();
 }
@@ -450,7 +460,8 @@ async fn model(
 ) -> impl IntoResponse {
     let model = request["model"].as_str().unwrap();
     let messages = request["messages"].as_array().unwrap();
-    let prompt = messages.last().unwrap()["content"].as_str().unwrap();
+    let prompt =
+        crate::app::llm::embedded_anthropic::fixture::prompt(&messages.last().unwrap()["content"]);
     let stage = match model {
         "explicit-plan-high" if request["tools"][0]["function"]["name"].is_string() => {
             Stage::Planning

@@ -2,9 +2,18 @@
 
 # Protocole de test des processus
 
-La qualification couvre la définition BPMN, le moteur, les points d’entrée utilisateur et les intégrations. Elle s’applique aux changements d’éditeur, de contrat de variables, d’acteurs, de reprise, de Service et de sous-processus. [Profil BPMN exécutable](native-processes.md) · [Catalogue des garanties déjà testées](functional-tests.md)
+La qualification couvre la définition du processus, le moteur, les points d’entrée utilisateur et les intégrations. Elle s’applique aux changements d’éditeur, de contrat de variables, d’acteurs, de reprise, de Service et de sous-processus. [Profil d’exécution](native-processes.md) · [Catalogue des garanties déjà testées](functional-tests.md)
 
 ## Exécuter la qualification
+
+Pour le parcours courant, lancer `make tests-process-journeys ARGS='--project=chromium'`.
+Omettre `ARGS` pour parcourir les navigateurs pris en charge. La sélection
+`@process-journey` couvre la collecte des entrées dans le Chat, la recherche
+et le partage des pièces, la reprise après correction, les décisions, les
+activités humaines et agentiques et les boucles. Les modèles sont simulés.
+Vérifier le nombre de lancements, les valeurs finales et les notifications.
+Le fichier `native-processes.spec.mjs` contient aussi des scénarios historiques
+d’import hors de cette sélection.
 
 Les commandes suivantes isolent un échec à partir du fichier et de l’identifiant du cas signalés dans le rapport.
 

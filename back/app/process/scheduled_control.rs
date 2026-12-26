@@ -77,7 +77,7 @@ pub(super) struct Run {
     launcher_agent_id: i32,
     pub(super) status: String,
     pub(super) engine_metadata: Value,
-    graph: Option<Value>,
+    snapshot: Option<Value>,
 }
 
 pub(super) async fn locked_run(
@@ -119,7 +119,7 @@ async fn load(
 ) -> Result<Run, ApiError> {
     let run: Run = sqlx::query_as(
         "SELECT process_id,launcher_agent_id,status,engine_metadata,
-                CASE WHEN $3::boolean THEN launch_snapshot#>'{definition,graph}' END AS graph
+                CASE WHEN $3::boolean THEN launch_snapshot #- '{definition,xml}' END AS snapshot
          FROM public.process_runs
          WHERE id=$1 AND deleted_at IS NULL AND engine_code='galaris'
            AND (launch_snapshot->>'calendar_dispatch_runtime'='rust' OR launch_snapshot->>'mcp_dispatch_runtime'='rust'
@@ -227,9 +227,9 @@ async fn execute_control(
                 if native.get("step_root").and_then(Value::as_str).is_some() {
                     return Err(invalid("The current step has not completed"));
                 }
-                run.graph
+                run.snapshot
                     .as_ref()
-                    .and_then(|graph| Plan::running(graph, id, run.launcher_agent_id))
+                    .and_then(|snapshot| Plan::in_run(snapshot, id, run.launcher_agent_id))
                     .filter(Plan::is_interactive)
                     .ok_or_else(|| invalid("The frozen Process execution plan is invalid"))?;
             } else {
@@ -244,9 +244,9 @@ async fn execute_control(
         }
         Action::Breakpoints => {
             let plan = run
-                .graph
+                .snapshot
                 .as_ref()
-                .and_then(|graph| Plan::running(graph, id, run.launcher_agent_id))
+                .and_then(|snapshot| Plan::in_run(snapshot, id, run.launcher_agent_id))
                 .filter(Plan::is_interactive)
                 .ok_or_else(|| invalid("The frozen Process execution plan is invalid"))?;
             if command.nodes.iter().any(|key| !plan.contains_node(key)) {
@@ -377,9 +377,9 @@ async fn execute_cancel(
             ));
         }
     };
-    run.graph
+    run.snapshot
         .as_ref()
-        .and_then(|graph| Plan::running(graph, id, run.launcher_agent_id))
+        .and_then(|snapshot| Plan::in_run(snapshot, id, run.launcher_agent_id))
         .filter(Plan::is_interactive)
         .ok_or_else(|| invalid("The frozen Process execution plan is invalid"))?;
     let can_cancel: bool = sqlx::query_scalar(&format!(

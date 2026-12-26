@@ -32,7 +32,19 @@ relay_process_frames() {
                 activity) target=sandbox ;;
                 *) exit 1 ;;
             esac
-            run_process_sandbox "$project-$target" <<< "$payload" |
+            # A calculation error terminates that sandbox only. With pipefail,
+            # piping it directly into docker exec also killed the relay and
+            # left every subsequent request waiting for a non-existent result.
+            if result=$(run_process_sandbox "$project-$target" <<< "$payload"); then
+                jq -e 'type == "object"' <<< "$result" >/dev/null
+            else
+                status=$?
+                case "$status" in
+                    125|126|127) exit "$status" ;;
+                esac
+                result='{"status":"error","stopped":true}'
+            fi
+            printf '%s\n' "$result" |
                 docker exec -i "$runner_peer" sh -ec '
                     cd "$TMPDIR"
                     cat > "$1.frame"

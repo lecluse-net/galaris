@@ -6,6 +6,24 @@ import { replyMessages, replyModelMetadata } from './agent/messages.mjs'
 
 export { expect }
 
+export async function humanRequestRoom(request, fixture, headers, title) {
+  let destination
+  await expect.poll(async () => {
+    // A Process can open a dedicated private room after launch.
+    const rooms = await request.get('/api/chat/rooms', { headers, params: { agent_id: fixture.agent_id } })
+    expect(rooms.ok(), await rooms.text()).toBeTruthy()
+    for (const { id: room } of (await rooms.json()).items) {
+      const history = await (await request.get(`/api/chat/rooms/${room}/messages`, { headers })).json()
+      if (history.items.some(message => message.text.includes(title))) {
+        destination = room
+        return true
+      }
+    }
+    return false
+  }, { timeout: 30_000 }).toBe(true)
+  return destination
+}
+
 async function seedProgressiveChat(workDriver = 'internal', workTools = false, plan = false, imageApproval = false) {
   const account = await seedAccount()
   const db = fixtureClient()
@@ -25,8 +43,7 @@ async function seedProgressiveChat(workDriver = 'internal', workTools = false, p
     const { rows: [model] } = await db.query(`UPDATE llms
       SET cost_per_input_token=10, cost_per_output_token=20
       WHERE code='synthetic-dispatch' RETURNING id`)
-    // An untracked, tool-free PLAN step uses the internal text driver, which
-    // can interrupt a single generation without restarting its Work attempt.
+    // Exercise Claude Agent through an OpenAI-compatible text provider.
     if (plan) await db.query(`WITH survey AS (
       INSERT INTO llm_profiles(code,label,created_at,updated_at,text_low_llm_id,text_standard_llm_id,text_high_llm_id)
       VALUES ($1,'Browser plan',now(),now(),$2,$2,$2) RETURNING id)
@@ -81,14 +98,14 @@ export const test = base.extend({
     let interrupted = false
     let tool
     let review
+    let dedicatedDecision = false
+    let processSteps
     let inspectWork = false
     let imageApproval
     let images = 0
     let recoverWork = false
     let questions = []
     let submittedWork
-    let guided = false
-    let closed = false
     let executionCalls = 0
     function proposal(name, args) {
       return { tool_calls: [{ index: 0, id: 'synthetic-' + name, type: 'function',
@@ -106,7 +123,24 @@ export const test = base.extend({
           if (size > 1024 * 1024) throw new Error('Oversized synthetic prompt')
           chunks.push(chunk)
         }
-        const { model, stream, messages, tools = [] } = JSON.parse(Buffer.concat(chunks))
+        const { model, stream, messages, tools = [], state, questions: criteria } = JSON.parse(Buffer.concat(chunks))
+        if (path === '/v1/systemone') {
+          expect(dedicatedDecision).toBe(true)
+          expect(model).toBe('synthetic-review-decision')
+          expect(tools).toEqual([])
+          expect(Object.keys(criteria.decision.criteria).sort()).toEqual(['false', 'true'])
+          expect(state).toContain('human_message')
+          expect(state).toContain('proposed_output')
+          expect(state).toContain(await review.input)
+          if (review.earlier) {
+            expect(state).toContain('earlier_answers')
+            expect(state).toContain(review.earlier)
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          return res.end(JSON.stringify({ id: 'human-review-' + ++calls, model,
+            answers: { decision: { choice: String(review.complete) } },
+            usage: { input_tokens: 11, output_tokens: 1, cost: 0.001 } }))
+        }
         if (path === '/v1/images/generations') {
           if (!imageApproval?.png || model !== 'gpt-image-1' || ++images !== 1) {
             throw new Error('Unapproved or duplicate image generation')
@@ -148,9 +182,13 @@ export const test = base.extend({
               if (!names.includes(name)) throw new Error('Expected file_read, found ' + names)
               return replyMessages(res, model, proposal(name, { uri: 'document://00000000-0000-4000-8000-000000000398', selector: 'Bearer synthetic-work-secret' }), id)
             }
-            receiptReady = true
             const result = messages.at(-1).content.find(item => item.type === 'tool_result')
-            if (!result?.is_error || result.content !== 'Invalid Document request.') throw new Error('Expected failed Work tool receipt')
+            const hint = typeof result?.content === 'string' ? result.content : result?.content?.[0]?.text
+            expect(result?.tool_use_id).toBe('synthetic-mcp__galaris__file_read')
+            expect(result?.is_error).toBe(true)
+            expect(hint).toContain('file_read needs an exact authorized uri')
+            expect(hint).not.toMatch(/synthetic-work-secret|00000000-0000-4000-8000-000000000398/)
+            receiptReady = true
             await workReleased
           }
           return replyMessages(res, model, { content: 'Résultat durable du travail.' }, id)
@@ -165,24 +203,51 @@ export const test = base.extend({
         const available = tools.map(item => item.function.name)
         if (tool && calls === 1 && !available.includes(tool)) throw new Error('Missing tool ' + tool + ' in ' + available)
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'x-request-id': id })
+        if (processSteps) {
+          const step = processSteps[calls - 1]
+          if (!step) throw new Error('Unexpected extra process inference ' + calls)
+          const last = messages.at(-1)
+          const result = await step({ messages, available, last, receipt: () => JSON.parse(last.content) })
+          if (result.tool) {
+            expect(available).toContain(result.tool)
+            const call = proposal(result.tool, result.args)
+            call.tool_calls[0].id += '-' + calls
+            return finish({ role: 'assistant', ...call }, 'tool_calls')
+          }
+          if (typeof result !== 'string') expect(available).toEqual([])
+          return finish({ role: 'assistant', content: typeof result === 'string' ? result : JSON.stringify(result) })
+        }
         if (review) {
           const last = messages.at(-1)
+          if (available.length === 0) {
+            expect(dedicatedDecision).toBe(false)
+            const prompt = JSON.stringify(messages)
+            expect(prompt).toContain('human_message')
+            expect(prompt).toContain('proposed_output')
+            expect(prompt).toContain(await review.input)
+            return finish({ role: 'assistant', content: JSON.stringify({ decision: review.complete }) })
+          }
           if (last.role !== 'tool') {
-            if (!JSON.stringify(last.content).includes(review)) throw new Error('Missing human review')
+            const input = await review.input
+            expect(input).toBeTruthy()
+            expect(JSON.stringify(last.content)).toContain(input)
             return finish({ role: 'assistant', ...proposal('process_pending', {}) }, 'tool_calls')
           }
           const result = JSON.parse(last.content)
           if (last.tool_call_id === 'synthetic-process_pending') {
-            if (result.items?.length !== 1 || result.items[0].outputs !== null || !available.includes('process_respond')) {
-              throw new Error('Expected one untyped human review')
+            if (result.items?.length !== 1 || !available.includes('process_respond')) {
+              throw new Error('Expected one pending human review')
             }
-            const { reference } = result.items[0]
-            return finish({ role: 'assistant', ...proposal('process_respond', { reference, output: { text: review } }) }, 'tool_calls')
+            const { reference, outputs } = result.items[0]
+            if (review.field) expect(outputs).toContainEqual(expect.objectContaining({ name: review.field }))
+            else expect(outputs).toBeNull()
+            const output = review.answer(await review.input)
+            return finish({ role: 'assistant', ...proposal('process_respond', { reference, output }) }, 'tool_calls')
           }
-          if (last.tool_call_id !== 'synthetic-process_respond' || !result.applied || !result.completed) {
-            throw new Error('Expected the Process to accept one human reply')
-          }
-          return finish({ role: 'assistant', content: 'Votre réponse a été enregistrée.' })
+          expect(last.tool_call_id).toBe('synthetic-process_respond')
+          expect(result).toMatchObject({ applied: review.complete, completed: review.complete })
+          return finish({ role: 'assistant', content: review.complete
+            ? 'Votre réponse a été enregistrée.' : 'La tâche attend encore votre avis.' })
         }
         if (tool && calls > 1) {
           if (recoverWork && available.includes('final_result')) {
@@ -193,14 +258,12 @@ export const test = base.extend({
                 item_work: 'substantial', collection: null }],
             }) }, 'tool_calls')
           }
-          if (recoverWork && !available.length && messages.at(-1).role !== 'tool') {
+          if (recoverWork && messages.at(-1).role !== 'tool') {
             if (++executionCalls === 1) {
-              res.on('close', () => { closed = true })
               res.flushHeaders()
-              return
+              await workReleased
             }
-            if (executionCalls === 2) guided = JSON.stringify(messages).includes('interrupted the previous generation')
-            return finish({ role: 'assistant', content: 'Synthetic guided recovery completed.' })
+            return finish({ role: 'assistant', content: 'Synthetic delayed response completed.' })
           }
           if (tool === 'work_run' && available.includes('final_result')) {
             const prompt = JSON.stringify(messages.at(-1).content)
@@ -227,7 +290,7 @@ export const test = base.extend({
           }
           return finish(proposal(tool, args), 'tool_calls')
         }
-        if (interrupted) {
+        if (interrupted && calls <= 2) {
           res.end('data: {"error":{"code":"overloaded_error","message":"fixture provider interrupted"}}\n\n')
           return
         }
@@ -243,10 +306,39 @@ export const test = base.extend({
     try {
       await use({
         seed: seedProgressiveChat,
-        reviewProcess(text) {
+        async seedReview() {
+          const account = await seedProgressiveChat()
+          const db = fixtureClient()
+          await db.connect()
+          try {
+            await db.query(`WITH provider AS (
+              INSERT INTO llm_providers(name,provider_type,base_url,api_key)
+              VALUES ($1,'decision','http://agent-ui:9108/v1','synthetic') RETURNING id
+            ), model AS (
+              INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities)
+              SELECT id,$1,'synthetic-review-decision','Synthetic reviewer','decision','["decision"]' FROM provider RETURNING id
+            ), profile AS (
+              INSERT INTO llm_profiles(code,label,created_at,updated_at,text_low_llm_id,text_standard_llm_id,decision_llm_id)
+              SELECT $1,'Browser review',now(),now(),p.text_low_llm_id,p.text_standard_llm_id,model.id
+              FROM llm_profiles p CROSS JOIN model WHERE p.code='synthetic-survey' RETURNING id
+            ) UPDATE agents SET profile_id=profile.id FROM profile WHERE agents.id=$2`,
+            ['browser-review-' + account.agent_id, account.agent_id])
+            dedicatedDecision = true
+            return account
+          } finally { await db.end() }
+        },
+        processSteps(steps) {
+          processSteps = steps
+          expectedCalls = steps.length
+        },
+        reviewProcess(input, field, answer = text => ({ text }), complete = true, earlier) {
+          if (processSteps) {
+            expect(calls).toBe(expectedCalls)
+            processSteps = undefined
+          }
           tool = 'process_pending'
-          review = text
-          expectedCalls = 3
+          review = { input, field, answer, complete, earlier }
+          expectedCalls = calls + 4
         },
         get submittedWork() { return submittedWork },
         seedWithTool(name, { inspect = false, recover = false, clarify = [], image = false } = {}) {
@@ -281,7 +373,7 @@ export const test = base.extend({
               count(c.id)::int calls FROM work w JOIN llm_calls c ON c.work_id=w.id AND c.purpose='agent.exec'
               WHERE w.agent_id=$1 GROUP BY w.id`, [agent])
             if (rows.length > 1) throw new Error('Expected only one executing Work')
-            return { ...rows[0], closed, guided }
+            return rows[0] ?? {}
           } finally {
             await db.end()
           }
@@ -294,13 +386,14 @@ export const test = base.extend({
         },
         interrupt() {
           interrupted = true
+          expectedCalls = 2
           release()
         },
       })
       if (failure) throw failure
       if (testInfo.status === testInfo.expectedStatus) {
         if (imageApproval) expect(images, 'physical image count').toBe(imageApproval.allow && !imageApproval.revokeRead ? 1 : 0)
-        expect(calls, 'physical generation count').toBe(interrupted ? 2 : expectedCalls)
+        expect(calls, 'physical generation count').toBe(expectedCalls)
       }
     } finally {
       release()

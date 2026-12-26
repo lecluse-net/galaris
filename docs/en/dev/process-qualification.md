@@ -2,9 +2,17 @@
 
 # Process testing protocol
 
-Qualification covers BPMN definitions, the engine, user entry points and integrations. Apply it to changes in the editor, variable contracts, actors, recovery, Services and subprocesses. [Executable BPMN profile](native-processes.md) · [Catalogue of existing test guarantees](functional-tests.md)
+Qualification covers process definitions, the engine, user entry points and integrations. Apply it to changes in the editor, variable contracts, actors, recovery, Services and subprocesses. [Execution profile](native-processes.md) · [Catalogue of existing test guarantees](functional-tests.md)
 
 ## Run qualification
+
+Run `make tests-process-journeys ARGS='--project=chromium'` for current journeys.
+Omit `ARGS` to cover all supported browsers. The `@process-journey` selection
+covers Chat input collection, finding and sharing files, resuming after
+corrections, decisions, human and agent tasks and loops. Model responses are
+simulated. Check launch counts, final values and notifications.
+The `native-processes.spec.mjs` file also includes historical import cases
+outside this selection.
 
 Use the filename and case ID from the report to isolate a failure with one of these commands.
 

@@ -6,7 +6,7 @@ use axum::extract::rejection::JsonRejection;
 use std::collections::HashMap;
 
 const DI: &str = "http://www.omg.org/spec/BPMN/20100524/DI";
-const INPUT: &str = "Invalid BPMN collaboration edit";
+const INPUT: &str = "Invalid process collaboration edit";
 const LISTS: [&str; 8] = [
     "participants",
     "message_flows",
@@ -125,7 +125,7 @@ fn check_references(root: Node<'_, '_>, old: Node<'_, '_>, identity: &str) -> Re
             if !ncname(local) || !(external || known) {
                 return Err(ApiError::new(
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    format!("Unknown BPMN {key}: {value}"),
+                    format!("Unknown process {key}: {value}"),
                 ));
             }
         }
@@ -134,7 +134,7 @@ fn check_references(root: Node<'_, '_>, old: Node<'_, '_>, identity: &str) -> Re
 }
 
 fn parse(xml: &str) -> Result<Document<'_>, ApiError> {
-    Document::parse(xml).map_err(|_| invalid("Invalid BPMN XML"))
+    Document::parse(xml).map_err(|_| invalid("Invalid process XML"))
 }
 
 fn list<'a>(edit: &'a Value, key: &str) -> &'a [Value] {
@@ -181,7 +181,7 @@ fn request(edit: &Value) -> Result<i32, ApiError> {
             };
             if !ids.insert(id) {
                 return Err(invalid(
-                    "Each BPMN identifier may be edited only once per request",
+                    "Each process identifier may be edited only once per request",
                 ));
             }
             if matches!(key, "participants" | "message_flows") {
@@ -242,14 +242,14 @@ fn ensure_collaboration(xml: &str, identity: &str, edit: &Value) -> Result<Strin
                 .as_str()
                 .is_some_and(|kind| kind != node.tag_name().name())
         {
-            return Err(invalid("BPMN identifier is already used"));
+            return Err(invalid("Process identifier is already used"));
         }
         if let Some(name) = edit.get("name") {
             changes.attribute(*node, "name", name.as_str());
         }
     } else {
         if !ncname(identity) {
-            return Err(invalid("Invalid BPMN identifier"));
+            return Err(invalid("Invalid process identifier"));
         }
         let tag = qualified(root, edit["kind"].as_str().unwrap_or("collaboration"));
         let name = edit["name"]
@@ -306,7 +306,7 @@ fn pools_and_flows(xml: &str, identity: &str, edit: &Value) -> Result<String, Ap
             ];
             if let Some(&node) = nodes.get(id) {
                 if node.parent_element() != Some(parent) || !node.has_tag_name((BPMN, kind)) {
-                    return Err(invalid("BPMN identifier is already used"));
+                    return Err(invalid("Process identifier is already used"));
                 }
                 for (field, name) in attrs {
                     if let Some(value) = item.get(field) {
@@ -315,7 +315,7 @@ fn pools_and_flows(xml: &str, identity: &str, edit: &Value) -> Result<String, Ap
                 }
             } else {
                 if !ncname(id) {
-                    return Err(invalid("Invalid BPMN identifier"));
+                    return Err(invalid("Invalid process identifier"));
                 }
                 let mut fragment = format!("<{tag} id=\"{id}\"");
                 for (field, name) in attrs {

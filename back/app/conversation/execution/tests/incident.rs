@@ -222,7 +222,7 @@ async fn postgres_deep_native_sources_recheck_agent_and_requester()
     let ctx = Context::Deep {
         terminal_at: None,
         key: None,
-        claim,
+        claim: claim.clone(),
         requester: room.requester,
     };
     let call = EffectCall {
@@ -278,6 +278,43 @@ async fn postgres_deep_native_sources_recheck_agent_and_requester()
             &mut tx, &ctx, binding, &read, &value,
         ))
         .await?;
+        // Project a sealed read after expiry, without reopening live tool access.
+        {
+            use sqlx::Acquire;
+            let mut recovery = tx.begin().await?;
+            let key = crate::core::params::crypto::Encryption::from_master_key(
+                Some("synthetic deep receipt encryption key"), false,
+            )?;
+            let receipt = native::ToolReceipt {
+                call: read.clone(),
+                binding: binding.clone(),
+                content: value.clone(),
+                rejected: false,
+                approval: None,
+                catalogue_change: None,
+                observed_references: None, memory_query: None,
+                attachment: None,
+            };
+            let proof = json!(key.encrypt(&serde_json::to_string(&(&claim, room.requester, [receipt]))?));
+            let origin = OriginClaim::Deep(claim.clone());
+            let expiry: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+                "UPDATE deep_submissions SET lease_until=clock_timestamp() WHERE id=$1 RETURNING lease_until",
+            ).bind(claim.submission_id).fetch_one(&mut *recovery).await?;
+            let completed = expiry - chrono::TimeDelta::microseconds(1);
+            assert!(matches!(native::catalogue(&mut recovery, &ctx).await, Err(InferenceError::Forbidden)));
+            assert!(matches!(Box::pin(directory::verify(
+                &mut recovery, &origin, Some(room.requester), &proof, Some(&key), expiry,
+            )).await, Err(InferenceError::Forbidden)));
+            Box::pin(directory::verify(
+                &mut recovery, &origin, Some(room.requester), &proof, Some(&key), completed,
+            )).await.expect("on-time Deep receipt survives delayed projection");
+            sqlx::query("DELETE FROM messenger_room_users WHERE room_id=$1 AND user_id=$2")
+                .bind(room.id).bind(room.requester_identity).execute(&mut *recovery).await?;
+            assert!(matches!(Box::pin(directory::verify(
+                &mut recovery, &origin, Some(room.requester), &proof, Some(&key), completed,
+            )).await, Err(InferenceError::Forbidden)));
+            recovery.rollback().await?;
+        }
         sqlx::query("UPDATE work SET deleted_at=now() WHERE id=$1")
             .bind(task)
             .execute(&mut *tx)

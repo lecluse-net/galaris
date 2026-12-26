@@ -204,7 +204,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         .execute(&pool)
         .await
         .unwrap();
-    let launch = || async {
+    let launch = || Box::pin(async {
         let mut tx = pool.begin().await.unwrap();
         let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
             .await
@@ -216,15 +216,15 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         let id:Uuid=sqlx::query_scalar("SELECT (context->>'llm_inference_id')::uuid FROM process_node_runs WHERE run_id=$1 AND node_key='Gate'")
         .bind(run).fetch_one(&pool).await.unwrap();
         (run, id)
-    };
+    });
     let store = InferenceStore::new(pool.clone());
+    let shutdown = CancellationToken::new();
+    let invoke = |id| Box::pin(worker::execute(id, &store, &pool, None, &shutdown));
     let (run, id) = launch().await;
     Box::pin(verify_legacy_prompt(&pool, &store, id)).await;
     assert!(!store.can_access(id, Some(owner.id), None).await.unwrap());
     for _ in 0..2 {
-        worker::execute(id, &store, &pool, None, &CancellationToken::new())
-            .await
-            .unwrap();
+        invoke(id).await.unwrap();
     }
     assert_eq!(count.load(Ordering::SeqCst), 1);
     for _ in 0..2 {
@@ -255,9 +255,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         let body = response.text().await.unwrap();
         assert_eq!(status, StatusCode::OK, "{body}");
     }
-    worker::execute(pending, &store, &pool, None, &CancellationToken::new())
-        .await
-        .unwrap();
+    invoke(pending).await.unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 1);
     assert_eq!(
         store.read(pending).await.unwrap().status,
@@ -288,9 +286,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
             .await
             .unwrap();
         let (run, pending) = launch().await;
-        worker::execute(pending, &store, &pool, None, &CancellationToken::new())
-            .await
-            .unwrap();
+        invoke(pending).await.unwrap();
         assert!(scheduled_worker::step(&pool).await.unwrap());
         if valid {
             assert!(scheduled_worker::step(&pool).await.unwrap());
@@ -330,9 +326,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
                 .await
                 .unwrap();
         }
-        worker::execute(pending, &store, &pool, None, &CancellationToken::new())
-            .await
-            .unwrap();
+        invoke(pending).await.unwrap();
         assert!(scheduled_worker::step(&pool).await.unwrap());
         if !changed {
             assert!(scheduled_worker::step(&pool).await.unwrap());
@@ -372,7 +366,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
                     .bind(specialist).execute(&pool).await.unwrap();
             }
             for _ in 0..2 {
-                worker::execute(pending,&store,&pool,None,&CancellationToken::new()).await.unwrap();
+                invoke(pending).await.unwrap();
             }
             assert!(scheduled_worker::step(&pool).await.unwrap());
             if !changed{assert!(scheduled_worker::step(&pool).await.unwrap());}
@@ -406,7 +400,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
             .bind(definition).bind(&xml).execute(&pool).await.unwrap();
         let (run,pending)=launch().await;
         for _ in 0..2 {
-            worker::execute(pending,&store,&pool,None,&CancellationToken::new()).await.unwrap();
+            invoke(pending).await.unwrap();
             assert!(scheduled_worker::step(&pool).await.unwrap());
         }
         let nodes:Vec<String>=sqlx::query_scalar("SELECT node_key FROM process_node_runs n
@@ -440,7 +434,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
             sqlx::query("UPDATE process_definitions SET bpmn_xml=$2 WHERE id=$1")
                 .bind(definition).bind(saved).execute(&pool).await.unwrap();
             let (run, pending) = launch().await;
-            worker::execute(pending, &store, &pool, None, &CancellationToken::new()).await.unwrap();
+            invoke(pending).await.unwrap();
             assert!(scheduled_worker::step(&pool).await.unwrap());
             if expected.is_some() {
                 assert!(scheduled_worker::step(&pool).await.unwrap());
@@ -461,7 +455,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
             .bind(selected[1]).execute(&pool).await.unwrap();
         sqlx::query("UPDATE public.llm_profiles SET is_default_fallback=true WHERE id=$1")
             .bind(previous).execute(&pool).await.unwrap();
-        worker::execute(queued,&store,&pool,None,&CancellationToken::new()).await.unwrap();
+        invoke(queued).await.unwrap();
         assert!(scheduled_worker::step(&pool).await.unwrap());
         let (status,count_calls):(String,i64)=sqlx::query_as(
             "SELECT status,(SELECT count(*) FROM llm_calls WHERE process_run_id=$1) FROM process_runs WHERE id=$1")
@@ -478,9 +472,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
     // A provider receipt may disappear after payment and before resumption.
     // Never choose a branch from a summary or charge again for this attempt.
     let (unreadable, pending) = launch().await;
-    worker::execute(pending, &store, &pool, None, &CancellationToken::new())
-        .await
-        .unwrap();
+    invoke(pending).await.unwrap();
     let damaged = sqlx::query(
         "UPDATE llm_inference_attempts SET result=jsonb_set(result,'{run_file}',to_jsonb(repeat('0',64)))
          WHERE inference_id=$1 AND status='completed' AND result ? 'run_file'",
@@ -491,9 +483,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
     .unwrap();
     assert_eq!(damaged.rows_affected(), 1);
     assert!(scheduled_worker::step(&pool).await.unwrap());
-    worker::execute(pending, &store, &pool, None, &CancellationToken::new())
-        .await
-        .unwrap();
+    invoke(pending).await.unwrap();
     let (status, released): (String, bool) = sqlx::query_as(
         "SELECT status, EXISTS(SELECT FROM process_node_runs WHERE run_id=$1 AND node_key IN ('Yes','No'))
          FROM process_runs WHERE id=$1",
@@ -510,9 +500,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         .execute(&pool)
         .await
         .unwrap();
-    worker::execute(pending, &store, &pool, None, &CancellationToken::new())
-        .await
-        .unwrap();
+    invoke(pending).await.unwrap();
     assert!(scheduled_worker::step(&pool).await.unwrap());
     let failed: String = sqlx::query_scalar("SELECT status FROM process_runs WHERE id=$1")
         .bind(revoked)

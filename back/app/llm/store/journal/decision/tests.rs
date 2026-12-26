@@ -142,6 +142,7 @@ async fn exercise_bound_decision(pool: sqlx::PgPool) {
         store
             .start_decision_call_in(
                 &mut transaction,
+                None,
                 &lease,
                 &binding,
                 &text_proof,
@@ -154,6 +155,7 @@ async fn exercise_bound_decision(pool: sqlx::PgPool) {
     let first = store
         .start_decision_call_in(
             &mut transaction,
+            None,
             &lease,
             &binding,
             &primary.proof,
@@ -291,6 +293,7 @@ async fn exercise_bound_decision(pool: sqlx::PgPool) {
         store
             .start_decision_call_in(
                 &mut transaction,
+                None,
                 &lease,
                 &binding,
                 &text_proof,
@@ -303,6 +306,7 @@ async fn exercise_bound_decision(pool: sqlx::PgPool) {
     let second = store
         .start_decision_call_in(
             &mut transaction,
+            None,
             &lease,
             &binding,
             &text_proof,
@@ -317,6 +321,7 @@ async fn exercise_bound_decision(pool: sqlx::PgPool) {
         store
             .start_decision_call_in(
                 &mut duplicate,
+                None,
                 &lease,
                 &binding,
                 &text_proof,
@@ -411,6 +416,7 @@ async fn exercise_bound_decision(pool: sqlx::PgPool) {
     let native = store
         .start_decision_call_in(
             &mut transaction,
+            None,
             &native_lease,
             &binding,
             &primary.proof,
@@ -503,7 +509,7 @@ async fn exercise_bound_decision(pool: sqlx::PgPool) {
     let mut tx = pool.begin().await.unwrap();
     assert!(matches!(
         store.start_decision_call_in(
-            &mut tx, &lease, &lab_binding, &lab_model.proof, &admission, None,
+            &mut tx, None, &lease, &lab_binding, &lab_model.proof, &admission, None,
         ).await,
         Err(StoreError::Conflict(_))
     ));

@@ -35,6 +35,7 @@ async fn activity(
     let marker = Uuid::new_v4().simple().to_string();
     let owner = user(&pool, format!("work-{marker}"), Some("PROCESS_LAUNCH")).await;
     let (agent, definition, _) = seed_definition(&pool, owner.id, &marker).await;
+    crate::app::skill::disable_shared_for_test(&pool, agent).await?;
     let key = Arc::new(Encryption::from_master_key(
         Some("synthetic process Work integration key"),
         false,
@@ -54,17 +55,19 @@ async fn activity(
                     assert_eq!(body["model"], fixture::EXECUTOR);
                     let turn = calls.fetch_add(1, Ordering::SeqCst);
                     let tools = body["tools"].as_array().expect("activity tools");
-                    // After a human answer the worker issues a new, scoped turn.
-                    let prefix = if ask && turn > 0 {
-                        ""
-                    } else {
-                        "mcp__galaris__"
-                    };
+                    // The embedded driver keeps its MCP namespace when it
+                    // resumes the same activity after a human answer.
+                    let prefix = "mcp__galaris__";
                     let complete = format!("{prefix}process_activity_complete");
                     let question = format!("{prefix}process_activity_question");
-                    assert!(tools.iter().all(
-                            |tool| tool["name"] == complete || ask && tool["name"] == question
-                        ));
+                    assert!(
+                            tools
+                                .iter()
+                                .all(|tool| tool["name"] == complete
+                                    || ask && tool["name"] == question),
+                            "unexpected activity tools: {:?}",
+                            tools.iter().map(|t| &t["name"]).collect::<Vec<_>>()
+                        );
                     assert_eq!(tools.len(), 1 + usize::from(ask));
                     if ask && turn == 0 {
                         return fixture::propose(
@@ -306,7 +309,10 @@ pub(super) async fn submit(
     reference: String,
     output: Value,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    use crate::app::{messenger::process_choices::Participant, process::mcp::reply::respond};
+    use crate::app::{
+        messenger::process_choices::Participant,
+        process::mcp::reply::{Mode, evaluate, respond},
+    };
     let mut tx = pool.begin().await?;
     let participant = Participant::lock(&mut tx, agent, user, room).await?;
     let round = Uuid::new_v4();
@@ -330,6 +336,31 @@ pub(super) async fn submit(
         .is_err()
     );
     args["output"] = output;
+    let values = args.as_object().unwrap();
+    let candidate = evaluate(&mut tx, &participant, Mode::Assess(round), values).await?;
+    if !candidate.is_null() {
+        use sqlx::Acquire;
+        assert_eq!(candidate["human_message"]["text"], "14");
+        assert!(
+            evaluate(&mut tx, &participant, Mode::Direct(round), values)
+                .await
+                .is_err()
+        );
+        let mut trial = tx.begin().await?;
+        let incomplete =
+            evaluate(&mut trial, &participant, Mode::Incomplete(round), values).await?;
+        assert_eq!(incomplete["completed"], false);
+        assert_eq!(incomplete["applied"], false);
+        assert_eq!(
+            evaluate(&mut trial, &participant, Mode::Assess(round), values).await?,
+            candidate
+        );
+        assert_eq!(
+            evaluate(&mut trial, &participant, Mode::Apply(round), values).await?,
+            incomplete
+        );
+        trial.rollback().await?;
+    }
     for expected in [true, false] {
         let result = respond(
             &mut tx,
@@ -341,5 +372,31 @@ pub(super) async fn submit(
         assert_eq!(result["applied"], expected);
     }
     tx.commit().await?;
+    if !candidate.is_null() {
+        // Chat can verify the response after commit while the worker claims
+        // the next step. Neither the run nor its completed attempt may block.
+        let mut replay = pool.begin().await?;
+        let participant = Participant::lock(&mut replay, agent, user, room).await?;
+        let receipt = evaluate(&mut replay, &participant, Mode::Receipt, values).await?;
+        assert_eq!(receipt["completed"], true);
+        assert_eq!(receipt["applied"], false);
+        let mut worker = pool.begin().await?;
+        let status: String = sqlx::query_scalar(
+            "SELECT a.status FROM public.messenger_interactions i
+             JOIN public.process_node_attempts a ON a.id=(i.metadata->>'attempt_id')::uuid
+             JOIN public.process_node_runs n ON n.id=a.node_run_id
+             JOIN public.process_runs r ON r.id=n.run_id
+             WHERE i.reference=$1 AND i.room_id=$2 AND i.agent_id=$3 AND i.status='RESOLVED'
+             FOR UPDATE OF r,n,a NOWAIT",
+        )
+        .bind(&reference)
+        .bind(room.to_string())
+        .bind(agent)
+        .fetch_one(&mut *worker)
+        .await?;
+        assert_eq!(status, "completed");
+        worker.rollback().await?;
+        replay.rollback().await?;
+    }
     Ok(true)
 }

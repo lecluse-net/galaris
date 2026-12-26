@@ -34,7 +34,7 @@
 | Create and reuse JSON | [Data documents](user/datasets.md) |
 | Manage generic and personal agent methods | [Skills](user/skills.md) |
 | Work on a Git checkout with an agent | [Code editor](user/code-editor.md) |
-| Design and monitor a BPMN workflow | [Internal Processes](user/internal-processes.md) |
+| Design and monitor a process | [Internal Processes](user/internal-processes.md) |
 
 This path explains, with examples:
 

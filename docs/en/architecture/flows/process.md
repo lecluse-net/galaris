@@ -10,7 +10,7 @@ See [decision 0198](../../../../_bmad-output/decisions/0198-process-run-data-and
 
 The human `/processes/catalogue` combines native and external definitions. SQL applies rights,
 search, engine and archive filters before counts and pagination. Only the requested page
-receives counts and the latest run, without BPMN or execution payloads. Native runs inherit
+receives counts and the latest run, without definitions or execution payloads. Native runs inherit
 definition access; external runs retain launcher-agent scope. The human-reply counter counts
 active runs with a pending Process question or a latest waiting human attempt, excluding
 superseded attempts.
@@ -21,6 +21,11 @@ the participant's pending requests, and interprets messages and files. The valid
 and response receipt are atomic; no Process form accepts human replies. See
 [decision 0192](../../../../_bmad-output/decisions/0192-process-human-interactions-through-messaging.md).
 
+For a free-form reply the server checks the attempt and recipient, then has
+the model assess the answers to this request. An incomplete reply leaves the
+request open. A human IF button directly records a choice. See
+[decision 0353](../../../../_bmad-output/decisions/0353-process-execution-compatibility.md).
+
 The native engine adds the [v2 data profile](../../dev/native-processes.md): one process-owned
 `variables` registry shared by activities and loops, name-based `inputs`/`outputs` selections
 where permitted on each step, process inputs derived from its root Start node, defaults at launch and validated partial updates. Only selected
@@ -30,7 +35,7 @@ activities without transfers; bytes are requested only for explicit File Sharing
 operations. Historical v1 remains interpreted under its original contract. Calculation phases
 use the runner port and a fresh Monty worker. An Isolated Python activity uses the remote
 supervisor over TLS. Galaris binds each declared MCP/REST capability to the invocation and
-records its intent and receipt. The BPMN plan tracks qualification on a dedicated VM with `runsc`.
+records its intent and receipt. The process test plan tracks qualification on a dedicated VM with `runsc`.
 
 A tool call returns a structured output directly. Business workflows, such as those managed
 in n8n, use a durable `ProcessRun` so the Agent can wait, resume, cancel, and analyze them
@@ -49,7 +54,7 @@ Agent runtime
    → app.process (definition + run + event + startup job)
    → engine registry
       ├── bridge.n8n
-      ├── native Galaris BPMN engine
+      ├── Galaris process engine
       └── test fake engine
    → callback or periodic refresh
    → durable transition + sanitized output/error
@@ -133,7 +138,7 @@ for the limits of model-assisted interpretation and the covered tool surface.
 
 The `process` Service groups discovery, launch and monitoring with native definition,
 activity and debugging functions, subject to Process permissions. See the
-[BPMN profile](../../dev/native-processes.md). The prompt inventory is produced from the same
+[Process profile](../../dev/native-processes.md). The prompt inventory is produced from the same
 projection as the MCP server; it therefore cites no function that is inactive, incompatible with
 the runtime, disabled, or removed from the work item scope.
 

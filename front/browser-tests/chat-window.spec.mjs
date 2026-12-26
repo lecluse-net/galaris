@@ -185,10 +185,24 @@ for (const surface of ['chat', 'discussion']) for (const width of [1440, 390]) {
     const last = page.locator('[data-message-id="message-199"]')
     await expect(last).toBeInViewport()
     for (let number = 2; number <= 4; number++) {
-      await scroll.evaluate(element => {
-        element.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -100000 }))
-        element.scrollTop = 0
-      })
+      await scroll.evaluate((element, duringResize) => {
+        const scrollUp = () => {
+          element.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -100000 }))
+          element.scrollTop = 0
+        }
+        if (!duringResize) return scrollUp()
+        // A message expands just before the user scrolls. A pending layout
+        // callback must not take them back to the old row and lose page two.
+        return new Promise(resolve => {
+          const observer = new ResizeObserver(() => {
+            observer.disconnect()
+            scrollUp()
+            resolve()
+          })
+          observer.observe(element.querySelector('.message-timeline'))
+          element.querySelector('[data-message-id]').style.paddingBottom = '23px'
+        })
+      }, surface === 'discussion' && number === 2)
       await expect.poll(() => pages.filter(page => page > 1)).toEqual(Array.from({ length: number - 1 }, (_, index) => index + 2))
       const oldestBefore = page.locator(`[data-message-id="message-${200 - (number - 1) * 50}"]`)
       await expect(oldestBefore).toBeInViewport()

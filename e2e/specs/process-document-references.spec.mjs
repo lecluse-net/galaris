@@ -1,20 +1,15 @@
-import { seedAccount } from '../account.mjs'
+import { loginViaPage, seedAccount } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
-test('native Processes and runs remain live references in authored Documents', async ({ page, request }) => {
+test('native Processes and runs remain live references in authored Documents', { tag: '@process-journey' }, async ({ page, request }) => {
   test.setTimeout(120_000)
   const errors = collectPageErrors(page)
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const session = await (await login).json()
+  const session = await (await loginViaPage(page, fixture)).json()
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   const headers = { Authorization: `Bearer ${session.access_token}`, 'X-Editorial-Profile-Version': '1' }
   const checked = async response => { expect(response.ok(), await response.text()).toBeTruthy(); return response.json() }

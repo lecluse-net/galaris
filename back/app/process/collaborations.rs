@@ -71,13 +71,13 @@ fn catalogue(xml: &str, revision: i32) -> Result<Value, ApiError> {
         LazyLock::new(|| regex::Regex::new(r"(?i)<!\s*(DOCTYPE|ENTITY)").unwrap());
     if xml.len() > 2_000_000 || DECLARATION.is_match(xml) {
         return Err(invalid(
-            "BPMN exceeds the XML limit or contains forbidden entities",
+            "The process XML exceeds the size limit or contains forbidden entities",
         ));
     }
-    let doc = Document::parse(xml).map_err(|_| invalid("Invalid BPMN XML"))?;
+    let doc = Document::parse(xml).map_err(|_| invalid("Invalid process XML"))?;
     let root = doc.root_element();
     if !root.has_tag_name((BPMN, "definitions")) {
-        return Err(invalid("BPMN definitions namespace is required"));
+        return Err(invalid("Process definitions namespace is required"));
     }
     let mut ids = HashSet::new();
     for node in root.descendants().filter(Node::is_element) {
@@ -88,7 +88,7 @@ fn catalogue(xml: &str, revision: i32) -> Result<Value, ApiError> {
             && let Some(id) = node.attribute("id")
             && !ids.insert(id)
         {
-            return Err(invalid("BPMN XML identifiers must be globally unique"));
+            return Err(invalid("process XML identifiers must be globally unique"));
         }
     }
     let named = |n: Node<'_, '_>| json!({"id": n.attribute("id").unwrap_or_default(), "name": n.attribute("name")});
@@ -128,7 +128,7 @@ fn conversations(parent: Node<'_, '_>, depth: usize) -> Result<Vec<Value>, ApiEr
     ) {
         // Keep both projection and subsequent JSON serialization within a bounded stack.
         if depth >= 128 {
-            return Err(invalid("BPMN conversation nesting exceeds the limit"));
+            return Err(invalid("Process conversation nesting exceeds the limit"));
         }
         let associations = children(node, &["participantAssociation"])
             .map(|a| {

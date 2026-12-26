@@ -65,7 +65,7 @@ pub(crate) async fn lab_source(
         root.has_tag_name((ns, "definitions"))
             && root.children().any(|child| child.has_tag_name((ns, "process")))
     }) {
-        return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid BPMN definition"));
+        return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid process definition"));
     }
     if write && !writable {
         return Err(ApiError::new(

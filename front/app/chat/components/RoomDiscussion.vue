@@ -140,6 +140,9 @@ async function loadMessages(direction: Direction, force = false): Promise<void> 
 }
 
 function beginNavigation(): void {
+  // The pending layout frame still points at the row before the user's scroll.
+  if (layoutFrame !== null) cancelAnimationFrame(layoutFrame)
+  layoutFrame = null
   navigationRevision++
   navigating = true
   lastEdge = null

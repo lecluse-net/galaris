@@ -72,14 +72,17 @@ pub(super) async fn current(
     binary: bool,
 ) -> Result<bool, sqlx::Error> {
     let Some((run,snapshot,key,data)) = sqlx::query_as::<_,(Uuid,Value,String,Value)>(
-        "SELECT r.id,r.launch_snapshot,n.node_key,r.data
+        "SELECT r.id,r.launch_snapshot,n.node_key,r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data
          FROM public.process_node_attempts a JOIN public.process_node_runs n ON n.id=a.node_run_id
          JOIN public.process_runs r ON r.id=n.run_id JOIN public.messenger_interactions i ON i.id=a.id
          WHERE a.id=$1 AND a.status='human_waiting' AND n.status='waiting' AND n.context->'native_human'=to_jsonb(a.id)
           AND n.context->'human_user_id'=to_jsonb($3::integer) AND r.launcher_agent_id=$2
           AND r.engine_code='galaris' AND r.deleted_at IS NULL AND r.status='running'
           AND r.engine_metadata#>>'{native,wait_refresh_at}'='infinity'
-          AND r.engine_metadata#>>'{native,execution_profile}'=$5 AND r.launch_snapshot->>'http_dispatch_runtime'='rust'
+          AND r.engine_metadata#>>'{native,execution_profile}'=$5
+          AND (r.launch_snapshot->>'http_dispatch_runtime'='rust'
+               OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'native_dossier'
+                   AND r.launch_snapshot->'native_participant'=to_jsonb(r.requester_user_id)))
           AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
           AND i.status='PENDING' AND i.expires_at>clock_timestamp() AND i.kind='process_human_activity'
           AND i.agent_id=$2 AND i.user_id='user:'||$3::integer::text AND i.room_id=n.context#>>'{human_request_delivery,room_id}'
@@ -88,7 +91,7 @@ pub(super) async fn current(
           AND i.metadata->'decision'=to_jsonb($4::boolean) AND i.free_text<>$4
           FOR UPDATE OF r,n,a,i")
         .bind(id).bind(agent).bind(user).bind(binary).bind(PROFILE).fetch_optional(&mut **tx).await? else{return Ok(false)};
-    let valid = Plan::from_frozen(&snapshot["definition"]["graph"]).is_some_and(|p| {
+    let valid = native_launch::interactive(&snapshot) && Plan::in_run(&snapshot,run,agent).is_some_and(|p| {
         p.human_decision(&key, &data)
             .is_some_and(|h| h.assigned_user_id == user && h.binary == binary)
     });

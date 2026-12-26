@@ -93,8 +93,9 @@ impl PendingBatch {
             mut batch,
         } = *self;
         if let Some((call, binding)) = batch.queued.front()
-            && call.tool_name == "process_prepare"
+            && matches!(call.tool_name.as_str(), "process_prepare" | "process_respond")
             && approval::authorized(&mut tx, &turn.context, key, binding, call).await?
+            && Box::pin(process::needs_assessment(&mut tx,&turn.context,binding,call)).await?
         {
             if batch.queued.len() != 1 {
                 return Err(InferenceError::Forbidden);
@@ -108,6 +109,7 @@ impl PendingBatch {
                 chain,
                 call,
                 binding,
+                key,
             ))
             .await?
             else {

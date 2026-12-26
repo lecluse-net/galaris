@@ -1,6 +1,6 @@
 <p align="right"><a href="../../fr/dev/native-processes.md">Français</a> · <strong>English</strong></p>
 
-# Native BPMN profiles and data contracts
+# Internal process profiles and data contracts
 
 ## Rust server profile
 
@@ -12,11 +12,18 @@ REST task in the editor does not guarantee that the plan can run.
 
 - An agent task can use a role assigned to the launching agent. At HTTP launch,
   `actor_assignments` can bind that role to the same agent. The engine rejects
-  delegation to a different agent. A human task requires a designated user.
-  In v1 its reply is free text with no declared output variable.
-- For CASE WHEN without a model, XPath conditions are limited to `true()` and
-  `false()`. A `loop_return` edge connects the calculation on the Yes branch
-  back to its code-based IF decision. Arbitrary cycles remain unsupported.
+  delegation to a different agent. A human task requires a verified recipient.
+  The model assesses completeness for free-form replies. Incomplete answers
+  leave the task open. A decision button records the person’s choice directly.
+- The [input dossier](../../../back/app/process/mcp/preparation.rs) keeps valid
+  answers in Chat. The server verifies file provenance, access and versions.
+  Preparing inputs never starts an activity.
+- A CASE without a model accepts the constants `true()`, `false()` and conditions
+  over selected inputs such as `input.total > 0`. The first match wins.
+  A `loop_return` edge connects the calculation on the Yes branch back to its
+  code-based IF decision. FOR and FOREACH [loops](../../../back/app/process/execution_plan/iteration.rs)
+  traverse the original array. WHILE reads current values before each iteration.
+  Arbitrary cycles remain unsupported.
 - Complex Error covers one interrupting error boundary on a sequential
   subprocess with no business side effects and 1 to 128 instances. The
   condition accepts either Boolean constant or an equality between

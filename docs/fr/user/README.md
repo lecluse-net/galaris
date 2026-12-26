@@ -124,7 +124,7 @@ La barre latérale ne montre que les écrans autorisés par votre rôle :
 | [Fichiers](files.md) | choisir un compte personnel, un partage ou un agent, parcourir ses dossiers et partager mes ressources |
 | Dream | suivre le travail de fond, consulter son historique et gérer l’indexation des fichiers par agent |
 | Lab IA | analyser un travail et mesurer les mécanismes IA sur des jeux de cas reproductibles |
-| Processus | construire et suivre un workflow BPMN interne, ou lancer un workflow externe comme n8n |
+| Processus | construire et suivre un processus interne, ou lancer un workflow externe comme n8n |
 | Services & connexions | gérer mes comptes et les connexions des agents autorisés, consulter les capacités MCP et API REST selon mes droits |
 
 La liste **Services** s'ouvre sur **Services personnalisés** ; **Services internes à Galaris** suit.
@@ -1005,7 +1005,7 @@ les fichiers à examiner.
 
 ### Lancer un processus métier
 
-La page **Processus** présente les processus BPMN internes et leurs exécutions.
+La page **Processus** présente les processus internes et leurs exécutions.
 Demandez à l'agent de lancer le processus avec les informations et fichiers nécessaires.
 Pour un processus interne, les pages servent à l'édition et au suivi ; le lancement passe
 par le Chat, sans formulaire de lancement manuel. Les activités humaines vous sollicitent

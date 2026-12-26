@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::process::mcp::preparation::collection;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
@@ -32,42 +33,62 @@ pub(super) fn receipt(input: &Contribution, user: i32) -> Value {
 }
 
 fn normalized(variable: &Value, raw: &Value, stored: bool) -> Result<Value, ApiError> {
-    let value = if stored || raw.is_object() {
-        raw.clone()
-    } else {
-        json!({"type":variable["type"],"value":raw})
-    };
-    let mut declaration = variable.clone();
-    declaration["default"] = value.clone();
-    if value["value"].as_str().is_some_and(|s| s.contains('\0'))
-        || !matches!(
-            variable["type"].as_str(),
-            Some("int" | "string" | "bool" | "File")
-        )
-        || !call_profile::declarations(&[declaration])
-    {
-        return Err(bad("Process input has an invalid typed value"));
-    }
-    Ok(value)
+    let typed = stored || raw.get("type").is_some() && raw.get("value").is_some();
+    collection::normalize(variable, raw, typed)
+        .ok_or_else(|| bad("Process input has an invalid typed value"))
 }
 
-async fn resource(
+async fn validate_files(
     tx: &mut Tx<'_>,
-    id: Uuid,
-    variable: &Value,
-    value: &Value,
-) -> Result<Option<Value>, ApiError> {
-    if variable["type"] != "File" || value["value"].is_null() {
-        return Ok(None);
+    actor: &Actor,
+    run: Uuid,
+    snapshot: &mut Value,
+    variables: &[Value],
+    selected: &mut Map<String, Value>,
+    issues: &mut Map<String, Value>,
+    patch: &Map<String, Value>,
+) -> Result<BTreeMap<String, Value>, ApiError> {
+    let dossier = native_launch::with_dossier(snapshot);
+    let mut live = if dossier {
+        let room =
+            serde_json::from_value(snapshot["native_room"].clone()).map_err(|_| unavailable())?;
+        let agent = serde_json::from_value(snapshot["participant_agents"][0].clone())
+            .map_err(|_| unavailable())?;
+        collection::sources(
+            tx,
+            room,
+            agent,
+            actor.user.id,
+            Some(run),
+            variables,
+            selected,
+        )
+        .await
+        .map_err(|e| match e {
+            crate::app::harness::contracts::InferenceError::Storage => ApiError::internal(),
+            _ => unavailable(),
+        })?
+    } else {
+        attachments(tx, run, &collection::references(variables, selected)).await?
+    };
+    collection::validate_sources(
+        variables,
+        selected,
+        &live,
+        snapshot.get("input_sources"),
+        issues,
+    );
+    if patch.keys().any(|name| issues.contains_key(name)) {
+        return Err(bad(
+            "A current file matching the input declaration is required",
+        ));
     }
-    let uri = value["value"].as_str().ok_or_else(unsupported)?;
-    let (media, hash) = attachment(tx, id, uri)
-        .await?
-        .ok_or_else(|| bad("A current run attachment is required"))?;
-    if !media_matches(variable, &media) {
-        return Err(bad("Unexpected input media type"));
+    let valid = collection::references(variables, selected);
+    live.retain(|uri, _| valid.contains(uri));
+    if dossier {
+        snapshot["input_sources"] = json!(live);
     }
-    Ok(Some(json!({"reference":uri,"checksum":hash})))
+    Ok(live)
 }
 
 impl Draft {
@@ -98,7 +119,9 @@ impl Draft {
             let default = variable.get("default");
             if !self.names.iter().any(|key| key == name) {
                 if let Some(default) = default {
-                    if variable["type"] == "File" && !default["value"].is_null() {
+                    if matches!(variable["type"].as_str(), Some("File" | "Document"))
+                        && !default["value"].is_null()
+                    {
                         return Err(unsupported());
                     }
                     data.insert(name.into(), default.clone());
@@ -109,24 +132,30 @@ impl Draft {
             let Some(raw) = supplied.or_else(|| run.input.get(name)).or(default) else {
                 continue;
             };
-            let checked = normalized(variable, raw, supplied.is_none());
-            let checked = match checked {
-                Ok(value) => resource(tx, run.id, variable, &value)
-                    .await
-                    .map(|metadata| (value, metadata)),
-                Err(err) => Err(err),
-            };
-            let (value, metadata) = match checked {
-                Ok(pair) => pair,
-                Err(err)
-                    if supplied.is_none() && err.status() == StatusCode::UNPROCESSABLE_ENTITY =>
-                {
+            match normalized(variable, raw, supplied.is_none()) {
+                Ok(value) => {
+                    selected.insert(name.into(), value);
+                }
+                Err(_) if supplied.is_none() => {
                     issues.insert(name.into(), json!("Input must be supplied again"));
-                    continue;
                 }
                 Err(err) => return Err(err),
-            };
-            if supplied.is_some() || run.input.get(name) != Some(&value) {
+            }
+        }
+        let files = validate_files(
+            tx,
+            actor,
+            run.id,
+            &mut run.launch_snapshot,
+            &self.variables,
+            &mut selected,
+            &mut issues,
+            &patch,
+        )
+        .await?;
+        for (name, value) in &selected {
+            let supplied = patch.get(name);
+            if supplied.is_some() || run.input.get(name) != Some(value) {
                 let mut origin = if supplied.is_some() {
                     json!({"kind":"human","actor_user_id":actor.user.id})
                 } else {
@@ -135,8 +164,11 @@ impl Draft {
                 let canonical = crate::app::document::canonical_data(&value.to_string())
                     .map_err(|_| unsupported())?;
                 origin["value_sha256"] = json!(hex::encode(Sha256::digest(canonical)));
-                if let Some(metadata) = metadata {
-                    origin["resource"] = metadata
+                if matches!(value["type"].as_str(), Some("File" | "Document"))
+                    && let Some(uri) = value["value"].as_str()
+                    && let Some(info) = files.get(uri)
+                {
+                    origin["resource"] = json!({"reference":uri,"checksum":info["checksum"]});
                 }
                 let mut prior = run.input_provenance[name].clone();
                 if let Some(obj) = prior.as_object_mut() {
@@ -144,11 +176,10 @@ impl Draft {
                 }
                 if origin != prior {
                     origin["recorded_at"] = json!(now);
-                    origins.insert(name.into(), origin);
+                    origins.insert(name.clone(), origin);
                 }
             }
-            selected.insert(name.into(), value.clone());
-            data.insert(name.into(), value);
+            data.insert(name.clone(), value.clone());
         }
         let missing: Vec<_> = self
             .names
@@ -200,7 +231,8 @@ impl Draft {
         run.launch_snapshot["input"] = data.clone();
         run.data = data;
         sqlx::query("UPDATE public.process_runs SET status=$2, data_revision=$3, launch_snapshot=$4, engine_metadata=$5,
-            data=$6, input=$6, input_provenance=input_provenance||$7,updated_at=clock_timestamp(),
+            data=$6, input=$6, input_provenance=(input_provenance-ARRAY(SELECT key FROM jsonb_object_keys(input_provenance) AS keys(key)
+                WHERE NOT ($6::jsonb ? key)))||$7,updated_at=clock_timestamp(),
             requester_user_id=CASE WHEN $2='queued' THEN $8 ELSE requester_user_id END WHERE id=$1")
             .bind(run.id).bind(&run.status).bind(run.data_revision).bind(&run.launch_snapshot).bind(&run.engine_metadata)
             .bind(&run.data).bind(json!(origins)).bind(actor.user.id).execute(&mut **tx).await?;

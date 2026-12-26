@@ -22,6 +22,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod apply;
 #[cfg(all(test, target_os = "linux"))]
@@ -157,13 +158,9 @@ async fn draft(
         return Err(conflict("Process definition changed"));
     }
     let (start, names, variables) = call_profile::inputs(&xml).ok_or_else(unsupported)?;
-    if variables.iter().any(|field| {
-        !matches!(
-            field["type"].as_str(),
-            Some("int" | "bool" | "string" | "File")
-        )
-    }) {
-        return Err(unsupported());
+    let conversation = native_launch::with_dossier(snapshot);
+    if conversation && snapshot["native_participant"] != actor.user.id {
+        return Err(unavailable());
     }
     if snapshot["start_event_id"]
         .as_str()
@@ -174,7 +171,16 @@ async fn draft(
     {
         return Err(unsupported());
     }
-    let plan = if let Some((plan, graph)) = Plan::compile_with_files(&xml, run.id) {
+    let plan = if conversation {
+        let graph =
+            super::bpmn_linear_compiler::compile_for_execution(&xml).ok_or_else(unsupported)?;
+        let plan = Plan::for_conversation(&graph, agent, actor.user.id).ok_or_else(unsupported)?;
+        if plan.start != start || names.iter().ne(plan.selected_inputs()) {
+            return Err(unsupported());
+        }
+        snapshot["definition"] = json!({"xml":xml,"graph":graph,"revision":row.revision});
+        Some(plan)
+    } else if let Some((plan, graph)) = Plan::compile_with_files(&xml, run.id) {
         if graph["schema_version"] != "galaris.bpmn/v2"
             || graph["actors"].as_array().is_some_and(|a| !a.is_empty())
         {
@@ -185,7 +191,12 @@ async fn draft(
     } else {
         // Collection may include a File in a historical run. Keep its exact
         // graph and refuse release until the worker supports the whole plan.
-        if changed || snapshot["definition"]["graph"]["variables"] != json!(variables) {
+        if changed
+            || snapshot["definition"]["graph"]["variables"] != json!(variables)
+            || variables
+                .iter()
+                .any(|v| !matches!(v["type"].as_str(), Some("int" | "string" | "bool" | "File")))
+        {
             return Err(unsupported());
         }
         None
@@ -228,21 +239,39 @@ async fn contribute(
     Ok(Json(result))
 }
 
-async fn attachment(
+pub(super) async fn attachments(
     db: &mut sqlx::PgConnection,
     run: Uuid,
-    uri: &str,
-) -> Result<Option<(String, String)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT f.media_type,f.sha256 FROM public.process_run_files l JOIN public.files f ON f.id=l.file_id
-          WHERE l.run_id=$1 AND l.uri=$2 AND l.deleted_at IS NULL AND f.deleted_at IS NULL AND f.purged_at IS NULL
+    uris: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Value>, sqlx::Error> {
+    if uris.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    // A scalar equality lets PostgreSQL use the exact (run_id,uri) key
+    // even with a generic prepared plan. Batch distinct references once.
+    let predicate = if uris.len() == 1 {
+        "($2::text[])[1]"
+    } else {
+        "ANY($2)"
+    };
+    let sql = format!(
+        "SELECT l.uri,f.media_type,f.sha256 FROM public.process_run_files l JOIN public.files f ON f.id=l.file_id
+          WHERE l.run_id=$1 AND l.uri={predicate} AND l.deleted_at IS NULL AND f.deleted_at IS NULL AND f.purged_at IS NULL
           AND l.uri='galaris://processes/runs/'||l.run_id::text||'/attachments/'||f.id::text
           AND f.backend='disk' AND f.storage_key=left(f.id::text,2)||'/'||substr(f.id::text,3,2)||'/'||f.id::text
-          FOR SHARE OF l,f")
-        .bind(run).bind(uri).fetch_optional(db).await
+          FOR SHARE OF l,f");
+    let rows = sqlx::query_as::<_, (String, String, String)>(&sql)
+        .bind(run)
+        .bind(uris.iter().collect::<Vec<_>>())
+        .fetch_all(db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(uri, media, digest)| (uri, json!({"media_type":media,"checksum":digest})))
+        .collect())
 }
 
-fn media_matches(declaration: &Value, media: &str) -> bool {
+pub(super) fn media_matches(declaration: &Value, media: &str) -> bool {
     let actual = media
         .split(';')
         .next()
@@ -264,8 +293,16 @@ pub(super) async fn verify_files(
     let Some(variables) = graph["variables"].as_array() else {
         return Ok(false);
     };
+    let Some(inputs) = graph["nodes"]
+        .as_array()
+        .and_then(|nodes| nodes.iter().find(|node| node["kind"] == "start"))
+        .and_then(|node| node["inputs"].as_array())
+    else {
+        return Ok(false);
+    };
+    let mut files = Vec::new();
     for declaration in variables {
-        if declaration["type"] != "File" {
+        if declaration["type"] != "File" || !inputs.contains(&declaration["name"]) {
             continue;
         }
         let Some(name) = declaration["name"].as_str() else {
@@ -281,12 +318,13 @@ pub(super) async fn verify_files(
         let Some(uri) = value["value"].as_str() else {
             return Ok(false);
         };
-        let Some((media, _)) = attachment(db, run, uri).await? else {
-            return Ok(false);
-        };
-        if !media_matches(declaration, &media) {
-            return Ok(false);
-        }
+        files.push((uri, declaration));
     }
-    Ok(true)
+    let uris = files.iter().map(|(uri, _)| uri.to_string()).collect();
+    let live = attachments(db, run, &uris).await?;
+    Ok(files.iter().all(|(uri, field)| {
+        live.get(*uri)
+            .and_then(|info| info["media_type"].as_str())
+            .is_some_and(|media| media_matches(field, media))
+    }))
 }

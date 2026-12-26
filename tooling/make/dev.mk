@@ -191,7 +191,7 @@ tests-process-sandbox: ## Exercise the standalone CPython sandbox with synthetic
 	@bash bin/test-process-sandbox.sh
 .PHONY: tests-process-sandbox
 
-tests-process-python: tests-process-sandbox ## Run BPMN Python through Rust, a TLS test peer and a disposable sandbox
+tests-process-python: tests-process-sandbox ## Run process Python activities through Rust, a TLS test peer and a disposable sandbox
 	@bash -c 'source "$$0"' bin/test-back-rust.sh --process-python
 .PHONY: tests-process-python
 
@@ -205,8 +205,12 @@ tests-processes: tests-process-python ## Run Process sandbox, Rust tests and pro
 .PHONY: tests-processes
 
 tests-processes-e2e: ## Run Process journeys against a full isolated application in all supported browsers
-	@$(MAKE) tests-e2e ARGS='native-processes.spec.mjs process-catalogue.spec.mjs process-document-references.spec.mjs $(ARGS)'
+	@$(MAKE) tests-e2e ARGS='process-inputs.spec.mjs native-processes.spec.mjs process-catalogue.spec.mjs process-document-references.spec.mjs $(ARGS)'
 .PHONY: tests-processes-e2e
+
+tests-process-journeys: ## Run current process journeys, with isolated Chat, Work, decisions and calculations
+	@$(MAKE) tests-processes-e2e ARGS='--grep @process-journey $(ARGS)'
+.PHONY: tests-process-journeys
 
 tests-recovery: ## Exercise the Rust Work suite, including recovery
 	@$(MAKE) tests-rust-work

@@ -38,7 +38,7 @@ fn check_deleted_references(
                 .unwrap_or(tag.name());
             Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                format!("BPMN element {id} is still referenced by {owner}"),
+                format!("Process element {id} is still referenced by {owner}"),
             ))
         };
         // Namespace declarations are separate from attributes in roxmltree.
@@ -75,11 +75,11 @@ pub(super) fn remove(xml: &str, identity: &str, edit: &Value) -> Result<String, 
         if let Some(items) = edit.get(field) {
             for item in items
                 .as_array()
-                .ok_or_else(|| invalid("Expected BPMN identifiers"))?
+                .ok_or_else(|| invalid("Expected process identifiers"))?
             {
                 requested.push((
                     item.as_str()
-                        .ok_or_else(|| invalid("Invalid BPMN identifier"))?,
+                        .ok_or_else(|| invalid("Invalid process identifier"))?,
                     kind,
                 ));
             }
@@ -88,12 +88,12 @@ pub(super) fn remove(xml: &str, identity: &str, edit: &Value) -> Result<String, 
     if requested.is_empty() {
         return Ok(xml.to_owned());
     }
-    let doc = Document::parse(xml).map_err(|_| invalid("Invalid BPMN XML"))?;
+    let doc = Document::parse(xml).map_err(|_| invalid("Invalid process XML"))?;
     let root = doc.root_element();
     let namespace = root.attribute("targetNamespace").unwrap_or_default();
     let collaboration = children(root, &["collaboration", "globalConversation"])
         .find(|node| node.attribute("id") == Some(identity))
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "BPMN collaboration not found"))?;
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Process collaboration not found"))?;
 
     let mut eligible = HashMap::new();
     for node in children(
@@ -121,7 +121,7 @@ pub(super) fn remove(xml: &str, identity: &str, edit: &Value) -> Result<String, 
         let node = eligible.get(&(id, kind)).ok_or_else(|| {
             ApiError::new(
                 StatusCode::NOT_FOUND,
-                format!("BPMN {kind} not found in the collaboration: {id}"),
+                format!("Process element {kind} not found in the collaboration: {id}"),
             )
         })?;
         targets.push(*node);
@@ -171,7 +171,7 @@ pub(super) fn remove(xml: &str, identity: &str, edit: &Value) -> Result<String, 
         }
     }
     output.push_str(&xml[cursor..]);
-    let remaining = Document::parse(&output).map_err(|_| invalid("Invalid BPMN XML"))?;
+    let remaining = Document::parse(&output).map_err(|_| invalid("Invalid process XML"))?;
     check_deleted_references(remaining.root_element(), &deleted, namespace)?;
     Ok(output)
 }

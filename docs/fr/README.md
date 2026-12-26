@@ -34,7 +34,7 @@
 | Créer et réutiliser du JSON | [Documents Données](user/datasets.md) |
 | Gérer les méthodes génériques et personnelles des agents | [Compétences](user/skills.md) |
 | Travailler sur un checkout Git avec l'agent | [Éditeur de code](user/code-editor.md) |
-| Concevoir et suivre un workflow BPMN | [Processus internes](user/internal-processes.md) |
+| Concevoir et suivre un processus | [Processus internes](user/internal-processes.md) |
 
 Ce parcours explique avec des exemples :
 

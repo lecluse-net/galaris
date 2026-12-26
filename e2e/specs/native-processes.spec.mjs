@@ -1,14 +1,20 @@
-import { seedAccount } from '../account.mjs'
+import { loginViaPage, seedAccount } from '../account.mjs'
 import { startProvider } from '../load/provider.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
+import { collectPageErrors } from '../page-errors.mjs'
 import { selectOption } from '../select-option.mjs'
-import { test, expect } from '../progressive-chat.mjs'
+import { humanRequestRoom, test, expect } from '../progressive-chat.mjs'
 import { readFile } from 'node:fs/promises'
 
 test.beforeEach(async ({ page }) => {
   await page.addLocatorHandler(notificationPrompt(page), prompt =>
     prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
 })
+
+async function processSession(page, fixture) {
+  const login = await loginViaPage(page, fixture)
+  return login.json()
+}
 
 async function closeProcessSettings(page, required = false) {
   const name = /^(Close settings|Fermer les paramètres)$/
@@ -22,36 +28,14 @@ async function saveDiagram(page) {
   await page.getByRole('button', { name: /^(Save|Enregistrer)$/, exact: true }).click()
 }
 
-async function humanRequestRoom(request, fixture, headers, title) {
-  let destination
-  await expect.poll(async () => {
-    // A Process can open a dedicated private room after launch.
-    const rooms = await request.get('/api/chat/rooms', { headers, params: { agent_id: fixture.agent_id } })
-    expect(rooms.ok(), await rooms.text()).toBeTruthy()
-    for (const { id: room } of (await rooms.json()).items) {
-      const history = await (await request.get(`/api/chat/rooms/${room}/messages`, { headers })).json()
-      if (history.items.some(message => message.text.includes(title))) {
-        destination = room
-        return true
-      }
-    }
-    return false
-  }, { timeout: 30_000 }).toBe(true)
-  return destination
-}
-
-test('CASE WHEN keeps its separate outputs and their execution order after reopening', async ({ page, request }, testInfo) => {
+test('CASE WHEN keeps its separate outputs and their execution order after reopening', { tag: '@process-journey' }, async ({ page, request }, testInfo) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const created = await request.post('/api/processes/internal/definitions', { headers, data: {
     agent_id: fixture.agent_id, title: 'Synthetic routing', owner: 'user', graph: {
-      schema_version: 'galaris.bpmn/v2', token_semantics: 'bpmn', variables: [], actors: [],
-      nodes: [{ id: 'start', kind: 'start' }, { id: 'end', kind: 'end', title: 'Fallback' }],
+      schema_version: 'galaris.bpmn/v2', token_semantics: 'bpmn', actors: [],
+      variables: [{ name: 'amount', type: 'int', nullable: false, default: { type: 'int', value: 0 } }],
+      nodes: [{ id: 'start', kind: 'start', inputs: ['amount'] }, { id: 'end', kind: 'end', title: 'Fallback' }],
       flows: [{ id: 'initial', source: 'start', target: 'end' }],
     },
   } })
@@ -77,8 +61,14 @@ test('CASE WHEN keeps its separate outputs and their execution order after reope
     await close()
   }
   await decision.click()
-  await page.getByRole('textbox', { name: /^(XPath condition for|Condition XPath vers) Matched 1$/ }).fill('false()')
-  await page.getByRole('textbox', { name: /^(XPath condition for|Condition XPath vers) Matched 2$/ }).fill('true()')
+  await page.getByRole('textbox', { name: /^(Condition for|Condition vers) Matched 1$/ }).fill('false()')
+  await panel.getByRole('combobox', { name: /^(Input variables|Variables d’entrée)$/ }).click()
+  await page.getByRole('option', { name: 'amount', exact: true }).click()
+  await page.keyboard.press('Escape')
+  const secondCondition = panel.getByRole('textbox', { name: /^(Condition for|Condition vers) Matched 2$/ })
+  await secondCondition.pressSequentially('true()', { delay: 55 })
+  await expect(secondCondition).toBeFocused()
+  await expect(secondCondition).toHaveValue('true()')
   await page.getByRole('button', { name: /^(Evaluate Case 2 earlier|Évaluer Cas 2 plus tôt)$/ }).click()
   await page.getByRole('button', { name: /^(Add a case|Ajouter un cas)$/ }).click()
   await close()
@@ -96,9 +86,9 @@ test('CASE WHEN keeps its separate outputs and their execution order after reope
   expect(left.x + left.width / 2).toBeLessThan(card.x + card.width / 2)
   expect(right.x + right.width / 2).toBeGreaterThan(card.x + card.width / 2)
   expect(bottom.y + bottom.height / 2).toBeGreaterThan(right.y + right.height / 2)
-  await page.getByRole('region', { name: /BPMN/ }).screenshot({ path: testInfo.outputPath('case-when-light.png') })
+  await page.getByRole('region', { name: /^(Process diagram|Diagramme du processus)$/ }).screenshot({ path: testInfo.outputPath('case-when-light.png') })
   await decision.click()
-  const conditions = page.getByRole('textbox', { name: /^(XPath condition for|Condition XPath vers) Matched/ })
+  const conditions = page.getByRole('textbox', { name: /^(Condition for|Condition vers) Matched/ })
   await expect(conditions.nth(0)).toHaveValue('true()')
   await expect(conditions.nth(1)).toHaveValue('false()')
   await page.screenshot({ path: testInfo.outputPath('process-settings-light.png'), animations: 'disabled' })
@@ -109,7 +99,7 @@ test('CASE WHEN keeps its separate outputs and their execution order after reope
   await page.getByRole('button', { name: /^(Fit the diagram|Afficher tout le diagramme)$/ }).click()
   await otherwise.scrollIntoViewIfNeeded()
   await expect(otherwise).toBeInViewport()
-  await page.getByRole('region', { name: /BPMN/ }).screenshot({ path: testInfo.outputPath('case-when-mobile-dark.png') })
+  await page.getByRole('region', { name: /^(Process diagram|Diagramme du processus)$/ }).screenshot({ path: testInfo.outputPath('case-when-mobile-dark.png') })
   await decision.click()
   const moveHandle = panel.getByRole('group', { name: /^(Move the window with the arrow keys|Déplacer la fenêtre avec les touches fléchées)$/ })
   await moveHandle.hover()
@@ -122,14 +112,9 @@ test('CASE WHEN keeps its separate outputs and their execution order after reope
   await close()
 })
 
-test('a new IF and work keep their selected processing and execution actor', async ({ page, request }, testInfo) => {
+test('a new IF and work keep their selected processing and execution actor', { tag: '@process-journey' }, async ({ page, request }, testInfo) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const session = await (await login).json()
+  const session = await processSession(page, fixture)
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   const headers = { Authorization: `Bearer ${session.access_token}` }
   const agents = await (await request.get('/api/processes/internal/agents', { headers })).json()
@@ -161,7 +146,7 @@ test('a new IF and work keep their selected processing and execution actor', asy
   await page.getByRole('button', { name: decisionLabel }).click()
   await selectOption(page, processing, 'Python')
   await panel.getByRole('textbox', { name: /^(Python program|Programme Python)$/ }).fill('return True')
-  await page.getByRole('button', { name: /^(Close settings|Fermer les paramètres)$/ }).click()
+  await closeProcessSettings(page, true)
   await page.getByRole('button', { name: /^(Yes output of Decision|Sortie Oui de Décision)$/ }).click()
   await page.getByRole('button', { name: /^(Task|Tâche)$/ }).click()
   await panel.getByRole('textbox', { name: /^(Title|Titre)$/ }).fill('Synthetic agentic work')
@@ -213,14 +198,9 @@ test('a new IF and work keep their selected processing and execution actor', asy
   }
 })
 
-test('an IF return persists through the editor and repeats the real code decision until False', async ({ page, request }) => {
+test('an IF return persists through the editor and repeats the real code decision until False', { tag: '@process-journey' }, async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const session = await (await login).json()
+  const session = await processSession(page, fixture)
   const headers = { Authorization: `Bearer ${session.access_token}` }
   const graph = { schema_version: 'galaris.bpmn/v2', variables: [
     { name: 'count', type: 'int', nullable: false, default: { type: 'int', value: 0 } },
@@ -264,12 +244,7 @@ test('an IF return persists through the editor and repeats the real code decisio
 
 test('an edited Complex Message rule starts the receiving BPMN process', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
       xmlns:s="urn:synthetic:complex-message" targetNamespace="urn:synthetic:complex-message">
     <message id="Notice" name="Batch checked"/>
@@ -325,12 +300,7 @@ test('an edited Complex Message rule starts the receiving BPMN process', async (
 
 test('an edited Complex Error rule interrupts the activity and takes its BPMN error path', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:synthetic:complex-error">
     <error id="BatchFailed" name="Batch failed" errorCode="BATCH_FAILED"/>
     <errorEventDefinition id="FailureEvent" errorRef="BatchFailed"/>
@@ -384,12 +354,7 @@ test('an edited Complex Error rule interrupts the activity and takes its BPMN er
 
 test('typed Escalation associations survive editing the code and deliver the computed value', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:local="urn:synthetic:escalation-data"
       xmlns:g="https://galaris.ai/bpmn/v1" xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:synthetic:escalation-data">
     <itemDefinition id="Wire" structureRef="xsd:integer"/><itemDefinition id="Storage" structureRef="xsd:integer"/>
@@ -450,12 +415,7 @@ test('typed Escalation associations survive editing the code and deliver the com
 
 test('an Escalation from a BPMN Call Activity reaches its interrupting handler', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:local="urn:synthetic:call-escalation"
       xmlns:g="https://galaris.ai/bpmn/v1" xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:synthetic:call-escalation">
     <itemDefinition id="ReviewData" structureRef="xsd:integer"/>
@@ -502,12 +462,7 @@ test('an Escalation from a BPMN Call Activity reaches its interrupting handler',
 
 test('a BPMN Error Event Sub-Process can select a completed activity to compensate', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:synthetic:error-compensation">
     <error id="Unavailable" errorCode="SYNTHETIC_UNAVAILABLE"/>
     <process id="Example" isExecutable="true"><startEvent id="entry"/>
@@ -567,12 +522,7 @@ test('a BPMN Error Event Sub-Process can select a completed activity to compensa
 
 test('Complex Escalation rules edited and added in BPMN trigger their shared boundary', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:local="urn:synthetic:completion-escalation"
       xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:synthetic:completion-escalation">
     <itemDefinition id="ReviewData" structureRef="xsd:integer"/>
@@ -642,12 +592,7 @@ for (const [behavior, implicit, sequential] of [
 test(`BPMN completion signals survive a cardinality edit and reach their boundary · ${behavior}${implicit ? ' (default)' : ''}${sequential ? ' · created instances' : ''}`, async ({ page, request }) => {
   const complex = behavior === 'Complex'
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
       xmlns:events="urn:synthetic:notifications" targetNamespace="urn:synthetic:notifications">
     ${implicit ? '<signalEventDefinition id="Notify"/>' : '<signal id="Progress"/><signalEventDefinition id="Notify" signalRef="events:Progress"/>'}
@@ -722,12 +667,7 @@ test(`BPMN completion signals survive a cardinality edit and reach their boundar
 
 test('an imported BPMN parallel gateway synchronizes repeated timer arrivals twice', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:synthetic:parallel">
     <process id="ticket" isExecutable="true">
       <startEvent id="start"/>
@@ -783,12 +723,7 @@ for (const { family, tag, label, expected } of [
   { family: 'inclusive', tag: 'inclusiveGateway', label: /^(Inclusive gateway|Passerelle inclusive) · decision$/, expected: ['first_end', 'second_end'] },
 ]) test(`an imported BPMN ${family} gateway keeps the edited routing`, async ({ page, request }, testInfo) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" targetNamespace="urn:synthetic:exclusive">
     <bpmn:process id="routing" isExecutable="true">
@@ -841,7 +776,7 @@ for (const { family, tag, label, expected } of [
   await page.reload()
   await expect(gateway).toBeVisible()
   await page.getByRole('button', { name: /^(Fit the diagram|Afficher tout le diagramme)$/ }).click()
-  await page.getByRole('region', { name: /BPMN/ }).screenshot({ path: testInfo.outputPath(`${family}-routing.png`) })
+  await page.getByRole('region', { name: /^(Process diagram|Diagramme du processus)$/ }).screenshot({ path: testInfo.outputPath(`${family}-routing.png`) })
 
   const launched = await request.post(`${path}/runs`, { headers, data: { agent_id: fixture.agent_id, input: {} } })
   expect(launched.ok(), await launched.text()).toBeTruthy()
@@ -854,12 +789,7 @@ for (const { family, tag, label, expected } of [
 
 test('BPMN activity output conditions and fallback survive editing and drive execution', async ({ page, request }, testInfo) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" targetNamespace="urn:synthetic:activity-flow">
     <bpmn:process id="routing" isExecutable="true">
@@ -902,7 +832,7 @@ test('BPMN activity output conditions and fallback survive editing and drive exe
   await page.reload()
   await expect(activity).toBeVisible()
   await page.getByRole('button', { name: /^(Fit the diagram|Afficher tout le diagramme)$/ }).click()
-  await page.getByRole('region', { name: /BPMN/ }).screenshot({ path: testInfo.outputPath('activity-output-flows.png') })
+  await page.getByRole('region', { name: /^(Process diagram|Diagramme du processus)$/ }).screenshot({ path: testInfo.outputPath('activity-output-flows.png') })
 
   const launched = await request.post(`${path}/runs`, { headers, data: { agent_id: fixture.agent_id, input: {} } })
   expect(launched.ok(), await launched.text()).toBeTruthy()
@@ -917,12 +847,7 @@ test('BPMN activity output conditions and fallback survive editing and drive exe
 
 test('BPMN implicit start and completion survive editing, reopening and execution', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:synthetic:implicit">
     <process id="dispatch" isExecutable="true">
       <startEvent id="start" name="Open request"/>
@@ -981,12 +906,7 @@ test('BPMN implicit start and completion survive editing, reopening and executio
 
 test('BPMN None and imported Link events survive editing and route the execution', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
 
   const bpmn = 'http://www.omg.org/spec/BPMN/20100524/MODEL'
   const library = 'urn:synthetic:release-library'
@@ -1057,12 +977,7 @@ test('BPMN None and imported Link events survive editing and route the execution
 test('a BPMN Signal resumes all active matching executions', async ({ page, request }) => {
   test.setTimeout(60_000)
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const endpoint = '/api/processes/internal/definitions'
   const importProcess = async (title, content) => {
     const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:local="urn:synthetic:release" targetNamespace="urn:synthetic:release">
@@ -1102,7 +1017,7 @@ test('a BPMN Signal resumes all active matching executions', async ({ page, requ
     <sequenceFlow id="finish" sourceRef="work_wait" targetRef="normal_end"/>`)
   await page.goto(`/process/internal/${receiver}`)
   await page.getByRole('button', { name: 'Await release · await_release', exact: true }).click()
-  await expect(page.getByRole('combobox', { name: /^(BPMN Signal|Signal BPMN)$/ })).toHaveValue('Release approved')
+  await expect(page.getByRole('combobox', { name: /^(Process signal|Signal du processus)$/ })).toHaveValue('Release approved')
   for (const code of [boundary, eventSubprocess]) {
     await page.goto(`/process/internal/${code}`)
     if (code === eventSubprocess) {
@@ -1110,7 +1025,7 @@ test('a BPMN Signal resumes all active matching executions', async ({ page, requ
       await page.getByRole('button', { name: /^(Edit subprocess|Éditer le sous-processus)$/ }).click()
     }
     await page.getByRole('button', { name: 'Catch release · scope_signal', exact: true }).click()
-    await expect(page.getByRole('combobox', { name: /^(BPMN Signal|Signal BPMN)$/ })).toHaveValue('Release approved')
+    await expect(page.getByRole('combobox', { name: /^(Process signal|Signal du processus)$/ })).toHaveValue('Release approved')
     const mode = code === boundary ? /^(Interrupt the attached activity|Interrompre l’activité associée)$/
       : /^(Interrupt the containing scope|Interrompre la portée englobante)$/
     await page.getByRole('switch', { name: mode }).click()
@@ -1147,12 +1062,7 @@ test('a BPMN Signal resumes all active matching executions', async ({ page, requ
 
 test('a root BPMN Signal Start creates a run with its typed data', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const base = '/api/processes/internal/definitions'
   const add = async (title, variable, body) => {
     const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:tns="urn:synthetic:signal-start"
@@ -1187,7 +1097,7 @@ test('a root BPMN Signal Start creates a run with its typed data', async ({ page
   await page.goto(`/process/internal/${target}`)
   await page.getByRole('button', { name: 'Start on release · begin', exact: true }).click()
   const settings = page.getByRole('dialog', { name: /^(Activity settings|Paramètres de l’activité)$/ })
-  await expect(settings.getByRole('textbox', { name: /^(BPMN Signal|Signal BPMN)$/ })).toHaveValue('Release approved')
+  await expect(settings.getByRole('textbox', { name: /^(Process signal|Signal du processus)$/ })).toHaveValue('Release approved')
   await expect(settings.getByRole('textbox', { name: /^(Signal data variable|Variable de contenu du signal)$/ })).toHaveValue('released')
   await settings.getByRole('textbox', { name: /^(Title|Titre)$/ }).fill('Start after release')
   await settings.getByRole('button', { name: /^(Close settings|Fermer les paramètres)$/ }).click()
@@ -1211,12 +1121,7 @@ test('a root BPMN Signal Start creates a run with its typed data', async ({ page
 
 test('the BPMN editor saves an additional start and launching it runs only its path', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:synthetic:explicit">
     <process id="dispatch" isExecutable="true">
       <startEvent id="open" name="Open request"/><startEvent id="reopen" name="Reopen request"/>
@@ -1262,12 +1167,7 @@ test('the BPMN editor saves an additional start and launching it runs only its p
 
 test('direct process calls select a compatible child and detect later changes on validation', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const definitions = '/api/processes/internal/definitions'
   const variables = [{ name: 'request', type: 'string', nullable: false }, { name: 'result', type: 'int', nullable: false }]
   const childGraph = {
@@ -1337,12 +1237,7 @@ test('direct process calls select a compatible child and detect later changes on
 
 test('BPMN Call Activity starts its child at the entry selected by each incoming flow', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const definitions = '/api/processes/internal/definitions'
   const add = async (title, contents) => {
     const response = await request.post(definitions, { headers, data: {
@@ -1413,12 +1308,7 @@ test('BPMN Call Activity starts its child at the entry selected by each incoming
 
 test('editing one BPMN process preserves the collaboration document', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
         xmlns:tns="urn:synthetic:collaboration" targetNamespace="urn:synthetic:collaboration">
       <bpmn:message id="Receipt" name="Receipt"/>
@@ -1506,7 +1396,7 @@ test('editing one BPMN process preserves the collaboration document', async ({ p
   expect(result.xml).toContain('<bpmn:messageFlow id="Ready" sourceRef="dispatch" targetRef="Courier"')
   expect(result.graph.nodes.map(node => node.id)).toEqual(['order', 'dispatch', 'receipt'])
   const download = page.waitForEvent('download')
-  await page.getByRole('button', { name: /^(Download BPMN|Télécharger le BPMN)$/ }).click()
+  await page.getByRole('button', { name: /^(Download process XML|Télécharger le processus en XML)$/ }).click()
   expect(await readFile(await (await download).path(), 'utf8')).toBe(result.xml)
   const removal = { expected_revision: result.revision, remove_participants: ['Courier'] }
   const blocked = await request.patch(editPath, { headers, data: removal })
@@ -1530,12 +1420,7 @@ test('editing one BPMN process preserves the collaboration document', async ({ p
 
 test('an imported BPMN Message wait resumes only for its qualified reference', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const namespace = 'urn:synthetic:delivery'
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:m="${namespace}" targetNamespace="${namespace}">
     <message id="Delivered" name="Order delivered"/>
@@ -1555,7 +1440,7 @@ test('an imported BPMN Message wait resumes only for its qualified reference', a
   const path = `${base}/${code}`
   await page.goto(`/process/internal/${code}`)
   await page.getByRole('button', { name: 'Await delivery · delivery', exact: true }).click()
-  await expect(page.getByRole('textbox', { name: /^(BPMN message|Message BPMN)$/ })).toHaveValue('Order delivered')
+  await expect(page.getByRole('textbox', { name: /^(Process message|Message du processus)$/ })).toHaveValue('Order delivered')
   const launched = await request.post(`${path}/runs`, { headers, data: { agent_id: fixture.agent_id } })
   expect(launched.ok(), await launched.text()).toBeTruthy()
   const { run_id: identity } = await launched.json()
@@ -1609,12 +1494,7 @@ for (const form of ['events', 'work_items', 'payload', 'structured payload', 'tr
     : sharedPools ? 'resumes only the addressed pool when two pools share a process' : `resumes its receiving process using ${form}`
   test(`a BPMN Message Flow automatically ${behavior}`, async ({ page, request }) => {
     const fixture = await seedAccount()
-    await page.goto('/user/login')
-    await page.locator('input[type=email]').fill(fixture.email)
-    await page.locator('input[type=password]').fill(fixture.password)
-    const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-    await page.locator('button[type=submit]').click()
-    const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+    const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
     const namespace = 'urn:synthetic:dispatch'
     const withPayload = form === 'payload' || structured || fromEnd || receiveStarts || gatewayStarts || scopedMessage || startConversation
     const sendPort = '<dataInput id="sendPort" itemSubjectRef="m:NoticeText"/>'
@@ -1751,7 +1631,7 @@ for (const form of ['events', 'work_items', 'payload', 'structured payload', 'tr
     const receiver = await importProcess('Receiver')
     await page.goto(`/process/internal/${sender}`)
     await page.getByRole('button', { name: 'Dispatch order · send', exact: true }).click()
-    await expect(page.getByRole('textbox', { name: /^(BPMN message|Message BPMN)$/ })).toHaveValue('Order dispatched')
+    await expect(page.getByRole('textbox', { name: /^(Process message|Message du processus)$/ })).toHaveValue('Order dispatched')
     if (fromEnd || structured)
       await expect(page.getByRole('textbox', { name: /^(Message data variable|Variable de contenu du message)$/ })).toHaveValue('outgoing')
     if (form !== 'events') {
@@ -1766,7 +1646,7 @@ for (const form of ['events', 'work_items', 'payload', 'structured payload', 'tr
         await expect(page.getByRole('button', { name: gatewayLabel })).toBeVisible()
       }
       await page.getByRole('button', { name: 'Wait for order · receive', exact: true }).click()
-      await expect(page.getByRole('textbox', { name: /^(BPMN message|Message BPMN)$/ })).toHaveValue('Order dispatched')
+      await expect(page.getByRole('textbox', { name: /^(Process message|Message du processus)$/ })).toHaveValue('Order dispatched')
       if (withPayload)
         await expect(page.getByRole('textbox', { name: /^(Message data variable|Variable de contenu du message)$/ })).toHaveValue('receivedText')
       if (receiveStarts)
@@ -1888,12 +1768,7 @@ for (const scoped of [true, false]) test(scoped
   ? 'a Parallel Multiple Event Sub-Process interrupts only after both Messages arrive'
   : 'a Parallel Multiple Intermediate Catch wins a gateway only after both Messages arrive', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const namespace = 'urn:synthetic:scoped-starts'
   const waitNode = scoped ? 'mainWait' : 'choice'
   const catchTag = scoped ? 'startEvent' : 'intermediateCatchEvent'
@@ -1968,12 +1843,7 @@ for (const scoped of [true, false]) test(scoped
 test('a Parallel Multiple boundary interrupts the attached activity after both Messages', async ({ page, request }, testInfo) => {
   test.setTimeout(60_000)
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const namespace = 'urn:synthetic:combined-boundary'
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:t="${namespace}"
     xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
@@ -2066,12 +1936,7 @@ for (const scenario of multipleEndScenarios) test(scenario.startsWith('an interm
   ? `${scenario} delivers every result and continues`
   : `a BPMN Multiple End Event delivers each result once using ${scenario}`, async ({ page, request }, testInfo) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const terminateWithCompensation = scenario === 'Compensation and Terminate with Messages and Signals'
   const terminateWithCancel = scenario === 'Cancel and Terminate with Messages and Signals'
   const terminateWithError = scenario === 'Error and Terminate with a Message'
@@ -2258,12 +2123,7 @@ for (const scenario of multipleEndScenarios) test(scenario.startsWith('an interm
 
 test('the native editor persists a complex gateway condition and default BPMN flow', async ({ page, request }, testInfo) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
       targetNamespace="urn:synthetic:complex">
     <process id="Quorum" isExecutable="true">
@@ -2323,12 +2183,7 @@ test('the native editor persists a complex gateway condition and default BPMN fl
 
 test('a standard BPMN sequence flow cycle runs repeatedly and stops when terminated', async ({ page, request }, testInfo) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:synthetic:cycle">
     <process id="repeat" isExecutable="true">
       <startEvent id="start"/>
@@ -2365,7 +2220,7 @@ test('a standard BPMN sequence flow cycle runs repeatedly and stops when termina
   await page.reload()
   await expect(activity).toBeVisible()
   await page.getByRole('button', { name: /^(Fit the diagram|Afficher tout le diagramme)$/ }).click()
-  await page.getByRole('region', { name: /BPMN/ }).screenshot({ path: testInfo.outputPath('sequence-cycle.png') })
+  await page.getByRole('region', { name: /^(Process diagram|Diagramme du processus)$/ }).screenshot({ path: testInfo.outputPath('sequence-cycle.png') })
 
   const launched = await request.post(`${path}/runs`, { headers, data: { agent_id: fixture.agent_id, input: {} } })
   expect(launched.ok(), await launched.text()).toBeTruthy()
@@ -2379,12 +2234,7 @@ test('a standard BPMN sequence flow cycle runs repeatedly and stops when termina
 
 test('an existing BPMN standard loop evaluates its edited XPath and respects its cap', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const integer = value => ({ type: 'int', value })
   const graph = { schema_version: 'galaris.bpmn/v2', variables: [
     { name: 'total', type: 'int', nullable: false, default: integer(0) },
@@ -2431,12 +2281,7 @@ test('an existing BPMN standard loop evaluates its edited XPath and respects its
 
 test('a multi-instance subprocess publishes its scoped outputs as an array', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const integer = value => ({ type: 'int', value })
   const graph = { schema_version: 'galaris.bpmn/v2', variables: [
     { name: 'items', type: 'array', nullable: false, default: { type: 'array', value: [2, 4].map(integer) } },
@@ -2489,12 +2334,7 @@ test('a multi-instance subprocess publishes its scoped outputs as an array', asy
 
 test('a multi-instance work updates the total and publishes the per-instance result array', async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const session = await (await login).json()
+  const session = await processSession(page, fixture)
   const headers = { Authorization: `Bearer ${session.access_token}` }
   const integer = value => ({ type: 'int', value })
   const graph = { schema_version: 'galaris.bpmn/v2', variables: [
@@ -2553,14 +2393,9 @@ test('a multi-instance work updates the total and publishes the per-instance res
   expect(run.nodes.map(node => node.node_key)).toEqual(['start', 'batch', 'batch', 'batch', 'batch', 'end'])
 })
 
-test('a new FOREACH is saved, reopened and continues when its array is empty', async ({ page, request }) => {
+test('a new FOREACH is saved, reopened and continues when its array is empty', { tag: '@process-journey' }, async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const graph = { schema_version: 'galaris.bpmn/v2', token_semantics: 'bpmn', variables: [
     { name: 'batches', type: 'array', nullable: false, default: { type: 'array', value: [] } },
     { name: 'current', type: 'int', nullable: false },
@@ -2596,14 +2431,9 @@ test('a new FOREACH is saved, reopened and continues when its array is empty', a
 })
 
 for (const mode of ['code', 'human']) {
-test(`a real ${mode} IF follows its boolean branch after Dataset code execution`, async ({ page, request }) => {
+test(`a real ${mode} IF follows its boolean branch after Dataset code execution`, { tag: '@process-journey' }, async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const session = await (await login).json()
+  const session = await processSession(page, fixture)
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   const headers = { Authorization: `Bearer ${session.access_token}` }
   const user = await (await request.get('/api/auth/me', { headers })).json()
@@ -2658,7 +2488,7 @@ test(`a real ${mode} IF follows its boolean branch after Dataset code execution`
   await expect(page.getByRole('button', { name: /^(No output of|Sortie Non de) Synthetic project decision$/ })).toBeVisible()
   await page.getByRole('button', { name: 'Update the counter · work', exact: true }).click()
   await page.getByRole('textbox', { name: /^(Python program|Programme Python)$/ }).fill('return {"variable_1": variable_1 + 1}')
-  await page.getByRole('button', { name: /^(Close settings|Fermer les paramètres)$/ }).click()
+  await closeProcessSettings(page, true)
   const saving = page.waitForResponse(response => response.url().endsWith(`/definitions/${definition.code}`) && response.request().method() === 'PUT')
   await saveDiagram(page)
   expect((await saving).ok()).toBeTruthy()
@@ -2714,15 +2544,10 @@ test(`a real ${mode} IF follows its boolean branch after Dataset code execution`
 
 for (const fileOnly of [false, true]) {
 test(fileOnly ? 'a file-only chat reply completes its pending process with the original attachment URI'
-  : 'typed human activity validates defaults and preserves false and omitted nullable outputs', async ({ page, request }) => {
+  : 'typed human activity validates defaults and preserves false and omitted nullable outputs', { tag: '@process-journey' }, async ({ page, request, progressiveChat }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const session = await (await login).json()
+  const fixture = await progressiveChat.seed()
+  const session = await processSession(page, fixture)
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   const headers = { Authorization: `Bearer ${session.access_token}` }
   const user = await (await request.get('/api/auth/me', { headers })).json()
@@ -2734,7 +2559,7 @@ test(fileOnly ? 'a file-only chat reply completes its pending process with the o
     agent_id: fixture.agent_id, title: 'Synthetic typed review', owner: 'user', graph: {
       schema_version: 'galaris.bpmn/v2', variables: outputs,
       actors: [{ id: 'reviewer', name: 'Reviewer', kind: 'human', user_id: user.id }],
-      nodes: [{ id: 'start', kind: 'start' }, { id: 'review', kind: 'human_work', title: 'Synthetic typed review',
+      nodes: [{ id: 'start', kind: 'start' }, { id: 'review', kind: 'human_task', title: 'Synthetic typed review',
         inputs: [], outputs: outputs.map(variable => variable.name), config: { prompt: 'Review this entirely invented case.', actor: 'reviewer' } },
         { id: 'end', kind: 'end', outputs: outputs.map(variable => variable.name) }],
       flows: [{ id: 'a', source: 'start', target: 'review' }, { id: 'b', source: 'review', target: 'end' }],
@@ -2758,10 +2583,16 @@ test(fileOnly ? 'a file-only chat reply completes its pending process with the o
   await expect(page.locator('.message-timeline')).toContainText('Synthetic typed review', { timeout: 30_000 })
   const composer = page.locator('.composer-fields textarea')
   if (fileOnly) {
-    await page.locator('.attachment-file-input').setInputFiles({ name: 'synthetic-review.txt', mimeType: 'text/plain',
+    await page.locator('.composer-shell input[type=file]').setInputFiles({ name: 'synthetic-review.txt', mimeType: 'text/plain',
       buffer: Buffer.from('Entirely synthetic process review attachment.') })
+    const upload = page.waitForResponse(response => response.request().method() === 'POST'
+      && response.url().endsWith(`/api/chat/rooms/${requestRoom}/attachments`))
+    const uri = upload.then(response => response.json()).then(message => message.files[0].uri)
+    progressiveChat.reviewProcess(uri, 'report', report => ({ report }))
   } else {
-    await composer.fill('Je refuse ce cas, sans commentaire supplémentaire.')
+    const refusal = 'Je refuse ce cas, sans commentaire supplémentaire.'
+    progressiveChat.reviewProcess(refusal, 'accepted', () => ({ accepted: false }))
+    await composer.fill(refusal)
   }
   await composer.press('Enter')
   await expect(page.locator('.message-timeline')).toContainText('Votre réponse a été enregistrée', { timeout: 30_000 })
@@ -2782,60 +2613,95 @@ test(fileOnly ? 'a file-only chat reply completes its pending process with the o
 })
 }
 
-test('an execution failure stops the run before its next work and displays the error code', async ({ page, request }) => {
+test('an execution failure stops the run before its next work and displays the error code', { tag: '@process-journey' }, async ({ page, request }) => {
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const session = await (await login).json()
+  const session = await processSession(page, fixture)
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   const headers = { Authorization: `Bearer ${session.access_token}` }
-  const created = await request.post('/api/processes/internal/definitions', { headers, data: {
+  const create = activity => request.post('/api/processes/internal/definitions', { headers, data: {
     agent_id: fixture.agent_id, title: 'Invented failing process', owner: 'user', graph: {
-      nodes: [{ id: 'start', kind: 'start' },
-        { id: 'fails', kind: 'program', config: { program_uri: 'document://00000000-0000-0000-0000-000000000001' } },
-        { id: 'forbidden', kind: 'work', config: { prompt: 'This work item must never be admitted.' } }, { id: 'end', kind: 'end' }],
+      schema_version: 'galaris.bpmn/v2',
+      variables: [{ name: 'kept', type: 'string', nullable: false }],
+      nodes: [{ id: 'start', kind: 'start', inputs: ['kept'] },
+        { id: 'fails', ...activity },
+        { id: 'forbidden', kind: 'task', config: { prompt: 'This work item must never be admitted.' } }, { id: 'end', kind: 'end' }],
       flows: [{ id: 'a', source: 'start', target: 'fails' }, { id: 'b', source: 'fails', target: 'forbidden' }, { id: 'c', source: 'forbidden', target: 'end' }],
     },
   } })
+  const unsupported = await create({ kind: 'program', config: { program_uri: 'document://00000000-0000-0000-0000-000000000001' } })
+  expect(unsupported.status()).toBe(422)
+  const created = await create({ kind: 'code', inputs: ['kept'], outputs: ['kept'],
+    config: { dataset_code: true, code: 'return {"kept": 1 / 0}' } })
   expect(created.ok(), await created.text()).toBeTruthy()
   const definition = await created.json()
-  // This assembled stack has no qualified program executor; that is a real admission failure.
+  const kept = { type: 'string', value: 'Invented data' }
   const launched = await request.post(`/api/processes/internal/definitions/${definition.code}/runs`, { headers,
-    data: { agent_id: fixture.agent_id, input: { kept: 'Invented data' }, files: [] } })
+    data: { agent_id: fixture.agent_id, input: { kept }, files: [] } })
   expect(launched.ok(), await launched.text()).toBeTruthy()
   const { run_id: identity } = await launched.json()
   await page.goto(`/process/internal/run/${identity}`)
-  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('node_failed', { timeout: 30_000 })
-  await expect(page.getByRole('dialog').getByRole('status').filter({ hasText: /^(Error|En erreur)$/ }).first()).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('alert').filter({ hasText: 'isolated_code_failed' })).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('status').filter({ hasText: /^(Error|En erreur)$/ }).first()).toBeVisible()
   const run = await (await request.get(`/api/processes/internal/runs/${identity}`, { headers })).json()
-  expect(run.error_code).toBe('node_failed')
-  expect(run.nodes.map(node => node.node_key)).not.toContain('forbidden')
-  expect(run.data).toEqual({ kept: 'Invented data' })
+  expect(run.error_code).toBe('isolated_code_failed')
+  expect(run.nodes.map(node => node.node_key)).toEqual(['start', 'fails'])
+  expect(run.data).toEqual({ kept })
 })
 
 const processWork = test.extend({
   workAccount: async ({}, use) => {
     const provider = await startProvider()
     try {
-      await use(await provider.seed('mission'))
+      await use({ ...await provider.seed('mission'), activityMessages: provider.activityMessages })
     } finally {
       await provider.close()
     }
   },
 })
 
-processWork('a visually edited native process runs its saved Work and retains its own graph and data', async ({ page, request, workAccount: fixture }) => {
-  const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
-  await page.goto('/user/login')
-  await refresh
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const authentication = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const session = await (await authentication).json()
+processWork('a process created from the catalogue runs its first agent task exactly once', { tag: '@process-journey' }, async ({ page, request, workAccount: fixture }, testInfo) => {
+  const errors = collectPageErrors(page)
+  const session = await processSession(page, fixture)
+  const headers = { Authorization: `Bearer ${session.access_token}` }
+  await expect(page.locator('input[type=password]')).toHaveCount(0)
+  await page.goto('/process')
+  await page.getByRole('link', { name: /^(Create an internal process|Créer un processus interne)$/ }).click()
+  await page.getByRole('textbox', { name: /^(Title|Titre)$/ }).fill('Synthetic catalogue review')
+  await page.getByRole('button', { name: /^(Output of Start|Sortie de Début)$/ }).click()
+  await page.getByRole('button', { name: /^(Task|Tâche)$/ }).click()
+  const panel = page.getByRole('dialog', { name: /^(Activity settings|Paramètres de l’activité)$/ })
+  await panel.getByRole('textbox', { name: /^(Title|Titre)$/ }).fill('Prepare a note')
+  await panel.getByLabel(/^(Task instructions|Instructions du travail)$/).fill('Prepare a short synthetic note.')
+  const creation = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === '/api/processes/internal/definitions')
+  await saveDiagram(page)
+  const created = await creation
+  expect(created.ok(), await created.text()).toBeTruthy()
+  const definition = await created.json()
+  await expect(page).toHaveURL(new RegExp(`/process/internal/${definition.code}$`))
+  await page.reload()
+  await expect(page.getByRole('button', { name: /^Prepare a note · task_/ })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('catalogue-task.png'), animations: 'disabled', fullPage: true })
+  const launch = async () => {
+    const response = await request.post(`/api/processes/internal/definitions/${definition.code}/runs`, {
+      headers, data: { agent_id: fixture.agent_id, input: {}, idempotency_key: `review-${definition.id}` },
+    })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    return (await response.json()).run_id
+  }
+  const [id, replay] = await Promise.all([launch(), launch()])
+  expect(replay).toBe(id)
+  await page.goto(`/process/internal/run/${id}`)
+  await expect(page.getByRole('status').filter({ hasText: /^(Succeeded|Terminée)$/ }).first()).toBeVisible({ timeout: 30_000 })
+  const run = await (await request.get(`/api/processes/internal/runs/${id}`, { headers })).json()
+  expect(run.nodes.map(step => step.node_key)).toEqual(['start', definition.graph.nodes.find(step => step.kind === 'task').id, 'end'])
+  expect(run.nodes.every(step => step.status === 'success')).toBeTruthy()
+  await errors.settle()
+  expect(errors()).toEqual([])
+})
+
+processWork('a visually edited native process runs its saved Work and retains its own graph and data', { tag: '@process-journey' }, async ({ page, request, workAccount: fixture }) => {
+  const session = await processSession(page, fixture)
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   const headers = { Authorization: `Bearer ${session.access_token}` }
   const created = await request.post('/api/processes/internal/definitions', { headers, data: {
@@ -2875,12 +2741,11 @@ processWork('a visually edited native process runs its saved Work and retains it
   await page.getByRole('button', { name: 'Draft note · work', exact: true }).click()
   const instructions = page.getByLabel(/^(Task instructions|Instructions du travail)$/)
   await instructions.fill('Invent a synthetic note from the supplied input.')
-  await page.getByRole('button', { name: /^(Close settings|Fermer les paramètres)$/ }).click()
+  await closeProcessSettings(page, true)
   await expect(instructions).toHaveCount(0)
   await page.getByRole('button', { name: /^(Fit the diagram|Afficher tout le diagramme)$/ }).click()
   await page.getByRole('button', { name: 'Draft note · work', exact: true }).click()
-  await page.getByRole('combobox', { name: /^(Responsible actor|Acteur responsable)$/ }).click()
-  await page.getByRole('option', { name: 'Validator', exact: true }).click()
+  await selectOption(page, page.getByRole('combobox', { name: /^(Responsible actor|Acteur responsable)$/ }), 'Validator')
   await closeProcessSettings(page, true)
   // Actor assignment is checked in the persisted graph and the admitted Run below.
   const saved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith(definitionPath))
@@ -2933,14 +2798,9 @@ processWork('a visually edited native process runs its saved Work and retains it
   expect(frozen.definition_revision).toBe(2)
 })
 
-test('an activity inserted from a handle waits for its human and resumes after one submitted result', async ({ page, request, progressiveChat }) => {
-  const fixture = await progressiveChat.seed()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const session = await (await login).json()
+test('an activity inserted from a handle waits for its human and resumes after one submitted result', { tag: '@process-journey' }, async ({ page, request, progressiveChat }) => {
+  const fixture = await progressiveChat.seedReview()
+  const session = await processSession(page, fixture)
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   const headers = { Authorization: `Bearer ${session.access_token}` }
   const currentUser = await (await request.get('/api/auth/me', { headers })).json()
@@ -2967,7 +2827,7 @@ test('an activity inserted from a handle waits for its human and resumes after o
   await expect(page.getByRole('button', { name: /^Review invented note · task_/ })).toBeVisible()
   await page.getByLabel(/^(Task instructions|Instructions du travail)$/).fill('Review the invented note and respond.')
   await selectOption(page, page.getByRole('combobox', { name: /^(Responsible actor|Acteur responsable)$/ }), 'Reviewer')
-  await page.getByRole('button', { name: /^(Close settings|Fermer les paramètres)$/ }).click()
+  await closeProcessSettings(page, true)
   await expect(activityTitle).toHaveCount(0)
   const saved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith(path))
   await saveDiagram(page)
@@ -2986,7 +2846,14 @@ test('an activity inserted from a handle waits for its human and resumes after o
   const requestRoom = await humanRequestRoom(request, fixture, headers, 'Review invented note')
   await page.goto(`/chat?room=${requestRoom}`)
   await expect(page.locator('.message-timeline')).toContainText('Review invented note', { timeout: 30_000 })
-  progressiveChat.reviewProcess('Approved synthetic note')
+  const incomplete = 'I will review the invented note tomorrow.'
+  progressiveChat.reviewProcess(incomplete, undefined, text => ({ text }), false)
+  await page.locator('.composer-fields textarea').fill(incomplete)
+  await page.locator('.composer-fields textarea').press('Enter')
+  await expect(page.locator('.message-timeline')).toContainText('La tâche attend encore votre avis.', { timeout: 30_000 })
+  const pending = await (await request.get(`/api/processes/internal/runs/${identity}`, { headers })).json()
+  expect(pending.nodes.map(node => node.status)).toEqual(['success', 'waiting'])
+  progressiveChat.reviewProcess('Approved synthetic note', undefined, undefined, true, incomplete)
   await page.locator('.composer-fields textarea').fill('Approved synthetic note')
   await page.locator('.composer-fields textarea').press('Enter')
   await expect(page.locator('.message-timeline')).toContainText('Votre réponse a été enregistrée', { timeout: 30_000 })
@@ -3001,3 +2868,175 @@ test('an activity inserted from a handle waits for its human and resumes after o
   expect(run.output).toEqual({})
   expect(run.nodes.find(node => node.node_key.startsWith('task_')).output).toEqual({ text: 'Approved synthetic note' })
 })
+
+test('FOR and WHILE hand their updated total to the first matching CASE without leaking the item', { tag: '@process-journey' }, async ({ page, request }) => {
+  const errors = collectPageErrors(page)
+  const fixture = await seedAccount()
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
+  const format = { schema_version: 'galaris.bpmn/v2', token_semantics: 'bpmn' }
+  const counter = value => ({ type: 'int', value })
+  const body = (id, inputs, expression) => ({ ...format,
+    nodes: [
+      { id: id + '_start', kind: 'start' },
+      { id, kind: 'code', inputs, outputs: ['total'],
+        config: { dataset_code: true, code: 'return {"total": total + ' + expression + '}' } },
+      { id: id + '_end', kind: 'end', outputs: ['total'] },
+    ],
+    flows: [
+      { id: id + '_in', source: id + '_start', target: id },
+      { id: id + '_out', source: id, target: id + '_end' },
+    ],
+  })
+  const graph = { ...format, variables: [
+    { name: 'lines', type: 'array', nullable: false, default: { type: 'array', value: [counter(2), counter(3)] } },
+    { name: 'current', type: 'int', nullable: false },
+    { name: 'total', type: 'int', nullable: false, default: counter(0) },
+  ], nodes: [
+    { id: 'start', kind: 'start', inputs: ['lines', 'total'] },
+    { id: 'sum', kind: 'for', inputs: ['lines'], config: { items: 'input.lines', item_variable: 'current' },
+      body: body('add_item', ['total', 'current'], 'current') },
+    { id: 'finish', kind: 'while', inputs: ['total'], config: { condition: 'input.total < 7' },
+      body: body('increment', ['total'], '1') },
+    { id: 'choice', kind: 'if', inputs: ['total'], config: { case_when: ['exact', 'positive'] },
+      exclusive_gateway: { default_flow: 'fallback' } },
+    { id: 'approved', kind: 'end', outputs: ['total'] },
+    { id: 'unexpected', kind: 'end' },
+  ], flows: [
+    { id: 'first', source: 'start', target: 'sum' },
+    { id: 'second', source: 'sum', target: 'finish' },
+    { id: 'third', source: 'finish', target: 'choice' },
+    { id: 'positive', source: 'choice', target: 'unexpected', condition: 'input.total > 0' },
+    { id: 'fallback', source: 'choice', target: 'unexpected' },
+    { id: 'exact', source: 'choice', target: 'approved', condition: 'input.total == 7' },
+  ] }
+  const created = await request.post('/api/processes/internal/definitions', { headers, data: {
+    agent_id: fixture.agent_id, title: 'Synthetic stepped total', owner: 'user', graph,
+  } })
+  expect(created.ok(), await created.text()).toBeTruthy()
+  const definition = await created.json()
+  const launched = await request.post(`/api/processes/internal/definitions/${definition.code}/runs`, {
+    headers, data: { agent_id: fixture.agent_id, input: {} },
+  })
+  expect(launched.ok(), await launched.text()).toBeTruthy()
+  const { run_id } = await launched.json()
+  const inspect = async () => (await request.get(`/api/processes/internal/runs/${run_id}`, { headers })).json()
+  await expect.poll(async () => (await inspect()).status, { timeout: 30_000 }).not.toMatch(/^(pending|queued|running|waiting)$/)
+  const run = await inspect()
+  expect(run.status, JSON.stringify(run.nodes.map(n => [n.node_key, n.status, n.error_code]))).toBe('success')
+  expect(run.nodes.map(n => n.node_key)).toEqual([
+    'start', 'sum', 'add_item_start', 'add_item', 'add_item_end', 'sum', 'add_item_start', 'add_item', 'add_item_end',
+    'sum', 'finish', 'increment_start', 'increment', 'increment_end', 'finish', 'increment_start', 'increment',
+    'increment_end', 'finish', 'choice', 'approved',
+  ])
+  expect(run.output).toEqual({ total: counter(7) })
+  expect(run.data).not.toHaveProperty('current')
+  await page.goto(`/process/internal/run/${run_id}`)
+  await expect(page.getByRole('region', { name: /^(Process diagram|Diagramme du processus)$/ })).toBeVisible()
+  await errors.settle()
+  expect(errors()).toEqual([])
+})
+
+processWork('FOREACH assigns one agent task per entry including zero and restores the outer scope', { tag: '@process-journey' }, async ({ page, request, workAccount: fixture }) => {
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
+  const lines = { type: 'array', value: [0, 4].map(value => ({ type: 'int', value })) }
+  const graph = { schema_version: 'galaris.bpmn/v2', token_semantics: 'bpmn',
+    variables: [
+      { name: 'batches', type: 'array', nullable: false, default: lines },
+      { name: 'current', type: 'int', nullable: false },
+    ], nodes: [
+      { id: 'start', kind: 'start', inputs: ['batches'] },
+      { id: 'repeat', kind: 'foreach', config: { array_variable: 'batches', item_variable: 'current' } },
+      { id: 'process_entry', kind: 'task', inputs: ['current'], config: { prompt: 'Review the synthetic batch.' } },
+      { id: 'end', kind: 'end', outputs: ['batches'] },
+    ], flows: [
+      { id: 'entry', source: 'start', target: 'repeat' },
+      { id: 'each', source: 'repeat', target: 'process_entry', foreach_branch: 'each' },
+      { id: 'exit', source: 'repeat', target: 'end', foreach_branch: 'done' },
+    ],
+  }
+  const created = await request.post('/api/processes/internal/definitions', { headers, data: {
+    agent_id: fixture.agent_id, title: 'Synthetic batch review', owner: 'user', graph,
+  } })
+  expect(created.ok(), await created.text()).toBeTruthy()
+  const definition = await created.json()
+  const launched = await request.post(`/api/processes/internal/definitions/${definition.code}/runs`, {
+    headers, data: { agent_id: fixture.agent_id, input: {} },
+  })
+  expect(launched.ok(), await launched.text()).toBeTruthy()
+  const { run_id } = await launched.json()
+  const inspect = async () => (await request.get(`/api/processes/internal/runs/${run_id}`, { headers })).json()
+  await expect.poll(async () => (await inspect()).status, { timeout: 30_000 }).toMatch(/^(success|error)$/)
+  const run = await inspect()
+  expect(run.status, run.error_code).toBe('success')
+  expect(run.nodes.map(step => step.node_key)).toEqual([
+    'start', 'repeat', 'process_entry', 'repeat', 'process_entry', 'repeat', 'end',
+  ])
+  expect(run.data).toEqual({ batches: lines })
+  expect(run.output).toEqual(run.data)
+  expect(fixture.activityMessages).toHaveLength(2)
+  fixture.activityMessages.forEach((messages, index) => {
+    const text = messages.flatMap(m => typeof m.content === 'string' ? [m.content]
+      : m.content.filter(p => p.type === 'text').map(p => p.text)).join('\n')
+    expect(text).toContain(JSON.stringify({ current: lines.value[index] }))
+  })
+})
+
+for (const kind of ['for', 'while']) {
+  test(`an existing ${kind.toUpperCase()} executes its edited body twice`, { tag: '@process-journey' }, async ({ page, request }) => {
+    const errors = collectPageErrors(page)
+    const fixture = await seedAccount()
+    const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
+    const cycle = {
+      id: 'cycle', kind, title: '', inputs: kind === 'for' ? ['lines'] : [],
+      config: kind === 'for' ? { items: '[]', item_variable: 'current' } : { condition: 'false' },
+      body: { schema_version: 'galaris.bpmn/v2', token_semantics: 'bpmn',
+        nodes: [{ id: 'body_start', kind: 'start' }, { id: 'body_end', kind: 'end' }],
+        flows: [{ id: 'step', source: 'body_start', target: 'body_end' }],
+      },
+    }
+    const graph = {
+      schema_version: 'galaris.bpmn/v2', token_semantics: 'bpmn',
+      variables: [
+        { name: 'lines', type: 'array', nullable: false,
+          default: { type: 'array', value: [0, 4].map(value => ({ type: 'int', value })) } },
+        { name: 'current', type: 'int', nullable: false },
+      ],
+      nodes: [{ id: 'start', kind: 'start', inputs: ['lines'] }, cycle, { id: 'end', kind: 'end' }],
+      flows: [{ id: 'initial', source: 'start', target: 'cycle' }, { id: 'exit', source: 'cycle', target: 'end' }],
+    }
+    const create = await request.post('/api/processes/internal/definitions', { headers, data: {
+      agent_id: fixture.agent_id, title: 'Synthetic editor loop ' + kind, owner: 'user', graph,
+    } })
+    expect(create.ok(), await create.text()).toBeTruthy()
+    const { code } = await create.json()
+    const path = `/api/processes/internal/definitions/${code}`
+    await page.goto(`/process/internal/${code}`)
+    await page.getByRole('button', { name: / · cycle$/ }).click()
+    if (kind === 'for') {
+      await page.getByRole('textbox', { name: /^(Array expression|Expression du tableau)$/ }).fill('input.lines')
+    } else {
+      await page.getByRole('textbox', { name: /^(Condition for repeating|Condition pour continuer la boucle)$/ }).fill('index < 2')
+    }
+    await page.getByRole('button', { name: /^(Edit loop body|Éditer le corps de la boucle)$/ }).press('Enter')
+    await expect(page.getByRole('button', { name: /^(Output of Start|Sortie de Début)$/ })).toBeVisible()
+    const saving = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith(path))
+    await saveDiagram(page)
+    const saved = await saving
+    expect(saved.ok(), await saved.text()).toBeTruthy()
+    const loop = (await saved.json()).graph.nodes.find(node => node.kind === kind)
+    expect(loop.body.nodes.map(node => node.kind)).toEqual(['start', 'end'])
+    await page.goto(`/process/internal/${code}`)
+    await expect(page.getByRole('button', { name: new RegExp(' · ' + loop.id + '$') })).toBeVisible()
+    const launch = await request.post(path + '/runs', { headers, data: { agent_id: fixture.agent_id, input: {} } })
+    expect(launch.ok(), await launch.text()).toBeTruthy()
+    const { run_id } = await launch.json()
+    const inspect = async () => (await request.get(`/api/processes/internal/runs/${run_id}`, { headers })).json()
+    await expect.poll(async () => (await inspect()).status).toBe('success')
+    const body = loop.body.nodes.map(node => node.id)
+    expect((await inspect()).nodes.map(node => node.node_key)).toEqual([
+      'start', loop.id, ...body, loop.id, ...body, loop.id, 'end',
+    ])
+    await errors.settle()
+    expect(errors()).toEqual([])
+  })
+}

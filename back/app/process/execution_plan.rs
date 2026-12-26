@@ -1,4 +1,4 @@
-//! Executable subset of the existing compiled BPMN graph. An admitted
+//! Executable subset of the compiled process graph. An admitted
 //! token crosses only real nodes and flows. Unsupported graphs never run.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -7,6 +7,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use super::bpmn_linear_compiler::{LoopEdge, LoopPause, xpath_boolean, xpath_cases};
+pub(super) mod data;
+pub(super) mod condition;
+pub(super) mod iteration;
 
 const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;
 const MAX_DATA_BYTES: usize = 2_000_000;
@@ -16,19 +19,32 @@ const MAX_DATA_BYTES: usize = 2_000_000;
 enum Kind {
     #[serde(rename = "int")]
     Integer,
+    Float,
     Bool,
     String,
+    Date,
+    Datetime,
+    Array,
+    Object,
     #[serde(rename = "File")]
     File,
+    #[serde(rename = "Document")]
+    Document,
 }
 
 impl Kind {
     fn code(self) -> &'static str {
         match self {
             Self::Integer => "int",
+            Self::Float => "float",
             Self::Bool => "bool",
             Self::String => "string",
+            Self::Date => "date",
+            Self::Datetime => "datetime",
+            Self::Array => "array",
+            Self::Object => "object",
             Self::File => "File",
+            Self::Document => "Document",
         }
     }
 
@@ -39,7 +55,10 @@ impl Kind {
                 .is_some_and(|number| number.unsigned_abs() <= MAX_EXACT_INTEGER),
             Self::Bool => value.is_boolean(),
             Self::String => value.as_str().is_some_and(|text| !text.contains('\0')),
-            Self::File => false, // Never accepted by the scalar codec.
+            Self::Float | Self::Date | Self::Datetime | Self::Array | Self::Object => {
+                data::valid(self, value)
+            }
+            Self::File | Self::Document => false,
         }
     }
 }
@@ -52,14 +71,23 @@ struct Variable {
     kind: Kind,
     nullable: bool,
     mime_type: Option<String>,
+    document_format: Option<String>,
     #[serde(skip)]
-    attachment_run: Option<Uuid>,
+    file_origin: Option<FileOrigin>,
     #[serde(default)]
     default: Option<Value>,
     #[serde(rename = "label")]
     _label: Option<String>,
     #[serde(rename = "description")]
     _description: Option<String>,
+}
+
+// Set only by the compiler, never deserialized from a caller's graph.
+#[derive(Clone, Copy)]
+enum FileOrigin {
+    RunInput(Uuid),
+    Conversation,
+    HumanReply,
 }
 
 impl Variable {
@@ -74,6 +102,9 @@ impl Variable {
         if let Some(mime) = &self.mime_type {
             entry["mime_type"] = json!(mime);
         }
+        if let Some(format) = &self.document_format {
+            entry["document_format"] = json!(format);
+        }
         entry
     }
 
@@ -84,9 +115,16 @@ impl Variable {
                 && fields.get("value").is_some_and(|raw| {
                     if raw.is_null() {
                         self.nullable
-                    } else if self.kind == Kind::File {
-                        self.attachment_run
-                            .is_some_and(|run| owned_attachment(run, raw))
+                    } else if matches!(self.kind, Kind::File | Kind::Document) {
+                        match &self.file_origin {
+                            Some(FileOrigin::RunInput(run)) => owned_attachment(*run, raw),
+                            // The reply service binds the URI to the actual upload
+                            // before committing the receipt. This is a type check.
+                            Some(FileOrigin::HumanReply | FileOrigin::Conversation) => raw
+                                .as_str()
+                                .is_some_and(|s| !s.trim().is_empty() && !s.contains('\0')),
+                            None => false,
+                        }
                     } else {
                         self.kind.accepts(raw)
                     }
@@ -103,17 +141,33 @@ fn owned_attachment(run: Uuid, value: &Value) -> bool {
         .is_some_and(|id| Uuid::parse_str(id).is_ok_and(|file| file.to_string() == id))
 }
 
-/// Normalize one scalar reply against the same declarations as launch inputs.
-/// File, Document and nested types require separate resource admission.
+/// Resource values need a separate admission check under both principals.
 pub(super) fn scalar_reply(declaration: &Value, value: &Value, typed: bool) -> Option<Value> {
     let variable: Variable = serde_json::from_value(declaration.clone()).ok()?;
-    if variable.kind == Kind::File || variable.mime_type.is_some() {
+    if matches!(variable.kind, Kind::File | Kind::Document)
+        || variable.mime_type.is_some()
+        || variable.document_format.is_some()
+    {
         return None;
     }
     let output = if typed {
         value.clone()
     } else {
-        json!({"type":variable.kind.code(),"value":value})
+        data::pack(variable.kind, value)?
+    };
+    variable.accepts(&output).then_some(output)
+}
+
+pub(super) fn human_reply(declaration: &Value, value: &Value, typed: bool) -> Option<Value> {
+    if declaration["type"] != "File" {
+        return scalar_reply(declaration, value, typed);
+    }
+    let mut variable: Variable = serde_json::from_value(declaration.clone()).ok()?;
+    variable.file_origin = Some(FileOrigin::HumanReply);
+    let output = if typed {
+        value.clone()
+    } else {
+        json!({"type":"File","value":value})
     };
     variable.accepts(&output).then_some(output)
 }
@@ -131,6 +185,13 @@ enum NodeKind {
     If,
     Code,
     Python,
+    For,
+    While,
+    Foreach,
+    #[serde(skip)]
+    BodyStart,
+    #[serde(skip)]
+    BodyEnd,
     End,
 }
 
@@ -139,6 +200,7 @@ enum NodeKind {
 struct Node {
     id: String,
     kind: NodeKind,
+    body: Option<Graph>,
     config: BTreeMap<String, Value>,
     #[serde(default)]
     inputs: Vec<String>,
@@ -167,6 +229,9 @@ struct Flow {
     target: String,
     condition: Option<String>,
     loop_return: LoopEdge,
+    foreach_branch: Option<String>,
+    #[serde(skip)]
+    iteration_return: bool,
 }
 
 #[derive(Deserialize)]
@@ -197,6 +262,15 @@ struct Graph {
     flows: Vec<Flow>,
 }
 
+/// Only interactive admissions supply a verified human. A manager-relative
+/// activity also requires the live launcher ownership check at dispatch.
+#[derive(Clone, Copy, Default)]
+struct Bindings {
+    launcher: Option<i32>,
+    requester: Option<i32>,
+    conversation: bool,
+}
+
 pub(crate) struct Plan {
     variables: BTreeMap<String, Variable>,
     nodes: BTreeMap<String, Node>,
@@ -204,6 +278,7 @@ pub(crate) struct Plan {
     human_assignees: BTreeMap<String, i32>,
     llm_decisions: BTreeSet<String>,
     agent_tasks: BTreeSet<String>,
+    iterations: BTreeMap<String, iteration::Iteration>,
     pub(crate) start: String,
     pub(crate) uses_python: bool,
 }
@@ -270,7 +345,8 @@ pub(super) fn model_condition(config: &BTreeMap<String, Value>, task: bool) -> b
                 k.as_str(),
                 "prompt" | "mode" | "ai_mode" | "llm_id" | "llm_profile"
             ) || !task && k == "case_when" && config.contains_key("llm_profile")
-                || !task && k == "prompt_media_type" && config[k] == "text/html"
+                || k == "prompt_media_type" && config[k] == "text/html"
+                || task && k == "actor" && config[k].is_string()
         })
         && crate::app::llm::process::Selector::parse(
             config.get("llm_id"),
@@ -298,6 +374,7 @@ impl Plan {
             let node = Node {
                 id: id.clone(),
                 kind: NodeKind::Passive,
+                body: None,
                 title: item["title"].as_str()?.to_owned(),
                 config: BTreeMap::new(),
                 inputs: vec![],
@@ -317,6 +394,7 @@ impl Plan {
             human_assignees: BTreeMap::new(),
             llm_decisions: BTreeSet::new(),
             agent_tasks: BTreeSet::new(),
+            iterations: BTreeMap::new(),
             uses_python: false,
         })
     }
@@ -342,10 +420,10 @@ impl Plan {
     }
 
     pub(super) fn is_interactive(&self) -> bool {
-        (self.human_assignees.is_empty() || self.llm_decisions.is_empty())
-            && (!self.uses_python || self.nodes.values().all(|node| {
+        !self.uses_python
+            || self.nodes.values().all(|node| {
                 node.kind != NodeKind::Python || self.python_capability_alias(&node.id).is_none()
-            }))
+            })
     }
 
     pub(super) fn contains_node(&self, key: &str) -> bool {
@@ -353,13 +431,12 @@ impl Plan {
     }
 
     pub(crate) fn compile(xml: &str) -> Option<(Self, Value)> {
-        let compiled = super::bpmn_linear_compiler::compile_for_execution(xml)?;
-        let graph = serde_json::to_value(compiled).ok()?;
+        let graph = super::bpmn_linear_compiler::compile_for_execution(xml)?;
         Some((Self::from_frozen(&graph)?, graph))
     }
 
     pub(crate) fn from_frozen(graph: &Value) -> Option<Self> {
-        Self::from_graph(graph, None, false)
+        Self::from_graph(graph, None, false, Bindings::default())
     }
 
     /// Direct launches may alternate managed tasks and REST on a single path.
@@ -372,7 +449,7 @@ impl Plan {
         {
             return None;
         }
-        Self::from_graph(graph, None, true).filter(Self::managed_tasks)
+        Self::from_graph(graph, None, true, Bindings::default()).filter(Self::managed_tasks)
     }
 
     pub(super) fn running(graph: &Value, run: Uuid, launcher: i32) -> Option<Self> {
@@ -381,54 +458,108 @@ impl Plan {
             .or_else(|| Self::launcher_tasks(graph, launcher))
     }
 
-    // The Work worker runs as the launcher. Resolve aliases only for that
-    // identity, both at admission and when recovering the frozen graph.
+    // Resolve actor aliases after expanding all nested bodies. A different
+    // agent cannot lend the launcher an account or work permissions.
     pub(super) fn launcher_tasks(graph: &Value, launcher: i32) -> Option<Self> {
-        let roles = graph["actors"].as_array()?;
-        let mut executable = graph.clone();
-        let mut assigned = false;
-        for node in executable["nodes"].as_array_mut()? {
-            if node["kind"] != "task" {
-                continue;
-            }
-            if let Some(role) = node["config"]["actor"].as_str().filter(|s| *s != "_launching_agent") {
-                let actor = roles.iter().find(|a| a["id"] == role)?;
-                if actor["kind"] != "agent" || actor["agent_id"] != launcher || !actor["user_id"].is_null() {
-                    return None;
-                }
-                node["config"]["actor"] = json!("_launching_agent");
-                assigned = true;
-            }
-        }
-        if !assigned || roles.iter().any(|a| a["kind"] != "agent") {
-            return None;
-        }
-        executable["actors"] = json!([]);
-        Self::from_frozen(&executable).filter(Self::managed_tasks)
+        Self::from_graph(
+            graph,
+            None,
+            false,
+            Bindings {
+                launcher: Some(launcher),
+                ..Bindings::default()
+            },
+        )
+        .filter(Self::is_interactive)
     }
 
-    /// Only reserved runs can bind File values. Calendar and direct launch
-    /// must keep using compile() until they can check their own resources.
+    pub(super) fn for_requester(graph: &Value, launcher: i32, user: i32) -> Option<Self> {
+        Self::from_graph(
+            graph,
+            None,
+            false,
+            Bindings {
+                launcher: Some(launcher),
+                requester: Some(user),
+                conversation: false,
+            },
+        )
+        .filter(Self::is_interactive)
+    }
+
+    pub(super) fn for_conversation(graph: &Value, launcher: i32, user: i32) -> Option<Self> {
+        Self::from_graph(
+            graph,
+            Some(FileOrigin::Conversation),
+            false,
+            Bindings {
+                launcher: Some(launcher),
+                requester: Some(user),
+                conversation: true,
+            },
+        )
+        .filter(Self::is_interactive)
+    }
+
+    pub(super) fn in_run(snapshot: &Value, run: Uuid, launcher: i32) -> Option<Self> {
+        let graph = snapshot.pointer("/definition/graph")?;
+        if super::native_launch::with_dossier(snapshot) {
+            let user = i32::try_from(snapshot["native_participant"].as_i64()?).ok()?;
+            Self::for_conversation(graph, launcher, user)
+        } else if snapshot["http_dispatch_runtime"] == "rust"
+            && snapshot["native_work_requester"].is_i64()
+        {
+            let user = i32::try_from(snapshot["native_work_requester"].as_i64()?).ok()?;
+            Self::from_graph(
+                graph,
+                Some(FileOrigin::RunInput(run)),
+                false,
+                Bindings {
+                    launcher: Some(launcher),
+                    requester: Some(user),
+                    conversation: false,
+                },
+            )
+            .or_else(|| Self::mixed(graph))
+        } else {
+            Self::running(graph, run, launcher)
+        }
+    }
+
+    /// Only reserved runs can bind launch attachments. A later human
+    /// reply is authorized separately by its owning conversation.
     pub(super) fn compile_with_files(xml: &str, run: Uuid) -> Option<(Self, Value)> {
-        let compiled = super::bpmn_linear_compiler::compile_for_execution(xml)?;
-        let graph = serde_json::to_value(compiled).ok()?;
+        let graph = super::bpmn_linear_compiler::compile_for_execution(xml)?;
         Some((Self::from_frozen_with_files(&graph, run)?, graph))
     }
 
     pub(super) fn from_frozen_with_files(graph: &Value, run: Uuid) -> Option<Self> {
-        Self::from_graph(graph, Some(run), false)
+        Self::from_graph(
+            graph,
+            Some(FileOrigin::RunInput(run)),
+            false,
+            Bindings::default(),
+        )
     }
 
-    pub(super) fn has_files(&self) -> bool {
-        self.variables
-            .values()
-            .any(|variable| variable.kind == Kind::File)
+    pub(super) fn has_file_inputs(&self) -> bool {
+        self.variables.values().any(|v| {
+            matches!(
+                v.file_origin,
+                Some(FileOrigin::RunInput(_) | FileOrigin::Conversation)
+            )
+        })
     }
 
     pub(super) fn files_unchanged(&self, input: &Value, data: &Value) -> bool {
         self.variables
             .values()
-            .filter(|v| v.kind == Kind::File)
+            .filter(|v| {
+                matches!(
+                    v.file_origin,
+                    Some(FileOrigin::RunInput(_) | FileOrigin::Conversation)
+                )
+            })
             .all(|variable| {
                 input.get(&variable.name).is_some_and(|value| {
                     variable.accepts(value) && data.get(&variable.name) == Some(value)
@@ -436,7 +567,12 @@ impl Plan {
             })
     }
 
-    fn from_graph(graph: &Value, run: Option<Uuid>, mixed: bool) -> Option<Self> {
+    fn from_graph(
+        graph: &Value,
+        files: Option<FileOrigin>,
+        mixed: bool,
+        bindings: Bindings,
+    ) -> Option<Self> {
         if !mixed && let Some(schedule) = super::bpmn_linear_compiler::timer_cycle::parse(graph) {
             super::bpmn_linear_compiler::timer_cycle::write("preview", graph, None)?;
             return Self::passive(&schedule.start, graph["nodes"].as_array()?.iter());
@@ -448,12 +584,14 @@ impl Plan {
             return Self::passive(nodes[0]["id"].as_str()?, nodes.iter().chain(body));
         }
         if let Some(variables) = graph["variables"].as_array()
-            && variables.iter().any(|v| v["type"] == "File")
+            && variables
+                .iter()
+                .any(|v| v["type"] == "File" || v["type"] == "Document")
             && !super::bpmn_linear_compiler::call_profile::declarations(variables)
         {
             return None;
         }
-        let graph: Graph = serde_json::from_value(graph.clone()).ok()?;
+        let mut graph: Graph = serde_json::from_value(graph.clone()).ok()?;
         // A v1 graph saved by the editor defaults to Galaris semantics.
         // Its untyped start/end edge has the same deterministic meaning as
         // the standard XML equivalent. Human tasks may return untyped text.
@@ -470,25 +608,25 @@ impl Plan {
         {
             return None;
         }
+        let iterations = iteration::expand(&mut graph)?;
         let mut variables = BTreeMap::new();
-        for mut variable in graph.variables {
-            if variable.kind == Kind::File {
-                variable.attachment_run = Some(run?);
-            } else if variable.mime_type.is_some() {
+        for variable in graph.variables {
+            if variable.kind != Kind::File && variable.mime_type.is_some()
+                || variable.kind != Kind::Document && variable.document_format.is_some()
+            {
                 return None;
             }
-            if variable
-                .default
-                .as_ref()
-                .is_some_and(|value| !variable.accepts(value))
-                || variables.insert(variable.name.clone(), variable).is_some()
-            {
+            if variables.insert(variable.name.clone(), variable).is_some() {
                 return None;
             }
         }
         let mut actors = BTreeMap::new();
         for actor in graph.actors {
-            if actors.insert(actor.id.clone(), actor).is_some() {
+            if matches!(
+                actor.id.as_str(),
+                "_agent_manager" | "_conversation_participant" | "_launching_agent"
+            ) || actors.insert(actor.id.clone(), actor).is_some()
+            {
                 return None;
             }
         }
@@ -504,10 +642,20 @@ impl Plan {
             }
             let model = matches!(node.kind, NodeKind::If | NodeKind::Task)
                 && model_condition(&node.config, node.kind == NodeKind::Task);
-            let cases = bpmn && node.kind == NodeKind::If && xpath_cases(&node.config);
-            if !matches!(node.kind, NodeKind::Start | NodeKind::End)
-                && (legacy && node.kind != NodeKind::HumanTask
-                    || bpmn && node.kind != NodeKind::EventWait && !cases && !(node.kind == NodeKind::If && model))
+            let cases = node.kind == NodeKind::If && xpath_cases(&node.config);
+            // Both editor generations encode the same explicit activity
+            // contracts. Only a bare imported condition has different semantics.
+            if legacy
+                && !matches!(
+                    node.kind,
+                    NodeKind::Start | NodeKind::End | NodeKind::HumanTask
+                )
+                || bpmn
+                    && node.kind == NodeKind::If
+                    && !model
+                    && !cases
+                    && !node.calculation()
+                    && node.config.get("mode").is_none_or(|m| m != "human")
             {
                 return None;
             }
@@ -515,13 +663,40 @@ impl Plan {
                 && node.config.get("mode").and_then(Value::as_str) == Some("human");
             let human = binary || node.kind == NodeKind::HumanTask;
             let assigned = node.kind == NodeKind::Task && !model;
+            if (assigned || model || human)
+                && node
+                    .config
+                    .get("prompt_media_type")
+                    .is_some_and(|v| v == "text/html")
+                && !node.config.contains_key("human_prompt_variable")
+            {
+                let text =
+                    crate::core::editorial::instruction_text(node.config.get("prompt")?.as_str()?)?;
+                node.config.insert("prompt".into(), Value::String(text));
+            }
             if assigned {
-                if node.config.iter().any(|(k, v)| k != "prompt" && k != "actor"
-                    && !(k == "prompt_media_type" && v == "text/html"))
-                    || node
-                        .config
-                        .get("actor")
-                        .is_some_and(|a| a != "_launching_agent")
+                if let Some(role) = node
+                    .config
+                    .get("actor")
+                    .and_then(Value::as_str)
+                    .filter(|s| *s != "_launching_agent")
+                {
+                    let actor = actors.get(role)?;
+                    if actor.kind != "agent"
+                        || actor._agent_id? != bindings.launcher?
+                        || actor.user_id.is_some()
+                    {
+                        return None;
+                    }
+                    node.config
+                        .insert("actor".into(), json!("_launching_agent"));
+                }
+                if node.config.iter().any(|(k, v)| {
+                    k != "prompt" && k != "actor" && !(k == "prompt_media_type" && v == "text/html")
+                }) || node
+                    .config
+                    .get("actor")
+                    .is_some_and(|a| a != "_launching_agent")
                     || !node
                         .config
                         .get("prompt")
@@ -532,22 +707,35 @@ impl Plan {
                 {
                     return None;
                 }
-                if node.config.contains_key("prompt_media_type") {
-                    let text = crate::core::editorial::instruction_text(node.config["prompt"].as_str()?)?;
-                    node.config.insert("prompt".into(), Value::String(text));
-                }
                 agent_tasks.insert(node.id.clone());
             }
             if !matches!(
                 node.kind,
-                NodeKind::Start | NodeKind::Python | NodeKind::EventWait | NodeKind::Rest
+                NodeKind::Start
+                    | NodeKind::BodyStart
+                    | NodeKind::For
+                    | NodeKind::While
+                    | NodeKind::Python
+                    | NodeKind::EventWait
+                    | NodeKind::Rest
             ) && !node.calculation()
                 && !human
                 && !model
+                && !cases
                 && !assigned
                 && !node.inputs.is_empty()
-                || !matches!(node.kind, NodeKind::End | NodeKind::Python | NodeKind::Code | NodeKind::Task | NodeKind::HumanTask | NodeKind::Rest)
-                    && !node.outputs.is_empty()
+                || !matches!(
+                    node.kind,
+                    NodeKind::End
+                        | NodeKind::BodyEnd
+                        | NodeKind::For
+                        | NodeKind::While
+                        | NodeKind::Python
+                        | NodeKind::Code
+                        | NodeKind::Task
+                        | NodeKind::HumanTask
+                        | NodeKind::Rest
+                ) && !node.outputs.is_empty()
                 || node
                     .inputs
                     .iter()
@@ -557,22 +745,42 @@ impl Plan {
                 return None;
             }
             if model {
+                // A model's lane is presentation only. The profile is resolved
+                // under the launcher's own permissions, never the lane actor's.
+                if let Some(role) = node.config.get("actor") {
+                    let role = role.as_str()?;
+                    if !matches!(
+                        role,
+                        "_agent_manager" | "_conversation_participant" | "_launching_agent"
+                    ) && !actors.contains_key(role)
+                    {
+                        return None;
+                    }
+                }
                 llm_decisions.insert(node.id.clone());
             } else if human {
-                // This profile resolves only a fixed, declared recipient. It
-                // never treats the authenticated caller as another actor.
-                if (!binary && node.config.contains_key("mode")) || node.config.keys().any(|key| {
-                    !(key == "prompt_media_type" && node.config[key] == "text/html") && !matches!(
-                        key.as_str(),
-                        "mode" | "actor" | "prompt" | "human_prompt_variable"
-                    )
-                }) {
+                if (!binary && node.config.contains_key("mode"))
+                    || node.config.keys().any(|key| {
+                        !(key == "prompt_media_type" && node.config[key] == "text/html")
+                            && !matches!(
+                                key.as_str(),
+                                "mode" | "actor" | "prompt" | "human_prompt_variable"
+                            )
+                    })
+                {
                     return None;
                 }
-                let actor = actors.get(node.config.get("actor")?.as_str()?)?;
-                let assigned = actor
-                    .user_id
-                    .filter(|id| *id > 0 && actor.kind == "human" && actor._agent_id.is_none())?;
+                let assigned = match node.config.get("actor")?.as_str()? {
+                    "_agent_manager" => bindings.requester,
+                    "_conversation_participant" if bindings.conversation => bindings.requester,
+                    role => {
+                        let actor = actors.get(role)?;
+                        actor
+                            .user_id
+                            .filter(|_| actor.kind == "human" && actor._agent_id.is_none())
+                    }
+                }
+                .filter(|id| *id > 0)?;
                 if let Some(value) = node.config.get("human_prompt_variable") {
                     let name = value.as_str()?;
                     if !node.inputs.iter().any(|input| input == name)
@@ -617,10 +825,15 @@ impl Plan {
                     return None;
                 }
                 uses_python = true;
-            } else if !assigned && !cases && node.kind != NodeKind::Rest
+            } else if !assigned
+                && !cases
+                && !node.iterates()
+                && node.kind != NodeKind::Rest
                 && !(node.config.is_empty()
-                    || matches!(node.kind, NodeKind::Start | NodeKind::End)
-                        && node.config.len() == 1
+                    || matches!(
+                        node.kind,
+                        NodeKind::Start | NodeKind::End | NodeKind::BodyStart | NodeKind::BodyEnd
+                    ) && node.config.len() == 1
                         && node.config.get("actor").and_then(Value::as_str)
                             == Some("_launching_agent"))
             {
@@ -632,9 +845,6 @@ impl Plan {
             if nodes.insert(node.id.clone(), node).is_some() {
                 return None;
             }
-        }
-        if !actors.is_empty() && human_assignees.is_empty() {
-            return None;
         }
         let start = start?;
         let mut exits = BTreeMap::<String, Vec<Flow>>::new();
@@ -648,7 +858,7 @@ impl Plan {
             {
                 return None;
             }
-            if matches!(flow.loop_return, LoopEdge::Plain(false)) {
+            if !flow.iteration_return && matches!(flow.loop_return, LoopEdge::Plain(false)) {
                 *ingresses.entry(flow.target.clone()).or_default() += 1;
             }
             exits.entry(flow.source.clone()).or_default().push(flow);
@@ -669,23 +879,41 @@ impl Plan {
             }
             match (node.kind, incoming, outgoing) {
                 (NodeKind::Start, 0, [flow]) if flow.condition.is_none() => (),
-                (NodeKind::Python | NodeKind::Code | NodeKind::Task | NodeKind::HumanTask | NodeKind::EventWait | NodeKind::Rest, 1, [flow])
-                    if flow.condition.is_none() =>
+                (
+                    NodeKind::Python
+                    | NodeKind::Code
+                    | NodeKind::Task
+                    | NodeKind::HumanTask
+                    | NodeKind::EventWait
+                    | NodeKind::Rest,
+                    1..,
+                    [flow],
+                ) if flow.condition.is_none() => (),
+                (NodeKind::End, 1.., []) => (),
+                (NodeKind::BodyStart | NodeKind::BodyEnd, 1.., [edge])
+                    if edge.condition.is_none() =>
                 {
                     ()
                 }
-                (NodeKind::End, 1, []) => (),
-                (NodeKind::If, 1, flows) if node.config.contains_key("case_when") => {
-                    if !(llm_decisions.contains(key) || bpmn && xpath_cases(&node.config)
-                        && flows.iter().filter_map(|f| f.condition.as_deref()).all(|text| xpath_boolean(text).is_some()))
+                (NodeKind::For | NodeKind::Foreach | NodeKind::While, 1.., [_, _]) => (),
+                (NodeKind::If, 1.., flows) if node.config.contains_key("case_when") => {
+                    if !(llm_decisions.contains(key)
+                        || xpath_cases(&node.config)
+                            && flows
+                                .iter()
+                                .filter_map(|f| f.condition.as_deref())
+                                .all(|text| condition::valid_case(text, &node.inputs)))
                         || !valid_cases(
-                        &node.config["case_when"],
-                        flows.iter().map(|f| (f.id.as_str(), f.condition.as_deref())),
-                    ) {
+                            &node.config["case_when"],
+                            flows
+                                .iter()
+                                .map(|f| (f.id.as_str(), f.condition.as_deref())),
+                        )
+                    {
                         return None;
                     }
                 }
-                (NodeKind::If, 1, [first, second]) => {
+                (NodeKind::If, 1.., [first, second]) => {
                     let expression = match (first.condition.as_deref(), second.condition.as_deref())
                     {
                         (Some(expression), None) | (None, Some(expression)) => expression,
@@ -723,41 +951,82 @@ impl Plan {
                 _ => return None,
             }
         }
-        let mut reached = BTreeSet::new();
+        // Only exclusive decisions can branch in this plan. A shared
+        // continuation is safe. Count every incoming forward edge to reject
+        // cycles without confusing a merge with a second execution.
+        let mut reached = 0;
         let mut visit = VecDeque::from([start.as_str()]);
         while let Some(node) = visit.pop_front() {
-            // The profile is a closed deterministic tree. A loop or second
-            // ingress would otherwise let a stale worker revisit a receipt.
-            if !reached.insert(node) {
-                return None;
+            reached += 1;
+            for flow in exits.get(node).into_iter().flatten() {
+                if !flow.iteration_return && matches!(flow.loop_return, LoopEdge::Plain(false)) {
+                    let remaining = ingresses.get_mut(&flow.target)?;
+                    *remaining = remaining.checked_sub(1)?;
+                    if *remaining == 0 {
+                        visit.push_back(flow.target.as_str());
+                    }
+                }
             }
-            visit.extend(
-                exits
-                    .get(node)
-                    .into_iter()
-                    .flatten()
-                    .filter(|flow| matches!(flow.loop_return, LoopEdge::Plain(false)))
-                    .map(|flow| flow.target.as_str()),
-            );
         }
-        if reached.len() != nodes.len()
+        if reached != nodes.len()
             || (uses_python || !human_assignees.is_empty())
                 && nodes.values().any(|node| node.kind == NodeKind::EventWait)
         {
             return None;
         }
-        // Run attachments may pass through the graph, never become inputs
-        // or outputs of an activity that lacks its own file admission.
-        for variable in variables.values().filter(|v| v.kind == Kind::File) {
-            if !nodes[&start].inputs.contains(&variable.name)
-                || nodes.values().any(|node| {
-                    !matches!(node.kind, NodeKind::Start | NodeKind::End)
-                        && (node.inputs.contains(&variable.name)
-                            || node.outputs.contains(&variable.name))
-                })
-                || uses_python
-                || !human_assignees.is_empty()
-                || !llm_decisions.is_empty()
+        for variable in variables.values_mut() {
+            if matches!(variable.kind, Kind::File | Kind::Document) {
+                let name = &variable.name;
+                let input = nodes[&start].inputs.contains(name);
+                let mut human_output = false;
+                for node in nodes.values() {
+                    if node.kind == NodeKind::Start || node.kind == NodeKind::End {
+                        continue;
+                    }
+                    if node.inputs.contains(name)
+                        && !(input
+                            && matches!(files, Some(FileOrigin::Conversation))
+                            && agent_tasks.contains(&node.id))
+                    {
+                        return None;
+                    }
+                    if node.outputs.contains(name) {
+                        if input || node.kind != NodeKind::HumanTask {
+                            return None;
+                        }
+                        human_output = true;
+                    }
+                }
+                // The author cannot preselect a resource on the requester's behalf.
+                if variable
+                    .default
+                    .as_ref()
+                    .is_some_and(|v| !v["value"].is_null())
+                {
+                    return None;
+                }
+                variable.file_origin = Some(if human_output {
+                    if variable.kind != Kind::File {
+                        return None;
+                    }
+                    FileOrigin::HumanReply
+                } else if input && matches!(files, Some(FileOrigin::Conversation)) {
+                    FileOrigin::Conversation
+                } else if input
+                    && variable.kind == Kind::File
+                    && !uses_python
+                    && human_assignees.is_empty()
+                    && llm_decisions.is_empty()
+                {
+                    files?
+                } else {
+                    return None;
+                });
+            }
+            if variable
+                .default
+                .as_ref()
+                .is_some_and(|value| !variable.accepts(value))
             {
                 return None;
             }
@@ -769,6 +1038,7 @@ impl Plan {
             human_assignees,
             llm_decisions,
             agent_tasks,
+            iterations,
             start,
             uses_python,
         })
@@ -782,7 +1052,7 @@ impl Plan {
         if !typed {
             for (name, value) in &mut supplied {
                 let variable = self.variables.get(name).ok_or("Unknown input")?;
-                *value = json!({"type":variable.kind.code(),"value":value});
+                *value = data::pack(variable.kind, value).ok_or("Invalid Process input")?;
             }
         }
         self.input(&supplied)
@@ -972,11 +1242,20 @@ impl Plan {
         })
     }
 
-    pub(super) fn model_outputs(
+    pub(super) fn model_outputs(&self, key:&str, result:&Value, data:&Value) -> Option<Map<String,Value>> {
+        self.outputs(key,result,data,false)
+    }
+
+    pub(super) fn activity_outputs(&self, key:&str, result:&Value, data:&Value) -> Option<Map<String,Value>> {
+        self.outputs(key,result,data,true)
+    }
+
+    fn outputs(
         &self,
         key: &str,
         result: &Value,
         data: &Value,
+        typed: bool,
     ) -> Option<Map<String, Value>> {
         let node = self.nodes.get(key)?;
         if !matches!(node.kind, NodeKind::Task | NodeKind::HumanTask) {
@@ -989,7 +1268,11 @@ impl Plan {
                 return None;
             }
             let variable = self.variables.get(name)?;
-            let value = json!({"type":variable.kind.code(),"value":raw});
+            let value = if typed {
+                raw.clone()
+            } else {
+                data::pack(variable.kind, raw)?
+            };
             if !variable.accepts(&value) {
                 return None;
             }
@@ -1070,7 +1353,8 @@ impl Plan {
     pub(crate) fn transition(&self, node: &str, data: &Value) -> Option<Transition<'_>> {
         let node = self.nodes.get(node)?;
         match node.kind {
-            NodeKind::Start => {
+            NodeKind::For | NodeKind::While | NodeKind::Foreach => None,
+            NodeKind::Start | NodeKind::BodyStart | NodeKind::BodyEnd => {
                 let flow = self.exits.get(&node.id)?.first()?;
                 Some(Transition::Follow {
                     target: &flow.target,
@@ -1088,10 +1372,20 @@ impl Plan {
                 }
                 let flows = self.exits.get(&node.id)?;
                 if xpath_cases(&node.config) {
-                    let selected = node.config["case_when"].as_array()?.iter()
-                        .find_map(|port| flows.iter().find(|f| *port == f.id
-                            && f.condition.as_deref().and_then(xpath_boolean) == Some(true)))
-                        .or_else(|| flows.iter().find(|flow| flow.condition.is_none()))?;
+                    let mut selected = flows.iter().find(|flow| flow.condition.is_none())?;
+                    for port in node.config["case_when"].as_array()? {
+                        let Some(flow) = flows.iter().find(|f| *port == f.id) else {
+                            continue;
+                        };
+                        let text = flow.condition.as_deref()?;
+                        let matches = xpath_boolean(text).or_else(|| {
+                            condition::Condition::parse(text, &node.inputs, false)?.decide(data, 0)
+                        })?;
+                        if matches {
+                            selected = flow;
+                            break;
+                        }
+                    }
                     return Some(Transition::Follow {
                         target: &selected.target,
                         flow: &selected.id,
@@ -1201,7 +1495,7 @@ impl Plan {
             }
             let variable = self.variables.get(name)?;
             if dataset {
-                *value = json!({"type":variable.kind.code(),"value":value});
+                *value = data::pack(variable.kind, value)?;
             }
             if !variable.accepts(value) {
                 return None;
@@ -1226,6 +1520,37 @@ mod tests {
     use super::{Plan, Transition, scalar_reply};
     use serde_json::json;
     use uuid::Uuid;
+
+    #[test]
+    fn human_file_replies_are_outputs_only_and_cannot_be_forged_as_defaults() {
+        let field = json!({"name":"report","type":"File","nullable":false,"mime_type":"text/*"});
+        let mut graph = json!({
+            "schema_version":"galaris.bpmn/v2", "token_semantics":"galaris",
+            "variables":[field], "actors":[{"id":"reviewer","name":"Reviewer","kind":"human","user_id":7}],
+            "nodes":[{"id":"start","kind":"start","config":{},"title":"Start","x":0,"y":0},
+                {"id":"review","kind":"human_task","outputs":["report"],"title":"Review","x":120,"y":0,
+                 "config":{"actor":"reviewer","prompt":"Attach a report."}},
+                {"id":"end","kind":"end","outputs":["report"],"config":{},"title":"End","x":250,"y":0}],
+            "flows":[{"id":"a","source":"start","target":"review","loop_return":false},
+                     {"id":"b","source":"review","target":"end","loop_return":false}]
+        });
+        let plan = Plan::from_frozen(&graph).unwrap();
+        assert!(!plan.has_file_inputs());
+        let raw = json!("synthetic://untrusted");
+        assert!(scalar_reply(&field, &raw, false).is_none());
+        assert!(super::human_reply(&field, &json!(null), false).is_none());
+        assert!(super::human_reply(&field, &json!({"type":"string","value":raw}), true).is_none());
+        let typed = super::human_reply(&field, &raw, false).unwrap();
+        assert!(
+            plan.input(json!({"report":typed}).as_object().unwrap())
+                .is_err()
+        );
+        graph["variables"][0]["default"] = typed;
+        assert!(Plan::from_frozen(&graph).is_none());
+        graph["variables"][0] = field;
+        graph["nodes"][0]["inputs"] = json!(["report"]);
+        assert!(Plan::from_frozen_with_files(&graph, Uuid::new_v4()).is_none());
+    }
 
     #[test]
     fn process_plan_file_inputs_bind_only_frozen_run_attachments() {

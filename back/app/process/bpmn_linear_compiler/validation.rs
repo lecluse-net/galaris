@@ -50,11 +50,21 @@ struct InputFlow {
     source: String,
     target: String,
     condition: Option<String>,
+    foreach_branch: Option<String>,
 }
 // scriptTask is shared with other languages. Only the canonical BPMN
 // representation carries the discriminator, never the editable graph.
 fn activity_config(kind: &str, mut config: Value) -> Option<Value> {
-    if matches!(kind, "python" | "code" | "rest") {
+    if matches!(kind, "for" | "while" | "foreach") && config["actor"] == "_launching_agent" {
+        config.as_object_mut()?.remove("actor");
+    }
+    if matches!(kind, "for" | "while") {
+        if config.get("loop_kind").is_some() {
+            return None;
+        }
+        config["loop_kind"] = json!(kind);
+    }
+    if matches!(kind, "python" | "code" | "rest" | "foreach") {
         if config.get("activity_kind").is_some() {
             return None;
         }
@@ -88,19 +98,56 @@ fn normalize_optional_actors(elements: &mut [Element]) -> Option<()> {
     Some(())
 }
 
+#[derive(Default)]
+struct Drawing {
+    positions: BTreeMap<String, (f64, f64, Option<f64>)>,
+    routes: BTreeMap<String, Vec<Waypoint>>,
+    ids: HashSet<String>,
+}
+
+impl Drawing {
+    fn apply(&mut self, model: &mut Workflow) -> Option<()> {
+        for node in &mut model.nodes {
+            (node.x, node.y, node.diagram_width) = self.positions.remove(&node.id)?;
+            if let Some(body) = &mut node.body {
+                self.apply(body)?;
+            }
+        }
+        for flow in &mut model.flows {
+            flow.waypoints = self.routes.remove(&flow.id)?;
+        }
+        Some(())
+    }
+}
+
 fn graph(data: &Value) -> Option<Workflow> {
+    let mut drawing = Drawing::default();
+    let (settings, elements) = model_elements(data, &mut drawing)?;
+    let mut result = scope(
+        &elements,
+        workflow_settings(&settings)?,
+        None,
+        None,
+        &mut Scopes::default(),
+        &BTreeMap::new(),
+    )?;
+    drawing.apply(&mut result)?;
+    Some(result)
+}
+
+fn model_elements(data: &Value, drawing: &mut Drawing) -> Option<(Element, Vec<Element>)> {
     let mut fields = data.as_object()?.clone();
     let nodes: Vec<InputNode> = serde_json::from_value(fields.remove("nodes")?).ok()?;
     let flows: Vec<InputFlow> = serde_json::from_value(fields.remove("flows")?).ok()?;
     if nodes.len() > 1024 || flows.len() > 2048 {
         return None;
     }
-    let settings = workflow_settings(&text("workflow", &Value::Object(fields)))?;
+    let settings = text("workflow", &Value::Object(fields));
     let mut elements = Vec::new();
-    let mut positions = Vec::new();
-    let mut names = HashSet::new();
     for node in nodes {
-        if node.body.is_some() || !names.insert(node.id.clone()) {
+        if node.body.is_some() != matches!(node.kind.as_str(), "for" | "while")
+            || !drawing.ids.insert(node.id.clone())
+        {
             return None;
         }
         if let Some(gateway) = node.exclusive_gateway {
@@ -114,44 +161,64 @@ fn graph(data: &Value) -> Option<Workflow> {
             match node.kind.as_str() {
                 "start" => "startEvent",
                 "end" => "endEvent",
-                "task" => "task",
+                "task" | "work" => "task",
+                "for" | "while" => "subProcess",
                 "tool_call" | "rest" => "serviceTask",
                 "human_task" => "userTask",
                 "python" | "code" => "scriptTask",
                 "parallel" => "parallelGateway",
-                "if" => "exclusiveGateway",
+                "if" | "foreach" => "exclusiveGateway",
                 "event_none" => "intermediateThrowEvent",
                 _ => return None,
             },
         );
-        item.attrs.insert("id".into(), node.id);
+        item.attrs.insert("id".into(), node.id.clone());
         item.attrs.insert("name".into(), node.title);
         let mut extensions = element(BPMN, "extensionElements");
         extensions.items.push(text(
             "variables",
             &json!({"inputs":node.inputs,"outputs":node.outputs}),
         ));
-        extensions.items.push(text("config", &activity_config(&node.kind, json!(node.config))?));
-        item.items.push(extensions);
+        extensions.items.push(text(
+            "config",
+            &activity_config(&node.kind, json!(node.config))?,
+        ));
+        if let Some(body) = node.body {
+            let (settings, children) = model_elements(&body, drawing)?;
+            extensions.items.push(settings);
+            item.items.push(extensions);
+            item.items.extend(children);
+        } else {
+            item.items.push(extensions);
+        }
         elements.push(item);
         if node.diagram_width.is_some_and(|width| width <= 0.0) {
             return None;
         }
-        positions.push((node.x, node.y, node.diagram_width.filter(|w| *w != 160.0)));
+        drawing.positions.insert(
+            node.id,
+            (node.x, node.y, node.diagram_width.filter(|w| *w != 160.0)),
+        );
     }
-    let mut routes = BTreeMap::new();
     for flow in flows {
         if flow.waypoints.len() == 1 {
             return None;
         }
-        routes.insert(flow.id.clone(), flow.waypoints);
-        if !names.insert(flow.id.clone()) {
+        drawing.routes.insert(flow.id.clone(), flow.waypoints);
+        if !drawing.ids.insert(flow.id.clone()) {
             return None;
         }
         let mut item = element(BPMN, "sequenceFlow");
         item.attrs.insert("id".into(), flow.id);
         item.attrs.insert("sourceRef".into(), flow.source);
         item.attrs.insert("targetRef".into(), flow.target);
+        if let Some(branch) = flow.foreach_branch {
+            let mut extension = element(BPMN, "extensionElements");
+            let mut label = element(GALARIS, "foreachBranch");
+            label.text = branch;
+            extension.items.push(label);
+            item.items.push(extension);
+        }
         if let Some(pause) = flow.loop_return {
             let mut extension = element(BPMN, "extensionElements");
             extension.items.push(text("loopReturn", &json!(pause)));
@@ -165,16 +232,7 @@ fn graph(data: &Value) -> Option<Workflow> {
         elements.push(item);
     }
     normalize_optional_actors(&mut elements)?;
-    let mut result = scope(&elements, settings, None, None, &mut Scopes::default(), &BTreeMap::new())?;
-    for (node, (x, y, width)) in result.nodes.iter_mut().zip(positions) {
-        node.x = x;
-        node.y = y;
-        node.diagram_width = width;
-    }
-    for flow in &mut result.flows {
-        flow.waypoints = routes.remove(&flow.id)?;
-    }
-    Some(result)
+    Some((settings, elements))
 }
 
 pub(in crate::app::process) fn validate(data: &Value) -> Option<Value> {
@@ -206,10 +264,14 @@ pub(in crate::app::process) fn validate(data: &Value) -> Option<Value> {
         normalize_optional_actors(&mut process.items)?;
         compile_root(root, false)?
     };
+    Some(json!({"valid":true,"diagnostics":[],"graph":editable(&model)?}))
+}
+
+fn editable(model: &Workflow) -> Option<Value> {
     // Registered calls require a separate access check on each target.
     // Neither target names nor their availability are exposed here.
     if model.nodes.iter().any(|node| {
-        node.body.is_some()
+        node.body.is_some() != matches!(node.kind, "for" | "while")
             || node.repetition.is_some()
             || node.called_element.is_some()
             || node.global_task.is_some()
@@ -237,9 +299,21 @@ pub(in crate::app::process) fn validate(data: &Value) -> Option<Value> {
         for key in ["inputs", "outputs"] {
             node.entry(key).or_insert(json!([]));
         }
-        node.insert("body".into(), Value::Null);
+        let body = match &source.body {
+            Some(body) if body.execution_agent_id.is_none() && body.actors.is_empty() => {
+                editable(body)?
+            }
+            Some(_) => return None,
+            None => Value::Null,
+        };
+        node.insert("body".into(), body);
     }
-    for (flow, source) in obj.get_mut("flows")?.as_array_mut()?.iter_mut().zip(&model.flows) {
+    for (flow, source) in obj
+        .get_mut("flows")?
+        .as_array_mut()?
+        .iter_mut()
+        .zip(&model.flows)
+    {
         if !source.waypoints.is_empty() {
             flow["waypoints"] = json!(source.waypoints);
         }
@@ -249,7 +323,7 @@ pub(in crate::app::process) fn validate(data: &Value) -> Option<Value> {
         }
         flow.entry("condition").or_insert(Value::Null);
     }
-    Some(json!({"valid":true,"diagnostics":[],"graph":result}))
+    Some(result)
 }
 
 mod replay;

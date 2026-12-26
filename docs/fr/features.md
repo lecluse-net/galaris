@@ -180,7 +180,7 @@ avec édition, activation et transfert de propriété ; les méthodes génériqu
 Les processus n8n apportent des traitements métier réutilisables, suivis depuis leur lancement
 jusqu’à leur résultat.
 
-Les [processus BPMN internes](user/internal-processes.md) coordonnent aussi agents,
+Les [processus internes](user/internal-processes.md) coordonnent aussi agents,
 humains, outils et appels REST, avec variables typées, branches, boucles et sous-processus.
 Les échanges humains passent par la messagerie ; le suivi présente le graphe du run,
 ses données, ses fichiers et ses attentes. Les utilisateurs habilités peuvent créer des

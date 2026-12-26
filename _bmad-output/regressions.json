@@ -130,5 +130,40 @@
       "app::chat::room_work::postgres_chat_room_work_reads_external_history_under_live_membership"
     ],
     "rust_scope": "Interrupt BEGIN on a real PostgreSQL connection, then check session isolation and recovery with and without pre-ping. Exercise the Chat panels during a concurrent room update and after membership revocation."
+  },
+  {
+    "id": "2026-12-26-conversation-terminal-receipts",
+    "guarantee": "Delayed projection can verify an on-time sealed Chat or Deep receipt without extending live tool access or bypassing current permissions.",
+    "evidence": "_bmad-output/audits/2026-12-26-agent-reliability.md",
+    "test": "app::conversation::execution::tests::incident::postgres_deep_native_sources_recheck_agent_and_requester",
+    "additional_tests": [
+      "app::conversation::inference::postgres_tests::postgres_agent_origin_permissions_and_leases"
+    ],
+    "rust_scope": "Use disposable PostgreSQL to expire a lease after a tool read. Verify the sealed receipt on either side of expiry and reject changes to the room membership or lease token."
+  },
+  {
+    "id": "2026-12-26-delegated-chat-delivery",
+    "guarantee": "A delegated Work delivers its final synthesis to the original Chat after dispatch, with current authority over the contribution.",
+    "evidence": "_bmad-output/audits/2026-12-26-agent-reliability.md",
+    "test": "app::conversation::work_command::tests::http::plain::delegation::postgres_chat_http_plain_work_run_delegates_after_dispatch",
+    "additional_tests": [
+      "app::conversation::work_command::tests::http::plain::delegation::postgres_chat_http_plain_work_run_skips_revoked_peer",
+      "app::conversation::work_command::tests::http::plain::delegation::postgres_chat_http_plain_work_peer_message_rechecks_both_accounts"
+    ],
+    "rust_scope": "Verify the child, parent synthesis and durable delivery together, including revocation during delegation and before publication."
+  },
+  {
+    "id": "2026-12-26-process-preparation-and-recovery",
+    "guarantee": "Process preparation preserves the latest authorized inputs. Replays and answers resume one execution without duplicating an activity.",
+    "evidence": "_bmad-output/audits/2026-12-26-process-stability.md",
+    "test": "app::chat::message_router::tests::process_inputs::postgres_chat_process_inputs_only_launch_the_assessed_dossier",
+    "additional_tests": [
+      "app::process::run_router::tests::control::launch::postgres_process_http_launch_executes_frozen_plan_and_replays",
+      "app::process::run_router::tests::control::activity::postgres_process_work_admission_keeps_one_assigned_activity",
+      "app::process::run_router::tests::control::human::postgres_process_http_human_requests_wait_retry_answer_and_cancel",
+      "app::messenger::native_input::tests::postgres_chat_room_creation_shares_current_identities_with_membership_readers",
+      "app::messenger::native_resources::tests::postgres_chat_image_resolution_holds_the_published_source_and_current_grants"
+    ],
+    "rust_scope": "Check stale model answers, worker lock acquisition on replay, concurrent Chat membership reads during human requests, the original contributor's live file access and Work resumption after a question on disposable PostgreSQL."
   }
 ]

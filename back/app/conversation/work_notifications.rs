@@ -551,7 +551,9 @@ async fn has_bare_dispatch_proof(
                   AND a.data#>'{agent_run,executor_profile_effort}'=a.data#>'{native_text,claim,executor_profile_effort}'
                   AND a.data#>'{agent_run,driver_code}'=a.data#>'{native_text,claim,driver}'
                   AND (a.data#>>'{native_text,claim,driver}'='internal'
-                       OR (NOT $3 AND a.data#>>'{native_text,claim,driver}'='claude_embedded'
+                       -- A delegated synthesis also runs on Claude Agent. In
+                       -- addition to the child proof, verify its own inference.
+                       OR (a.data#>>'{native_text,claim,driver}'='claude_embedded'
                           AND EXISTS (SELECT FROM public.llm_inferences i
                             WHERE i.id=CASE WHEN pg_input_is_valid(a.data#>>'{native_text,inference_id}','uuid')
                                         THEN (a.data#>>'{native_text,inference_id}')::uuid END

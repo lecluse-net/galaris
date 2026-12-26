@@ -22,7 +22,7 @@ test('a process creation request shows a read-only diagram before the decision',
     options: [{ id: 'allow', label: 'Autoriser la création' }, { id: 'deny', label: 'Refuser' }],
     body_html: '<h3>Créer un processus</h3><p>Workflow de relecture</p>', process_diagram: proposedProcessDiagram }
   await mount(page, component, { ...options, dark: true, props: { ...options.props, interaction: pending } })
-  const diagram = page.getByRole('region', { name: 'Diagramme BPMN du processus' })
+  const diagram = page.getByRole('region', { name: 'Diagramme du processus' })
   await expect(diagram.getByRole('button', { name: 'Review application · review' })).toBeVisible()
   await diagram.getByRole('button', { name: 'Agrandir', exact: true }).click({ trial: true })
   await expect(diagram.getByRole('button', { name: /organiser|arrange/i })).toHaveCount(0)

@@ -168,7 +168,7 @@ Skills provide reusable methods; connected MCP servers extend capabilities. Conv
 can expose an agent's authorised tools to external MCP clients. n8n Processes provide reusable
 business workflows tracked from submission to outcome.
 
-[Internal BPMN Processes](user/internal-processes.md) also coordinate agents, humans,
+[Internal Processes](user/internal-processes.md) also coordinate agents, humans,
 tools and REST calls using typed variables, branches, loops and subprocesses. Human
 exchanges use messaging, and monitoring shows the run graph, data, files and waits.
 Authorized users can create internal processes from the catalogue. Runs retain their own

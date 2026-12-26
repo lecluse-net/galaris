@@ -1199,7 +1199,7 @@ After updating, find Text and Data under **Knowledge → Documents** and check a
 document, its attachments and permissions with the relevant account. Old Dataset links and
 `data://` URIs remain usable. Summaries become current metadata; restorable history concerns
 content. Learned procedures appear in personal skills with their evidence and settings.
-BPMN definitions and run data stay in Process. See [Documents](../user/documents.md),
+Process definitions and run data stay in Process. See [Documents](../user/documents.md),
 [Data](../user/datasets.md) and [Skills](../user/skills.md) for these journeys.
 
 ## 11. Monitoring and Troubleshooting

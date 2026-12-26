@@ -212,7 +212,7 @@ pub(crate) async fn authorize_decision(
     // Send only the bounded digest to PostgreSQL. Historical attempts
     // return their original text for the same exact comparison in Rust.
     let active: Option<(i32, Value, Value, String, Option<String>)> = sqlx::query_as(
-        "SELECT r.process_id,r.launch_snapshot,r.data,n.node_key,a.prompt
+        "SELECT r.process_id,r.launch_snapshot,r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data,n.node_key,a.prompt
          FROM public.process_runs r JOIN public.process_node_runs n ON n.run_id=r.id
          JOIN public.process_node_attempts a ON a.node_run_id=n.id
          JOIN public.agents g ON g.id=r.launcher_agent_id
@@ -222,7 +222,9 @@ pub(crate) async fn authorize_decision(
            AND r.status='running' AND n.status='ready' AND a.status='llm_waiting'
            AND (a.prompt IS NOT NULL OR a.input=$6)
            AND n.context->>'llm_inference_id'=$7 AND (r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
-                  OR (r.launch_snapshot->>'http_dispatch_runtime'='rust' AND r.requester_user_id=$5))
+                  OR (r.launch_snapshot->>'http_dispatch_runtime'='rust' AND r.requester_user_id=$5)
+                  OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'native_dossier'
+                      AND r.requester_user_id=$5 AND r.launch_snapshot->'native_participant'=to_jsonb(r.requester_user_id)))
            AND r.engine_metadata#>>'{native,execution_profile}'=$8
            AND (r.engine_metadata#>'{native,cancel_requested}') IS DISTINCT FROM 'true'::jsonb
          FOR SHARE OF r,n,a,g,u"
@@ -235,7 +237,9 @@ pub(crate) async fn authorize_decision(
     if legacy.as_deref().is_some_and(|text| text != prompt) {
         return Ok(false);
     }
-    let Some(plan) = Plan::from_frozen(&snapshot["definition"]["graph"]).filter(Plan::is_scheduled)
+    let interactive = super::native_launch::interactive(&snapshot);
+    let Some(plan) = Plan::in_run(&snapshot, d.run, d.agent)
+        .filter(|plan| plan.is_scheduled() || interactive && plan.is_interactive())
     else {
         return Ok(false);
     };
@@ -249,7 +253,7 @@ pub(crate) async fn authorize_decision(
     {
         return Ok(false);
     }
-    if snapshot["http_dispatch_runtime"] == "rust" {
+    if interactive {
         return super::native_launch::still_allowed(db, d.run, &snapshot, true).await;
     }
     let by_agent = snapshot["scheduled_by_agent"].as_bool().unwrap_or(false);

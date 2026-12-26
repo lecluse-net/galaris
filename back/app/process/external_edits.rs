@@ -143,7 +143,7 @@ async fn service(
     match code.as_str() {
         "n8n" | "fake" => Ok(()),
         "galaris" => Err(invalid(if creating {
-            "Create internal BPMN definitions through the Process contract"
+            "Create internal process definitions through the Process contract"
         } else {
             "Internal definitions are created through their Process contract"
         })),

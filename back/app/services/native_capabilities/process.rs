@@ -50,7 +50,7 @@ impl ProcessRead {
             },
             Self::History => &Tool {
                 name: "process_history",
-                description: "Read a Process definition's saved BPMN history for review. Launches have no selectable version.",
+                description: "Review the saved revisions of a process definition. Launches use the current revision.",
                 default: State::Enabled,
                 conversation: false,
             },
@@ -86,7 +86,7 @@ impl ProcessRead {
             },
             Self::Validate => &Tool {
                 name: "process_validate",
-                description: "Validate BPMN or a typed graph without saving or executing effects.",
+                description: "Validate process XML or a typed graph without saving or starting an execution.",
                 default: State::Enabled,
                 conversation: false,
             },
@@ -251,7 +251,7 @@ impl ProcessChange {
             },
             Self::New => &Tool {
                 name: "process_create",
-                description: "Create your private internal BPMN process from a typed graph or BPMN XML; its code is immutable.",
+                description: "Create a private internal process from a typed graph or process XML. The process code cannot change.",
                 default: State::Ask,
                 conversation: false,
             },
@@ -263,7 +263,7 @@ impl ProcessChange {
             },
             Self::Restore => &Tool {
                 name: "process_restore",
-                description: "Restore a readable Process revision as a new current BPMN save, if you may edit the process.",
+                description: "Restore a readable revision as the current definition if you can edit the process.",
                 default: State::Ask,
                 conversation: false,
             },

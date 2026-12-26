@@ -106,7 +106,7 @@ test('a Process citation switches between link, card and embedded diagram withou
   const editor = page.locator('[data-editor-surface]')
   const citation = editor.getByRole('link', { name: 'Synthetic process', exact: true })
   const toolbar = page.getByRole('toolbar', { name: 'Contextual actions', exact: true })
-  const diagram = editor.getByRole('region', { name: 'BPMN process diagram' })
+  const diagram = editor.getByRole('region', { name: 'Process diagram' })
   await selectDocumentContext(page, citation)
   await toolbar.getByRole('button', { name: 'Show card', exact: true }).click()
   await expect(editor.locator('.process-thumbnail svg')).toBeVisible()

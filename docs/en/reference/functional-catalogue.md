@@ -76,7 +76,7 @@ Release checks appear under [Operations](#exploitation). The [BMAD initiative](.
 | **Plan / child work item** | Real decomposition of work | Each step becomes tracked work with dependencies, criteria and deliverables. |
 | **Goal** | Objective pursued over cycles | Triggers work by frequency or parent goal, evaluates progress and maintains follow-up. |
 | **Goal cycle** | Work-and-evaluation pass | Links a work item to a verdict and prepares the next Goal step. |
-| **Process** | Internal BPMN or external business workflow | Owns its definition and tracked runs; the native engine coordinates AI, humans, tools, code, branches and child Processes. |
+| **Process** | Internal or external business process | Owns its definition and tracked runs; the native engine coordinates AI, humans, tools, code, branches and child Processes. |
 | **Process actor** | Named human or agent role | Assigns activities to executors; input/output variables define each activity's contract. |
 | **Code repository** | Git checkout on the SSH Console | Opens in VS Code OSS from chat, with its own rights and a `galaris://code/<uuid>` reference. |
 | **Internal file** | Immutable bytes under `file://<uuid>` | Has a mutable name, metadata and business references; access follows its owners or retaining resources. |
@@ -107,7 +107,7 @@ flowchart TD
     Y --> T
     T --> P[Plan and child_work_items]
     T --> O[Services and colleagues]
-    C --> X[BPMN or external process]
+    C --> X[Internal or external process]
     O --> X
     O --> D[Documents and files]
     T --> F[Result and delivery]
@@ -3543,15 +3543,15 @@ Sources: [calendar flow](../architecture/flows/calendar.md), [API](../../../back
 ### Definitions and assignments
 
 A business process carries a workflow defined independently of the functions performing its
-activities. Workflows execute in Galaris's native BPMN engine or through n8n; a standalone MCP function, media generation
+activities. Workflows execute in the Galaris process engine or through n8n; a standalone MCP function, media generation
 or Lab operation retains its own domain state without a Process definition or run, even when long
 and recoverable. Multiple engines can coexist; each definition selects its engine through its Service.
 Other software requires an installed bridge conforming to the shared contract; the
 [external engine guide](../dev/process-engines.md) explains that integration.
 
-A native Process owns BPMN, revisions, owner and permissions within Process. An external Process
+A native Process stores its definition, revisions, owner and permissions within Process. An external Process
 references an engine Service and workflow identifier, label, description and agent assignment.
-Neither BPMN definitions nor run data are Documents. Users list/test engines for connectivity, authentication
+Definitions and run data stay in Process. Users list/test engines for connectivity, authentication
 and cancellation support; synchronise workflows; create definitions and edit/delete assignments.
 Agents can discover and start their assigned Processes. Managing definitions and runs for all agents
 requires `all` scope on the Processes connection. Assigned Processes appear in agent context so existing workflows can be reused.
@@ -3667,7 +3667,7 @@ from a terminal run uses its inputs and the latest definition with a new idempot
 quanta/leases are not business limits on time, cost or iterations.
 
 Sources: [native journey](../user/internal-processes.md), [profiles and engine](../dev/native-processes.md),
-[BPMN activities](../../../back/app/process/mod.rs),
+[Process activities](../../../back/app/process/mod.rs),
 execution contracts,
 human messaging,
 activity questions.
@@ -3739,7 +3739,7 @@ The Lab's Process workspace also evaluates **real Process campaigns**, separatel
 mechanisms. Agents can create private Datasets of entirely synthetic input with optional exact
 expected outputs, or generate **1–20 cases** from a Process input contract using the Lab model.
 Campaign Datasets are JSON Data documents in the common library, with `data://` URIs and their
-own rights and revisions. They remain reusable; BPMN definitions and each execution's data stay
+own rights and revisions. They remain reusable; process definitions and each execution's data stay
 in Process, independently from that input dataset.
 
 Starting a campaign admits real runs with the latest saved definition at each admission; remote
@@ -4041,7 +4041,7 @@ Sources: [dashboard](../../../back/app/dashboard/mod.rs), [calls](../../../back/
 | Persistence | PostgreSQL/pgvector, SQLx, transactions, history and optimistic locking; leases/claims distribute durable executions. DbAdmin derives schema and applies idempotent contributions. |
 | Orchestration | Agent owns facade, registry, resolution, dispatcher, planner and result application; Harness runs Rig Core or embedded Claude Agent; Work owns states, attempts and scheduling. Drivers emit exactly one terminal result after events. |
 | Messaging | Messenger owns conversations, capabilities, inbound journal and deduplication; bridges translate protocols. Attachments retain canonical URIs/provenance in chronology. |
-| Resources | Document owns typed documents, Memory personal memories, Process BPMN/runs and Storage bytes. File Sharing unifies URIs without moving authority or permissions. |
+| Resources | Document owns typed documents, Memory personal memories, Process definitions and runs and Storage bytes. File Sharing unifies URIs without moving authority or permissions. |
 | Interface | Vue/Quasar, Pinia, file-derived routes, declared navigation, domain i18n and lazy shared components; common FR/EN parity, theme and mobile boundary. |
 | Live updates | Authorised domain subscriptions, post-commit events, bounded progress deltas and snapshot/cursor resynchronisation; reconnection never restores revoked rights. |
 | Extensions | AI/file/preview providers, drivers, harnesses, Process engines, bridges, Dream/Lab mechanisms and DbAdmin contributions have explicit contracts; disk presence differs from activation. |
@@ -4148,7 +4148,7 @@ metadata/revisions; list/summary projections avoid loading full bodies unnecessa
 `documents` and `document_revisions` with Text; legacy sources remain archived and verified.
 Summaries and keywords are current metadata without separate versions. Contacts rebuild JSON
 from the canonical directory on every read, without a content copy in Memory.
-Process separately owns BPMN, revisions, variables, file links and execution receipts.
+Process separately owns definitions, revisions, variables, file links and execution receipts.
 
 **`core.storage`** owns files, SHA-256 hashes, sizes, names and aliases. The delivered disk driver
 stores immutable bytes by UUID; `file://` never exposes host paths. Document/Chat/Process references
@@ -4157,7 +4157,7 @@ official name. Files become purgeable only without protecting references; tombst
 reuse and reconciliation resumes interrupted deletion. Byte/thumbnail volumes can be separate
 from PostgreSQL.
 
-DbAdmin text/file/Dataset/BPMN/sharing transfers use durable obligations, transactional batches,
+DbAdmin text/file/Dataset/process/sharing transfers use durable obligations, transactional batches,
 identity/hash checks and idempotent replay. They preserve required evidence/sources, reject
 collisions/unexpected missing data and do not download external resources for migration. Initial
 cutover requires old writers to stop. Coordinated backup/restore covers database, migration archives,
@@ -4172,7 +4172,7 @@ and preserves failure status while independent targets continue. Git preflight/i
 direct diagnostics. Journals cannot guarantee a write after abrupt termination or storage loss.
 
 Sources: [database text](../dev/memory-text-storage.md), [files/recovery](../dev/file-storage.md),
-[Datasets](../dev/datasets.md), [BPMN](../dev/native-processes.md), [sharing](../dev/sharing.md),
+[Datasets](../dev/datasets.md), [Processes](../dev/native-processes.md), [sharing](../dev/sharing.md),
 [update operations](../dev/reliability-operations.md), [SSH editors](../admin/code-editor.md).
 
 Supported application topology remains **one active Rust server per installation**: parameter caches
@@ -4382,7 +4382,7 @@ for subsequent calls without editing client files. Logs retain token name and ac
 | Delivery evidence | Matching active artifact and receipt for plan validation; another delivered file cannot validate the requested result. |
 | Samba | Signed SMB 2–3, optional SMB 3 encryption, remote account and reachable TCP 445; no mount or public link. |
 | Messaging network | WhatsApp needs public HTTPS; OneBot a reachable address. UI warnings do not certify connectivity. |
-| Native Processes | Executable BPMN v1/v2 subset with Process-owned run data. Uncertain effects require reconciliation. Automatic retries and recovery handlers are unavailable. |
+| Native Processes | Execution profiles v1 and v2 with separate data for each run. Uncertain effects require reconciliation. Automatic retries and recovery handlers are unavailable. |
 | Native Python | Bounded isolated pure Monty computation; no general CPython, packages, network or implicit host capabilities. Program activities need a qualified executor. |
 | Code workspace | Existing SSH checkout and code-server runtime required; independent repository access, no shared unsaved buffers or implicit publication approval. Native Markdown preview is limited in Firefox. |
 | Internal files | `file://` identifies immutable bytes without exposing host disks; owners/business references govern every read. |
@@ -4700,10 +4700,10 @@ application–Dataset consent is managed in the human UI, not exposed through MC
 | Function | Family | Action/result |
 |---|---|---|
 | `file_read` | `file_sharing` | Read authorised operational progress, waits, latest activity and available run actions. |
-| `file_read` | `file_sharing` | Audit current saved BPMN, graph, instructions and actors of a readable definition. |
-| `process_create` | `process` | Create a private BPMN Process from graph/XML with immutable code. |
+| `file_read` | `file_sharing` | Audit the saved XML, graph, instructions and actors of a readable definition. |
+| `process_create` | `process` | Create a private Process from graph/XML with immutable code. |
 | `process_update` | `process` | Update a definition at its expected revision; active runs retain frozen graphs. |
-| `process_validate` | `process` | Validate graph/BPMN without saving or business effects. |
+| `process_validate` | `process` | Validate graph or XML without saving or business effects. |
 | `process_history` | `process` | Page saved definition states. |
 | `process_restore` | `process` | Restore a save as a new current version with revision checks. |
 | `process_archive` | `process` | Archive/reactivate a definition without deleting runs. |
@@ -4906,7 +4906,7 @@ Each declared module maps to one or more sections. Runtime activation and config
 | `app.file_share` | [Resource facade, files, private catalogue, indexing and transfers](#fichiers) |
 | `app.console` | [SSH/SFTP, terminal and durable commands](#console) |
 | `app.code` | [SSH repositories, Git discovery, VS Code sessions, rights and recovery](#console) |
-| `app.process` | [Catalogue, native BPMN, variables, human/AI/MCP/REST/code activities, runs, debugging and external engines](#processus) |
+| `app.process` | [Catalogue, internal processes, variables, human/AI/MCP/REST/code activities, runs, debugging and external engines](#processus) |
 | `app.multimedia` | [Audio and video analysis, sound effects and music generation](#medias) |
 | `app.mcp` | [Unified server and per-agent tokens](#outils) |
 | `bridge.n8n` | [External workflows](#processus) |

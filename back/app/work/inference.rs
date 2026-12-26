@@ -1304,7 +1304,18 @@ async fn valid_forced_dispatch_in(
                           AND p.status IN ('SUCCESS','WAITING_CHILDREN')
                           AND p.data#>>'{native_text,claim,driver}'=$4
                           AND (p.data#>'{native_text,claim}')-'attempt_id'=(a.data#>'{native_text,claim}')-'attempt_id'
-                          AND NOT (a.data ?| ARRAY['native_tools','native_wait','native_mutations','agent_checkpoint']))
+                          AND NOT (a.data ?| ARRAY['native_wait','agent_checkpoint'])
+                          AND (NOT (a.data ?| ARRAY['native_tools','native_mutations'])
+                            -- An answered Process activity continues on the same
+                            -- driver. Its new tool receipt is written before the
+                            -- next authority check. Never inherit an old effect.
+                            OR (p.status='SUCCESS' AND t.data->'native_process_activity'='true'
+                              AND p.data->'native_input'=t.data#>'{input_request,key}'
+                              AND p.data#>>'{native_tools,effects,-1,tool_name}'='process_activity_question'
+                              AND p.data#>'{native_tools,effects,-1,rejected}'='false'
+                              AND NOT (a.data ?| ARRAY['native_restore_from','native_synthesis_children'])
+                              AND NOT EXISTS (SELECT FROM jsonb_object_keys(a.data->'native_mutations') AS m(receipt_id)
+                                  WHERE (p.data->'native_mutations') ? m.receipt_id))))
                           OR ($4='claude_embedded' AND p.status='CANCELLED' AND p.data ? 'native_pause_by'
                           AND p.data#>>'{native_text,claim,driver}'=$4
                           AND (p.data#>'{native_text,claim}')-'attempt_id'=(a.data#>'{native_text,claim}')-'attempt_id'

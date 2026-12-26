@@ -92,7 +92,7 @@ impl Request {
             for (prefix, message) in [
                 (
                     "bpmn-parallel-start:",
-                    "This invocation identity is reserved for BPMN Parallel Multiple starts",
+                    "This invocation identity is reserved for multiple parallel starts",
                 ),
                 (
                     "calendar-trigger:",
@@ -100,11 +100,11 @@ impl Request {
                 ),
                 (
                     "bpmn-message:",
-                    "This invocation identity is reserved for BPMN Message deliveries",
+                    "This invocation identity is reserved for process message deliveries",
                 ),
                 (
                     "bpmn-signal:",
-                    "This invocation identity is reserved for BPMN Signal deliveries",
+                    "This invocation identity is reserved for process signal deliveries",
                 ),
             ] {
                 if key.trim().starts_with(prefix) {
@@ -114,7 +114,7 @@ impl Request {
         }
         if self.start_event_id.is_some() {
             return Err(invalid(
-                "Start Event selection requires a native BPMN process",
+                "Start Event selection requires a Galaris process",
             ));
         }
         if self
@@ -122,7 +122,7 @@ impl Request {
             .as_ref()
             .is_some_and(|actors| !actors.is_empty())
         {
-            return Err(invalid("Actor assignments require a native BPMN process"));
+            return Err(invalid("Actor assignments require a Galaris process"));
         }
         Ok(())
     }

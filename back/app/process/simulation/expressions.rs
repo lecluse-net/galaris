@@ -4,6 +4,8 @@ use std::{borrow::Cow, cell::Cell};
 use syntax::Expr;
 
 mod ops;
+mod selected;
+pub(in crate::app::process) use selected::Condition;
 mod syntax;
 #[cfg(test)]
 mod tests;
@@ -29,7 +31,8 @@ pub(super) fn evaluate(
         initial,
         results,
         decision,
-        remaining: Cell::new(8 * 1024 * 1024),
+        index: None,
+        remaining: Cell::new(WORKSPACE_BYTES),
     };
     let mut values = json!({});
     expression.evidence(&workspace, &mut values, 0)?;
@@ -37,11 +40,13 @@ pub(super) fn evaluate(
     Ok((matched, values))
 }
 
+const WORKSPACE_BYTES: usize = 8 * 1024 * 1024;
 struct Workspace<'a> {
     data: &'a Value,
     initial: &'a Value,
     results: &'a Value,
     decision: &'a Value,
+    index: Option<&'a Value>,
     remaining: Cell<usize>,
 }
 pub(super) fn charge(remaining: &Cell<usize>, value: &Value) -> Result<(), Error> {
@@ -88,6 +93,7 @@ impl Workspace<'_> {
             "input" => self.initial,
             "results" => self.results,
             "decision" => self.decision,
+            "index" => self.index.unwrap_or(&Value::Null),
             "true" => &Value::Bool(true),
             "false" => &Value::Bool(false),
             _ => &Value::Null,

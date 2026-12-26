@@ -130,7 +130,7 @@ pub(in crate::app::lab) async fn generate(
         .map_err(|_| ApiError::internal())?
         .and_then(|mut data| data.get_mut("graph").map(Value::take))
         .filter(Value::is_object)
-        .ok_or_else(|| invalid("Invalid BPMN definition"))?;
+        .ok_or_else(|| invalid("Invalid process definition"))?;
     let prompt =
         json!({"count":input.count,"instructions":input.instructions,"graph":graph}).to_string();
     let effort = json!(effort);

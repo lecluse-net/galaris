@@ -67,6 +67,8 @@ pub(crate) use browser::test_saved_connection;
 pub(crate) mod console_proof;
 pub(crate) mod documentation_navigation;
 pub(crate) mod documentation_read;
+mod input_sources;
+pub(crate) use input_sources::{chat_attachments, input_sources, process_reply_names};
 mod documentation_uri;
 mod indexing;
 pub(crate) use indexing::{FileTraversal, index_binding_current, serve_index_maintenance};

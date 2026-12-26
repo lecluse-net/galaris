@@ -1,18 +1,13 @@
-import { seedAccount } from '../account.mjs'
+import { seedAccount, loginViaPage } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
-test('the production process catalogue creates a process and loads its execution summaries', async ({ page, request }, testInfo) => {
+test('the production process catalogue creates a process and loads its execution summaries', { tag: '@process-journey' }, async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
   const fixture = await seedAccount()
   const title = `Synthetic catalogue process ${fixture.agent_id}`
   const externalTitle = `Synthetic external catalogue process ${fixture.agent_id}`
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const authentication = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const session = await (await authentication).json()
+  const session = await (await loginViaPage(page, fixture)).json()
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   await page.goto('/process')
   await page.getByRole('link', { name: /^(Create an internal process|Créer un processus interne)$/ }).click()
@@ -123,15 +118,11 @@ test('the production process catalogue creates a process and loads its execution
   expect(errors()).toEqual([])
 })
 
-test('a saved BPMN with a calendar date and an unassigned task reopens in the editor', async ({ page, request }, testInfo) => {
+test('a saved process with a calendar date and an unassigned task reopens in the editor', { tag: '@process-journey' }, async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
   const fixture = await seedAccount()
-  await page.goto('/user/login')
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  const session = await (await loginViaPage(page, fixture)).json()
+  const headers = { Authorization: `Bearer ${session.access_token}` }
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
     xmlns:g="https://galaris.ai/bpmn/v1" targetNamespace="urn:synthetic">

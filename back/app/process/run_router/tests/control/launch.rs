@@ -91,6 +91,37 @@ async fn postgres_process_http_launch_executes_frozen_plan_and_replays() {
     assert_eq!(repeated["run_id"], a["run_id"]);
     assert_eq!(repeated["deduplicated"], true);
 
+    // A replay holds the requester's authorization locks until commit. It
+    // must not also lock the existing run, since the worker locks the run
+    // before checking that same authorization.
+    {
+        use crate::app::process::native_launch::{admit, authorize_launch};
+        let actor = Actor {
+            user: crate::core::user::profile(&pool, owner.id).await.unwrap(),
+            role_id: Some(owner.role),
+            web_session: false,
+            session_family: None,
+            auth_version: 0,
+            api_token_label: None,
+            api_token_hash: None,
+        };
+        let mut replay = pool.begin().await.unwrap();
+        let (id, row, archived) =
+            authorize_launch(&mut replay, &actor, &Default::default(), &code, agent)
+                .await.unwrap();
+        let receipt = Box::pin(admit(&mut replay, &actor, agent, id, row, input.as_object().unwrap(),
+            Some("explicit"), Some("Start"), None, archived)).await.unwrap();
+        assert!(receipt.deduplicated);
+        assert_eq!(receipt.id, run);
+        let mut worker = pool.begin().await.unwrap();
+        let locked: Uuid = sqlx::query_scalar(
+            "SELECT id FROM public.process_runs WHERE id=$1 FOR UPDATE NOWAIT",
+        ).bind(run).fetch_one(&mut *worker).await.unwrap();
+        assert_eq!(locked, run);
+        worker.rollback().await.unwrap();
+        replay.rollback().await.unwrap();
+    }
+
     sqlx::query("UPDATE public.process_definitions SET bpmn_xml=replace(bpmn_xml,'Start','NewStart'),revision=revision+1 WHERE id=$1")
         .bind(definition).execute(&pool).await.unwrap();
     for _ in 0..3 {

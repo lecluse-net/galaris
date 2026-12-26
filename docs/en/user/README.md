@@ -117,7 +117,7 @@ The sidebar shows only the screens authorized by your role:
 | [Files](files.md) | choose a personal account, shared location or agent, browse folders and share my resources |
 | Dream | track background work, inspect its history, and manage file indexing per agent |
 | AI Lab | analyze a work item and measure AI mechanisms on reproducible case sets |
-| Processes | build and track an internal BPMN workflow, or launch an external workflow such as n8n |
+| Processes | build and track an internal process, or launch an external workflow such as n8n |
 | Services & connections | manage my accounts and authorized agents’ connections, and view MCP and REST API capabilities according to my permissions |
 
 The **Services** list opens on **Custom services**, followed by **Galaris built-in services**.
@@ -865,7 +865,7 @@ an EML email or archive are not analysed recursively; attach the files to examin
 
 ### Launching a Business Process
 
-The **Processes** page shows internal BPMN processes and their runs.
+The **Processes** page shows internal processes and their runs.
 Ask the agent to launch a Process with the required information and files. Internal Process
 pages are for editing and monitoring; launch takes place through Chat without a manual launch
 form. Human activities ask through messaging, and an answer continues the existing run.

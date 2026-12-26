@@ -565,11 +565,11 @@ test('ordinary replies resume the same Work through successive questions after r
   expect(errors()).toEqual([])
 })
 
-test('a silence warning interrupts a real model call and continues the same durable Work', async ({ page, progressiveChat }) => {
+test('a silent Claude Agent step warns without offering a local interruption and finishes once', async ({ page, progressiveChat }) => {
   test.setTimeout(90_000)
   const fixture = await openChat(page, await progressiveChat.seedWithTool('work_run', { recover: true }))
   await send(page)
-  progressiveChat.release(6)
+  progressiveChat.release(5)
   const state = () => progressiveChat.executedWork(fixture.agent_id)
   await expect.poll(async () => (await state()).calls, { timeout: 40_000 }).toBe(1)
   const initial = await state()
@@ -581,23 +581,23 @@ test('a silence warning interrupts a real model call and continues the same dura
   const warning = page.getByRole('alert').filter({ hasText: /Aucune activité reçue|No activity received/ })
   await expect(warning).toBeVisible()
   await page.screenshot({ path: '/artifacts/call-recovery-warning.png' })
-  const command = page.waitForResponse(response => response.url().endsWith(`/api/work/${workId}/recover-call`))
-  await warning.getByRole('button', { name: /Interrompre l’appel et reprendre|Interrupt call and resume/ }).click()
-  expect((await command).ok()).toBeTruthy()
+  await expect(warning.getByRole('button', { name: /Interrompre l’appel et reprendre|Interrupt call and resume/ })).toHaveCount(0)
+  progressiveChat.finishWork()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect.poll(async () => {
     const current = await state()
     return current.status === 'SUCCESS' ? 'SUCCESS' : current
   }, { timeout: 35_000 }).toBe('SUCCESS')
-  expect(await state()).toMatchObject({ calls: 2, closed: true, guided: true, work_id: workId,
+  await expect(warning).toHaveCount(0)
+  expect(await state()).toMatchObject({ calls: 1, work_id: workId,
     status: 'SUCCESS', attempts: initial.attempts, cancel_requested: false })
   await page.reload()
   const row = page.locator('.agent-work-row').filter({ hasText: 'Synthetic recovery step' })
   await row.locator('.agent-work-expansion-toggle').click()
   await expect(row).toContainText('Terminée')
   await row.getByRole('button', { name: 'Détails' }).click()
-  await expect(page.getByRole('dialog')).toContainText('Synthetic guided recovery completed.')
-  await expect(page.locator('.message-timeline')).toContainText('Synthetic guided recovery completed.')
+  await expect(page.getByRole('dialog')).toContainText('Synthetic delayed response completed.')
+  await expect(page.locator('.message-timeline')).toContainText('Synthetic delayed response completed.')
   await page.screenshot({ path: '/artifacts/call-recovery-completed.png' })
 })
 
@@ -955,13 +955,34 @@ test('switching rooms isolates live content and preserves the finished response'
 })
 
 test('partial provider failure reaches a durable error and leaves the composer usable', async ({ page, progressiveChat }) => {
-  const fixture = await openChat(page, await progressiveChat.seed())
+  const errors = collectPageErrors(page)
+  const fixture = await openChat(page, await progressiveChat.seed(), errors)
   await send(page)
   progressiveChat.interrupt()
   await expect.poll(async () => (await chatRounds(fixture.rooms[0]))[0]?.status).toBe('ERROR_RESOLVED')
   await expect(page.locator('.message-timeline')).toContainText('L’exécution a rencontré un problème')
   await expect(page.locator('.message-timeline')).not.toContainText('fixture provider interrupted')
   await expect(page.locator('.composer-fields textarea')).toBeEnabled()
+  const [failed] = await chatRounds(fixture.rooms[0])
+  expect(failed.attempt_count).toBe(2)
+  const notice = page.locator('.message-row').filter({ hasText: 'Une erreur m’a empêché de répondre' })
+  await expect(notice).toHaveCount(1)
+  await errors.settle()
+  await page.reload()
+  await expect(notice).toHaveCount(1)
+  progressiveChat.release(3)
+  await page.locator('.composer-fields textarea').fill('Reprends avec cette nouvelle demande')
+  await page.locator('.composer-fields textarea').press('Enter')
+  await final(page)
+  await errors.settle()
+  await page.reload()
+  await final(page)
+  await expect(notice).toHaveCount(1)
+  await expect(page.locator('.message-timeline')).not.toContainText('fixture provider interrupted')
+  expect(await chatRounds(fixture.rooms[0])).toEqual([
+    { id: expect.any(String), status: 'SUCCEEDED', attempt_count: 1 }, failed,
+  ])
+  expect(errors()).toEqual([])
 })
 
 for (const mode of embeddedWorkHarnessModes) {

@@ -65,6 +65,9 @@ enum DecisionUsage {
     ProcessGate {
         agent_id: i32,
     },
+    ProcessReply {
+        agent_id: i32,
+    },
     LabRun {
         run_id: Uuid,
     },
@@ -127,6 +130,17 @@ impl DecisionProfileBinding {
             && self.reasoning_effort.is_none()
             && self.selector == format!("process/model/{}", self.primary.llm_id)
             && self.profile_fingerprint.is_empty()
+        {
+            return Some(agent_id);
+        }
+        None
+    }
+
+    pub(in crate::app::llm) fn process_reply_agent(&self) -> Option<i32> {
+        if let DecisionUsage::ProcessReply { agent_id } = self.usage
+            && agent_id > 0
+            && self.goal_agent_id.is_none()
+            && self.decision_backup.is_none()
         {
             return Some(agent_id);
         }
@@ -257,6 +271,12 @@ impl DecisionProfileBinding {
                 .map_err(storage_error)?
                 .ok_or(CHANGED_PROFILE)?;
             read_memory_profile(connection, selected, lock).await
+        } else if let Some(agent) = self.process_reply_agent() {
+            let selected = effective_goal_profile_id(connection, agent, lock)
+                .await
+                .map_err(storage_error)?
+                .ok_or(CHANGED_PROFILE)?;
+            read_process_reply_profile(connection, selected, lock).await
         } else if let Some(agent) = self.goal_agent_id() {
             let selected = effective_goal_profile_id(connection, agent, lock)
                 .await
@@ -547,6 +567,26 @@ async fn resolve_dream_in(
         .await?
         .ok_or(CHANGED_PROFILE)?;
     Ok((binding, text))
+}
+
+/// A profile without a decision model still uses an independent structured
+/// text judgment. A configured but unavailable model must not be bypassed.
+pub(in crate::app::llm) async fn resolve_process_reply_in(
+    connection: &mut PgConnection,
+    encryption: &Encryption,
+    agent_id: i32,
+    requester: i32,
+) -> Result<Option<DecisionProfileBinding>, InferenceError> {
+    let Some(id) = effective_goal_profile_id(connection, agent_id, true)
+        .await
+        .map_err(storage_error)? else { return Ok(None) };
+    let profile = read_process_reply_profile(connection, id, true)
+        .await
+        .map_err(storage_error)?
+        .ok_or(CHANGED_PROFILE)?;
+    Ok(bind_profile_in(
+        connection, Some(encryption), requester, profile, DecisionUsage::ProcessReply { agent_id },
+    ).await?.map(|(binding, _)| binding))
 }
 
 pub(crate) async fn resolve_memory_duplicate_in(
@@ -1019,6 +1059,22 @@ async fn read_profile(
         .bind(code)
         .fetch_optional(connection)
         .await
+}
+
+// A human answer is independent of the optional low-cost memory slot.
+async fn read_process_reply_profile(
+    connection: &mut PgConnection,
+    id: i32,
+    lock: bool,
+) -> Result<Option<ProfileRow>, sqlx::Error> {
+    let suffix = if lock { " FOR SHARE" } else { "" };
+    sqlx::query_as(&format!(
+        "SELECT id, code, decision_llm_id, text_standard_llm_id,
+         text_standard_reasoning_effort, decision_fallback_policy FROM public.llm_profiles WHERE id=$1{suffix}"
+    ))
+    .bind(id)
+    .fetch_optional(connection)
+    .await
 }
 
 async fn read_work_dispatch_profile(

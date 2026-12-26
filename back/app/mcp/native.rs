@@ -64,7 +64,7 @@ pub(crate) use mail::{MailDispatch,mail_plan,is_mail_read,prepare_mail_processin
 pub(crate) use repository::invoke as display_repository;
 pub(crate) use recipient::is_peer;
 mod display;
-mod response;
+pub(crate) mod response;
 pub(crate) use delegation::invoke as delegate;
 pub(crate) use display::invoke as display_document;
 pub(crate) use response::invoke as respond_to_process;

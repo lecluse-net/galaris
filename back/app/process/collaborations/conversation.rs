@@ -104,7 +104,7 @@ pub(super) fn errors<'a, 'input: 'a>(
         );
         errors.push((
             key,
-            format!("BPMN Global Conversation {cid} cannot contain ConversationNodes or links"),
+            format!("Process Global Conversation {cid} cannot contain ConversationNodes or links"),
         ));
     }
     for (position, node) in nodes.into_iter().enumerate() {
@@ -131,12 +131,12 @@ pub(super) fn errors<'a, 'input: 'a>(
                 if !known {
                     report(
                         &[tag, value],
-                        format!("BPMN conversation {id} has an unknown {tag}: {value}"),
+                        format!("Process conversation {id} has an unknown {tag}: {value}"),
                     );
                 } else if repeated {
                     report(
                         &[tag, value],
-                        format!("BPMN conversation {id} repeats {tag}: {value}"),
+                        format!("Process conversation {id} repeats {tag}: {value}"),
                     );
                 }
             }
@@ -158,7 +158,7 @@ pub(super) fn errors<'a, 'input: 'a>(
                 report(
                     &["calledCollaborationRef", value],
                     format!(
-                        "BPMN conversation {id} has an invalid calledCollaborationRef: {value}"
+                        "Process conversation {id} has an invalid calledCollaborationRef: {value}"
                     ),
                 );
             }
@@ -174,7 +174,7 @@ pub(super) fn errors<'a, 'input: 'a>(
             key.extend(refs.iter().map(String::as_str));
             report(
                 &key,
-                format!("BPMN Call Conversation {id} cannot declare messageFlowRef"),
+                format!("Process Call Conversation {id} cannot declare messageFlowRef"),
             );
         }
         let mut mappings = children(node, &["participantAssociation"]).peekable();
@@ -185,7 +185,7 @@ pub(super) fn errors<'a, 'input: 'a>(
             report(
                 &["calledCollaborationRef"],
                 format!(
-                    "BPMN Call Conversation {id} requires calledCollaborationRef when it maps Participants"
+                    "Process Call Conversation {id} requires calledCollaborationRef when it maps Participants"
                 ),
             );
             continue;
@@ -205,7 +205,7 @@ pub(super) fn errors<'a, 'input: 'a>(
                     report(
                         &["innerParticipantRef", called, value],
                         format!(
-                            "BPMN Call Conversation {id} innerParticipantRef '{value}' must identify a Participant of the called Collaboration"
+                            "Process Call Conversation {id} innerParticipantRef '{value}' must identify a Participant of the called Collaboration"
                         ),
                     );
                 }
@@ -218,7 +218,7 @@ pub(super) fn errors<'a, 'input: 'a>(
                 report(
                     &["outerParticipantRef", value],
                     format!(
-                        "BPMN Call Conversation {id} outerParticipantRef '{value}' must identify a Participant referenced by the call"
+                        "Process Call Conversation {id} outerParticipantRef '{value}' must identify a Participant referenced by the call"
                     ),
                 );
             }
@@ -238,7 +238,7 @@ pub(super) fn errors<'a, 'input: 'a>(
         }
         if !valid || conversations != 1 {
             let key = [cid, "conversationLink", &id, refs[0], refs[1]].map(str::to_owned);
-            errors.push((key.into(),format!("BPMN conversation link {id} must connect one ConversationNode to a participant, activity or event")));
+            errors.push((key.into(),format!("Process conversation link {id} must connect one ConversationNode to a participant, activity or event")));
         }
     }
     Ok(errors)

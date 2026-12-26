@@ -104,7 +104,8 @@ pub(super) fn payload(plan: &Plan, key: &str, data: &Value) -> Option<Vec<u8>> {
     let inputs = plan.python_inputs(key, data)?;
     let (source, values) = if dataset {
         let dataset: Map<String, Value> = inputs.into_iter()
-            .map(|(name, mut value)| (name, value["value"].take())).collect();
+            .map(|(name, value)| Some((name, super::execution_plan::data::plain(&value)?)))
+            .collect::<Option<_>>()?;
         // Keep values in JSON. Only simple identifiers become local parameters.
         let mut parameters = String::from("dataset");
         let mut arguments = String::from("dataset");

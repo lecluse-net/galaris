@@ -104,7 +104,7 @@ pub(crate) async fn verify(
             .ok_or(DENIED)?;
         let args =
             json!({"reference":reference,"output":data,"typed_values":!meta["outputs"].is_null()});
-        super::reply::respond(tx, participant, None, args.as_object().ok_or(DENIED)?).await?;
+        super::reply::evaluate(tx, participant, super::reply::Mode::Receipt, args.as_object().ok_or(DENIED)?).await?;
     }
     Ok(())
 }

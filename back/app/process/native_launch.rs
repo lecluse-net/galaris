@@ -23,7 +23,24 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 mod access;
-pub(super) use access::{authorize_launch, check_plan, still_allowed, work_allowed};
+pub(super) use access::{authorize_launch, check_plan, check_requester, still_allowed, work_allowed};
+
+/// Only interactive, user-authorized launches can request human answers,
+/// execute calculations or delegate Work on the requester's behalf.
+pub(super) fn interactive(snapshot: &Value) -> bool {
+    snapshot["http_dispatch_runtime"] == "rust" || conversation(snapshot)
+}
+
+pub(super) fn conversation(snapshot: &Value) -> bool {
+    snapshot["http_dispatch_runtime"].is_null() && with_dossier(snapshot)
+}
+
+pub(super) fn with_dossier(snapshot: &Value) -> bool {
+    snapshot["mcp_dispatch_runtime"] == "rust"
+        && snapshot["native_dossier"].is_string()
+        && snapshot["native_participant"].is_i64()
+        && snapshot["native_work_requester"] == snapshot["native_participant"]
+}
 
 type Tx<'a> = Transaction<'a, Postgres>;
 const LAUNCH: &[&str] = &["PROCESS_LAUNCH", "PROCESS_ADMIN"];
@@ -160,6 +177,9 @@ async fn replay(
     } else {
         0
     };
+    // Admissions for this definition and launcher already share a transaction
+    // advisory lock. A replay returns the committed receipt without changing
+    // it. Taking the worker's row lock here would invert run -> identity.
     let prior:Option<Receipt>=sqlx::query_as(
         "SELECT id,status,engine_run_id,true AS deduplicated,launch_snapshot->>'start_event_id' AS start_event_id,
          coalesce(deleted_at IS NULL AND engine_code='galaris' AND requester_user_id=$3
@@ -173,7 +193,7 @@ async fn replay(
                  AND (launch_snapshot->>'http_retry_source') IS NOT DISTINCT FROM $7::text
                  AND (launch_snapshot#>>'{retry_checkpoint,revision}') IS NOT DISTINCT FROM $8::text
                  AND created_at>=clock_timestamp()-$6::integer*interval '1 second'))
-         ORDER BY created_at DESC,id DESC LIMIT 1 FOR SHARE"
+         ORDER BY created_at DESC,id DESC LIMIT 1"
     ).bind(agent).bind(definition).bind(user).bind(key).bind(fingerprint).bind(window)
         .bind(retry.map(|id|id.to_string())).bind(revision.map(|n|n.to_string()))
         .bind(assignments.map(sqlx::types::Json)).fetch_optional(&mut **tx).await?;
@@ -275,9 +295,8 @@ pub(super) async fn admit_in(
         .as_deref()
         .ok_or_else(|| invalid("Missing Process definition"))?;
     let unsupported = || invalid("Unsupported native Process plan");
-    let compiled =
+    let mut graph =
         super::bpmn_linear_compiler::compile_for_execution(xml).ok_or_else(unsupported)?;
-    let mut graph = serde_json::to_value(compiled).map_err(|_| unsupported())?;
     if let Some(roles) = assignments {
         for (role, requested) in roles {
             if requested != agent || !graph["nodes"].as_array().is_some_and(|nodes| {
@@ -302,7 +321,7 @@ pub(super) async fn admit_in(
     let plan = if checkpoint.is_some() {
         None
     } else {
-        Plan::from_frozen(&graph).or_else(|| Plan::launcher_tasks(&graph, agent))
+        Plan::for_requester(&graph, agent, actor.user.id)
     };
     if assignments.is_some() && !plan.as_ref().is_some_and(Plan::managed_tasks) {
         return Err(unsupported());

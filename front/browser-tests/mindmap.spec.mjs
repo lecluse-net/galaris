@@ -853,7 +853,7 @@ test('an embedded process scrolls independently and keeps its preview when selec
     { id: 'review', parent: 'root', title, body_html: `<blockquote class="galaris-link-card" data-resource-mode="embed"><p><a href="${uri}">${title}</a></p></blockquote>` },
   ] })
   await mount(page, 'app/document/mindmap/MindMapEditor.vue', { props: { modelValue } })
-  const diagram = page.getByRole('region', { name: 'BPMN process diagram' })
+  const diagram = page.getByRole('region', { name: 'Process diagram' })
   await expect(diagram).toBeVisible()
   const viewport = diagram.locator('.bpmn-scroll')
   await expect.poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)

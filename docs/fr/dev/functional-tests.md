@@ -4,6 +4,8 @@
 
 Ce catalogue conserve aussi des scénarios historiques. Les noms de tests sans lien décrivent des garanties à vérifier. Seule l’exécution des suites actuelles établit la couverture du serveur Rust.
 
+`make tests-process-journeys ARGS='--project=chromium'` rejoue les parcours de l’éditeur et du Chat avec une base jetable, des fournisseurs simulés et les calculs isolés. Le [protocole de test](process-qualification.md) indique comment isoler un parcours.
+
 `make tests-process-python` vérifie la création et le lancement HTTP d’un processus, le rejeu TLS, un résultat CPython typé et une décision Monty. Une sortie invalide ou une annulation confirmée ne doit activer aucun successeur. Voir le [profil Python](native-processes.md#python-capabilities).
 
 `make tests ARGS=telegram` vérifie la réception avec une API Bot simulée et

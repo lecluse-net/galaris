@@ -7,10 +7,12 @@
         <q-item-section><ProjectResourceCard  :task-id="item.id" :project="item.project" /></q-item-section>
       </q-item>
     </q-list>
-    <div v-if="loading && !previews.length" class="resource-preview-loading" aria-live="polite">
-      <q-skeleton type="rect" height="86px" animation="fade" />
-    </div>
-    <div v-else-if="previews.length" class="resource-preview-list resource-preview-grid">
+    <div
+      v-if="loading || previews.length"
+      :class="previews.length ? 'resource-preview-list resource-preview-grid' : 'resource-preview-loading'"
+      :aria-live="previews.length ? undefined : 'polite'"
+    >
+      <q-skeleton v-if="!previews.length" type="rect" height="88px" animation="fade" />
       <ResourcePreviewBlock
         v-for="preview in previews"
         :key="preview.uri"
@@ -948,7 +950,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .resource-preview-container { min-height: 1px; }
-.resource-preview-loading,.resource-preview-list { margin-top: 8px; }
+/* Keep the first card's space (86px visual plus borders) during the handoff. */
+.resource-preview-loading,.resource-preview-list { margin-top: 8px; min-height: 88px; }
 .resource-preview-video-frame { position: relative; width: 1280px; height: 720px; overflow: hidden; background: #000; }
 .resource-preview-video-frame.resource-preview-content--fit { width: 100vw; height: var(--galaris-preview-height, 100dvh); min-height: var(--galaris-preview-height, 100dvh); }
 .resource-preview-video-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }

@@ -98,7 +98,7 @@ impl Changes {
         for (range, replacement) in self.edits {
             output.push_str(
                 xml.get(position..range.start)
-                    .ok_or_else(|| invalid("Overlapping BPMN edits"))?,
+                    .ok_or_else(|| invalid("Overlapping process edits"))?,
             );
             output.push_str(&replacement);
             position = range.end;
@@ -106,7 +106,7 @@ impl Changes {
         output.push_str(&xml[position..]);
         if output.len() > 2_000_000 {
             return Err(invalid(
-                "BPMN exceeds the XML limit or contains forbidden entities",
+                "The process XML exceeds the size limit or contains forbidden entities",
             ));
         }
         Ok(output)

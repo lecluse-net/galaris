@@ -37,9 +37,8 @@ impl Question {
      AND w.attempt_count<=3 AND (r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
           OR r.launch_snapshot->>'http_dispatch_runtime'='rust') FOR SHARE OF n,a,r,w")
      .bind(activity.node).bind(work).bind(user).bind(agent).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
-        let task = graph["nodes"]
-            .as_array()
-            .and_then(|nodes| nodes.iter().find(|n| n["id"] == key))
+        let task = crate::app::process::execution_plan::iteration::activity(&graph, &key)
+            .filter(|node| node["kind"] == "task")
             .ok_or(DENIED)?;
         let title = task["title"]
             .as_str()

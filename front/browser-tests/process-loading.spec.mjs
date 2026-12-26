@@ -86,6 +86,33 @@ for (const width of [1440, 390]) {
   })
 }
 
+for (const width of [1440, 390]) {
+  test(`a filter result arriving during a click preserves the requested process at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    await fixtures(page)
+    await catalogueRoute(page, [{ ...secondProcess(), label: 'Earlier selection' }, catalogueItems()[0]])
+    await mount(page, 'app/process/pages/index.vue', { privileges: ['PROCESS_READ', 'PROCESS_ADMIN'] })
+    const expand = page.getByLabel('Runs: Synthetic process', { exact: true })
+    const removed = page.getByLabel('Runs: Earlier selection', { exact: true })
+    await expect(removed).toBeVisible()
+    await expand.hover()
+    const filtered = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/processes/catalogue' && url.searchParams.get('search') === 'Synthetic process'
+    })
+    await page.getByPlaceholder('Filter processes…').fill('Synthetic process')
+    await page.mouse.down()
+    try {
+      await (await filtered).finished()
+      // Let the browser paint the response while the button is still held.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    } finally { await page.mouse.up() }
+    await expect(removed).toHaveCount(0)
+    await expect(expand).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByLabel('Show details: Synthetic execution', { exact: true })).toBeVisible()
+  })
+}
+
 test('catalogue filters ignore late responses and allow retry after a failure', async ({ page }) => {
   await fixtures(page)
   let delayed, failed = true
