@@ -106,14 +106,33 @@ async fn postgres_chat_deep_controls_replay_and_stop_with_current_room_authority
             .status(),
         StatusCode::FORBIDDEN
     );
+    // A user answering an approval holds their account before reading the
+    // room. A concurrent refresh must leave that room available to them.
+    let mut reviewer = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+        .bind(owner)
+        .fetch_one(&mut *reviewer)
+        .await
+        .unwrap();
+    let refreshing = read_room().send();
+    tokio::pin!(refreshing);
+    loop {
+        tokio::select! {
+            response = &mut refreshing => panic!("Expected an account lock wait, got {response:?}"),
+            waiting = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM pg_locks WHERE relation='users'::regclass
+                    AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))"
+            ).fetch_one(&mut *reviewer) => if waiting.unwrap() { break },
+        }
+    }
+    sqlx::query("SELECT id FROM messenger_rooms WHERE id=$1 FOR SHARE SKIP LOCKED")
+        .bind(room_id)
+        .fetch_one(&mut *reviewer)
+        .await
+        .unwrap();
+    reviewer.rollback().await.unwrap();
     assert_eq!(
-        read_room()
-            .send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap(),
+        refreshing.await.unwrap().json::<Value>().await.unwrap(),
         json!({"enabled":false, "submissions":[]})
     );
     sqlx::query("INSERT INTO public.deep_room_modes (room_id, enabled) VALUES ($1, true)")

@@ -197,36 +197,36 @@ pub(crate) async fn authorize_round(
     check_round(transaction, claim, None).await
 }
 
-/// Lock the room before taking shared locks on the round or session. A
-/// later lock upgrade can deadlock another tool check, while SKIP LOCKED
-/// alone mistakes an ordinary Chat reader for a revoked grant.
+/// Chat readers lock the user before the room. Keep that order here too.
+/// Otherwise a queued account writer can block the later dialogue check
+/// behind a reader that is itself waiting for this room. The room still
+/// precedes the round or session to avoid a lock upgrade during tool use.
 pub(crate) async fn lock_directory_room(
     tx: &mut Transaction<'_, Postgres>,
     origin: InferenceOrigin,
 ) -> Result<(), InferenceError> {
-    let (query, id) = match origin {
-        InferenceOrigin::Conversation { round_id } => (
-            "SELECT room.id FROM public.messenger_rooms room
-             JOIN public.conversation_rounds r ON r.room_id=room.id
-             WHERE r.id=$1 AND room.kind='direct' AND room.deleted_at IS NULL
-             FOR UPDATE OF room",
-            round_id,
-        ),
-        InferenceOrigin::Deep { session_id, .. } => (
-            "SELECT room.id FROM public.messenger_rooms room
-             JOIN public.deep_sessions s ON s.room_id=room.id
-             WHERE s.id=$1 AND room.kind='direct' AND room.deleted_at IS NULL
-             FOR UPDATE OF room",
-            session_id,
-        ),
+    let (table, id) = match origin {
+        InferenceOrigin::Conversation { round_id } => ("conversation_rounds", round_id),
+        InferenceOrigin::Deep { session_id, .. } => ("deep_sessions", session_id),
         _ => return Err(InferenceError::Forbidden),
     };
-    // Missing or non-direct rooms still go through normal origin checks.
-    sqlx::query(query)
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|_| InferenceError::Storage)?;
+    // Materialize the optional requester before locking the room. This
+    // only orders locks. Origin, membership and dialogue checks still run.
+    sqlx::query(&format!(
+        "WITH origin AS MATERIALIZED (
+             SELECT r.room_id, (SELECT u.id FROM public.users u
+                 WHERE u.id=r.requester_user_id FOR SHARE) AS requester
+             FROM public.{table} r WHERE r.id=$1
+         )
+         SELECT room.id, origin.requester FROM public.messenger_rooms room
+         JOIN origin ON origin.room_id=room.id
+         WHERE room.kind='direct' AND room.deleted_at IS NULL
+         FOR UPDATE OF room"
+    ))
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
     Ok(())
 }
 

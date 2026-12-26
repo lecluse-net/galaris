@@ -24,7 +24,7 @@ mod document_ports;
 #[path = "bpmn_legacy_human.rs"]
 mod human;
 #[path = "bpmn_legacy_timers.rs"]
-mod timers;
+pub(super) mod timers;
 pub(super) mod complex_error;
 pub(super) mod timer_cycle;
 #[path = "bpmn_legacy_variables.rs"]

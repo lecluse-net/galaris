@@ -13,6 +13,50 @@ const BPMN: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/
  <sequenceFlow id="Next" sourceRef="Start" targetRef="End"/>
  </process></definitions>"#;
 
+// A document thumbnail can hold the requester while Chat also reads the
+// room. The process inference must leave the room free until it has the user.
+async fn requester_before_room(
+    pool: &sqlx::PgPool,
+    room: Uuid,
+    user: i32,
+    round_id: Uuid,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::app::{
+        conversation::inference::lock_directory_room, harness::contracts::InferenceOrigin,
+    };
+
+    let mut thumbnail = pool.begin().await?;
+    let mut admission = pool.begin().await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *admission)
+        .await?;
+    sqlx::query("SELECT id FROM public.users WHERE id=$1 FOR UPDATE")
+        .bind(user)
+        .fetch_one(&mut *thumbnail)
+        .await?;
+    let locking = lock_directory_room(&mut admission, InferenceOrigin::Conversation { round_id });
+    tokio::pin!(locking);
+    tokio::select! {
+        result = &mut locking => panic!("Expected to wait for the requester, got {result:?}"),
+        blocked = wait_for_lock(&mut thumbnail, pid) => blocked?,
+    }
+    let read_room = "SELECT id FROM public.messenger_rooms WHERE id=$1 FOR SHARE SKIP LOCKED";
+    sqlx::query(read_room)
+        .bind(room)
+        .fetch_one(&mut *thumbnail)
+        .await?;
+    thumbnail.rollback().await?;
+    locking.await.unwrap();
+    assert!(
+        sqlx::query(read_room)
+            .bind(room)
+            .fetch_optional(pool)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
 async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
@@ -110,6 +154,9 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
    &json!({"client_message_id":Uuid::new_v4(),"text":"Launch the local process once with amount 17.","expected_deep":false})).await;
         assert_eq!(status, StatusCode::CREATED, "{result:?}");
         let (round, id) = queued(&pool, room).await;
+        if enabled {
+            requester_before_room(&pool, room, user, round).await?;
+        }
         // The parent no longer executes a nested inference on its own stack.
         // Start the queue after admission so the round cannot finish before queued().
         let stop = shutdown.child_token();

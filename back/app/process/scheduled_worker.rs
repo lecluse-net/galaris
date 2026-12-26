@@ -236,9 +236,11 @@ async fn advance(
     } else if let Some(schedule) = super::bpmn_linear_compiler::timer_cycle::parse(graph) {
         if node.node_key == schedule.scope {
             match timer_cycle::advance(db, run.id, node, &schedule, native, &mut context).await? {
-                timer_cycle::Progress::Sleep(delay) => return Ok(Next::After(delay)),
+                timer_cycle::Progress::Wait(next) => return Ok(next),
                 timer_cycle::Progress::Done(order) => next_order = order,
-                timer_cycle::Progress::Invalid => return fail(db, run.id, "invalid_timer_frontier").await,
+                timer_cycle::Progress::Invalid => {
+                    return fail(db, run.id, "invalid_timer_frontier").await;
+                }
             }
         }
         timer_cycle::continuation(graph, &node.node_key, &schedule)
@@ -292,10 +294,27 @@ async fn advance(
         && (node.node_key == handler || node.node_key == target)
     {
         transition = Some(if node.node_key == handler {
-            Transition::Follow { target, flow, decision: None }
+            Transition::Follow {
+                target,
+                flow,
+                decision: None,
+            }
         } else {
-            Transition::Finish { values: Default::default(), names: &[] }
+            Transition::Finish {
+                values: Default::default(),
+                names: &[],
+            }
         });
+    } else if let Some((config, next)) = plan.timer(&node.node_key) {
+        match timer_cycle::single(db, run.id, node, config, &run.data, native, &mut context).await?
+        {
+            timer_cycle::Progress::Wait(next) => return Ok(next),
+            timer_cycle::Progress::Done(order) => next_order = order,
+            timer_cycle::Progress::Invalid => {
+                return fail(db, run.id, "invalid_timer_deadline").await;
+            }
+        }
+        transition = Some(next);
     } else if let Some((name, variable, next)) = plan.named_wait(&node.node_key) {
         let Some(pending) = wait::pending(node, name, &run.data[variable]) else {
             return fail(db, run.id, "invalid_event_correlation").await;
@@ -712,7 +731,8 @@ async fn fail(db: &mut PgConnection, run: Uuid, code: &str) -> Result<Next, sqlx
                             WHEN $2='remote_python_stop_unconfirmed' THEN 'The Python runner did not confirm sandbox removal'
                             WHEN $2 IN ('remote_python_unavailable','invalid_python_inputs','isolated_code_failed',
                                         'invalid_python_invocation') THEN 'The isolated Python activity could not complete'
-                            ELSE 'The durable BPMN marking is invalid' END,
+                            WHEN $2='invalid_timer_deadline' THEN 'The process timer has no valid deadline'
+                            ELSE 'The saved process execution state is invalid' END,
          engine_metadata=jsonb_set(engine_metadata,'{native}',
              ((engine_metadata->'native')-'lease'-'lease_until'-'step_pending'-'wait_refresh_at')||'{\"status\":\"error\"}')
          WHERE id=$1",

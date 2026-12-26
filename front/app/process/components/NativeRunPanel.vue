@@ -136,7 +136,7 @@ import ProcessInputEditor from './ProcessInputEditor.vue'
 import NativeActivityDetails from './NativeActivityDetails.vue'
 import ProcessRunReference from './ProcessRunReference.vue'
 import { nodeKindLabelKey, scopedProcessActors } from '../graphEditing'
-import { nativeProcessService as service, type NativeRun, type NativeMetrics, type NativeChildren, type NodeOccurrence, type NodeExecutionDetail, type NodeOccurrencePage, type RunActivity, type ProcessVariableChange } from '../services/nativeProcessService'
+import { nativeProcessService as service, type NativeRun, type NativeMetrics, type NativeChildren, type NodeOccurrence, type NodeExecutionDetail, type NodeOccurrencePage, type RunActivity, type ProcessVariableChange, type SavedInputs } from '../services/nativeProcessService'
 const props = defineProps<{ runId: string; embedded?: boolean; summaryInHeader?: boolean; agentId?: number | null }>()
 const emit = defineEmits<{ loaded: [run: NativeRun]; metricsLoaded: [metrics: NativeMetrics] }>()
 const { t, locale } = useI18n()
@@ -163,7 +163,16 @@ const canControl = computed(() => Boolean(run.value?.can_control) && (privileges
 const editingInput = ref<string | null>(null)
 const editingVariable = computed(() => canControl.value && run.value?.operational?.input_preparation
   ? run.value.graph?.variables?.find(variable => variable.name === editingInput.value) : undefined)
-async function inputSaved(): Promise<void> { editingInput.value = null; await refresh() }
+async function inputSaved(saved: SavedInputs): Promise<void> {
+  if (!run.value || saved.id !== run.value.id) return
+  // The next editor can open before the run refresh returns. Keep its values
+  // and revision together and preserve any newer update from another client.
+  if (saved.revision > run.value.data_revision) {
+    run.value = { ...run.value, data: saved.data, data_revision: saved.revision }
+  }
+  editingInput.value = null
+  await refresh()
+}
 async function startPrepared(): Promise<void> {
   if (!run.value || mutating.value) return
   const token = generation, id = props.runId, revision = run.value.data_revision
@@ -208,12 +217,13 @@ function message(value: unknown): string { return value instanceof Error ? value
 function refresh(): Promise<void> { return monitor.refresh() }
 async function readRun(): Promise<void> {
   clearTimeout(eventTimer); eventTimer = undefined
-  const token = generation, id = props.runId
+  const token = generation, id = props.runId, snapshot = run.value
   loading.value = true
   void refreshMetrics()
   try {
     const next = await service.run(id, pagination.value.page, pagination.value.rowsPerPage, run.value?.event_cursor ?? 0, props.agentId)
-    if (token !== generation || id !== props.runId) return
+    // Saving inputs during this read has already queued the next refresh.
+    if (token !== generation || id !== props.runId || snapshot !== run.value) return
     run.value = next; pagination.value.rowsNumber = next.total
     emit('loaded', next)
     error.value = ''

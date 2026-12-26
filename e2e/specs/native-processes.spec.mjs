@@ -3,7 +3,8 @@ import { startProvider } from '../load/provider.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
 import { selectOption } from '../select-option.mjs'
-import { humanRequestRoom, test, expect } from '../progressive-chat.mjs'
+import { humanRequestRoom, publishedFiles, test, expect } from '../progressive-chat.mjs'
+import { collectExpense } from '../process-chat.mjs'
 import { readFile } from 'node:fs/promises'
 
 test.beforeEach(async ({ page }) => {
@@ -1165,7 +1166,7 @@ test('the BPMN editor saves an additional start and launching it runs only its p
   expect(run.nodes.map(node => node.node_key)).toEqual([start.id, 'review', 'closed'])
 })
 
-test('direct process calls select a compatible child and detect later changes on validation', async ({ page, request }) => {
+test('direct process calls select a compatible child and detect later changes on validation', { tag: '@process-journey' }, async ({ page, request }) => {
   const fixture = await seedAccount()
   const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
   const definitions = '/api/processes/internal/definitions'
@@ -2585,9 +2586,7 @@ test(fileOnly ? 'a file-only chat reply completes its pending process with the o
   if (fileOnly) {
     await page.locator('.composer-shell input[type=file]').setInputFiles({ name: 'synthetic-review.txt', mimeType: 'text/plain',
       buffer: Buffer.from('Entirely synthetic process review attachment.') })
-    const upload = page.waitForResponse(response => response.request().method() === 'POST'
-      && response.url().endsWith(`/api/chat/rooms/${requestRoom}/attachments`))
-    const uri = upload.then(response => response.json()).then(message => message.files[0].uri)
+    const uri = publishedFiles(page, requestRoom).then(files => files[0].uri)
     progressiveChat.reviewProcess(uri, 'report', report => ({ report }))
   } else {
     const refusal = 'Je refuse ce cas, sans commentaire supplémentaire.'
@@ -2869,12 +2868,15 @@ test('an activity inserted from a handle waits for its human and resumes after o
   expect(run.nodes.find(node => node.node_key.startsWith('task_')).output).toEqual({ text: 'Approved synthetic note' })
 })
 
-test('FOR and WHILE hand their updated total to the first matching CASE without leaking the item', { tag: '@process-journey' }, async ({ page, request }) => {
-  const errors = collectPageErrors(page)
-  const fixture = await seedAccount()
-  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
+const counter = value => ({ type: 'int', value })
+const throughChoice = [
+  'start', 'sum', 'add_item_start', 'add_item', 'add_item_end', 'sum', 'add_item_start', 'add_item', 'add_item_end',
+  'sum', 'finish', 'increment_start', 'increment', 'increment_end', 'finish', 'increment_start', 'increment',
+  'increment_end', 'finish', 'choice',
+]
+
+function totalGraph(inputs, match) {
   const format = { schema_version: 'galaris.bpmn/v2', token_semantics: 'bpmn' }
-  const counter = value => ({ type: 'int', value })
   const body = (id, inputs, expression) => ({ ...format,
     nodes: [
       { id: id + '_start', kind: 'start' },
@@ -2887,19 +2889,19 @@ test('FOR and WHILE hand their updated total to the first matching CASE without 
       { id: id + '_out', source: id, target: id + '_end' },
     ],
   })
-  const graph = { ...format, variables: [
+  return { ...format, variables: [
     { name: 'lines', type: 'array', nullable: false, default: { type: 'array', value: [counter(2), counter(3)] } },
     { name: 'current', type: 'int', nullable: false },
     { name: 'total', type: 'int', nullable: false, default: counter(0) },
   ], nodes: [
-    { id: 'start', kind: 'start', inputs: ['lines', 'total'] },
+    { id: 'start', kind: 'start', inputs: [...inputs, 'lines', 'total'] },
     { id: 'sum', kind: 'for', inputs: ['lines'], config: { items: 'input.lines', item_variable: 'current' },
       body: body('add_item', ['total', 'current'], 'current') },
     { id: 'finish', kind: 'while', inputs: ['total'], config: { condition: 'input.total < 7' },
       body: body('increment', ['total'], '1') },
     { id: 'choice', kind: 'if', inputs: ['total'], config: { case_when: ['exact', 'positive'] },
       exclusive_gateway: { default_flow: 'fallback' } },
-    { id: 'approved', kind: 'end', outputs: ['total'] },
+    match,
     { id: 'unexpected', kind: 'end' },
   ], flows: [
     { id: 'first', source: 'start', target: 'sum' },
@@ -2907,8 +2909,15 @@ test('FOR and WHILE hand their updated total to the first matching CASE without 
     { id: 'third', source: 'finish', target: 'choice' },
     { id: 'positive', source: 'choice', target: 'unexpected', condition: 'input.total > 0' },
     { id: 'fallback', source: 'choice', target: 'unexpected' },
-    { id: 'exact', source: 'choice', target: 'approved', condition: 'input.total == 7' },
+    { id: 'exact', source: 'choice', target: match.id, condition: 'input.total == 7' },
   ] }
+}
+
+test('FOR and WHILE hand their updated total to the first matching CASE without leaking the item', { tag: '@process-journey' }, async ({ page, request }) => {
+  const errors = collectPageErrors(page)
+  const fixture = await seedAccount()
+  const headers = { Authorization: `Bearer ${(await processSession(page, fixture)).access_token}` }
+  const graph = totalGraph([], { id: 'approved', kind: 'end', outputs: ['total'] })
   const created = await request.post('/api/processes/internal/definitions', { headers, data: {
     agent_id: fixture.agent_id, title: 'Synthetic stepped total', owner: 'user', graph,
   } })
@@ -2923,15 +2932,80 @@ test('FOR and WHILE hand their updated total to the first matching CASE without 
   await expect.poll(async () => (await inspect()).status, { timeout: 30_000 }).not.toMatch(/^(pending|queued|running|waiting)$/)
   const run = await inspect()
   expect(run.status, JSON.stringify(run.nodes.map(n => [n.node_key, n.status, n.error_code]))).toBe('success')
-  expect(run.nodes.map(n => n.node_key)).toEqual([
-    'start', 'sum', 'add_item_start', 'add_item', 'add_item_end', 'sum', 'add_item_start', 'add_item', 'add_item_end',
-    'sum', 'finish', 'increment_start', 'increment', 'increment_end', 'finish', 'increment_start', 'increment',
-    'increment_end', 'finish', 'choice', 'approved',
-  ])
+  expect(run.nodes.map(n => n.node_key)).toEqual([...throughChoice, 'approved'])
   expect(run.output).toEqual({ total: counter(7) })
   expect(run.data).not.toHaveProperty('current')
   await page.goto(`/process/internal/run/${run_id}`)
   await expect(page.getByRole('region', { name: /^(Process diagram|Diagramme du processus)$/ })).toBeVisible()
+  await errors.settle()
+  expect(errors()).toEqual([])
+})
+
+test('one invoice goes from Chat through document search, correction, loops and human review to the agent result', { tag: '@process-journey' }, async ({ page, request, progressiveChat }) => {
+  const approval = 'Synthetic expense approval'
+  const graph = totalGraph(['amount', 'day', 'policy', 'invoice', 'note'], {
+    id: 'review', kind: 'human_task', title: approval, inputs: ['total'], outputs: ['accepted'],
+    config: { actor: '_conversation_participant', prompt: 'Do you approve this synthetic expense?' },
+  })
+  graph.variables.push({ name: 'accepted', type: 'bool', nullable: false })
+  graph.nodes.push(
+    { id: 'confirm', kind: 'if', inputs: ['accepted'], config: { mode: 'code', code: 'return accepted' } },
+    { id: 'update', kind: 'task', title: 'Update the amount', inputs: ['total', 'amount'], outputs: ['amount'],
+      config: { actor: '_launching_agent', prompt: 'Add the total to amount.' } },
+    { id: 'done', kind: 'end', outputs: ['amount', 'total', 'accepted', 'invoice', 'policy', 'day', 'note'] },
+  )
+  graph.flows.push(
+    { id: 'route', source: 'review', target: 'confirm' },
+    { id: 'yes', source: 'confirm', target: 'update', condition: 'decision' },
+    { id: 'no', source: 'confirm', target: 'unexpected' },
+    { id: 'return_result', source: 'update', target: 'done' },
+  )
+  const { headers, room, agent, runs, inspect, send, completion, errors, id, policy, title, invoice } =
+    await collectExpense({ page, request, progressiveChat }, {
+      graph, correctInPanel: true,
+      replies: [
+        () => ({ tool: 'process_pending', args: {} }),
+        ({ receipt }) => ({ tool: 'process_respond', args: {
+          reference: receipt().items[0].reference, output: { accepted: true },
+        } }),
+        ({ last }) => {
+          expect(last.content).toContain('human_message')
+          expect(last.content).toContain('je valide le dossier de dépenses')
+          return { decision: true }
+        },
+        ({ receipt }) => {
+          expect(receipt().completed).toBe(true)
+          return 'Réponse enregistrée.'
+        },
+      ],
+      activities: [
+        content => {
+          expect(content).toContain('"total":{"type":"int","value":7}')
+          return { tool: 'process_activity_complete', args: { output: { amount: 7 } } }
+        },
+        content => {
+          expect(JSON.parse(content.find(item => item.type === 'tool_result').content[0].text)).toEqual({ accepted: true })
+          return 'Completed.'
+        },
+      ],
+    })
+  const target = await humanRequestRoom(request, { agent_id: agent }, headers, approval)
+  await page.goto(`/chat?room=${target}`)
+  await expect(page.locator('.message-timeline')).toContainText('Do you approve')
+  await send('Oui, je valide le dossier de dépenses.', 'Réponse enregistrée.')
+  await expect.poll(async () => (await inspect(id)).status, { timeout: 30_000 }).toMatch(/^(success|error)$/)
+  const run = await inspect(id)
+  expect(run.status, run.error_code).toBe('success')
+  expect(run.nodes.map(node => node.node_key)).toEqual([...throughChoice, 'review', 'confirm', 'update', 'done'])
+  expect(run.data).not.toHaveProperty('current')
+  expect(run.output).toEqual({
+    total: counter(7), accepted: { type: 'bool', value: true }, amount: counter(7),
+    day: { type: 'date', value: '2026-02-28' }, note: { type: 'string', value: null },
+    policy: { type: 'Document', value: policy }, invoice: { type: 'File', value: invoice },
+  })
+  await page.goto(`/chat?room=${room}`)
+  await completion(id, [{ name: title, uri: policy }, { name: 'invoice.txt', uri: invoice }])
+  expect((await runs()).map(row => row.id)).toEqual([id])
   await errors.settle()
   expect(errors()).toEqual([])
 })
@@ -3040,3 +3114,127 @@ for (const kind of ['for', 'while']) {
     expect(errors()).toEqual([])
   })
 }
+
+test('a saved event wait consumes a matching delivery once then resumes after its timer', { tag: '@process-journey' }, async ({ page, request }) => {
+  const account = await seedAccount()
+  const headers = { Authorization: `Bearer ${(await processSession(page, account)).access_token}` }
+  const api = '/api/processes/internal'
+  const graph = {
+    schema_version: 'galaris.bpmn/v2', variables: [{ name: 'order', type: 'string', nullable: false }],
+    nodes: [
+      { id: 'start', kind: 'start', inputs: ['order'] },
+      { id: 'accept', kind: 'event_wait', title: 'Accept delivery', inputs: ['order'],
+        config: { actor: '_launching_agent', event_name: 'order.delivered', correlation_variable: 'order' } },
+      { id: 'delay', kind: 'timer', title: 'Check later', config: { actor: '_launching_agent', delay_seconds: 1 } },
+      { id: 'finish', kind: 'end', outputs: ['order'] },
+    ],
+    flows: [
+      { id: 'first', source: 'start', target: 'accept' },
+      { id: 'second', source: 'accept', target: 'delay' },
+      { id: 'third', source: 'delay', target: 'finish' },
+    ],
+  }
+  const saved = await request.post(`${api}/definitions`, { headers, data: {
+    agent_id: account.agent_id, title: 'Synthetic delivery', owner: 'user', graph,
+  } })
+  expect(saved.ok(), await saved.text()).toBeTruthy()
+  const { code } = await saved.json()
+  const path = `${api}/definitions/${code}`
+  await page.goto(`/process/internal/${code}`)
+  await expect(page.getByRole('button', { name: 'Accept delivery · accept', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Check later · delay', exact: true })).toBeVisible()
+  const saving = page.waitForResponse(response => response.url().endsWith(path) && response.request().method() === 'PUT')
+  await saveDiagram(page)
+  const updated = await saving
+  expect(updated.ok(), await updated.text()).toBeTruthy()
+  const { graph: edited } = await updated.json()
+  expect(edited.nodes.find(node => node.id === 'accept').config).toMatchObject({
+    event_name: 'order.delivered', correlation_variable: 'order',
+  })
+  expect(edited.nodes.find(node => node.id === 'delay').config).toMatchObject({ delay_seconds: 1 })
+  const input = { order: { type: 'string', value: 'order-1' } }
+  const started = await request.post(path + '/runs', { headers, data: { agent_id: account.agent_id, input } })
+  expect(started.ok(), await started.text()).toBeTruthy()
+  const { run_id } = await started.json()
+  const endpoint = `${api}/runs/${run_id}`
+  const inspect = async () => (await request.get(endpoint, { headers })).json()
+  await expect.poll(async () => (await inspect()).node_statuses.accept).toBe('waiting')
+  const deliver = (correlation, event_id = run_id) => request.post(endpoint + '/events', { headers, data: {
+    name: 'order.delivered', correlation, event_id,
+  } })
+  expect((await deliver('other-order')).status()).toBe(422)
+  const receipts = await Promise.all([deliver('order-1'), deliver('order-1')])
+  for (const response of receipts) expect(response.ok(), await response.text()).toBeTruthy()
+  expect(await receipts[0].json()).toEqual(await receipts[1].json())
+  await expect.poll(async () => (await inspect()).status).toBe('success')
+  const result = await inspect()
+  expect(result.nodes.map(node => node.node_key)).toEqual(['start', 'accept', 'delay', 'finish'])
+  expect(result.output).toEqual(input)
+  expect((await deliver('order-1', '24800a1f-6a91-4312-a6a2-838fd2cc8603')).status()).toBe(422)
+})
+
+test('a saved IF and CASE follow each decision model answer exactly once', { tag: '@process-journey' }, async ({ page, request, progressiveChat }) => {
+  const errors = collectPageErrors(page)
+  const account = await progressiveChat.seedReview()
+  const headers = { Authorization: 'Bearer ' + (await processSession(page, account)).access_token }
+  const llm_profile = { model_field: 'decision_llm_id', profile_id: account.decisionProfileId }
+  const config = prompt => ({ mode: 'ai', ai_mode: 'llm', llm_profile, prompt })
+  const graph = {
+    schema_version: 'galaris.bpmn/v2', variables: [{ name: 'amount', type: 'int', nullable: false }],
+    nodes: [
+      { id: 'start', kind: 'start', inputs: ['amount'] },
+      { id: 'gate', kind: 'if', inputs: ['amount'], title: 'Positive value', config: config('Is the amount positive?') },
+      { id: 'choice', kind: 'if', inputs: ['amount'], title: 'Pick a category',
+        config: { ...config('Which category applies?'), case_when: ['medium', 'large'] },
+        exclusive_gateway: { default_flow: 'fallback' } },
+      ...['negative', 'standard', 'premium', 'other'].map(id => ({ id, kind: 'end', outputs: ['amount'] })),
+    ],
+    flows: [
+      { id: 'first', source: 'start', target: 'gate' },
+      { id: 'yes', source: 'gate', target: 'choice', condition: 'decision' },
+      { id: 'no', source: 'gate', target: 'negative' },
+      { id: 'large', source: 'choice', target: 'premium', condition: 'Above twenty' },
+      { id: 'fallback', source: 'choice', target: 'other' },
+      { id: 'medium', source: 'choice', target: 'standard', condition: 'Between ten and twenty' },
+    ],
+  }
+  const base = '/api/processes/internal/definitions'
+  const created = await request.post(base, { headers, data: {
+    agent_id: account.agent_id, title: 'Synthetic decision thresholds', owner: 'user', graph,
+  } })
+  expect(created.ok(), await created.text()).toBeTruthy()
+  const { code } = await created.json()
+  const path = base + '/' + code
+  await page.goto('/process/internal/' + code)
+  await expect(page.getByRole('button', { name: 'Positive value · gate', exact: true })).toBeVisible()
+  const saving = page.waitForResponse(item => item.request().method() === 'PUT' && item.url().endsWith(path))
+  await saveDiagram(page)
+  const saved = await saving
+  expect(saved.ok(), await saved.text()).toBeTruthy()
+  const cases = [
+    [-1, ['false'], 'negative'],
+    [12, ['true', 'case_medium'], 'standard'],
+    [32, ['true', 'case_large'], 'premium'],
+    [2, ['true', 'otherwise'], 'other'],
+  ]
+  progressiveChat.processSteps(cases.flatMap(([amount, answers]) => answers.map((answer, index) => ({ state, criteria }) => {
+    const contract = JSON.parse(state.split('Process activity contract (JSON):\n').at(-1))
+    expect(contract.input_variables[0].typed_value).toEqual({ type: 'int', value: amount })
+    expect(Object.keys(criteria).sort()).toEqual(index === 0 ? ['false', 'true'] : ['case_large', 'case_medium', 'otherwise'])
+    return answer
+  })))
+  for (const [amount, answers, finish] of cases) {
+    const input = { amount: { type: 'int', value: amount } }
+    const start = await request.post(path + '/runs', { headers, data: { agent_id: account.agent_id, input } })
+    expect(start.ok(), await start.text()).toBeTruthy()
+    const { run_id } = await start.json()
+    const inspect = async () => (await request.get('/api/processes/internal/runs/' + run_id, { headers })).json()
+    await expect.poll(async () => (await inspect()).status).toBe('success')
+    const run = await inspect()
+    expect(run.nodes.map(node => node.node_key)).toEqual(answers.length === 1
+      ? ['start', 'gate', finish] : ['start', 'gate', 'choice', finish])
+    expect(run.output).toEqual(input)
+  }
+  await errors.settle()
+  expect(errors()).toEqual([])
+})

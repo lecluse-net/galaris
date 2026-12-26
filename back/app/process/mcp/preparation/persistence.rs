@@ -43,7 +43,7 @@ pub(super) struct Observed {
     pub(super) run: Uuid,
     pub(super) revision: i32,
     pub(super) input: Value,
-    pub(super) issues: Value,
+    pub(super) preparation: Value,
     pub(super) sources: Value,
     pub(super) definition_revision: Value,
 }
@@ -64,7 +64,7 @@ pub(super) async fn observe(
     let run = serde_json::from_value::<Uuid>(prior["run_id"].clone()).map_err(|_| DENIED)?;
     let row = sqlx::query_as::<_, Observed>(
         "SELECT id AS run, data_revision AS revision, input,
-                coalesce(engine_metadata#>'{input_preparation,issues}','{}'::jsonb) AS issues,
+                engine_metadata->'input_preparation' AS preparation,
                 coalesce(launch_snapshot->'input_sources','{}'::jsonb) AS sources,
                 launch_snapshot#>'{definition,revision}' AS definition_revision
            FROM public.process_runs

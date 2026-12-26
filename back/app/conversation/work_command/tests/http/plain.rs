@@ -140,7 +140,9 @@ async fn serve_journey(journey: Journey) {
     );
     let inherited = matches!(journey, Journey::Codex(scenario) if scenario.work_quota());
     let exercise = crate::app::llm::fixture_catalog::with_catalog_slot(
-        &pool, "anthropic-api", exercise_journey(pool.clone(), journey),
+        &pool,
+        "anthropic-api",
+        Box::pin(exercise_journey(pool.clone(), journey)),
     );
     if inherited {
         codex::with_global_profiles(&pool, exercise).await;

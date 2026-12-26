@@ -6,6 +6,16 @@ import { replyMessages, replyModelMetadata } from './agent/messages.mjs'
 
 export { expect }
 
+// Files already saved to a private draft are sent as keys on the message.
+// Files still being saved travel in the multipart publication instead.
+export async function publishedFiles(page, room) {
+  const paths = [`/api/chat/rooms/${room}/messages`, `/api/chat/rooms/${room}/attachments`]
+  const response = await page.waitForResponse(item =>
+    item.request().method() === 'POST' && paths.includes(new URL(item.url()).pathname))
+  expect(response.status(), await response.text()).toBe(201)
+  return (await response.json()).files
+}
+
 export async function humanRequestRoom(request, fixture, headers, title) {
   let destination
   await expect.poll(async () => {
@@ -100,6 +110,7 @@ export const test = base.extend({
     let review
     let dedicatedDecision = false
     let processSteps
+    let activitySteps
     let inspectWork = false
     let imageApproval
     let images = 0
@@ -128,17 +139,23 @@ export const test = base.extend({
           expect(dedicatedDecision).toBe(true)
           expect(model).toBe('synthetic-review-decision')
           expect(tools).toEqual([])
-          expect(Object.keys(criteria.decision.criteria).sort()).toEqual(['false', 'true'])
-          expect(state).toContain('human_message')
-          expect(state).toContain('proposed_output')
-          expect(state).toContain(await review.input)
-          if (review.earlier) {
-            expect(state).toContain('earlier_answers')
-            expect(state).toContain(review.earlier)
+          let choice
+          if (processSteps) {
+            choice = await processSteps[calls]({ state, criteria: criteria.decision.criteria })
+          } else {
+            expect(Object.keys(criteria.decision.criteria).sort()).toEqual(['false', 'true'])
+            expect(state).toContain('human_message')
+            expect(state).toContain('proposed_output')
+            expect(state).toContain(await review.input)
+            if (review.earlier) {
+              expect(state).toContain('earlier_answers')
+              expect(state).toContain(review.earlier)
+            }
+            choice = String(review.complete)
           }
           res.writeHead(200, { 'Content-Type': 'application/json' })
           return res.end(JSON.stringify({ id: 'human-review-' + ++calls, model,
-            answers: { decision: { choice: String(review.complete) } },
+            answers: { decision: { choice } },
             usage: { input_tokens: 11, output_tokens: 1, cost: 0.001 } }))
         }
         if (path === '/v1/images/generations') {
@@ -150,6 +167,17 @@ export const test = base.extend({
             usage: { input_tokens: 11, output_tokens: 7, total_tokens: 18 } }))
         }
         if (stream !== true) throw new Error('Unexpected stream mode')
+        if (path === '/v1/messages' && activitySteps) {
+          expect(model).toBe('claude-sonnet-4-6')
+          const step = activitySteps[executionCalls++]
+          if (!step) throw new Error('Unexpected extra process activity inference')
+          const result = step(messages.at(-1).content)
+          const id = 'process-activity-' + executionCalls
+          if (!result.tool) return replyMessages(res, model, { content: result }, id)
+          const name = 'mcp__galaris__' + result.tool
+          expect(tools.map(item => item.name)).toContain(name)
+          return replyMessages(res, model, proposal(name, result.args), id)
+        }
         const id = 'chatcmpl-browser-' + ++calls
         if (path === '/v1/messages' && tool === 'work_run' && model === 'claude-sonnet-4-6') {
           if (questions.some(({ answer }) => !JSON.stringify(messages).includes(answer))) {
@@ -311,7 +339,7 @@ export const test = base.extend({
           const db = fixtureClient()
           await db.connect()
           try {
-            await db.query(`WITH provider AS (
+            const profile = await db.query(`WITH provider AS (
               INSERT INTO llm_providers(name,provider_type,base_url,api_key)
               VALUES ($1,'decision','http://agent-ui:9108/v1','synthetic') RETURNING id
             ), model AS (
@@ -321,14 +349,15 @@ export const test = base.extend({
               INSERT INTO llm_profiles(code,label,created_at,updated_at,text_low_llm_id,text_standard_llm_id,decision_llm_id)
               SELECT $1,'Browser review',now(),now(),p.text_low_llm_id,p.text_standard_llm_id,model.id
               FROM llm_profiles p CROSS JOIN model WHERE p.code='synthetic-survey' RETURNING id
-            ) UPDATE agents SET profile_id=profile.id FROM profile WHERE agents.id=$2`,
+            ) UPDATE agents SET profile_id=profile.id FROM profile WHERE agents.id=$2 RETURNING profile.id`,
             ['browser-review-' + account.agent_id, account.agent_id])
             dedicatedDecision = true
-            return account
+            return { ...account, decisionProfileId: profile.rows[0].id }
           } finally { await db.end() }
         },
-        processSteps(steps) {
+        processSteps(steps, activities) {
           processSteps = steps
+          activitySteps = activities
           expectedCalls = steps.length
         },
         reviewProcess(input, field, answer = text => ({ text }), complete = true, earlier) {
@@ -393,6 +422,7 @@ export const test = base.extend({
       if (failure) throw failure
       if (testInfo.status === testInfo.expectedStatus) {
         if (imageApproval) expect(images, 'physical image count').toBe(imageApproval.allow && !imageApproval.revokeRead ? 1 : 0)
+        if (activitySteps) expect(executionCalls, 'process activity generation count').toBe(activitySteps.length)
         expect(calls, 'physical generation count').toBe(expectedCalls)
       }
     } finally {

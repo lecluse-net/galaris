@@ -217,3 +217,178 @@ portent sur les conditions de test.
 Les 11 échecs initiaux ont désormais chacun un rejeu réussi. Ils proviennent
 de plusieurs sélections et environnements isolés. Les 533 cas n'ont pas
 été relancés ensemble sur l'état final du dépôt.
+
+## Suite des contrôles de fiabilisation
+
+### Autorisations du Chat et décision de courrier
+
+Dans `artifacts/process-stability/chat-matrix-38.log`, les 42 parcours
+Chromium ont abouti. PostgreSQL a pourtant interrompu une transaction de
+lecture pendant une décision de courrier. La vérification du dialogue
+détenait l’agent et attendait le compte. L’approbation du courrier détenait
+le compte et attendait l’agent.
+
+Le scénario SQL de `mail-order-40.log` reproduit le cycle sur une base
+jetable. La lecture est interrompue. En prenant d’abord le compte actif
+puis l’agent, les deux opérations se terminent sans nouvel interblocage.
+Le test Rust place le lecteur en attente sur le compte de l’approbateur.
+Il vérifie que l’agent reste disponible pour la décision, puis que le
+dialogue garde bien son verrou partagé jusqu’à la fin de la transaction.
+L’autorisation, le choix du rôle et la gestion du reçu restent inchangés.
+Les 24 décisions de courrier de `mail-check-42.log` aboutissent sans
+interblocage dans la base.
+
+### Approbation d’une image pendant la lecture du travail
+
+Dans `chat-matrix-43.log`, 41 des 42 parcours ont abouti. L’approbation
+« Toujours autoriser » a reçu une réponse HTTP 500. PostgreSQL a interrompu
+la transaction au moment de verrouiller le travail. Le Chat détenait le
+compte et l’agent. La transaction qui avait verrouillé le travail attendait
+la lecture de ces deux identités.
+
+La reproduction `image-block-45b.log` réserve le travail, déclenche
+l’approbation dans la page et observe la transaction en attente. La lecture
+partagée de l’agent et du compte est alors bloquée. Le même cas échoue
+sur l’ancien serveur dans `image-block-baseline-46b.log`.
+
+Le Chat réserve le travail et la tentative liés à la demande avant les
+identités. Cette lecture ne décide d’aucune permission. L’application
+revérifie la session, les droits, la discussion et la proposition chiffrée
+à la prise de décision. Le test Rust vérifie qu’un autre utilisateur ou
+une autre discussion ne réserve pas ces lignes. Le test dans le navigateur
+vérifie la lecture concurrente et la reprise jusqu’au résultat de l’outil.
+
+### Lecture simultanée de la discussion
+
+Les trois rejeux du conflit entre le travail et son approbateur ont réussi
+dans `image-review-46.log`. Sur les quinze parcours, le dernier contrôle
+des droits retirés a révélé un autre interblocage. Le serveur a échoué sur
+la lecture de la discussion au moment où la requête de consultation du
+mode Deep, déjà propriétaire du verrou de discussion, attendait le compte.
+
+Le test `chat-room-47.log` retient le compte et exerce séparément la
+consultation du mode Deep, le brouillon, une commande d’arrêt et la
+publication d’un message. Les quatre opérations empêchaient l’approbateur
+de lire la discussion pendant l’attente. Elles prennent désormais le verrou
+du compte et du rôle avant celui de la discussion. Le contrôle utilise
+toujours le compte actif, la même session, les mêmes privilèges et les
+mêmes règles de dialogue. Le test Rust reproduit l’ordre de démarrage
+des deux transactions avec une vraie lecture HTTP de la discussion.
+
+Les quatre opérations laissent la discussion disponible dans
+`chat-room-48.log`. Le premier contrôle s’arrêtait à l’acceptation du message
+et attendait à tort cinq appels au modèle. Le rejeu complet attend une seule
+génération et la réponse enregistrée dans le Chat. Les trois passages de
+`chat-room-48b.log` réussissent. La consultation du mode Deep et celle du
+brouillon répondent 200, l’arrêt d’une activité inexistante répond 404 et
+la publication répond 201.
+
+Les 25 essais d’approbation des images de `image-review-48.log` passent.
+Les 42 parcours Chromium de `chat-matrix-48.log` aboutissent également,
+y compris les décisions de courrier et la récupération des travaux.
+Le compteur PostgreSQL reste à zéro interblocage dans chacune des bases.
+
+### Accès aux détails après exécution
+
+WebKit a terminé les 42 parcours de `chat-webkit-48.log`. Dans Firefox,
+40 sur 42 ont réussi. Les deux travaux ont abouti et ont produit le bon
+résultat. Les échecs concernent l’ouverture des détails.
+
+Dans une section fermée, Quasar mesurait la barre d’onglets à largeur
+nulle. À l’ouverture sur grand écran, le centre du bouton « Réponse »
+passait de 1 216 à 512 pixels depuis le bord gauche. Le clic se perdait
+entre les deux positions. La reproduction contrôlée de `dispatch-tab-49.log`
+échoue trois fois. L’alignement prévu pour un conteneur large s’applique
+désormais dès la première image. Dans `dispatch-tab-50.log`, les trois
+clics réussissent au même endroit et la réponse structurée est lisible.
+Les trois essais de `dispatch-mobile-50.log` ouvrent aussi le détail
+à 390, 660 et 1 440 pixels, au clavier sur petit écran.
+
+Dans le second cas, la capture montre que le travail parent changeait
+encore de hauteur après la fin de l’étape enfant. Le test attend la
+livraison du résultat dans le Chat avant de déplier cette étape. Il
+conserve les contrôles de l’avertissement, du nombre de tentatives,
+du statut et du résultat après rechargement. Les deux scénarios
+réussissent trois fois chacun dans `firefox-work-50.log`. Les 28 tests
+de composants de `llm-panels-50.log` passent. La sélection complète des
+42 parcours Firefox réussit ensuite sans interblocage dans
+`chat-firefox-50.log`.
+
+### Chat et travaux sur le serveur optimisé
+
+Les mêmes 42 parcours réussissent dans chacun des trois navigateurs.
+Les 126 exécutions couvrent notamment les interruptions de réponse, la
+reprise après rechargement, les autorisations d’image, les décisions de
+courrier et les effets visibles dans le Chat. Les trois bases jetables
+indiquent zéro interblocage. Les fournisseurs externes sont simulés.
+
+| Navigateur | Parcours réussis | Journal |
+| --- | ---: | --- |
+| Chromium | 42 sur 42 | `chat-chromium-opt-50b.log` |
+| Firefox | 42 sur 42 | `chat-firefox-opt-50.log` |
+| WebKit | 42 sur 42 | `chat-webkit-opt-50.log` |
+
+Le suivi de Chromium s’est interrompu après le 40e test. Le journal
+complet et le code de sortie 0 ont été récupérés directement auprès du
+conteneur resté en cours d’exécution.
+
+### Coût local des deux changements d’ordre
+
+Les médianes de `measure-identity-42.log` couvrent 41 séries de 100
+lectures alternées après amorçage sur les mêmes lignes, dans une transaction
+PostgreSQL sans concurrence. La vérification du dialogue passe de 3,84 à
+4,86 microsecondes par lecture. Pour la [collecte des entrées](2026-12-26-process-stability.md),
+le verrouillage de la discussion passe de 5,12 à 6,81 microsecondes.
+Ces chiffres excluent le réseau et les attentes sur les verrous concurrents.
+
+### Rejeux des tests du serveur
+
+Les quatre sélections `agent-chat-48.log`, `agent-work-48.log`,
+`agent-conversation-48.log` et `agent-llm-48.log` couvrent respectivement
+103, 103, 84 et 251 tests. Les 541 réussissent, dont 250 exécutés sur
+PostgreSQL. Les vérifications dédiées
+du fournisseur signé, de l’aperçu HTML, de la session de navigation privée
+et de la reprise des analyses vidéo passent dans `signed-provider-48.log`,
+`browser-chat-48.log`, `browser-work-48.log` et `upgrade-video-48.log`.
+L’union de ces tests avec ceux de `matrix-final-48b.log` compte 694 tests
+distincts et un banc d’essai du journal d’exécution. Ce dernier imprime
+ses mesures avant le résultat `ok` sur une ligne séparée. Les 23 tests de
+`attachments-50.log` portent ce total à 717 tests et un banc d’essai.
+Certains scénarios du Chat et des travaux figurent dans plusieurs sélections.
+
+Sur le serveur optimisé, sept tests supplémentaires avec PostgreSQL et
+un dépôt SSH jetable réussissent dans `checkout-agent-49.log`. Ils couvrent
+la console liée au travail, le dépôt autorisé, les images, la reprise de
+l’ancien historique, les accès de l’équipe et l’aperçu du dépôt. La
+construction de cette même image de test vérifie aussi 12 cas de console
+et 7 échanges SSH isolés sans base.
+
+Les tests Rust sur PostgreSQL utilisent une nouvelle copie de la base par
+cas. Le compteur final de la base initiale ne donne donc pas le total des
+interblocages de ces copies. Le journal du serveur PostgreSQL de la
+[dernière série optimisée](2026-12-26-process-stability.md) couvre les 133
+copies et ne signale aucun interblocage. Les parcours dans les navigateurs
+utilisent une même base pour la durée de chaque série.
+
+Après dédoublonnage par nom complet, les sélections Rust de cette deuxième
+passe comptent 751 tests distincts et un banc d’essai, pour 1 050 exécutions
+réussies. Ce décompte inclut les 19 tests de construction de l’image, les
+sept cas SSH sur base et les 245 tests de `matrix-release-49.log`. Les
+20 références des quatre entrées du 26 décembre dans le
+[registre des régressions](../regressions.json) ont toutes un résultat
+positif. Les parcours navigateur et les cas historiques sont comptés
+séparément.
+
+Les essais locaux non optimisés dépassaient la pile du thread dans des
+scénarios de Chat, de réception dans l’ordre et de délégation. Les futures
+volumineuses des tests sont désormais allouées sur le tas comme dans les
+autres scénarios HTTP. Aucun réglage de pile du serveur n’a changé.
+Les 30 cas de `stack-28.log` passent.
+
+Une autre intermittence touchait la vérification d’un travail délégué
+pendant une révocation. Le worker pouvait légitimement constater la
+révocation et annuler le travail que le test attendait ensuite terminé.
+Le test contrôle maintenant la prise du travail enfant. La perte d’accès
+est vérifiée pendant le retrait, puis le travail repart après restauration
+des droits. Les huit rejeux de `work-live-29.log` passent. La vérification
+des droits du worker en production reste inchangée.

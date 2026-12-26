@@ -1,13 +1,18 @@
 //! ISO 8601 timers accepted by the historical BPMN owner.
 
 use super::{BPMN, Element, trim_legacy};
-use chrono::{Datelike, NaiveDate, Weekday};
+use chrono::{DateTime, Datelike, Months, NaiveDate, TimeDelta, Utc, Weekday};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const DAY: u128 = 86_400_000_000;
 
 fn duration(literal: &str) -> Option<bool> {
+    let (months, micros) = duration_parts(literal)?;
+    Some(months > 0 || micros > 0)
+}
+
+fn duration_parts(literal: &str) -> Option<(u32, u128)> {
     let mut remaining = literal.strip_prefix('P')?;
     let (mut months, mut micros) = (0_u128, 0_u128);
     let (mut time, mut last) = (false, 0);
@@ -66,7 +71,7 @@ fn duration(literal: &str) -> Option<bool> {
         }
     }
     (components > 0 && months <= 119_988 && micros < 1_000_000_000 * DAY)
-        .then_some(months > 0 || micros > 0)
+        .then_some((months as u32, micros))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,6 +197,10 @@ fn clock(value: &str, profile: DateProfile, offset: bool) -> Option<(u32, u32, u
 }
 
 fn date(value: &str, profile: DateProfile) -> Option<i64> {
+    date_and_offset(value, profile).map(|(instant, _)| instant)
+}
+
+fn date_and_offset(value: &str, profile: DateProfile) -> Option<(i64, i64)> {
     let anchor = profile == DateProfile::Anchor;
     let (mut day, rest) = calendar(value, anchor)?;
     let mut chars = rest.chars();
@@ -239,12 +248,11 @@ fn date(value: &str, profile: DateProfile) -> Option<i64> {
         day = day.succ_opt().filter(|next| next.year() <= 9999)?;
         hour = 0;
     }
-    Some(
-        day.and_hms_micro_opt(hour, minute, second, micros)?
-            .and_utc()
-            .timestamp_micros()
-            - offset,
-    )
+    let local = day
+        .and_hms_micro_opt(hour, minute, second, micros)?
+        .and_utc()
+        .timestamp_micros();
+    Some((local - offset, offset))
 }
 
 pub(super) fn data_datetime(value: &str) -> bool {
@@ -252,8 +260,12 @@ pub(super) fn data_datetime(value: &str) -> bool {
 }
 
 fn deadline(value: &str) -> bool {
-    if date(value, DateProfile::Deadline).is_some() {
-        return true;
+    timestamp(value).is_some()
+}
+
+fn timestamp(value: &str) -> Option<i64> {
+    if let Some(time) = date(value, DateProfile::Deadline) {
+        return Some(time);
     }
     // Pydantic accepts Unix timestamps serialized as decimal text.
     // Its floating-point path applies the milliseconds threshold before
@@ -263,9 +275,9 @@ fn deadline(value: &str) -> bool {
         .bytes()
         .all(|byte| byte.is_ascii_digit() || byte == b'.')
     {
-        return false;
+        return None;
     }
-    value.parse::<f64>().is_ok_and(|number| {
+    value.parse::<f64>().ok().and_then(|number| {
         let milliseconds = |raw: f64| {
             if raw.abs() > 20_000_000_000.0 {
                 raw / 1_000.0
@@ -279,7 +291,9 @@ fn deadline(value: &str) -> bool {
             number
         };
         let seconds = milliseconds(converted);
-        (-62_135_596_800.0..253_402_300_800.0).contains(&seconds)
+        (-62_135_596_800.0..253_402_300_800.0)
+            .contains(&seconds)
+            .then(|| (seconds * 1_000_000.).round() as i64)
     })
 }
 
@@ -340,6 +354,25 @@ fn literal(key: &str, value: &str, retain_duration: bool) -> Option<(&'static st
     }
 }
 
+/// Produce only the literals the reader maps back to this exact setting.
+pub(in crate::app::process) fn expression(config: &Value) -> Option<(&'static str, String)> {
+    let fields = config.as_object()?;
+    if fields.len() != 1 {
+        return None;
+    }
+    let (key, value) = fields.iter().next()?;
+    let (tag, text) = match key.as_str() {
+        "delay_seconds" => ("timeDuration", format!("PT{}S", value.as_u64()?)),
+        "time_duration" => ("timeDuration", value.as_str()?.to_owned()),
+        "time_cycle" => ("timeCycle", value.as_str()?.to_owned()),
+        "at" => ("timeDate", value.as_str()?.to_owned()),
+        "date_variable" => ("timeDate", format!("${{{}}}", value.as_str()?)),
+        _ => return None,
+    };
+    let (parsed, normalized) = literal(tag, &text, key == "time_duration")?;
+    (parsed == key && normalized == *value).then_some((tag, text))
+}
+
 pub(super) fn read(definition: &Element, config: &mut BTreeMap<String, Value>) -> Option<()> {
     if !definition.is(BPMN, "timerEventDefinition")
         || !definition.only(&["id"])
@@ -379,9 +412,226 @@ pub(super) fn read(definition: &Element, config: &mut BTreeMap<String, Value>) -
     (config.len() == 1).then_some(())
 }
 
+/// A single intermediate wait consumes only its next firing. Compute
+/// calendar intervals from the original anchor, including after a short month.
+#[derive(Clone, Copy)]
+struct Interval {
+    months: u32,
+    micros: i64,
+}
+
+impl Interval {
+    fn parse(value: &str) -> Option<Self> {
+        let (months, micros) = duration_parts(value)?;
+        Some(Self {
+            months,
+            micros: micros.try_into().ok()?,
+        })
+    }
+
+    fn at(self, anchor: DateTime<Utc>, index: i64) -> Option<DateTime<Utc>> {
+        let months =
+            u32::try_from(u64::from(self.months).checked_mul(index.unsigned_abs())?).ok()?;
+        let date = if index < 0 {
+            anchor.checked_sub_months(Months::new(months))?
+        } else {
+            anchor.checked_add_months(Months::new(months))?
+        };
+        let result =
+            date.checked_add_signed(TimeDelta::microseconds(self.micros.checked_mul(index)?))?;
+        (1..=9999).contains(&result.year()).then_some(result)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::app::process) enum Deadline {
+    At(DateTime<Utc>),
+    Exhausted,
+}
+
+fn next_cycle(raw: &str, now: DateTime<Utc>) -> Option<Deadline> {
+    cycle(raw)?.then_some(())?;
+    let mut parts = raw.strip_prefix('R')?.split('/');
+    let count = parts.next()?;
+    let repetitions = count.parse::<i64>().ok();
+    if repetitions == Some(0) {
+        return Some(Deadline::Exhausted);
+    }
+    let first = parts.next()?;
+    let Some(last) = parts.next() else {
+        return Interval::parse(first)?.at(now, 1).map(Deadline::At);
+    };
+    let backwards = first.starts_with('P');
+    let (timestamp, offset) =
+        date_and_offset(if backwards { last } else { first }, DateProfile::Anchor)?;
+    let anchor = DateTime::from_timestamp_micros(timestamp)?;
+    let period = if backwards {
+        Interval::parse(first)?
+    } else if last.starts_with('P') {
+        Interval::parse(last)?
+    } else {
+        Interval {
+            months: 0,
+            micros: date(last, DateProfile::Anchor)?.checked_sub(timestamp)?,
+        }
+    };
+    // Calendar arithmetic belongs to the anchor's local day. For example,
+    // midnight on March 1 can still be February 28 in UTC.
+    let offset = TimeDelta::microseconds(offset);
+    let local = anchor.checked_add_signed(offset)?;
+    let at = |i| period.at(local, i)?.checked_sub_signed(offset);
+    // A long outage must not replay all past intervals. Locate the first
+    // occurrence at or after admission by bracketing its index.
+    let before = |i| at(i).map_or(i < 0, |time| time < now);
+    let (mut low, mut high) = if backwards {
+        if anchor < now {
+            return Some(Deadline::Exhausted);
+        }
+        let mut low = -1;
+        while !before(low) {
+            low = low.checked_mul(2)?;
+        }
+        (low, 0)
+    } else {
+        if anchor >= now {
+            return Some(Deadline::At(anchor));
+        }
+        let mut high = 1;
+        while before(high) {
+            high = high.checked_mul(2)?;
+        }
+        (0, high)
+    };
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if before(mid) { low = mid } else { high = mid }
+    }
+    if let Some(count) = repetitions {
+        if backwards {
+            high = high.max(1 - count);
+        } else if high >= count {
+            return Some(Deadline::Exhausted);
+        }
+    }
+    at(high).map(Deadline::At)
+}
+
+pub(in crate::app::process) fn due(
+    config: &BTreeMap<String, Value>,
+    data: &Value,
+    now: DateTime<Utc>,
+) -> Option<Deadline> {
+    let (key, value) = config.first_key_value()?;
+    match key.as_str() {
+        "delay_seconds" => now.checked_add_signed(TimeDelta::try_seconds(value.as_i64()?)?),
+        "time_duration" => Interval::parse(value.as_str()?)?.at(now, 1),
+        "time_cycle" => return next_cycle(value.as_str()?, now),
+        "at" => DateTime::from_timestamp_micros(timestamp(value.as_str()?)?),
+        "date_variable" => {
+            let item = &data[value.as_str()?];
+            (item["type"] == "datetime").then_some(())?;
+            DateTime::from_timestamp_micros(date(item["value"].as_str()?, DateProfile::Data)?)
+        }
+        _ => None,
+    }
+    .map(Deadline::At)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monthly_cycles_keep_the_anchor_calendar_day_across_utc_midnight() {
+        let instant = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        for (cycle, after, expected) in [
+            (
+                "R3/2026-03-01T00:15:00+02:00/P1M",
+                "2026-03-10T00:00:00Z",
+                "2026-03-31T22:15:00Z",
+            ),
+            (
+                "R3/P1M/2026-03-01T00:15:00+02:00",
+                "2026-01-15T00:00:00Z",
+                "2026-01-31T22:15:00Z",
+            ),
+            (
+                "R3/2026-02-28T23:15:00-03:00/P1M",
+                "2026-03-10T00:00:00Z",
+                "2026-03-29T02:15:00Z",
+            ),
+        ] {
+            assert_eq!(
+                next_cycle(cycle, instant(after)),
+                Some(Deadline::At(instant(expected))),
+                "{cycle}"
+            );
+        }
+    }
+
+    #[test]
+    fn editor_waits_share_literal_validation_and_the_first_elapsed_deadline() {
+        let instant = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        let anchor = instant("2028-01-31T12:00:00Z");
+        let values = json!({"due":{"type":"datetime","value":"2028-02-01T04:30:00+02:00"}});
+        for (setting, expected) in [
+            (json!({"delay_seconds":1}), "2028-01-31T12:00:01Z"),
+            (
+                json!({"time_duration":"P1MT0.5S"}),
+                "2028-02-29T12:00:00.500Z",
+            ),
+            (json!({"time_cycle":"R3/PT2M"}), "2028-01-31T12:02:00Z"),
+            (
+                json!({"time_cycle":"R3/2028-01-01T10:00:00Z/P1M"}),
+                "2028-02-01T10:00:00Z",
+            ),
+            (
+                json!({"time_cycle":"R3/P1M/2028-04-30T00:00:00Z"}),
+                "2028-02-29T00:00:00Z",
+            ),
+            (
+                json!({"time_cycle":"R/2000-01-01T00:00:00Z/PT0.001S"}),
+                "2028-01-31T12:00:00Z",
+            ),
+            (
+                json!({"at":"2028-02-01T00:30:00-02:00"}),
+                "2028-02-01T02:30:00Z",
+            ),
+            (json!({"date_variable":"due"}), "2028-02-01T02:30:00Z"),
+        ] {
+            expression(&setting).unwrap();
+            let config = serde_json::from_value(setting.clone()).unwrap();
+            assert_eq!(
+                due(&config, &values, anchor),
+                Some(Deadline::At(instant(expected))),
+                "{setting}"
+            );
+        }
+        for cycle in [
+            "R0/PT1S",
+            "R0/PT1H",
+            "R2/2028-01-01T00:00:00Z/P1D",
+            "R2/2000-01-01T00:00:00Z/P1M",
+            "R/PT2S/2000-01-01T00:00:00Z",
+        ] {
+            assert_eq!(
+                next_cycle(cycle, anchor),
+                Some(Deadline::Exhausted),
+                "{cycle}"
+            );
+        }
+        for invalid in [
+            json!({"delay_seconds":0}),
+            json!({"date_variable":"unknown.name"}),
+            json!({"time_duration":"P"}),
+            json!({"time_cycle":"R/PT0S"}),
+            json!({"time_duration":"PT1S","delay_seconds":2}),
+        ] {
+            assert!(expression(&invalid).is_none());
+        }
+        assert!(next_cycle("R2/2028-01-01T00:00:00Z/PT0S", anchor).is_none());
+        assert!(next_cycle("R-1/PT1H", anchor).is_none());
+    }
 
     #[test]
     fn historical_date_profiles_distinguish_anchors_deadlines_and_data_defaults() {

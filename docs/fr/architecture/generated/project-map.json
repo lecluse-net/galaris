@@ -520,6 +520,7 @@
       },
       {
         "files": [
+          "back/app/chat/interaction_router/answer.rs",
           "back/app/chat/message_router.rs"
         ],
         "source": "app.chat",
@@ -19892,7 +19893,7 @@
         "declared_path": "/api/processes/internal/validate",
         "file": "back/app/process/definition_validation.rs",
         "handler": "validate",
-        "line": 26,
+        "line": 28,
         "method": "POST",
         "module": "app.process"
       },

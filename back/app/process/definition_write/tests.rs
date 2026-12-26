@@ -171,4 +171,104 @@ pub(in crate::app::process) async fn verify(
     let author:Option<i32>=sqlx::query_scalar("SELECT author_agent_id FROM public.process_definition_revisions WHERE process_id=$1 AND revision=1")
         .bind(owned["id"].as_i64().unwrap() as i32).fetch_one(pool).await.unwrap();
     assert_eq!(author, Some(agent));
+    verify_calls(pool, client, api, agent, owner, editor).await;
+}
+
+async fn verify_calls(
+    pool: &sqlx::PgPool,
+    client: &reqwest::Client,
+    api: &str,
+    agent: i32,
+    owner: &str,
+    editor: &str,
+) {
+    let base = format!("{api}/processes/internal/definitions");
+    let child = format!("child_{}", Uuid::new_v4().simple());
+    let parent = format!("parent_{}", Uuid::new_v4().simple());
+    let mut graph = json!({
+        "schema_version":"galaris.bpmn/v2",
+        "variables":[{"name":"amount","type":"int","nullable":false}],
+        "nodes":[{"id":"begin","kind":"start","inputs":["amount"]},
+                 {"id":"finish","kind":"end","outputs":["amount"]}],
+        "flows":[{"id":"done","source":"begin","target":"finish"}]
+    });
+    let create = |code: &str, diagram: &Value| {
+        client
+            .post(&base)
+            .bearer_auth(owner)
+            .json(&json!({
+                "title":"Private calculation","agent_id":agent,"code":code,"graph":diagram,
+            }))
+            .send()
+    };
+    assert_eq!(
+        create(&child, &graph).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+    let call = json!({"id":"invoke","kind":"call","title":"Calculate",
+        "inputs":["amount"],"outputs":["amount"],"config":{"process_code":child,"direct_call":true}});
+    graph["nodes"].as_array_mut().unwrap().insert(1, call);
+    graph["flows"] = json!([{"id":"enter","source":"begin","target":"invoke"},
+                           {"id":"done","source":"invoke","target":"finish"}]);
+    let validate = |token: &str, diagram: &Value| {
+        client
+            .post(format!("{api}/processes/internal/validate"))
+            .bearer_auth(token)
+            .json(&json!({"graph":diagram}))
+            .send()
+    };
+    let mut missing = graph.clone();
+    missing["nodes"][1]["config"]["process_code"] = json!("absent_private_target");
+    let inaccessible = validate(editor, &graph).await.unwrap();
+    let absent = validate(editor, &missing).await.unwrap();
+    assert_eq!(inaccessible.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(absent.status(), inaccessible.status());
+    assert_eq!(
+        absent.json::<Value>().await.unwrap(),
+        inaccessible.json::<Value>().await.unwrap()
+    );
+    assert_eq!(
+        validate(owner, &graph).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM public.process_definitions WHERE code=$1 FOR UPDATE")
+        .bind(&child)
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    assert_eq!(
+        create(&parent, &graph).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    lock.rollback().await.unwrap();
+    assert_eq!(
+        create(&parent, &graph).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+    for code in [&child, &parent] {
+        graph["nodes"][1]["config"]["process_code"] = json!(code);
+        let response = client
+            .put(format!("{base}/{child}"))
+            .bearer_auth(owner)
+            .json(&json!({"graph":graph,"expected_revision":1}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            response
+                .text()
+                .await
+                .unwrap()
+                .contains("Circular process call")
+        );
+    }
+    let revision: i32 =
+        sqlx::query_scalar("SELECT revision FROM public.process_definitions WHERE code=$1")
+            .bind(&child)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(revision, 1);
 }

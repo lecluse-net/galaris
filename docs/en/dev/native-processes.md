@@ -17,13 +17,22 @@ REST task in the editor does not guarantee that the plan can run.
   leave the task open. A decision button records the person’s choice directly.
 - The [input dossier](../../../back/app/process/mcp/preparation.rs) keeps valid
   answers in Chat. The server verifies file provenance, access and versions.
-  Preparing inputs never starts an activity.
+  Conflicting answers leave the field open for clarification and preserve the
+  last valid answer. Manual corrections and Chat share one run and its
+  reserved definition revision. Preparing inputs never starts an activity.
 - A CASE without a model accepts the constants `true()`, `false()` and conditions
   over selected inputs such as `input.total > 0`. The first match wins.
   A `loop_return` edge connects the calculation on the Yes branch back to its
   code-based IF decision. FOR and FOREACH [loops](../../../back/app/process/execution_plan/iteration.rs)
   traverse the original array. WHILE reads current values before each iteration.
   Arbitrary cycles remain unsupported.
+- A named wait checks the event name and correlation. Replaying a delivery
+  returns the same receipt. A [timer](../../../back/app/process/scheduled_worker/timer_cycle.rs)
+  keeps its deadline across a pause or restart. If a finite cycle has
+  already elapsed on entry, the wait remains cancellable without a wake-up.
+- When saving a direct call, the server checks access to the target and
+  compatibility of the requested outputs. The Rust server does not run a
+  child process from this step.
 - Complex Error covers one interrupting error boundary on a sequential
   subprocess with no business side effects and 1 to 128 instances. The
   condition accepts either Boolean constant or an equality between

@@ -155,7 +155,7 @@ async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_publishe
     crate::app::llm::fixture_catalog::with_catalog_slot(
         &pool,
         "anthropic-api",
-        replace_unanswered(pool.clone()),
+        Box::pin(replace_unanswered(pool.clone())),
     )
     .await;
 }

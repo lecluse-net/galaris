@@ -1894,6 +1894,9 @@ onBeforeUnmount(() => { generation++; archiveDialog?.hide(); revisionDialog?.hid
 .editor-content { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 /* The dense sharing field loads asynchronously above the diagram. */
 .process-sharing-field { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(40px, auto); }
+/* The shared loading view normally occupies 80px. Keep the diagram still
+   during a slow download and let errors and actual grants grow as needed. */
+.process-sharing-field > :deep(.async-view-state[aria-busy="true"]) { min-height: 40px; padding-block: 8px; }
 .process-editor-chat {
   height: min(72dvh, 800px);
   position: sticky;

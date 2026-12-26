@@ -566,7 +566,13 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     );
     assert_eq!(probe.seen.lock().unwrap().len(), 4);
     use private_files::Selection;
-    for selection in [Selection::Explicit, Selection::Snapshot, Selection::KeyOnly] {
+    for selection in [
+        Selection::Explicit,
+        Selection::Snapshot,
+        Selection::KeyOnly,
+        Selection::Concurrent,
+        Selection::Subset,
+    ] {
         private_files::publish(&pool, client, &draft_url, &browser, &probe, selection).await;
     }
 

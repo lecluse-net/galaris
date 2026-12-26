@@ -11,6 +11,23 @@ Omit `ARGS` to cover all supported browsers. The `@process-journey` selection
 covers Chat input collection, finding and sharing files, resuming after
 corrections, decisions, human and agent tasks and loops. Model responses are
 simulated. Check launch counts, final values and notifications.
+After correcting a date, open the file input before the refresh finishes.
+Check that the form uses the confirmed revision, a write against the old
+revision fails and Chat resumes the same request with the corrected date
+and the attachment.
+In the two-invoice case, check that Chat offers both choices, no step starts
+before the answer and only the selected invoice returns to Chat. The document
+revocation case restores access and resumes the same request while previews
+load. The delivery case replays one event before a two-part human answer.
+It checks the retained file and the rejection branch.
+
+The “one invoice” journey follows one request from the first message to the final reply. Chat
+finds the accessible policy, the requester corrects the date in the run
+form and attaches the invoice in Chat. Check all 24 steps in order, the
+total of 7 after FOR and WHILE, the first matching CASE, the human review
+and the IF branch that sends the calculation to the agent. One run and
+one notification must retain both original resources.
+
 The `native-processes.spec.mjs` file also includes historical import cases
 outside this selection.
 
@@ -22,6 +39,8 @@ make tests-rust ARGS=bridge::n8n::
 make tests-process-python
 make tests-front-components ARGS='native-processes.spec.mjs -g "draft simulation"'
 make tests-processes-e2e ARGS='--project=chromium -g "FOREACH"'
+make tests-processes-e2e ARGS='--project=chromium -g "one invoice"'
+make tests-processes-e2e ARGS='--project=chromium -g "Chat rechecks document access" --repeat-each=5'
 ```
 
 ## Review guarantees case by case

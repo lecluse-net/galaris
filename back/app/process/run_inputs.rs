@@ -153,15 +153,25 @@ async fn draft(
         return Err(unavailable());
     }
     let xml = row.xml.ok_or_else(unavailable)?;
-    let changed = snapshot["definition"]["revision"] != row.revision;
-    if !changed && snapshot["definition"]["xml"] != xml {
+    let revised = snapshot["definition"]["revision"] != row.revision;
+    if !revised && snapshot["definition"]["xml"] != xml {
         return Err(conflict("Process definition changed"));
     }
-    let (start, names, variables) = call_profile::inputs(&xml).ok_or_else(unsupported)?;
     let conversation = native_launch::with_dossier(snapshot);
     if conversation && snapshot["native_participant"] != actor.user.id {
         return Err(unavailable());
     }
+    // Chat and the run panel share one reservation. Authorize the current
+    // definition above, but keep the variables and route already reserved.
+    let xml = if conversation {
+        snapshot["definition"]["xml"]
+            .as_str()
+            .ok_or_else(unsupported)?
+    } else {
+        &xml
+    };
+    let changed = revised && !conversation;
+    let (start, names, variables) = call_profile::inputs(xml).ok_or_else(unsupported)?;
     if snapshot["start_event_id"]
         .as_str()
         .is_some_and(|id| id != start)
@@ -173,14 +183,13 @@ async fn draft(
     }
     let plan = if conversation {
         let graph =
-            super::bpmn_linear_compiler::compile_for_execution(&xml).ok_or_else(unsupported)?;
+            super::bpmn_linear_compiler::compile_for_execution(xml).ok_or_else(unsupported)?;
         let plan = Plan::for_conversation(&graph, agent, actor.user.id).ok_or_else(unsupported)?;
         if plan.start != start || names.iter().ne(plan.selected_inputs()) {
             return Err(unsupported());
         }
-        snapshot["definition"] = json!({"xml":xml,"graph":graph,"revision":row.revision});
         Some(plan)
-    } else if let Some((plan, graph)) = Plan::compile_with_files(&xml, run.id) {
+    } else if let Some((plan, graph)) = Plan::compile_with_files(xml, run.id) {
         if graph["schema_version"] != "galaris.bpmn/v2"
             || graph["actors"].as_array().is_some_and(|a| !a.is_empty())
         {
@@ -201,7 +210,9 @@ async fn draft(
         }
         None
     };
-    snapshot["process_label"] = json!(row.label);
+    if !conversation {
+        snapshot["process_label"] = json!(row.label);
+    }
     Ok(Draft {
         run,
         names,

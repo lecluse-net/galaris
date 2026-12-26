@@ -23,7 +23,7 @@ impl Cursor {
 }
 
 pub(super) enum Progress {
-    Sleep(Duration),
+    Wait(Next),
     Done(i64),
     Invalid,
 }
@@ -102,16 +102,101 @@ pub(super) async fn advance(
         return Ok(Progress::Done(order + 1));
     }
     context["timer_cursor"] = json!(cursor);
+    native["frontier_sequence"] = json!(order);
+    arm(db, run, node, native, context, anchor, due).await?;
+    Ok(Progress::Wait(Next::After(
+        (due - now).to_std().unwrap_or_default(),
+    )))
+}
+
+async fn arm(
+    db: &mut PgConnection,
+    run: Uuid,
+    node: &Node,
+    native: &mut Value,
+    context: &mut Value,
+    anchor: DateTime<Utc>,
+    due: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
     context["pending_waits"] = json!([{"node_key":node.node_key,"due_at":due}]);
     native["timer_after"] = json!(due);
-    native["frontier_sequence"] = json!(order);
-    sqlx::query("UPDATE public.process_node_runs SET status='waiting',started_at=$2,context=$3 WHERE id=$1")
-        .bind(node.id).bind(anchor).bind(&*context).execute(&mut *db).await?;
-    sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,'{native}',$2),
-        updated_at=clock_timestamp() WHERE id=$1")
-        .bind(run).bind(&*native).execute(&mut *db).await?;
-    realtime::updated(db, run, Status::Running).await?;
-    Ok(Progress::Sleep((due - now).to_std().unwrap_or_default()))
+    sqlx::query(
+        "UPDATE public.process_node_runs SET status='waiting',started_at=$2,context=$3 WHERE id=$1",
+    )
+    .bind(node.id)
+    .bind(anchor)
+    .bind(&*context)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,'{native}',$2),
+        updated_at=clock_timestamp() WHERE id=$1",
+    )
+    .bind(run)
+    .bind(&*native)
+    .execute(&mut *db)
+    .await?;
+    realtime::updated(db, run, Status::Running).await
+}
+
+pub(super) async fn single(
+    db: &mut PgConnection,
+    run: Uuid,
+    node: &Node,
+    config: &BTreeMap<String, Value>,
+    data: &Value,
+    native: &mut Value,
+    context: &mut Value,
+) -> Result<Progress, sqlx::Error> {
+    if node.started != node.waiting || !context["wake_receipt"].is_null() {
+        return Ok(Progress::Invalid);
+    }
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT statement_timestamp()")
+        .fetch_one(&mut *db)
+        .await?;
+    // Persist the first deadline. Reopening or resuming a suspended run
+    // must not postpone it or bind the wait to a later variable value.
+    let due = if node.waiting {
+        let Ok(due) = serde_json::from_value::<DateTime<Utc>>(native["timer_after"].clone()) else {
+            return Ok(Progress::Invalid);
+        };
+        if context["pending_waits"]
+            != json!([{"node_key":node.node_key,"due_at":native["timer_after"]}])
+        {
+            return Ok(Progress::Invalid);
+        }
+        due
+    } else {
+        use super::super::bpmn_linear_compiler::timers::{self, Deadline};
+        let due = match timers::due(config, data, now) {
+            Some(Deadline::At(at)) => at,
+            Some(Deadline::Exhausted) => {
+                // A finite cycle can have no remaining occurrence. Keep the
+                // wait cancellable without polling or inventing a firing.
+                let pending = json!([{"node_key":node.node_key}]);
+                wait::arm(db, run, node, native, pending).await?;
+                return Ok(Progress::Wait(Next::Release));
+            }
+            None => return Ok(Progress::Invalid),
+        };
+        if due > now {
+            arm(db, run, node, native, context, now, due).await?;
+        }
+        due
+    };
+    if due > now {
+        return Ok(Progress::Wait(Next::After(
+            (due - now).to_std().unwrap_or_default(),
+        )));
+    }
+    if let Some(fields) = native.as_object_mut() {
+        fields.remove("timer_after");
+    }
+    if let Some(fields) = context.as_object_mut() {
+        fields.remove("pending_waits");
+        fields.insert("due_at".into(), json!(due));
+    }
+    Ok(Progress::Done(node.admission_order + 1))
 }
 
 pub(super) fn continuation<'a>(graph: &'a Value, node: &str, schedule: &Schedule) -> Option<Transition<'a>> {

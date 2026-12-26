@@ -320,3 +320,62 @@ test('a save arriving after successful local publication cannot resurrect the se
   expect(remote.content).toBeNull()
   await expect(page.locator('textarea')).toHaveValue('')
 })
+
+for (const concurrent of [false, true]) test(concurrent
+  ? 'posting a subset preserves another editor’s next revision and its private files'
+  : 'posting a subset waits for the draft removal to commit before retiring private files', async ({ page }) => {
+  await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
+  const files = ['first.txt', 'second.txt'].map((name, i) => ({
+    name, mime: 'text/plain', uploaded: true, size: 12, key: '00000000-0000-4000-8000-00000000000' + i,
+  }))
+  let remote = { revision: 3, content: {
+    client_message_id: '00000000-0000-4000-8000-000000000051', text: 'Ready to send', files, resources: [], effort: 2,
+  } }
+  const premature = []
+  const retired = []
+  await page.route('**/api/chat/rooms/room-a/draft', route => {
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON()
+      if (body.expected_revision !== remote.revision) return route.fulfill({ status: 409, json: { detail: 'Stale revision' } })
+      remote = { revision: remote.revision + 1, content: body.content }
+    }
+    return route.fulfill({ json: remote })
+  })
+  await page.route('**/api/chat/rooms/room-a/draft/files/*', route => {
+    const key = route.request().url().split('/').at(-1)
+    if (remote.content?.files.some(file => file.key === key)) {
+      premature.push(key)
+      return route.fulfill({ status: 409, json: { detail: 'Still in the draft' } })
+    }
+    retired.push(key)
+    return route.fulfill({ status: 204 })
+  })
+  await mount(page, composer, { props })
+  await page.locator('.attachment-item').filter({ hasText: 'first.txt' }).hover()
+  await page.getByRole('button', { name: 'Remove first.txt', exact: true }).click()
+  await page.getByRole('button', { name: 'Post', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => window.testApp.events.filter(event => event.name === 'send').length)).toBe(1)
+  if (concurrent) remote = { revision: 4, content: {
+    ...remote.content, client_message_id: '00000000-0000-4000-8000-000000000052', text: 'Still editing',
+  } }
+  await acknowledge(page, true)
+  if (concurrent) {
+    await expect(page.locator('textarea')).toHaveValue('Still editing')
+    await expect.poll(async () => (await local(page)).dirty).toBe(false)
+    expect(remote.content.files).toEqual(files)
+    expect((await local(page)).removedKeys).toEqual([])
+    expect(retired).toEqual([])
+    // The restored draft can still be discarded deliberately.
+    for (const { name } of files) {
+      await page.locator('.attachment-item').filter({ hasText: name }).hover()
+      await page.getByRole('button', { name: 'Remove ' + name, exact: true }).click()
+    }
+    await page.locator('textarea').fill('')
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  }
+  await expect(page.locator('textarea')).toHaveValue('')
+  await expect.poll(() => remote.content).toBeNull()
+  await expect.poll(() => retired.length).toBe(2)
+  expect(new Set(retired)).toEqual(new Set(files.map(item => item.key)))
+  expect(premature).toEqual([])
+})

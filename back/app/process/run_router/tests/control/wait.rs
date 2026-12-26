@@ -195,3 +195,168 @@ async fn postgres_process_named_wait_consumes_one_delivery_and_stops_on_cancel()
     }
     browser.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_process_timer_keeps_one_deadline_across_pause_and_worker_recovery() {
+    use crate::app::process::bpmn_linear_compiler::validation::authoring;
+    let pool = disposable_database().await;
+    let marker = Uuid::new_v4().simple().to_string();
+    let owner = user(
+        &pool,
+        format!("process-timer-{marker}"),
+        Some("PROCESS_LAUNCH"),
+    )
+    .await;
+    let (agent, definition, _) = seed_definition(&pool, owner.id, &marker).await;
+    let xml = authoring::prepare("timer", &json!({"graph":{
+        "schema_version":"galaris.bpmn/v2", "variables":[],
+        "nodes":[{"id":"s","kind":"start"},{"id":"wait","kind":"timer",
+            "config":{"actor":"_launching_agent","delay_seconds":3600}},{"id":"e","kind":"end"}],
+        "flows":[{"id":"a","source":"s","target":"wait"},{"id":"b","source":"wait","target":"e"}]
+    }})).unwrap();
+    sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
+        .bind(definition)
+        .bind(xml)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let browser = ControlServer::start(&pool).await;
+    let token = owner.token(&browser.key);
+    for cancel in [false, true] {
+        let mut tx = pool.begin().await.unwrap();
+        let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let step = || scheduled_worker::step_selected(&pool, None, Some(run));
+        for _ in 0..3 {
+            assert!(step().await.unwrap());
+        }
+        let deadline = || {
+            sqlx::query_scalar::<_, String>(
+            "SELECT r.engine_metadata#>>'{native,timer_after}' FROM public.process_runs r
+             JOIN public.process_node_runs n ON n.run_id=r.id AND n.node_key='wait'
+             WHERE r.id=$1 AND n.status='waiting'
+               AND n.context#>>'{pending_waits,0,due_at}'=r.engine_metadata#>>'{native,timer_after}'
+               AND (r.engine_metadata#>>'{native,timer_after}')::timestamptz-n.started_at=interval '1 hour'",
+        ).bind(run).fetch_one(&pool)
+        };
+        let due = deadline().await.unwrap();
+        assert!(!step().await.unwrap());
+        let url = format!("{}/internal/runs/{run}", browser.root);
+        let control = |action: &str| {
+            browser
+                .http
+                .post(format!("{url}/control"))
+                .bearer_auth(&token)
+                .json(&json!({"action":action}))
+                .send()
+        };
+        control("pause").await.unwrap().error_for_status().unwrap();
+        assert_eq!(deadline().await.unwrap(), due);
+        // Model a worker returning after the persisted deadline, without a real sleep.
+        sqlx::query(
+            "WITH past AS (SELECT statement_timestamp()-interval '1 minute' AS due),
+            shifted AS (UPDATE public.process_node_runs SET started_at=past.due-interval '1 hour',
+                context=jsonb_set(context,'{pending_waits,0,due_at}',to_jsonb(past.due))
+                FROM past WHERE run_id=$1 AND node_key='wait')
+            UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,
+                '{native,timer_after}',to_jsonb(past.due)) FROM past WHERE id=$1",
+        )
+        .bind(run)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(!step().await.unwrap());
+        if cancel {
+            browser
+                .http
+                .post(format!("{url}/cancel"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        } else {
+            control("resume").await.unwrap().error_for_status().unwrap();
+            assert!(step().await.unwrap());
+            assert!(step().await.unwrap());
+        }
+        assert!(!step().await.unwrap());
+        let (status, ends): (String, i64) = sqlx::query_as(
+            "SELECT status, (SELECT count(*) FROM public.process_node_runs
+                WHERE run_id=$1 AND node_key='e') FROM public.process_runs WHERE id=$1",
+        )
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, if cancel { "cancelled" } else { "success" });
+        assert_eq!(ends, if cancel { 0 } else { 1 });
+    }
+    // A past date fires once. A cycle with no remaining occurrences cannot
+    // fire and must not be mistaken for an invalid date or a message wait.
+    for (setting, fires) in [
+        (json!({"date_variable":"when"}), true),
+        (json!({"time_cycle":"R0/PT1S"}), false),
+        (json!({"time_cycle":"R2/2000-01-01T00:00:00Z/P1M"}), false),
+    ] {
+        let xml = authoring::prepare("timer", &json!({"graph":{
+            "schema_version":"galaris.bpmn/v2",
+            "variables":[{"name":"when","type":"datetime","nullable":false,
+                "default":{"type":"datetime","value":"2000-02-02T10:00:00+01:00"}}],
+            "nodes":[{"id":"s","kind":"start","inputs":["when"]},
+                     {"id":"wait","kind":"timer","inputs":["when"],"config":setting},
+                     {"id":"e","kind":"end","outputs":["when"]}],
+            "flows":[{"id":"one","source":"s","target":"wait"},{"id":"two","source":"wait","target":"e"}]
+        }})).unwrap();
+        sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
+            .bind(definition)
+            .bind(xml)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let step = || scheduled_worker::step_selected(&pool, None, Some(run));
+        for _ in 0..3 {
+            assert!(step().await.unwrap());
+        }
+        if fires {
+            assert!(step().await.unwrap());
+        } else {
+            assert!(!step().await.unwrap());
+            let url = format!("{}/internal/runs/{run}", browser.root);
+            assert_eq!(browser.http.post(format!("{url}/events")).bearer_auth(&token)
+                .json(&json!({"event_id":Uuid::new_v4(),"name":"order.delivered","correlation":"order-1"}))
+                .send().await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(!step().await.unwrap());
+            browser
+                .http
+                .post(format!("{url}/cancel"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+        assert!(!step().await.unwrap());
+        let (status, ends): (String, i64) = sqlx::query_as(
+            "SELECT status, (SELECT count(*) FROM public.process_node_runs
+                WHERE run_id=$1 AND node_key='e') FROM public.process_runs WHERE id=$1",
+        )
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, if fires { "success" } else { "cancelled" });
+        assert_eq!(ends, if fires { 1 } else { 0 });
+    }
+    browser.close().await;
+}

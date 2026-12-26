@@ -127,6 +127,8 @@ pub(super) enum Selection {
     Explicit,
     Snapshot,
     KeyOnly,
+    Concurrent,
+    Subset,
 }
 
 pub(super) async fn publish(
@@ -149,22 +151,25 @@ pub(super) async fn publish(
     } else {
         "image/png"
     };
-    let file = Part::bytes(bytes.clone())
-        .mime_str(declared)
-        .unwrap()
-        .file_name("private.png");
-    let file = client
-        .post(format!("{url}/files/{key}"))
-        .bearer_auth(&owner)
-        .multipart(Form::new().part("file", file))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let upload = async |key: Uuid| {
+        let file = Part::bytes(bytes.clone())
+            .mime_str(declared)
+            .unwrap()
+            .file_name("private.png");
+        client
+            .post(format!("{url}/files/{key}"))
+            .bearer_auth(&owner)
+            .multipart(Form::new().part("file", file))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let file = upload(key).await;
     assert_eq!(file["mime"], "image/png");
     // The first browser adopts the cleared legacy draft from the preceding send.
     let previous = draft_http::request(client, url, &owner, None).await;
@@ -173,8 +178,15 @@ pub(super) async fn publish(
         previous,
         (StatusCode::OK, json!({"revision":revision,"content":null}))
     );
+    // Same names and bytes, distinct private keys. Only the second file
+    // remains selected when Post wins the race against the next draft PUT.
+    let files = if selection == Selection::Subset {
+        vec![upload(Uuid::new_v4()).await, file]
+    } else {
+        vec![file]
+    };
     let content = json!({"expected_revision":revision,"mutation_key":Uuid::new_v4(),"content":{
-        "client_message_id":if explicit {Uuid::new_v4()} else {client_id},"text":QUESTION,"files":[file]
+        "client_message_id":if explicit {Uuid::new_v4()} else {client_id},"text":QUESTION,"files":files
     }});
     let saved = draft_http::request(client, url, &owner, Some(&content)).await;
     assert_eq!(saved.0, StatusCode::OK, "{saved:?}");
@@ -182,6 +194,10 @@ pub(super) async fn publish(
         "draft_file_keys":[key],"text":QUESTION});
     if selection == Selection::KeyOnly {
         payload.as_object_mut().unwrap().remove("draft_revision");
+    } else if selection == Selection::Concurrent {
+        // The text changed locally after the draft PUT committed, but Post
+        // started before the response carrying the new revision arrived.
+        payload["draft_revision"] = json!(revision);
     }
     if explicit {
         let denied = send(client, fixture.endpoint, Some(&other), &payload).await;
@@ -215,7 +231,10 @@ pub(super) async fn publish(
     assert!(uri.starts_with("chat://") && uri.ends_with(&format!("/{id}")));
     assert_eq!(file["name"], "private.png");
     assert_eq!(file["size_bytes"], bytes.len());
-    if selection == Selection::KeyOnly {
+    if matches!(
+        selection,
+        Selection::KeyOnly | Selection::Concurrent | Selection::Subset
+    ) {
         assert_eq!(draft_http::request(client, url, &owner, None).await, saved);
         let retained: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM chat_draft_files d JOIN file_aliases a ON a.file_id=d.file_id

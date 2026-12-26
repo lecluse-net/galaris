@@ -18,7 +18,9 @@ use axum::{
 };
 use serde_json::{Value, json};
 
+mod calls;
 mod diagnostics;
+pub(super) use calls::has_calls;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -31,6 +33,21 @@ const SELECTION: &str = "Selecting a process requires XML";
 const PROFILE: &str = "The process diagram is invalid or contains unsupported activities";
 const SCHEMA: &str = "The XML does not match the process schema";
 type Prepared = (String, Option<Value>, Value);
+
+pub(super) async fn check_calls(
+    db: &mut sqlx::PgConnection,
+    actor: &Actor,
+    code: &str,
+    model: &Value,
+) -> Result<(), ApiError> {
+    if let Some(issue) = calls::check(db, actor, code, &model["graph"], true).await? {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            issue["message"].as_str().unwrap_or(PROFILE),
+        ));
+    }
+    Ok(())
+}
 
 fn invalid(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
@@ -103,7 +120,27 @@ pub(super) fn model(xml: &str) -> Option<Value> {
         || model["graph"]["nodes"].as_array()?.iter().any(|node| {
             !matches!(
                 node["kind"].as_str(),
-                Some("start" | "end" | "subprocess" | "error_boundary" | "event_none" | "task" | "human_task" | "tool_call" | "rest" | "python" | "code" | "parallel" | "if" | "for" | "while" | "foreach")
+                Some(
+                    "start"
+                        | "end"
+                        | "subprocess"
+                        | "error_boundary"
+                        | "event_none"
+                        | "task"
+                        | "human_task"
+                        | "call"
+                        | "event_wait"
+                        | "timer"
+                        | "tool_call"
+                        | "rest"
+                        | "python"
+                        | "code"
+                        | "parallel"
+                        | "if"
+                        | "for"
+                        | "while"
+                        | "foreach"
+                )
             )
         })
     {
@@ -229,6 +266,25 @@ async fn validate(
         Err((e, _)) => return Err(e),
     };
     let graph = model["graph"].take();
+    if has_calls(&graph) {
+        let (mut tx, _) = definition_store::snapshot(&state, &actor, &headers).await?;
+        // A new draft has no immutable code yet. "workflow" is only its
+        // temporary XML identifier and may also name a real target.
+        let caller = if body["definition"].is_null() {
+            ""
+        } else {
+            &code
+        };
+        let issue = calls::check(&mut tx, &actor, caller, &graph, false).await?;
+        tx.commit().await?;
+        if let Some(issue) = issue {
+            return Ok((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"valid":false,"detail":issue["message"],"diagnostics":[issue]})),
+            )
+                .into_response());
+        }
+    }
     let Some(warnings) = diagnostics::missing(&graph) else {
         return Ok(rejected("Too many variable diagnostics"));
     };

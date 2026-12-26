@@ -55,7 +55,11 @@ struct InputFlow {
 // scriptTask is shared with other languages. Only the canonical BPMN
 // representation carries the discriminator, never the editable graph.
 fn activity_config(kind: &str, mut config: Value) -> Option<Value> {
-    if matches!(kind, "for" | "while" | "foreach") && config["actor"] == "_launching_agent" {
+    if matches!(
+        kind,
+        "call" | "timer" | "event_wait" | "for" | "while" | "foreach"
+    ) && config["actor"] == "_launching_agent"
+    {
         config.as_object_mut()?.remove("actor");
     }
     if matches!(kind, "for" | "while") {
@@ -122,20 +126,28 @@ impl Drawing {
 
 fn graph(data: &Value) -> Option<Workflow> {
     let mut drawing = Drawing::default();
-    let (settings, elements) = model_elements(data, &mut drawing)?;
+    let mut messages = BTreeMap::new();
+    let (settings, elements) = model_elements(data, &mut drawing, &mut messages)?;
     let mut result = scope(
         &elements,
         workflow_settings(&settings)?,
         None,
         None,
         &mut Scopes::default(),
-        &BTreeMap::new(),
+        &messages
+            .iter()
+            .map(|(key, name)| (key.as_str(), name.as_str()))
+            .collect(),
     )?;
     drawing.apply(&mut result)?;
     Some(result)
 }
 
-fn model_elements(data: &Value, drawing: &mut Drawing) -> Option<(Element, Vec<Element>)> {
+fn model_elements(
+    data: &Value,
+    drawing: &mut Drawing,
+    messages: &mut BTreeMap<String, String>,
+) -> Option<(Element, Vec<Element>)> {
     let mut fields = data.as_object()?.clone();
     let nodes: Vec<InputNode> = serde_json::from_value(fields.remove("nodes")?).ok()?;
     let flows: Vec<InputFlow> = serde_json::from_value(fields.remove("flows")?).ok()?;
@@ -162,6 +174,8 @@ fn model_elements(data: &Value, drawing: &mut Drawing) -> Option<(Element, Vec<E
                 "start" => "startEvent",
                 "end" => "endEvent",
                 "task" | "work" => "task",
+                "call" => "callActivity",
+                "event_wait" | "timer" => "intermediateCatchEvent",
                 "for" | "while" => "subProcess",
                 "tool_call" | "rest" => "serviceTask",
                 "human_task" => "userTask",
@@ -179,17 +193,31 @@ fn model_elements(data: &Value, drawing: &mut Drawing) -> Option<(Element, Vec<E
             "variables",
             &json!({"inputs":node.inputs,"outputs":node.outputs}),
         ));
-        extensions.items.push(text(
-            "config",
-            &activity_config(&node.kind, json!(node.config))?,
-        ));
+        let config = activity_config(&node.kind, json!(node.config))?;
+        extensions.items.push(text("config", &config));
         if let Some(body) = node.body {
-            let (settings, children) = model_elements(&body, drawing)?;
+            let (settings, children) = model_elements(&body, drawing, messages)?;
             extensions.items.push(settings);
             item.items.push(extensions);
             item.items.extend(children);
         } else {
             item.items.push(extensions);
+        }
+        if node.kind == "event_wait" {
+            let name = config["event_name"].as_str()?;
+            let mut definition = element(BPMN, "messageEventDefinition");
+            definition
+                .attrs
+                .insert("messageRef".into(), node.id.clone());
+            messages.insert(node.id.clone(), name.to_owned());
+            item.items.push(definition);
+        } else if node.kind == "timer" {
+            let (tag, literal) = timers::expression(&config)?;
+            let mut definition = element(BPMN, "timerEventDefinition");
+            let mut value = element(BPMN, tag);
+            value.text = literal;
+            definition.items.push(value);
+            item.items.push(definition);
         }
         elements.push(item);
         if node.diagram_width.is_some_and(|width| width <= 0.0) {
@@ -275,7 +303,7 @@ fn editable(model: &Workflow) -> Option<Value> {
             || node.repetition.is_some()
             || node.called_element.is_some()
             || node.global_task.is_some()
-            || node.kind == "call"
+            || node.kind == "call" && model.schema_version != "galaris.bpmn/v2"
     }) {
         return None;
     }

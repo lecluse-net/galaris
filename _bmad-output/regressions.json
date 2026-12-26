@@ -119,7 +119,7 @@
       "app::work::native_router::tests::explicit_exec::mixed_media::postgres_work_http_mixed_media_batch_preserves_the_approved_image_and_recovers",
       "app::work::execution::tests::native_tools::postgres_work_approval_binds_parked_operation_and_current_permissions"
     ],
-    "rust_scope": "Exercise the persisted decision, concurrent notifications, room privacy, approval wait and resumption, tool feedback and exact image dispatch count."
+    "rust_scope": "Exercise the persisted decision, concurrent notifications, room privacy, approval wait and resumption, tool feedback and exact image dispatch count. Check that the Work and attempt locks belong only to the matching reviewer's Chat prompt."
   },
   {
     "id": "2026-12-22-request-isolation-after-interruption",
@@ -148,9 +148,23 @@
     "test": "app::conversation::work_command::tests::http::plain::delegation::postgres_chat_http_plain_work_run_delegates_after_dispatch",
     "additional_tests": [
       "app::conversation::work_command::tests::http::plain::delegation::postgres_chat_http_plain_work_run_skips_revoked_peer",
-      "app::conversation::work_command::tests::http::plain::delegation::postgres_chat_http_plain_work_peer_message_rechecks_both_accounts"
+      "app::conversation::work_command::tests::http::plain::delegation::postgres_chat_http_plain_work_peer_message_rechecks_both_accounts",
+      "app::work::native_router::tests::explicit_exec::external::postgres_work_http_external_text_keeps_one_call_and_discards_revoked_answers"
     ],
     "rust_scope": "Verify the child, parent synthesis and durable delivery together, including revocation during delegation and before publication."
+  },
+  {
+    "id": "2026-12-26-chat-approval-lock-order",
+    "guarantee": "Concurrent Chat reads leave the room and agent available to the account holder reviewing a tool or Mail approval.",
+    "evidence": "_bmad-output/audits/2026-12-26-agent-reliability.md",
+    "test": "app::chat::interaction_router::tests::mail::postgres_chat_mail_approval_reviews_once_and_preserves_uncertain_delivery",
+    "additional_tests": [
+      "app::chat::deep_router::tests::postgres_chat_deep_controls_replay_and_stop_with_current_room_authority",
+      "app::agent::management_read::tests::postgres_agent_management_http_separates_owner_dialogue_and_live_role_scope",
+      "bridge::mail::approval_notifications::tests::postgres_mail_approval_notifications_retry_once_and_repair_without_smtp",
+      "bridge::mail::journal::tests::postgres_mail_journal_projects_scoped_receipts_review_and_work_without_provider"
+    ],
+    "rust_scope": "Hold the approver account while reading a room and checking dialogue rights. Exercise the room and agent locks before and after the check, then verify the decision and the uncertain delivery on disposable PostgreSQL."
   },
   {
     "id": "2026-12-26-process-preparation-and-recovery",
@@ -161,9 +175,12 @@
       "app::process::run_router::tests::control::launch::postgres_process_http_launch_executes_frozen_plan_and_replays",
       "app::process::run_router::tests::control::activity::postgres_process_work_admission_keeps_one_assigned_activity",
       "app::process::run_router::tests::control::human::postgres_process_http_human_requests_wait_retry_answer_and_cancel",
+      "app::process::run_router::tests::control::wait::postgres_process_timer_keeps_one_deadline_across_pause_and_worker_recovery",
+      "app::process::sharing_router::tests::postgres_process_sharing_preserves_live_access_and_rejects_stale_replacement",
+      "app::chat::message_router::tests::image_http::postgres_chat_published_image_transmits_only_after_a_current_authorized_claim",
       "app::messenger::native_input::tests::postgres_chat_room_creation_shares_current_identities_with_membership_readers",
       "app::messenger::native_resources::tests::postgres_chat_image_resolution_holds_the_published_source_and_current_grants"
     ],
-    "rust_scope": "Check stale model answers, worker lock acquisition on replay, concurrent Chat membership reads during human requests, the original contributor's live file access and Work resumption after a question on disposable PostgreSQL."
+    "rust_scope": "Check stale model answers, replay, current access to called definitions and files, attachment selection during autosave, requester and room lock order during input collection, concurrent Chat membership reads, timer recovery and Work resumption after a question on disposable PostgreSQL."
   }
 ]

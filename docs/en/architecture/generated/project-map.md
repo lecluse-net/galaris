@@ -213,7 +213,7 @@ tests remain authoritative for behavior.
 | `app.chat` | `app.signals` | `back/app/chat/desktop_screen/session.rs`, `back/app/chat/push_worker.rs` |
 | `app.chat` | `app.topic` | `back/app/chat/message_router.rs` |
 | `app.chat` | `app.voice` | `back/app/chat/calls/audio.rs`, `back/app/chat/calls/incoming.rs`, `back/app/chat/message_router.rs`, `back/app/chat/recipients_router/calls.rs` |
-| `app.chat` | `app.work` | `back/app/chat/message_router.rs` |
+| `app.chat` | `app.work` | `back/app/chat/interaction_router/answer.rs`, `back/app/chat/message_router.rs` |
 | `app.chat` | `bridge.mail` | `back/app/chat/interaction_router/answer.rs` |
 | `app.chat` | `bridge.openai` | `back/app/chat/calls/audio.rs`, `back/app/chat/calls/incoming.rs` |
 | `app.chat` | `core.authorize` | `back/app/chat/interaction_router/answer.rs` |
@@ -2068,7 +2068,7 @@ No cyclic component detected.
 | GET | `/api/processes/internal/definitions` | `app.process` | `list` | `back/app/process/definition_list.rs:21` |
 | DELETE | `/api/processes/internal/definitions/{code}/history/{revision}` | `app.process` | `delete_revision` | `back/app/process/definition_maintenance.rs:18` |
 | PATCH | `/api/processes/internal/definitions/{code}/owner` | `app.process` | `transfer` | `back/app/process/definition_owner.rs:21` |
-| POST | `/api/processes/internal/validate` | `app.process` | `validate` | `back/app/process/definition_validation.rs:26` |
+| POST | `/api/processes/internal/validate` | `app.process` | `validate` | `back/app/process/definition_validation.rs:28` |
 | POST | `/api/processes/internal/definitions` | `app.process` | `create` | `back/app/process/definition_write.rs:30` |
 | PUT | `/api/processes/internal/definitions/{code}` | `app.process` | `update` | `back/app/process/definition_write.rs:31` |
 | GET | `/api/processes/services` | `app.process` | `services` | `back/app/process/engine_services.rs:28` |

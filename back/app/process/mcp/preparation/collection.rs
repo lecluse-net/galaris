@@ -161,7 +161,7 @@ impl Inputs {
         decision: &Value,
         retrieved: &BTreeSet<String>,
     ) -> Result<bool, InferenceError> {
-        let mut single = decision["single_launch"] == true;
+        let single = decision["single_launch"] == true;
         let mut assessed = checked(
             &self.fields,
             decision["values"].as_object().ok_or(INVALID)?.clone(),
@@ -175,10 +175,18 @@ impl Inputs {
             let name = field["name"].as_str().ok_or(DENIED)?;
             let proposal = self.proposed.remove(name);
             let extracted = assessed.remove(name);
-            if let (Some(a), Some(b)) = (&proposal, &extracted) {
-                if a != b {
-                    single = false;
-                }
+            // Normalization drops invalid values. A rejected correction must
+            // not look like an omitted field and silently confirm the other
+            // answer. Retain the previous value until the human clarifies.
+            if self.proposed_names.contains(name)
+                && decision["values"].get(name).is_some()
+                && proposal != extracted
+            {
+                self.issues.insert(
+                    name.to_owned(),
+                    json!("Conflicting answers. Ask which value to use."),
+                );
+                continue;
             }
             let Some(value) = extracted.or(proposal) else {
                 // An invalid correction blocks launch but must not erase a

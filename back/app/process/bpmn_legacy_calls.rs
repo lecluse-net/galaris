@@ -169,6 +169,14 @@ pub(super) fn reference(
     match (config.len(), config.get("direct_call")) {
         (1, None) => Some(None),
         (2, Some(Value::Bool(true))) if typed => Some(None),
+        // The previous editor persisted this literal identity mapping.
+        // Preserve it for editing only. Never interpret an expression.
+        (2, None)
+            if typed
+                && config.get("input_mapping") == Some(&serde_json::json!({"$expr":"data"})) =>
+        {
+            Some(None)
+        }
         _ => None,
     }
 }

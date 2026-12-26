@@ -36,6 +36,13 @@ async fn revision(tx: &mut Tx<'_>, id: i32, revision: i32) -> Result<String, Inf
         AND coalesce(bpmn_sources,'null'::jsonb)='null'::jsonb AND octet_length(bpmn_xml)<=524288 FOR SHARE")
         .bind(id).bind(revision).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)
 }
+// The standalone agent mutation does not carry an editor's authorization
+// for referenced definitions. Keep that boundary when reading old diagrams.
+fn standalone(xml: &str) -> Option<Value> {
+    let model = authoring::inspect(xml)?;
+    (!crate::app::process::definition_validation::has_calls(&model["graph"])).then_some(model)
+}
+
 async fn content(
     tx: &mut Tx<'_>,
     op: Change,
@@ -47,7 +54,7 @@ async fn content(
         Change::Restore => revision(tx, id.ok_or(DENIED)?, integer(&args["revision"])?).await?,
         _ => return Err(INVALID),
     };
-    if result.len() > 524288 || authoring::inspect(&result).is_none() {
+    if result.len() > 524288 || standalone(&result).is_none() {
         return Err(INVALID);
     }
     Ok(result)
@@ -85,7 +92,7 @@ pub(super) async fn snapshot(
           AND octet_length(bpmn_xml)<=524288 FOR UPDATE NOWAIT").bind(code).bind(caller).bind(service).fetch_optional(&mut **tx).await.map_err(database)?;
     let mut image = json!({"owner":owner,"service":service,"eligible":false});
     let id = if let Some((id, current, xml, stamp)) = row {
-        if revision(tx, id, current).await? != xml || authoring::inspect(&xml).is_none() {
+        if revision(tx, id, current).await? != xml || standalone(&xml).is_none() {
             return Err(DENIED);
         }
         image["id"] = json!(id);
@@ -164,7 +171,7 @@ pub(super) async fn apply(
     let (meta,xml):(Value,String)=sqlx::query_as("SELECT jsonb_build_object('id',id,'code',code,'title',label,'description',description,'archived',archived,
         'revision',revision,'lock_version',lock_version,'can_manage',true,'can_write',true),bpmn_xml FROM public.process_definitions WHERE id=$1")
         .bind(id).fetch_one(&mut **tx).await.map_err(storage)?;
-    let mut value = authoring::inspect(&xml).ok_or(INVALID)?;
+    let mut value = standalone(&xml).ok_or(INVALID)?;
     value
         .as_object_mut()
         .ok_or(DENIED)?

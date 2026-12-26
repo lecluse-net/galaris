@@ -180,6 +180,7 @@ enum NodeKind {
     Start,
     Rest,
     EventWait,
+    Timer,
     Task,
     HumanTask,
     If,
@@ -717,6 +718,7 @@ impl Plan {
                     | NodeKind::While
                     | NodeKind::Python
                     | NodeKind::EventWait
+                    | NodeKind::Timer
                     | NodeKind::Rest
             ) && !node.calculation()
                 && !human
@@ -811,8 +813,24 @@ impl Plan {
                 if variables.get(variable)?.kind != Kind::String {
                     return None;
                 }
+            } else if node.kind == NodeKind::Timer {
+                super::bpmn_linear_compiler::timers::expression(&json!(node.config))?;
+                if !node.outputs.is_empty() {
+                    return None;
+                }
+                if let Some(name) = node.config.get("date_variable") {
+                    let name = name.as_str()?;
+                    if !node.inputs.iter().any(|key| key == name)
+                        || variables.get(name)?.kind != Kind::Datetime
+                    {
+                        return None;
+                    }
+                }
             } else if node.calculation() {
-                if !super::bpmn_linear_compiler::calculation_config(&node.config, node.kind == NodeKind::If) {
+                if !super::bpmn_linear_compiler::calculation_config(
+                    &node.config,
+                    node.kind == NodeKind::If,
+                ) {
                     return None;
                 }
                 uses_python = true;
@@ -885,6 +903,7 @@ impl Plan {
                     | NodeKind::Task
                     | NodeKind::HumanTask
                     | NodeKind::EventWait
+                    | NodeKind::Timer
                     | NodeKind::Rest,
                     1..,
                     [flow],
@@ -968,9 +987,13 @@ impl Plan {
                 }
             }
         }
+        // A named delivery wakes the same single occurrence as an ordinary
+        // step. Only the separate signal profile needs its restricted plan.
         if reached != nodes.len()
             || (uses_python || !human_assignees.is_empty())
-                && nodes.values().any(|node| node.kind == NodeKind::EventWait)
+                && nodes.values().any(|node| {
+                    node.kind == NodeKind::EventWait && node.config.contains_key("signal_ref")
+                })
         {
             return None;
         }
@@ -1313,6 +1336,14 @@ impl Plan {
         Some((name, variable, self.unconditional(key)?))
     }
 
+    pub(super) fn timer(&self, key: &str) -> Option<(&BTreeMap<String, Value>, Transition<'_>)> {
+        let node = self
+            .nodes
+            .get(key)
+            .filter(|node| node.kind == NodeKind::Timer)?;
+        Some((&node.config, self.unconditional(key)?))
+    }
+
     pub(super) fn task_continuation(&self, node: &str) -> Option<Transition<'_>> {
         if self.nodes.get(node)?.kind != NodeKind::Task {
             return None;
@@ -1410,7 +1441,7 @@ impl Plan {
                     decision: Some(decision),
                 })
             }
-            NodeKind::Rest | NodeKind::EventWait | NodeKind::Passive => None,
+            NodeKind::Rest | NodeKind::EventWait | NodeKind::Timer | NodeKind::Passive => None,
             NodeKind::Task => Some(Transition::ModelDecision),
             NodeKind::HumanTask => Some(Transition::HumanDecision),
             NodeKind::Python | NodeKind::Code => Some(Transition::Python),

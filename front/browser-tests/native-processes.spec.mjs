@@ -563,9 +563,16 @@ test('draft simulation uses typed values and compares versions without saving th
   await expect(dialog.getByText('Synthetic condition', { exact: true })).toBeVisible()
   expect(cases[1]).toMatchObject({ definition: { code: 'invented_process', revision: 1 }, input: { amount: 27 }, responses: { work: { answer: false } } })
   expect(cases[1].graph.nodes.find(node => node.id === 'work').title).toBe('Unsaved synthetic simulation')
-  await dialog.getByRole('button', { name: 'Expand "Keep as a test"', exact: true }).click()
-  await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('Synthetic regression case')
-  await dialog.getByRole('button', { name: 'Keep as a test', exact: true }).last().click()
+  const keepAsTest = async title => {
+    await dialog.getByRole('button', { name: 'Expand "Keep as a test"', exact: true }).click()
+    await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill(title)
+    const save = dialog.getByRole('button', { name: 'Keep as a test', exact: true })
+    // On mobile the expanding section can still clip the entire button
+    // after its title field accepts input.
+    await expect(save).toBeInViewport({ ratio: 1 })
+    await save.click()
+  }
+  await keepAsTest('Synthetic regression case')
   await expect(dialog.getByRole('textbox', { name: 'Saved Lab Dataset URI', exact: true })).toHaveValue(`data://${datasetId}`)
   expect(datasets[0].cases).toEqual([{
     input: { amount: 27 }, responses: { work: { answer: false } }, simulation_context: { start_event_id: 'start' },
@@ -617,9 +624,7 @@ test('draft simulation uses typed values and compares versions without saving th
   await page.getByRole('option', { name: 'Service refused before dispatch', exact: true }).click()
   await dialog.getByRole('button', { name: 'Simulate', exact: true }).click()
   await expect(dialog.getByText('Synthetic Service refusal', { exact: true }).first()).toBeVisible()
-  await dialog.getByRole('button', { name: 'Expand "Keep as a test"', exact: true }).click()
-  await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('Synthetic refusal test')
-  await dialog.getByRole('button', { name: 'Keep as a test', exact: true }).click()
+  await keepAsTest('Synthetic refusal test')
   await expect.poll(() => datasets[1]?.cases[0].simulation_context).toMatchObject({ expected_error: 'node_failed', events: { work: { kind: 'service_refused' } } })
 })
 

@@ -132,16 +132,16 @@ async fn create(
     } else {
         owner_principal(&mut tx, meta.owner, principal, user, global, admin).await?
     };
-    let (xml, sources, _) = definition_validation::prepare(&code, &body).await?;
-    let service: i32 =
-        crate::app::services::management_read::lock_by_code(&mut tx, "galaris")
-            .await?
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "The Galaris system Tool is unavailable",
-                )
-            })?;
+    let (xml, sources, model) = definition_validation::prepare(&code, &body).await?;
+    definition_validation::check_calls(&mut tx, &actor, &code, &model).await?;
+    let service: i32 = crate::app::services::management_read::lock_by_code(&mut tx, "galaris")
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "The Galaris system Tool is unavailable",
+            )
+        })?;
     let id = New {
         agent,
         owner,
@@ -254,6 +254,7 @@ async fn update(
         };
         let (xml, mut sources, model) =
             definition_validation::prepare_in_namespace(&code, &body, namespace.as_deref()).await?;
+        definition_validation::check_calls(&mut tx, &actor, &code, &model).await?;
         if namespace.is_some() {
             sources = row.sources.clone();
         }

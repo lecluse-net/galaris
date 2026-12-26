@@ -170,8 +170,8 @@ async fn postgres_work_image_approval_returns_to_origin_and_remembers_the_exact_
         private.rollback().await?;
     }
     Box::pin(notifications::deliver_in_test(&mut tx, &key, ticket)).await?;
-    let (room, options, count): (Uuid, Vec<String>, i64) = sqlx::query_as(
-        "SELECT m.messenger_room_id, ARRAY(SELECT item->>'id' FROM jsonb_array_elements(i.options) item ORDER BY 1),
+    let (interaction, room, options, count): (Uuid, Uuid, Vec<String>, i64) = sqlx::query_as(
+        "SELECT i.id, m.messenger_room_id, ARRAY(SELECT item->>'id' FROM jsonb_array_elements(i.options) item ORDER BY 1),
           (SELECT count(*) FROM messenger_rooms r WHERE r.connection_id=i.connection_id)
          FROM service_action_authorizations a JOIN messenger_interactions i ON i.id=a.interaction_id
          JOIN messenger_messages m ON m.id::text=i.prompt_message_id AND i.room_id=m.messenger_room_id::text
@@ -179,6 +179,35 @@ async fn postgres_work_image_approval_returns_to_origin_and_remembers_the_exact_
     ).bind(ticket).fetch_one(&mut *tx).await?;
     assert_eq!((room, count), (origin, 2), "options: {options:?}");
     assert_eq!(options, ["allow", "allow_always", "deny", "deny_always"]);
+    tx.commit().await?;
+    let mut tx = pool.begin().await?;
+    // The Chat answer can only pin the attempt linked to this reviewer's
+    // prompt. Other rooms and users must leave the worker free to proceed.
+    for (source, reviewer, available) in
+        [(other, owner, true), (room, -1, true), (room, owner, false)]
+    {
+        crate::app::work::execution::lock_chat_approval(&mut tx, source, interaction, reviewer)
+            .await?;
+        for (query, id) in [
+            (
+                "SELECT id FROM work WHERE id=$1 FOR SHARE SKIP LOCKED",
+                claim.work_id,
+            ),
+            (
+                "SELECT id FROM work_attempts WHERE id=$1 FOR SHARE SKIP LOCKED",
+                claim.attempt_id,
+            ),
+        ] {
+            assert_eq!(
+                sqlx::query(query)
+                    .bind(id)
+                    .fetch_optional(&pool)
+                    .await?
+                    .is_some(),
+                available
+            );
+        }
+    }
     let target = native_input::text_target(&mut tx, origin, owner)
         .await?
         .unwrap();

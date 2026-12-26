@@ -25,6 +25,9 @@ pub(in crate::app::process) fn inspect(xml: &str) -> Option<Value> {
                         | "error_boundary"
                         | "event_none"
                         | "task"
+                        | "call"
+                        | "event_wait"
+                        | "timer"
                         | "human_task"
                         | "tool_call"
                         | "rest"
@@ -82,12 +85,13 @@ pub(in crate::app::process) fn prepare_in_namespace(
     let graph = &original["graph"];
     let settings = settings(graph)?;
     let namespace = escape(namespace.unwrap_or(GALARIS));
-    let mut xml = format!(
-        r#"<definitions xmlns="{BPMN}" xmlns:g="{GALARIS}" xmlns:di="{DIAGRAM}" xmlns:dc="{COORDINATES}" xmlns:wp="{WAYPOINT}" targetNamespace="{namespace}"><process id="{code}" isExecutable="true"><extensionElements><g:workflow>{settings}</g:workflow></extensionElements>"#
-    );
     let mut shapes = String::new();
-    write_scope(graph, &mut xml, &mut shapes, "")?;
-    xml.push_str("</process>");
+    let mut messages = String::new();
+    let mut body = String::new();
+    write_scope(graph, &mut body, &mut shapes, &mut messages, "")?;
+    let mut xml = format!(
+        r#"<definitions xmlns="{BPMN}" xmlns:g="{GALARIS}" xmlns:di="{DIAGRAM}" xmlns:dc="{COORDINATES}" xmlns:wp="{WAYPOINT}" targetNamespace="{namespace}">{messages}<process id="{code}" isExecutable="true"><extensionElements><g:workflow>{settings}</g:workflow></extensionElements>{body}</process>"#
+    );
     if !shapes.is_empty() {
         xml.push_str(&format!(r#"<di:BPMNDiagram id="_diagram"><di:BPMNPlane id="_plane" bpmnElement="{code}">{shapes}</di:BPMNPlane></di:BPMNDiagram>"#));
     }
@@ -111,7 +115,13 @@ fn settings(graph: &Value) -> Option<String> {
     Some(escape(&Value::Object(settings).to_string()))
 }
 
-fn write_scope(graph: &Value, xml: &mut String, shapes: &mut String, prefix: &str) -> Option<()> {
+fn write_scope(
+    graph: &Value,
+    xml: &mut String,
+    shapes: &mut String,
+    messages: &mut String,
+    prefix: &str,
+) -> Option<()> {
     let nodes = &graph["nodes"];
     let flows = &graph["flows"];
     for (index, node) in nodes.as_array()?.iter().enumerate() {
@@ -119,6 +129,8 @@ fn write_scope(graph: &Value, xml: &mut String, shapes: &mut String, prefix: &st
             "start" => "startEvent",
             "end" => "endEvent",
             "task" => "task",
+            "call" => "callActivity",
+            "event_wait" | "timer" => "intermediateCatchEvent",
             "tool_call" | "rest" => "serviceTask",
             "human_task" => "userTask",
             "python" | "code" => "scriptTask",
@@ -141,9 +153,23 @@ fn write_scope(graph: &Value, xml: &mut String, shapes: &mut String, prefix: &st
             xml.push_str(&format!(
                 "<g:workflow>{configuration}</g:workflow></extensionElements>"
             ));
-            write_scope(nested, xml, shapes, &format!("{prefix}{index}_"))?;
+            write_scope(nested, xml, shapes, messages, &format!("{prefix}{index}_"))?;
         } else {
             xml.push_str("</extensionElements>");
+        }
+        if node["kind"] == "event_wait" {
+            let reference = format!("_message_{prefix}{index}");
+            let name = escape(node["config"]["event_name"].as_str()?);
+            messages.push_str(&format!(r#"<message id="{reference}" name="{name}"/>"#));
+            xml.push_str(&format!(
+                r#"<messageEventDefinition messageRef="{reference}"/>"#
+            ));
+        } else if node["kind"] == "timer" {
+            let (key, literal) = timers::expression(&node["config"])?;
+            xml.push_str(&format!(
+                "<timerEventDefinition><{key}>{}</{key}></timerEventDefinition>",
+                escape(&literal)
+            ));
         }
         xml.push_str(&format!("</{tag}>"));
         let (x, y) = (node["x"].as_f64()?, node["y"].as_f64()?);
@@ -199,6 +225,38 @@ fn saved_default_process_is_executable_by_the_local_worker() {
     assert_eq!(plan.start, "s");
     frozen["nodes"][1]["kind"] = json!("python");
     assert!(Plan::from_frozen(&frozen).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn saved_calls_preserve_the_target_without_interpreting_a_mapping() {
+    let mut args = json!({"graph":{
+        "schema_version":"galaris.bpmn/v2", "variables":[],
+        "nodes":[{"id":"s","kind":"start"},{"id":"call","kind":"call"},{"id":"e","kind":"end"}],
+        "flows":[{"id":"a","source":"s","target":"call"},{"id":"b","source":"call","target":"e"}]
+    }});
+    for config in [
+        json!({"process_code":"child","direct_call":true}),
+        json!({"process_code":"child","input_mapping":{"$expr":"data"}}),
+    ] {
+        args["graph"]["nodes"][1]["config"] = config.clone();
+        let xml = prepare("parent", &args).unwrap();
+        let saved = inspect(&xml).unwrap();
+        assert_eq!(saved["graph"]["nodes"][1]["config"], config);
+        assert_eq!(
+            prepare("parent", &json!({"graph":saved["graph"]})),
+            Some(xml)
+        );
+    }
+    for config in [
+        json!({"process_code":"child","input_mapping":{"$expr":"data.amount"}}),
+        json!({"process_code":"child","direct_call":true,"input_mapping":{"$expr":"data"}}),
+        json!({"process_code":"child","direct_call":true,"actor":"other_agent"}),
+        json!({"process_code":"","direct_call":true}),
+    ] {
+        args["graph"]["nodes"][1]["config"] = config;
+        assert!(prepare("parent", &args).is_none());
+    }
 }
 
 #[cfg(test)]

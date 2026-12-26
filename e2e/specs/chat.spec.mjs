@@ -1,6 +1,6 @@
 import { test, expect, chatRounds } from '../progressive-chat.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
-import { loginAccount, loginViaPage } from '../account.mjs'
+import { fixtureClient, loginAccount, loginViaPage } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 
 const joinedRooms = new WeakMap()
@@ -484,8 +484,31 @@ for (const [option, allow, always] of [
     await decision.click({ trial: true })
     await decision.focus()
     await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('image-approval.png') })
-    await decision.press('Enter')
-    await expect(decision).toBeDisabled()
+    if (allow && always) {
+      // Reproduce a worker inspecting the same proposal while the user
+      // confirms. It must still be able to read the agent and its manager.
+      const worker = fixtureClient()
+      await worker.connect()
+      try {
+        await worker.query('BEGIN')
+        const work = await worker.query('SELECT id FROM work WHERE agent_id=$1 FOR NO KEY UPDATE', [fixture.agent_id])
+        expect(work.rowCount).toBe(1)
+        await decision.press('Enter')
+        await expect(decision).toBeDisabled()
+        await expect.poll(async () => (await worker.query(`
+          SELECT EXISTS (SELECT FROM pg_locks WHERE relation='messenger_interactions'::regclass
+            AND pg_backend_pid()=ANY(pg_blocking_pids(pid))) AS waiting`)).rows[0].waiting).toBe(true)
+        const owner = await worker.query(`SELECT a.user_id FROM agents a JOIN users u ON u.id=a.user_id
+          WHERE a.id=$1 FOR SHARE OF a,u SKIP LOCKED`, [fixture.agent_id])
+        expect(owner.rowCount).toBe(1)
+      } finally {
+        await worker.query('ROLLBACK')
+        await worker.end()
+      }
+    } else {
+      await decision.press('Enter')
+      await expect(decision).toBeDisabled()
+    }
     await expect(page.locator('.message-row').filter({ hasText: allow ? 'Illustration enregistrée.' : 'Génération refusée.' })).toHaveCount(1, { timeout: 40_000 })
     await errors.settle()
     await page.reload()
@@ -592,6 +615,9 @@ test('a silent Claude Agent step warns without offering a local interruption and
   expect(await state()).toMatchObject({ calls: 1, work_id: workId,
     status: 'SUCCESS', attempts: initial.attempts, cancel_requested: false })
   await page.reload()
+  // The child finishes before the parent posts its result. That last
+  // transition collapses the parent row above the button we want to use.
+  await expect(page.locator('.message-timeline')).toContainText('Synthetic delayed response completed.')
   const row = page.locator('.agent-work-row').filter({ hasText: 'Synthetic recovery step' })
   await row.locator('.agent-work-expansion-toggle').click()
   await expect(row).toContainText('Terminée')

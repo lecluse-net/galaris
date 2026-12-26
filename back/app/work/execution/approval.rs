@@ -14,6 +14,37 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+/// Work checks a waiting tool under the Work and attempt locks before
+/// reading the manager and agent. Take the same locks first for a Chat
+/// answer. This lookup grants nothing. The caller still verifies the live
+/// session and room, and waiting_tool verifies the sealed request.
+pub(crate) async fn lock_chat_approval(
+    tx: &mut Transaction<'_, Postgres>,
+    room: Uuid,
+    interaction: Uuid,
+    reviewer: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT w.id FROM public.messenger_interactions i
+         JOIN public.service_action_authorizations r ON r.interaction_id=i.id
+           AND r.agent_id=i.agent_id AND r.approver_user_id=$3 AND r.status='pending'
+         JOIN public.work w ON w.agent_id=r.agent_id AND w.id=CASE
+           WHEN r.context_key LIKE 'work:%' AND pg_input_is_valid(substr(r.context_key,6),'uuid')
+           THEN substr(r.context_key,6)::uuid END
+         JOIN public.work_attempts a ON a.work_id=w.id AND a.attempt_number=w.attempt_count
+           AND a.data#>'{native_wait,request_id}'=to_jsonb(r.id)
+         WHERE i.id=$2 AND i.room_id=$1::uuid::text AND i.user_id='user:'||$3::integer::text
+           AND i.kind='tool_action_authorization' AND i.status='PENDING'
+         FOR NO KEY UPDATE OF w,a",
+    )
+    .bind(room)
+    .bind(interaction)
+    .bind(reviewer)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// A Work can outlive the round that created it. Only use its internal Chat
 /// binding for the original requester. Messenger verifies the audience again.
 pub(crate) async fn approval_room(

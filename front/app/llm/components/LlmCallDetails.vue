@@ -332,9 +332,18 @@ const argumentColumns = computed(() => [
 }
 
 .llm-call-tabs {
+  container: call-tabs / inline-size;
   height: 30px !important;
   min-height: 30px !important;
   font-size: 12px;
+}
+
+/* QTabs measures a closed expansion at zero width. At its desktop
+   breakpoint, keep the tabs left-aligned even on the first frame. */
+@container call-tabs (min-width: 600px) {
+  .llm-call-tabs .llm-call-tab {
+    flex-grow: 0;
+  }
 }
 
 .llm-call-tabs :deep(.q-tabs__content),

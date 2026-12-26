@@ -217,14 +217,15 @@ async fn postgres_chat_browser_calls_bind_the_live_room_and_close_idempotently()
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and ffmpeg"]
 async fn postgres_chat_browser_calls_transcribe_reply_and_play_without_realtime() {
-    pipeline_call(false).await;
+    Box::pin(pipeline_call(false)).await;
 }
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and ffmpeg"]
-async fn postgres_chat_browser_calls_use_the_callers_personal_connection_for_an_inactive_template() {
+async fn postgres_chat_browser_calls_use_the_callers_personal_connection_for_an_inactive_template()
+{
     let _guard = crate::bridge::openai::codex::FIXTURE_LOCK.lock().await;
-    pipeline_call(true).await;
+    Box::pin(pipeline_call(true)).await;
 }
 
 async fn pipeline_call(personal: bool) {
@@ -416,13 +417,28 @@ async fn pipeline_call(personal: bool) {
             sleep(Duration::from_millis(25)).await;
         }
     }).await.unwrap();
-    crate::app::llm::worker::execute(attempt, &crate::app::llm::store::InferenceStore::new(pool.clone()),
-        &pool, state.encryption.as_deref(), &CancellationToken::new()).await.unwrap();
+    Box::pin(crate::app::llm::worker::execute(
+        attempt,
+        &crate::app::llm::store::InferenceStore::new(pool.clone()),
+        &pool,
+        state.encryption.as_deref(),
+        &CancellationToken::new(),
+    ))
+    .await
+    .unwrap();
     let status: String = sqlx::query_scalar("SELECT status FROM conversation_rounds WHERE id=$1")
-        .bind(round).fetch_one(&pool).await.unwrap();
+        .bind(round)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     if status != "SUCCEEDED" {
-        let error = sqlx::query_scalar::<_,Option<String>>("SELECT last_error FROM conversation_rounds WHERE id=$1")
-            .bind(round).fetch_one(&pool).await.unwrap();
+        let error = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT last_error FROM conversation_rounds WHERE id=$1",
+        )
+        .bind(round)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         panic!("Unexpected spoken round status {status}: {error:?}");
     }
     timeout(Duration::from_secs(15), async {

@@ -26,7 +26,11 @@ fn variable<'a>(graph: &'a Value, name: &Value) -> Option<&'a Value> {
         .find(|var| var["name"] == *name)
 }
 
-fn incompatible(target: &Value, parent: &Value, requested: &[Value]) -> Option<String> {
+pub(in crate::app::process) fn incompatible(
+    target: &Value,
+    parent: &Value,
+    requested: &[Value],
+) -> Option<String> {
     if !typed(target) {
         return Some("The called process must be executable and use typed variables".into());
     }

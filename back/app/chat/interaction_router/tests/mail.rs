@@ -1,5 +1,43 @@
 use super::*;
-use crate::app::chat::message_router::tests::session_token;
+use crate::app::chat::message_router::tests::{session_token, wait_for_lock};
+
+async fn dialogue_during_approval(
+    pool: &sqlx::PgPool,
+    viewer: i32,
+    agent: i32,
+) -> Result<(), sqlx::Error> {
+    let mut approval = pool.begin().await?;
+    let mut chat = pool.begin().await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *chat)
+        .await?;
+    sqlx::query("SELECT id FROM public.users WHERE id=$1 FOR UPDATE")
+        .bind(viewer)
+        .fetch_one(&mut *approval)
+        .await?;
+    let check = crate::app::agent::dialogue::lock_human_dialogue(&mut chat, agent, viewer);
+    tokio::pin!(check);
+    tokio::select! {
+        result = &mut check => panic!("Expected to wait for the approver, got {result:?}"),
+        blocked = wait_for_lock(&mut approval, pid) => blocked?,
+    }
+    // The approval must still be able to lock the agent before it commits.
+    let lock_agent = "SELECT id FROM public.agents WHERE id=$1 FOR NO KEY UPDATE SKIP LOCKED";
+    sqlx::query(lock_agent)
+        .bind(agent)
+        .fetch_one(&mut *approval)
+        .await?;
+    approval.rollback().await?;
+    assert!(check.await?);
+    assert!(
+        sqlx::query(lock_agent)
+            .bind(agent)
+            .fetch_optional(pool)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after DbAdmin"]
@@ -11,6 +49,9 @@ async fn postgres_chat_mail_approval_reviews_once_and_preserves_uncertain_delive
     let (email, agent): (String,i32) = sqlx::query_as(
         "SELECT u.email,m.agent_id FROM users u CROSS JOIN messenger_users m WHERE u.id=$1 AND m.id=$2",
     ).bind(member.viewer).bind(member.sender).fetch_one(&pool).await.unwrap();
+    dialogue_during_approval(&pool, member.viewer, agent)
+        .await
+        .unwrap();
     let service: i32 = sqlx::query_scalar(
         "INSERT INTO services(code,label,description,connection_schema)
         VALUES($1,'Synthetic mail','','{}') RETURNING id",

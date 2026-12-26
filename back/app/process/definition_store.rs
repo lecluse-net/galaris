@@ -183,6 +183,57 @@ fn missing_revision() -> ApiError {
 }
 
 impl Current {
+    /// Validate a caller against the target the editor can currently read.
+    /// A concurrent edit can already hold the caller or child in reverse
+    /// order. In that case report a revision conflict instead of deadlocking.
+    pub(super) async fn call_target(
+        db: &mut PgConnection,
+        code: &str,
+        actor: &Actor,
+        scope: (bool, bool),
+        saving: bool,
+    ) -> Result<Option<String>, ApiError> {
+        let current = match Self::read(db, code, actor, scope, false).await {
+            Ok(row) if !row.archived => row,
+            Ok(_) => return Ok(None),
+            Err(error)
+                if matches!(
+                    error.status(),
+                    StatusCode::NOT_FOUND | StatusCode::FORBIDDEN
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        if saving {
+            let pinned = sqlx::query_scalar::<_, bool>(
+                "SELECT true FROM public.process_definitions d
+                 JOIN public.share_configs c ON c.id=d.share_id
+                 WHERE d.id=$1 AND d.revision=$2 AND d.deleted_at IS NULL AND NOT d.archived
+                 FOR SHARE OF d,c SKIP LOCKED",
+            )
+            .bind(current.id)
+            .bind(current.revision)
+            .fetch_optional(&mut *db)
+            .await?;
+            if pinned.is_none() {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "Called process changed. Retry the edit.",
+                ));
+            }
+            // Permissions can change independently of the definition revision.
+            if let Err(error) = Definition::read(db, code, actor, scope).await {
+                return match error.status() {
+                    StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => Ok(None),
+                    _ => Err(error),
+                };
+            }
+        }
+        Ok(Some(current.bpmn_xml))
+    }
+
     pub(super) async fn read(
         db: &mut PgConnection,
         code: &str,

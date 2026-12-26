@@ -33,8 +33,8 @@ mod approval;
 pub(crate) mod checkpoint;
 mod claude;
 pub(crate) use approval::{
-    ToolWait, WaitingTool, approval_room, parked_tool, suspend_for_tool, verified_tools,
-    verify_publication, waiting_tool,
+    ToolWait, WaitingTool, approval_room, lock_chat_approval, parked_tool, suspend_for_tool,
+    verified_tools, verify_publication, waiting_tool,
 };
 pub(crate) use claude::stream_claude;
 

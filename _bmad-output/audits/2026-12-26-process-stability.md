@@ -39,7 +39,241 @@ un rejeu réussi et une vérification en production. La demande de délai du
 même jour porte sur la fin des vérifications prioritaires. Tenir compte de
 l'attente de compilation sur la machine partagée.
 
-## Bilan des derniers contrôles ciblés
+À la demande de l'utilisateur, la première passe a été enregistrée dans
+`8eda456a7`. La demande suivante porte sur la fiabilisation complète des
+parcours existants. Reprendre les échecs historiques et les incidents
+intermittents sans élargir le périmètre fonctionnel. Distinguer une
+garantie vérifiée d'une fonction abandonnée et d'un cas encore en échec.
+Les points d’étape suivants portent sur l’avancement des corrections,
+le résultat des rejeux et les limites encore observées, y compris les
+échecs intermittents propres à un navigateur.
+Le 26 décembre, l’utilisateur a demandé d’enregistrer aussi la deuxième
+passe dans un commit local.
+
+## Suite de la campagne après le premier commit
+
+Les contrôles suivants concernent le serveur Rust, les workers, PostgreSQL
+et l’interface assemblée sur des données synthétiques. Les fournisseurs de
+modèles sont simulés. Ils vérifient les outils disponibles, les données
+transmises, les décisions reçues et leurs effets. Ils ne mesurent pas la
+capacité d’un modèle réel à comprendre toutes les formulations possibles.
+
+### Résultats de la deuxième passe
+
+Sur PostgreSQL jetable, les 211 tests Rust ciblés passent, dont 106
+avec persistance. Un premier serveur optimisé a aussi exécuté les 38
+parcours de processus et les cinq cas d’approbation d’image dans Chromium. Les
+43 réussissent. Les scripts de suivi ont été interrompus pendant ces
+deux campagnes. Les conteneurs ont terminé avec le code 0 et leurs
+journaux complets sont conservés dans `matrix-final-48b.log` et
+`journeys-release-47b.log`. Le compteur d’interblocages est à zéro
+dans la base des parcours Chromium. Les tests Rust renouvellent la base
+entre les cas, donc son compteur final ne couvre pas toute la série.
+
+La sélection finale sur le serveur optimisé passe en totalité dans
+`matrix-release-49.log`. Les 245 tests comprennent 112 contrôles sans
+base et 133 sur des copies jetables de PostgreSQL. La sélection couvre
+139 tests du domaine des processus et huit du connecteur n8n. Le journal
+du serveur PostgreSQL couvre toute la série et ne contient aucun signalement
+d’interblocage (`postgres-full-release-52.log`).
+
+Le scénario réunissant les 24 étapes en une seule demande a également
+réussi dans `joined-release-47.log`.
+Dans `joined-manual-50.log`, la date invalide est corrigée dans le
+formulaire de l’exécution après la recherche du document. Le Chat reprend
+la même demande pour le commentaire et la facture, avec la bonne date.
+Les 24 étapes, le total de 7, les pièces et la notification finale sont
+vérifiés après la réponse humaine et le travail de l’agent.
+Le même essai isolé réussit dans `joined-manual-firefox-51.log` et
+`joined-manual-webkit-51.log`. Le parcours intégré « one invoice »
+reprend cette demande dans `native-processes.spec.mjs` et utilise le même
+jeu de données que la collecte du Chat. Les contrôles de la collecte
+seule, du calcul seul et de la chaîne complète passent dans `chain-52.log`.
+Le [protocole de test](../../docs/fr/dev/process-qualification.md) indique
+la commande de rejeu.
+
+Les tests isolés de `sandbox-cpython-48.log` et `sandbox-http-48.log`
+vérifient le calcul, la décision, les échanges avec le serveur par TLS,
+le rejeu, la remontée d’une sortie invalide, l’annulation et le nettoyage
+des exécutions. Les contrôles ont réussi.
+Les 23 contrôles d’accès, de recherche et d’indexation des fichiers de
+`attachments-50.log` passent, dont dix sur PostgreSQL.
+
+Après les dernières corrections du Chat, les 38 parcours de processus
+passent sur chacun des trois navigateurs avec le serveur optimisé
+(`process-chromium-opt-50.log`, `process-firefox-opt-50.log` et
+`process-webkit-opt-50.log`). Le rejeu suivant ajoute la demande
+complète de 24 étapes. Les 117 exécutions vérifient les mêmes 39
+scénarios. PostgreSQL n’a enregistré aucun interblocage dans les trois
+bases isolées.
+
+| Navigateur | Parcours réussis | Journal |
+| --- | ---: | --- |
+| Chromium | 39 sur 39 | `process-chromium-opt-52.log` |
+| Firefox | 39 sur 39 | `process-firefox-opt-52.log` |
+| WebKit | 39 sur 39 | `process-webkit-opt-52.log` |
+
+Trois répétitions supplémentaires du dossier complet par navigateur
+réussissent sans interblocage. Les neuf rejeux vérifient chacun une seule
+exécution, l’ordre des 24 étapes, les deux références de fichiers et
+l’unique notification finale (`invoice-chromium-52.log`,
+`invoice-firefox-52.log`, `invoice-webkit-52.log`).
+
+Les 279 tests de composants Chromium de `ui-core-51.log` passent.
+`typecheck-52b.log` confirme la vérification des types Rust et Vue, les
+692 tests unitaires de l’interface et les 9 643 entrées de chaque langue.
+Le premier lancement de ce dernier contrôle avait été interrompu pendant
+la vérification Vue. La commande complète a été relancée avec succès.
+Les contrôles des fichiers d’interface, de la documentation et des
+contrats d’architecture passent dans `ui-lint-51.log` et `docs-map-52.log`.
+Les [résultats du Chat et des agents](2026-12-26-agent-reliability.md)
+détaillent les autorisations et les accès concurrents.
+
+La sélection historique séparée reste à 3 succès et 64 échecs
+(`process-history-38.log` et `process-history-opt-52.log`). La comparaison
+par nom de scénario donne les mêmes succès et les mêmes échecs sur le
+serveur optimisé. Le serveur refuse 44 graphes et 18 imports XML.
+Deux autres cas attendent un diagnostic plus précis pour un lien interne
+invalide et la sélection ambiguë dans un document qui contient plusieurs
+processus. Le scénario d’édition
+d’un appel direct, auparavant en échec, est désormais couvert dans les
+parcours courants. Aucun de ces 64 échecs n’a été retiré ni transformé
+en succès attendu. Cette campagne ciblée n’est pas une validation globale.
+
+### Collecte, correction et choix de la pièce
+
+- Deux réponses contradictoires pouvaient donner un dossier prêt à lancer.
+  La normalisation éliminait une date impossible, puis le serveur retenait
+  l’autre proposition. Deux des quatre cas de `conflict-input-18.log`
+  échouaient. Les quatre passent dans `conflict-input-19.log`. Le serveur
+  garde le champ en attente et préserve les autres réponses.
+- Une correction manuelle modifiait les valeurs sans mettre à jour les
+  champs manquants relus par le Chat. Elle pouvait aussi remplacer la
+  définition réservée par sa dernière version. Les reproductions figurent
+  dans `correction-input-22.log` et `correction-contract-22.log`. Le dossier
+  relit la révision courante de la demande et conserve le contrat réservé.
+  Un contrôle pendant une inférence en cours vérifie que la correction
+  manuelle survit à la réponse tardive (`correction-late-22b.log`).
+  Les trois rejeux sur le serveur optimisé (`correction-late-52.log`)
+  conservent la date saisie dans le formulaire et le refus explicite
+  communiqué dans le Chat. Le dossier est prêt, sans étape déclenchée
+  ni double réservation.
+- Ouvrir la pièce jointe aussitôt après la correction de date figeait
+  l’ancienne révision dans le formulaire. Le serveur refusait les deux
+  envois avec le statut 409 à 1 440 et 390 pixels (`manual-race-44.log`).
+  L’interface applique ensemble les données et la révision du reçu avant
+  de rouvrir le formulaire. Une lecture plus ancienne en cours ne peut
+  plus les remplacer. Les deux envois passent avec la révision 2 et les
+  deux démarrages aboutissent (`manual-race-45.log`). Le test permanent
+  conserve le refus d’une date impossible et d’une vraie écriture périmée.
+  Dans `manual-race-48.log`, les deux tailles d’écran aboutissent aussi
+  en démarrant le processus directement depuis le formulaire.
+  La première intégration du test libérait deux fois une requête interceptée.
+  Le rejeu avec une seule interception obtient trois succès dans Chromium
+  (`manual-editor-46b.log`) et trois dans WebKit (`manual-browser-46.log`).
+- Après une réponse structurée invalide du modèle, la demande reste en
+  attente et conserve la quantité zéro. En rechargeant le Chat, fournir
+  la date manquante termine la même demande. Les trois rejeux de
+  `malformed-43.log` passent.
+- La recherche par nom et la consultation des fichiers de l’agent retrouvent
+  la facture de mars parmi deux pièces (`managed-39.log`). Le cas avec
+  demande de précision vérifie le booléen `false` sur le reçu de préparation.
+  La première version du test cherchait par erreur ce champ sur la vue des
+  étapes. Après correction du contrôle, la même demande attend le choix puis
+  remet uniquement la facture retenue (`selected-invoice-40b.log`).
+
+### Concurrence dans le Chat
+
+Sur WebKit, 4 des 32 essais de `clarify-load-21.log` échouaient. Trois
+publications recevaient une réponse 409 pendant la sauvegarde automatique.
+Pour la quatrième, les fichiers étaient déjà transmis. Le test attendait
+uniquement l’envoi multipart alors que le Chat peut publier par références
+privées. Les contrôles suivent les deux voies. Le serveur vérifie les clés
+privées et les octets en transit et publie les seules pièces sélectionnées.
+Les 32 rejeux de `clarify-load-22.log` et les quatre ordres d’arrivée de
+`race-mixed-23.log` passent.
+
+Retirer une pièce juste avant l’envoi déclenchait deux refus sur deux
+(`remove-pending-26.log`). Le navigateur pouvait aussi effacer une version
+qu’un autre onglet venait de sauvegarder (`parallel-draft-30.log`). Le
+nettoyage utilise la révision réellement enregistrée. Les six retraits,
+les six sauvegardes concurrentes et deux essais avec deux onglets préservent
+les bons fichiers, y compris au rechargement (`remove-pending-32.log`,
+`parallel-draft-32.log`, `two-tabs-32.log`).
+Sur le serveur optimisé, deux onglets réels de la même session envoient
+une seule pièce et conservent les deux pièces du brouillon concurrent
+après rechargement. Le retrait de la première pièce et celui de la seconde
+réussissent dans chaque navigateur (`two-tabs-chromium-52.log`,
+`two-tabs-firefox-52.log` et `two-tabs-webkit-52.log`).
+
+Dans `journeys-chromium-33.log`, le rétablissement des droits du document a
+laissé la demande en attente. PostgreSQL a interrompu l’inférence avant
+tout appel au fournisseur. La collecte détenait la discussion, un lecteur
+du Chat attendait cette discussion et une vignette attendait le compte.
+Le cas contrôlé de `lock-order-37.log` reproduit le cycle. La collecte prend
+maintenant le compte en lecture avant de verrouiller la discussion. Le test
+Rust bloque le compte et vérifie que la discussion reste accessible pendant
+cette attente. Dans `doc-lock-38.log`, les 16 rétablissements successifs
+réussissent avec zéro interblocage dans la base.
+
+### Exécution et éditeur
+
+- Dans `joined-flow-39.log`, une seule demande passe par la recherche du
+  document, une date corrigée et la facture fournie ensuite. Les deux tours
+  de FOR et de WHILE donnent 7. CASE prend la première branche applicable,
+  la réponse humaine est évaluée, IF ouvre la tâche agentique et le Chat
+  reçoit le résultat. Les 24 étapes attendues figurent dans la trace.
+- Les tests des décisions IF et CASE utilisent un profil explicite puis
+  le modèle de décision par défaut (`model-gates-24b.log`, `model-gates-25.log`).
+  Les deux passages humains d’une boucle conservent leurs propres réponses
+  (`loops-review-25b.log`). Sur le serveur optimisé, une acceptation puis
+  un refus restent attachés aux deux tours correspondants. Deux boucles
+  imbriquées redonnent 73 et restaurent la valeur et l’indice de la boucle
+  extérieure (`loops-review-52.log`). Une activité agentique reprend après une
+  demande de précision avec le montant corrigé (`chat-worker-25.log`).
+- L’attente d’un événement nommé et le minuteur de l’éditeur ne survivaient
+  pas à la sauvegarde. La livraison vérifie la corrélation et conserve son
+  reçu. L’échéance est calculée une fois, même après reprise. Une entrée
+  de date, un décalage horaire à la fin du mois et un cycle épuisé couvrent
+  les écarts observés. Neuf variantes passent dans `timers-38.log`. Les
+  cycles sans occurrence restante acceptent la pause, la reprise et
+  l’annulation sans produire de déclenchement (`exhausted-pause-39.log`).
+  Un premier test unitaire confondait deux cycles valides déjà écoulés
+  avec une expression invalide. Ce test échouait dans `matrix-release-38.log`
+  (223 succès sur 224). Il distingue désormais ces deux situations, garde
+  les exemples initiaux et vérifie aussi le rejet d’une période nulle.
+  Ce contrôle passe sur le serveur optimisé dans `matrix-release-49.log`.
+- Dans l’éditeur, un clic sur une boucle pendant le chargement du partage
+  provoquait un déplacement du graphe sous le pointeur. Le panneau de
+  chargement ajoutait 40 pixels. Les deux échecs de `panel-gesture-26.log`
+  sont suivis de six succès dans `panel-gesture-27.log`. Les deux mesures
+  à 390 pixels de large dans `panel-phone-30.log` confirment la stabilité.
+- Une autre alerte `ResizeObserver` a été signalée par WebKit pendant le
+  chargement de FOR dans `journeys-webkit-48.log`. Les étapes et le résultat
+  étaient corrects mais le contrôle des erreurs du navigateur a échoué.
+  Les 20 essais isolés (`resize-record-48.log`), les 19 parcours de
+  l’éditeur instrumenté (`editor-monitor-50.log`) et les 78 ouvertures
+  sans cache (`editor-cold-50.log`) n’ont pas reproduit cette alerte.
+  Les douze essais avec le chargement du partage suspendu pendant le
+  clic gardent le diagramme à la même position (`editor-delayed-50.log`).
+  Les 38 parcours de `process-webkit-opt-50.log` et les 39 parcours de
+  `process-webkit-opt-52.log` passent. La cause de cette dernière alerte
+  isolée reste indéterminée. Le contrôle des erreurs du navigateur reste
+  actif.
+- En simulation mobile, le test cliquait sur le bouton d’enregistrement
+  encore masqué par l’ouverture de la section (`ui-core-50.log`, 278 succès
+  sur 279). La trace confirme l’absence de seconde requête. Huit reprises
+  isolées passaient déjà avant correction. Le test attend désormais que
+  le bouton soit entièrement visible et vérifie toujours la conservation
+  du refus dans le jeu d’essai. Les huit rejeux de `draft-simulation-51.log`
+  passent.
+- Le contrôle de l’appel direct dans l’éditeur est rétabli. Il vérifie la
+  cible visible, les correspondances typées et les modifications simultanées.
+  Le rejeu de l’éditeur passe dans `direct-editor-20.log`. L’exécution
+  d’un appel enfant et la synchronisation générale des branches restent
+  hors du moteur actuel. Les scénarios historiques restent conservés.
+
+## Bilan de la première passe enregistrée dans `8eda456a7`
 
 | Vérification | Résultat |
 | --- | --- |

@@ -12,6 +12,25 @@ Omettre `ARGS` pour parcourir les navigateurs pris en charge. La sélection
 et le partage des pièces, la reprise après correction, les décisions, les
 activités humaines et agentiques et les boucles. Les modèles sont simulés.
 Vérifier le nombre de lancements, les valeurs finales et les notifications.
+Après une correction de date, ouvrir la pièce à fournir avant la fin du
+rafraîchissement. Vérifier que le formulaire utilise la révision confirmée,
+qu’une écriture sur l’ancienne révision échoue et que le Chat reprend
+le même dossier avec la date corrigée et la pièce.
+Dans le cas des deux factures, vérifier que les deux noms sont proposés,
+qu’aucune étape ne démarre avant la réponse et que seule la facture choisie
+revient dans le Chat. Le scénario de révocation retire l’accès au document,
+le rétablit puis reprend la même demande pendant le chargement des vignettes.
+Le scénario de livraison rejoue le même événement avant une réponse humaine
+en deux temps. Il vérifie la pièce conservée et la branche de refus.
+
+Le parcours « one invoice » suit une demande du premier message à la réponse finale.
+Le Chat trouve la procédure accessible, la date est corrigée dans le
+formulaire et la facture est ajoutée dans le Chat. Vérifier les 24 étapes
+dans l’ordre, le total de 7 après FOR et WHILE, le premier choix de CASE,
+la validation humaine puis la branche IF qui confie le calcul à l’agent.
+Une seule exécution et une seule notification doivent conserver les deux
+pièces d’origine.
+
 Le fichier `native-processes.spec.mjs` contient aussi des scénarios historiques
 d’import hors de cette sélection.
 
@@ -23,6 +42,8 @@ make tests-rust ARGS=bridge::n8n::
 make tests-process-python
 make tests-front-components ARGS='native-processes.spec.mjs -g "draft simulation"'
 make tests-processes-e2e ARGS='--project=chromium -g "FOREACH"'
+make tests-processes-e2e ARGS='--project=chromium -g "one invoice"'
+make tests-processes-e2e ARGS='--project=chromium -g "Chat rechecks document access" --repeat-each=5'
 ```
 
 ## Examiner les garanties cas par cas

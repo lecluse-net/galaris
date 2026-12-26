@@ -70,6 +70,7 @@ pub(crate) struct Inputs {
     fields: Vec<Value>,
     known: Map<String, Value>,
     proposed: Map<String, Value>,
+    proposed_names: BTreeSet<String>,
     issues: Map<String, Value>,
     attachments: Vec<String>,
     sources: BTreeMap<String, Value>,
@@ -146,12 +147,9 @@ pub(crate) async fn inputs(
         return Err(DENIED);
     }
     let mut issues = Map::new();
-    let proposed = collection::checked(
-        &fields,
-        args.input.unwrap_or_default(),
-        args.typed_values,
-        &mut issues,
-    )?;
+    let proposals = args.input.unwrap_or_default();
+    let proposed_names = proposals.keys().cloned().collect();
+    let proposed = collection::checked(&fields, proposals, args.typed_values, &mut issues)?;
     let fingerprint = hash(json!([
         round,
         id,
@@ -172,8 +170,8 @@ pub(crate) async fn inputs(
     {
         return Err(DENIED);
     }
-    let prior_issues = observed.as_ref().map_or(&prior["issues"], |o| &o.issues);
-    if let Some(previous) = prior_issues.as_object() {
+    let preparation = observed.as_ref().map_or(&prior, |o| &o.preparation);
+    if let Some(previous) = preparation["issues"].as_object() {
         for (name, reason) in previous {
             if fields.iter().any(|field| field["name"] == *name) {
                 issues.entry(name.clone()).or_insert_with(|| reason.clone());
@@ -234,7 +232,7 @@ pub(crate) async fn inputs(
     let prompt=json!({"current_human_message":message,"attachments":choices,
         "current_run_revision":observed.as_ref().map(|o| o.revision),
         "previous_dossier": {"request":prior["request"],"launch_requested":prior["launch_requested"],
-            "question":prior["question"],"missing":prior["missing"]},
+            "question":preparation["question"],"missing":preparation["missing"]},
         "workflow_id":row.workflow,"label":row.label,"declarations":fields,
         "known_values":known,"proposed_values":proposed,"issues":issues,"binding":fingerprint}).to_string();
     if prompt.len() > 120_000 {
@@ -257,6 +255,7 @@ pub(crate) async fn inputs(
         fields,
         known,
         proposed,
+        proposed_names,
         issues,
         attachments,
         sources,
@@ -314,17 +313,13 @@ impl Inputs {
       "single_launch":single,"values":self.known,"input_binding":self.fingerprint,"revision":revision,
       "sources":self.sources,"issues":self.issues,"missing":missing,"question":question,"searches":decision["searches"],"label":self.row.label,"workflow_id":self.row.workflow,
       "start_event_id":self.plan.start});
-        if !cancel
-            && self
-                .fields
-                .iter()
-                .filter(|field| collection::resource(field))
-                .any(|field| {
-                    field["name"]
-                        .as_str()
-                        .is_some_and(|name| !self.known.contains_key(name))
+        let missing_resource = self.fields.iter().any(|field| {
+            collection::resource(field)
+                && field["name"].as_str().is_some_and(|name| {
+                    !self.known.contains_key(name) || self.issues.contains_key(name)
                 })
-        {
+        });
+        if !cancel && missing_resource {
             dossier["pending_attachments"] = json!(self.attachments);
         }
         let created = self.prior["run_id"].is_null() && requested;
@@ -341,7 +336,8 @@ impl Inputs {
             "ready" => "No activity has started. If available, call process_start_conversation with this workflow_id and omit input.",
             "cancelled" => "Preparation cancelled. Do not start or ask for more input.",
             _ if missing.is_empty() => "No activity has started. Ask for explicit confirmation of one launch with these values.",
-            _ => "No activity has started. Search authorized sources for missing files with file_search or file_list, then verify the exact URI with file_info. Supply matches to process_prepare. Ask only for unresolved fields or clarification between ambiguous matches. Never guess a URI or a value."
+            _ if missing_resource => "No activity has started. Search authorized sources for missing files with file_search or file_list, then verify the exact URI with file_info. Supply matches to process_prepare. Ask only for unresolved fields or clarification between ambiguous matches. Never guess a URI or a value.",
+            _ => "No activity has started. Ask only about the missing or invalid fields. Never guess a value."
         }});
         let mut receipts = if self.prior["last_round"] == json!(self.round) {
             self.prior["receipts"]

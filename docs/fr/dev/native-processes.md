@@ -18,8 +18,10 @@ MCP ou REST enregistrée dans l’éditeur ne garantit donc pas un plan exécuta
   le choix de la personne.
 - Le [dossier de préparation](../../../back/app/process/mcp/preparation.rs)
   conserve les réponses valides dans le Chat. Le serveur vérifie la provenance,
-  les droits et la version des pièces. Une action de préparation ne lance
-  aucune activité.
+  les droits et la version des pièces. Une contradiction laisse le champ à
+  confirmer sans effacer la dernière réponse valide. La correction manuelle
+  et le Chat reprennent la même exécution et la version réservée. Une action
+  de préparation ne lance aucune activité.
 - Un CASE sans modèle accepte les constantes `true()`, `false()` et les
   conditions sur des entrées sélectionnées telles que `input.total > 0`.
   La première condition vraie l’emporte. Le retour `loop_return` relie
@@ -27,6 +29,13 @@ MCP ou REST enregistrée dans l’éditeur ne garantit donc pas un plan exécuta
   Les [boucles](../../../back/app/process/execution_plan/iteration.rs)
   FOR et FOREACH parcourent le tableau initial. WHILE relit les valeurs
   courantes avant chaque passage. Les cycles arbitraires restent exclus.
+- Une attente nommée vérifie le nom de l’événement et sa corrélation. Rejouer
+  la même livraison conserve le reçu. Le [minuteur](../../../back/app/process/scheduled_worker/timer_cycle.rs)
+  garde son échéance pendant une pause ou un redémarrage. Si un cycle fini
+  est déjà épuisé à l’entrée, l’attente reste annulable sans nouveau réveil.
+- À l’enregistrement d’un appel direct, le serveur vérifie l’accès à la
+  cible et la compatibilité des sorties demandées. Le serveur Rust ne
+  lance pas de processus enfant à partir de cette étape.
 - La règle Complex Error couvre une seule bordure d’erreur interruptive sur un
   sous-processus séquentiel sans effet métier, de 1 à 128 instances. La
   condition accepte les deux constantes booléennes ou une égalité entre

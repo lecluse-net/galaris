@@ -42,10 +42,10 @@ import type { QFile } from 'quasar'
 import ProcessDialogClose from './ProcessDialogClose.vue'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { nativeProcessService as service, type ProcessVariable } from '../services/nativeProcessService'
+import { nativeProcessService as service, type ProcessVariable, type SavedInputs } from '../services/nativeProcessService'
 import { integerReferenceTypes } from '../variableTypes'
 const props = defineProps<{ runId: string; variable: ProcessVariable; value: unknown; revision: number; agentId?: number | null }>()
-const emit = defineEmits<{ close: []; saved: [] }>()
+const emit = defineEmits<{ close: []; saved: [inputs: SavedInputs] }>()
 const { t } = useI18n()
 const expectedRevision = props.revision
 const initial = props.value && typeof props.value === 'object' && 'value' in props.value ? props.value.value : undefined
@@ -92,13 +92,15 @@ async function save(): Promise<void> {
   if (busy.value) return
   error.value = ''; busy.value = true
   try {
-    if (file.value && !explicitNull.value) await service.uploadInput(props.runId, props.variable.name, file.value, expectedRevision, controller.signal)
-    else {
+    let saved: SavedInputs
+    if (file.value && !explicitNull.value) {
+      saved = await service.uploadInput(props.runId, props.variable.name, file.value, expectedRevision, controller.signal)
+    } else {
       let selected: unknown
       try { selected = inputValue() } catch { error.value = t('nativeProcesses.inputs.invalid'); return }
-      await service.contributeInputs(props.runId, { [props.variable.name]: selected }, expectedRevision, false, controller.signal)
+      saved = await service.contributeInputs(props.runId, { [props.variable.name]: selected }, expectedRevision, false, controller.signal)
     }
-    if (!controller.signal.aborted) emit('saved')
+    if (!controller.signal.aborted) emit('saved', saved)
   } catch { if (!controller.signal.aborted) error.value = t('nativeProcesses.inputs.failed') }
   finally { busy.value = false }
 }

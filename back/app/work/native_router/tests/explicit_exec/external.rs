@@ -223,13 +223,22 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
         .unwrap()
     });
     let initial = shutdown.child_token();
+    let (dispatch, enabled) = tokio::sync::watch::channel(true);
     let workers = (0..2)
         .map(|_| {
-            tokio::spawn(native_text::serve(
-                pool.clone(),
-                Some(encryption.clone()),
-                initial.clone(),
-            ))
+            let mut enabled = enabled.clone();
+            let worker =
+                native_text::serve(pool.clone(), Some(encryption.clone()), initial.clone());
+            tokio::spawn(async move {
+                tokio::pin!(worker);
+                while enabled.wait_for(|ready| *ready).await.is_ok() {
+                    tokio::select! {
+                        biased;
+                        _ = enabled.changed() => {}
+                        _ = &mut worker => break,
+                    }
+                }
+            })
         })
         .collect::<Vec<_>>();
     let transport = provider_transport().unwrap();
@@ -1044,6 +1053,10 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     let private = mcp_response(delegate(peer, "Synthetic child"), StatusCode::OK).await;
     assert_eq!(private["result"]["isError"], true, "{private}");
     set_provider_owner(&pool, provider_id, owner).await;
+    // Test visibility before dispatch. Once admitted, the embedded model
+    // independently rechecks membership and must stop on a real revocation.
+    // The parent's already running external observer stays live.
+    dispatch.send_replace(false);
     let result = mcp_response(delegate(peer, "Synthetic child"), StatusCode::OK).await;
     assert_eq!(result["result"]["isError"], false, "{result}");
     assert_eq!(
@@ -1190,12 +1203,23 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     let hidden = mcp_response(inspect(child), StatusCode::OK).await;
     assert_eq!(hidden["result"]["isError"], true, "{hidden}");
     assert!(!hidden.to_string().contains("Synthetic child"));
+    let mut denied = pool.begin().await.unwrap();
+    assert!(matches!(
+        crate::app::work::inference::validate_work_parent_in(&mut denied, child).await,
+        Err(crate::app::harness::contracts::InferenceError::Forbidden)
+    ));
+    denied.rollback().await.unwrap();
     sqlx::query("INSERT INTO public.agent_teams(agent_id,team_id) VALUES($1,$2)")
         .bind(peer)
         .bind(team)
         .execute(&pool)
         .await
         .unwrap();
+    let mut restored = pool.begin().await.unwrap();
+    crate::app::work::inference::validate_work_parent_in(&mut restored, child)
+        .await
+        .unwrap();
+    restored.rollback().await.unwrap();
     sqlx::query("INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
        SELECT c.id,'work_get',false,'disabled' FROM public.connections c JOIN public.services s ON s.id=c.service_id WHERE c.agent_id=$1 AND s.code='work'")
        .bind(agent).execute(&pool).await.unwrap();
@@ -1237,6 +1261,7 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
         StatusCode::OK,
     )
     .await;
+    dispatch.send_replace(true);
     let finish = shutdown.child_token();
     let delegated_worker = tokio::spawn(worker::serve(
         pool.clone(),

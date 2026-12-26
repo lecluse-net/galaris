@@ -44,6 +44,9 @@ export function useComposerDraft(options: {
     try { writeLocalDraft(session.key, session.record) } catch { if (current === session) failed.value = true }
   }
   function apply(content: DraftContent | null, session: Session): void {
+    // Another editor may have kept files from the original draft.
+    for (const file of content?.files ?? []) session.removed.delete(file.key)
+    if (session.record.removedKeys) session.record.removedKeys = [...session.removed]
     if (current !== session) return
     restoring = true
     options.text.value = content?.text ?? ''
@@ -87,6 +90,8 @@ export function useComposerDraft(options: {
       }
     }
     session.record = { ...session.record, dirty: true, mutationKey: crypto.randomUUID(), content: empty ? null : content }
+    // An explicit edit supersedes any cleanup from a previous Post.
+    delete session.record.clearedMessageIds
     session.record.removedKeys = [...session.removed]
     persist(session)
     // File uploads start immediately, independently of the text throttle.
@@ -136,6 +141,23 @@ export function useComposerDraft(options: {
             persist(session)
           }
         }
+        async function reconcile(): Promise<void> {
+          if (!canSync(session)) return
+          const remote = await chatService.draft(session.room)
+          if (session.generation !== sessionGeneration() || localOwners.get(session.key) !== session.owner) return
+          session.record.revision = remote.revision
+          delete session.record.pending
+          session.record.baseClientMessageId = remote.content?.client_message_id
+          if (!session.record.content && (!remote.content || !session.record.clearedMessageIds?.includes(remote.content.client_message_id))) {
+            session.record.content = remote.content
+            session.record.dirty = false
+            if (remote.content) apply(remote.content, session)
+          } else {
+            session.record.dirty = true
+            session.record.mutationKey = crypto.randomUUID()
+          }
+          persist(session)
+        }
         async function push(sent: { revision: number; mutationKey: string; content: DraftContent | null }): Promise<void> {
           if (!canSync(session)) return
           session.record.pending = sent
@@ -145,21 +167,7 @@ export function useComposerDraft(options: {
             saved = await chatService.saveDraft(session.room, sent.revision, sent.mutationKey, sent.content)
           } catch (error) {
             if (!isAxiosError(error) || error.response?.status !== 409) throw error
-            if (!canSync(session)) return
-            const remote = await chatService.draft(session.room)
-            if (session.generation !== sessionGeneration() || localOwners.get(session.key) !== session.owner) return
-            session.record.revision = remote.revision
-            delete session.record.pending
-            session.record.baseClientMessageId = remote.content?.client_message_id
-            if (!session.record.content && remote.content && !session.record.clearedMessageIds?.includes(remote.content.client_message_id)) {
-              session.record.content = remote.content
-              session.record.dirty = false
-              apply(remote.content, session)
-            } else {
-              session.record.dirty = true
-              session.record.mutationKey = crypto.randomUUID()
-            }
-            persist(session)
+            await reconcile()
             return
           }
           if (session.generation !== sessionGeneration()) return
@@ -171,6 +179,12 @@ export function useComposerDraft(options: {
         }
         // Recover the exact receipt first, even if typing continued after a lost response.
         if (session.record.pending) await push(session.record.pending)
+        // Post only clears a matching snapshot. A newer revision may belong to
+        // a different editor. Read it before clearing what remains of this send.
+        if (session.record.dirty && !session.record.content && session.record.clearedMessageIds?.length) {
+          await reconcile()
+          if (!canSync(session) || localOwners.get(session.key) !== session.owner) return
+        }
         if (!session.record.dirty) { await cleanup(); return }
         await Promise.all(session.writes)
         session.writes = []
@@ -193,7 +207,9 @@ export function useComposerDraft(options: {
         const sent = JSON.parse(JSON.stringify(session.record)) as LocalDraft
         if (!sent.dirty) return
         await push({ revision: sent.revision, mutationKey: sent.mutationKey, content: sent.content })
-        await cleanup()
+        // A conflict or a newer local edit leaves the removal uncommitted.
+        // The next successful sync will retire the private files.
+        if (!session.record.dirty) await cleanup()
         if (current === session) failed.value = false
       } finally { if (current === session) saving.value = false }
     })()
@@ -329,8 +345,6 @@ export function useComposerDraft(options: {
       fallbackFiles: fallbackFiles.every((file): file is File => Boolean(file)) ? fallbackFiles : undefined }, acknowledge: async (accepted, clear) => {
       session.paused = false
       if (!accepted) { scheduleSync(session); return }
-      // The server increments the cursor while clearing only this sent revision.
-      if (session.record.revision === sent.revision) session.record.revision += 1
       if (session.record.mutationKey === sent.mutationKey) {
         session.record.content = null
         session.record.dirty = true

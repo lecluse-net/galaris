@@ -180,13 +180,20 @@ async fn authorize_room(
 ) -> Result<(Transaction<'static, Postgres>, Target), ApiError> {
     authorize::require_any(&state.pool, actor, headers, &[privilege]).await?;
     let mut db = state.pool.begin().await?;
+    // Chat answers pin the account before the room. A concurrent read
+    // must not hold that room while it waits for the same account.
+    if authorize::lock_grant_language(&mut db, actor, &[privilege])
+        .await?
+        .is_none()
+    {
+        return Err(denied());
+    }
     let target = lock_target(&mut db, room_id, actor.user.id)
         .await
         .map_err(|_| ApiError::internal())?
         .ok_or_else(denied)?;
-    if authorize::lock_grant_language(&mut db, actor, &[privilege]).await?.is_none()
-        || !lock_human_dialogue_for_role(&mut db, target.agent_id, target.requester, actor.role_id)
-            .await?
+    if !lock_human_dialogue_for_role(&mut db, target.agent_id, target.requester, actor.role_id)
+        .await?
     {
         return Err(denied());
     }

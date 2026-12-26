@@ -226,6 +226,11 @@ export interface RunObservation {
   blocker: { code: string; requires_reconciliation: boolean } | null
   available_actions: ('pause' | 'resume' | 'step' | 'cancel')[]
 }
+export interface SavedInputs {
+  id: string
+  revision: number
+  data: Record<string, unknown>
+}
 export interface NativeRun {
   retry_options?: { repeated: string[]; checkpoint: { node: string; revision: number } | null } | null
   label?: string
@@ -253,12 +258,12 @@ export const emptyGraph = (): BpmnGraph => ({ schema_version: 'galaris.bpmn/v2',
 const base = '/processes/internal'
 const ownerOptionsCache = createOwnerOptionsCache<OwnerOption[]>()
 export const nativeProcessService = {
-  async contributeInputs(id: string, values: Record<string, unknown>, revision: number, start = false, signal?: AbortSignal): Promise<void> {
-    await api.patch(`${base}/runs/${id}/inputs`, { values, expected_revision: revision, start }, { signal })
+  async contributeInputs(id: string, values: Record<string, unknown>, revision: number, start = false, signal?: AbortSignal): Promise<SavedInputs> {
+    return (await api.patch<SavedInputs>(`${base}/runs/${id}/inputs`, { values, expected_revision: revision, start }, { signal })).data
   },
-  async uploadInput(id: string, name: string, file: File, revision: number, signal?: AbortSignal): Promise<void> {
+  async uploadInput(id: string, name: string, file: File, revision: number, signal?: AbortSignal): Promise<SavedInputs> {
     const form = new FormData(); form.append('upload', file)
-    await api.post(`${base}/runs/${id}/inputs/${encodeURIComponent(name)}/file`, form, { params: { expected_revision: revision }, signal })
+    return (await api.post<SavedInputs>(`${base}/runs/${id}/inputs/${encodeURIComponent(name)}/file`, form, { params: { expected_revision: revision }, signal })).data
   },
   async llmProfiles(signal: AbortSignal): Promise<ProcessProfileOptions> {
     return (await api.get<ProcessProfileOptions>(`${base}/llm-profiles`, { signal })).data

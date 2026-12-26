@@ -184,7 +184,7 @@ impl Draft {
         let missing: Vec<_> = self
             .names
             .iter()
-            .filter(|name| !selected.contains_key(*name))
+            .filter(|name| !selected.contains_key(*name) || issues.contains_key(*name))
             .collect();
         let ready = missing.is_empty() && issues.is_empty();
         let release = receipt.is_some() && ready;

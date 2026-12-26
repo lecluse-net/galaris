@@ -869,6 +869,23 @@ async fn seed_chat_agent(
     (agent, connection, service)
 }
 
+// Wait for the competing statement to reach our lock, without depending
+// on a scheduling delay. Callers also poll the statement for early errors.
+pub(in crate::app::chat) async fn wait_for_lock(
+    db: &mut sqlx::PgConnection,
+    pid: i32,
+) -> Result<(), sqlx::Error> {
+    loop {
+        let blocked: bool = sqlx::query_scalar("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))")
+            .bind(pid)
+            .fetch_one(&mut *db)
+            .await?;
+        if blocked {
+            return Ok(());
+        }
+    }
+}
+
 async fn queued(pool: &PgPool, room: Uuid) -> (Uuid, Uuid) {
     sqlx::query_as("SELECT a.round_id,a.id FROM conversation_round_attempts a JOIN conversation_rounds r ON r.id = a.round_id WHERE r.room_id = $1 AND r.status = 'CLAIMED'")
         .bind(room).fetch_one(pool).await.unwrap()

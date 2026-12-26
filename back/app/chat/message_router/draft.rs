@@ -222,6 +222,12 @@ async fn authorize_draft(
         .await
         .map_err(DraftHttpError::Api)?;
     let mut db = state.pool.begin().await?;
+    if authorize::lock_grant_language(&mut db, actor, &[SEND])
+        .await?
+        .is_none()
+    {
+        return Err(Rejection::Denied.into());
+    }
     let agent = match journal::lock_draft_target(&mut db, room, actor.user.id)
         .await
         .map_err(Rejection::Inference)?
@@ -229,16 +235,13 @@ async fn authorize_draft(
         Some(target) => target.agent_id,
         // Historical Chat identities can predate the linked account column.
         // Require the native user:<id> owner even if the room cannot send.
-        None => crate::app::messenger::native_history::direct_room_agent(
-            &mut db, room, actor.user.id,
-        )
-        .await?
-        .ok_or(Rejection::Denied)?,
+        None => {
+            crate::app::messenger::native_history::direct_room_agent(&mut db, room, actor.user.id)
+                .await?
+                .ok_or(Rejection::Denied)?
+        }
     };
-    if authorize::lock_grant_language(&mut db, actor, &[SEND]).await?.is_none()
-        || !lock_human_dialogue_for_role(&mut db, agent, actor.user.id, actor.role_id)
-            .await?
-    {
+    if !lock_human_dialogue_for_role(&mut db, agent, actor.user.id, actor.role_id).await? {
         return Err(Rejection::Denied.into());
     }
     if !journal::channel_enabled(&mut db).await? {
@@ -477,8 +480,12 @@ pub(super) async fn verify(
                     .map(|r| &r.uri)
                     .eq(body.resource_uris.iter())
         });
-    if saved.revision != revision as i32 && (!explicit || !unchanged || !uploads.is_empty()) {
-        return if selected || !explicit {
+    // Autosave can commit while Post is sending a mix of private keys and
+    // local bytes. A different draft must survive, but the explicit files
+    // still belong to this publication. prepare_files authorizes each key.
+    // For the same snapshot, verify the in-flight bytes against it below.
+    if saved.revision != revision as i32 && (!explicit || !unchanged) {
+        return if !explicit || (same_snapshot && selected) {
             Err(Rejection::DraftConflict(CONFLICT))
         } else {
             Ok((Completion::Preserve, supplied()))
@@ -492,12 +499,16 @@ pub(super) async fn verify(
     if saved.revision == i32::MAX {
         return Err(Rejection::DraftConflict(CONFLICT));
     }
-    if !same_snapshot && content.is_some() && (!selected || !uploads.is_empty()) {
-        return if selected {
-            Err(Rejection::DraftConflict(CONFLICT))
-        } else {
-            Ok((Completion::Preserve, supplied()))
-        };
+    // Removing or replacing an attachment changes the message identity
+    // before autosave advances the revision. Publish only the local keys,
+    // in order, and leave the other snapshot for normal draft cleanup.
+    if !same_snapshot
+        && content.is_some()
+        && (keys.is_empty()
+            || !uploads.is_empty()
+            || !files.iter().map(|file| file.key).eq(keys.iter().copied()))
+    {
+        return Ok((Completion::Preserve, supplied()));
     }
     if files.is_empty() {
         return Ok((Completion::Clear(saved.id), supplied()));

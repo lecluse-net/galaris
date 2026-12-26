@@ -134,12 +134,16 @@ async fn lock_participants(
     agent_id: i32,
     user_id: i32,
 ) -> Result<Option<i32>, sqlx::Error> {
+    // Account mutations, including a Mail decision from Chat, already
+    // hold the user when they need the agent. Pin the active user first
+    // so a simultaneous dialogue check cannot hold the agent in reverse.
     sqlx::query_scalar(
-        "SELECT agent.user_id
-         FROM public.agents agent
-         JOIN public.users human ON human.id = $2 AND human.is_active
-         WHERE agent.id = $1 AND agent.deleted_at IS NULL
-         FOR SHARE OF agent, human",
+        "WITH human AS MATERIALIZED (
+             SELECT id FROM public.users WHERE id=$2 AND is_active FOR SHARE
+         )
+         SELECT agent.user_id FROM human CROSS JOIN public.agents agent
+         WHERE agent.id=$1 AND agent.deleted_at IS NULL
+         FOR SHARE OF agent",
     )
     .bind(agent_id)
     .bind(user_id)

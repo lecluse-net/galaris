@@ -424,6 +424,9 @@ async fn submit(
         tracing::warn!(stage, "Chat message admission denied");
         Rejection::Denied
     };
+    let language = authorize::lock_grant_language(&mut db, actor, &[SEND])
+        .await?
+        .ok_or_else(|| denied("send_grant"))?;
     let mut target = if voice.is_some() {
         journal::lock_target(&mut db, room_id, actor.user.id).await
     } else {
@@ -434,9 +437,6 @@ async fn submit(
     if checked.is_some_and(|(agent, _)| agent != target.agent_id) {
         return Err(Rejection::Denied);
     }
-    let language = authorize::lock_grant_language(&mut db, actor, &[SEND])
-        .await?
-        .ok_or_else(|| denied("send_grant"))?;
     if !lock_human_dialogue_for_role(&mut db, target.agent_id, target.requester, actor.role_id)
         .await?
     {
