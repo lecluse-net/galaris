@@ -1,5 +1,12 @@
 # Product documentation and planning
 
+- Follow the [documentation directives](directives.md#documentation). Keep the
+  README files, user journeys and [functional catalogue](../../../../docs/en/reference/functional-catalogue.md)
+  aligned with shipped capabilities. Give each guide a distinct purpose and link
+  to shared explanations. Use English screenshots with synthetic data across locales.
+  Product pages describe what is available today. Release changes belong in the
+  changelog when explicitly requested.
+
 - Regenerate `docs/fr/architecture/generated/` and `docs/en/architecture/generated/` with
   `make project-context`; do not edit their files by hand.
 - After documentation or navigation changes, update the FR/EN user journeys and run

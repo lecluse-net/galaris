@@ -5,6 +5,9 @@ description: Architecture modulaire back et front de Galaris — couches core/ap
 
 # Naviguer dans les modules Galaris
 
+Consulter les [directives d’architecture](../general/references/directives.md#architecture)
+pour la propriété des contrats, les adaptateurs et la compatibilité des consommateurs.
+
 ## Identifier la couche
 
 | Couche | Rôle | Dépendances autorisées |
@@ -14,6 +17,7 @@ description: Architecture modulaire back et front de Galaris — couches core/ap
 | `back/bridge` | Adaptateur d’un système externe | `core` et contrats/façades `app` nécessaires |
 | `front/core` | Shell, API, auth, navigation, i18n | Infrastructure frontend |
 | `front/app` | Pages et états métier | `front/core` et surfaces publiques frontend |
+| `front/bridge` | Configuration et guides des systèmes externes | Contributions aux écrans génériques sans dupliquer les domaines métier |
 
 Choisir `app` par défaut pour un nouveau métier. Choisir `bridge` si le package traduit un
 protocole ou gère le cycle de vie d’un système autonome externe.
@@ -63,7 +67,7 @@ app/<module>/
 ├── services/         contrats TypeScript et appels API
 ├── stores/           état Pinia partagé si nécessaire
 ├── navigation.ts     contribution à la navigation
-├── i18n.ts           catalogues anglais/français
+├── i18n.ts           catalogues anglais, français et chinois simplifié
 └── presentation.ts   métadonnées de présentation éventuelles
 ```
 

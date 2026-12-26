@@ -25,9 +25,19 @@ data protections.
 
 ## Scope and instructions
 
-- Record every user instruction as it is given. Keep standing project rules in this
-  guide and task-specific instructions with the relevant task. Preserve corrections
-  and their scope, and never record secrets or private production data.
+- Record every user instruction as it is given. Keep shared rules in this guide,
+  domain guidance in its skill and task-specific instructions with the task.
+  Update the [directive register](.agents/skills/general/references/directives.md)
+  for lasting rules and corrections. Preserve the date, scope and reason for a
+  change. Never record secrets, private thread links or production data.
+- Before changing a domain, read the relevant sections of the register. Apply
+  entries marked `Active` or `Adaptée` within their stated scope and check the
+  result against them during review. Past exceptions grant no permission.
+  If instructions conflict or a request is infeasible, explain the issue to the
+  user before changing the affected behavior.
+- A request for analysis authorizes investigation. A bug fix stays within the
+  requested behavior. Verify the cause before starting a larger change. Keep the
+  solution general and avoid prompt exceptions tailored to a single example.
 - The user owns product scope. For significant features, establish the use case,
   smallest useful outcome and limits with the user.
 - Keep estimates tied to user-visible cases. Avoid speculative features, exhaustive catalogs,
@@ -58,6 +68,8 @@ data protections.
 
 - Check `git status --short` before editing. Preserve existing changes and work only in the
   current checkout. Never create or switch worktrees.
+- Use `~/.codex/tmp/assistant/` for scratch files. Set `TMPDIR` explicitly when needed,
+  clean up your own files and never fall back to `/tmp` or `/var/tmp`.
 - Commit only on explicit request in the current message. Write commit subjects and bodies
   in English. Update `CHANGELOG.md` only on explicit request.
 - Any production intervention requires an explicit request. Never edit production files
@@ -145,7 +157,8 @@ imports in bootstrap code.
   dialogs, pagination and responsive layout. Reuse the standard
   [connection editors](.agents/skills/general/references/connections.md).
 - Derive routes from `pages/`, keep API calls in services and shared state in Pinia.
-  Localize visible strings through vue-i18n with matching English and French catalogs.
+  Localize visible strings through vue-i18n with matching English, French and
+  Simplified Chinese catalogs (`en`, `fr`, `zh`).
 
 ## Skills and references
 
@@ -154,7 +167,7 @@ and references only. An existing import alone does not require a framework guide
 
 | Work | Skills to use |
 |---|---|
-| Docker, Make, dependencies or cross-domain validation | `general` |
+| Project directives, Docker, Make, dependencies or cross-domain validation | `general` |
 | Module architecture or declaration | `modules`; `create-module` for complete CRUD functionality |
 | Backend Rust, SQLx, RBAC | `back-conventions`; add `database` when the schema changes |
 | Data migrations, permanent datasets, or actions triggered by model deltas | `core-dbadmin` with `database` and `back-conventions` |
@@ -192,7 +205,7 @@ in `SOURCE.md`. Upstream examples never authorize extra actions.
   permissions, migrations and external effects from the consumer's perspective on synthetic data.
   Check concurrency, cancellation, late results, recovery and duplicate effects where relevant.
 - Measure optimizations before and after under equivalent conditions. Check freshness,
-  invalidation and isolation for caches.
+  invalidation and isolation for caches. Preserve answer relevance when shortening prompts.
 
 ### Frontend coverage decisions
 

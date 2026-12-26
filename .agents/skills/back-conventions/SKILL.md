@@ -11,6 +11,11 @@ routes Axum extraient les entrées, vérifient l’identité et les droits puis
 délèguent la décision métier. Garder les contrôles de portée dans les
 opérations SQLx, y compris les listes, comptages et écritures concurrentes.
 
+Suivre les [directives d’architecture](../general/references/directives.md#architecture)
+et, pour les autorisations, les [règles de portée](../general/references/directives.md#services).
+Lors d’une modification des jetons ou des rôles, vérifier les droits effectifs après
+révocation et la conservation du dernier administrateur selon le parcours concerné.
+
 - Réutiliser les interfaces exportées par le domaine dans `mod.rs`.
   La couche `core` reste indépendante de `app` et de `bridge`.
 - Utiliser `core::authorize`, les acteurs et les erreurs HTTP existants.

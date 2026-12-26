@@ -1,5 +1,9 @@
 # Resource domain boundaries
 
+Use the [resource directives](directives.md#ressources) for live references, Memory,
+Dream, calendar context and document navigation. Use the [process directives](directives.md#processus)
+for variable ownership and run data.
+
 Documents are typed resources owned by `app.document`: `app.document.text` supplies
 editorial HTML and `app.document.data` supplies JSON. Identity, metadata, sharing,
 classification and revisions are common. Text is stored in `documents.content`;

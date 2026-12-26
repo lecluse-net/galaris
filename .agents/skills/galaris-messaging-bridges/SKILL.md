@@ -5,6 +5,10 @@ description: Architecture de messagerie Galaris — modèle canonique app.messen
 
 # Maîtriser la messagerie Galaris
 
+Consulter les [directives Chat et médias](../general/references/directives.md#chat)
+et les [consignes sur les connexions et contacts](../general/references/directives.md#services).
+Pour Deep, appliquer les [règles propres à la soumission](../general/references/directives.md#agents).
+
 Utiliser le `service_code` pour toute sélection explicite de Service par un agent. Le catalogue
 fournit aussi `account_email` pour distinguer les boîtes d'un même fournisseur. Une tâche
 Mail entrante porte déjà son compte source. Réutiliser ses références et URI telles quelles.
@@ -12,12 +16,12 @@ Mail entrante porte déjà son compte source. Réutiliser ses références et UR
 ## Lire les contrats avant le protocole
 
 Commencer par `docs/fr/architecture/flows/messaging.md`,
-`docs/fr/architecture/flows/media-resources.md`, puis `app.messenger.interface` et les tests du
+`docs/fr/architecture/flows/media-resources.md`, puis la [façade Messenger](../../../back/app/messenger/mod.rs) et les tests du
 bridge concerné. Charger aussi `onebot-11` pour OneBot.
 
 ## Respecter la frontière canonique
 
-- `app.messenger` possède les contrats `Messenger`, `BridgeSpec`, capacités, conversations,
+- `app.messenger` possède les contrats et capacités de messagerie, conversations,
   journal, déduplication, dispatch entrant et déclenchement du workflow Galaris.
 - Chaque `bridge.*` possède l’authentification, le transport, le parsing et la traduction de
   son protocole externe.
@@ -79,7 +83,9 @@ source, destination et reçu de livraison sans ambiguïté.
 ## Médias et voix
 
 - Ne pas injecter directement une URL ou un chemin externe dans un runtime agentique.
-- Télécharger ou décoder avec timeout, limites, validation du type et nom de fichier sûr.
+- Respecter les limites et délais explicitement autorisés lors du téléchargement ou du
+  décodage. Ne pas en ajouter ni les resserrer sans accord. Conserver la validation du
+  type et le traitement sûr du nom de fichier.
 - Matérialiser seulement dans un temporaire serveur borné lorsqu'une bibliothèque exige des
   octets ; ce temporaire n'est jamais exposé comme ressource.
 - Exposer une pièce jointe persistée comme

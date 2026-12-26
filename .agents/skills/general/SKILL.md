@@ -1,9 +1,14 @@
 ---
 name: general
-description: Choisir les commandes Docker et Make de Galaris, gérer les dépendances, le rechargement et les vérifications transversales.
+description: Retrouver et maintenir les consignes de Galaris, choisir les commandes Docker et Make, gérer les dépendances et les vérifications transversales.
 ---
 
 # Travailler dans Galaris
+
+Consulter le [référentiel des consignes](references/directives.md) pour les domaines
+touchés. Appliquer les entrées actives et adaptées dans leur périmètre. Une ancienne
+exception de chantier ne vaut pas autorisation pour le suivant. Consigner les
+corrections durables sous le même numéro et actualiser les guides concernés.
 
 Pour une correction locale, partir du code et des tests concernés. Utiliser la cartographie
 générée ou `docs/fr/dev/README.md` si le domaine ou ses consommateurs sont difficiles à situer.

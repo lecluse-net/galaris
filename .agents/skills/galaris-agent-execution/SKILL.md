@@ -7,6 +7,11 @@ description: Architecture d’exécution agentique propre à Galaris — app.age
 
 ## Charger le contexte minimal
 
+Appliquer les [directives des agents](../general/references/directives.md#agents).
+Pour Deep, suivre également le [catalogue partagé avec Work](../../../_bmad-output/decisions/0351-claude-deep-tool-catalogue.md)
+et vérifier les droits propres à la soumission. Pour les prompts, conserver les
+portées personnelles, les sources autorisées et le [contexte Agenda](../general/references/directives.md#ressources).
+
 Lire dans cet ordre :
 
 1. `docs/fr/architecture/flows/agent-execution.md` ;
@@ -21,27 +26,26 @@ mais vérifier toute règle métier dans le code.
 
 | Domaine | Responsabilité |
 |---|---|
-| `app.agent` | Contrats, registre, politique, dispatcher, planner, résolution du modèle, façade, streaming et application du résultat |
-| `app.harness` | Harnais interne Rust, historique, toolsets, médias et adaptation de stream |
+| `app.agent` | Identité, préparation, façade d’exécution et contexte de l’agent |
+| `app.dispatch` | Sélection de la route selon les contraintes du travail et du pilote |
+| `app.harness` | Contrat d’inférence, historique, outils, médias et normalisation du flux |
+| `app.llm` | Résolution du modèle, admission, transport et journal des appels |
 | `app.work` | Modèles durables, transitions, leases, tentatives, commandes et scheduler |
 | `app.goal` | Objectif durable, cycles de jugement et décision de continuation |
 | `app.harnesses` | Sélection des points de terminaison OpenAI Messages et politiques des moteurs |
 
-`app.agent` ne dépend jamais de `app.work`. Utiliser le port de travail enregistré par
-`app.work.agent_adapter`. Un driver ne sélectionne pas silencieusement un second modèle et
-ne décide pas à nouveau du planner.
+`app.agent` ne dépend jamais de `app.work`. Partir du [consommateur Work](../../../back/app/work/execution.rs)
+pour suivre l’appel. Le pilote conserve le modèle sélectionné et respecte la
+décision de planification.
 
 ## Tracer un run
 
-Suivre cette séquence sans sauter de couche :
-
-1. Le travail durable est converti en contrat `AgentWork`.
-2. Le workflow et le dispatcher choisissent la route autorisée par la politique du driver.
-3. Le planner s’exécute uniquement si la route PLAN est autorisée et retenue.
-4. Le modèle est résolu une fois et incorporé à l’`AgentRunRequest`.
-5. La façade invoque le driver enregistré.
-6. Le driver produit des messages puis un unique résultat terminal.
-7. `app.agent` applique le résultat ; le port `app.work` le persiste et reprend le workflow.
+1. Retrouver l’agent, le demandeur, le travail durable et sa tentative active.
+2. Identifier la route autorisée et retenue. Ne suivre le planificateur que si la route l’utilise.
+3. Suivre la résolution du modèle et la construction de l’`InferenceRequest`
+   jusqu’à la façade d’inférence puis au pilote.
+4. Suivre les événements du [contrat Rust](../../../back/app/harness/contracts.rs)
+   jusqu’au résultat terminal et à la transition persistée par le domaine appelant.
 
 Lors d’un diagnostic, relever l’identifiant de travail, le driver, l’effort, la phase, la
 tentative, le lease, la décision du dispatcher et l’événement terminal avant de conclure.
@@ -76,7 +80,7 @@ des ressources et les restrictions de contexte restent prioritaires.
 Voir `docs/fr/dev/editorial-html.md`, section « Documents comme pivot de l'information ».
 
 Un stream valide contient zéro ou plusieurs événements non terminaux, exactement un
-`ExecutionResult`, puis se ferme. Refuser et tester :
+`AIResult`, puis se ferme. Refuser et tester :
 
 - un stream sans résultat ;
 - plusieurs résultats ;
@@ -84,6 +88,12 @@ Un stream valide contient zéro ou plusieurs événements non terminaux, exactem
 - une annulation annoncée par un driver qui ne déclare pas cette capacité.
 
 ## Modifier une politique ou une transition
+
+Appliquer la [décision 0352](../../../_bmad-output/decisions/0352-best-effort-inference.md).
+Un jugement automatique peut avertir. Il ne justifie ni rejet d’un résultat exploitable,
+ni replanification, ni répétition d’un outil réussi. Réutiliser le reçu, vérifier les
+droits actuels et conserver les erreurs d’exécution. Renouveler le bail indépendamment
+des sorties du modèle et pendant les outils. Ne pas créer de délai implicite.
 
 1. Identifier l’unique propriétaire de la décision.
 2. Écrire le test de matrice driver × effort × route ou le test de transition durable.
@@ -130,6 +140,7 @@ ni URL de provider, ni liste parallèle détachée de la chronologie.
 
 ## Valider
 
-Exécuter les tests ciblés du domaine, les tests AST d’architecture, puis `make typecheck` et
-`make architecture-check`. Ajouter un test d’intégration DB pour toute nouvelle persistance
-ou sémantique de lease/reprise.
+Exécuter les tests ciblés du domaine. Utiliser `make typecheck` pour les contrats
+typés et `make architecture-check` pour les frontières entre modules. Ajouter un
+test d’intégration PostgreSQL pour toute nouvelle persistance ou évolution de la
+reprise et des baux.

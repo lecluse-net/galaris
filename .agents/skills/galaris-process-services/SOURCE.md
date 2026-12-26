@@ -11,3 +11,7 @@ parcours de vérification des entrées et des activités.
 La même révision aligne les guides embarqués `galaris` et `galaris-knowledge`
 sur la préparation puis le lancement dans Chat, la recherche de pièces,
 les attentes humaines et les boucles de l’éditeur.
+
+Le 26 décembre 2026, rattachement au référentiel des consignes, clarification
+des paramètres sans effet et des attentes humaines, retrait de la prescription
+automatique de nouveaux plafonds et délais.

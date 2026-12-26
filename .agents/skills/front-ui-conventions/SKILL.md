@@ -1,15 +1,22 @@
 ---
 name: front-ui-conventions
-description: Conventions frontend Galaris avec Vue, Quasar, Pinia, routage par fichiers, services API, navigation, RBAC et i18n. À utiliser pour toute modification sous front/core ou front/app, avec les skills framework correspondant aux imports.
+description: Modifier les interfaces Galaris dans front/core, front/app et front/bridge avec Vue et Quasar, les services API, la navigation, les droits et les traductions.
 ---
 
 # Écrire l’interface Galaris
 
 ## Charger les références spécialisées
 
-Utiliser également :
+Appliquer les [directives d’interface](../general/references/directives.md#interface).
+Pour les interactions métier, consulter la section concernée du référentiel
+([Chat et médias](../general/references/directives.md#chat),
+[Documents et Memory](../general/references/directives.md#ressources),
+[Processus](../general/references/directives.md#processus) ou
+[Services et droits](../general/references/directives.md#services)).
 
-- `vue-skilld` pour tout fichier `.vue` ou import Vue ;
+Charger les guides complémentaires selon le comportement modifié.
+
+- `vue-skilld` pour les mécanismes Vue ;
 - `quasar-skilld` pour les composants Quasar ;
 - `pinia-skilld` pour un store Pinia ;
 - `vue-router-skilld` pour le routage ;
@@ -86,7 +93,8 @@ Voir `docs/fr/dev/document-apps.md` pour les règles de CSP, révisions et révo
 
 ### Conserver les interactions et les styles natifs
 
-- Appliquer la règle des boutons d’action d’[`AGENTS.md`](../../../AGENTS.md#frontend).
+- Suivre les [contrôles partagés](../general/references/frontend.md) pour les boutons,
+  modales et listes. Garder les [actions de page](../../../AGENTS.md#frontend) sous le titre.
   Pour les boutons d’action standard, utiliser le `QBtn` natif rempli avec sa légère ombre
   et faire varier uniquement `color` (`primary` pour une action ordinaire, `negative` pour
   supprimer). Les actions dans les cartes, notamment Agents et Services, peuvent être
@@ -94,6 +102,9 @@ Voir `docs/fr/dev/document-apps.md` pour les règles de CSP, révisions et révo
   sous forme d’icônes `flat`, sans bordure et avec un libellé accessible.
 - Afficher explicitement chargement, état vide et erreur.
 - Préserver clavier, focus, libellés accessibles et comportement responsive.
+- Tester les libellés longs sur écran étroit. Autoriser le retour à la ligne dans les
+  listes et tableaux sans faire déborder la page. Pour les montants en dollars,
+  utiliser [formatDollars](../../../front/core/util/dollars.ts) dans toutes les langues.
 - Confirmer une action destructive et ne mettre à jour l’état optimiste que si son rollback
   est défini.
 
@@ -116,7 +127,8 @@ Voir `docs/fr/dev/document-apps.md` pour les règles de CSP, révisions et révo
 ## RBAC et traductions
 
 La navigation peut masquer un élément selon les privilèges, mais l’API reste l’autorité.
-Toute chaîne visible utilise une clé i18n. Les objets `en` et `fr` d’un module doivent avoir
+Respecter la langue du profil, puis celle du navigateur avec repli sur l’anglais.
+Toute chaîne visible utilise une clé i18n. Les objets `en`, `fr` et `zh` d’un module doivent avoir
 les mêmes clés, types de valeurs et paramètres nommés. Ne pas concaténer des fragments dont
 l’ordre dépend de la langue.
 
@@ -128,7 +140,8 @@ comportements durables et les guidelines communes se protègent par une couvertu
 Pour choisir la couche et centraliser ces contrôles, consulter
 `docs/fr/dev/testing.md`, section « Décider de la couverture frontend ».
 
-Lancer les contrôles ciblés, puis `make typecheck`. Si les pages, modules ou éléments de
+Adapter les contrôles à la modification. Pour les types et les catalogues, utiliser
+`make typecheck`. Si les pages, modules ou éléments de
 navigation changent, régénérer aussi la cartographie avec `make project-context`.
 
 Lors du remplacement d’une bibliothèque d’interface, conserver aussi la présentation et les

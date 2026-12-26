@@ -7,6 +7,11 @@ description: Architecture Galaris des services, du catalogue YAML et des exécut
 
 ## Charger le flux
 
+Appliquer les sections du référentiel correspondant au parcours modifié
+([services, outils et permissions](../general/references/directives.md#services),
+[processus](../general/references/directives.md#processus),
+[ressources et agenda](../general/references/directives.md#ressources)).
+
 Lire `docs/fr/architecture/flows/process.md`,
 `docs/fr/architecture/flows/media-resources.md` et les contrats du module concerné. Consulter la
 section MCP du guide `docs/fr/dev/README.md` avant de changer l’exposition d’un outil.
@@ -83,7 +88,8 @@ du serveur sur le même appel.
 2. **Normaliser les appels.** Donner les mêmes noms, types et conventions aux notions
    communes. Accepter les approximations non ambiguës du LLM, par exemple un entier
    décimal fourni comme texte pour une quantité. Normaliser avant validation métier
-   et lier l’approbation à l’appel normalisé. Ne jamais deviner un compte, un destinataire
+   et lier l’approbation à l’appel normalisé. Ignorer un argument réellement superflu
+   qui ne change ni l’effet ni les droits. Ne jamais deviner un compte, un destinataire
    ou une ressource, ni ignorer un argument qui changerait l’effet demandé.
 3. **Unifier les fichiers.** Faire passer toute référence de fichier en entrée ou en
    sortie par `app.file_share`, y compris les pièces jointes et les outils spécialisés.
@@ -128,7 +134,7 @@ durable et ses cycles : ne pas créer un rappel qui duplique un cycle Goal déj�
 
 ### Vérifications de mise en œuvre
 
-1. Définir un nom stable, une description actionnable et un schéma d’entrée borné.
+1. Définir un nom stable, une description actionnable et un schéma d’entrée minimal.
 2. Valider les paramètres avant l’accès réseau, disque ou base.
 3. Résoudre les connexions et secrets côté serveur ; ne jamais les exposer au modèle.
 4. Retourner une sortie structurée et concise, avec identifiants corrélables.
@@ -139,7 +145,10 @@ durable et ses cycles : ne pas créer un rappel qui duplique un cycle Goal déj�
 
 ## Gérer l'exécution d'un processus métier
 
-- Appliquer uniquement les transitions autorisées de `app.process.process_service`.
+- Suivre les transitions de [Process](../../../back/app/process/mod.rs) et les
+  [parcours de compatibilité](../../../_bmad-output/decisions/0353-process-execution-compatibility.md).
+  Une réponse humaine incomplète peut laisser une attente ouverte. Cette décision
+  ne juge pas le succès d’un Work et ne justifie pas de relancer ses outils.
 - Considérer `success`, `error` et `cancelled` comme terminaux.
 - Rendre callbacks et redeliveries idempotents.
 - Corréler l’identifiant externe à un seul process Galaris.
@@ -270,7 +279,8 @@ sur leur connexion d'origine, et la portée d'inspection sur la connexion `servi
 ## Sécurité et observabilité
 
 - Masquer tokens, credentials, entêtes d’authentification et contenu sensible.
-- Ajouter timeouts, limites de taille et gestion explicite des erreurs externes.
+- Traiter explicitement les erreurs externes. Préserver les délais et limites
+  autorisés. Ne jamais en introduire ni les resserrer sans accord explicite.
 - Journaliser les transitions avec process, outil, connexion et trace, sans payload secret.
 - Pour une instrumentation Logfire, charger le skill `logfire-instrumentation`.
 

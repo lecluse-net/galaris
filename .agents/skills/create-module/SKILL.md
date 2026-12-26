@@ -1,6 +1,6 @@
 ---
 name: create-module
-description: Créer un module métier Galaris backend et/ou frontend — activation, contrat public, CRUD, RBAC, SQLAlchemy, tests, navigation et i18n. À utiliser lors de l’ajout d’un package core/app/bridge ou d’un CRUD de bout en bout.
+description: Créer un module Galaris ou un CRUD de bout en bout avec Rust, Axum, SQLx, RBAC, Vue, navigation et traductions selon les couches concernées.
 ---
 
 # Créer un module Galaris
@@ -13,8 +13,10 @@ Utiliser d’abord le skill `modules` pour choisir la couche et les dépendances
 1. Ouvrir `docs/fr/architecture/generated/project-map.md`.
 2. Choisir un module actif proche par capacités : modèle, router, MCP, pages, store, bridge.
 3. Lire sa surface publique et ses tests, pas seulement son arborescence.
-4. Utiliser `exemple-album/` comme squelette pédagogique de CRUD, puis l’aligner sur les
-   conventions du module actuel choisi. Ne pas le recopier mécaniquement.
+4. Pour un exemple actif, suivre [Topic côté serveur](../../../back/app/topic/mod.rs)
+   et [son interface](../../../front/app/topic/). Le squelette `exemple-album/` date de
+   l’ancien serveur Python. Les [directives d’architecture](../general/references/directives.md#architecture)
+   et les contrats Rust actuels s’appliquent.
 
 ## Définir avant de générer
 
@@ -29,13 +31,15 @@ Préciser :
 
 ## Construire le backend
 
-1. Créer un package léger avec `__init__.py`.
-2. Ajouter seulement les capacités nécessaires : `contracts.py`, `models.py`, `schemas.py`,
-   `service.py`, `router.py`, `privileges.py`, `mcp.py`, `i18n.py` et `tests/`.
-3. Exposer une façade stable plutôt que les détails du service ou les modèles ORM.
-4. Déclarer le module dans `back/modules.py`.
-5. Tester règle métier, autorisation et persistance.
-6. Si le schéma change, exécuter `make sync-db` avec le skill `database`.
+1. Déclarer le module Rust dans sa couche et exposer ses contrats depuis `mod.rs`.
+2. Garder la logique métier dans le domaine, les accès SQLx dans sa persistance
+   et les vérifications d’identité et de droits dans le parcours serveur.
+3. Enregistrer les contributions nécessaires dans `ACTIVE` de `back/modules.rs`
+   et monter les routes Axum concernées depuis `back/main.rs`.
+4. Pour le schéma et les privilèges suivre `database`. Pour les reprises de données,
+   suivre `core-dbadmin`. Réserver `make sync-db` à la synchronisation en développement.
+5. Tester en Rust le comportement métier, les accès autorisés et refusés et la
+   persistance sur PostgreSQL jetable.
 
 ## Construire le frontend
 
@@ -43,7 +47,7 @@ Préciser :
 2. Ajouter les pages, composants, services et éventuellement un store.
 3. Ajouter `navigation.ts`, `presentation.ts` ou `i18n.ts` seulement si le module les utilise.
 4. Déclarer le module dans `front/modules.ts`.
-5. Garantir la parité anglaise/française et les privilèges de navigation.
+5. Vérifier les privilèges de navigation et la parité des catalogues `en`, `fr` et `zh`.
 
 ## Temps réel
 

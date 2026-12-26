@@ -4,10 +4,10 @@
 
 - Use Axum, SQLx and the existing Rust domain interfaces. Keep PostgreSQL changes
   in the owning Rust module and exercise persistence with disposable PostgreSQL.
-- A primary key is either an auto-incrementing integer or a UUID. A column whose name ends
-  in `_id` is exclusively a real foreign key to another table's primary key, with the same
-  type. Identifiers provided by an external system use an explicit name such as `external_id`,
-  and never the `_id` suffix on a table that does not carry them as its primary key.
+- Follow the [schema conventions](directives.md#architecture) for new columns.
+  Use an auto-incrementing integer or a UUID as the primary key. Reserve `_id` for
+  real foreign keys of the same type as the referenced primary key. Give external
+  references an explicit name such as `external_reference`. Preserve existing contracts.
 - Business logic belongs in domain functions/services; routers validate, authorize,
   and delegate.
 - Protect endpoints with the existing RBAC mechanism and test denials as well as successes.

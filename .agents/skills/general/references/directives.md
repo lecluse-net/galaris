@@ -1,0 +1,242 @@
+# Référentiel des consignes de développement de Galaris
+
+Le 26 décembre 2026, l’utilisateur a demandé de constituer ce référentiel et
+d’appliquer les consignes retrouvées dans les guides et skills tant qu’elles restent
+pertinentes. La première édition reprend les fiches R001 à R119 du relevé local
+des échanges du 13 juin au 26 décembre 2026. La collecte reste partielle.
+Les dates sont celles des messages sources (jour/mois de 2026, heure de Paris).
+Les références R permettent de retrouver les fils dans le relevé privé, sans publier
+leurs identifiants, leurs titres ni leur contenu.
+
+## Utilisation
+
+Partir du [guide du dépôt](../../../../AGENTS.md). Lire les sections qui concernent
+le comportement demandé et suivre les liens vers les contrats et les skills.
+Une consigne décrit le résultat attendu. Elle ne prouve pas sa mise en œuvre et
+ne donne pas l’autorisation d’élargir un chantier.
+
+- **Active** — appliquer dans le périmètre indiqué.
+- **Adaptée** — appliquer la formulation actuelle de la ligne. Le contexte a changé.
+- **Ponctuelle** — conserver la portée de la demande d’origine. Aucun accord réutilisable.
+- **Remplacée** — conserver la trace du changement sans rétablir l’ancien comportement.
+
+Pour chaque nouvelle directive durable, ajouter une référence stable avec sa date,
+son périmètre et le guide concerné. En cas de correction, garder le numéro, dater la
+modification et indiquer ce qui change. Laisser les consignes propres à un chantier
+avec sa tâche. Si un écart de code peut être une régression, ne pas en déduire une
+abrogation. Vérifier la décision et les tests, puis signaler tout conflit non résolu.
+
+[Collaboration](#collaboration) · [Livraison](#livraison) · [Documentation](#documentation) ·
+[Architecture](#architecture) · [Agents](#agents) · [Services](#services) ·
+[Processus](#processus) · [Ressources](#ressources) · [Chat](#chat) · [Interface](#interface)
+
+## Collaboration
+
+Voir les [règles d’accord préalable](../../../../AGENTS.md#mandatory-approval-before-any-initiative)
+et les [consignes de suivi](../../../../AGENTS.md#scope-and-instructions).
+
+| Réf. | Dates | Statut | Portée et consigne |
+|---|---|---|---|
+| R001 | 15/11 · 26/12 | Active | Proposer toute initiative supplémentaire avec ses effets. L’utilisateur décide du besoin et de la couche responsable avant toute mise en œuvre. |
+| R002 | 23/12 · 26/12 | Active | Respecter la nature de la demande. Une analyse n’autorise pas à coder. Une correction de bugs n’autorise pas de fonctionnalité supplémentaire. |
+| R003 | 23/12 · 25/12 | Active | Consigner chaque instruction dès réception, avec sa portée et ses corrections. Préserver la confidentialité. |
+| R004 | 23/12 | Active | Signaler les demandes incompatibles ou irréalisables et clarifier avec l’utilisateur ce qui doit prévaloir. |
+| R005 | 12/07 · 19/09 | Active | Traiter la cause commune. Éviter les règles de prompt ou de code écrites spécialement pour faire réussir un exemple. |
+| R006 | 11/10 | Active | Vérifier l’hypothèse avant d’engager un chantier important fondé sur elle. |
+| R007 | 15/11 | Active | Sans demande explicite, ne pas proposer ni ajouter de juge, de score ou de contrôle de dérive d’un Work. |
+| R008 | 23/10 | Active | Préserver les modifications des sessions parallèles. Coordonner les changements qui touchent leurs contrats. |
+| R009 | 23/12 | Ponctuelle | Le plan numéroté en Markdown concernait uniquement l’intégration de Claude Agent. |
+| R010 | 18/12 | Ponctuelle | La simplification des demandes de permission concernait la configuration locale de Codex. Elle n’autorise ni action externe ni modification des permissions du produit. |
+
+## Livraison
+
+Suivre [le guide du dépôt](../../../../AGENTS.md#repository-production-and-data-protection),
+[la préparation des versions](../../galaris-release/SKILL.md) et
+[les règles d’installation](installation.md).
+
+| Réf. | Dates | Statut | Portée et consigne |
+|---|---|---|---|
+| R011 | 04/09 | Active | Commiter uniquement sur demande explicite dans le message courant. |
+| R012 | 20/09 | Active | Rédiger le titre et le corps du commit en anglais. |
+| R013 | 16/09 | Active | N’intervenir en production que sur demande explicite. Préparer les changements en développement et ne jamais éditer les fichiers de production directement. |
+| R014 | 24/11 | Active | Utiliser `~/.codex/tmp/assistant/` pour les fichiers temporaires de travail, définir `TMPDIR` si nécessaire et nettoyer ses propres fichiers. |
+| R015 | 26/11 | Active | Rester dans la copie de travail courante. Ne pas créer de worktree ni en changer. |
+| R016 | 07/12 · 08/12 | Ponctuelle | Le worktree demandé pour la deuxième migration Rust était une exception limitée à ce chantier. R015 reste en vigueur. |
+| R017 | 12/10 · 15/10 | Active | Choisir des contrôles ciblés. Seul l’utilisateur lance `make validate`, ses scripts ou toute orchestration équivalente. |
+| R018 | 23/10 | Ponctuelle | L’exécution demandée le 23 octobre ne constitue pas une dérogation permanente à R017. |
+| R019 | 19/11 | Active | Comparer avant et après à conditions égales. Pour les prompts, préserver la pertinence et écarter une optimisation qui la dégrade. |
+| R020 | 26/09 | Active | Maintenir `AGENTS.md`, `INSTALL.md` et `CHANGELOG.md` en anglais. |
+| R021 | 31/10 | Active | Modifier le changelog uniquement sur demande. Préparer alors une synthèse conforme à Keep a Changelog couvrant la période depuis la publication précédente. |
+| R022 | 09/12 | Adaptée | Incrémenter la version de chaque nouvelle publication binaire Desktop et aligner manifestes, tag, installateurs et métadonnées. Les builds de test et versions serveur restent indépendants. |
+| R023 | 04/09 | Active | Isoler les ressources des instances Compose, notamment noms, réseaux, ports et volumes. Tenir compte de `APP_NAME`. |
+| R024 | 15/12 · 26/12 | Active | Préserver la disponibilité du service lors des mises à jour en ligne. |
+| R025 | 12/10 | Adaptée | Pendant les retouches front, vérifier le rendu et cibler les contrôles sur le comportement modifié. Ne pas relancer toutes les suites à chaque ajustement. |
+
+## Documentation
+
+Suivre [les règles documentaires](documentation.md). Le
+[catalogue fonctionnel](../../../../docs/fr/reference/functional-catalogue.md)
+et les [langues de l’interface](../../../../front/core/i18n/index.ts) ont des périmètres différents.
+
+| Réf. | Dates | Statut | Portée et consigne |
+|---|---|---|---|
+| R026 | 02/08 · 09/10 | Active | Garder les README et les guides cohérents avec les fonctionnalités livrées. |
+| R027 | 26/09 | Active | Donner un rôle distinct à chaque document et renvoyer à la source commune pour les informations partagées. |
+| R028 | 26/09 | Active | Maintenir le catalogue fonctionnel détaillé comme inventaire des capacités disponibles, utilisable pour préparer le site. |
+| R029 | 27/09 | Active | Sur les pages de référence du site, décrire les capacités actuelles sans les présenter comme des nouveautés. |
+| R030 | 13/09 · 27/11 | Active | Utiliser une série commune de captures en anglais sur données synthétiques pour la documentation multilingue. |
+| R031 | 17/09 | Active | Respecter la préférence de langue du profil, puis la langue prise en charge du navigateur. Utiliser l’anglais en dernier recours. |
+| R032 | 03/09 · 26/09 | Active | Maintenir le chinois simplifié sélectionnable et la parité des catalogues de l’interface en `en`, `fr` et `zh`. Préserver le [README chinois](../../../../README-zh.md). Les guides produit restent bilingues. |
+| R033 | 18/07 · 19/09 · 27/09 | Adaptée | Garder `AGENTS.md` comme point d’entrée et les règles spécialisées dans les skills. Régénérer la cartographie depuis ses sources. |
+
+## Architecture
+
+Voir [les modules](../../modules/SKILL.md), [le backend](backend.md),
+[la modélisation](../../database/SKILL.md) et [DbAdmin](../../core-dbadmin/SKILL.md).
+Les décisions [0343](../../../../_bmad-output/decisions/0343-retire-python-server.md)
+et [0335](../../../../_bmad-output/decisions/0335-unified-rust-agent-inference.md)
+décrivent le passage à Rust et la façade d’inférence.
+
+| Réf. | Dates | Statut | Portée et consigne |
+|---|---|---|---|
+| R034 | 04/12 | Adaptée | Le serveur actif est en Rust. Préserver les contrats utilisés par le front ou adapter ensemble les consommateurs concernés lors d’une évolution approuvée. |
+| R035 | 03/12 · 04/12 | Adaptée | Utiliser les contrats d’inférence communs du moteur Rust. Conserver une entrée cohérente et un résultat terminal pour les différents parcours autorisés, sans figer trois modes historiques. |
+| R036 | 14/09 · 04/12 | Active | Isoler les particularités des fournisseurs et des harnais dans leurs adaptateurs. Garder les appelants génériques. |
+| R037 | 19/12 | Active | Conserver l’état actif compact et réveiller les traitements par signaux après validation. Garantir la reprise depuis l’état durable sans boucles de lecture SQL. |
+| R038 | 20/12 | Active | Charger les petits ensembles et paramètres à la demande via la façade propriétaire. Partager le cache, permettre sa relecture et préserver isolation et invalidation. |
+| R039 | 08/08 | Active | Pour les nouvelles colonnes, utiliser des clés primaires entières auto-incrémentées ou UUID. Réserver le suffixe `_id` aux véritables clés étrangères de même type. |
+| R040 | 21/08 · 26/12 | Active | Faire converger DbAdmin sans interaction opérateur, de façon idempotente, en préservant les ajouts locaux. |
+| R041 | 26/12 | Active | Partir de PostgreSQL réel et du modèle cible. Ne pas conditionner la mise à jour à l’empreinte des fichiers ou à une liste de versions sources. |
+| R042 | 06/09 · 26/12 | Active | Si la contrainte `NOT NULL` reste impossible, avertir et poursuivre avec la colonne nullable. Retenter lors de la convergence suivante. |
+| R043 | 26/12 | Active | Journaliser les réussites et échecs. Un échec du journal ne change pas le résultat de la synchronisation. |
+| R044 | 26/12 | Adaptée | Reprendre depuis les données et le schéma réels. Ne pas réintroduire de suivi DbAdmin en base. Les transmissions entre phases restent en mémoire dans la transaction. L’idée d’un repère JSON n’était pas un mandat. |
+| R045 | 20/08 · 21/08 · 07/11 | Ponctuelle | Les dispenses de migration concernaient des fonctionnalités alors non diffusées. Protéger les installations existantes. |
+
+## Agents
+
+Voir [l’exécution agentique](../../galaris-agent-execution/SKILL.md),
+[le catalogue Deep](../../../../_bmad-output/decisions/0351-claude-deep-tool-catalogue.md),
+[l’inférence au mieux](../../../../_bmad-output/decisions/0352-best-effort-inference.md)
+et [le cycle du Work](../../../../_bmad-output/decisions/0336-work-domain.md).
+
+| Réf. | Dates | Statut | Portée et consigne |
+|---|---|---|---|
+| R046 | 25/12 | Active | Ne jamais introduire ni resserrer un plafond ou un délai sans accord explicite. Respecter les réglages existants. Une inférence sans limite autorisée peut durer indéfiniment, avec renouvellement du bail et annulation. |
+| R047 | 10/12 · 26/12 | Active | Conserver tout résultat exploitable. Un jugement automatisé peut seulement avertir. Préserver les véritables erreurs, les droits et l’annulation. |
+| R048 | 26/12 | Active | Réutiliser le résultat et le reçu d’un outil réussi. Ne pas rejouer l’outil pour juger son résultat, même si les données ont changé depuis. |
+| R049 | 10/12 | Adaptée | Tolérer le HTML imparfait et le normaliser quand le contenu reste exploitable. Respecter les profils éditoriaux, les droits et l’isolation du rendu. |
+| R050 | 23/12 | Active | Lier le Work à son agent. Isoler contexte, mémoire, fichiers, compétences et outils entre agents, y compris en parallèle. |
+| R051 | 23/12 | Active | Qualifier les outils concernés individuellement sur des scénarios représentatifs avec les arguments et résultats réellement présentés au modèle. |
+| R052 | 19/11 | Adaptée | Dans les parcours qui construisent ces prompts, transmettre identité, personnalité, fiche de poste et règles dans les instructions système. Garder activité, contexte autorisé, historique et message courant dans leur ordre. Respecter le contrat propre des sessions directes. |
+| R053 | 14/06 | Remplacée | L’ancien lecteur des employés ne définit plus le contrat des agents. Utiliser le profil et les instructions du parcours actuel (R052). |
+| R054 | 05/07 · 23/12 | Adaptée | Reprendre au point durable prévu quand le pilote le permet. Distinguer levée de pause, nouvelle tentative et attente automatique. Ne pas relancer indistinctement tous les descendants. |
+| R055 | 22/08 | Active | Un travail terminé ne se relance pas spontanément, y compris après un redémarrage ou un événement tardif. |
+| R056 | 07/12 | Adaptée | Employer Work pour l’unité d’exécution. Le renommage historique ne justifie pas de casser les contrats de compatibilité ni de renommer les tâches métier de Project. |
+| R057 | 23/12 | Adaptée | Claude Deep utilise le catalogue d’outils et de compétences de Claude Work. Lier chaque accord à la soumission et à son propriétaire. Les opérations propres au Work exigent un équivalent Deep autorisé. |
+| R058 | 23/12 | Active | Dans Deep, conserver l’ordre des messages reçus pendant une réponse et retrouver l’échange en cours après rechargement. |
+| R059 | 23/12 | Adaptée | Afficher l’activité, les outils, la durée et les coûts disponibles. Pour [Deep](../../../../back/app/conversation/execution/deep_stream.rs), conserver le flux privé dans les fichiers protégés et les événements de reprise en base. Respecter les droits de lecture du demandeur. |
+| R060 | 24/08 | Active | Réserver le champ de réponse finale au texte terminé. Garder les fragments provisoires dans le suivi du flux. |
+| R061 | 23/11 | Adaptée | Conserver l’enregistrement de l’appel et sa comptabilité. Distinguer cet historique de la [rétention des traces détaillées](../../../../back/app/llm/trace_retention/tests.rs). |
+| R062 | 25/09 | Active | L’[agent proposé à l’initialisation](../../../../back/app/agent/defaults/tests.rs) reste modifiable et supprimable. Ne pas le rétablir lors d’une synchronisation ultérieure. |
+
+## Services
+
+Consulter [les services et outils MCP](../../galaris-process-services/SKILL.md),
+[les connexions](connections.md), [les permissions](../../back-conventions/SKILL.md)
+et [la messagerie](../../galaris-messaging-bridges/SKILL.md).
+
+| Réf. | Dates | Statut | Portée et consigne |
+|---|---|---|---|
+| R063 | 28/11 · 23/12 | Active | Réduire les champs obligatoires, tolérer les approximations non ambiguës et ignorer les arguments sans effet. Préserver cible, révision, accord et effet demandé. Expliquer les erreurs réelles au modèle. |
+| R064 | 23/12 · 24/12 | Active | Utiliser les capacités de `file_share` pour chaque ressource, sans déduire les droits du fournisseur, du schéma ou du pilote. |
+| R065 | 22/12 | Active | Pour les ressources internes, conserver les URI canoniques dans les contenus produits. Éviter les URL du serveur et les chemins locaux. Ne pas réécrire les URI externes opaques. |
+| R066 | 25/11 | Active | Utiliser le `service_code` exact pour la sélection explicite par l’agent. Résoudre le compte autorisé et le conserver entre accord et exécution. |
+| R067 | 15/10 | Active | Gérer OAuth et les secrets dans la connexion appropriée. Les outils consomment cette connexion. |
+| R068 | 27/09 | Active | Un jeton utilisateur reste limité aux privilèges actuels du propriétaire. Respecter aussi les restrictions et la validité propres au jeton. |
+| R069 | 26/11 | Active | Préserver au moins un administrateur lors des retraits de rôles et suppressions de comptes, y compris en concurrence. |
+| R070 | 24/08 | Active | Appliquer les permissions des catégories de compétences dans le périmètre de l’agent concerné. |
+| R071 | 23/10 | Adaptée | Les compétences personnelles restent propres à l’agent. Le [catalogue natif](../../../../back/app/services/native_capabilities.rs) distingue désormais découverte, lecture et administration déléguée. Ne pas rétablir un outil unique. |
+| R072 | 29/10 | Active | Afficher les permissions avec leurs contrôles multi-états et leur valeur courante, y compris l’héritage lorsqu’il s’applique. |
+| R073 | 12/11 | Remplacée | L’autorisation par défaut visait l’ancien outil `ask_question`. Les questions et choix actuels ont des contrats distincts. Aucune autorisation générale ne s’en déduit. |
+| R074 | 13/08 | Active | Dans la [console des agents](../../../../back/assets/system_skills/galaris/SKILL.md), interdire l’élévation de privilèges. Obtenir l’autorisation humaine d’appeler une API Internet si la demande ne l’ordonne pas déjà. |
+| R075 | 25/10 | Active | Réserver les essais de réception d’une messagerie aux agents ayant une connexion correspondante. |
+| R076 | 25/10 | Active | Quand un contact Galaris est résolu, transmettre son identité et son libellé de référence. Garder les identifiants du réseau pour le transport. |
+
+## Processus
+
+Voir [le moteur natif](../../../../docs/fr/dev/native-processes.md),
+[les parcours existants](../../../../_bmad-output/decisions/0353-process-execution-compatibility.md)
+et [l’éditeur](../../../../front/app/process/components/NativeProcessEditor.vue).
+
+| Réf. | Dates | Statut | Portée et consigne |
+|---|---|---|---|
+| R077 | 01/10 · 11/10 | Active | Réserver Process aux processus métier. L’état d’un outil, sa durée ou ses reprises ne justifient pas de l’envelopper dans un processus. |
+| R078 | 26/12 | Active | Employer les concepts Galaris. Conserver les définitions et le format d’échange existants sans imposer la conformité BPMN comme objectif produit. |
+| R079 | 26/12 | Ponctuelle | La priorité de stabilisation de décembre ne donne pas carte blanche pour commencer un nouveau chantier. |
+| R080 | 11/10 · 07/11 · 26/12 | Remplacée | L’exclusivité historique de n8n est dépassée. Les processus natifs et les workflows externes coexistent. |
+| R081 | 15/10 · 07/11 | Adaptée | Déclarer les variables sur le processus. Les nœuds référencent les variables utilisées et chaque exécution possède ses valeurs. |
+| R082 | 07/11 | Active | Début et IF ne définissent pas de sortie variable. Fin ne définit pas d’entrée variable. Préserver les sélections de résultats des fins effectivement atteintes. |
+| R083 | 17/10 | Active | Masquer les états sans objet dans les nœuds Début et Fin de l’éditeur. Conserver le suivi des exécutions. |
+| R084 | 28/11 | Active | Dans une modale de nœud, présenter dans l’ordre les champs pertinents du titre, du traitement, des acteurs, des variables puis les instructions et champs spécifiques. |
+
+## Ressources
+
+Voir [les responsabilités des domaines](resources.md), [les formats éditoriaux](editorial.md),
+[les interactions documentaires](../../../../front/browser-tests/document-conversation.spec.mjs)
+et [le contexte temporel](../../../../_bmad-output/decisions/0286-informational-memory-agenda.md).
+
+| Réf. | Dates | Statut | Portée et consigne |
+|---|---|---|---|
+| R085 | 30/10 | Active | Entre souvenirs équivalents, privilégier les [sources de référence](../../../../back/app/memory/deduplication.rs) disponibles et autorisées. |
+| R086 | 24/11 | Active | Résoudre la version courante accessible pour le rappel ordinaire. Préserver les versions explicitement demandées, les historiques et les instantanés d’exécution. |
+| R087 | 30/10 | Active | Conserver la référence du contact et consulter sa [projection actuelle](../../../../back/app/memory/contact_projection.rs) sous les droits en vigueur. |
+| R088 | 30/07 | Adaptée | Refléter le travail réel de Dream jusqu’à la fin des opérations, liens compris. Suivre les [phases et reçus](../../../../front/app/dream/types.ts) actuels sans rétablir l’ancien compteur global. |
+| R089 | 22/07 | Active | Ne pas imposer à un correspondant externe une validation en mémoire dans une interface à laquelle il n’a pas accès. Préserver les consentements existants. |
+| R090 | 15/10 · 13/11 | Active | Pour les documents et arborescences, charger la nouvelle donnée puis appliquer les différences. Conserver les branches, la sélection et la vue qui restent accessibles. |
+| R091 | 24/10 | Active | Ouvrir le panneau de conversation d’un document sur action explicite. Retrouver la dernière conversation pertinente uniquement si elle reste accessible. |
+| R092 | 20/10 | Active | En consultation, masquer les commandes d’édition, y compris contextuelles. Permettre l’ouverture des objets au clic. |
+| R093 | 19/11 | Active | Dans l’éditeur documentaire, distinguer sélection au clic et navigation par Ctrl+clic. Préserver le plein écran lors de la navigation. |
+| R094 | 20/11 | Active | Dans les cartes mentales, sélectionner le nœud quand on clique sur son contenu. Conserver les interactions au clavier et les dialogues de confirmation. |
+| R095 | 14/11 | Adaptée | Respecter l’horizon et le nombre d’événements configurés dans [les paramètres](../../../../back/core/params/catalogue.json) pour le contexte Agenda et Memory. L’ancien plafond fixe de sept éléments est remplacé. |
+
+## Chat
+
+Voir [les conversations](../../../../docs/fr/architecture/flows/conversations.md),
+[la messagerie](../../../../docs/fr/architecture/flows/messaging.md),
+[les pièces jointes](../../../../front/core/util/components/ResourceAttachments.vue)
+et [les aperçus](../../../../front/browser-tests/attachment-previews.spec.mjs).
+
+| Réf. | Dates | Statut | Portée et consigne |
+|---|---|---|---|
+| R096 | 13/11 | Active | Préserver le brouillon de chaque conversation lors de la navigation et du rechargement. Éviter qu’un envoi tardif efface une nouvelle saisie. |
+| R097 | 23/08 | Active | Conserver le contenu reçu lors de l’assemblage du flux. Éviter les écrasements, les pertes et les doublons à la reconnexion. |
+| R098 | 24/08 | Active | Ouvrir la discussion sur les derniers messages. Préserver la position de lecture pendant la consultation de l’historique. |
+| R099 | 21/08 · 24/09 | Adaptée | Réserver la surcharge de sujet au prochain envoi puis la vider. Reprendre le sujet du message humain pour sa réponse. Préserver le classement des entrées et les choix explicites. |
+| R100 | 22/08 | Active | Réserver la lecture vocale des messages aux agents qui disposent de la synthèse vocale. |
+| R101 | 14/12 | Active | Réutiliser le [sélecteur de ressources](../../../../front/resourcePicker.vue) pour les pièces jointes internes. |
+| R102 | 10/09 | Active | Afficher sous le document les pièces jointes absentes de son contenu pour permettre leur consultation et, si autorisé, leur retrait. |
+| R103 | 06/09 | Active | Préserver les aperçus et le plein écran des formats 3D pris en charge dans les différents lecteurs. |
+| R104 | 23/12 | Active | Maintenir téléchargement et ouverture dans un onglet quand le format les permet. Exclure les URL de bibliothèques CDN de la liste des pièces jointes. |
+| R105 | 23/12 | Active | Utiliser le navigateur isolé pour produire une miniature fidèle des pages HTML, scripts compris. Respecter les restrictions de chargement en vigueur. |
+| R106 | 23/12 | Adaptée | Pour la présentation automatique des pièces HTML, distinguer contenu statique affichable et contenu scripté présenté en carte avec miniature. Préserver l’ouverture explicite dans le lecteur isolé et le contrat distinct des applications documentaires. |
+| R107 | 23/12 | Active | Traiter les références CDN redondantes des bibliothèques déjà fournies par Galaris dans le rendu interne. Préserver la source pour un usage externe sans imposer cette adaptation au modèle. |
+
+## Interface
+
+Suivre [les contrôles partagés](frontend.md), [le guide Vue et Quasar](../../front-ui-conventions/SKILL.md)
+et [la palette Solaire](../../../../docs/fr/dev/palette-solaire.md).
+
+| Réf. | Dates | Statut | Portée et consigne |
+|---|---|---|---|
+| R108 | 20/06 · 22/08 · 27/11 | Active | Afficher le dollar sous la forme `$` dans toutes les langues avec [formatDollars](../../../../front/core/util/dollars.ts). |
+| R109 | 22/07 | Active | Fermer les modales au clic sur le fond. Utiliser les paramètres de pagination partagés pour les listes paginées. |
+| R110 | 19/11 | Active | Ouvrir la modale au-dessus de la vue d’origine et préserver son état, y compris pour les détails d’un Work ou d’un tour de conversation. |
+| R111 | 01/08 · 02/08 · 17/09 | Active | Adapter les tableaux et listes aux petites largeurs. Permettre le retour à la ligne pour éviter le défilement horizontal de la page. |
+| R112 | 27/11 | Active | Réserver le coin supérieur droit du titre au menu utilisateur. Placer les actions sous le titre ou près du contenu concerné. |
+| R113 | 27/11 | Active | Conserver les boutons standard remplis avec ombre légère, les icônes de tableau sans bordure et les actions légères des cartes. |
+| R114 | 23/08 | Adaptée | Préserver le chargement progressif au défilement dans les fils et panneaux qui l’utilisent. L’[accueil du chat](../../../../front/app/chat/pages/index.vue) dispose désormais de listes paginées. |
+| R115 | 27/09 | Active | Dans la liste concernée, laisser la commande de nouvelle conversation sur une ligne distincte et éviter de couper les noms au milieu d’un mot. |
+| R116 | 30/10 | Active | Dans le navigateur de fichiers et sa boîte de dialogue, masquer les libellés de type documentaire. Conserver les informations nécessaires aux lecteurs et aux actions du fichier. |
+| R117 | 13/11 | Active | Placer la recherche textuelle de liste au-dessus des éléments pour préserver la disposition de l’élément sélectionné. |
+| R118 | 19/11 | Active | Dans les cartes mentales, conserver l’épaisseur des bordures entre les états normal et sélectionné. |
+| R119 | 10/09 | Active | Utiliser le gris neutre `gray` de la palette Solaire. |
