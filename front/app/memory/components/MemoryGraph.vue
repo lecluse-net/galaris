@@ -1459,9 +1459,11 @@ function onThreeCamera(): void {
   if (!instance || !threeHasMap.value) return
   spatialGroupedCount.value = instance.groupedCount
   spatialHiddenCount.value = instance.hiddenCount
-  const next = instance.zoom <= BRANCH_CLOSE_ZOOM ? new Set<string>() : new Set(expandedBranches.value)
-  if (instance.zoom >= BRANCH_OPEN_ZOOM) for (const branch of branches.value) {
-    if (instance.visible.has(branch.anchorId) && instance.spacingAt(branch.anchorId, 56) >= 40) next.add(branch.anchorId)
+  const next = instance.isOverview ? new Set<string>() : new Set(expandedBranches.value)
+  if (!instance.isOverview) for (const { anchorId } of branches.value) {
+    const zoom = instance.zoomAt(anchorId)
+    if (zoom <= BRANCH_CLOSE_ZOOM) next.delete(anchorId)
+    else if (zoom >= BRANCH_OPEN_ZOOM && instance.spacingAt(anchorId, 56) >= 40) next.add(anchorId)
   }
   const changed = next.size !== expandedBranches.value.size || [...next].some(id => !expandedBranches.value.has(id))
   if (changed) {
@@ -1470,7 +1472,7 @@ function onThreeCamera(): void {
   }
   scheduleThumbnails()
   stagePresentation()
-  const canLoad = !loading.value && !reloading.value && !error.value && instance.zoom >= BRANCH_OPEN_ZOOM
+  const canLoad = !loading.value && !reloading.value && !error.value && !instance.isOverview
   const candidates = canLoad ? [...instance.visible.values()].filter(point => point.near
       && directoriesWithUnloadedChildren.value.has(point.id))
       .sort((a, b) => b.depth - a.depth) : []
@@ -1494,7 +1496,7 @@ function updateThreeThumbnails(): void {
   const wanted = candidates.sort((a, b) => a.distance - b.distance).slice(0, thumbnailBudget)
   for (const candidate of wanted) thumbnailKeys.set(candidate.node.id, candidate.key)
   const agent = agentId
-  thumbnails.update(instance.zoom > 1 ? wanted : [], (node, signal, mode) =>
+  thumbnails.update(instance.isOverview ? [] : wanted, (node, signal, mode) =>
     queuePreview(() => memoryService.graphThumbnail(node, agent, signal, mode), signal))
   paintThreeThumbnails()
 }

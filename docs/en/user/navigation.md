@@ -732,13 +732,17 @@ The graph uses smaller batches for densely connected nodes. Zooming reveals
 indexed files. Generating a missing preview may contact the remote service. A moved or deleted file
 may therefore remain visible until the next synchronization. Opening the resource
 checks its availability and access permissions.
+The node and relationship counts include all loaded data that matches the filters.
+One symbol on screen can represent several nodes.
 In the overview, nearby nodes of the same kind form groups in dense areas. Directories
 stay separate by share. Zoom in or open a group to reveal its contents.
-The graph keeps all children for nodes with up to 100 children. Above that count,
+Each group unfolds based on its own distance from the camera and the space available.
+Internal links appear as their endpoints separate.
+For nodes with up to 100 children, all children are eligible for display. Above that count,
 the overview fraction gradually decreases to 5% at 10,000 children and stays there.
 This fraction applies to the visible part of the branch. In Automatic mode, a large
 branch shows at most 100 symbols initially and up to 140 as you zoom in.
-When more than 100 individual markers are in view, the graph also hides overlapping
+Beyond 100 individual markers in view, the graph gradually hides overlapping
 markers across branches and their links. It favors the selection, then structural
 nodes and, for equal priorities, the closest nodes.
 Moving closer reveals more children as space opens up. The selected node keeps

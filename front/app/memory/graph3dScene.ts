@@ -5,7 +5,10 @@ import {
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { GraphPoint3d } from './graph3dLayout'
-import { crowdedBranches, graphFrontier, graphRegions, omittedSiblings, spaceGraphMarkers, type GraphRegion, type GraphDensity } from './graphRegions'
+import {
+  crowdedBranches, crowdedChildren, graphFrontier, graphRegions, omittedSiblings, spaceGraphMarkers,
+  type GraphRegion, type GraphDensity,
+} from './graphRegions'
 import { fitGraph3d } from './graph3dCamera'
 import { graphHiddenDiameter, graphHiddenItems, type GraphHiddenItems } from './graphVisibility'
 import type { MemoryGraphNode, MemoryGraphEdge } from './types'
@@ -40,6 +43,7 @@ export interface Graph3dPreview { url: string; aspect: number }
 interface SpatialCell {
   bounds: Box3
   displayed: Graph3dMarker[]
+  members?: Graph3dMarker[]
 }
 interface Graph3dRepresentation {
   nodes: readonly MemoryGraphNode[]
@@ -60,11 +64,10 @@ interface MarkerPaint {
   border: [number, number, number, number]
   selectedBorder: [number, number, number, number]
 }
-interface LinkPaint {
-  source: string
-  target: string
+interface LinkPaint extends Pick<MemoryGraphEdge, 'source_item_id' | 'target_item_id' | 'relation_type' | 'suggested'> {
   curvature: number
   attributes: Record<string, number[]>
+  count: number
   chunks: number
 }
 
@@ -101,14 +104,14 @@ export class MemoryGraphScene {
   private cells: SpatialCell[] = []
   private regions: GraphRegion[] = []
   private density: GraphDensity = 'auto'
-  private detailStep = -1
   private readonly neighbors = new Set<string>()
   private foldedCells = new Set<string>()
   private readonly openedCells = new Set<string>()
   private readonly proxyCells = new Map<string, string>()
-  private displayById = new Map<string, Graph3dMarker>()
+  private readonly displayById = new Map<string, Graph3dMarker>()
   private sourceLinks: Graph3dLink[] = []
   private linkPaints: LinkPaint[] = []
+  private largeBranches: ReturnType<typeof crowdedChildren> = []
   private crowded: ReturnType<typeof crowdedBranches> = new Map()
   private linkBuffersDirty = true
   private visibleLinks = 0
@@ -153,8 +156,7 @@ export class MemoryGraphScene {
   private hiddenItems: GraphHiddenItems = { mass: new Map(), count: new Map(), hiddenCount: 0, unloadedCount: 0 }
   private visibilityDirty = true
   private displayedIds = new Set<string>()
-  private crowdedView = false
-  private representationEdges: readonly MemoryGraphEdge[] = []
+  private representationEdges: Parameters<typeof graphHiddenItems>[1] = []
 
   constructor(private readonly host: HTMLElement, callbacks: {
     camera: () => void; select: (id: string) => void; failure: () => void; groupTitle: (count: number) => string
@@ -219,7 +221,9 @@ export class MemoryGraphScene {
   }
 
   get isOverview(): boolean { return this.overview }
-  get zoom(): number {
+  // The closest point sets the travel speed, even at extreme magnification.
+  // It can leave the viewport at any time, so it cannot drive graph detail.
+  private get navigationZoom(): number {
     if (this.controls.target.distanceTo(this.center) < 0.001
       && Math.abs(this.camera.position.distanceTo(this.center) - this.fitDistance) < this.fitDistance / 100_000) return 1
     return Math.max(1, this.fitDistance / Math.max(this.camera.near, this.navigationDepth ?? this.camera.position.distanceTo(this.controls.target)))
@@ -230,6 +234,17 @@ export class MemoryGraphScene {
   get visible(): ReadonlyMap<string, Graph3dProjection> { return this.projections }
   get groupedCount(): number { return this.spatialGrouped }
   get hiddenCount(): number { return this.hiddenItems.hiddenCount }
+  private cameraZ(point: GraphPoint3d): number {
+    const matrix = this.camera.matrixWorldInverse.elements
+    return matrix[2]! * point.x + matrix[6]! * point.y + matrix[10]! * point.z + matrix[14]!
+  }
+  private get viewZoom(): number {
+    return this.fitDistance / Math.max(this.camera.near, -this.cameraZ(this.center))
+  }
+  zoomAt(id: string): number {
+    const marker = this.byId.get(id)
+    return marker ? this.fitDistance / Math.max(this.camera.near, -this.cameraZ(marker.point)) : 0
+  }
   spacingAt(id: string, distance: number): number {
     const point = this.projections.get(id)
     return point ? distance * this.height / (2 * Math.tan(this.camera.fov * Math.PI / 360) * Math.max(this.camera.near, -point.depth)) : 0
@@ -244,6 +259,7 @@ export class MemoryGraphScene {
     this.markers = [...markers].sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id))
     this.byId = new Map(markers.map(marker => [marker.id, marker]))
     this.sourceLinks = links
+    this.largeBranches = crowdedChildren(links)
     this.frontierDirty = true
     if (!markers.length) {
       this.pointer = null; this.touchPointers.clear(); this.navigationDepth = null
@@ -254,7 +270,6 @@ export class MemoryGraphScene {
     }
     this.regions = graphRegions(this.markers, representation.nodes)
     this.cells = []
-    if (fit || !markers.length) this.detailStep = -1
     if (markers.length > this.capacity) {
       // Three.js caches the instance limit on first draw. Release the old
       // bindings before replacing attributes so later pages render in full.
@@ -292,6 +307,7 @@ export class MemoryGraphScene {
     if (this.density === density) return
     this.density = density
     this.openedCells.clear()
+    this.displayedIds.clear()
     this.frontierDirty = true
     this.schedule()
   }
@@ -345,8 +361,6 @@ export class MemoryGraphScene {
     this.camera.updateProjectionMatrix()
   }
   private frameFit(direction: Vector3): void {
-    this.detailStep = -1
-    this.crowdedView = false
     this.updateFit(direction)
     this.overview = true
     this.openedCells.clear()
@@ -445,6 +459,20 @@ export class MemoryGraphScene {
     })
   }
 
+  private groupPoint(center: GraphPoint3d, members: Graph3dMarker[]): GraphPoint3d | null {
+    if (this.frustum.containsPoint(this.projected.set(center.x, center.y, center.z))) return center
+    // At the edge of a short viewport the center can leave before the
+    // group's members. Only move its screen representative, never its layout.
+    const visible = new Vector3()
+    let count = 0
+    for (const { point } of members) {
+      if (!this.frustum.containsPoint(this.projected.set(point.x, point.y, point.z))) continue
+      visible.add(this.projected)
+      count++
+    }
+    return count ? visible.divideScalar(count) : null
+  }
+
   private paint(): void {
     this.camera.updateMatrixWorld()
     this.clipMatrix.copy(this.camera.projectionMatrix)
@@ -459,18 +487,19 @@ export class MemoryGraphScene {
     const borders = this.geometry.getAttribute('border') as InstancedBufferAttribute | undefined
     const glyphs = this.geometry.getAttribute('glyph') as InstancedBufferAttribute | undefined
     const borderWidths = this.geometry.getAttribute('borderWidth') as InstancedBufferAttribute | undefined
+    const clippedGroups: Graph3dProjection[] = []
     let count = 0, represented = 0, closestDepth = Infinity, individuals = 0
     for (const cell of this.cells) {
       if (!this.frustum.intersectsBox(cell.bounds)) continue
       for (const marker of cell.displayed) {
-        const p = marker.point
+        const p = cell.members ? this.groupPoint(marker.point, cell.members) : marker.point
+        if (!p) continue
         this.projected.set(p.x, p.y, p.z).project(this.camera)
         if (this.projected.z < -1 || this.projected.z > 1) continue
         const x = (this.projected.x + 1) * this.width / 2, y = (1 - this.projected.y) * this.height / 2
         if (x < 0 || x > this.width || y < 0 || y > this.height) continue
         // Bound perspective scaling so distant nodes remain pickable during flight.
-        const matrix = this.camera.matrixWorldInverse.elements
-        const depth = matrix[2]! * p.x + matrix[6]! * p.y + matrix[10]! * p.z + matrix[14]!
+        const depth = this.cameraZ(p)
         closestDepth = Math.min(closestDepth, -depth)
         const perspective = this.fitDistance / Math.max(this.camera.near, -depth)
         const near = perspective >= (nearIds.has(marker.id) ? 1.65 : 1.8)
@@ -478,12 +507,15 @@ export class MemoryGraphScene {
         const depthScale = perspective * perspective
         const size = Math.max(8, marker.size * Math.min(1.1, Math.max(0.32, 0.62 * depthScale)))
         const projection = { id: marker.id, x, y, depth, size, near, fog: 0 }
-        this.projections.set(marker.id, projection)
+        if (p === marker.point) this.projections.set(marker.id, projection)
+        else clippedGroups.push(projection)
       }
     }
-    this.crowdedView = individuals > (this.crowdedView ? 90 : 100)
+    // Keep keyboard traversal on the in-frame nodes before groups whose
+    // centers are already outside the viewport.
+    for (const point of clippedGroups) this.projections.set(point.id, point)
     const omitted = omittedSiblings(this.crowded, this.projections, this.displayById, this.selected,
-      this.overview ? 0 : this.fitDistance, this.density, this.displayedIds, this.crowdedView)
+      this.overview ? 0 : this.fitDistance, this.density, this.overview ? undefined : this.displayedIds, individuals)
     for (const id of omitted) this.projections.delete(id)
     if (this.checkRestoredView) {
       this.checkRestoredView = false
@@ -569,8 +601,8 @@ export class MemoryGraphScene {
     for (const attribute of [centers, tints, appearances, borders, glyphs, borderWidths]) if (attribute) {
       attribute.clearUpdateRanges(); attribute.addUpdateRange(0, count * attribute.itemSize); attribute.needsUpdate = true
     }
-    if (this.zoom <= 1.2) this.linkOverview = true
-    else if (this.zoom >= 1.5) this.linkOverview = false
+    if (this.viewZoom <= 1.2) this.linkOverview = true
+    else if (this.viewZoom >= 1.5) this.linkOverview = false
     this.linkMaterial.uniforms.detailed!.value = Number(!this.linkOverview)
     this.linkMaterial.uniforms.densityGain!.value = Math.max(this.linkOverview ? 0.45 : 0,
       Math.min(1, Math.sqrt(200 / Math.max(1, this.visibleLinks))))
@@ -581,7 +613,7 @@ export class MemoryGraphScene {
     this.host.dataset.graph3dLinks = String(this.visibleLinks)
     this.host.dataset.graph3dLinkSegments = String(this.linkGeometry.instanceCount * 4)
     this.host.dataset.graph3dDrawCalls = String(this.renderer.info.render.calls)
-    this.host.dataset.graph3dZoom = String(this.zoom)
+    this.host.dataset.graph3dZoom = String(this.navigationZoom)
     this.host.dataset.graph3dFrames = String(++this.paints)
     this.host.dataset.graph3dGrouped = String(this.spatialGrouped)
     this.host.dataset.graph3dRepresented = String(represented)
@@ -610,21 +642,20 @@ export class MemoryGraphScene {
   }
 
   private updateFrontier(): void {
-    const level = Math.log2(this.zoom) * 2
-    // A small retreat after crossing a zoom boundary should not immediately
-    // fold the cells that just opened.
-    const step = level < this.detailStep && level > this.detailStep - 0.2
-      ? this.detailStep : Math.min(40, Math.floor(level))
-    if (!this.frontierDirty && this.detailStep === step) return
-    this.detailStep = step
-    const scale = this.height * 2 ** (step / 2) / (2 * Math.tan(this.camera.fov * Math.PI / 360) * this.fitDistance)
-    const frontier = graphFrontier(this.regions, scale, this.density, this.openedCells, this.selected)
+    if (!this.frontierDirty && !this.cameraChanged) return
+    // Measure each region before culling. Keep at least the fitted map's
+    // detail, including for distant groups and off-screen neighbors.
+    const focal = this.height / (2 * Math.tan(this.camera.fov * Math.PI / 360))
+    const frontier = graphFrontier(this.regions, center => {
+      const depth = Math.min(this.fitDistance, Math.abs(this.cameraZ(center)))
+      return focal / Math.max(this.camera.near, depth)
+    }, this.density, this.openedCells, this.selected, this.frontierDirty ? undefined : this.foldedCells)
     const folded = new Set(frontier.filter(item => item.folded).map(item => item.region.key))
     if (!this.frontierDirty && folded.size === this.foldedCells.size && [...folded].every(key => this.foldedCells.has(key))) return
     this.frontierDirty = false
     this.cameraChanged = true
     this.foldedCells = folded
-    this.displayById = new Map(this.byId)
+    this.displayById.clear()
     this.representatives = new Map(this.representation.representatives)
     this.representationEdges = this.representation.edges
     this.visibilityNodes = this.representation.nodes
@@ -633,11 +664,17 @@ export class MemoryGraphScene {
     this.spatialGrouped = 0
     const representatives = new Map<string, string>()
     const virtualNodes: { id: string; virtual: true; population?: number }[] = []
+    const individuals: Graph3dMarker[] = []
+    const titles = new Map<number, string>()
     this.cells = frontier.map(({ region, folded }) => {
       const bounds = new Box3()
       const group = region.markers
       if (!folded) {
-        for (const { point } of group) bounds.expandByPoint(this.projected.set(point.x, point.y, point.z))
+        for (const marker of group) {
+          this.displayById.set(marker.id, marker)
+          individuals.push(marker)
+          bounds.expandByPoint(this.projected.set(marker.point.x, marker.point.y, marker.point.z))
+        }
         return { bounds, displayed: group }
       }
       const id = `@cell:${region.key}`
@@ -645,19 +682,21 @@ export class MemoryGraphScene {
       let size = 0
       for (const member of group) {
         representatives.set(member.id, id)
+        bounds.expandByPoint(this.projected.set(member.point.x, member.point.y, member.point.z))
         point.x += member.point.x; point.y += member.point.y; point.z += member.point.z
         size += member.size
       }
       point.x /= group.length; point.y /= group.length; point.z /= group.length
-      bounds.expandByPoint(this.projected.set(point.x, point.y, point.z))
-      const marker = { ...group[0]!, id, point, title: this.groupTitle(group.length), grouped: group.length - 1,
+      if (!titles.has(group.length)) titles.set(group.length, this.groupTitle(group.length))
+      const marker = { ...group[0]!, id, point, title: titles.get(group.length)!, grouped: group.length - 1,
         priority: 30, size: size / group.length }
       virtualNodes.push({ id, virtual: true })
       this.displayById.set(id, marker)
       this.proxyCells.set(id, region.key)
       this.spatialGrouped += group.length - 1
-      return { bounds, displayed: [marker] }
+      return { bounds, displayed: [marker], members: group }
     })
+    this.rebuildLinks(representatives)
     if (virtualNodes.length) {
       // With no filters, folded semantic leaves or unloaded children, a region
       // can carry its members' weight directly. Traverse the reduced graph when
@@ -666,11 +705,14 @@ export class MemoryGraphScene {
         && !this.representation.nodes.some(node => node.children_count)
       if (compact) {
         for (const node of virtualNodes) node.population = this.displayById.get(node.id)!.grouped + 1
-        this.visibilityNodes = [...this.representation.nodes.filter(node => !representatives.has(node.id)), ...virtualNodes]
-      } else {
-        this.visibilityNodes = [...this.representation.nodes, ...virtualNodes]
-        for (const [member, group] of representatives) this.representatives.set(member, group)
+        this.visibilityNodes = [...individuals, ...virtualNodes]
+        // The paint list already has the exact projected endpoints, relation
+        // kinds and suggestion flags needed to propagate hidden populations.
+        this.representationEdges = this.linkPaints
+        return
       }
+      this.visibilityNodes = [...this.representation.nodes, ...virtualNodes]
+      for (const [member, group] of representatives) this.representatives.set(member, group)
       const representativeFor = (id: string): string => {
         const anchor = this.representation.representatives.get(id) ?? id
         return representatives.get(anchor) ?? anchor
@@ -681,51 +723,59 @@ export class MemoryGraphScene {
         if (edge.suggested) continue
         const source = representativeFor(edge.source_item_id), target = representativeFor(edge.target_item_id)
         if (source === target) continue
-        if (source === edge.source_item_id && target === edge.target_item_id) {
-          if (compact) projected.push(edge)
-          continue
-        }
+        if (source === edge.source_item_id && target === edge.target_item_id) continue
         const key = `${source}:${target}:${edge.relation_type === 'parent_of'}`
         if (seen.has(key)) continue
         seen.add(key)
         projected.push({ ...edge, source_item_id: source, target_item_id: target })
       }
-      this.representationEdges = compact ? projected : [...this.representation.edges, ...projected]
+      this.representationEdges = [...this.representation.edges, ...projected]
     }
-    this.rebuildLinks(representatives)
   }
 
   private rebuildLinks(representatives: ReadonlyMap<string, string>): void {
-    this.crowded = crowdedBranches(this.sourceLinks, representatives)
+    this.crowded = crowdedBranches(this.largeBranches, representatives)
     this.linkPaints = []
     this.linkBuffersDirty = true
     this.neighbors.clear()
     const focus = this.selected && this.displayById.has(this.selected) ? this.selected : null
-    const pairs = new Map<string, { paint: LinkPaint; count: number }>()
+    const pairs = new Map<string, Map<string, LinkPaint[]>>()
+    const tints = new Map<string, number[]>()
     for (const edge of this.sourceLinks) {
-      const source = this.displayById.get(representatives.get(edge.source) ?? edge.source)
-      const target = this.displayById.get(representatives.get(edge.target) ?? edge.target)
-      if (!source || !target || source === target) continue
+      const source = representatives.get(edge.source) ?? edge.source
+      const target = representatives.get(edge.target) ?? edge.target
+      if (source === target || !this.displayById.has(source) || !this.displayById.has(target)) continue
       // Aggregate only equal type/direction/status. Internal links remain in
       // sourceLinks and reappear when their spatial cell unfolds.
-      const key = JSON.stringify([source.id, target.id, edge.type, edge.suggested])
-      const prior = pairs.get(key)
+      let targets = pairs.get(source)
+      if (!targets) {
+        targets = new Map()
+        pairs.set(source, targets)
+      }
+      const parallel = targets.get(target)
+      const prior = parallel?.find(link => link.relation_type === edge.type && link.suggested === edge.suggested)
       if (prior) {
         prior.count++
         continue
       }
-      const active = source.id === focus || target.id === focus
-      if (active) this.neighbors.add(source.id === focus ? target.id : source.id)
+      const active = source === focus || target === focus
+      if (active) this.neighbors.add(source === focus ? target : source)
       const opacity = (value: number): number => active ? Math.max(value, 0.85) : focus ? value * 0.18 : value
-      this.colors.set(edge.color)
-      this.linkPaints.push({ source: source.id, target: target.id, curvature: edge.curvature, chunks: 0,
+      if (!tints.has(edge.color)) {
+        this.colors.set(edge.color)
+        tints.set(edge.color, [this.colors.r, this.colors.g, this.colors.b])
+      }
+      const paint: LinkPaint = { source_item_id: source, target_item_id: target, relation_type: edge.type, count: 1,
+        suggested: edge.suggested, curvature: edge.curvature, chunks: 0,
         attributes: { endpoints: [0, 0, 0, 0], endpointFog: [0, 0],
-          tint: [this.colors.r, this.colors.g, this.colors.b], suggestion: [Number(edge.suggested)], curvature: [edge.curvature],
-          appearance: [edge.overviewStyle.width, edge.width, opacity(edge.overviewStyle.opacity), opacity(edge.opacity)] } })
-      pairs.set(key, { paint: this.linkPaints.at(-1)!, count: 1 })
+          tint: tints.get(edge.color)!, suggestion: [Number(edge.suggested)], curvature: [edge.curvature],
+          appearance: [edge.overviewStyle.width, edge.width, opacity(edge.overviewStyle.opacity), opacity(edge.opacity)] } }
+      if (parallel) parallel.push(paint)
+      else targets.set(target, [paint])
+      this.linkPaints.push(paint)
     }
-    for (const { paint, count } of pairs.values()) if (count > 1) {
-      const scale = Math.min(3, 1 + Math.log2(count) / 3)
+    for (const paint of this.linkPaints) if (paint.count > 1) {
+      const scale = Math.min(3, 1 + Math.log2(paint.count) / 3)
       const style = paint.attributes.appearance!
       for (let i = 0; i < 2; i++) style[i] = style[i]! * scale
       for (let i = 2; i < 4; i++) style[i] = Math.min(1, style[i]! * scale)
@@ -776,11 +826,12 @@ export class MemoryGraphScene {
     let count = 0
     this.visibleLinks = 0
     for (const link of this.linkPaints) {
-      let source = this.projections.get(link.source), target = this.projections.get(link.target)
+      const { source_item_id: from, target_item_id: to } = link
+      let source = this.projections.get(from), target = this.projections.get(to)
       let chunks = 0
-      if ((source || target) && !omitted.has(link.source) && !omitted.has(link.target)) {
-        source ??= this.edgeMarker(link.source)
-        target ??= this.edgeMarker(link.target)
+      if ((source || target) && !omitted.has(from) && !omitted.has(to)) {
+        source ??= this.edgeMarker(from)
+        target ??= this.edgeMarker(to)
         const ends = link.attributes.endpoints!
         const fog = link.attributes.endpointFog!
         fog[0] = source.fog; fog[1] = target.fog
@@ -873,7 +924,7 @@ export class MemoryGraphScene {
         || marker.priority >= 40 && !this.proxyCells.has(marker.id)
       if (!alwaysLabel && point.fog > 0.75 && marker.priority < 10 && !representsHidden(point.id)) continue
       if (!alwaysLabel && aliveLabels.size >= Math.min(80, Math.max(12, this.width * this.height / 15000))) continue
-      if (!alwaysLabel && !representsHidden(point.id) && ordinaryLabels >= (this.zoom < 1.8 ? 12 : 60)) continue
+      if (!alwaysLabel && !representsHidden(point.id) && ordinaryLabels >= (this.viewZoom < 1.8 ? 12 : 60)) continue
       if (!alwaysLabel && !point.near && marker.priority < 8 && !marker.grouped && marker.id !== this.selected) continue
       const badge = this.proxyCells.has(marker.id) && marker.symbol === 'circle' && point.size >= 32
       const title = badge ? String(marker.grouped + 1) : marker.title
@@ -1100,7 +1151,8 @@ export class MemoryGraphScene {
     this.displayById.clear(); this.proxyCells.clear(); this.openedCells.clear(); this.foldedCells.clear(); this.sourceLinks = []; this.linkPaints = []
     this.elements.clear(); this.images.clear()
     this.edgeMarkers.clear()
-    this.crowded.clear()
+    this.largeBranches = []; this.crowded.clear()
+    this.representationEdges = []; this.visibilityNodes = []
     this.pointer = null; this.touchPointers.clear()
     this.onCamera = () => undefined
   }

@@ -797,14 +797,18 @@ Si les relations sont trop nombreuses, le graphe charge des lots plus petits.
 Le zoom révèle les fichiers déjà indexés. La génération d’une miniature manquante peut contacter le service distant.
 Un fichier déplacé ou supprimé peut donc rester visible jusqu’à la prochaine synchronisation.
 L’ouverture de la ressource vérifie sa disponibilité et les droits d’accès.
+Les compteurs de nœuds et de relations portent sur les données chargées qui passent
+les filtres. Un seul symbole peut représenter plusieurs nœuds à l’écran.
 En vue d’ensemble, les nœuds proches de même nature se regroupent dans les zones denses.
 Les répertoires restent séparés par partage. Zoomez ou ouvrez un groupe pour en voir le détail.
-Jusqu’à 100 enfants par nœud, le graphe les conserve tous. Au-delà, la proportion
+Chaque groupe se déplie selon sa propre distance à la caméra et la place disponible.
+Ses liens internes apparaissent quand leurs extrémités se séparent.
+Jusqu’à 100 enfants par nœud, tous participent à l’affichage. Au-delà, la proportion
 retenue en vue d’ensemble diminue progressivement jusqu’à 5 % à partir de 10 000 enfants.
 Cette proportion s’applique à la partie visible de la branche. En mode automatique,
 une grande branche affiche au plus 100 symboles au départ et jusqu’à 140 en zoomant.
-Si plus de 100 symboles individuels sont dans le champ, le graphe masque aussi les symboles
-qui se chevauchent entre branches, ainsi que leurs liens. Il privilégie la sélection,
+Au-delà de 100 symboles individuels dans le champ, le graphe masque progressivement
+les symboles qui se chevauchent entre branches, ainsi que leurs liens. Il privilégie la sélection,
 puis les nœuds structurants et, à priorité égale, les plus proches.
 En vous rapprochant de la branche, vous en voyez davantage à mesure que l’espace se libère.
 Le nœud sélectionné reste prioritaire. Le dézoom réduit de nouveau le nombre de symboles.

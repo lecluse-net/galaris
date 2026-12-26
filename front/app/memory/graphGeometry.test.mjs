@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { graphPage, serverLayout } from './graphGeometry.ts'
-import { crowdedBranches, graphRegions, graphFrontier, omittedSiblings, siblingRatio, spaceGraphMarkers } from './graphRegions.ts'
+import { crowdedBranches, crowdedChildren, graphRegions, graphFrontier, omittedSiblings, siblingRatio, spaceGraphMarkers } from './graphRegions.ts'
+
+const branchesFor = links => crowdedBranches(crowdedChildren(links), new Map())
 
 test('geometry preserves page-crossing directed links, suggestion status and world coordinates', () => {
   const page = graphPage({ nodes: [{ id: 'a' }, { id: 'b' }], xyz: [[4, 7, 42], [5, -12, -8]],
@@ -16,7 +18,7 @@ test('geometry preserves page-crossing directed links, suggestion status and wor
 
 test('branch sampling decreases smoothly without reducing the number shown as a branch grows', () => {
   const links = Array.from({ length: 10_020 }, (_, i) => ({ source: 'root', target: String(i) }))
-  assert.equal(crowdedBranches(links.slice(0, 100), new Map()).size, 0)
+  assert.equal(branchesFor(links.slice(0, 100)).size, 0)
   assert.equal(siblingRatio(100), 1)
   for (let count = 101; count <= 10_000; count++) {
     const previous = siblingRatio(count - 1)
@@ -25,16 +27,26 @@ test('branch sampling decreases smoothly without reducing the number shown as a 
     assert(count * ratio >= (count - 1) * previous)
   }
   assert.equal(siblingRatio(10_000), 0.05)
-  assert.equal(crowdedBranches(links, new Map()).get('root').budget, 501)
+  const children = crowdedChildren(links)
+  assert.equal(crowdedBranches(children, new Map()).get('root').budget, 501)
   const grouped = new Map(links.map(({ target }, i) => [target, `group-${i % 10}`]))
-  assert.equal(crowdedBranches(links, grouped).size, 0)
+  assert.equal(crowdedBranches(children, grouped).size, 0)
+})
+
+test('merging two parents into a group never changes their children when zooming back in', () => {
+  const links = ['a', 'b'].flatMap(source => Array.from({ length: 120 }, (_, i) => ({ source, target: source + i })))
+  const children = crowdedChildren(links)
+  const initial = crowdedBranches(children, new Map())
+  const merged = crowdedBranches(children, new Map([['a', 'group'], ['b', 'group']]))
+  assert.equal(merged.get('group').ids.length, 240)
+  assert.deepEqual(crowdedBranches(children, new Map()), initial)
 })
 
 test('crowded branches reveal stable subsets at their own depth and preserve the selected child', () => {
   const children = Array.from({ length: 600 }, (_, i) => `child-${i}`)
   const links = children.map(target => ({ source: 'root', target }))
-  const branches = crowdedBranches([...links, ...links].reverse(), new Map())
-  assert.deepEqual(branches, crowdedBranches(links, new Map()))
+  const branches = branchesFor([...links, ...links].reverse())
+  assert.deepEqual(branches, branchesFor(links))
   const markers = new Map(children.map(id => [id, { grouped: 0, hiddenMass: 0 }]))
   const points = new Map(children.map((id, i) => [id, {
     id, x: (i % 30) * 64, y: Math.floor(i / 30) * 64, size: 20, depth: -100,
@@ -58,8 +70,8 @@ test('crowded branches reveal stable subsets at their own depth and preserve the
   assert.deepEqual(hidden(1), initial)
   // Only 600 of 12,000 siblings are in frame. A full-branch budget of
   // 600 used to expose the entire slice even at the lowest zoom.
-  const large = crowdedBranches([...links, ...Array.from({ length: 11_400 }, (_, i) =>
-    ({ source: 'root', target: `outside-${i}` }))], new Map())
+  const large = branchesFor([...links, ...Array.from({ length: 11_400 }, (_, i) =>
+    ({ source: 'root', target: `outside-${i}` }))])
   const shown = zoom => {
     const omitted = omittedSiblings(large, points, markers, null, 100 * zoom, 'auto')
     return children.filter(id => !omitted.has(id)).length
@@ -73,7 +85,7 @@ test('a slight orbit or pan keeps the same visible nodes across cell and depth b
   const ids = Array.from({ length: 600 }, (_, i) => String(i))
   const markers = new Map(ids.map(id => [id, { grouped: 0, hiddenMass: 0, priority: 0 }]))
   for (const links of [[], ids.map(target => ({ source: 'root', target }))]) {
-    const branches = crowdedBranches(links, new Map())
+    const branches = branchesFor(links)
     const frame = (shift, previous) => {
       const points = new Map(ids.map((id, i) => [id, {
         id, x: (i % 30) * 41 + 5 + shift, y: Math.floor(i / 30) * 41,
@@ -90,9 +102,42 @@ test('a slight orbit or pan keeps the same visible nodes across cell and depth b
   }
 })
 
+test('one additional node entering the frame does not suddenly thin every small branch', () => {
+  const points = new Map(Array.from({ length: 100 }, (_, i) => [String(i), {
+    id: String(i), x: i % 10 * 32, y: Math.floor(i / 10) * 32, size: 24, depth: -100,
+  }]))
+  const markers = new Map([...points.keys(), 'extra'].map(id => [id, { grouped: 0, hiddenMass: 0, priority: 0 }]))
+  const previous = new Set(points.keys())
+  points.set('extra', { id: 'extra', x: 400, y: 0, size: 24, depth: -100 })
+  const omitted = omittedSiblings(new Map(), points, markers, null, 100, 'auto', previous)
+  assert.equal(omitted.size, 0)
+})
+
+test('a growing parent badge cannot erase every visible connection to a crowded branch', () => {
+  const children = Array.from({ length: 120 }, (_, i) => `child-${i}`)
+  const branches = branchesFor(children.map(target => ({ source: 'root', target })))
+  const markers = new Map(['root', ...children].map(id => [id, { grouped: 0, hiddenMass: 0, priority: 0 }]))
+  const visible = (size, offset, previous) => {
+    const points = new Map(children.map((id, i) => [id, {
+      id, x: (i % 2 ? 1 : -1) * offset, y: (i % 4 < 2 ? 1 : -1) * offset, size: 12, depth: -1000,
+    }]))
+    points.set('root', { id: 'root', x: 0, y: 0, size, depth: -500 })
+    const omitted = omittedSiblings(branches, points, markers, null, 800, 'auto', previous)
+    return new Set([...points.keys()].filter(id => !omitted.has(id)))
+  }
+  const initial = visible(12, 50)
+  assert.equal(initial.size, 5)
+  // The parent grows faster than the projected distances to its children.
+  assert.deepEqual(visible(40, 74, initial), initial)
+  // Restoring a camera into a tightly packed branch has no previous sample.
+  const restored = visible(40, 8)
+  assert(restored.has('root') && restored.size > 1)
+  assert.deepEqual(visible(40, 8, restored), restored)
+})
+
 test('overlapping small branches share screen space and separate again on zoom', () => {
   const ids = Array.from({ length: 160 }, (_, i) => String(i))
-  const branches = crowdedBranches(ids.map((target, i) => ({ source: i < 80 ? 'a' : 'b', target })), new Map())
+  const branches = branchesFor(ids.map((target, i) => ({ source: i < 80 ? 'a' : 'b', target })))
   const markers = new Map(ids.map(id => [id, { grouped: 0, hiddenMass: 0, priority: 0 }]))
   const points = new Map(ids.map((id, i) => [id, {
     id, x: (i % 80) * 80, y: i < 80 ? 0 : 4, size: 24, depth: i < 80 ? -100 : -200,
@@ -118,6 +163,21 @@ test('enlarged groups and coincident nodes leave room for their links without mo
   }
 })
 
+test('equally wide groups open at their own depth and tolerate a small retreat', () => {
+  const nodes = ['near', 'far'].flatMap((share, layer) => Array.from({ length: 36 }, (_, i) => ({
+    id: `${share}-${i}`, entity_kind: 'directory', resource_scheme: share,
+    point: { x: (i % 6) * 30, y: Math.floor(i / 6) * 30, z: layer ? -300 : -100 },
+  })))
+  const roots = graphRegions(nodes, nodes)
+  const view = (cameraZ, previous) => graphFrontier(roots, center => 100 / (cameraZ - center.z),
+    'auto', new Set(), null, previous)
+  const folded = frame => new Set(frame.filter(item => item.folded).map(item => item.region.key))
+  const first = folded(view(0))
+  assert(!first.has(roots[0].key) && first.has(roots[1].key))
+  assert.deepEqual(folded(view(5, first)), first)
+  assert(folded(view(30, first)).has(roots[0].key))
+})
+
 test('every scale covers each item once and keeps shares, kinds and the selected item distinct', () => {
   const nodes = ['alpha://', 'beta://', null].flatMap((resource_uri, i) =>
     Array.from({ length: 256 }, (_, j) => ({ id: `${i}-${j}`, entity_kind: resource_uri ? 'directory' : 'memory',
@@ -127,7 +187,7 @@ test('every scale covers each item once and keeps shares, kinds and the selected
   for (const density of ['auto', 'dense', 'sparse']) {
     let count = 0
     for (const scale of [1, 25, 1000]) {
-      const frontier = graphFrontier(roots, scale, density, new Set(), selected)
+      const frontier = graphFrontier(roots, () => scale, density, new Set(), selected)
       assert.deepEqual(frontier.flatMap(({ region }) => region.markers.map(m => m.id)).sort(), nodes.map(n => n.id).sort())
       for (const { region, folded } of frontier) if (folded) {
         assert.equal(new Set(region.markers.map(m => m.resource_uri)).size, 1)

@@ -525,6 +525,64 @@ for (const width of [1440, 390]) test(`3D shows known directories immediately, l
   expect((await snapshot(page)).graph3dCamera).toBe(camera)
 })
 
+async function mountZoomGraph(page, branch, cameraZ = 0) {
+  const nodes = [makeNode('foreground', 'topic'), makeNode('background', 'topic')]
+  const positions = branch
+    ? { foreground: [90, 0, -200], background: [280, 0, -1650], subject: [0, 0, -850] }
+    : { foreground: [180, 0, -400], background: [280, 0, -2100] }
+  if (branch) nodes.push(makeNode('subject', 'topic', 36))
+  const edges = Array.from({ length: 36 }, (_, i) => {
+    const id = `item-${i}`
+    nodes.push(makeNode(id, 'memory', branch ? 1 : 2))
+    positions[id] = [(i % 6 - 2.5) * 22, (Math.floor(i / 6) - 2.5) * 22, -850]
+    return { id: `edge-${i}`, source_item_id: branch ? 'subject' : `item-${(i + 1) % 36}`,
+      target_item_id: id, relation_type: branch ? 'topic_contains' : 'related_to', confidence: 1, suggested: false }
+  })
+  await graphFixture(page, nodes, edges, positions)
+  await jsonRoute(page, '**/api/memory/graph/state/read', { format_version: 1, revision: 1, positions: {},
+    preferences: { hidden_entity_kinds: [], expanded_branches: [], camera: null,
+      camera_3d: { layout_version: 2, position: [0, 0, cameraZ], target: [0, 0, -1000] } } })
+  await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
+  return edges
+}
+
+for (const branch of [false, true]) test(`3D keeps revealing a centered ${branch ? 'branch' : 'cluster'} when an unrelated foreground node leaves the frame`, async ({ page }) => {
+  // The camera approaches the same 36 memories throughout. Only the isolated
+  // foreground topic crosses the side of the viewport during the first steps.
+  const edges = await mountZoomGraph(page, branch)
+  const foreground = scene(page).getByText('Synthetic foreground', { exact: true })
+  await expect(foreground).toBeVisible()
+  const links = []
+  for (let i = 0; i < 8; i++) {
+    const before = (await snapshot(page)).graph3dCamera
+    await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
+    await expect.poll(async () => (await snapshot(page)).graph3dCamera).not.toBe(before)
+    links.push(Number((await snapshot(page)).graph3dLinks))
+  }
+  await expect(foreground).toHaveCount(0)
+  if (branch) expect(links[0]).toBe(0)
+  else expect(links[1]).toBeGreaterThan(0)
+  expect(links).toEqual([...links].sort((a, b) => a - b))
+  expect(links.at(-1)).toBe(edges.length)
+})
+
+test('3D keeps partially framed groups connected when their centers leave a short viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 1000 })
+  await mountZoomGraph(page, false, -760)
+  await page.getByRole('button', { name: 'Graph density' }).click()
+  await page.getByText('Sparse', { exact: true }).click()
+  await expect.poll(async () => Number((await snapshot(page)).graph3dLinks)).toBe(6)
+  // At this depth the centers of the four groups cross the top and bottom,
+  // while the two inner rows of memories are still in the viewport.
+  const zoom = page.getByRole('button', { name: 'Zoom in', exact: true })
+  const before = (await snapshot(page)).graph3dCamera
+  await zoom.click()
+  await expect.poll(async () => (await snapshot(page)).graph3dCamera).not.toBe(before)
+  expect(Number((await snapshot(page)).graph3dLinks)).toBe(6)
+  for (let i = 0; i < 6; i++) await zoom.click()
+  await expect.poll(async () => Number((await snapshot(page)).graph3dLinks)).toBe(0)
+})
+
 test('3D progressively reveals crowded siblings without drawing links for omitted children', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 })
   const parent = { ...makeNode('root', 'directory', 400), resource_root: true, children_count: 400 }
