@@ -42,19 +42,37 @@ online_model() {
         else error("Expected only the frontend to publish port 8484 and an automatically named Rust container") end'
 }
 
-# Hash the non-application configuration without retaining any resolved values.
+# Hash the non-application configuration. Only the digest is stored on disk.
 online_settings() {
+    local installed_api=${1:-} recorded=${2:-} config settings legacy
     # The long-lived Vite container keeps the dependencies installed at build time.
     local dependencies=''
     if [[ "${APP_ENV-prod}" == dev && ( -f front/package.json || -f front/package-lock.json ) ]]; then
         dependencies=$(sha256sum front/package.json front/package-lock.json) || return
     fi
-    "${standalone[@]}" config --format json |
+    # The DbAdmin synchronization timeout does not affect a running server.
+    config=$("${standalone[@]}" config --format json |
         maintenance_json -Sce --arg dependencies "$dependencies" '
-            del(.services.frontend.image, .services["back"].image) |
+            del(.services.frontend.image, .services["back"].image,
+                .services["back"].environment.DBADMIN_COMMAND_TIMEOUT_SECONDS) |
             walk(if type == "object" then del(.build) else . end) |
-            if $dependencies != "" then .viteDependencies=$dependencies else . end' |
-        sha256sum | cut -d ' ' -f1
+            if $dependencies != "" then .viteDependencies=$dependencies else . end') || return
+    settings=$(printf '%s\n' "$config" | sha256sum | cut -d ' ' -f1) || return
+    if [[ -n "$installed_api" && "$settings" != "$recorded" ]]; then
+        # Reconstruct the old digest with only the installed timeout restored.
+        # Use the same Compose snapshot for both comparisons.
+        legacy=$({
+            printf '%s\n' "$config"
+            docker inspect --format '{{json .Config.Env}}' "$installed_api"
+        } | maintenance_json -Ssce '
+            (.[1][] | select(startswith("DBADMIN_COMMAND_TIMEOUT_SECONDS="))) as $entry |
+            .[0] | .services["back"].environment.DBADMIN_COMMAND_TIMEOUT_SECONDS =
+                ($entry | ltrimstr("DBADMIN_COMMAND_TIMEOUT_SECONDS="))' |
+            sha256sum | cut -d ' ' -f1) || return
+        [[ "$legacy" == "$recorded" ]] ||
+            { online_fail 'Runtime configuration changed. Schedule make stop followed by make update.'; return; }
+    fi
+    printf '%s\n' "$settings"
 }
 
 online_compose() {
@@ -353,7 +371,8 @@ online_warm() {
        $(docker inspect --format '{{.Image}}' "$new_front") == "$front_image" ]] ||
         { online_fail 'Unexpected candidate image'; return; }
     docker inspect "$old_api" "$new_api" | maintenance_json -e '
-        map({env:(.Config.Env|sort), user:.Config.User, groups:.HostConfig.GroupAdd,
+        map({env:(.Config.Env | map(select(startswith("DBADMIN_COMMAND_TIMEOUT_SECONDS=") | not)) | sort),
+             user:.Config.User, groups:.HostConfig.GroupAdd,
              mounts:([.Mounts[]|{Source,Destination,RW}]|sort_by(.Destination)),
              subpaths:([.HostConfig.Mounts[]?|{Target,VolumeOptions}]|sort_by(.Target)),
              hosts:.HostConfig.ExtraHosts, networks:(.NetworkSettings.Networks|keys)}) |
@@ -497,17 +516,17 @@ online_resume() {
 }
 
 online_update() {
-    local gateway old_api old_front new_api new_front api_image front_image model settings result extra
+    local gateway old_api old_front new_api new_front api_image front_image model settings recorded result extra
     gateway=$(online_container edge) || return
     old_api=$(online_container back) || return
     old_front=$(online_container frontend) || return
     api_image=$(online_image back) || return
     front_image=$(online_image frontend) || return
     model=$(online_model "$(docker inspect --format '{{.Image}}' "$gateway")") || return
-    settings=$(online_settings) || return
-    [[ "$model" == "$(<"$online_overlay")" && "$(<"$control/owner")" == "${old_api:0:12}" &&
-       "$settings" == "$(<"$online/settings")" ]] ||
+    [[ "$model" == "$(<"$online_overlay")" && "$(<"$control/owner")" == "${old_api:0:12}" ]] ||
         { online_fail 'Configuration or active owner changed. Schedule make stop followed by make update.'; return; }
+    recorded=$(<"$online/settings") || return
+    settings=$(online_settings "$old_api" "$recorded") || return
     online_proxy active && online_wait "$old_api" active 5 || { online_fail 'Installed API is not ready.'; return; }
     online_compatible || return
     if [[ $(docker inspect --format '{{.Image}}' "$old_api") == "$api_image" &&
@@ -521,6 +540,11 @@ online_update() {
     [[ -z "$extra" ]] || { online_fail 'Unexpected Rust container.'; return; }
     online_write "$pending" "prepare $old_api $old_front" || return
     if online_warm; then
+        # Upgrade the digest before routing so an interrupted handover can resume
+        # even after the container carrying the previous timeout has been removed.
+        if [[ "$settings" != "$recorded" ]]; then
+            online_write "$online/settings" "$settings" || return
+        fi
         online_write "$pending" "route $old_api $old_front $new_api $new_front" || return
         online_switch
     else

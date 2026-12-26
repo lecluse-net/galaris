@@ -87,6 +87,8 @@ services:
     environment:
       <<: *db
       APP_ENV: test
+      DBADMIN_COMMAND_TIMEOUT_SECONDS: ${DBADMIN_COMMAND_TIMEOUT_SECONDS-0}
+      DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS-10000}
       WEBRTC_TURN_MODE: disabled
       GALARIS_FILE_ROOT: /data/files
       ENCRYPTION_MASTER_KEY: "synthetic legacy master passphrase 01"
@@ -180,12 +182,19 @@ printf "FROM %s\nLABEL fixture=installed\n" "${ONLINE_TEST_PREVIOUS_IMAGE:-$ONLI
 printf "FROM %s\nLABEL fixture=candidate\n" "$ONLINE_TEST_IMAGE" |
     docker build --network none -q -t "$project-backend:after" -
 export ONLINE_TEST_IMAGE="$project-backend:before"
+export DBADMIN_COMMAND_TIMEOUT_SECONDS=600 DB_LOCK_TIMEOUT_MS=10000
 "${base[@]}" up -d --wait --pull never postgres
 "${base[@]}" run --rm --no-deps -T --pull never --user 0:0 --entrypoint chown back 65534:65534 /data/files
 "${base[@]}" run --rm --no-deps -T --pull never back dbadmin synchronize --mode test >/dev/null
 online_bootstrap
+# Existing installations recorded the synchronization timeout in the Compose digest.
+"${standalone[@]}" config --format json |
+    jq -Sce 'del(.services.frontend.image, .services.back.image) |
+        walk(if type == "object" then del(.build) else . end)' |
+    sha256sum | cut -d ' ' -f1 > "$online/settings"
 "${online_stack[@]}" up -d --pull never
 online_finish_bootstrap
+unset DBADMIN_COMMAND_TIMEOUT_SECONDS
 # Exercise the same inventory check on a host with only Docker in PATH.
 mkdir "$work/docker-only"
 ln -s "$(command -v docker)" "$work/docker-only/docker"
@@ -211,6 +220,9 @@ authenticated() {
     printf 'Authorization: Bearer %s\n' "$token" | client -H @- "$@"
 }
 authenticated -X PUT "$api/auth/me/help-dismissals/before" >/dev/null
+export ONLINE_TEST_IMAGE="$project-backend:after"
+if DB_LOCK_TIMEOUT_MS=20000 online_update; then echo 'Changed runtime lock timeout accepted.' >&2; exit 1; fi
+[[ ! -e "$pending" && $(online_container back) == "$initial" ]]
 export FRONT_IMAGE="$project-front:broken"
 if online_update; then echo 'Invalid proxy accepted.' >&2; exit 1; fi
 [[ ! -e "$pending" && $(online_container back) == "$initial" && $(fetch '') == a ]]
@@ -219,7 +231,6 @@ export FRONT_IMAGE="$project-front:b"
 sql() {
     "${base[@]}" exec -T postgres psql --no-psqlrc -v ON_ERROR_STOP=1 -U rust_test -d rust_test -c "$1"
 }
-export ONLINE_TEST_IMAGE="$project-backend:after"
 sql 'ALTER TABLE users ALTER COLUMN created_at DROP DEFAULT'
 if online_update; then echo 'Schema drift accepted.' >&2; exit 1; fi
 [[ $(online_container back) == "$initial" ]]
@@ -275,6 +286,7 @@ wait "$transfer"
 unset transfer
 [[ $(<stream-result) == 204 ]]
 [[ $(online_container back) != "$initial" && ! -e "$pending" ]]
+[[ $(docker exec "$(online_container back)" printenv DBADMIN_COMMAND_TIMEOUT_SECONDS) == 0 ]]
 [[ $(fetch '') == b && $(fetch assets/a.js) == a && $(fetch assets/b.js) == b ]]
 online_proxy active
 authenticated "$api/auth/me/help-dismissals" | jq -e 'sort==["before","rollback","stream"]' >/dev/null
