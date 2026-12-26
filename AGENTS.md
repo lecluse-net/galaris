@@ -14,6 +14,11 @@ Galaris is a self-hosted platform for autonomous agents, work, tools and messagi
   unrelated refactors and unsolicited follow-up work.
 - Get explicit consent before adding services, infrastructure, structural dependencies or
   significant configuration options. Integrate with existing external systems by default.
+- Inference is best effort. Never turn a usable result into an error or suppress it
+  solely because of an automated judgement. Such judgements may only produce warnings.
+  Do not rerun successful tools to judge their results. A later change in observed
+  data alone is not a failure. Preserve actual errors, access controls, approvals,
+  cancellation, ownership and protection against duplicate effects.
 - Never propose or implement drift detection, scoring or extra checks of whether a Work
   achieved its objective unless explicitly requested. Preserve execution errors, permissions,
   cancellation, recovery and accurate tool results.

@@ -42,6 +42,49 @@ fn storage(_: sqlx::Error) -> InferenceError {
     InferenceError::Storage
 }
 
+/// Authorize the anchors and every disclosed conflict in one snapshot.
+/// Later changes to recurrence, lookahead and page order are immaterial.
+pub(crate) async fn authorize_observation(
+    db: &mut PgConnection,
+    key: &Encryption,
+    agent: i32,
+    contact: Option<Uuid>,
+    receipt: &Value,
+) -> Result<(), InferenceError> {
+    let denied = InferenceError::Forbidden;
+    let page: Value = serde_json::from_str(receipt.as_str().ok_or(denied)?).map_err(|_| denied)?;
+    let mut ids = std::collections::BTreeSet::new();
+    for hit in page["items"].as_array().ok_or(denied)? {
+        ids.insert(Uuid::parse_str(hit["item"]["id"].as_str().ok_or(denied)?).map_err(|_| denied)?);
+        for conflict in hit["conflicts"].as_array().ok_or(denied)? {
+            let path = conflict["uri"].as_str().and_then(|v| v.strip_prefix("memory://")).ok_or(denied)?;
+            ids.insert(Uuid::parse_str(path).map_err(|_| denied)?);
+        }
+    }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let (scope, _) = include_str!("upcoming.sql").split_once("SELECT p.id,p.temporal,")
+            .expect("upcoming admission");
+        selection_with_catalogue(
+            &format!("{scope}SELECT DISTINCT id FROM admitted OFFSET $3 LIMIT $4"),
+            file_share::journal_entries_sql(),
+        )
+    });
+    let accounts = messenger::archived_accounts(db, agent, Some(key), &[]).await.map_err(storage)?;
+    sqlx::query("SET LOCAL jit = off").execute(&mut *db).await.map_err(storage)?;
+    let visible: Vec<Uuid> = sqlx::query_scalar(&SQL)
+        .bind(agent)
+        .bind(json!({"now":Utc::now(),"contact_context":contact,"strict_contact":false,"kinds":[],
+            "personal_subject":false,"archive_accounts":accounts,"graph_ids":ids,
+            "exclude_temporal":false,"exclude_topic":true,"exclude_agent":true,"exclude_managed":false}))
+        .bind(0_i64).bind(ids.len() as i64)
+        .bind(false).bind(None::<&[Uuid]>).bind(json!([])).bind(json!([]))
+        .fetch_all(db).await.map_err(storage)?;
+    (visible.len() == ids.len()).then_some(()).ok_or(denied)
+}
+
 pub(crate) async fn call(
     db: &mut PgConnection,
     key: &Encryption,

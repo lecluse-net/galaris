@@ -1,3 +1,4 @@
+use crate::app::work::inference::WorkDriver;
 use crate::{
     app::work::native_text::{self, PlannedLeaf},
     core::params::crypto::Encryption,
@@ -55,7 +56,9 @@ async fn reserve_in(
         if first_only && parked.cursor != 0 {
             return Err(PlanPublishError::Forbidden);
         }
-        reserve_verified_in(store, &mut savepoint, &parked, encryption).await
+        // These fixtures exercise recovery of the previous internal text
+        // driver. HTTP tests reserve new leaves through reserve_verified_in.
+        reserve_with_driver(store, &mut savepoint, &parked, encryption, WorkDriver::Internal).await
     }
     .await;
     if result.is_ok() {
@@ -72,6 +75,16 @@ pub(super) async fn reserve_verified_in(
     tx: &mut Transaction<'_, Postgres>,
     parked: &VerifiedParked,
     encryption: Option<&Encryption>,
+) -> Result<Uuid, PlanPublishError> {
+    reserve_with_driver(store, tx, parked, encryption, WorkDriver::ClaudeEmbedded).await
+}
+
+async fn reserve_with_driver(
+    store: &InferenceStore,
+    tx: &mut Transaction<'_, Postgres>,
+    parked: &VerifiedParked,
+    encryption: Option<&Encryption>,
+    driver: WorkDriver,
 ) -> Result<Uuid, PlanPublishError> {
     let VerifiedParked {
         source,
@@ -209,6 +222,7 @@ pub(super) async fn reserve_verified_in(
         store,
         tx,
         PlannedLeaf {
+            driver,
             number: admission.number,
             base_cost: admission.base,
             id: current,

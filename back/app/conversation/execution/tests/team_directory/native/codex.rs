@@ -81,6 +81,7 @@ async fn postgres_claude_deep_native_connected_scope() -> Result<(), Box<dyn std
     let (claim, _) = room.deep(&pool, DeepDriver::ClaudeEmbedded).await;
     enable_directory_budget(&pool, &claim).await;
     let ctx = Context::Deep {
+        terminal_at: None,
         claim,
         requester: room.requester,
         key: Some(key.clone()),

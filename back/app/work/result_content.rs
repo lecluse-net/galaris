@@ -351,7 +351,17 @@ async fn expand(
         }
     }
     if !dispatch {
-        projection["result"] = result["result"].take();
+        // A plan warning belongs to the parent, outside the provider's raw
+        // answer. Restore it when replacing the preview with the full text.
+        let mut answer = result["result"].take();
+        if projection["schema_version"] == "galaris.execution-result/v1"
+            && projection["metadata"]["child_work_ids"].is_array()
+            && let Some(warning) = projection["metadata"]["warnings"][0].as_str()
+            && let Some(text) = answer.as_str()
+        {
+            answer = json!(format!("{warning}\n\n{text}"));
+        }
+        projection["result"] = answer;
         if projection["schema_version"] == "galaris.execution-result/v2" {
             projection["structured_output"] = result["structured_output"].take();
             let Value::Object(overrides) = projection["metadata"].take() else {

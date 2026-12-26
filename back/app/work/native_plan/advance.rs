@@ -42,6 +42,8 @@ pub(in crate::app::work) struct SynthesisStage {
     pub inference_id: Uuid,
     pub lease_token: Uuid,
     pub aggregate: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub leaf_cost: f64,
     pub base_cost: f64,
     pub execution_scope: Value,
@@ -322,12 +324,6 @@ async fn reserve_locked(
         };
         vec![leaf]
     };
-    if leaves.iter().any(|leaf| {
-        reported_blocker(&leaf.result)
-            && !super::workflow::recovery::recovered(&source, leaf.work_id)
-    }) {
-        return Err(PlanPublishError::Unsupported);
-    }
     let language = source.data["language"]
         .as_str()
         .filter(|language| matches!(*language, "en" | "fr" | "zh"))
@@ -338,6 +334,19 @@ async fn reserve_locked(
             .await?
             .unwrap_or_else(|| "en".into()),
     };
+    let warnings = leaves.iter().enumerate()
+        .filter(|(_, leaf)| reported_blocker(&leaf.result)
+            && !super::workflow::recovery::recovered(&source, leaf.work_id))
+        .map(|(index, _)| (index + 1).to_string())
+        .collect::<Vec<_>>();
+    let warning = (!warnings.is_empty()).then(|| {
+        let steps = warnings.join(", ");
+        match language {
+            "fr" => format!("⚠️ Résultat potentiellement partiel. Étapes ayant signalé une difficulté ({steps})."),
+            "zh" => format!("⚠️ 结果可能不完整。以下步骤报告了困难（{steps}）。"),
+            _ => format!("⚠️ Results may be partial. Steps reporting a difficulty ({steps})."),
+        }
+    });
     let aggregate = ordered_leaf_text(
         leaves.iter().map(|leaf| SynthesisLeaf {
             id: leaf.work_id,
@@ -382,6 +391,7 @@ async fn reserve_locked(
             .as_ref()
             .map_or_else(Uuid::new_v4, |stage| stage.lease_token),
         aggregate,
+        warning,
         leaf_cost: leaf.cost,
         base_cost: source.cost,
         execution_scope: source.data["execution_scope"].clone(),

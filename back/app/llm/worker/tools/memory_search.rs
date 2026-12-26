@@ -33,8 +33,9 @@ impl PendingBatch {
                 .await?;
                 let same = match (&self.turn.context, scope.directory) {
                     (
-                        Context::Conversation { claim, requester },
+                        Context::Conversation { claim, requester, .. },
                         Some(Context::Conversation {
+                            terminal_at: None,
                             claim: live,
                             requester: user,
                         }),
@@ -42,6 +43,7 @@ impl PendingBatch {
                     (
                         Context::Deep { claim, requester, .. },
                         Some(Context::Deep {
+                            terminal_at: None,
                             key: None,
                             claim: live,
                             requester: user,

@@ -215,6 +215,7 @@ impl EmbeddedOrigin {
                 lease_token: self.claims.work_lease_token.ok_or(InferenceError::Forbidden)?,
             },
             Scope::Deep(session) => Context::Deep {
+                terminal_at: None,
                 claim: self.deep_claim(session),
                 requester: requester.ok_or(InferenceError::Forbidden)?,
                 key: Some(key.clone()),

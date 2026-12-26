@@ -39,7 +39,7 @@ async fn checked(
     binding: &Binding,
     call: &EffectCall,
 ) -> Result<(Uuid, Uuid, i32, i32, String), InferenceError> {
-    let Context::Conversation { claim, requester } = context else {
+    let Context::Conversation { claim, requester, .. } = context else {
         return Err(InferenceError::Forbidden);
     };
     let (_, Permit::DocumentShow(room, scope)) = admit(tx, context, binding, call).await? else {

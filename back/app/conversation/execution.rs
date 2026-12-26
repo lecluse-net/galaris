@@ -525,6 +525,7 @@ pub(crate) async fn authorize_bound_call(
     Ok(match claim {
         OriginClaim::Round(claim) => CallScope {
             directory: owner.map(|requester| crate::app::mcp::native::Context::Conversation {
+                terminal_at: None,
                 claim: claim.clone(),
                 requester,
             }),
@@ -536,6 +537,7 @@ pub(crate) async fn authorize_bound_call(
         },
         OriginClaim::Deep(claim) => CallScope {
             directory: owner.map(|requester| crate::app::mcp::native::Context::Deep {
+                terminal_at: None,
                 key: None,
                 claim: claim.clone(),
                 requester,
@@ -1028,6 +1030,7 @@ async fn project_round(
             current.requester_user_id,
             receipts,
             encryption,
+            completed_at,
         )
         .await
         {
@@ -1579,6 +1582,7 @@ async fn project_deep(
                 scope.requester_user_id,
                 proof,
                 encryption,
+                completed_at,
             )
             .await
             .map(|_| false)

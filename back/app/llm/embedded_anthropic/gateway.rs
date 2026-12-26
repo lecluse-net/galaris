@@ -260,7 +260,7 @@ async fn admit_generation(
     origin: EmbeddedOrigin,
     authority: EmbeddedAuthority,
     model: &AdmittedModel,
-    body: Map<String, Value>,
+    mut body: Map<String, Value>,
     tools: super::Tools,
     fallback: Option<&GatewayFallback>,
 ) -> Result<(String, PendingCall), GatewayError> {
@@ -426,6 +426,9 @@ async fn admit_generation(
         _ticket: ticket,
         store,
         call: Some(call),
+        // Only retain the declarations rebuilt by resolve_model and the
+        // directory policy. The original SDK declarations are untrusted.
+        declarations: body.remove("tools"),
         tool_journal: tools
             .requires_binding()
             .then(|| (state.pool.clone(), encryption.clone(), live.origin)),
@@ -814,6 +817,7 @@ fn stream_reply(mut upstream: BoxStream<'static, Result<Vec<u8>, InferenceError>
 
 struct PendingCall {
     _ticket: Ticket,
+    declarations: Option<Value>,
     tool_journal: Option<(sqlx::PgPool, Encryption, InferenceOrigin)>,
     store: InferenceStore,
     call: Option<DetachedCall>,
@@ -858,6 +862,8 @@ impl PendingCall {
             && self.receipt.finish_reason.as_deref() == Some("tool_use")
         {
             let messages = &self.receipt.result.messages;
+            let declarations = self.declarations.as_ref()
+                .and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
             match origin {
                 InferenceOrigin::Work { .. } => {
                     crate::app::mcp::native::console::work::attest(
@@ -865,6 +871,7 @@ impl PendingCall {
                         &key,
                         call.id(),
                         messages,
+                        declarations,
                     )
                     .await?;
                 }

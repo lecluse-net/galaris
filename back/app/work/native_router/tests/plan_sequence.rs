@@ -173,8 +173,10 @@ async fn successful_sequence(mut fixture: Fixture, outcome: Outcome) {
         assert_eq!(current[2].data["work_plan_revision"], 1);
         assert_eq!(current[3].status, "EXEC");
         fixture.work_shutdown.cancel();
-        (&mut fixture.work_worker).await.unwrap();
+        // A graceful shutdown drains the current SDK call. The replacement
+        // worker must observe its receipt instead of repeating the action.
         fixture.sequence.release_middle.add_permits(1);
+        (&mut fixture.work_worker).await.unwrap();
         fixture.work_shutdown = fixture.shutdown.child_token();
         fixture.work_worker = tokio::spawn(native_text::serve(
             fixture.sequence.pool.clone(),

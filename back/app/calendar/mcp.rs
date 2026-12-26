@@ -214,6 +214,76 @@ impl Permit {
             .await.map_err(storage)
     }
 
+    /// Rebind the account and resources without initializing feeds, expanding
+    /// recurrences, or comparing a later calendar window to an earlier one.
+    pub(crate) async fn authorize_observation(
+        &self,
+        tx: &mut Tx<'_>,
+        args: Value,
+        result: &Value,
+        key: &Encryption,
+    ) -> Result<(), InferenceError> {
+        use std::collections::BTreeSet;
+        let denied = InferenceError::Forbidden;
+        let query: Query = serde_json::from_value(args).map_err(|_| denied)?;
+        let account = self.select(&query).map_err(|_| denied)?;
+        let ids = self.connections_for(tx, account).await?;
+        let mut calendars = BTreeSet::new();
+        let mut memories = BTreeSet::new();
+        let rows: &[Value] = match self.op {
+            Operation::List => result.as_array().ok_or(denied)?,
+            Operation::Events => {
+                for id in result["stale_calendar_ids"].as_array().into_iter().flatten() {
+                    calendars.insert(i32::try_from(id.as_i64().ok_or(denied)?).map_err(|_| denied)?);
+                }
+                result["items"].as_array().ok_or(denied)?
+            }
+            _ => return Err(denied),
+        };
+        // A complete answer covered all explicitly requested feeds. An
+        // incomplete window may legitimately contain unavailable selections.
+        if result["complete"] == true {
+            calendars.extend(query.calendar_ids.iter().flatten().copied());
+        }
+        for row in rows {
+            if row["source_kind"] == "memory" {
+                if self.memory.is_none() || !matches!(self.op, Operation::List | Operation::Events) {
+                    return Err(denied);
+                }
+                if self.op == Operation::Events {
+                    let uri = row["source_uri"].as_str().ok_or(denied)?;
+                    let id = uri.strip_prefix("memory://").ok_or(denied)?;
+                    memories.insert(uuid::Uuid::parse_str(id).map_err(|_| denied)?);
+                }
+            } else {
+                let field = if self.op == Operation::List { "id" } else { "calendar_id" };
+                calendars.insert(i32::try_from(row[field].as_i64().ok_or(denied)?).map_err(|_| denied)?);
+            }
+        }
+        if self.op == Operation::List {
+            for feed in feeds::scoped(tx, 0, true, None, None, None, Some(&ids)).await.map_err(storage)? {
+                calendars.remove(&feed.id);
+            }
+        } else {
+            for feed in event_store::delegated_feeds(tx, &ids, query.calendar_ids.as_deref()).await.map_err(storage)? {
+                calendars.remove(&feed.id);
+            }
+        }
+        if account.native && !calendars.is_empty() {
+            let remaining = calendars.iter().copied().collect::<Vec<_>>();
+            for feed in event_store::shared_feeds(tx, self.agent, Some(&remaining), None, false).await.map_err(storage)? {
+                calendars.remove(&feed.id);
+            }
+        }
+        if !calendars.is_empty()
+            || !crate::app::memory::agenda_sources_visible(tx, key, self.agent, &memories)
+                .await.map_err(storage)?
+        {
+            return Err(denied);
+        }
+        Ok(())
+    }
+
     async fn list(
         &self,
         tx: &mut Tx<'_>,

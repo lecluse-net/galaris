@@ -274,11 +274,19 @@ async fn postgres_memory_upcoming_filters_before_paging_and_rechecks_distinct_co
     };
     let uri = |id| Value::String(format!("memory://{id}"));
     assert_eq!(conflicts(&page), [uri(first), uri(second), uri(third)]);
+    use crate::app::memory::upcoming::authorize_observation;
+    sqlx::query("UPDATE public.memory_items SET title='Updated' WHERE id=$1")
+        .bind(anchor).execute(&mut *tx).await?;
+    authorize_observation(&mut tx, &key, agent, None, &receipt).await.unwrap();
 
     sqlx::query("UPDATE public.memory_items SET valid_until='2000-01-01' WHERE id=$1")
         .bind(second)
         .execute(&mut *tx)
         .await?;
+    assert!(matches!(
+        authorize_observation(&mut tx, &key, agent, None, &receipt).await,
+        Err(crate::app::harness::contracts::InferenceError::Forbidden)
+    ));
     let replay = call(&mut tx, &key, agent, None, args.clone(), Some(&receipt))
         .await
         .unwrap();

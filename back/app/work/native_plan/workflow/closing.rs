@@ -110,7 +110,9 @@ async fn settled(
     };
     let (state, outcome) = if status == "ERROR" {
         (State::Failed, LeafOutcome::Failed)
-    } else if output.as_deref().is_some_and(advance::reported_blocker) {
+    // Preserve already archived closing reports. A new successful step
+    // remains successful even if its text reports a blocker.
+    } else if include_success && output.as_deref().is_some_and(advance::reported_blocker) {
         (State::Blocked, LeafOutcome::Succeeded)
     } else if index == 0
         && publication.early_reports.is_some()

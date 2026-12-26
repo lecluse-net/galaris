@@ -33,7 +33,7 @@ pub(crate) async fn invoke_submission(
     key: &Encryption,
     reads: &[ToolReceipt],
 ) -> Result<Outcome, InferenceError> {
-    let Context::Conversation { claim, requester } = context else {
+    let Context::Conversation { claim, requester, .. } = context else {
         return Err(InferenceError::Forbidden);
     };
     let (_, Permit::WorkRun(input)) = admit(tx, context, binding, call).await? else {
@@ -95,7 +95,7 @@ pub(super) async fn verify(
     call: &EffectCall,
     result: &Value,
 ) -> Result<(), InferenceError> {
-    let Context::Conversation { claim, requester } = context else {
+    let Context::Conversation { claim, requester, .. } = context else {
         return Err(InferenceError::Forbidden);
     };
     let (_, Permit::WorkRun(input)) = admit(tx, context, binding, call).await? else {

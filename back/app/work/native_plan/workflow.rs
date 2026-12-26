@@ -491,10 +491,7 @@ async fn reconcile_parked(
     let invalid_inventory = matches!(discovery, super::collection::Discovery::Rejected);
     if parked.cursor == count {
         advance::reserve_synthesis_in(store, tx, evidence).await?;
-    } else if !(parked.plan.plan.get("collection").is_none()
-        && recovery::maybe_start(tx, store, root, &parked, encryption).await?)
-        && !closing::reconcile(tx, store, root, &parked, invalid_inventory).await?
-    {
+    } else if !closing::reconcile(tx, store, root, &parked, invalid_inventory).await? {
         let advanced = if !parked.closing.is_empty() {
             false
         } else if count == 1 {

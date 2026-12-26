@@ -15,7 +15,7 @@ use crate::{
 
 #[derive(FromRow)]
 pub(super) struct Feed {
-    id: i32,
+    pub(super) id: i32,
     connection_id: i32,
     agent_id: Option<i32>,
     label: String,

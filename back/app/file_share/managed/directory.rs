@@ -35,13 +35,76 @@ pub(crate) async fn allowed(
             .map_err(|_| InferenceError::Storage)?)
 }
 
+/// Delivery of a sealed file observation only needs the original ownership
+/// and access grants. No new content or derivative is requested.
+pub(crate) async fn authorize_observation(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    requester: i32,
+    uri: &str,
+    page: &Value,
+) -> Result<(), InferenceError> {
+    if page["uri"] != uri || !allowed(tx, agent, requester, false).await? {
+        return Err(DENIED);
+    }
+    let id = super::file_id(uri).ok_or(DENIED)?;
+    super::owned_manifest(tx, agent, id).await
+        .map_err(|_| InferenceError::Storage)?.map(drop).ok_or(DENIED)
+}
+
+/// Resolve only ownership and storage identity for a previously returned
+/// name search or listing. A rename or an insertion does not revoke access.
+pub(crate) async fn authorize_listing(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    requester: i32,
+    tool: &str,
+    args: &Map<String, Value>,
+    page: &Value,
+) -> Result<(), InferenceError> {
+    if page["uri"] != ROOT || !allowed(tx, agent, requester, false).await? {
+        return Err(DENIED);
+    }
+    let search = tool == "file_search";
+    let (limit, cursor) = if search {
+        if args.get("uri").and_then(Value::as_str) != Some(ROOT)
+            || args.get("mode").and_then(Value::as_str).unwrap_or("name") != "name"
+        {
+            return Err(DENIED);
+        }
+        (name_limit(args.get("max_results")),
+            args.get("cursor").and_then(Value::as_str).unwrap_or_default().to_owned())
+    } else {
+        let (uri, op) = nav::parse_arguments(nav::Tool::List, args.clone()).map_err(|_| DENIED)?;
+        let nav::Operation::List { limit, cursor } = op else { return Err(DENIED) };
+        if tool != "file_list" || uri != ROOT { return Err(DENIED); }
+        (limit, cursor)
+    };
+    crate::app::services::native_capabilities::documentation_accounts(tx, agent, "file_list").await?;
+    let after = (!cursor.is_empty()).then(|| Uuid::parse_str(&cursor)).transpose().map_err(|_| DENIED)?;
+    let entries = page[if search { "hits" } else { "entries" }].as_array()
+        .filter(|v| v.len() <= limit).ok_or(DENIED)?;
+    let ids = entries.iter().map(|item| {
+        let entry = if search { &item["resource"] } else { item };
+        entry["uri"].as_str().and_then(super::file_id).ok_or(DENIED)
+    }).collect::<Result<Vec<_>, _>>()?;
+    let rows = sqlx::query_as::<_, (Uuid, String)>(concat!(
+        "SELECT f.id,f.storage_key ", include_str!("list_scope.sql"),
+        " AND f.id=ANY($3) ORDER BY f.id FOR SHARE OF o,f,a"
+    )).bind(agent).bind(after).bind(&ids)
+        .fetch_all(&mut **tx).await.map_err(|_| InferenceError::Storage)?;
+    if rows.len() != ids.len() || rows.iter().any(|(id, key)| *key != storage::file_key(*id)) {
+        return Err(DENIED);
+    }
+    Ok(())
+}
+
 pub(crate) async fn read(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
     requester: Option<i32>,
     tool: &str,
     args: Map<String, Value>,
-    prior_listing: Option<&Value>,
 ) -> Result<Value, InferenceError> {
     let requester = requester.ok_or(DENIED)?;
     if !allowed(tx, agent, requester, false).await? {
@@ -56,7 +119,7 @@ pub(crate) async fn read(
             if uri != ROOT {
                 return Err(INVALID);
             }
-            return listing(tx, agent, limit, &cursor, prior_listing, None).await;
+            return listing(tx, agent, limit, &cursor, None).await;
         }
         "file_info" => {
             let (uri, _) = nav::parse_arguments(nav::Tool::Info, args).map_err(|_| INVALID)?;
@@ -121,12 +184,15 @@ struct Entry {
     file: storage::Manifest,
 }
 
+fn name_limit(value: Option<&Value>) -> usize {
+    value.and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as usize
+}
+
 pub(crate) async fn search_names(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
     requester: i32,
     input: &Value,
-    prior: Option<&Value>,
 ) -> Result<String, InferenceError> {
     if !allowed(tx, agent, requester, false).await? {
         return Err(DENIED);
@@ -139,25 +205,9 @@ pub(crate) async fn search_names(
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.contains('\0'))
         .ok_or(INVALID)?;
-    let limit = input["max_results"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
+    let limit = name_limit(input.get("max_results"));
     let cursor = input["cursor"].as_str().unwrap_or_default();
-    let previous = prior
-        .map(|result| {
-            let entries = result["hits"]
-                .as_array()
-                .ok_or(DENIED)?
-                .iter()
-                .map(|hit| hit["resource"].clone())
-                .collect();
-            Ok::<_, InferenceError>(nav::listing(
-                ROOT,
-                entries,
-                result["truncated"] == true,
-                result["next_cursor"].as_str().map(str::to_owned),
-            ))
-        })
-        .transpose()?;
-    let page = listing(tx, agent, limit, cursor, previous.as_ref(), Some(query)).await?;
+    let page = listing(tx, agent, limit, cursor, Some(query)).await?;
     let hits = page["entries"]
         .as_array()
         .ok_or(DENIED)?
@@ -175,46 +225,26 @@ async fn listing(
     agent: i32,
     limit: usize,
     cursor: &str,
-    prior: Option<&Value>,
     query: Option<&str>,
 ) -> Result<Value, InferenceError> {
     let after = (!cursor.is_empty())
         .then(|| Uuid::parse_str(cursor))
         .transpose()
         .map_err(|_| INVALID)?;
-    // A later tool may have created more files in the same Work. Recheck
-    // every item actually disclosed without adding new ones to a sealed page.
-    let ids = prior
-        .map(|page| {
-            let entries = page["entries"]
-                .as_array()
-                .filter(|v| v.len() <= limit)
-                .ok_or(DENIED)?;
-            entries
-                .iter()
-                .map(|item| item["uri"].as_str().and_then(super::file_id).ok_or(DENIED))
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?;
-    let rows = sqlx::query_as::<_, Entry>(
-        "SELECT f.id,f.storage_key,f.name,f.media_type,f.size_bytes,f.sha256
-         FROM public.file_owners o JOIN public.files f ON f.id=o.file_id
-         JOIN public.file_agent_access a ON a.file_id=f.id AND a.agent_id=o.agent_id
-         WHERE o.agent_id=$1 AND f.backend='disk' AND f.deleted_at IS NULL AND f.purged_at IS NULL
-           AND ($2::uuid IS NULL OR f.id>$2) AND ($3::uuid[] IS NULL OR f.id=ANY($3))
-           AND ($5::text IS NULL OR strpos(lower(f.name),lower($5))>0)
-         ORDER BY f.id LIMIT $4 FOR SHARE OF o,f",
-    )
+    let rows = sqlx::query_as::<_, Entry>(concat!(
+        "SELECT f.id,f.storage_key,f.name,f.media_type,f.size_bytes,f.sha256 ",
+        include_str!("list_scope.sql"),
+        " AND ($3::text IS NULL OR strpos(lower(f.name),lower($3))>0)
+         ORDER BY f.id LIMIT $4 FOR SHARE OF o,f,a",
+    ))
     .bind(agent)
     .bind(after)
-    .bind(ids)
-    .bind(limit as i64 + 1)
     .bind(query)
+    .bind(limit as i64 + 1)
     .fetch_all(&mut **tx)
     .await
     .map_err(|_| InferenceError::Storage)?;
-    let mut more = prior.map_or(rows.len() > limit, |page| page["truncated"] == true);
-    let legacy = prior.is_some_and(|p| p["entries"][0].get("entry_name").is_some());
+    let mut more = rows.len() > limit;
     use crate::app::{connection::capabilities::State, services::native_capabilities as caps};
     let (service, connection) = caps::documentation_accounts(tx, agent, "file_list")
         .await?
@@ -243,17 +273,7 @@ async fn listing(
             return Err(DENIED);
         }
         let size: u64 = row.file.size_bytes.try_into().map_err(|_| DENIED)?;
-        let entry = if legacy {
-            uploads::descriptor(
-                row.id,
-                &row.file.name,
-                &row.file.media_type,
-                size,
-                &row.file.sha256,
-                false,
-                false,
-            )
-        } else {
+        let entry = {
             let mut capabilities = operations.clone();
             if row.file.media_type != "text/plain"
                 || !(1..=2_000_000).contains(&size)
@@ -268,7 +288,7 @@ async fn listing(
         };
         // Leave room for the envelope, search wrappers and continuation cursor.
         bytes += entry.to_string().len() + 40;
-        if prior.is_none() && bytes > 40_000 {
+        if bytes > 40_000 {
             if entries.is_empty() {
                 return Err(INVALID);
             }
@@ -278,9 +298,5 @@ async fn listing(
         last = Some(row.id.to_string());
         entries.push(entry);
     }
-    let page = nav::listing(ROOT, entries, more, last.filter(|_| more));
-    if prior.is_some_and(|observed| observed != &page) {
-        return Err(DENIED);
-    }
-    Ok(page)
+    Ok(nav::listing(ROOT, entries, more, last.filter(|_| more)))
 }

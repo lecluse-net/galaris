@@ -850,7 +850,7 @@ pub(super) async fn dispatch(
             #[cfg(target_os = "linux")]
             {
                 Box::pin(crate::app::file_share::managed::read(
-                    tx, principal.agent_id, Some(requester), tool.name(), arguments, None,
+                    tx, principal.agent_id, Some(requester), tool.name(), arguments,
                 )).await
             }
             #[cfg(not(target_os = "linux"))]

@@ -40,6 +40,23 @@ async fn capabilities(
 }
 
 impl Permit {
+    pub(crate) async fn admit_memory_search(
+        &self,
+        tx: &mut Tx<'_>,
+        input: &Value,
+    ) -> Result<(), InferenceError> {
+        let grants = capabilities(tx, self).await?;
+        if !self.private_memory || !grants.contains(&"read") || !grants.contains(&"search") {
+            return Err(InferenceError::Forbidden);
+        }
+        if input["uri"] != "memory://" || !jsonschema::validator_for(&schema())
+            .map_err(|_| InferenceError::Storage)?.is_valid(input)
+        {
+            return Err(INVALID);
+        }
+        crate::app::memory::admit_file_search(tx, self.agent, self.user, self.memory_origin, input).await
+    }
+
     pub(crate) async fn finish_memory_search(
         &self,
         tx: &mut Tx<'_>,
@@ -61,6 +78,47 @@ impl Permit {
             Some((key, vectors)),
         ))
         .await
+    }
+
+    pub(crate) async fn authorize_search_observation(
+        &self,
+        tx: &mut Tx<'_>,
+        uri: &str,
+        args: &serde_json::Map<String, Value>,
+        page: &Value,
+    ) -> Result<(), InferenceError> {
+        let denied = InferenceError::Forbidden;
+        if uri == "memory://" {
+            let grants = capabilities(tx, self).await?;
+            if !self.private_memory || !grants.contains(&"read") || !grants.contains(&"search") {
+                return Err(denied);
+            }
+            return crate::app::memory::authorize_files(
+                tx, self.agent, self.user, self.memory_origin, uri, page,
+            ).await;
+        }
+        #[cfg(target_os = "linux")]
+        if uri.starts_with("file://") {
+            let grants = capabilities(tx, self).await?;
+            if uri == "file://" {
+                if !grants.contains(&"list") || !grants.contains(&"search") {
+                    return Err(denied);
+                }
+                return Box::pin(crate::app::file_share::managed::authorize_listing(
+                    tx, self.agent, self.user, "file_search", args, page,
+                )).await;
+            }
+            if !grants.contains(&"read") || !grants.contains(&"info") || !grants.contains(&"search") {
+                return Err(denied);
+            }
+            return crate::app::file_share::managed::authorize_observation(
+                tx, self.agent, self.user, uri, page,
+            ).await;
+        }
+        if !self.documents {
+            return Err(denied);
+        }
+        work_files::authorize_observation(tx, self.user, self.agent, self.work, uri, "file_search", page).await
     }
 
     pub(crate) fn search_user(&self) -> i32 {
@@ -216,7 +274,6 @@ pub(super) async fn search(
             permit.agent,
             permit.user,
             input,
-            None,
         )
         .await;
     }

@@ -59,6 +59,7 @@ impl DeepTools {
             return Ok(None);
         }
         let context = Context::Deep {
+            terminal_at: None,
             claim: claim.clone(),
             requester,
             key: Some(key.as_ref().clone()),
@@ -491,7 +492,7 @@ pub(crate) async fn receipts(
         verified.push(item);
     }
     for index in observations {
-        Box::pin(verified[index].verify_before(tx, context, key, &verified[index + 1..])).await?;
+        Box::pin(verified[index].verify(tx, context, key)).await?;
     }
     for index in lists {
         if !current_list_visible(

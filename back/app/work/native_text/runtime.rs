@@ -274,7 +274,9 @@ pub(crate) async fn serve(
                             let executor = executor.clone();
                             let pool = pool.clone();
                             let store = store.clone();
-                            let shutdown = shutdown.child_token();
+                            // Stop admission on shutdown. Work and inference controls
+                            // still cancel an active SDK turn through its monitor.
+                            let shutdown = CancellationToken::new();
                             let job = active.spawn(async move {
                                 let _permit = permit;
                                 let id = turn.run.inference_id;
@@ -400,7 +402,26 @@ pub(crate) async fn serve(
             }
         }
     }
-    while active.join_next().await.is_some() {}
+    // Keep leases alive during graceful shutdown, including silent calls.
+    // External workers have their own shutdown and lease protocol.
+    let mut tick = tokio::time::interval(TICK);
+    while !active.is_empty() {
+        tokio::select! {
+            joined = active.join_next_with_id() => {
+                if let Some(result) = joined {
+                    let id = result.map_or_else(|error| error.id(), |(id, ())| id);
+                    scheduled.remove(&id);
+                }
+            }
+            _ = tick.tick() => {
+                for &work_id in scheduled.values() {
+                    if let Err(error) = reconcile(&pool, &store, work_id, false, encryption.as_deref()).await {
+                        tracing::warn!(%work_id, %error, "Could not reconcile a draining Work");
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn reconcile(

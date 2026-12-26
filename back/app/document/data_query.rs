@@ -32,6 +32,21 @@ pub(super) fn schema() -> Value {
     }})
 }
 
+impl Permit {
+    pub(crate) async fn authorize_query_observation(
+        &self,
+        tx: &mut Tx<'_>,
+        uri: &str,
+        page: &Value,
+    ) -> Result<()> {
+        let id = Uuid::parse_str(uri.strip_prefix("data://").ok_or(DENIED)?).map_err(|_| DENIED)?;
+        if page["uri"] != format!("data://{id}") || !self.documents {
+            return Err(DENIED);
+        }
+        resource(tx, self, id, false).await.map(drop)
+    }
+}
+
 pub(super) async fn read(tx: &mut Tx<'_>, p: &Permit, input: &Value) -> Result<String> {
     let id = Uuid::parse_str(
         input["uri"]
@@ -40,26 +55,8 @@ pub(super) async fn read(tx: &mut Tx<'_>, p: &Permit, input: &Value) -> Result<S
             .ok_or(INVALID)?,
     )
     .map_err(|_| INVALID)?;
-    let sql=format!("SELECT candidate.revision,candidate.content FROM (
-      SELECT d.*,s.global_access,s.group_access,false AS orphan_process FROM public.documents d
-      JOIN public.share_configs s ON s.id=d.share_id WHERE d.id=$1 AND d.document_format='data'
-      AND d.deleted_at IS NULL AND s.deleted_at IS NULL AND s.resource_kind='document'
-      AND d.provider_code='native' AND octet_length(d.content)<=8000000 FOR SHARE OF d,s
-    ) candidate CROSS JOIN LATERAL ({}) acl WHERE acl.allowed
-      OR (candidate.owner_agent_id=$3 AND $4::text IS NOT NULL AND starts_with(candidate.creation_key,$4))",
-      super::live_acl::work_read_subquery());
-    let (revision, content): (i32, String) = sqlx::query_as(&sql)
-        .bind(id)
-        .bind(p.user)
-        .bind(p.agent)
-        .bind(
-            p.work
-                .map(|w| format!("work-file-create:v1:{}:{w}:", p.agent)),
-        )
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(storage)?
-        .ok_or(DENIED)?;
+    let (revision, content) = resource(tx, p, id, true).await?;
+    let content = content.ok_or(DENIED)?;
     let q = &input["query"];
     if !q["expected_revision"].is_null() && q["expected_revision"] != revision {
         return Err(INVALID);
@@ -69,6 +66,35 @@ pub(super) async fn read(tx: &mut Tx<'_>, p: &Permit, input: &Value) -> Result<S
     result["revision"] = json!(revision);
     Ok(result.to_string())
 }
+async fn resource(
+    tx: &mut Tx<'_>,
+    p: &Permit,
+    id: Uuid,
+    read: bool,
+) -> Result<(i32, Option<String>)> {
+    let sql=format!("SELECT candidate.revision, CASE WHEN $5 THEN candidate.content END FROM (
+      SELECT d.*,s.global_access,s.group_access,false AS orphan_process FROM public.documents d
+      JOIN public.share_configs s ON s.id=d.share_id WHERE d.id=$1 AND d.document_format='data'
+      AND d.deleted_at IS NULL AND s.deleted_at IS NULL AND s.resource_kind='document'
+      AND d.provider_code='native' AND (NOT $5 OR octet_length(d.content)<=8000000) FOR SHARE OF d,s
+    ) candidate CROSS JOIN LATERAL ({}) acl WHERE acl.allowed
+      OR (candidate.owner_agent_id=$3 AND $4::text IS NOT NULL AND starts_with(candidate.creation_key,$4))",
+      super::live_acl::work_read_subquery());
+    sqlx::query_as(&sql)
+        .bind(id)
+        .bind(p.user)
+        .bind(p.agent)
+        .bind(
+            p.work
+                .map(|w| format!("work-file-create:v1:{}:{w}:", p.agent)),
+        )
+        .bind(read)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage)?
+        .ok_or(DENIED)
+}
+
 fn array(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }

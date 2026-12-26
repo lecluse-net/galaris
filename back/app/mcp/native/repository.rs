@@ -7,7 +7,7 @@ pub(super) async fn scope(
     access: &Access,
 ) -> Result<Scope, InferenceError> {
     match context {
-        Context::Conversation { claim, requester } => {
+        Context::Conversation { claim, requester, .. } => {
             Scope::admit(
                 tx,
                 claim.agent_id,

@@ -972,13 +972,21 @@ ordre. Cette trace d'audit est capturée avant la normalisation en texte, raison
 d'outils ; elle n'est ni reconstruite depuis ces projections, ni utilisée comme résultat métier de
 le travail.
 
-Une feuille planifiée qui termine avec un résultat commençant par `BLOCKED:` donne au planner une
-unique possibilité de récupération. Il reçoit la cause, les résultats acquis, les étapes restantes
-et le catalogue effectif, puis choisit soit d'insérer une action sûre et matériellement différente,
-soit d'arrêter le plan. Une nouvelle feuille bloquée ne déclenche jamais une seconde replanification.
-Les étapes non exécutées sont marquées comme ignorées dans leurs métadonnées et exclues de la
-synthèse ; l'échec terminal reste communiqué par le lien de conversation durable, ou directement
-pour les anciennes travaux Messenger qui ne possèdent pas ce lien.
+Quand une étape réussit mais signale une difficulté avec `BLOCKED:`, le plan conserve
+son résultat et poursuit les étapes prévues. La synthèse indique les numéros des étapes
+concernées dans un avertissement, également disponible dans `execution_result.metadata.warnings`.
+Ce signal ne déclenche ni nouvel appel au planificateur ni répétition de l’action.
+Les erreurs d’exécution, les annulations et les refus d’accès restent effectifs.
+
+Lors d’un arrêt normal du worker Work, les appels Claude embarqués en cours peuvent
+terminer. Le worker entretient leurs baux pendant cette attente et continue de traiter
+les demandes d’annulation. Le worker suivant récupère les résultats enregistrés.
+
+Les reçus des lectures de calendrier, des rappels, des recherches mémoire privées,
+des documents natifs, des fichiers privés et des requêtes Data conservent l’observation
+initiale. La livraison vérifie les droits actuels sur les ressources communiquées.
+Une modification de titre, de classement ou de révision ne justifie pas à elle seule
+de recalculer la réponse. Une nouvelle requête vérifie toujours la révision demandée.
 
 Une action de clôture indépendante explicitement demandée, telle que la mise à jour d'un rapport
 durable même en cas d'échec, utilise une feuille finale `run_after_failure=true`. Les autres

@@ -977,6 +977,7 @@ fn text_turn(
 const TRACKED_CONTEXT: &str = "\nOrganization: tracked";
 
 pub(super) struct PlannedLeaf<'a> {
+    pub driver: WorkDriver,
     pub number: i32,
     pub base_cost: f64,
     pub effort: Effort,
@@ -1009,7 +1010,7 @@ pub(super) async fn reserve_planned_leaf_in(
         leaf.effort,
         None,
         encryption,
-        WorkDriver::ClaudeEmbedded,
+        leaf.driver,
     )
     .await?;
     check_capacity(

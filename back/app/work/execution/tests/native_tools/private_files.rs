@@ -11,18 +11,14 @@ pub(super) async fn exercise(
         .filter(|root| root.starts_with(std::env::temp_dir()))
         .expect("isolated file store");
     std::fs::create_dir_all(&root)?;
-    let marker = root.join(".store-uuid");
-    let store = if marker.exists() {
-        Uuid::parse_str(std::fs::read_to_string(&marker)?.trim())?
-    } else {
-        let id = Uuid::new_v4();
-        std::fs::write(&marker, id.to_string())?;
-        id
-    };
-    sqlx::query("INSERT INTO file_stores(id,code) VALUES($1,'disk') ON CONFLICT(code) DO NOTHING")
-        .bind(store)
-        .execute(&mut *tx)
-        .await?;
+    // DbAdmin can already have assigned an identity to this disposable store.
+    let store: Uuid = sqlx::query_scalar(
+        "INSERT INTO file_stores(id,code) VALUES(gen_random_uuid(),'disk')
+         ON CONFLICT(code) DO UPDATE SET code=excluded.code RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    std::fs::write(root.join(".store-uuid"), store.to_string())?;
     sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code='FILE_EDIT'")
         .bind(role).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO connection_function_state(connection_id,function_name,enabled,state) VALUES($1,'file_create',true,'enabled')")
@@ -138,7 +134,8 @@ pub(super) async fn exercise(
         assert!(
             verify_receipt(&mut tx, context, def, &read, &value)
                 .await
-                .is_err()
+                .is_err(),
+            "{} remained visible without the file grant", read.tool_name
         );
     }
     tx.rollback().await?;

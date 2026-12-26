@@ -46,12 +46,12 @@ fn schema(name: &str) -> Value {
 }
 
 async fn live(tx: &mut Tx<'_>, context: &Context, key: &Encryption) -> Result<Option<Grant>, InferenceError> {
-    let Context::Conversation { claim, requester } = context else { return Ok(None) };
+    let Context::Conversation { claim, requester, .. } = context else { return Ok(None) };
     crate::app::chat::desktop_screen::consent::control(tx, claim, *requester, key).await
 }
 
 fn binding(context: &Context, grant: &Grant, name: &str) -> Result<Binding, InferenceError> {
-    let Context::Conversation { claim, requester } = context else { return Err(DENIED) };
+    let Context::Conversation { claim, requester, .. } = context else { return Err(DENIED) };
     let (owner, service, connection) = grant.binding();
     Ok(Binding {
         agent: claim.agent_id, requester: Some(*requester), run: claim.round_id,

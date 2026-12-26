@@ -922,12 +922,21 @@ always have an autonomous final object, retains all observed SSE lines in their 
 This audit trace is captured before normalization into text, reasoning, and tool calls; it is
 neither reconstructed from these projections nor used as the Work's business result.
 
-A planned leaf that finishes with a result beginning with `BLOCKED:` gives the planner one
-recovery opportunity. It receives the cause, acquired results, remaining steps, and effective
-catalog, then chooses either to insert a safe, materially different action or to stop the plan.
-A newly blocked leaf never triggers a second replanning. Unexecuted steps are marked as skipped in
-their metadata and excluded from the synthesis; terminal failure remains communicated through the
-durable conversation link, or directly for legacy Messenger work items that do not have that link.
+When a successful step reports a difficulty with `BLOCKED:`, the plan keeps its result
+and continues with the remaining steps. The summary identifies the affected step numbers
+in a warning also available in `execution_result.metadata.warnings`. The report triggers
+neither another planner call nor a repeat of the action. Execution failures, cancellation
+and access denials still apply.
+
+During graceful shutdown the Work worker lets active embedded Claude calls finish.
+It maintains their leases and continues to process cancellation requests while it
+waits. The next worker recovers committed results.
+
+Receipts for calendar reads, upcoming reminders, private memory searches, native
+documents, private files and Data queries preserve the original observation.
+Delivery checks current access to the disclosed resources. A change in title,
+ranking or revision alone does not require recomputing the answer. New queries
+still check any requested revision.
 
 ## Working Set and Deliverable Postconditions
 

@@ -28,6 +28,7 @@ pub(crate) async fn attest(
     key: &Encryption,
     turn: Uuid,
     messages: &[AIMessage],
+    tools: &[Value],
 ) -> Result<(), InferenceError> {
     let mut calls = messages
         .iter()
@@ -40,10 +41,28 @@ pub(crate) async fn attest(
     }
     let id = message.tool_call_external_id.as_deref().ok_or(DENIED)?;
     let name = message.tool_name.as_deref().ok_or(DENIED)?;
-    let arguments = message.tool_arguments.as_ref().ok_or(DENIED)?;
-    WorkTool::from_name(name).ok_or(DENIED)?;
-    let op = operation(key, turn, id, name, arguments)?;
+    let arguments = proposal_arguments(message, tools)?;
+    let op = operation(key, turn, id, name, &arguments)?;
     tool_journal::attest(pool, turn, projection(op, name, "pending")).await
+}
+
+/// The SDK can convert a numeric string before the callback. Use only the
+/// server's authenticated declarations, leaving the provider transcript intact.
+pub(crate) fn proposal_arguments(
+    message: &AIMessage,
+    tools: &[Value],
+) -> Result<Map<String, Value>, InferenceError> {
+    let name = message.tool_name.as_deref().ok_or(DENIED)?;
+    let entry = tools
+        .iter()
+        .find(|entry| {
+            entry["name"].as_str().and_then(WorkTool::from_wire_name)
+                .is_some_and(|tool| tool.name() == name)
+        })
+        .ok_or(DENIED)?;
+    let mut arguments = message.tool_arguments.clone().ok_or(DENIED)?;
+    crate::app::mcp::arguments::normalize(&entry["input_schema"], &mut arguments);
+    Ok(arguments)
 }
 
 impl WorkTools {
@@ -60,7 +79,7 @@ impl WorkTools {
         tx: &mut Tx<'_>,
         id: String,
         definition: &Definition,
-        arguments: Map<String, Value>,
+        mut arguments: Map<String, Value>,
     ) -> Result<EffectCall, InferenceError> {
         // Detached gateway calls have no worker lease of their own. Their
         // immutable request event links them to the signed parent attempt.
@@ -69,6 +88,7 @@ impl WorkTools {
             self.claim.agent_id, self.attempt,
         )
         .await?;
+        crate::app::mcp::arguments::normalize(&definition.schema, &mut arguments);
         let operation_id = operation(&self.key, turn, &id, &definition.name, &arguments)?;
         if !settled || tools != projection(operation_id, &definition.name, "pending") {
             return Err(DENIED);
@@ -82,6 +102,11 @@ impl WorkTools {
             policy: definition.policy,
         })
     }
+}
+
+pub(super) fn proposed(key: &Encryption, call: &EffectCall, input: &Map<String, Value>) -> bool {
+    operation(key, call.turn_id, &call.tool_call_id, &call.tool_name, input)
+        .is_ok_and(|id| id == call.operation_id)
 }
 
 pub(crate) async fn complete(

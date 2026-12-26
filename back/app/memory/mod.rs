@@ -5,7 +5,7 @@ mod access;
 pub(crate) mod acquisition;
 mod browse;
 pub(crate) use browse::file_search::{browse_files, file_search, file_search_allowed, read_file};
-pub(crate) use browse::file_search::{FileOrigin, indexed_query, ranked_files};
+pub(crate) use browse::file_search::{FileOrigin, admit_file_search, authorize_files, indexed_query, ranked_files};
 #[cfg(test)]
 pub(crate) use browse::file_search::{seed_private_text, seed_indexed_text};
 pub(crate) use browse::calendar_match::canonical_anchor;
@@ -18,7 +18,7 @@ pub(crate) use companions::{
     reconcile_structure_links, refresh_indexes, retire_folder_nodes,
 };
 pub(crate) use catalogue_titles::reconcile_service_root_titles;
-pub(crate) use browse::agenda::agenda;
+pub(crate) use browse::agenda::{agenda, agenda_sources_visible};
 pub(crate) use browse::upcoming;
 mod cleanup_journal;
 #[cfg(target_os = "linux")]

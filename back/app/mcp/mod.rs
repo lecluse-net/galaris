@@ -1,5 +1,6 @@
 use crate::modules::Module;
 
+pub(crate) mod arguments;
 mod credentials;
 pub(crate) mod documentation;
 mod file_directory;

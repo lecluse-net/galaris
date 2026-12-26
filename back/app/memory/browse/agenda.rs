@@ -1,5 +1,5 @@
 //! Read a bounded informational agenda in the current internal owner's scope.
-//! The caller rechecks both tool permissions and this projection on delivery.
+//! The caller rechecks both tool permissions and the visibility of previously returned sources.
 use super::{calendar_match, request::timezone_name, selection_with_catalogue};
 use crate::{
     app::{file_share, messenger},
@@ -113,6 +113,39 @@ fn occurrence(
     let identity = format!("memory://{}/occurrences/{}", source.id, lower.to_rfc3339());
     let id = Uuid::new_v5(&Uuid::NAMESPACE_URL, identity.as_bytes());
     Some(Reverse((lower, id, index, upper)))
+}
+
+/// Check only the source identities in a sealed observation. Changes to
+/// titles, dates and the order of occurrences do not invalidate the read.
+pub(crate) async fn agenda_sources_visible(
+    db: &mut PgConnection,
+    key: &Encryption,
+    agent: i32,
+    ids: &std::collections::BTreeSet<Uuid>,
+) -> Result<bool, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(true);
+    }
+    static VISIBLE: LazyLock<String> = LazyLock::new(|| {
+        let selection = selection_with_catalogue(include_str!("agenda.sql"), file_share::journal_entries_sql());
+        format!("SELECT DISTINCT id FROM ({selection}) AS visible")
+    });
+    let accounts = messenger::archived_accounts(db, agent, Some(key), &[]).await?;
+    sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
+    let visible: Vec<Uuid> = sqlx::query_scalar(&VISIBLE)
+        .bind(agent)
+        .bind(json!({"now":Utc::now(),"kinds":[],"personal_subject":false,
+          "archive_accounts":accounts,"graph_ids":ids,"exclude_temporal":false,"exclude_topic":false,
+          "exclude_agent":true,"exclude_managed":false}))
+        .bind(i32::MIN)
+        .bind(i32::MAX)
+        .bind(false)
+        .bind(None::<&[Uuid]>)
+        .bind(json!([]))
+        .bind(json!([]))
+        .fetch_all(db)
+        .await?;
+    Ok(visible.len() == ids.len())
 }
 
 pub(crate) async fn agenda(

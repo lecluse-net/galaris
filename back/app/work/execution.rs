@@ -94,27 +94,6 @@ pub(crate) async fn submit_planning_in(
     .await
 }
 
-pub(super) async fn submit_recovery_in(
-    store: &InferenceStore,
-    transaction: &mut Transaction<'_, Postgres>,
-    inference_id: Uuid,
-    request: &InferenceRequest,
-    claim: &WorkClaim,
-    expected_lease_token: Uuid,
-) -> Result<Uuid, InferenceError> {
-    reserve_step(
-        store,
-        transaction,
-        inference_id,
-        request,
-        claim,
-        expected_lease_token,
-        WorkStep::PlanningRecovery,
-        None,
-    )
-    .await
-}
-
 pub(crate) async fn submit_synthesis_in(
     store: &InferenceStore,
     transaction: &mut Transaction<'_, Postgres>,

@@ -991,12 +991,11 @@ top-k hybride détaillé. Cette recherche est appliquée après les droits et ne
 manifeste exhaustif. La version du catalogue accompagne le plan et les noms choisis sont validés
 avant matérialisation. La reprise est idempotente et le scheduler réconcilie un réveil perdu.
 
-Une feuille qui rapporte `BLOCKED:` provoque une unique décision de récupération du planner. Une
-alternative n'est insérée que si elle est sûre, autorisée et matériellement différente de l'action
-bloquée ; sinon le plan échoue explicitement. Cette reprise ne peut pas boucler et ne peut jamais
-affaiblir un contrôle de sécurité. Les échecs des travaux issues d'une conversation sont notifiés par
-leur lien durable après libération du lease ; les anciennes travaux Messenger sans lien reçoivent un
-avis direct.
+Quand une étape réussit mais signale une difficulté avec `BLOCKED:`, le plan conserve
+son résultat et poursuit les étapes prévues. La synthèse indique les numéros des étapes
+concernées dans un avertissement, également disponible dans `execution_result.metadata.warnings`.
+Ce signal ne déclenche ni nouvel appel au planificateur ni répétition de l’action.
+Les erreurs d’exécution, les annulations et les refus d’accès restent effectifs.
 
 Dans une feuille planifiée, les outils choisis restent chargés avidement. Les autres outils MCP
 autorisés ne sont plus supprimés : le harnais interne les marque différés et expose `search_tools`, dont

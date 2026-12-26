@@ -26,7 +26,7 @@ pub(super) async fn serve(
         serde_json::from_str::<Value>(body.as_str().or_else(|| body[0]["text"].as_str()).unwrap()).unwrap()
     };
     let (name, args) = match step {
-        0 => ("project_create", json!({"project_id":project,"title":"Synthetic draft"})),
+        0 => ("project_create", json!({"project_id":project.to_string(),"title":"Synthetic draft"})),
         1 => {
             let task = previous();
             assert!(task["id"].is_number());

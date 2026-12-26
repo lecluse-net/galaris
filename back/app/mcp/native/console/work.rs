@@ -265,7 +265,7 @@ impl Grant {
                             .any(|entry| entry.name == exchange.tool.name()))
                         || exchange.id != receipt.call.tool_call_id
                         || exchange.tool.name() != receipt.call.tool_name
-                        || exchange.input != receipt.call.arguments
+                        || !exchange.matches_input(context, key, &receipt.call, &entries)
                         || exchange.rejected != receipt.rejected
                         || exchange.content != text(receipt, &entries)
                 })
@@ -412,6 +412,27 @@ pub(crate) struct Exchange {
     pub rejected: bool,
 }
 
+impl Exchange {
+    fn matches_input(
+        &self, context: &Context, key: &Encryption, call: &EffectCall, entries: &[Definition],
+    ) -> bool {
+        if self.input == call.arguments {
+            return true;
+        }
+        // The CLI retains the original JSON. Restored prefixes use the
+        // canonical input from the encrypted receipt. A removed Work tool
+        // may no longer be present in the current catalogue.
+        let work = matches!(context, Context::Work { .. });
+        let Some(entry) = entries.iter().find(|d| d.name == call.tool_name) else {
+            return work && journal::proposed(key, call, &self.input);
+        };
+        let mut typed = self.input.clone();
+        crate::app::mcp::arguments::normalize(&entry.schema, &mut typed);
+        typed == call.arguments && (!work || journal::proposed(key, call, &typed)
+            || journal::proposed(key, call, &self.input))
+    }
+}
+
 async fn verified(
     tx: &mut Tx<'_>,
     context: &Context,
@@ -479,8 +500,8 @@ impl WorkTools {
             let receipts = checkpoint::open_tools(
                 &mut tx, claim.work_id, previous, claim.run_id, &proof, key,
             ).await?;
-            for (i, receipt) in receipts.iter().enumerate() {
-                Box::pin(receipt.verify_before(&mut tx, &context, key, &receipts[i+1..])).await?;
+            for receipt in receipts.iter() {
+                Box::pin(receipt.verify(&mut tx, &context, key)).await?;
             }
             checkpoint::save_tools(&mut tx, claim, lease, &receipts, key, |_| Ok(None)).await?;
             Some(receipts.len())

@@ -109,8 +109,7 @@ pub(super) async fn serve(
         ).into_response();
     }
     assert!(ordinal < 2 || sequence.outcome != Outcome::FailSecond);
-    // The Work worker owns the tool-using SDK turn. Restart it while the
-    // next text leaf is in flight on the independent inference worker.
+    // Request a Work worker restart while its last SDK call is in flight.
     if ordinal == 3 && sequence.outcome == Outcome::Grouped {
         sequence.middle_started.add_permits(1);
         sequence.release_middle.acquire().await.unwrap().forget();

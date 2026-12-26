@@ -961,11 +961,11 @@ detailed hybrid top-k. This search is applied after authorization and never repl
 exhaustive manifest. The catalog version accompanies the plan and selected names are validated
 before materialization. Retry is idempotent and the scheduler reconciles a missed wake-up.
 
-A leaf reporting `BLOCKED:` triggers one planner recovery decision. An alternative is inserted
-only if it is safe, authorized, and materially different from the blocked action; otherwise the
-plan fails explicitly. This retry cannot loop and can never weaken a security control. Failures
-of work items originating from a conversation are notified through their durable link after lease
-release; older Messenger work items without a link receive a direct notice.
+When a successful step reports a difficulty with `BLOCKED:`, the plan keeps its result
+and continues with the remaining steps. The summary identifies the affected step numbers
+in a warning also available in `execution_result.metadata.warnings`. The report triggers
+neither another planner call nor a repeat of the action. Execution failures, cancellation
+and access denials still apply.
 
 In a planned leaf, selected tools remain eagerly loaded. Other permitted MCP tools are no longer
 removed: the internal harness marks them deferred and exposes `search_tools`, whose strategy uses the

@@ -122,6 +122,27 @@ pub(crate) async fn check(
     );
     assert_eq!(combined["items"][0]["transparent"], true);
     native::verify_receipt_with_key(&mut probe, ctx, target, &agenda, &combined, Some(key)).await?;
+    // The model saw the earlier observation. An unrelated refresh must not
+    // invalidate it or require opening the occurrence payload a second time.
+    {
+        let mut changed = probe.begin().await?;
+        sqlx::query("UPDATE calendar_feeds SET label='Renamed' WHERE id=$1")
+            .bind(feed).execute(&mut *changed).await?;
+        sqlx::query("UPDATE calendar_occurrences SET payload_encrypted=$2 WHERE event_id=$1")
+            .bind(event).bind(key.encrypt("unreadable synthetic payload"))
+            .execute(&mut *changed).await?;
+        native::verify_receipt_with_key(
+            &mut changed, ctx, &list.binding, &request("calendar_list", json!({})), &feeds, Some(key),
+        ).await?;
+        native::verify_receipt_with_key(&mut changed, ctx, target, &agenda, &combined, Some(key)).await?;
+        sqlx::query("UPDATE calendar_feeds SET active=false WHERE id=$1")
+            .bind(feed).execute(&mut *changed).await?;
+        assert!(matches!(
+            native::verify_receipt_with_key(&mut changed, ctx, target, &agenda, &combined, Some(key)).await,
+            Err(InferenceError::Forbidden)
+        ));
+        changed.rollback().await?;
+    }
     {
         let mut current = probe.begin().await?;
         // Both long-running periods match at the exact time of the request.

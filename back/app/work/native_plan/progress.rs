@@ -1,6 +1,6 @@
 //! Advance a published flat text plan only on its current child's durable receipt.
 
-use super::advance::{LeafOutcome, TerminalLeaf, reported_blocker, terminal_leaf_in};
+use super::advance::{LeafOutcome, TerminalLeaf, terminal_leaf_in};
 use super::workflow::closing::{Proof, Report};
 use super::{
     HOLD, InferenceStore, MAX_PUBLISHED_LEAVES, PlanPublishError, PlanStep, PlanningEvidence,
@@ -229,10 +229,7 @@ async fn verify_prefix(
         )
         .await?
         .ok_or(PlanPublishError::Conflict)?;
-        if CompletedLeaf::from(&leaf) != *archived
-            || (reported_blocker(&leaf.result)
-                && !super::workflow::recovery::recovered(source, leaf.work_id))
-        {
+        if CompletedLeaf::from(&leaf) != *archived {
             return Err(PlanPublishError::Conflict);
         }
         completed.push(leaf);
@@ -269,10 +266,6 @@ pub(super) async fn advance_in(
     else {
         return Ok(false);
     };
-    if reported_blocker(&leaf.result) && !super::workflow::recovery::recovered(source, leaf.work_id)
-    {
-        return Err(PlanPublishError::Unsupported);
-    }
     let mut progress = Progress::read(
         &source.attempt_data[KEY],
         publication.evidence,

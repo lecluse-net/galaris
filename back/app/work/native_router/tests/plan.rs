@@ -389,71 +389,29 @@ async fn exercise(pool: PgPool, scenario: Scenario) {
             );
             assert!(calls[3]["tools"].is_null() || calls[3]["tools"] == json!([]));
         }
-        for (prompt, outcome) in [
-            ("<p>Alternate method fixture.</p>", "replan"),
-            ("<p>Grouped method fixture.</p>", "replan"),
-            ("<p>Split method fixture.</p>", "replan"),
-            ("<p>Hidden duplicate method fixture.</p>", "failed"),
-            ("<p>Repeated method fixture.</p>", "failed"),
-            ("<p>Unavailable method fixture.</p>", "fail"),
+        for prompt in [
+            "<p>Grouped method fixture.</p>",
+            "<p>Unavailable method fixture.</p>",
         ] {
-            let expected = if outcome == "replan" {
-                "SUCCESS"
-            } else {
-                "ERROR"
-            };
             let (root, state) = execute("Synthetic blocked plan", prompt).await;
-            assert_eq!(state["status"], expected, "{state}");
-            let recovery = &state["data"]["blocked_recovery"];
-            assert_eq!(recovery["status"], outcome);
-            assert!(!recovery.to_string().contains("lease_token"));
+            assert_eq!(state["status"], "SUCCESS", "{state}");
+            assert!(state["data"]["blocked_recovery"].is_null());
+            assert_eq!(state["plan"]["cursor"], 2);
+            assert!(state["plan"]["failure_work_id"].is_null());
+            let result = &state["execution_result"];
+            let warning = result["metadata"]["warnings"][0].as_str().unwrap();
+            assert!(warning.contains("(1)"), "{warning}");
+            assert!(result["result"].as_str().unwrap().starts_with(warning));
             let calls:Vec<String>=sqlx::query_scalar("SELECT c.purpose FROM public.llm_calls c
             JOIN public.work w ON w.id=c.work_id WHERE w.id=$1 OR w.parent_id=$1 ORDER BY c.started_at,c.id")
             .bind(root).fetch_all(&pool).await.unwrap();
-            let mut expected_calls = vec![
+            assert_eq!(calls, [
                 "agent.dispatch",
                 "agent.planning",
                 "agent.exec",
-                "agent.planning_recovery",
-            ];
-            if expected == "SUCCESS" {
-                let split = prompt.contains("Split");
-                assert_eq!(recovery["inserted_steps"], if split { 2 } else { 1 });
-                if split {
-                    expected_calls.push("agent.exec");
-                    assert_eq!(
-                        state["plan"]["leaf_paths"],
-                        json!([[0], [1, 0], [1, 1], [2]])
-                    );
-                    assert_eq!(state["plan"]["steps"][2]["label"], "Verify alternative");
-                }
-                expected_calls.extend(["agent.exec", "agent.exec", "agent.synthesis"]);
-                let suffix = if split { 3 } else { 2 };
-                assert_eq!(state["plan"]["cursor"], suffix + 1);
-                assert_eq!(state["plan"]["steps"][1]["label"], "Alternative route");
-                assert_eq!(state["plan"]["steps"][suffix]["label"], "Original suffix");
-                if prompt.contains("Grouped") {
-                    let paths: Vec<Value> = sqlx::query_scalar(
-                        "SELECT data->'plan_path' FROM public.work WHERE parent_id=$1 ORDER BY data->'plan_step'"
-                    ).bind(root).fetch_all(&pool).await.unwrap();
-                    assert_eq!(paths, [json!([0, 0]), json!([0, 1]), json!([0, 2])]);
-                    assert_eq!(
-                        state["plan"]["step_tree"][0]["steps"],
-                        state["plan"]["steps"]
-                    );
-                }
-            } else if outcome == "fail" {
-                expected_calls.push("agent.exec");
-                assert!(
-                    state["execution_result"]["result"]
-                        .as_str()
-                        .unwrap()
-                        .contains("Synthetic leaf result")
-                );
-            } else {
-                assert!(recovery["error"].as_str().is_some_and(|s| !s.is_empty()));
-            }
-            assert_eq!(calls, expected_calls);
+                "agent.exec",
+                "agent.synthesis",
+            ]);
             assert!((state["cost"].as_f64().unwrap() - 0.013 * calls.len() as f64).abs() < 1e-9);
             let blocked: (String, Option<bool>) = sqlx::query_as(
                 "SELECT execution_result->>'result',(data->>'plan_blocked_recovered')::boolean
@@ -464,20 +422,11 @@ async fn exercise(pool: PgPool, scenario: Scenario) {
             .await
             .unwrap();
             assert_eq!(blocked.0, "BLOCKED: Synthetic method unavailable.");
-            assert_eq!(blocked.1, (expected == "SUCCESS").then_some(true));
-            if outcome == "fail" {
-                let refreshed = retry_plan(root, state["revision"].clone()).await;
-                assert_eq!(refreshed["status"], "ERROR");
-                assert_eq!(
-                    refreshed["plan"]["failure_work_id"],
-                    state["plan"]["failure_work_id"]
-                );
-                assert!((refreshed["cost"].as_f64().unwrap() - 0.078).abs() < 1e-9);
-                let counts: Vec<i32> = sqlx::query_scalar(
-                    "SELECT attempt_count FROM public.work WHERE parent_id=$1 ORDER BY data->'plan_step'"
-                ).bind(root).fetch_all(&pool).await.unwrap();
-                assert_eq!(counts, [1, 2], "the blocked operation must not be repeated");
-            }
+            assert_eq!(blocked.1, None);
+            let attempts: i32 = sqlx::query_scalar(
+                "SELECT attempt_count FROM public.work WHERE parent_id=$1 AND data->'plan_step'='0'"
+            ).bind(root).fetch_one(&pool).await.unwrap();
+            assert_eq!(attempts, 1, "the blocked operation must not be repeated");
         }
         sqlx::query(
             "INSERT INTO public.services(code,label,description,connection_schema)
@@ -619,7 +568,7 @@ async fn exercise(pool: PgPool, scenario: Scenario) {
                         ("Second".into(), 1),
                         ("Reconcile".into(), 2),
                     ],
-                    0.104,
+                    0.091,
                 )
             };
             assert_eq!(rows, expected);
@@ -679,11 +628,8 @@ async fn exercise(pool: PgPool, scenario: Scenario) {
             let receipt = &state["data"]["working_set"]["resources"][0];
             assert_eq!(receipt["reference"], state["plan"]["inventory_uri"]);
             assert!(receipt["metadata"]["operation_id"].is_string());
-            let cost = if scenario == Scenario::Retry {
-                0.130
-            } else {
-                0.117
-            };
+            // The refused request has no token usage.
+            let cost = 0.117;
             assert!((state["cost"].as_f64().unwrap() - cost).abs() < 1e-9);
         }
     }
@@ -723,30 +669,8 @@ async fn model(
             };
             let blocked = step("Blocked method", "Use the original synthetic method.");
             let report = planning_messages.contains("Unavailable method fixture.");
-            if report && planning_messages.contains("Synthetic method unavailable.") {
-                json!({"outcome":"FAIL","rationale":"No safe alternative.","steps":[]})
-            } else if planning_messages.contains("Synthetic method unavailable.") {
-                let mut alternative = if planning_messages.contains("Repeated method fixture.") {
-                    blocked.clone()
-                } else {
-                    step(
-                        "Alternative route",
-                        "Derive an answer by a different method.",
-                    )
-                };
-                let duplicate = planning_messages.contains("Hidden duplicate method fixture.");
-                if duplicate || planning_messages.contains("Split method fixture.") {
-                    let check = if duplicate {
-                        blocked
-                    } else {
-                        step("Verify alternative", "Check the alternative independently.")
-                    };
-                    alternative = json!({"label":"Alternative group","objective":"Derive and verify.",
-                        "requirement_ids":["demand"],"effort":"standard","tools":[],
-                        "item_count":2,"item_work":"substantial","collection":null,"steps":[alternative,check]});
-                }
-                json!({"outcome":"REPLAN","rationale":"An alternative is available.","steps":[alternative]})
-            } else {
+            assert!(!planning_messages.contains("Synthetic method unavailable."));
+            {
                 let mut suffix = step("Original suffix", "Summarize the synthetic evidence.");
                 suffix["run_after_failure"] = json!(report);
                 if planning_messages.contains("Grouped method fixture.") {

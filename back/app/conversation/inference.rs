@@ -237,11 +237,12 @@ pub(crate) async fn deep_directory(
     claim: &DeepClaim,
     requester: i32,
     key: Option<&Encryption>,
+    terminal_at: Option<DateTime<Utc>>,
 ) -> Result<Option<ConversationAuthority>, InferenceError> {
     if (claim.driver == DeepDriver::ClaudeEmbedded) != key.is_some() {
         return Ok(None);
     }
-    let scope = authorize_deep(tx, claim, key).await?;
+    let scope = live_deep_authority(tx, claim, key, terminal_at).await?;
     if scope.requester_user_id != Some(requester) || scope.checkout.is_some()
         || !owns_directory_room(tx, scope.room_id, claim.agent_id, requester).await?
     {

@@ -155,8 +155,8 @@ impl WorkTools {
             attachment: None,
         });
         let reply = text(receipts.last().ok_or(DENIED)?, &entries);
-        for (i, receipt) in receipts.iter().enumerate() {
-            Box::pin(receipt.verify_before(&mut tx, &context, key, &receipts[i+1..])).await?;
+        for receipt in receipts.iter() {
+            Box::pin(receipt.verify(&mut tx, &context, key)).await?;
         }
         checkpoint::save_tools(&mut tx, &self.claim, self.lease, &receipts, key, |_| {
             Ok(None)

@@ -262,7 +262,7 @@ impl Turn {
         &self, tx: &mut Tx<'_>, input: &str,
     ) -> Result<work::native_text::context::Hints, sqlx::Error> {
         use work::native_text::context::{Prepare, immediate};
-        let Context::Conversation { claim, requester } = &self.context else {
+        let Context::Conversation { claim, requester, .. } = &self.context else {
             return Ok(Default::default());
         };
         immediate(tx, Prepare::Message(claim.round_id), claim.agent_id, *requester, input,
@@ -316,12 +316,11 @@ impl Turn {
         encryption: Option<&Encryption>,
     ) -> Result<(), InferenceError> {
         native::verify_sensitive_context(tx, &self.context, &self.chain.sensitive).await?;
-        for (i, read) in self.chain.reads.iter().enumerate() {
-            read.verify_before(
+        for read in &self.chain.reads {
+            read.verify(
                 tx,
                 &self.context,
                 encryption.ok_or(InferenceError::Forbidden)?,
-                &self.chain.reads[i+1..],
             )
             .await?;
         }

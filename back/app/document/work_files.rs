@@ -1,5 +1,6 @@
-//! Native File Sharing adapter for a Work turn. A later model turn may
-//! consume a receipt only after the same operation returns the same result.
+//! Native File Sharing adapter for a Work turn.
+mod observation;
+pub(crate) use observation::authorize_observation;
 pub(crate) mod data;
 use crate::{
     app::harness::contracts::InferenceError,
@@ -384,17 +385,7 @@ async fn folder_page(
     limit: u32,
     search: Option<(&str, bool, bool)>,
 ) -> Result<Value, InferenceError> {
-    let prefix = include_str!("folder_collections.sql")
-        .split_once("), branch AS (")
-        .expect("folder visibility")
-        .0;
-    let sql = format!("{prefix}{}", include_str!("work_files.sql"))
-        .replace("/* catalogue rights */", "
-            SELECT h.share_id FROM public.share_effective_access h
-            JOIN public.share_effective_access a ON a.share_id=h.share_id AND a.agent_id=$3
-            JOIN public.users u ON u.id=h.user_id AND u.is_active
-            JOIN public.agents agent ON agent.id=a.agent_id AND agent.deleted_at IS NULL
-            WHERE h.user_id=$2");
+    let sql = observation::folder_scope(include_str!("work_files.sql"));
     let (info, entries, lineage) = sqlx::query_as::<_, (Value, Value, Value)>(&sql)
         .bind(id)
         .bind(requester)

@@ -1217,7 +1217,7 @@ async fn admit_call(
                 Some(NextCall::Tools(_, chain) | NextCall::Profile(_, Some(chain))) => Some(chain.as_ref()),
                 _ => None,
             };
-            tools::Turn::admit(
+            Box::pin(tools::Turn::admit(
                 &mut transaction,
                 context,
                 &claim.request,
@@ -1225,7 +1225,7 @@ async fn admit_call(
                 previous,
                 encryption,
                 model.driver.supports_image_input() && matches!(request.output, Output::Text),
-            )
+            ))
             .await
             .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?
         }

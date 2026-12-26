@@ -123,6 +123,9 @@ async fn available(
         ),
         criteria,
     );
+    // Index admission also runs before the first ranked page. Keep its
+    // planner settings local even when no earlier browse query ran.
+    sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
     sqlx::query_scalar(&sql)
         .bind(agent)
         .bind(scope(criteria))

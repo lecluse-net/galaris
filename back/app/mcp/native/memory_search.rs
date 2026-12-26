@@ -1,5 +1,5 @@
 //! Semantic recall for Work and direct conversations. The query vector stays in the encrypted tool
-//! receipt so recovery can recompute the live result without a provider call.
+//! receipt. Reuse verifies the request binding and live source permissions.
 use super::*;
 use crate::app::{document::mcp_reads, llm::embedding_router, memory};
 
@@ -82,7 +82,7 @@ pub(crate) async fn prepare(
         }
         // Authorize each operation before deduplication. Pagination and
         // result limits belong to the call, not the normalized query.
-        match Box::pin(permit.read(tx, &call.arguments)).await {
+        match Box::pin(permit.admit_memory_search(tx, &Value::Object(call.arguments.clone()))).await {
             Ok(_) => (),
             Err(InferenceError::InvalidRequest(_)) => continue,
             Err(error) => return Err(error),
@@ -156,13 +156,7 @@ impl Evidence {
         })
     }
 
-    pub(crate) async fn read(
-        &self,
-        tx: &mut Tx<'_>,
-        context: &Context,
-        binding: &Binding,
-        call: &EffectCall,
-    ) -> Result<Value, InferenceError> {
+    pub(super) fn validate(&self, call: &EffectCall) -> Result<(), InferenceError> {
         if self.operation != call.operation_id
             || self.bits.is_empty()
             || self.bits.len() > 16_000
@@ -173,6 +167,17 @@ impl Evidence {
         {
             return Err(DENIED);
         }
+        Ok(())
+    }
+
+    pub(crate) async fn read(
+        &self,
+        tx: &mut Tx<'_>,
+        context: &Context,
+        binding: &Binding,
+        call: &EffectCall,
+    ) -> Result<Value, InferenceError> {
+        self.validate(call)?;
         let permit = permit(tx, context, binding, call).await?;
         let current = embedding_router::search_profile(tx, permit.search_user())
             .await

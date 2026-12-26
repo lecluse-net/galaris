@@ -299,11 +299,29 @@ async fn check_private_files(
     for tool in ["file_info", "file_read"] {
         for (reader, user) in [(other, Some(manager)), (agent, None)] {
             assert!(matches!(
-                managed::read(&mut tx, reader, user, tool, arguments(uri), None).await,
+                managed::read(&mut tx, reader, user, tool, arguments(uri)).await,
                 Err(crate::app::harness::contracts::InferenceError::Forbidden)
             ));
         }
     }
+
+    let observed = json!({"uri":uri});
+    let query = json!({"uri":"file://","query":"test.png"});
+    let hits: Value = serde_json::from_str(
+        &managed::search_names(&mut tx, agent, manager, &query).await.unwrap()
+    ).unwrap();
+    assert!(hits["hits"].as_array().unwrap().iter().any(|hit| hit["resource"]["uri"] == uri));
+    sqlx::query("UPDATE files SET name='renamed.txt' WHERE id=$1")
+        .bind(managed::file_id(uri).unwrap())
+        .execute(&mut *tx)
+        .await?;
+    managed::authorize_observation(&mut tx, agent, manager, uri, &observed).await.unwrap();
+    managed::authorize_listing(&mut tx, agent, manager, "file_list", &arguments("file://"), &listing)
+        .await.unwrap();
+    managed::authorize_listing(&mut tx, agent, manager, "file_search", query.as_object().unwrap(), &hits)
+        .await.unwrap();
+    assert!(hits.to_string().contains("test.png"));
+    assert!(listing.to_string().contains("test.png"));
 
     // Losing an entry invalidates the previously disclosed page.
     assert!(listing["entries"].as_array().unwrap().iter().any(|entry| entry["uri"] == uri));
@@ -312,7 +330,15 @@ async fn check_private_files(
         .execute(&mut *tx)
         .await?;
     assert!(matches!(
-        managed::read(&mut tx, agent, Some(manager), "file_list", arguments("file://"), Some(&listing)).await,
+        managed::authorize_observation(&mut tx, agent, manager, uri, &observed).await,
+        Err(crate::app::harness::contracts::InferenceError::Forbidden)
+    ));
+    assert!(matches!(
+        managed::authorize_listing(&mut tx, agent, manager, "file_list", &arguments("file://"), &listing).await,
+        Err(crate::app::harness::contracts::InferenceError::Forbidden)
+    ));
+    assert!(matches!(
+        managed::authorize_listing(&mut tx, agent, manager, "file_search", query.as_object().unwrap(), &hits).await,
         Err(crate::app::harness::contracts::InferenceError::Forbidden)
     ));
     tx.rollback().await?;

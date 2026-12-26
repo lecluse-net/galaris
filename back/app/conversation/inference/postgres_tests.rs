@@ -642,6 +642,7 @@ async fn assert_directory_boundaries(
     use sqlx::Acquire;
     let mut probe = tx.begin().await?;
     let ctx = Context::Conversation {
+        terminal_at: None,
         claim: round.clone(),
         requester,
     };
@@ -709,6 +710,46 @@ async fn assert_directory_boundaries(
         panic!()
     };
     native::verify_receipt(&mut probe, &ctx, permit, &call, &value).await?;
+    // Recovery can recheck sealed reads after an on-time completion's lease expires.
+    {
+        use crate::app::conversation::execution::directory;
+        let mut recovery = probe.begin().await?;
+        let expiry: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "UPDATE conversation_rounds SET lease_expires_at=clock_timestamp()
+             WHERE id=$1 RETURNING lease_expires_at",
+        )
+        .bind(round.round_id)
+        .fetch_one(&mut *recovery)
+        .await?;
+        let receipt = native::ToolReceipt {
+            call: call.clone(),
+            binding: permit.clone(),
+            content: value.clone(),
+            rejected: false,
+            approval: None,
+            catalogue_change: None,
+            memory_query: None,
+            attachment: None,
+        };
+        let sealed = serde_json::to_string(&(round, requester, [receipt]))?;
+        let proof = json!(encryption.encrypt(&sealed));
+        let origin = OriginClaim::Round(round.clone());
+        let completed = expiry - chrono::TimeDelta::microseconds(1);
+        assert!(native::verify_receipt(&mut recovery, &ctx, permit, &call, &value).await.is_err());
+        assert!(Box::pin(directory::verify(
+            &mut recovery, &origin, Some(requester), &proof, Some(&encryption), expiry,
+        )).await.is_err());
+        Box::pin(directory::verify(
+            &mut recovery, &origin, Some(requester), &proof, Some(&encryption), completed,
+        ))
+            .await.expect("on-time receipt remains valid after expiry");
+        sqlx::query("UPDATE conversation_rounds SET lease_token=gen_random_uuid() WHERE id=$1")
+            .bind(round.round_id).execute(&mut *recovery).await?;
+        assert!(Box::pin(directory::verify(
+            &mut recovery, &origin, Some(requester), &proof, Some(&encryption), completed,
+        )).await.is_err());
+        recovery.rollback().await?;
+    }
     Box::pin(pending::check(&mut probe,&ctx,&call,round.agent_id,requester,room)).await?;
     sources::check(&mut probe, &ctx, &call, round.agent_id, requester).await?;
     Box::pin(crate::app::calendar::mcp::tests::check(
@@ -1405,6 +1446,7 @@ async fn assert_directory_boundaries(
         controls.rollback().await?;
     }
     let wrong = Context::Conversation {
+        terminal_at: None,
         claim: round.clone(),
         requester: requester + 1,
     };

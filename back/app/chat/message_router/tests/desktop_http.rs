@@ -16,7 +16,7 @@ async fn private_control(
     let mut tx = pool.begin().await.unwrap();
     let user = sqlx::query_scalar::<_, i32>("SELECT user_id FROM chat_desktop_screen_sessions WHERE id=$1")
         .bind(tab).fetch_one(&mut *tx).await.unwrap();
-    let context = Context::Conversation { claim: claim.clone(), requester: user };
+    let context = Context::Conversation { claim: claim.clone(), requester: user, terminal_at: None };
     let relay = Uuid::new_v4();
     let service = sqlx::query_scalar::<_, i32>(
         "INSERT INTO services(code,label,description,connection_schema,mcp_config)

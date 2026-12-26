@@ -584,11 +584,13 @@ async fn postgres_claude_deep_native_skills_are_agent_scoped()
         .execute(&mut *tx)
         .await?;
     let ctx = Context::Deep {
+        terminal_at: None,
         claim: a.clone(),
         requester: first.requester,
         key: Some(key.clone()),
     };
     let other = Context::Deep {
+        terminal_at: None,
         claim: b,
         requester: second.requester,
         key: Some(key.clone()),
@@ -651,6 +653,7 @@ async fn postgres_claude_deep_native_document_receipt_is_submission_bound()
     let account:i32=sqlx::query_scalar("INSERT INTO connections(agent_id,service_id,active) SELECT $1,id,true FROM services WHERE code='file_sharing' RETURNING id").bind(room.agent_id).fetch_one(&mut *tx).await?;
     sqlx::query("INSERT INTO connection_function_state(connection_id,function_name,enabled,state) VALUES($1,'file_create',true,'enabled')").bind(account).execute(&mut *tx).await?;
     let ctx = Context::Deep {
+        terminal_at: None,
         claim: a.clone(),
         requester: room.requester,
         key: Some(key.clone()),

@@ -1245,6 +1245,9 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
             let Outcome::Completed(result)=invoke(&mut probe,&context,&query.binding,&select).await? else{panic!("query failed")};
             assert_eq!(serde_json::from_str::<Value>(result.as_str().unwrap())?["aggregates"]["total"]["value"],"0.3");
             assert!(matches!(invoke(&mut probe,&context,&query.binding,&request(2)).await?,Outcome::Rejected(_)));
+            sqlx::query("UPDATE public.documents SET revision=revision+1 WHERE id=substr($1,8)::uuid")
+                .bind(uri).execute(&mut *probe).await?;
+            assert!(matches!(invoke(&mut probe,&context,&query.binding,&request(1)).await?,Outcome::Rejected(_)));
             verify_receipt(&mut probe,&context,&query.binding,&select,&result).await?;
             sqlx::query("UPDATE public.connections SET active=false WHERE id=$1").bind(accounts[1]).execute(&mut *probe).await?;
             assert!(verify_receipt(&mut probe,&context,&query.binding,&select,&result).await.is_err());
@@ -1368,6 +1371,9 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
             assert_eq!(page["hits"][0]["resource"]["uri"],uri);
             assert_eq!(page["hits"][0]["excerpt"],if args["mode"]=="text" {"Été Second"} else {""});
             let mut denied=tx.begin().await?;
+            sqlx::query("UPDATE public.documents SET title='Renamed' WHERE id=$1")
+                .bind(document).execute(&mut *denied).await?;
+            verify_receipt(&mut denied,&context,&def.binding,&call,&value).await?;
             sqlx::query("DELETE FROM public.share_grants WHERE share_id=$1").bind(sharing).execute(&mut *denied).await?;
             assert!(verify_receipt(&mut denied,&context,&def.binding,&call,&value).await.is_err());
             let Outcome::Completed(empty)=invoke(&mut denied,&context,&def.binding,&call).await? else{panic!("unavailable search")};
@@ -1392,6 +1398,13 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
         }
         let count:i32=sqlx::query_scalar("SELECT access_count FROM public.documents WHERE id=$1").bind(document).fetch_one(&mut *tx).await?;
         assert_eq!(count,1);
+        let mut refreshed = tx.begin().await?;
+        sqlx::query("UPDATE public.documents SET title='Renamed', revision=revision+1 WHERE id=$1")
+            .bind(document).execute(&mut *refreshed).await?;
+        for (binding, call, value) in &pages {
+            verify_receipt(&mut refreshed, &context, binding, call, value).await?;
+        }
+        refreshed.rollback().await?;
         sqlx::query("DELETE FROM public.role_privileges WHERE role_id=$1").bind(role).execute(&mut *tx).await?;
         for (binding,call,value) in &pages{
             assert!(verify_receipt(&mut tx,&context,binding,call,value).await.is_err());

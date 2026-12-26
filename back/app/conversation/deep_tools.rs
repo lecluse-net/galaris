@@ -325,6 +325,7 @@ pub(super) async fn validate_terminal_checkpoint(
             .requester_user_id
             .ok_or(InferenceError::Forbidden)?;
         let context = crate::app::mcp::native::Context::Deep {
+            terminal_at: None,
             claim: claim.clone(),
             requester,
             key: Some(encryption.clone()),

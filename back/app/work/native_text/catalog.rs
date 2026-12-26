@@ -61,7 +61,6 @@ pub(in crate::app::work) struct PlannerTarget {
     pub model_code: String,
     pub reasoning_effort: Option<String>,
     pub limits: PlanLimits,
-    pub parallel_work_items: Option<i64>,
     pub deadline_seconds: Option<f64>,
 }
 
@@ -271,7 +270,6 @@ pub(in crate::app::work) async fn resolve_planner(
             max_leaves: bounded_plan_limit(limits.get("WORK_PLAN_MAX_LEAVES"), 200, MAX_PLAN_LEAVES)?,
             parent_depth: 0,
         },
-        parallel_work_items: policy.max_parallel_work_items,
         deadline_seconds: policy.execution_timeout_seconds,
     })
 }
@@ -562,7 +560,6 @@ mod tests {
         assert_eq!(target.model_code, high_code);
         assert_eq!(target.reasoning_effort.as_deref(), Some("medium"));
         assert_eq!((target.limits.max_depth, target.limits.max_leaves), (2, 7));
-        assert_eq!(target.parallel_work_items, Some(3));
         let high_target = resolve_execution(&mut tx, agent, requester, Effort::High, None, None)
             .await
             .expect("the current profile's high executor");
@@ -669,7 +666,7 @@ Active Work connection
         assert_eq!(synthesis.model_id, standard);
         assert_eq!(synthesis.model_code, standard_code);
         assert_eq!(synthesis.reasoning_effort.as_deref(), Some("low"));
-        assert_eq!(synthesis.parallel_work_items, target.parallel_work_items);
+        assert_eq!(synthesis.parallel_work_items, Some(3));
         assert_eq!(synthesis.deadline_seconds, target.deadline_seconds);
         tx.rollback().await?;
         Ok(())

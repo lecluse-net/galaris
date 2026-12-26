@@ -220,6 +220,7 @@ async fn postgres_deep_native_sources_recheck_agent_and_requester()
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO services(code,label,description,connection_schema) VALUES('galaris','Galaris','','{}'),('file_sharing','File sharing','','{}') ON CONFLICT(code) DO NOTHING").execute(&mut *tx).await?;
     let ctx = Context::Deep {
+        terminal_at: None,
         key: None,
         claim,
         requester: room.requester,

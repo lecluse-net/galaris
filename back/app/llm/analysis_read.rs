@@ -192,6 +192,80 @@ impl Permit {
             .bind(self.agent).bind(target).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         Ok(())
     }
+    /// Rebind the recorded analysis to its source, without fetching text,
+    /// restoring an answer or comparing a later status with the receipt.
+    pub(crate) async fn authorize_observation(
+        &self, tx: &mut Tx<'_>, args: &serde_json::Map<String, Value>, result: &Value,
+    ) -> Result<(), InferenceError> {
+        let id = args.get("run_id").and_then(Value::as_str)
+            .and_then(|v| Uuid::parse_str(v).ok()).ok_or(DENIED)?;
+        let page = result;
+        let (owner, work, uri, revision, expected): (i32, Option<Uuid>, String, Option<Value>, Option<String>) =
+            sqlx::query_as("SELECT r.agent_id,r.work_id,r.input->>'uri',r.input->'revision',
+                                   r.checkpoint->>'source_sha256'
+                FROM public.llm_document_analyses r
+                JOIN public.agents a ON a.id=r.agent_id AND a.deleted_at IS NULL
+                WHERE r.id=$1 AND jsonb_typeof(r.input->'uri')='string' FOR SHARE OF r,a")
+            .bind(id).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+        let revision = revision.unwrap_or(Value::Null);
+        if page["run_id"] != json!(id) || page["source_uri"] != uri || page["source_revision"] != revision {
+            return Err(DENIED);
+        }
+        self.require_scope(tx, owner).await?;
+        #[cfg(target_os = "linux")]
+        if owner == self.agent && revision.is_null() {
+            if crate::app::file_share::managed::source_id(&uri).is_some() {
+                if let Some((parent, _)) = crate::app::file_share::attachment_ids(&uri) {
+                    self.require_source_owner(tx, parent).await?;
+                }
+                return crate::app::file_share::managed::text_source(tx, owner, self.requester, &uri)
+                    .await.map(drop);
+            }
+            if uri.starts_with("chat://") {
+                crate::app::messenger::native_resources::published_pdf(tx, owner, self.requester, &uri)
+                    .await?.ok_or(DENIED)?;
+                return Ok(());
+            }
+        }
+        let path = uri.strip_prefix("document://").or_else(|| {
+            uri.strip_prefix("data://").filter(|_| owner == self.agent && work.is_some() && self.work == work)
+        }).ok_or(DENIED)?;
+        let source = Uuid::parse_str(path).map_err(|_| DENIED)?;
+        self.require_source_owner(tx, source).await?;
+        work_files::authorize_observation(
+            tx, self.requester, self.agent, self.work, &uri, "file_info", &json!({"uri":uri}),
+        ).await?;
+        if !revision.is_null() {
+            let pinned: i32 = serde_json::from_value(revision).map_err(|_| DENIED)?;
+            let (current, digest): (i32, Option<String>) = sqlx::query_as(
+                "SELECT revision,encode(sha256(convert_to(content,'UTF8')),'hex')
+                 FROM public.documents WHERE id=$1 AND deleted_at IS NULL FOR SHARE"
+            ).bind(source).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+            let checksum = if pinned == current {
+                digest.ok_or(DENIED)?
+            } else if pinned > 0 && pinned < current && uri.starts_with("document://") {
+                work_files::sealed_text(tx, self.requester, self.agent, source, pinned).await?.0
+            } else {
+                return Err(DENIED);
+            };
+            if expected.as_deref().is_some_and(|h| !h.is_empty() && h != checksum)
+                || page["output"]["source_sha256"].as_str().is_some_and(|h| h != checksum)
+            {
+                return Err(DENIED);
+            }
+        }
+        Ok(())
+    }
+
+    async fn require_source_owner(&self, tx: &mut Tx<'_>, source: Uuid) -> Result<(), InferenceError> {
+        if let Some(target) = sqlx::query_scalar::<_, Option<i32>>(
+            "SELECT owner_agent_id FROM documents WHERE id=$1 AND deleted_at IS NULL FOR SHARE"
+        ).bind(source).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)? {
+            self.require_scope(tx, target).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn read(
         &self,
         tx: &mut Tx<'_>,

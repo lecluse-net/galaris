@@ -392,6 +392,77 @@ fn criteria(query: &str, contact: Option<Uuid>) -> Value {
         "exclude_topic":true,"exclude_agent":true,"exclude_managed":true,"recall_only":true,"archive_accounts":[]})
 }
 
+/// Recheck the disclosed sources under the live contact scope. Do not rank
+/// the query again or require a page to retain its old order and scores.
+pub(crate) async fn authorize_files(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    user: i32,
+    origin: FileOrigin,
+    uri: &str,
+    page: &Value,
+) -> Result<(), InferenceError> {
+    if page["uri"] != uri || !file_search_allowed(tx, agent, user, None).await? {
+        return Err(DENIED);
+    }
+    let (contact, _) = origin.scope(tx, agent, user, true).await?;
+    let parse = |value: &Value| {
+        let path = value.as_str().and_then(|s| s.strip_prefix("memory://")).ok_or(DENIED)?;
+        Uuid::parse_str(path).map_err(|_| DENIED)
+    };
+    if uri != "memory://" {
+        let id = parse(&page["uri"])?;
+        let sql = format!("SELECT m.id FROM public.memory_items m
+            CROSS JOIN (SELECT $3::uuid AS contact_context) search
+            WHERE m.id=$2 AND m.deleted_at IS NULL {PRIVATE}
+              AND m.provider_code='native' AND m.content_type='text'
+              AND m.metadata->>'memory_role' IS DISTINCT FROM 'topic'
+              AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())
+              AND (m.valid_until IS NULL OR m.valid_until>statement_timestamp())
+              AND (m.media_type<>'text/html' OR m.content_profile_version=1)
+            FOR SHARE OF m");
+        return sqlx::query_scalar::<_, Uuid>(&sql)
+            .bind(agent).bind(id).bind(contact)
+            .fetch_optional(&mut **tx).await.map_err(|_| STORAGE)?
+            .map(drop).ok_or(DENIED);
+    }
+    let ids = page["hits"].as_array().ok_or(DENIED)?.iter()
+        .map(|hit| parse(&hit["resource"]["uri"]))
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut scope = criteria(page["query"].as_str().ok_or(DENIED)?, contact);
+    scope["literal"] = Value::Null;
+    scope["folded"] = Value::Null;
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        super::selection_statement(&private_template("/* browse selection */
+            SELECT DISTINCT p.id FROM potential p
+            CROSS JOIN LATERAL (/* media analysis admission */) media
+            WHERE media.decision=1 OFFSET $3 LIMIT $4"))
+    });
+    sqlx::query("SET LOCAL jit = off").execute(&mut **tx).await.map_err(|_| STORAGE)?;
+    let visible: Vec<Uuid> = sqlx::query_scalar(&SQL)
+        .bind(agent).bind(scope).bind(0_i64).bind(ids.len() as i64)
+        .bind(false).bind(&ids).bind(json!([])).bind(json!([]))
+        .fetch_all(&mut **tx).await.map_err(|_| STORAGE)?;
+    (visible.len() == ids.len()).then_some(()).ok_or(DENIED)
+}
+
+pub(crate) async fn admit_file_search(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    user: i32,
+    origin: FileOrigin,
+    input: &Value,
+) -> Result<(), InferenceError> {
+    if !file_search_allowed(tx, agent, user, None).await? {
+        return Err(DENIED);
+    }
+    origin.scope(tx, agent, user, true).await?;
+    search_options(input).map(drop)
+}
+
 /// Only prepare a remote query after the local search has authorized and
 /// validated the request. Exact references never need provider inference.
 pub(crate) async fn indexed_query(
@@ -714,6 +785,14 @@ mod tests {
         );
         assert_eq!(result["truncated"], false);
         assert_eq!(result["degraded"], true);
+        let mut changed = tx.begin().await?;
+        sqlx::query("UPDATE public.memory_items SET search_text='Updated' WHERE id=$1")
+            .bind(own).execute(&mut *changed).await?;
+        authorize_files(&mut changed, agent, user, FileOrigin::Personal, "memory://", &result).await?;
+        sqlx::query("UPDATE public.memory_items SET deleted_at=now() WHERE id=$1")
+            .bind(own).execute(&mut *changed).await?;
+        assert_eq!(authorize_files(&mut changed, agent, user, FileOrigin::Personal, "memory://", &result).await, Err(DENIED));
+        changed.rollback().await?;
         for id in [scoped, managed, foreign] {
             let request = json!({"uri":"memory://","query":format!("memory://{id}")});
             let result: Value = serde_json::from_str(

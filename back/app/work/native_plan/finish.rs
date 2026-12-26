@@ -231,6 +231,10 @@ fn result_projection_from_text(
     {
         return Err(PlanPublishError::Conflict);
     }
+    let result = match &stage.warning {
+        Some(warning) => format!("{warning}\n\n{result}"),
+        None => result,
+    };
     let feedback = (!result.is_empty()).then(|| result.chars().take(4000).collect());
     let normalized = AIResult {
         prompt: original_objective.into(),
@@ -248,6 +252,9 @@ fn result_projection_from_text(
     let mut execution_result =
         serde_json::to_value(normalized).map_err(|_| PlanPublishError::Conflict)?;
     execution_result["schema_version"] = json!("galaris.execution-result/v1");
+    if let Some(warning) = &stage.warning {
+        execution_result["metadata"]["warnings"] = json!([warning]);
+    }
     execution_result["failure"] = Value::Null;
     execution_result["disposition"] = json!("completed");
     execution_result["authorization_requests"] = json!([]);

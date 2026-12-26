@@ -87,8 +87,19 @@ type Tx<'a> = Transaction<'a, Postgres>;
 
 #[derive(Clone)]
 pub(crate) enum Context {
-    Deep { claim: DeepClaim, requester: i32, key: Option<Encryption> },
-    Conversation { claim: RoundClaim, requester: i32 },
+    Deep {
+        claim: DeepClaim,
+        requester: i32,
+        key: Option<Encryption>,
+        // Only sealed receipt verification uses the persisted completion time.
+        terminal_at: Option<chrono::DateTime<chrono::Utc>>,
+    },
+    Conversation {
+        claim: RoundClaim,
+        requester: i32,
+        // Only sealed receipt verification uses the persisted completion time.
+        terminal_at: Option<chrono::DateTime<chrono::Utc>>,
+    },
     Work { claim: WorkClaim, lease_token: Uuid },
 }
 
@@ -111,6 +122,7 @@ enum LockedOrigin {
     Conversation {
         room: Uuid,
         until: chrono::DateTime<chrono::Utc>,
+        terminal_at: Option<chrono::DateTime<chrono::Utc>>,
     },
 }
 
@@ -155,8 +167,8 @@ impl Access {
             LockedOrigin::Work(ref active) => {
                 crate::app::work::inference::check_lease(tx, active.lease_until).await
             }
-            LockedOrigin::Conversation { until, .. } => {
-                crate::app::conversation::inference::check_lease(tx, until, None).await
+            LockedOrigin::Conversation { until, terminal_at, .. } => {
+                crate::app::conversation::inference::check_lease(tx, until, terminal_at).await
             }
         }
     }
@@ -218,14 +230,15 @@ impl Context {
 
     async fn lock(&self, tx: &mut Tx<'_>) -> Result<Access, InferenceError> {
         match self {
-            Self::Deep { claim, requester, key } => {
-                let deep = deep_directory(tx, claim, *requester, key.as_ref())
+            Self::Deep { claim, requester, key, terminal_at } => {
+                let deep = deep_directory(tx, claim, *requester, key.as_ref(), *terminal_at)
                     .await?
                     .ok_or(InferenceError::Forbidden)?;
                 Ok(Access {
                     origin: LockedOrigin::Conversation {
                         room: deep.room_id,
                         until: deep.lease_until,
+                        terminal_at: *terminal_at,
                     },
                     context_tools: Default::default(),
                     service_skill: None,
@@ -234,8 +247,11 @@ impl Context {
                     review: false,
                 })
             }
-            Self::Conversation { claim, requester } => {
-                let round = authorize_round(tx, claim).await?;
+            Self::Conversation { claim, requester, terminal_at } => {
+                let round = match terminal_at {
+                    Some(at) => crate::app::conversation::inference::authorize_round_terminal(tx, claim, *at).await?,
+                    None => authorize_round(tx, claim).await?,
+                };
                 // This locks the live agent and its owner as well as direct
                 // room membership for every binding in this transaction.
                 if round.requester_user_id != Some(*requester)
@@ -247,6 +263,7 @@ impl Context {
                     origin: LockedOrigin::Conversation {
                         room: round.room_id,
                         until: round.lease_until,
+                        terminal_at: *terminal_at,
                     },
                     context_tools: round.context_service.as_deref().into_iter()
                         .flat_map(|code| caps::for_configuration(code, false))
@@ -930,7 +947,7 @@ impl Tool {
                 (pair.0,pair.1,tool.description,input,None,Permit::ProcessInputs(room))
             }
             Self::Choice => {
-                let Context::Conversation { claim, requester } = context else {return Err(InferenceError::Forbidden)};
+                let Context::Conversation { claim, requester, .. } = context else {return Err(InferenceError::Forbidden)};
                 let room = access.room()?;
                 let ticket=Box::pin(crate::app::messenger::choices::Ticket::bind(tx,agent,*requester,room,claim.round_id,claim.attempt_id)).await?;
                 let (service,connection)=ticket.account();
@@ -1491,7 +1508,7 @@ impl Tool {
                 )
             }
             Self::WorkRun => {
-                let Context::Conversation { claim, requester } = context else {
+                let Context::Conversation { claim, requester, .. } = context else {
                     return Err(InferenceError::Forbidden);
                 };
                 let (service, connection) =
@@ -1651,7 +1668,7 @@ impl Tool {
                     };
                     Some(Sha256::digest(scope.to_string()).into())
                 }
-                Context::Conversation { claim, requester } if let Permit::Calendar(p) = &permit => {
+                Context::Conversation { claim, requester, .. } if let Permit::Calendar(p) = &permit => {
                     Some(
                         Sha256::digest(
                             serde_json::to_vec(&(claim, requester, p.signature()?))
@@ -1660,7 +1677,7 @@ impl Tool {
                         .into(),
                     )
                 }
-                Context::Conversation { claim, requester }
+                Context::Conversation { claim, requester, .. }
                     if let Permit::DocumentRead(p) = &permit =>
                 {
                     Some(
@@ -1671,7 +1688,7 @@ impl Tool {
                         .into(),
                     )
                 }
-                Context::Conversation { claim, requester }
+                Context::Conversation { claim, requester, .. }
                     if let Permit::AgentReference(admin) = &permit =>
                 {
                     Some(
@@ -1682,7 +1699,7 @@ impl Tool {
                         .into(),
                     )
                 }
-                Context::Conversation { claim, requester }
+                Context::Conversation { claim, requester, .. }
                     if let Permit::DocumentShow(room, scope) = &permit =>
                 {
                     Some(
@@ -1693,12 +1710,12 @@ impl Tool {
                         .into(),
                     )
                 }
-                Context::Conversation { claim, requester }
+                Context::Conversation { claim, requester, .. }
                     if let Permit::WorkRun(input) = &permit =>
                 {
                     Some(input.digest(claim, *requester)?)
                 }
-                Context::Conversation { claim, requester } => Some(
+                Context::Conversation { claim, requester, .. } => Some(
                     Sha256::digest(
                         serde_json::to_vec(&(claim, requester))
                             .map_err(|_| InferenceError::Storage)?,
@@ -2289,31 +2306,24 @@ pub(crate) async fn verify_receipt_with_key(
         return crate::app::work::progress::verify_read(tx, claim, *lease_token, &uri, result).await;
     }
     if call.policy == EffectPolicy::Read {
-        #[cfg(target_os = "linux")]
-        if binding.name == caps::DocumentRead::Search.tool().name
-            && call.arguments.get("uri").and_then(Value::as_str) == Some("file://")
-            && let Some(text) = result.as_str().filter(|s| s.starts_with('{'))
-        {
-            let (_, Permit::DocumentRead(permit)) = admit(tx, context, binding, call).await?
-                else { return Err(InferenceError::Forbidden) };
-            let page = serde_json::from_str(text).map_err(|_| InferenceError::Forbidden)?;
-            let verified = Box::pin(crate::app::file_share::managed::search_names(
-                tx, binding.agent, permit.search_user(), &Value::Object(call.arguments.clone()), Some(&page),
-            )).await?;
-            return (verified == text).then_some(()).ok_or(InferenceError::Forbidden);
+        if Box::pin(receipts::verify_files(tx, context, binding, call, result)).await? {
+            return Ok(());
         }
-        #[cfg(target_os = "linux")]
-        if binding.name == caps::FILE_LIST.name
-            && call.arguments.get("uri").and_then(Value::as_str) == Some("file://")
-            && let Some(text) = result.as_str().filter(|s| s.starts_with('{'))
-        {
-            verify(tx, context, binding, call).await?;
-            let page = serde_json::from_str(text).map_err(|_| InferenceError::Forbidden)?;
-            return Box::pin(crate::app::file_share::managed::read(
-                tx, binding.agent, binding.requester, &binding.name, call.arguments.clone(), Some(&page),
-            ))
-            .await
-            .map(drop);
+        if matches!(binding.name.as_str(), "calendar_list" | "calendar_events") {
+            let (_, Permit::Calendar(permit)) = admit(tx, context, binding, call).await?
+                else { return Err(InferenceError::Forbidden) };
+            if result == INVALID_TOOL_ARGUMENTS {
+                return Ok(());
+            }
+            return Box::pin(permit.authorize_observation(
+                tx, Value::Object(call.arguments.clone()), result,
+                encryption.ok_or(InferenceError::Forbidden)?,
+            )).await;
+        }
+        if binding.name == caps::ANALYSIS_GET.name && result.is_object() {
+            let (_, Permit::Analysis(permit)) = admit(tx, context, binding, call).await?
+                else { return Err(InferenceError::Forbidden) };
+            return Box::pin(permit.authorize_observation(tx, &call.arguments, result)).await;
         }
         if binding.name == caps::VOICE_LIST.name {
             // The same turn can hang up after listing calls. Recheck access to
@@ -2357,18 +2367,14 @@ pub(crate) async fn verify_receipt_with_key(
             let (_, Permit::Upcoming(contact)) = admit(tx, context, binding, call).await? else {
                 return Err(InferenceError::Forbidden);
             };
-            let current = Box::pin(crate::app::memory::upcoming::call(
+            return Box::pin(crate::app::memory::upcoming::authorize_observation(
                 tx,
                 encryption.ok_or(InferenceError::Forbidden)?,
                 binding.agent,
                 contact,
-                Value::Object(call.arguments.clone()),
-                Some(result),
+                result,
             ))
-            .await?;
-            return (current == *result)
-                .then_some(())
-                .ok_or(InferenceError::Forbidden);
+            .await;
         }
         if binding.name == caps::ProcessRead::Metrics.tool().name
             && result.as_str() != Some(INVALID_TOOL_ARGUMENTS)
@@ -2736,7 +2742,7 @@ async fn dispatch_admitted(
                     .is_some_and(|uri| uri.starts_with("file://")) =>
         {
             match Box::pin(crate::app::file_share::managed::read(
-                tx, binding.agent, binding.requester, read.name(), call.arguments.clone(), None,
+                tx, binding.agent, binding.requester, read.name(), call.arguments.clone(),
             )).await {
                 Ok(value) => Outcome::Completed(Value::String(value.to_string())),
                 Err(InferenceError::Forbidden) => Outcome::Rejected(Value::String("Managed file unavailable.".into())),
@@ -3357,7 +3363,7 @@ fn work_changes() -> impl Iterator<Item = caps::ServiceChange> {
 
 pub(crate) async fn prepare_inputs(tx:&mut Tx<'_>,context:&Context,binding:&Binding,call:&EffectCall)->Result<crate::app::process::mcp::preparation::Inputs,InferenceError>{
  let (_,Permit::ProcessInputs(room))=admit(tx,context,binding,call).await? else{return Err(InferenceError::Forbidden)};
- let Context::Conversation{claim,requester}=context else{return Err(InferenceError::Forbidden)};
+ let Context::Conversation{claim,requester,..}=context else{return Err(InferenceError::Forbidden)};
  let mut arguments=call.arguments.clone();
  if call.tool_name=="process_start_conversation" && arguments.remove("occurrence").is_some_and(|v|v!=1){return Err(InferenceError::Forbidden)}
  crate::app::process::mcp::preparation::inputs(tx,claim.agent_id,*requester,room,claim.round_id,Value::Object(arguments)).await

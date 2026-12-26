@@ -35,6 +35,7 @@ impl Proof {
 
     fn context(&self) -> Context {
         Context::Conversation {
+            terminal_at: None,
             claim: self.claim.clone(),
             requester: self.user,
         }
@@ -100,7 +101,7 @@ impl Proof {
             count,
         )
         .await?;
-        if !matches!(scope.directory,Some(Context::Conversation{claim,requester}) if claim==self.claim&&requester==self.user)
+        if !matches!(scope.directory,Some(Context::Conversation{claim,requester,..}) if claim==self.claim&&requester==self.user)
         {
             return Err(DENIED);
         }
@@ -161,7 +162,7 @@ pub(super) async fn prepare(
     call: EffectCall,
     binding: Binding,
 ) -> Result<Progress, InferenceError> {
-    let Context::Conversation { claim, requester } = &turn.context else {
+    let Context::Conversation { claim, requester, .. } = &turn.context else {
         return Err(DENIED);
     };
     if chain

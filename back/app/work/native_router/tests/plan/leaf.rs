@@ -93,18 +93,24 @@ pub(super) async fn serve(
         } else if matches!(scenario, Scenario::Retry | Scenario::Closing)
             && context.contains("<collection_item>")
             && context.contains("item-a")
+            && context.contains("Number: 3")
             && !calls.iter().any(|call| {
                 let text = call.to_string();
-                text.contains("<collection_item>") && text.contains("item-a")
+                text.contains("<collection_item>") && text.contains("item-a") && text.contains("Number: 3")
             })
         {
-            "BLOCKED: Synthetic input unavailable."
+            // Exercise retry and early closure on a genuine provider interruption.
+            calls.push(request);
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error":{"type":"invalid_request_error","message":"Synthetic input unavailable."}})),
+            ).into_response();
         } else if scenario.closing() && context.contains("Reconcile synthetic reports.") {
             if scenario == Scenario::InvalidDiscovery {
                 assert!(context.contains("Data inventory could not be verified"));
                 assert!(!context.contains("Synthetic leaf result"));
             } else {
-                assert!(context.contains("Synthetic input unavailable."));
+                assert!(context.contains("ERROR"));
                 assert!(context.contains("Synthetic leaf result"));
             }
             "Synthetic early report"

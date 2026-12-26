@@ -108,7 +108,13 @@ pub(in crate::app::work) async fn enqueue(
            AND t.plan ? 'failure_work_id' AND t.plan ? 'accounted_child_cost'
            AND p.phase='PLAN' AND p.worker_id=$4 AND p.status='SUCCESS'
            AND p.data ? 'native_plan_publication' AND c.status IN ('ERROR','SUCCESS')
-           AND c.execution_result->'tools_used'='[]'::jsonb AND NOT c.data ? 'work_plan'
+           AND NOT c.data ? 'work_plan'
+           -- Compact failures omit tools_used. Reopen verifies the journal
+           -- against the original direct, tool-free step before any retry.
+           AND (c.execution_result->'tools_used'='[]'::jsonb OR
+                (c.status='ERROR' AND c.execution_result ? 'native_failure'
+                 AND c.execution_result#>>'{failure,effects}'='none'
+                 AND NOT a.data ? 'native_mutations'))
            AND a.phase='DISPATCH' AND a.worker_id=$4 AND a.finished_at IS NOT NULL
            AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id)
          FOR UPDATE OF t,p,c,a FOR SHARE OF g",
