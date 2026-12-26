@@ -360,7 +360,7 @@ async fn model_ddl_from(
 }
 
 /// A live promotion never runs migration hooks or prepares a projected schema.
-/// The updater separately compares the two images' data and protocol contracts.
+/// Compare the live PostgreSQL catalogue with the candidate database model.
 pub(crate) async fn verify_online(pool: &PgPool) -> Result<(), DbAdminError> {
     let catalogue = catalogue(ACTIVE)?;
     let owned = catalogue.models.iter().map(|model| model.table).collect();

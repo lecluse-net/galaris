@@ -32,10 +32,10 @@ resubscription and wait for protected jobs, calls and retired nginx workers.
 Stop the old owner before releasing the successor. Retain the handover phase
 on disk so a retry can finish it. Never replay a client write at the gateway.
 
-Require the same DbAdmin reference and data contribution digest and a read-only
-check against PostgreSQL. Advance the compatibility epoch in the backend image
-whenever API, message, file or job semantics cannot coexist, even if the DDL
-is unchanged. Schema changes and edge replacement require explicit offline
+The candidate checks the live PostgreSQL catalogue against its database model
+in a read-only transaction. Source changes and differences between image files
+do not establish database incompatibility. Never require a source fingerprint
+or an allowlist of builds. Schema changes and edge replacement require explicit offline
 convergence. Operators must retain the rollout directory and route all clients
 through the published port. This arrangement leaves the host, database and
 edge as single points of failure.

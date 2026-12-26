@@ -2,14 +2,34 @@
 
 Galaris is a self-hosted platform for autonomous agents, work, tools and messaging.
 
-## Scope and autonomy
+## Mandatory approval before any initiative
+
+**You may propose. The user decides. Execute only what the user requested or
+explicitly approved. Never invent requirements, behavior or constraints.**
+Discuss every additional initiative before implementing it. Explain
+the concrete problem, the proposed change and its observable consequences.
+Silence, urgency, a general reliability goal or an agent's own judgment never
+constitute approval. The user decides what belongs in the product and which
+layer owns it. Never assume an unstated requirement or move responsibilities
+on your own. If scope or ownership is unclear, ask before making the change.
+Report issues outside the request and wait for approval before addressing them.
+
+This applies in particular to adding or tightening checks, refusals, prerequisites,
+fallbacks, restrictions or failure conditions, even when described as safety,
+quality or reliability improvements. Never reintroduce a rejected behavior under
+another name or in another layer. Apply this rule to delegated work as well.
+
+Proceed independently only with implementation details and targeted verification
+necessary to deliver the approved behavior. Preserve existing permissions and
+data protections.
+
+## Scope and instructions
 
 - Record every user instruction as it is given. Keep standing project rules in this
   guide and task-specific instructions with the relevant task. Preserve corrections
   and their scope, and never record secrets or private production data.
-- The user owns product scope. Implement routine details and run relevant checks autonomously.
-  For significant features, establish the use case, smallest useful outcome and limits.
-  Ask one focused question only if an unresolved choice materially affects the result.
+- The user owns product scope. For significant features, establish the use case,
+  smallest useful outcome and limits with the user.
 - Keep estimates tied to user-visible cases. Avoid speculative features, exhaustive catalogs,
   unrelated refactors and unsolicited follow-up work.
 - Get explicit consent before adding services, infrastructure, structural dependencies or
@@ -63,6 +83,9 @@ Galaris is a self-hosted platform for autonomous agents, work, tools and messagi
   Keep test adaptations in isolated infrastructure.
 - Vue supports hot reload. Rebuild Rust after server changes. Backend tests use disposable
   PostgreSQL. Native Rust DbAdmin owns schema, migrations, reference data and privileges.
+- DbAdmin works from the actual PostgreSQL state and the target database model.
+  Never gate an update on source code or file fingerprints, or on an allowlist
+  of prior builds. Preserve service availability during online updates.
 - Follow the [installation and upgrade rules](.agents/skills/general/references/installation.md)
   when changing those operations. Never use `make uninstall FORCE` for diagnosis.
 

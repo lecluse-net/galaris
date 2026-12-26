@@ -41,15 +41,6 @@ RUN --network=none --mount=type=cache,id=galaris-${SERVER_PROFILE}-${TARGETARCH}
     bash cargo-progress.sh build --profile "$SERVER_PROFILE" --locked --offline; \
     cp "$CARGO_TARGET_DIR/$SERVER_PROFILE/galaris-backend" /build/galaris-backend; \
     if [ -r /sys/fs/cgroup/memory.peak ]; then echo "Build memory peak (bytes): $(cat /sys/fs/cgroup/memory.peak)"; fi
-# Keep data contributions and the declared wire/storage compatibility epoch
-# identical across live updates. Rust also checks the actual PostgreSQL schema.
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-RUN set -eu; { printf '%s\n' 'galaris-online-v1'; \
-    find app core bridge modules.rs -type f \( -name '*.sql' -o -name 'modules.rs' \
-      -o -path '*/dbadmin/*' -o -name 'dbadmin.rs' -o -name '*migration*.rs' \
-      -o -name 'privileges.rs' -o -name 'models.rs' -o -path '*/datasets/*' \
-      -o -name 'mod.rs' -o -name '*.yaml' -o -name '*.json' \) \
-      -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; } | sha256sum | cut -d ' ' -f1 > /build/online-contract
 
 FROM pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061 AS dbadmin-reference
 COPY --from=release /build/galaris-backend /usr/local/bin/
@@ -214,7 +205,6 @@ COPY --from=backup-clients /clients/ /opt/backup-clients/
 RUN LD_LIBRARY_PATH=/opt/backup-clients /opt/backup-clients/pg_dump --version \
     && LD_LIBRARY_PATH=/opt/backup-clients /opt/backup-clients/pg_restore --version
 COPY --from=release /build/galaris-backend /usr/local/bin/galaris-backend
-COPY --from=release /build/online-contract /opt/galaris-online-contract
 COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/
 COPY --from=claude-package /package/claude /usr/local/bin/claude
 COPY --from=skills_source . /opt/galaris/skills

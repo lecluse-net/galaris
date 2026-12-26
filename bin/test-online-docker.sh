@@ -33,8 +33,6 @@ case " $* " in
         else printf 'sha256:%064d\n' 4; fi
         exit 0 ;;
     *" build --quiet --target edge-stage "*) printf 'sha256:%064d\n' 4; exit 0 ;;
-    *" /opt/galaris-online-contract /opt/galaris-dbadmin.sha256 "*)
-        printf '%064d\n%064d\n' 1 2; exit 0 ;;
     *" --entrypoint cat "*" /etc/nginx/conf.d/default.conf "*|*" exec "*" cat /etc/nginx/conf.d/default.conf "*)
         printf '%s\n' 'set $api_backend back:8000;' 'root /usr/share/nginx/html;'
         exit 0 ;;
