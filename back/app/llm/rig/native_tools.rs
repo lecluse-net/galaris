@@ -14,6 +14,7 @@ pub(crate) struct ToolTurn {
         std::collections::BTreeMap<String, Arc<jsonschema::Validator>>,
     pub preserve_client_history: bool,
     pub(in crate::app::llm) embedded_catalogue: bool,
+    pub(in crate::app::llm) native_calls: bool,
     pub definitions: Vec<(String, String, Value)>,
     pub history: Vec<Arc<Message>>,
     // Outside history: one physical request only, never a checkpoint or retry transcript.
@@ -61,8 +62,20 @@ impl ToolTurn {
 
     pub(super) fn capture(&self, response: &CompletionResponse) {
         if response.unfinished_calls().next().is_none()
-            && let Some(message) = response.message()
+            && let Some(mut message) = response.message()
         {
+            // Only the native worker owns these declarations. Client tools
+            // and the embedded SDK must keep their original wire arguments.
+            if self.native_calls && let Message::Assistant(assistant) = &mut message {
+                for part in assistant.content.iter_mut() {
+                    if let AssistantContent::ToolCall(call) = part
+                        && let Some((_, _, schema)) = self.definitions.iter()
+                            .find(|(name, _, _)| *name == call.function.name.to_string())
+                    {
+                        crate::app::mcp::arguments::normalize(schema, &mut call.function.arguments);
+                    }
+                }
+            }
             let _ = self.assistant.set(message);
         }
     }

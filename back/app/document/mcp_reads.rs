@@ -134,6 +134,29 @@ impl Permit {
         }
         Sha256::digest(identity.to_string()).into()
     }
+    /// Only the authorization behind a sealed result is live. History
+    /// pagination, comparison and chart generation have already completed.
+    pub(crate) async fn authorize_observation(
+        &self, tx: &mut Tx<'_>, args: &Map<String, Value>, result: &Value,
+    ) -> Result<(), InferenceError> {
+        match self.op {
+            DocumentRead::Schemes => return super::file_search::authorize_schemes(tx, self, result).await,
+            DocumentRead::Chart => return Ok(()),
+            // Query and search results carry their own per-resource proofs.
+            DocumentRead::Query | DocumentRead::Search => return Err(DENIED),
+            DocumentRead::Sharing | DocumentRead::List | DocumentRead::Compare => {}
+        }
+        let id = document_id(args.get("document_id").ok_or(DENIED)?)?;
+        let sql = format!("{} SELECT id FROM access WHERE allowed AND
+            (NOT $5 OR (owner_agent_id IS NOT NULL AND (owner_agent_id=$3 OR (NOT read_only AND agent_write))))",
+            access_query());
+        sqlx::query_scalar::<_, Uuid>(&sql)
+            .bind(id).bind(self.user).bind(self.agent).bind(&self.scope)
+            .bind(self.op == DocumentRead::Sharing)
+            .fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+        Ok(())
+    }
+
     pub(crate) async fn read(
         &self,
         tx: &mut Tx<'_>,
@@ -158,14 +181,7 @@ impl Permit {
         if self.op == DocumentRead::Chart {
             return super::chart::render(&input);
         }
-        let id = Uuid::parse_str(
-            input["document_id"]
-                .as_str()
-                .map(str::trim)
-                .map(|v| v.strip_prefix("document://").unwrap_or(v))
-                .ok_or(INVALID)?,
-        )
-        .map_err(|_| INVALID)?;
+        let id = document_id(&input["document_id"])?;
         let uri = format!("document://{id}");
         let access = access_query();
         let value = match self.op {
@@ -255,6 +271,11 @@ impl Permit {
         };
         Ok(value.to_string())
     }
+}
+
+fn document_id(value: &Value) -> Result<Uuid, InferenceError> {
+    let path = value.as_str().ok_or(INVALID)?.trim();
+    Uuid::parse_str(path.strip_prefix("document://").unwrap_or(path)).map_err(|_| INVALID)
 }
 
 fn access_query() -> String {

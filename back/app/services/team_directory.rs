@@ -1,7 +1,7 @@
 //! The Agent Service's shared team directory MCP read.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sqlx::{FromRow, Postgres, Transaction};
 
 use crate::app::{
@@ -14,6 +14,7 @@ use super::native_capabilities::{self, lock_active_manager};
 
 pub(crate) mod approval;
 pub(crate) mod members;
+pub(crate) mod receipts;
 
 pub(crate) const NAME: &str = native_capabilities::TEAM_LIST.name;
 pub(crate) const WIRE_NAME: &str = "mcp__galaris__team_list";
@@ -93,17 +94,46 @@ impl DirectoryRead {
         }
     }
 
+    // The directory-only SDK transcript retains the provider's JSON. Use
+    // the same declared types for admission, approval and receipt access.
+    pub(crate) fn normalized(self, mut args: Map<String, Value>) -> Map<String, Value> {
+        crate::app::mcp::arguments::normalize(&self.schema(), &mut args);
+        args
+    }
+
+    pub(crate) fn member_team_id(args: &Map<String, Value>) -> Option<i64> {
+        Self::Members.normalized(args.clone()).get("team_id")?.as_i64()
+    }
+
     pub(crate) fn valid_arguments(self, value: &Value) -> bool {
-        if !value.is_object() {
-            return false;
+        self.input(value.clone()).is_ok()
+    }
+
+    pub(crate) fn input(self, mut value: Value) -> Result<approval::DirectoryApprovalInput, InferenceError> {
+        use approval::DirectoryApprovalInput as Input;
+        let invalid = InferenceError::InvalidRequest("Invalid directory arguments.");
+        let args = value.as_object_mut().ok_or(invalid)?;
+        let schema = self.schema();
+        if args.keys().any(|key| schema["properties"].get(key).is_none()) {
+            return Err(invalid);
         }
+        crate::app::mcp::arguments::normalize(&schema, args);
         match self {
-            Self::List => serde_json::from_value::<TeamList>(value.clone())
-                .is_ok_and(|input| input.validate().is_ok()),
-            Self::Members => serde_json::from_value::<members::TeamMembers>(value.clone())
-                .is_ok_and(|input| input.validate().is_ok()),
-            Self::Agents => serde_json::from_value::<agent_directory::AgentList>(value.clone())
-                .is_ok_and(|input| input.validate().is_ok()),
+            Self::List => {
+                let args: TeamList = serde_json::from_value(value).map_err(|_| invalid)?;
+                args.validate()?;
+                Ok(Input::List(args))
+            }
+            Self::Members => {
+                let args: members::TeamMembers = serde_json::from_value(value).map_err(|_| invalid)?;
+                args.validate()?;
+                Ok(Input::Members(args))
+            }
+            Self::Agents => {
+                let args: agent_directory::AgentList = serde_json::from_value(value).map_err(|_| invalid)?;
+                args.validate()?;
+                Ok(Input::Agents(args))
+            }
         }
     }
 }
@@ -438,22 +468,7 @@ impl Binding {
         read: DirectoryRead,
         arguments: serde_json::Map<String, Value>,
     ) -> Result<DirectoryReadOutcome, InferenceError> {
-        let arguments = Value::Object(arguments);
-        let invalid = |_| InferenceError::InvalidRequest("Invalid directory arguments.");
-        match read {
-            DirectoryRead::List => self
-                .list(db, serde_json::from_value(arguments).map_err(invalid)?)
-                .await
-                .map(DirectoryReadOutcome::Page),
-            DirectoryRead::Members => {
-                members::list(db, serde_json::from_value(arguments).map_err(invalid)?).await
-            }
-            DirectoryRead::Agents => {
-                agent_directory::list(db, serde_json::from_value(arguments).map_err(invalid)?)
-                    .await
-                    .map(DirectoryReadOutcome::Page)
-            }
-        }
+        read.input(Value::Object(arguments))?.execute(db, self).await
     }
 
     pub(crate) async fn list(

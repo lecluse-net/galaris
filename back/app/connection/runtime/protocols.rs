@@ -28,6 +28,28 @@ pub(crate) async fn carddav_values(
     .await
 }
 
+/// Bind a delegated call to the original account without retaining its
+/// credentials or making a provider request when a receipt is restored.
+pub(crate) async fn carddav_stamp(
+    db: &mut PgConnection,
+    connection: i32,
+    code: &str,
+) -> Result<Option<Vec<u8>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT sha256(convert_to(jsonb_build_array(c.id,c.agent_id,c.user_id,s.id,s.code,
+            s.carddav_config,s.connection_schema,s.global_params,
+            (SELECT jsonb_object_agg(p.param_name,p.param_value)
+             FROM public.connection_params p WHERE p.connection_id=c.id))::text,'UTF8'))
+         FROM public.connections c JOIN public.services s ON s.id=c.service_id
+         WHERE c.id=$1 AND c.active AND s.code=$2 AND jsonb_typeof(s.carddav_config)='object'
+         FOR SHARE OF c,s",
+    )
+    .bind(connection)
+    .bind(code)
+    .fetch_optional(db)
+    .await
+}
+
 /// File-share binding queries project settings from the exact aggregate
 /// used in the provider stamp. Keep a missing aggregate NULL in that stamp.
 pub(crate) const FILE_PROTOCOL_VALUES_SQL: &str =

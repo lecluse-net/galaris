@@ -22,7 +22,14 @@ pub(crate) enum ReadError {
     NotFound,
     Operation,
     Conflict,
+    BookConflict,
+    ProviderUnavailable,
+    Unconfirmed,
 }
+
+pub(crate) const BOOK_CONFLICT: &str = "The address book rejected this version. No change was made. Check contact_get on the same account for the current expected_revision or CardDAV etag.";
+pub(crate) const PROVIDER_UNAVAILABLE: &str = "The CardDAV address book is unavailable. Check the selected account before trying again.";
+pub(crate) const UNCONFIRMED: &str = "The CardDAV server did not confirm the write. It may have succeeded. Check contact_get on the same account and locator before any retry.";
 
 pub(crate) struct Permit {
     pub(crate) service: i32,
@@ -56,7 +63,10 @@ pub(crate) fn schema(tool: Tool) -> Value {
     schema["properties"]["address_book_connection_id"] = json!({"type":"integer","minimum":1,
         "description":"Explicit shared personal address book connection. Requires a current resource grant."});
     if matches!(tool, Tool::Update) {
-        schema["properties"]["expected_revision"] = json!({"type":"integer","minimum":1});
+        schema["properties"]["expected_revision"] = json!({"type":"integer","minimum":1,
+            "description":"Required for a shared native address book. Copy revision from contact_get. For CardDAV use etag instead."});
+        schema["properties"]["email"] = json!({"type":["string","null"],"maxLength":320,
+            "description":"Shared native address books only. Omit to keep the current value."});
     }
     schema["properties"]["service_code"] = json!({"type":"string","description":"Exact service code for a CardDAV connection. Supply address_book_connection_id and the provider locator as contact_id."});
     if !matches!(tool, Tool::List) {
@@ -75,7 +85,24 @@ pub(crate) fn schema(tool: Tool) -> Value {
             schema["properties"]["etag"] = json!({"type":"string"});
             remote.as_array_mut().unwrap().push(json!("etag"));
         }
-        schema["anyOf"] = json!([{"required":required},{"required":remote}]);
+        let mut local = json!({"required":required,"not":{"required":["service_code"]}});
+        if matches!(tool, Tool::Update) {
+            local["if"] = json!({"required":["address_book_connection_id"]});
+            local["then"] = json!({"required":["expected_revision"]});
+            local["else"] = json!({"not":{"anyOf":[{"required":["expected_revision"]},{"required":["email"]}]}});
+        }
+        if matches!(tool, Tool::Create) {
+            // The local address book requires a real way to reach the contact.
+            // A CardDAV write supplies the provider's complete vCard instead.
+            local["anyOf"] = json!([
+                {"required":["email"],"properties":{"email":{"type":"string","minLength":1}}},
+                {"required":["coordinates"],"properties":{"coordinates":{"type":"object","anyOf":[
+                    {"required":["phone_numbers"],"properties":{"phone_numbers":{"type":"array","minItems":1}}},
+                    {"required":["postal_addresses"],"properties":{"postal_addresses":{"type":"array","minItems":1}}}
+                ]}}}
+            ]);
+        }
+        schema["anyOf"] = json!([local,{"required":remote}]);
     }
     schema
 }
@@ -172,6 +199,68 @@ pub(crate) async fn authorize(
 }
 
 impl Permit {
+    /// Only the caller's authenticated journal supplies the observed cards.
+    /// Recheck capabilities, owner scope and the original address book
+    /// without reissuing a REPORT, GET or search.
+    pub(crate) async fn authorize_observation(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        args: &Map<String, Value>,
+        result: &Value,
+        encryption: Option<&crate::core::params::crypto::Encryption>,
+    ) -> Result<(), InferenceError> {
+        let denied = InferenceError::Forbidden;
+        let access_error = |error: ApiError| {
+            if error.status().is_server_error() { InferenceError::Storage } else { denied }
+        };
+        let rows: Vec<&Value> = match self.tool {
+            Tool::List => result["items"].as_array().ok_or(denied)?.iter().collect(),
+            Tool::Get => vec![result],
+            _ => return Err(denied),
+        };
+        let target = match self.tool {
+            Tool::Get => Some(args.get("contact_id").and_then(Value::as_str).ok_or(denied)?),
+            _ => None,
+        };
+        if let Some(book) = args.get("address_book_connection_id") {
+            let book = serde_json::from_value(book.clone()).map_err(|_| denied)?;
+            if let Some(service) = args.get("service_code") {
+                return super::carddav::authorize_cards(
+                    tx, self.caller, book, service.as_str().ok_or(denied)?, target, &rows, encryption,
+                ).await.map_err(access_error);
+            }
+            let card = target.map(Uuid::parse_str).transpose().map_err(|_| denied)?;
+            return super::books::authorize_cards(tx, self.caller, book, card, &rows)
+                .await.map_err(access_error);
+        }
+        if args.contains_key("service_code") { return Err(denied) }
+        let mut owners = self.owners(tx).await.map_err(|_| InferenceError::Storage)?;
+        if matches!(self.tool, Tool::List) {
+            let query: List = serde_json::from_value(Value::Object(args.clone())).map_err(|_| denied)?;
+            query.validate().map_err(|_| denied)?;
+            if result["offset"] != query.offset || result["limit"] != query.limit
+                || rows.len() > query.limit as usize
+            {
+                return Err(denied);
+            }
+            if let Some(owner) = query.owner_agent_id {
+                if owners.as_ref().is_some_and(|scope| !scope.contains(&owner)) { return Err(denied) }
+                owners = Some(vec![owner]);
+            }
+        }
+        let expected = target.map(Uuid::parse_str).transpose().map_err(|_| denied)?;
+        let mut cards = std::collections::BTreeMap::new();
+        for row in rows {
+            let id: Uuid = serde_json::from_value(row["memory_item_id"].clone()).map_err(|_| denied)?;
+            let owner = serde_json::from_value(row["owner_agent_id"].clone()).map_err(|_| denied)?;
+            if expected.is_some_and(|wanted| wanted != id) || cards.insert(id, owner).is_some() {
+                return Err(denied);
+            }
+        }
+        directory::visible_cards(tx, owners.as_deref(), &cards).await
+            .map_err(|_| InferenceError::Storage)?.then_some(()).ok_or(denied)
+    }
+
     pub(crate) async fn owners(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -202,7 +291,12 @@ impl Permit {
                 encryption,
             ))
             .await
-            .map_err(write_error);
+            .map_err(|error| match error.status().as_u16() {
+                409 => ReadError::BookConflict,
+                502 if matches!(self.tool, Tool::Create | Tool::Update) => ReadError::Unconfirmed,
+                502 => ReadError::ProviderUnavailable,
+                _ => write_error(error),
+            });
         }
         self.call(tx, arguments).await
     }
@@ -215,7 +309,10 @@ impl Permit {
         if arguments.contains_key("address_book_connection_id") {
             return super::books::delegated(tx, self.caller, self.tool, arguments)
                 .await
-                .map_err(write_error);
+                .map_err(|error| match error.status().as_u16() {
+                    409 => ReadError::BookConflict,
+                    _ => write_error(error),
+                });
         }
         match self.tool {
             Tool::Create | Tool::Update => self.write(tx, arguments).await,

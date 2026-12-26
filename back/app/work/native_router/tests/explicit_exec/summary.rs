@@ -448,13 +448,18 @@ async fn mail_reads(
             } else if detail {
                 5
             } else if smtp.is_some() {
-                3
+                // Refused selector, corrected send, exact replay, final answer.
+                4
             } else {
                 2
             }
         );
         if let Some((_, sender, submitted)) = smtp {
             sender.await.unwrap();
+            let deliveries: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM mail_outbound_deliveries WHERE connection_id=$1"
+            ).bind(account).fetch_one(pool).await.unwrap();
+            assert_eq!(deliveries, 1);
             let mime:Vec<u8>=sqlx::query_scalar("DELETE FROM mail_outbound_deliveries WHERE connection_id=$1 AND status='sent' AND authorization_id IS NULL RETURNING raw_message")
                 .bind(account).fetch_one(pool).await.unwrap();
             assert_eq!(submitted.await.unwrap(), mime);
@@ -527,6 +532,13 @@ pub(super) async fn serve(
             .to_string()
             .contains(&format!("{MAIL_EDIT} mail_send"))
     {
+        let mut missing = outgoing;
+        missing["service_code"] = json!("unconfigured-mail-account");
+        proposal("bad_account", "mail_send", missing)
+    } else if tools && last["tool_call_id"] == "bad_account" {
+        let refusal = last["content"].as_str().unwrap();
+        assert!(refusal.contains("mail_connection_status"), "{refusal}");
+        assert!(!refusal.contains("unconfigured-mail-account"));
         proposal("send", "mail_send", outgoing)
     } else if tools && last["role"] == "user" && request.to_string().contains(MAIL_EDIT) {
         let reference = "m1_eyJtYWlsYm94IjoiSU5CT1giLCJ1aWRfdmFsaWRpdHkiOjcwMSwidWlkIjoyM30";

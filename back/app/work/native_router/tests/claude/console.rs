@@ -22,7 +22,13 @@ pub(super) async fn serve(
     assert_eq!(request["stream"], true);
     let mut state: Value = serde_json::from_str(&slot.lock().unwrap()).unwrap();
     let step = state["step"].as_u64().unwrap();
-    let last = request["messages"].as_array().unwrap().last().unwrap();
+    // The CLI can append a progress reminder after the latest tool result.
+    let last = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|message| message["role"] != "system")
+        .unwrap();
     let text = if !matches!(step, 0 | 10) {
         assert_eq!(last["role"], "user");
         let block = last["content"]

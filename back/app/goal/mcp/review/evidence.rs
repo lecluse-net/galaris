@@ -12,9 +12,43 @@ impl Review {
         tx: &mut Tx<'_>,
         id: Option<Uuid>,
     ) -> Result<Vec<(Uuid, String)>, InferenceError> {
-        crate::app::work::review_sources(tx, self.agent, self.goal, self.start, self.end, id)
+        crate::app::work::review_sources(tx, self.agent, self.goal, self.start, self.end, id.as_ref().map(std::slice::from_ref))
             .await
             .map_err(storage)
+    }
+
+    pub(crate) async fn authorize_evidence(
+        &self, tx: &mut Tx<'_>, args: &Map<String, Value>, result: &Value,
+    ) -> Result<(), InferenceError> {
+        let detail = args.get("source_work_uri").filter(|v| !v.is_null());
+        let rows = if let Some(uri) = detail {
+            if uri != &result["work_uri"] { return Err(DENIED); }
+            std::slice::from_ref(result)
+        } else {
+            result["sources"].as_array().ok_or(DENIED)?.as_slice()
+        };
+        let ids = rows.iter().map(|row| {
+            row["work_uri"].as_str().and_then(|s| s.strip_prefix("galaris://work/"))
+                .and_then(|s| Uuid::parse_str(s).ok()).ok_or(DENIED)
+        }).collect::<Result<Vec<_>, _>>()?;
+        let visible = crate::app::work::review_sources(
+            tx, self.agent, self.goal, self.start, self.end, Some(&ids),
+        ).await.map_err(storage)?;
+        if visible.len() != ids.len() { return Err(DENIED); }
+        for item in result["observations"].as_array().into_iter().flatten() {
+            if item["kind"] == "goal_judgement" {
+                let id = item["reference"].as_str().and_then(|s| s.strip_prefix("goal-cycle:"))
+                    .and_then(|s| Uuid::parse_str(s).ok()).ok_or(DENIED)?;
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT c.id FROM public.goal_cycles c JOIN public.goals g ON g.id=c.goal_id
+                     JOIN public.work w ON w.id=c.work_id AND w.goal_id=g.id
+                     WHERE c.id=$1 AND c.work_id=ANY($2) AND g.agent_id=$3 AND g.deleted_at IS NULL
+                     FOR SHARE OF c,g"
+                ).bind(id).bind(&ids).bind(self.agent).fetch_optional(&mut **tx).await.map_err(storage)?
+                 .ok_or(DENIED)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn evidence(

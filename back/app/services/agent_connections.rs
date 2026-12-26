@@ -25,6 +25,24 @@ pub(crate) fn schema(read: AccountRead) -> Value {
     INPUTS[read.tool().name].clone()
 }
 
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, kind: AccountRead, agent: i32, args: &Value, result: &Value,
+) -> Result<(), InferenceError> {
+    let denied = InferenceError::Forbidden;
+    match kind {
+        AccountRead::Services => Ok(()),
+        AccountRead::List => accounts::visible_accounts(tx, Some(&[agent]), &result["items"])
+            .await.map_err(storage)?.then_some(()).ok_or(denied),
+        _ => {
+            let code = args["service_code"].as_str().ok_or(denied)?;
+            let id = management::lock_by_code(tx, code).await.map_err(storage)?.ok_or(denied)?;
+            accounts::selected(tx, agent, id, args["account_email"].as_str())
+                .await.map_err(storage)?.ok_or(denied)?;
+            Ok(())
+        }
+    }
+}
+
 pub(crate) async fn read(
     tx: &mut Tx<'_>,
     kind: AccountRead,

@@ -200,7 +200,20 @@ pub(super) async fn exercise(
             continue;
         }
         if index == 0 {
-            goal = body["id"].clone()
+            goal = body["id"].clone();
+            // The memory worker attaches its projection after commit. This
+            // neither revises the goal nor changes the agent's authority.
+            let id = serde_json::from_value::<Uuid>(goal.clone()).unwrap();
+            let item = Uuid::new_v4();
+            sqlx::query("INSERT INTO public.memory_items(id,owner_agent_id,resource_id,title,content_hash)
+                VALUES ($1,$2,$3,'Projected goal','synthetic')")
+                .bind(item).bind(agent).bind(format!("goal:{id}")).execute(pool).await?;
+            crate::app::goal::memory_source::attach(&mut *pool.acquire().await?, id, Some(item)).await?;
+            let replay = response(call(name, args.clone(), meta.clone()), StatusCode::OK).await;
+            assert_eq!(replay["result"], done["result"]);
+            crate::app::goal::memory_source::attach(&mut *pool.acquire().await?, id, None).await?;
+            sqlx::query("DELETE FROM public.memory_items WHERE id=$1")
+                .bind(item).execute(pool).await?;
         }
         assert_eq!(body["id"], goal);
         let owner = if index == 1 { peer } else { agent };

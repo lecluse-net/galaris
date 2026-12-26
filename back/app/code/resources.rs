@@ -60,6 +60,21 @@ pub(crate) async fn directory(
     Ok(rows.into_iter().map(Checkout::metadata).collect())
 }
 
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, ids: &[Uuid],
+) -> Result<(), InferenceError> {
+    let rows = sqlx::query_scalar::<_, Uuid>(&format!(
+        "SELECT w.id {GRANTED}
+         JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
+         JOIN public.users u ON u.id=a.user_id AND u.is_active AND NOT u.invitation_pending
+         WHERE w.id=ANY($2) AND g.mode IN ('read','edit')
+         ORDER BY w.id FOR SHARE OF g,w,a,u"
+    ))
+    .bind(agent).bind(ids)
+    .fetch_all(&mut **tx).await.map_err(|_| InferenceError::Storage)?;
+    (rows.len() == ids.len()).then_some(()).ok_or(InferenceError::Forbidden)
+}
+
 async fn visible(
     tx: &mut Tx<'_>,
     agent: i32,

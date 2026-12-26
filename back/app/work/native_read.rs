@@ -55,6 +55,42 @@ pub(crate) struct HarnessBlockers {
 }
 
 impl HarnessBlockers {
+    /// Management can see the target's root Work items. Their labels and
+    /// execution state can change after the list was delivered.
+    pub(crate) async fn receipt_visible(
+        db: &mut PgConnection,
+        agent_id: i32,
+        result: &Value,
+    ) -> Result<bool, sqlx::Error> {
+        if result["agent_id"] != agent_id {
+            return Ok(false);
+        }
+        let mut ids = Vec::new();
+        for field in ["active_work_items", "paused_work_items"] {
+            let Some(items) = result[field].as_array() else { return Ok(false) };
+            for item in items {
+                let Some(id) = item["uri"].as_str()
+                    .and_then(|uri| uri.strip_prefix("galaris://work/"))
+                    .and_then(|raw| Uuid::parse_str(raw).ok())
+                    .filter(|id| item["uri"] == format!("galaris://work/{id}"))
+                else { return Ok(false) };
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() {
+            return Ok(true);
+        }
+        let visible = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM public.work WHERE agent_id=$1 AND id=ANY($2)
+               AND parent_id IS NULL AND deleted_at IS NULL ORDER BY id FOR SHARE",
+        )
+        .bind(agent_id)
+        .bind(&ids)
+        .fetch_all(db)
+        .await?;
+        Ok(visible.len() == ids.len())
+    }
+
     pub(crate) fn for_agent_admin(self, agent_id: i32) -> Value {
         let entry =
             |item: Blocker| json!({"uri":format!("galaris://work/{}",item.id),"label":item.label});

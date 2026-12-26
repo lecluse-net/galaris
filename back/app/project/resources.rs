@@ -1,4 +1,5 @@
 //! Project and task resources always use the agent's own shares and live Project connection.
+pub(crate) use super::observations::Observation;
 use super::{Caller, Tx, resource_tasks};
 use crate::app::harness::contracts::InferenceError;
 use serde_json::Value;
@@ -192,6 +193,20 @@ mod tests {
         assert_eq!(task["resource_uri"], format!("galaris://task/{id}"));
         assert_eq!(task_label(&task), format!("{title} · {title}"));
         assert!(task["events"].is_array());
+        let sealed = Observation::detail(&task).unwrap();
+        let list = Observation::resources(false, &ids);
+        let catalog = Observation::resources(true, &[project]);
+        sqlx::query("UPDATE project_tasks SET title=title || ' Updated',lock_version=lock_version+1 WHERE id=$1")
+            .bind(id).execute(&mut *tx).await?;
+        sealed.authorize(&mut tx, agent, "get", None).await.unwrap();
+        list.authorize(&mut tx, agent, "list", None).await.unwrap();
+        catalog.authorize(&mut tx, agent, "catalog", None).await.unwrap();
+        let mut hidden = task.clone();
+        hidden["relations"] = serde_json::json!([{"target_id":i32::MAX}]);
+        assert!(matches!(
+            Observation::detail(&hidden).unwrap().authorize(&mut tx, agent, "get", None).await,
+            Err(InferenceError::Forbidden)
+        ));
 
         sqlx::query(
             "INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
@@ -200,6 +215,11 @@ mod tests {
         .bind(connection)
         .execute(&mut *tx)
         .await?;
+        assert!(matches!(
+            sealed.authorize(&mut tx, agent, "get", None).await,
+            Err(InferenceError::Forbidden)
+        ));
+        list.authorize(&mut tx, agent, "list", None).await.unwrap();
         assert!(matches!(
             fetch(&mut tx, agent, id).await,
             Err(InferenceError::Forbidden)
@@ -241,6 +261,12 @@ mod tests {
             fetch(&mut tx, agent, id).await,
             Err(InferenceError::Forbidden)
         ));
+        for (page, action) in [(&sealed, "get"), (&list, "list"), (&catalog, "catalog")] {
+            assert!(matches!(
+                page.authorize(&mut tx, agent, action, None).await,
+                Err(InferenceError::Forbidden)
+            ));
+        }
         tx.rollback().await
     }
 }

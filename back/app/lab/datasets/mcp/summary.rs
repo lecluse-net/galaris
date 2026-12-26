@@ -56,6 +56,7 @@ pub(super) struct ResultRow {
 async fn postgres_lab_summary_pages_keep_public_values_and_skip_large_evidence()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::app::services::native_capabilities::LabRead::*;
+    use crate::app::lab::mcp::authorize_observation;
     use serde_json::json;
     let pool =
         sqlx::PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
@@ -132,6 +133,16 @@ async fn postgres_lab_summary_pages_keep_public_values_and_skip_large_evidence()
         }
         assert_eq!(brief["items"], json!([expected]));
         assert_eq!(brief["next_offset"], full["next_offset"]);
+        let args = json!({"mechanism":key, "dataset_id":dataset, "run_id":run, "campaign_id":campaign});
+        for observed in [&brief, &full] {
+            authorize_observation(&mut tx, 0, op, args.as_object().unwrap(), observed).await.unwrap();
+        }
+        let mut hidden = brief.clone();
+        hidden["items"][0]["id"] = json!(Uuid::new_v4());
+        assert!(authorize_observation(&mut tx, 0, op, args.as_object().unwrap(), &hidden).await.is_err());
+        let mut other = args.clone();
+        other["mechanism"] = json!("foreign");
+        assert!(authorize_observation(&mut tx, 0, op, other.as_object().unwrap(), &brief).await.is_err());
     }
     sqlx::query(
         "UPDATE lab_evaluation_cases SET source_capture=to_jsonb(repeat('e',1000001))
@@ -252,6 +263,19 @@ async fn postgres_lab_summary_pages_keep_public_values_and_skip_large_evidence()
             candidate.get("automatic_judgment").cloned(),
             (reader == agent).then_some(json!(42))
         );
+        let args = json!({"mechanism":key,"campaign_id":campaign,"result_id":result});
+        authorize_observation(&mut tx, reader, ReviewGet, args.as_object().unwrap(), &candidate)
+            .await.unwrap();
+        if reader == agent {
+            assert!(authorize_observation(&mut tx, 0, ReviewGet, args.as_object().unwrap(), &candidate)
+                .await.is_err());
+            sqlx::query("UPDATE lab_judgment_results SET deleted_at=now() WHERE campaign_id=$1 AND result_id=$2")
+                .bind(campaign).bind(result).execute(&mut *tx).await?;
+            assert!(matches!(
+                authorize_observation(&mut tx, agent, ReviewGet, args.as_object().unwrap(), &candidate).await,
+                Err(crate::app::harness::contracts::InferenceError::Forbidden)
+            ));
+        }
     }
     for (offset, agent_count, human_count) in [(0, 10, 1), (10, 1, 0)] {
         let page = super::query(
@@ -278,6 +302,9 @@ async fn postgres_lab_summary_pages_keep_public_values_and_skip_large_evidence()
             json!((offset == 0).then_some(10))
         );
         assert!(page["humans"]["next_offset"].is_null());
+        let args = json!({"mechanism":key,"campaign_id":campaign,"pagination":{"limit":10,"offset":offset}});
+        authorize_observation(&mut tx, agent, ReviewList, args.as_object().unwrap(), &page)
+            .await.unwrap();
     }
     tx.rollback().await?;
     Ok(())

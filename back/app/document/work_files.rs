@@ -85,11 +85,11 @@ pub(crate) async fn sealed_text(
 /// Confirm a current native text source without recording a content access.
 /// Pin both principals' sharing evidence before evaluating the ordinary
 /// file_info policy. Evidence-backed documents require a separate provider.
-pub(crate) async fn source_info(
+async fn source_manager(
     tx: &mut Tx<'_>,
     agent: i32,
     uri: &str,
-) -> Result<Value, InferenceError> {
+) -> Result<i32, InferenceError> {
     let id = uuid(uri.strip_prefix("document://").ok_or(INVALID)?)?;
     let manager: i32 = sqlx::query_scalar(
         "WITH selected AS MATERIALIZED (
@@ -120,6 +120,20 @@ pub(crate) async fn source_info(
     .await
     .map_err(|_| InferenceError::Storage)?
     .ok_or(InferenceError::Forbidden)?;
+    Ok(manager)
+}
+
+pub(crate) async fn authorize_source(
+    tx: &mut Tx<'_>, agent: i32, uri: &str,
+) -> Result<(), InferenceError> {
+    let manager = source_manager(tx, agent, uri).await?;
+    authorize_observation(tx, manager, agent, None, uri, "file_info", &json!({"uri":uri})).await
+}
+
+pub(crate) async fn source_info(
+    tx: &mut Tx<'_>, agent: i32, uri: &str,
+) -> Result<Value, InferenceError> {
+    let manager = source_manager(tx, agent, uri).await?;
     read(
         tx,
         manager,

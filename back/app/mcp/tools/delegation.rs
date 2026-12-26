@@ -37,6 +37,10 @@ pub(super) async fn call(
     } else {
         None
     };
+    let schema = &definition()["inputSchema"];
+    let Some(arguments) = call_arguments(params, schema).filter(|args| !unknown_fields(schema, args)) else {
+        return Ok(invalid_call(schema, params));
+    };
     // An MCP refusal is an HTTP success. Roll back even if admission
     // failed after inserting the child or reserving its inference.
     let mut savepoint = tx.begin().await?;
@@ -46,7 +50,7 @@ pub(super) async fn call(
         key,
         principal.agent_id,
         task,
-        params["arguments"].clone(),
+        Value::Object(arguments),
         op,
         None,
     )
@@ -63,7 +67,7 @@ pub(super) async fn call(
         Err(error) => {
             savepoint.rollback().await?;
             match error {
-                LaunchError::InvalidInput => Ok(invalid_arguments(&definition()["inputSchema"])),
+                LaunchError::InvalidInput => Ok(invalid_call(schema, params)),
                 LaunchError::Storage(e) => Err(e.into()),
                 LaunchError::Inference(InferenceError::Storage) => Err(ApiError::internal()),
                 LaunchError::Conflict => Ok(tool_error("Operation conflict or no free Work slot.")),

@@ -14,10 +14,30 @@ pub(crate) struct Grant {
 }
 
 impl Grant {
-    pub(crate) async fn verify_calls(
-        self, db: &mut Tx<'_>, args: Value, result: &Value,
+    pub(crate) async fn authorize_observation(
+        self, db: &mut Tx<'_>, op: Inspection, args: Value, result: &Value,
     ) -> Result<(), InferenceError> {
-        crate::app::llm::inspection::verify_list(db, self.owner, self.members, args, result).await
+        use crate::app::{conversation, incident, llm, multimedia};
+        let denied = InferenceError::Forbidden;
+        let id = |field: &str| serde_json::from_value::<Uuid>(args[field].clone()).map_err(|_| denied);
+        match op {
+            Inspection::Calls => llm::inspection::verify_list(db, self.owner, self.members, args, result).await,
+            Inspection::Call => llm::inspection::verify_detail(db, self.owner, self.members.as_deref(), args, result).await,
+            Inspection::Incidents | Inspection::Incident => incident::inspection::authorize_observation(
+                db, self.members.as_deref(), op == Inspection::Incidents, &args, result,
+            ).await,
+            Inspection::Round | Inspection::Voice => {
+                let voice = op == Inspection::Voice;
+                let round = id(if voice { "turn_id" } else { "round_id" })?;
+                Box::pin(conversation::resources::Observation::authorize_inspection(
+                    db, self.owner, self.members.as_deref(), round, voice, result,
+                )).await
+            }
+            Inspection::Media => {
+                let Some([agent]) = self.members.as_deref() else { return Err(denied) };
+                multimedia::authorize_generation(db, *agent, id("run_id")?).await
+            }
+        }
     }
 
     pub(crate) fn scope_hash(&self) -> Result<[u8; 32], InferenceError> {
@@ -191,6 +211,7 @@ pub(super) async fn snapshot(
     proposal: &DirectoryApprovalProposal,
     inspection: Inspection,
     args: &Value,
+    identity: &Identity,
 ) -> Result<(configuration::AgentConfiguration, String), InferenceError> {
     let held = for_receipt(db, proposal.agent_id, inspection).await?;
     if held.scope != proposal.scope
@@ -208,7 +229,34 @@ pub(super) async fn snapshot(
     .map_err(storage)?;
     let mut tool = json!({"name":inspection.tool().name,"management":held.management,"owner":held.owner,
         "members":held.members,"schema":schema});
-    let content = held.read(db, inspection, args.clone()).await?;
+    // Until approval, the exact response is part of what is being approved.
+    // Once completed, recompute its fingerprint from the authenticated receipt
+    // and check the disclosed identities against the live grant. Never select
+    // a new page or hydrate a trace again in order to publish the old one.
+    let sealed: Option<(Uuid, String, Option<String>)> = sqlx::query_as(
+        "SELECT id,configuration_fingerprint,encrypted_receipt
+           FROM public.service_action_authorizations
+          WHERE operation_key=$1 AND status='completed' AND agent_id=$2
+            AND connection_id=$3 AND service_id=$4 AND context_key=$5 AND capability_name=$6",
+    ).bind(&identity.operation_key).bind(proposal.agent_id).bind(proposal.scope.connection_id)
+        .bind(proposal.scope.service_id).bind(&identity.context_key).bind(inspection.tool().name)
+        .fetch_optional(&mut **db).await.map_err(storage)?;
+    let content = if let Some((request, configuration, ciphertext)) = sealed {
+        let denied = InferenceError::Forbidden;
+        let raw = key.decrypt(ciphertext.as_deref().ok_or(denied)?).map_err(|_| denied)?;
+        let receipt: DirectoryReceipt = serde_json::from_str(&raw).map_err(|_| denied)?;
+        if !receipt.matches(request, proposal.operation_id, &identity.operation_key,
+            &fingerprint_bytes(key, &identity.arguments), &configuration)
+        {
+            return Err(denied);
+        }
+        let result = Value::String(receipt.content);
+        held.authorize_observation(db, inspection, args.clone(), &result).await?;
+        let Value::String(content) = result else { return Err(denied) };
+        content
+    } else {
+        held.read(db, inspection, args.clone()).await?
+    };
     tool["response"] = json!(fingerprint_bytes(key, &content));
     Ok((
         configuration::AgentConfiguration {

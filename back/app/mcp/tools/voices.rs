@@ -24,14 +24,14 @@ pub(super) async fn prepare(
             Err(_) => return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE))),
         };
     let schema = permit.schema();
-    let Some(mut args) = call_arguments(params) else {
-        return Ok(Dispatch::Complete(invalid_arguments(&schema)));
+    let Some(mut args) = call_arguments(params, &schema) else {
+        return Ok(Dispatch::Complete(invalid_call(&schema, params)));
     };
     let warning = remove_extra_arguments(&mut args, &schema, OPTIONS.tool().name);
     match permit.read(tx, args.clone(), false).await {
         Ok(_) => (),
         Err(InferenceError::Storage) => return Err(ApiError::internal()),
-        Err(_) => return Ok(Dispatch::Complete(invalid_arguments(&schema))),
+        Err(_) => return Ok(Dispatch::Complete(invalid_call(&schema, params))),
     }
     Ok(Dispatch::Voices(Box::new(VoicePlan {
         authority: (service, connection, permit.scope()),

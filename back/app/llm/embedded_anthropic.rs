@@ -942,8 +942,7 @@ impl EmbeddedOrigin {
                             return Err(InferenceError::Forbidden);
                         }
                         if read == DirectoryRead::Members && is_error {
-                            reported_missing
-                                .extend(receipt.arguments.get("team_id").and_then(Value::as_i64));
+                            reported_missing.extend(DirectoryRead::member_team_id(&receipt.arguments));
                         }
                     }
                 }

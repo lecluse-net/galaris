@@ -24,6 +24,16 @@ async fn authorize(tx: &mut Tx<'_>, agent: i32, tool: ContactTool) -> Result<(),
     Ok(())
 }
 
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, ids: &[Uuid], listing: bool,
+) -> Result<(), InferenceError> {
+    authorize(tx, agent, if listing { ContactTool::List } else { ContactTool::Get }).await?;
+    let cards = ids.iter().map(|&id| (id, agent)).collect();
+    super::directory::visible_cards(tx, Some(&[agent]), &cards)
+        .await.map_err(|_| InferenceError::Storage)?
+        .then_some(()).ok_or(InferenceError::Forbidden)
+}
+
 pub(crate) async fn fetch(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<Value, InferenceError> {
     authorize(tx, agent, ContactTool::Get).await?;
     resources::read(tx, agent, id)

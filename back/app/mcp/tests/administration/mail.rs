@@ -568,6 +568,19 @@ async fn smtp(
                 json!({"name":name,"arguments":args,"_meta":meta}),
             )
         };
+        // A misspelled attachment must not silently turn into a different
+        // delivery. The same idempotency key is still usable after correction.
+        let mut malformed = args.clone();
+        malformed["attachment"] = json!("file://synthetic-private");
+        let refused = response(invoke(&malformed, &json!({})), StatusCode::OK).await;
+        assert_eq!(refused["result"]["isError"], true, "{name}");
+        let text = refused["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("unknown fields") && !text.contains("synthetic-private"));
+        assert!(refused["result"]["_meta"]["galaris.authorization/v1"].is_null());
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM mail_outbound_deliveries WHERE connection_id=$1",
+        ).bind(account).fetch_one(pool).await?;
+        assert_eq!(count, 0);
         let pending = response(invoke(&args, &json!({})), StatusCode::OK).await;
         let meta = &pending["result"]["_meta"];
         let control = &meta["galaris.authorization/v1"];

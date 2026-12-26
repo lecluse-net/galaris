@@ -132,6 +132,42 @@ impl Permit {
         Ok(())
     }
 
+    pub(crate) async fn authorize_observation(
+        &self, tx: &mut Tx<'_>,
+        args: &Map<String, Value>,
+        result: &Value,
+    ) -> Result<(), InferenceError> {
+        if matches!(
+            self.query,
+            AgentReference::Titles | AgentReference::Groups | AgentReference::Options
+        ) {
+            return Ok(());
+        }
+        let target = args
+            .get("agent_id")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or(InferenceError::Forbidden)?;
+        self.target(tx, target).await?;
+        if self.query == AgentReference::Harness {
+            return crate::app::harnesses::authorize_harness_receipt(tx, target, result).await;
+        }
+        if self.query == AgentReference::Blockers {
+            return crate::app::harnesses::authorize_agent_work_blockers(tx, target, result).await;
+        }
+        if let AgentReference::Account(read) = self.query {
+            crate::app::services::agent_connections::authorize_observation(
+                tx,
+                read,
+                target,
+                &Value::Object(args.clone()),
+                result,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn read(
         &self,
         tx: &mut Tx<'_>,

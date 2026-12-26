@@ -133,6 +133,8 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
     assert_eq!(root["entry_name"], "galaris");
     assert_eq!(root["capabilities"], json!(["info", "list"]));
     let public_root = output(call("file_list", json!({"uri": ROOT})).await);
+    assert_eq!(call("file_list", json!({})).await["isError"], true);
+    assert_eq!(call("file_list", json!({"cursor":"foreign"})).await["isError"], true);
     assert_eq!(public_root["entries"][0]["uri"], "galaris://agent/");
     assert_eq!(public_root["entries"][2]["uri"], "galaris://work/");
     for uri in ["galaris://skill/", "galaris://processes/"] {

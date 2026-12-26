@@ -118,7 +118,7 @@ pub(super) async fn serve(
             let before = previous();
             assert_eq!(before["content"], "<p>Tuesday</p>");
             ("file_edit", json!({"uri":before["uri"],"expected_revision":before["revision"],
-                "start_line":1,"end_line":1,"content":"<p>Thursday</p>"}))
+                "start_line":"1","end_line":1,"content":"<p>Thursday</p>"}))
         }
         18 => {
             let edited = previous();
@@ -126,35 +126,70 @@ pub(super) async fn serve(
             ("file_read", json!({"uri":edited["uri"]}))
         }
         19 => {
-            assert_eq!(previous()["content"], "<p>Thursday</p>");
-            ("file_schemes", json!({}))
+            let before = previous();
+            assert_eq!(before["content"], "<p>Thursday</p>");
+            ("file_append", json!({"uri":before["uri"],"expected_revision":before["revision"],
+                "content":"<p>Friday</p>"}))
         }
         20 => {
+            let appended = previous();
+            assert_eq!(appended["revision"], 3);
+            ("file_append", json!({"uri":appended["uri"],"expected_revision":2,
+                "content":"<p>Stale</p>"}))
+        }
+        21 => {
+            assert_eq!(results.last().unwrap()["is_error"], true);
+            let block = &results[19]["content"];
+            let appended: Value = serde_json::from_str(
+                block.as_str().or_else(|| block[0]["text"].as_str()).unwrap()
+            ).unwrap();
+            ("file_read", json!({"uri":appended["uri"]}))
+        }
+        22 => {
+            let current = previous();
+            assert_eq!(current["revision"], 3);
+            assert_eq!(current["content"], "<p>Thursday</p><p>Friday</p>");
+            ("file_schemes", json!({}))
+        }
+        23 => {
             let schemes = previous();
             let root = schemes["schemes"].as_array().unwrap().iter()
                 .find(|root| root["scheme"] == "notes-box").unwrap();
             assert!(root["capabilities"].as_array().unwrap().contains(&json!("write")));
             ("file_create", json!({"path":root["create_path"],"name":"Schedule.txt","content":"Monday"}))
         }
-        21 => {
+        24 => {
             assert_eq!(previous()["uri"],"notes-box://Schedule.txt");
             ("file_list",json!({"uri":"notes-box://"}))
         }
-        22 => {
+        25 => {
             let listing=previous();
             let file=&listing["entries"][0];
             assert!(file["available_tools"].as_array().unwrap().contains(&json!("file_edit")));
             ("file_read",json!({"uri":file["uri"]}))
         }
-        23 => {
+        26 => {
             let before=previous();
             assert_eq!(before["content"],"Monday");
             ("file_edit",json!({"uri":before["uri"],"expected_etag":before["etag"],
                 "start_line":1,"end_line":1,"content":"Friday"}))
         }
-        24 => ("file_read", json!({"uri":previous()["uri"]})),
-        25 => {
+        27 => ("file_read", json!({"uri":previous()["uri"]})),
+        28 => {
             assert_eq!(previous()["content"],"Friday");
+            ("browser_open", json!({}))
+        }
+        29 => {
+            let result = results.last().unwrap();
+            assert_eq!(result["is_error"], true);
+            let hint = result["content"].to_string();
+            assert!(hint.contains("url") && !hint.contains("session_id"));
+            ("work_pause", json!({"work_id":"00000000-0000-4000-8000-000000000123"}))
+        }
+        30 => {
+            let result = results.last().unwrap();
+            assert_eq!(result["is_error"], true);
+            assert!(result["content"].to_string().contains("galaris://work/"));
             ("", json!({}))
         }
         _ => panic!("unexpected additional tool result"),
@@ -176,8 +211,10 @@ pub(super) async fn journey(
         SELECT a.id,t.name,true,'enabled' FROM account a JOIN services s ON s.id=a.service_id
         JOIN (VALUES ('work','work_get'),('work','work_update'),('work','work_run'),('project','project_list'),('project','project_create'),
             ('project','project_edit'),('goal','goal_delete'),('browser','browser_click'),
+            ('browser','browser_open'),('work','work_pause'),
             ('contact','contact_list'),('contact','contact_create'),('contact','contact_get'),('file_sharing','file_list'),
             ('file_sharing','file_create'),('file_sharing','file_edit'),('file_sharing','file_read'),
+            ('file_sharing','file_append'),
             ('galaris','llm_call'),('galaris','llm_calls')) t(service,name) ON t.service=s.code")
         .bind(agent).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO connection_params(connection_id,param_name,param_value)
@@ -207,6 +244,12 @@ pub(super) async fn journey(
         if status == "SUCCESS" {
             server.abort();
             assert_eq!(*changes.lock().unwrap(), vec!["Monday","Friday"]);
+            let version: (i32, String) = sqlx::query_as(
+                "SELECT revision,content FROM documents WHERE owner_agent_id=$1
+                  AND starts_with(creation_key,$2)",
+            ).bind(agent).bind(format!("work-file-create:v1:{agent}:{work}:"))
+                .fetch_one(pool).await.unwrap();
+            assert_eq!(version, (3, "<p>Thursday</p><p>Friday</p>".into()));
             assert_eq!(revision.as_deref(), Some("1"));
             let tasks: Vec<(String,i32)> = sqlx::query_as(
                 "SELECT title,lock_version::int FROM project_tasks WHERE project_id=$1")

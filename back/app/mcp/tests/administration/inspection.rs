@@ -173,12 +173,17 @@ pub(super) async fn run(
             assert_eq!(payload["llm_calls"].as_array().unwrap().len(), 1);
             assert_eq!(payload["llm_calls"][0]["id"], json!(id));
             assert!(!completed.to_string().contains(&lease.to_string()));
+            let replay = response(call(name, args.clone(), meta.clone()), StatusCode::OK).await;
+            assert_eq!(replay["result"]["structuredContent"], *payload, "{replay}");
             sqlx::query(
                 "UPDATE llm_calls SET conversation_round_id=NULL WHERE conversation_round_id=$1",
             )
             .bind(round)
             .execute(pool)
             .await?;
+            let denied = response(call(name, args, meta.clone()), StatusCode::OK).await;
+            assert_eq!(denied["result"]["isError"], true, "{denied}");
+            assert!(!denied.to_string().contains("private inspection response"));
             sqlx::query("DELETE FROM service_action_authorizations WHERE id=$1")
                 .bind(request)
                 .execute(pool)
@@ -202,8 +207,15 @@ pub(super) async fn run(
                 .bind(turn)
                 .execute(pool)
                 .await?;
+            let replay = response(call(name, args.clone(), meta.clone()), StatusCode::OK).await;
+            assert_eq!(replay["result"]["structuredContent"], *data, "{replay}");
+            sqlx::query("UPDATE voice_sessions SET deleted_at=now() WHERE id=$1")
+                .bind(voice)
+                .execute(pool)
+                .await?;
             let denied = response(call(name, args, meta.clone()), StatusCode::OK).await;
             assert_eq!(denied["result"]["isError"], true, "{denied}");
+            assert!(!denied.to_string().contains("Private voice objective"));
             sqlx::query("DELETE FROM service_action_authorizations WHERE id=$1")
                 .bind(request)
                 .execute(pool)
@@ -218,6 +230,13 @@ pub(super) async fn run(
         .unwrap();
         if name == "llm_calls" {
             assert_eq!(body, json!([id]));
+            // Another trace enters the same window. Approval only covered the original page.
+            sqlx::query("UPDATE public.llm_calls SET agent_id=$1 WHERE id=$2")
+                .bind(agent).bind(other).execute(pool).await?;
+            let replay = response(call(name, args.clone(), meta.clone()), StatusCode::OK).await;
+            assert_eq!(replay["result"]["structuredContent"], completed["result"]["structuredContent"], "{replay}");
+            sqlx::query("UPDATE public.llm_calls SET agent_id=$1 WHERE id=$2")
+                .bind(peer).bind(other).execute(pool).await?;
         } else {
             assert_eq!(body["response_text"], "private inspection response");
             assert_eq!(body["agent"]["id"], agent);

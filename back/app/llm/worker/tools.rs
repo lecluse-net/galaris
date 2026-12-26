@@ -171,11 +171,9 @@ fn advance_wire(wire: &ToolTurn, reads: &[Read]) -> Result<ToolTurn, InferenceEr
         .iter()
         .map(|read| {
             let call = &read.call;
-            let text = read
-                .content
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| read.content.to_string());
+            let schema = wire.definitions.iter().find(|(name, _, _)| name == &call.tool_name)
+                .map(|(_, _, schema)| schema);
+            let text = read.model_text(schema);
             (
                 call.tool_call_id.as_str(),
                 call.tool_name.as_str(),
@@ -240,6 +238,7 @@ impl Turn {
                 chain.sensitive.push(binding);
             }
         }
+        chain.wire.native_calls = true;
         chain.wire.definitions = definitions
             .iter()
             .map(|d| (d.name.clone(), d.description.clone(), d.schema.clone()))
@@ -387,16 +386,19 @@ impl Turn {
             if chain.journal.calls().len() >= self.allowance {
                 return Err(InferenceError::BudgetExhausted);
             }
+            let mut input = arguments.clone();
+            crate::app::mcp::arguments::normalize(&definition.schema, &mut input);
             let call = EffectCall {
                 operation_id: Uuid::new_v4(),
                 turn_id: call_id,
                 tool_call_id: id.into(),
                 tool_name: name.into(),
-                arguments: arguments.clone(),
+                arguments: input,
                 policy: definition.policy,
             };
             chain.journal.prepare(call.clone()).map_err(|_| invalid())?;
-            let binding = definition.for_call(&call.arguments).binding;
+            let mut binding = definition.for_call(&call.arguments).binding;
+            binding.bind_contact_account(tx, &call).await?;
             batch.queued.push_back((call, binding));
         }
         // Validate the entire assistant turn before admitting the first
@@ -432,6 +434,17 @@ impl Turn {
         work::inference::tool_effects::reserve(tx, claim, *lease_token, &call, &binding).await?;
         work::inference::tool_effects::finish(tx, claim, &call, &binding, &content).await?;
         chain.record(call, binding, Outcome::Rejected(content), None)?;
+        self.trace_tools(tx, &chain.reads[first..]).await?;
+        Ok(Progress::Continue(self.advance(tx, chain, first, key).await?))
+    }
+
+    async fn reject_preparation(
+        &self, tx: &mut Tx<'_>, key: &Encryption, mut chain: Chain,
+        call: EffectCall, binding: Binding, error: InferenceError,
+    ) -> Result<Progress, InferenceError> {
+        let first = chain.reads.len();
+        let outcome = Box::pin(native::reject_preparation(tx, &self.context, &binding, &call, error)).await?;
+        chain.record(call, binding, outcome, None)?;
         self.trace_tools(tx, &chain.reads[first..]).await?;
         Ok(Progress::Continue(self.advance(tx, chain, first, key).await?))
     }
@@ -562,7 +575,10 @@ impl Turn {
             chain.record(call,binding,outcome,None)?;
             self.trace_tools(tx,&chain.reads[batch.first..]).await?;
             let next=self.advance(tx,chain,batch.first,key).await?;
-            return Ok(Progress::File(next,Box::new(pending)));
+            return Ok(match pending {
+                Some(file) => Progress::File(next, Box::new(file)),
+                None => Progress::Continue(next),
+            });
         }
         if single == Some(Single::Probe)
             || (single == Some(Single::Console)
@@ -584,7 +600,8 @@ impl Turn {
         }
         if single == Some(Single::Summary) {
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
-            return Box::pin(summary::prepare(tx,store,inference,self,chain,call,binding)).await;
+            let key = encryption.ok_or(InferenceError::Forbidden)?;
+            return Box::pin(summary::prepare(tx,store,inference,self,chain,call,binding,key)).await;
         }
         if single == Some(Single::Delegate) {
             if chain.reads.iter().filter(|r| !r.rejected_batch()).any(|receipt| {
@@ -605,7 +622,7 @@ impl Turn {
                         if claim.driver == work::inference::WorkDriver::ClaudeEmbedded) => {
                     // The launcher rolled back its savepoint. No child was started.
                     return self.reject_local(tx, key, chain, call, binding,
-                        "No child Work was started. Check the target against agent_list and provide a non-empty objective. Do not repeat this request."
+                        "No child Work was started. Check the intended agent_id against agent_list and supply a non-empty label and objective. Do not repeat this request."
                     ).await;
                 }
                 result => result?,
@@ -643,11 +660,18 @@ impl Turn {
         }
         while let Some((call, mut binding)) = batch.queued.pop_front() {
             if matches!(call.tool_name.as_str(),"mail_process"|"mail_reply"|"mail_forward"|"mail_send"|"mail_set_flags"|"mail_move"|"mail_trash"){
-                if Box::pin(native::prepare_mail_processing(tx,&self.context,&mut binding,&call,key)).await?{
-                    if batch.first!=chain.reads.len() || !batch.queued.is_empty(){
-                        return Err(InferenceError::InvalidRequest("Change Mail in a separate turn."));
+                match Box::pin(native::prepare_mail_processing(tx,&self.context,&mut binding,&call,key)).await? {
+                    native::MailDispatch::Rejected(outcome) => {
+                        chain.record(call, binding, outcome, None)?;
+                        continue;
                     }
-                    return Box::pin(mail::prepare(tx,self,chain,call,binding,key)).await;
+                    native::MailDispatch::Remote => {
+                        if batch.first!=chain.reads.len() || !batch.queued.is_empty(){
+                            return Err(InferenceError::InvalidRequest("Change Mail in a separate turn."));
+                        }
+                        return Box::pin(mail::prepare(tx,self,chain,call,binding,key)).await;
+                    }
+                    native::MailDispatch::Local => {}
                 }
             }
             let outcome = match (&self.context, call.tool_name.as_str()) {
@@ -798,9 +822,10 @@ impl Chain {
         outcome: Outcome,
         approval: Option<Uuid>,
     ) -> Result<(), InferenceError> {
-        let (content, rejected) = match outcome {
-            Outcome::Completed(value) => (value, false),
-            Outcome::Rejected(value) => (value, true),
+        let (content, rejected, observed_references) = match outcome {
+            Outcome::Completed(value) => (value, false, None),
+            Outcome::Observed(value, references) => (value, false, Some(references)),
+            Outcome::Rejected(value) => (value, true, None),
             Outcome::ApprovalRequired(_) => return Err(InferenceError::Forbidden),
         };
         let bytes = serde_json::to_vec(&content).map_err(|_| InferenceError::Storage)?;
@@ -830,6 +855,7 @@ impl Chain {
         }
         self.reads.push(Read {
             catalogue_change: None,
+            observed_references,
             memory_query: None,
             attachment: None,
             call,

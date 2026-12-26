@@ -25,7 +25,13 @@ pub(super) async fn prepare(
     let Context::Work { claim, lease_token } = &turn.context else {
         return Err(DENIED);
     };
-    let plan = native::mail_plan(tx, &turn.context, &binding, &call, key).await?;
+    let plan = match Box::pin(native::mail_plan(tx, &turn.context, &binding, &call, key)).await {
+        Ok(plan) => plan,
+        Err(error) if call.policy == EffectPolicy::Read => {
+            return turn.reject_preparation(tx, key, chain, call, binding, error).await;
+        }
+        Err(error) => return Err(error),
+    };
     if call.policy == EffectPolicy::NonIdempotent {
         if plan.pending() {
             return Err(DENIED);

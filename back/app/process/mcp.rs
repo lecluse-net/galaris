@@ -3,6 +3,8 @@
 pub(crate) mod change;
 pub(crate) mod activity;
 pub(crate) mod pending;
+mod observations;
+pub(crate) use observations::authorize_observation;
 pub(crate) mod preparation;
 pub(crate) mod reply;
 use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
@@ -55,43 +57,12 @@ pub(crate) async fn read(
     args: &Map<String, Value>,
     approved_connection: Option<i32>,
 ) -> Result<Value, InferenceError> {
-    read_at(tx, agent, op, args, approved_connection, Utc::now()).await
+    read_observed(tx, agent, op, args, approved_connection).await.map(|(value, _)| value)
 }
 
-/// A running node's duration changes with the wall clock. Recheck the
-/// original observation at its own clock against current grants and rows.
-pub(crate) async fn verify_metrics(
-    tx: &mut Tx<'_>,
-    agent: i32,
-    args: &Map<String, Value>,
-    result: &Value,
-    approved_connection: Option<i32>,
-) -> Result<(), InferenceError> {
-    let instant = result["calculated_at"]
-        .as_str()
-        .ok_or(DENIED)?
-        .parse::<DateTime<Utc>>()
-        .map_err(|_| DENIED)?;
-    if read_at(tx, agent, Op::Metrics, args, approved_connection, instant).await? != *result {
-        return Err(DENIED);
-    }
-    Ok(())
-}
-async fn read_at(
-    tx: &mut Tx<'_>,
-    agent: i32,
-    op: Op,
-    args: &Map<String, Value>,
-    approved_connection: Option<i32>,
-    instant: DateTime<Utc>,
-) -> Result<Value, InferenceError> {
-    let data = Value::Object(args.clone());
-    if !jsonschema::validator_for(&schema(op))
-        .map_err(|_| InferenceError::Storage)?
-        .is_valid(&data)
-    {
-        return Err(INVALID);
-    }
+async fn access(
+    tx: &mut Tx<'_>, agent: i32, op: Op, approved_connection: Option<i32>,
+) -> Result<(bool, Option<Vec<i32>>), InferenceError> {
     let mut approval = crate::app::services::native_capabilities::ConversationApproval {
         available: approved_connection.is_some(), required: false,
     };
@@ -103,6 +74,21 @@ async fn read_at(
         "personal" => Some(vec![agent]),
         _ => Some(vec![]),
     };
+    Ok((level == "personal", ids))
+}
+
+pub(crate) async fn read_observed(
+    tx: &mut Tx<'_>, agent: i32, op: Op, args: &Map<String, Value>, approved_connection: Option<i32>,
+) -> Result<(Value, Option<Vec<uuid::Uuid>>), InferenceError> {
+    let data = Value::Object(args.clone());
+    if !jsonschema::validator_for(&schema(op))
+        .map_err(|_| InferenceError::Storage)?
+        .is_valid(&data)
+    {
+        return Err(INVALID);
+    }
+    let (personal, ids) = access(tx, agent, op, approved_connection).await?;
+    let mut observed = None;
     let value=match op{
         Op::Engines => json!(crate::app::services::management_read::references_in(
             &mut **tx, super::engine_services::ENGINES,
@@ -125,18 +111,22 @@ async fn read_at(
         Op::RunList|Op::RunGet=>{
             let selected=if data["agent_id"].is_null(){None}else{Some(integer(&data["agent_id"])?)};
             let id=if op==Op::RunGet{Some(run_id(&data["run_id"])?)}else{None};
-            super::run_router::catalogue::query(tx,agent,level=="personal",ids,selected,id,&data).await?
+            super::run_router::catalogue::query(tx,agent,personal,ids,selected,id,&data).await?
         },
         Op::Validate=>super::bpmn_linear_compiler::validation::validate(&data).ok_or(INVALID)?,
-        Op::Metrics=>metrics(tx,agent,&data,if level=="personal"{Some(vec![])}else{ids},instant).await?,
-        Op::Occurrence=>occurrence(tx,agent,&data,if level=="personal"{Some(vec![])}else{ids}).await?,
-        Op::Children=>children(tx,agent,&data,if level=="personal"{Some(vec![])}else{ids}).await?,
+        Op::Metrics=>{
+            let (page, runs) = metrics(tx,agent,&data,if personal{Some(vec![])}else{ids},Utc::now()).await?;
+            observed = Some(runs);
+            page
+        },
+        Op::Occurrence=>occurrence(tx,agent,&data,if personal{Some(vec![])}else{ids}).await?,
+        Op::Children=>children(tx,agent,&data,if personal{Some(vec![])}else{ids}).await?,
         Op::History=>history(tx,agent,&data,ids).await?,
     };
     if value.to_string().len() > 1_000_000 {
         return Err(INVALID);
     }
-    Ok(value)
+    Ok((value, observed))
 }
 async fn history(
     tx: &mut Tx<'_>,
@@ -285,7 +275,7 @@ async fn metrics(
     args: &Value,
     delegated: Option<Vec<i32>>,
     instant: DateTime<Utc>,
-) -> Result<Value, InferenceError> {
+) -> Result<(Value, Vec<uuid::Uuid>), InferenceError> {
     let id = run_id(&args["run_id"])?;
     let query = include_str!("mcp/metrics.sql")
         .replace(
@@ -294,7 +284,7 @@ async fn metrics(
         )
         .replace("/* sharing */", SHARE_CONFIG)
         .replace("/* native ACL */", NATIVE_ACL);
-    let mut result: Value = sqlx::query_scalar(&query)
+    let (mut result, runs): (Value, Vec<uuid::Uuid>) = sqlx::query_as(&query)
         .bind(id)
         .bind(None::<i32>)
         .bind(false)
@@ -307,7 +297,7 @@ async fn metrics(
         .map_err(storage)?
         .ok_or(DENIED)?;
     result["calculated_at"] = json!(instant.to_rfc3339_opts(chrono::SecondsFormat::Micros, false));
-    Ok(result)
+    Ok((result, runs))
 }
 
 /// Prefer live runs over a new launch. The query never projects variables,

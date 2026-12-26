@@ -105,6 +105,7 @@ async fn postgres_work_portrait_approval_binds_caller_and_charges_one_attempt()
         .into_iter()
         .find(|def| def.name == name)
         .expect("enabled portrait profile");
+    fixture.check_catalogue_locks(&pool, &mut tx, &key).await?;
     let binding = &definition.binding;
     let call = EffectCall {
         operation_id: Uuid::new_v4(),

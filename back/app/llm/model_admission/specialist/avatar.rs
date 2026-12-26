@@ -92,7 +92,7 @@ pub(crate) async fn select_default_in(
     encryption: Option<&Encryption>,
     requester: i32,
 ) -> Result<AvatarModel, AdmissionError> {
-    select_in(tx, encryption, requester, None, None).await
+    select_in(tx, encryption, requester, None, None, Selection::Execution).await
 }
 
 pub(crate) async fn select_delegated_in(
@@ -100,12 +100,38 @@ pub(crate) async fn select_delegated_in(
     key: &Encryption,
     agent: i32,
 ) -> Result<AvatarModel, AdmissionError> {
+    delegated(tx, key, agent, Selection::Execution).await
+}
+
+enum Selection {
+    Catalogue,
+    Execution,
+}
+
+/// Only the provider code may leave this non-reserving lookup. A catalogue
+/// recheck can run while holding the user's budget lock. Taking a provider
+/// reservation here would invert the order of every real image admission.
+pub(crate) async fn catalogue_provider(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &Encryption,
+    agent: i32,
+) -> Result<String, AdmissionError> {
+    let selected = delegated(tx, key, agent, Selection::Catalogue).await?;
+    Ok(selected.model.binding.provider_code)
+}
+
+async fn delegated(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &Encryption,
+    agent: i32,
+    selection: Selection,
+) -> Result<AvatarModel, AdmissionError> {
     let (owner, profile) = crate::app::agent::lock_active_profile(tx, agent)
         .await?
         .ok_or(AdmissionError::Inference(
         crate::app::harness::contracts::InferenceError::Forbidden,
     ))?;
-    select_in(tx, Some(key), owner, Some(agent), profile).await
+    select_in(tx, Some(key), owner, Some(agent), profile, selection).await
 }
 
 async fn select_in(
@@ -114,6 +140,7 @@ async fn select_in(
     requester: i32,
     delegated_agent: Option<i32>,
     profile: Option<i32>,
+    selection: Selection,
 ) -> Result<AvatarModel, AdmissionError> {
     let profile = match profile {
         Some(id) => id,
@@ -130,7 +157,11 @@ async fn select_in(
     .await?
     .flatten()
     .ok_or(MISSING)?;
-    let selected: Selected = sqlx::query_as(
+    let lock = match selection {
+        Selection::Catalogue => "",
+        Selection::Execution => " FOR NO KEY UPDATE OF p,m",
+    };
+    let selected: Selected = sqlx::query_as(&format!(
         "SELECT m.id AS llm_id,m.llm_name AS model_name,m.code AS model_code,p.id AS provider_id,p.name AS provider_name,
          p.catalog_code,p.provider_type,p.base_url,p.api_key,NULLIF(p.oauth_credentials,'') IS NOT NULL AS has_oauth,
          p.user_id AS owner_id,p.subscription_acknowledged,m.is_subscription AS subscription,
@@ -140,9 +171,8 @@ async fn select_in(
          COALESCE(p.max_concurrent_calls,CASE WHEN p.catalog_code IS NULL THEN 1 ELSE 10 END) AS provider_limit
          FROM public.llms m JOIN public.llm_providers p ON p.id=m.llm_provider_id
          WHERE m.id=$1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
-           AND m.input_text AND m.output_image
-         FOR NO KEY UPDATE OF p,m",
-    )
+           AND m.input_text AND m.output_image{lock}"
+    ))
     .bind(llm_id)
     .fetch_optional(&mut **tx)
     .await?

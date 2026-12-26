@@ -302,6 +302,30 @@ pub(super) async fn lock_trigger_event(
         .ok_or_else(|| missing("Calendar execution not found"))
 }
 
+/// Check a sealed detail or action list without reading the event payload,
+/// decrypting instructions or expanding the current recurrence.
+pub(super) async fn observed_event(
+    db: &mut PgConnection,
+    calendar: i32,
+    uid: &str,
+    actions: Option<&[Uuid]>,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let Some(event) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM public.calendar_events WHERE calendar_id=$1 AND uid=$2
+           AND (NOT $3 OR deleted_at IS NULL) FOR SHARE",
+    ).bind(calendar).bind(uid).bind(actions.is_some())
+        .fetch_optional(&mut *db).await?
+    else { return Ok(None) };
+    if let Some(ids) = actions {
+        let visible = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM public.calendar_actions
+             WHERE event_id=$1 AND id=ANY($2) AND deleted_at IS NULL ORDER BY id FOR SHARE",
+        ).bind(event).bind(ids).fetch_all(db).await?;
+        if visible.len() != ids.len() { return Ok(None); }
+    }
+    Ok(Some(event))
+}
+
 pub(super) async fn by_uid(
     db: &mut PgConnection,
     calendar: i32,

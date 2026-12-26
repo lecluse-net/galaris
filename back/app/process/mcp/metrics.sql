@@ -79,6 +79,7 @@ SELECT jsonb_build_object(
       'node_key',n.node_key,'direct',coalesce(own.receipt,e.value),'inclusive',coalesce(incl.receipt,e.value),
       'duration_seconds',CASE WHEN n.duration IS NOT NULL THEN greatest(0,n.duration) END))
       FROM nodes n LEFT JOIN totals own ON own.kind='own' AND own.entry=n.id::text
-      LEFT JOIN totals incl ON incl.kind='all' AND incl.entry=n.id::text),'{}'::jsonb))
+      LEFT JOIN totals incl ON incl.kind='all' AND incl.entry=n.id::text),'{}'::jsonb)),
+  ARRAY(SELECT id FROM visible ORDER BY id)
 FROM empty_summary e
 WHERE EXISTS(SELECT FROM visible WHERE id=$1)

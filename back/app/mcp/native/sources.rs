@@ -79,6 +79,35 @@ impl Read {
         Ok(accounts)
     }
 
+    pub(super) async fn authorize_packaged(
+        self, tx: &mut Tx<'_>, agent: i32, requester: Option<i32>,
+        args: &Map<String, Value>, result: &Value,
+    ) -> Result<(), InferenceError> {
+        // Per-resource entitlements were handled by verify_files. Here
+        // only packaged content, collection descriptors and refusals remain.
+        if let Some(uri) = args.get("uri").and_then(Value::as_str) {
+            #[cfg(target_os = "linux")]
+            if uri == "file://" && self.name() == "file_info" {
+                return crate::app::file_share::managed::allowed(
+                    tx, agent, requester.ok_or(InferenceError::Forbidden)?, false,
+                ).await?.then_some(()).ok_or(InferenceError::Forbidden);
+            }
+            if super::super::file_directory::handles(uri)
+                || ["file://", "memory://", "document://", "data://"].iter().any(|prefix| uri.starts_with(prefix))
+            {
+                return result.as_str().is_some_and(|text| !text.starts_with('{'))
+                    .then_some(()).ok_or(InferenceError::Forbidden);
+            }
+        }
+        match self {
+            Self::Documentation(op) => op.admit(tx, agent).await.map(drop).map_err(|error| match error {
+                documentation::Error::Denied => InferenceError::Forbidden,
+                _ => InferenceError::Storage,
+            }),
+            Self::Navigation(tool) => navigation::authorize(tx, agent, tool).await.map(drop),
+        }
+    }
+
     pub(super) async fn call(
         self,
         tx: &mut Tx<'_>,

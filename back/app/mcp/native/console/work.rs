@@ -15,7 +15,7 @@ mod decision;
 mod dispatch;
 pub(crate) use decision::CatalogueChange;
 mod journal;
-pub(crate) use journal::{attest, complete};
+pub(crate) use journal::{attest, complete, proposal_arguments};
 const STORAGE: InferenceError = InferenceError::Storage;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -71,7 +71,11 @@ impl WorkTool {
         match self {
             Self::Native(_) => args.is_object(),
             Self::Status => args.as_object().is_some_and(Map::is_empty),
-            Self::Command(op) => CommandRequest::parse(*op, args).is_ok(),
+            Self::Command(op) => {
+                let Some(mut args) = args.as_object().cloned() else { return false };
+                crate::app::mcp::arguments::normalize(&op.schema(), &mut args);
+                CommandRequest::parse(*op, &Value::Object(args)).is_ok()
+            }
         }
     }
 }
@@ -151,8 +155,9 @@ impl Grant {
                 entry.schema["properties"][field] = json!({"type":"string","anyOf":[{"format":"date"},{"format":"date-time"}]});
             }
         }
-        for entry in entries.iter_mut().filter(|entry| !entry.binding.ask) {
-            refine_input(&entry.name, &mut entry.schema);
+        if let Some(entry) = entries.iter_mut().find(|e| e.name == "file_list" && !e.binding.ask) {
+            entry.schema["properties"]["uri"]["default"] = json!("galaris://");
+            entry.schema["properties"]["uri"]["description"] = json!("Omit for Galaris collections. To continue a page, reuse its exact uri and cursor.");
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         if entries.windows(2).any(|pair| pair[0].name == pair[1].name) {
@@ -279,111 +284,8 @@ impl Grant {
 // Render the same advice on dispatch, history checks and resume. Preserve
 // the sealed domain result, and never echo untrusted argument names or values.
 pub(crate) fn text(receipt: &ToolReceipt, entries: &[Definition]) -> String {
-    let content = &receipt.content;
-    let call = &receipt.call;
-    if receipt.rejected && call.tool_name == "file_create"
-        && call.arguments.get("path").is_some_and(|path| path == "file://")
-        && approval::is_invalid_message(&receipt.binding, content.as_str().unwrap_or_default())
-    {
-        return "Use file:// with a separate filename and nonempty UTF-8 text up to 2 MB. Omit document_format. Private files are immutable.".into();
-    }
-    if receipt.rejected && content == PROJECT_REJECTED && call.tool_name == "project_create"
-        && !["project_id", "parent_id"].iter().any(|key| call.arguments.get(*key).is_some_and(|v| !v.is_null()))
-    {
-        return "Choose a writable project from project_catalog. Supply title and project_id, or title and a parent_id in that project.".into();
-    }
-    if receipt.rejected && matches!(content.as_str(), Some(
-        INVALID_TOOL_ARGUMENTS | "Invalid directory arguments." | "Invalid Document request." | "Invalid tool arguments."
-    ))
-        && let Some(entry) = entries.iter().find(|e| e.name == call.tool_name)
-    {
-        return argument_hint(&entry.name, &entry.schema, &call.arguments);
-    }
-    content
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| content.to_string())
-}
-
-fn refine_input(name: &str, schema: &mut Value) {
-    match name {
-        "contact_create" => {
-            // Keep the separate CardDAV branch and its exact account requirements.
-            if let Some(local) = schema["anyOf"].as_array_mut().and_then(|branches|
-                branches.iter_mut().find(|branch| branch["required"] == json!(["display_name"]))
-            ) {
-                local["anyOf"] = json!([
-                    {"required":["email"],"properties":{"email":{"type":"string","minLength":1}}},
-                    {"required":["coordinates"],"properties":{"coordinates":{"type":"object","anyOf":[
-                        {"required":["phone_numbers"],"properties":{"phone_numbers":{"type":"array","minItems":1}}},
-                        {"required":["postal_addresses"],"properties":{"postal_addresses":{"type":"array","minItems":1}}}
-                    ]}}}
-                ]);
-            }
-        }
-        "project_create" => {
-            schema["anyOf"] = json!([
-                {"required":["project_id"],"properties":{"project_id":{"type":"integer"}}},
-                {"required":["parent_id"],"properties":{"parent_id":{"type":"integer"}}}
-            ]);
-        }
-        "calendar_create_event" => {
-            schema["properties"]["calendar_id"]["description"] =
-                json!("Use the exact ID of a writable calendar from calendar_list for the intended account. Never guess an ID.");
-        }
-        "file_list" => {
-            schema["properties"]["uri"]["default"] = json!("galaris://");
-            schema["properties"]["uri"]["description"] = json!("Omit for Galaris collections. To continue a page, reuse its exact uri and cursor.");
-        }
-        _ => {}
-    }
-}
-
-fn argument_hint(name: &str, schema: &Value, arguments: &Map<String, Value>) -> String {
-    if name == "contact_create" {
-        if arguments.contains_key("service_code") {
-            return "For CardDAV use the authorized service_code and address_book_connection_id, the provider contact_id and a complete vcard. Do not switch accounts.".into();
-        }
-        return "Use display_name and at least one known email, coordinates.phone_numbers (objects with number) or coordinates.postal_addresses. Never invent contact details. If none are available, ask for one.".into();
-    }
-    if name == "calendar_create_event" {
-        return "Check calendar_list for the intended writable calendar_id on the same account. Supply summary, start and end in ISO 8601, with end after start. Do not guess IDs or switch calendars.".into();
-    }
-    if name == "file_list" {
-        return "Supply uri with an authorized collection from file_schemes, such as galaris://work/ when available. Do not use a local path.".into();
-    }
-    if name == "file_search" {
-        return "Use file:// or document://folders/ for a name, a returned Document folder for text, or the exact URI of a private text file for passages. Continue with the same uri, query and cursor.".into();
-    }
-    if name.starts_with("file_") && name != "file_create" && name != "file_schemes" {
-        let field = if matches!(name, "file_copy" | "file_move" | "file_to_pdf") { "source" } else { "uri" };
-        return format!("{name} needs an exact authorized {field} from File Sharing. Reuse the returned URI unchanged, never a filename or guessed URL. Check provider capabilities in file_schemes.");
-    }
-    if name.starts_with("service_") && arguments.contains_key("expected_version") {
-        return format!("{name} rejected the request. Use the exact service_code and expected_version from a fresh authorized listing. Check the target account and required fields before retrying.");
-    }
-    if name == "llm_calls" {
-        return "Use date_debut and date_fin in chronological order, as YYYY-MM-DD (UTC) or timestamps with offsets. Omit limit or use 1 to 100.".into();
-    }
-    if name == caps::PEER_MESSAGE.name {
-        return "Use only an authorized recipient from the tool schema. For a peer, use agent:<ID> from agent_list with wait_for_reply=true. Never substitute a different recipient.".into();
-    }
-    if name == "work_get" {
-        return "Use {} for this Work or pass only work_id with an exact visible galaris://work/<uuid> URI.".into();
-    }
-    let missing = schema["required"].as_array().into_iter().flatten()
-        .filter_map(Value::as_str).filter(|key| !arguments.contains_key(*key))
-        .take(8).collect::<Vec<_>>();
-    if !missing.is_empty() {
-        return format!("{name} needs these missing fields: {}. Supply them before retrying.", missing.join(", "));
-    }
-    if let Some(fields) = schema["properties"].as_object()
-        && schema["additionalProperties"] == false
-        && arguments.keys().any(|key| !fields.contains_key(key))
-    {
-        return format!("{name} received an unknown field. Remove fields outside its input schema and omit unused options.");
-    }
-    format!("{name} rejected the arguments. Check types, allowed values and resource references. Omit unused options and do not repeat the same call.")
+    let schema = entries.iter().find(|entry| entry.name == receipt.call.tool_name).map(|d| &d.schema);
+    receipt.model_text(schema)
 }
 
 // Keep the signed provider arguments intact. The query and its replay use
@@ -569,9 +471,8 @@ pub(in crate::app::mcp::native) async fn verify_status(
 }
 
 #[test]
-fn claude_creation_inputs_keep_alternatives_and_reject_missing_destinations() {
-    let mut schema = contact::schema(contact::Tool::Create);
-    refine_input("contact_create", &mut schema);
+fn creation_inputs_keep_alternatives_and_reject_missing_destinations() {
+    let schema = contact::schema(contact::Tool::Create);
     let validator = jsonschema::validator_for(&schema).unwrap();
     assert!(!validator.is_valid(&json!({"display_name":"Example"})));
     assert!(!validator.is_valid(&json!({"display_name":"Example","coordinates":{"phone_numbers":[]}})));
@@ -581,8 +482,7 @@ fn claude_creation_inputs_keep_alternatives_and_reject_missing_destinations() {
     assert!(validator.is_valid(&json!({"service_code":"synthetic","address_book_connection_id":1,
         "contact_id":"provider-locator","vcard":"BEGIN:VCARD\nEND:VCARD"})));
     let tool = caps::PROJECT.iter().find(|t| t.name == "project_create").unwrap();
-    let mut schema = project::managed_definition(tool)["inputSchema"].take();
-    refine_input(tool.name, &mut schema);
+    let schema = project::managed_definition(tool)["inputSchema"].take();
     let validator = jsonschema::validator_for(&schema).unwrap();
     assert!(!validator.is_valid(&json!({"title":"Example","project_id":null})));
     assert!(validator.is_valid(&json!({"title":"Example","project_id":1})));

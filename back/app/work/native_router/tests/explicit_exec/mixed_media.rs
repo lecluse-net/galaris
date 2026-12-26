@@ -275,6 +275,9 @@ pub(super) async fn journey(
         )
         .await;
         let work: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
+        // This provider emits a Rig batch in a single OpenAI response. New
+        // Works use the SDK, which dispatches one physical callback at a time.
+        native_text::historical::forced(pool, work).await;
         response(
             client.post(format!("{base}/{work}/run")).bearer_auth(token),
             StatusCode::OK,

@@ -56,6 +56,19 @@ pub(crate) async fn matching(
     rows(tx, agent, None, query, offset, limit).await
 }
 
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, ids: &[Uuid],
+) -> Result<(), InferenceError> {
+    let rows = sqlx::query_scalar::<_, Uuid>(concat!(
+        include_str!("resource_scope.sql"),
+        " SELECT t.id FROM account CROSS JOIN public.topics t
+          WHERE t.id=ANY($2) AND t.deleted_at IS NULL ORDER BY t.id FOR SHARE OF t"
+    ))
+    .bind(agent).bind(ids)
+    .fetch_all(&mut **tx).await.map_err(|_| InferenceError::Storage)?;
+    (rows.len() == ids.len()).then_some(()).ok_or(InferenceError::Forbidden)
+}
+
 async fn rows(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -66,22 +79,15 @@ async fn rows(
 ) -> Result<Vec<Value>, InferenceError> {
     // Hold one live account through the caller's transaction. Lack of access
     // produces an empty directory and does not reveal whether a given ID exists.
-    let topics = sqlx::query_as::<_, Topic>(
-        "WITH account AS MATERIALIZED (
-            SELECT c.id FROM public.connections c
-            JOIN public.services s ON s.id=c.service_id AND s.code='topic'
-            JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-            JOIN public.users u ON u.id=a.user_id AND u.is_active AND NOT u.invitation_pending
-            WHERE c.agent_id=$1 AND c.active
-            ORDER BY c.id LIMIT 1 FOR SHARE OF a,u,c,s
-         )
+    let topics = sqlx::query_as::<_, Topic>(concat!(
+        include_str!("resource_scope.sql"), "
          SELECT t.id,t.revision,t.title,t.description,t.keywords,t.memory_item_id,t.created_at,t.updated_at
          FROM account CROSS JOIN public.topics t
          WHERE t.deleted_at IS NULL AND ($2::uuid IS NULL OR t.id=$2)
            AND ($3::text='' OR strpos(lower(t.title),lower($3))>0
                 OR strpos(lower(t.description),lower($3))>0)
          ORDER BY t.title,t.id OFFSET $4 LIMIT $5 FOR SHARE OF t",
-    )
+    ))
     .bind(agent)
     .bind(id)
     .bind(query)

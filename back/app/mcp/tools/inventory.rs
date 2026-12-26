@@ -29,8 +29,8 @@ pub(in crate::app::mcp) async fn present(
     key: Option<&Encryption>,
     external: &[(i32, Value)],
 ) -> Result<Value, ApiError> {
-    let Some(mut args) = call_arguments(params) else {
-        return Ok(invalid_arguments(&definition()["inputSchema"]));
+    let Some(mut args) = call_arguments(params, &definition()["inputSchema"]) else {
+        return Ok(invalid_call(&definition()["inputSchema"], params));
     };
     let warning = remove_extra_arguments(
         &mut args,

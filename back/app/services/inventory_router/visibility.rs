@@ -106,7 +106,7 @@ impl Visibility {
             && let Some(key) = state.encryption.as_deref()
         {
             let mut probe = tx.begin().await?;
-            let result = specialist::avatar::select_delegated_in(&mut probe, key, agent).await;
+            let result = specialist::avatar::catalogue_provider(&mut probe, key, agent).await;
             probe.rollback().await?;
             profile.avatar = configured(result)?.is_some();
         }

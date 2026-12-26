@@ -1,5 +1,5 @@
 //! Agent-facing run observations never refresh an engine or start a worker.
-use super::super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
+use super::super::run_access::{LOCKED_NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::app::harness::contracts::InferenceError;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -16,7 +16,6 @@ fn storage(_: sqlx::Error) -> InferenceError {
 
 #[derive(sqlx::FromRow)]
 struct Entry {
-    process_id: i32,
     engine_code: String,
     summary: Value,
 }
@@ -27,6 +26,31 @@ fn protect_text(row: &mut Value, fields: &[&str]) {
             row[field] = json!(super::safe(text));
         }
     }
+}
+
+fn run_scope() -> String {
+    format!("FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
+         {SHARE_CONFIG}
+         WHERE r.deleted_at IS NULL AND d.deleted_at IS NULL
+           AND NOT starts_with(d.engine_process_id,'agent_admin:')
+           AND ($6::int[] IS NULL OR r.launcher_agent_id=ANY($6)
+             OR CASE WHEN r.engine_code='galaris' THEN d.code IS NOT NULL AND {LOCKED_NATIVE_ACL}
+                     ELSE r.launcher_agent_id=$4 END)")
+}
+
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, ids: &[Uuid], native: bool,
+) -> Result<()> {
+    let delegated = super::delegation(tx, agent).await?;
+    let scope = run_scope();
+    let sql = format!("{PRINCIPALS}
+        SELECT r.id {scope} AND r.id=ANY($1) AND (NOT $7 OR r.engine_code='galaris')
+        ORDER BY r.id FOR SHARE OF r,d");
+    let rows = sqlx::query_scalar::<_, Uuid>(&sql)
+        .bind(ids).bind(None::<i32>).bind(false).bind(agent)
+        .bind(false).bind(delegated).bind(native)
+        .fetch_all(&mut **tx).await.map_err(storage)?;
+    (rows.len() == ids.len()).then_some(()).ok_or(InferenceError::Forbidden)
 }
 
 async fn visible(
@@ -40,52 +64,24 @@ async fn visible(
     // Personal launch is sufficient only for external runs. A native run
     // inherits the current definition's sharing policy, even for its launcher.
     let delegated = super::delegation(tx, agent).await?;
+    let scope = run_scope();
     let sql = format!(
         "{PRINCIPALS}
-         SELECT r.process_id,r.engine_code,jsonb_build_object(
+         SELECT r.engine_code,jsonb_build_object(
             'id',r.id,'label',d.label,'status',r.status,'created_at',r.created_at,
             'workflow_id',d.engine_process_id,'resource_uri','galaris://processes/runs/'||r.id
          ) AS summary
-         FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
-         {SHARE_CONFIG}
-         WHERE r.deleted_at IS NULL AND d.deleted_at IS NULL
-           AND NOT starts_with(d.engine_process_id,'agent_admin:')
-           AND ($1::uuid IS NULL OR r.id=$1)
-           AND ($6::int[] IS NULL OR r.launcher_agent_id=ANY($6)
-             OR CASE WHEN r.engine_code='galaris' THEN d.code IS NOT NULL AND {NATIVE_ACL}
-                     ELSE r.launcher_agent_id=$4 END)
+         {scope} AND ($1::uuid IS NULL OR r.id=$1)
            AND ($7='' OR strpos(lower(d.label),lower($7))>0
               OR strpos(lower(d.engine_process_id),lower($7))>0
               OR strpos(lower(r.status),lower($7))>0 OR strpos(r.id::text,lower($7))>0)
          ORDER BY r.created_at DESC,r.id OFFSET $8 LIMIT $9 FOR SHARE OF r,d"
     );
-    let read = || {
-        sqlx::query_as::<_, Entry>(&sql)
-            .bind(id)
-            .bind(None::<i32>)
-            .bind(false)
-            .bind(agent)
-            .bind(false)
-            .bind(delegated.as_deref())
-            .bind(query)
-            .bind(offset.max(0))
-            .bind(limit.clamp(1, 501))
-    };
-    let mut rows = read().fetch_all(&mut **tx).await.map_err(storage)?;
-    let definitions: Vec<i32> = rows.iter()
-        .filter(|row| row.engine_code == "galaris")
-        .map(|row| row.process_id)
-        .collect();
-    // A grant can change between selecting the page and locking its evidence.
-    // Recheck the selection after acquiring those locks, including page order.
-    if !definitions.is_empty() {
-        super::lock_sharing(tx, agent, &definitions).await?;
-        let current = read().fetch_all(&mut **tx).await.map_err(storage)?;
-        if rows.iter().map(|r| &r.summary["id"]).ne(current.iter().map(|r| &r.summary["id"])) {
-            return Err(InferenceError::Forbidden);
-        }
-        rows = current;
-    }
+    let mut rows = sqlx::query_as::<_, Entry>(&sql)
+        .bind(id).bind(None::<i32>).bind(false).bind(agent)
+        .bind(false).bind(delegated).bind(query)
+        .bind(offset.max(0)).bind(limit.clamp(1, 501))
+        .fetch_all(&mut **tx).await.map_err(storage)?;
     for row in &mut rows {
         protect_text(&mut row.summary, &["label", "workflow_id", "status"]);
     }
@@ -115,10 +111,7 @@ async fn entry(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<Entry> {
 
 /// Data, attachments and provenance are native resources only.
 pub(super) async fn authorize(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<()> {
-    if entry(tx, agent, id).await?.engine_code != "galaris" {
-        return Err(InferenceError::Forbidden);
-    }
-    Ok(())
+    authorize_observation(tx, agent, &[id], true).await
 }
 
 pub(crate) async fn data(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<(Value, i32)> {

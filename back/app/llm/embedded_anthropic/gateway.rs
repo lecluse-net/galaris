@@ -882,6 +882,7 @@ impl PendingCall {
                         call.id(),
                         submission_id,
                         messages,
+                        declarations,
                     )
                     .await?;
                 }

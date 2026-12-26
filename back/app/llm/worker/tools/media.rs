@@ -36,10 +36,12 @@ pub(super) async fn prepare(
             tx, &turn.context, &binding, &call,
         )).await?)
     } else {
-        Operation::Read(Box::pin(native::media::prepare(
-            tx, &turn.context, &binding, &call, key,
-        )).await?)
+        match Box::pin(native::media::prepare(tx, &turn.context, &binding, &call, key)).await {
+            Ok(plan) => Operation::Read(plan),
+            Err(error) => return turn.reject_preparation(tx, key, chain, call, binding, error).await,
+        }
     };
+    tool_effects::reserve(tx, claim, *lease_token, &call, &binding).await?;
     let turn = Turn {
         history: turn.history.clone(),
         allowance: turn.allowance,

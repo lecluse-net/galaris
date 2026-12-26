@@ -204,6 +204,20 @@ pub(crate) async fn avatar(
     Ok((media, extension, bytes))
 }
 
+pub(crate) async fn authorize_observation(
+    tx: &mut Transaction<'_, Postgres>, actor: i32, ids: &[i32], avatar: bool,
+) -> Result<(), InferenceError> {
+    let rows = sqlx::query_scalar::<_, i32>(
+        "SELECT a.id FROM public.agents a
+         JOIN public.agents actor ON actor.id=$1 AND actor.deleted_at IS NULL
+         WHERE a.deleted_at IS NULL AND a.id=ANY($2) AND (NOT $3 OR a.avatar IS NOT NULL)
+         ORDER BY a.id FOR SHARE OF a,actor"
+    )
+    .bind(actor).bind(ids).bind(avatar)
+    .fetch_all(&mut **tx).await.map_err(|_| InferenceError::Storage)?;
+    (rows.len() == ids.len()).then_some(()).ok_or(InferenceError::Forbidden)
+}
+
 pub(crate) async fn resources(
     tx: &mut Transaction<'_, Postgres>,
     actor: i32,

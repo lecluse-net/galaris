@@ -106,6 +106,22 @@ async fn rows(
         .map_err(|_| InferenceError::Storage)
 }
 
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, ids: &[i32],
+) -> Result<(), InferenceError> {
+    let scope = resource_owners(tx, agent, "calendar").await?;
+    let rows = sqlx::query_scalar::<_, i32>(
+        "SELECT f.id FROM public.calendar_feeds f
+         JOIN public.connections c ON c.id=f.connection_id AND c.active
+         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         WHERE f.deleted_at IS NULL AND ($1::int[] IS NULL OR c.agent_id=ANY($1))
+           AND f.id=ANY($2) ORDER BY f.id FOR SHARE OF f,c,a"
+    )
+    .bind(scope).bind(ids)
+    .fetch_all(&mut **tx).await.map_err(|_| InferenceError::Storage)?;
+    (rows.len() == ids.len()).then_some(()).ok_or(InferenceError::Forbidden)
+}
+
 async fn scoped(
     tx: &mut Tx<'_>,
     scope: Option<&[i32]>,

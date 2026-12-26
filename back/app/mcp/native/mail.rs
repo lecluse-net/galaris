@@ -37,14 +37,31 @@ pub(crate) async fn mail_plan(
     Ok(plan)
 }
 
+pub(crate) enum MailDispatch {
+    Local,
+    Remote,
+    Rejected(Outcome),
+}
+
 pub(crate) async fn prepare_mail_processing(
     tx: &mut Tx<'_>,
     context: &Context,
     binding: &mut Binding,
     call: &EffectCall,
     key: &Encryption,
-) -> Result<bool, InferenceError> {
-    let plan = Box::pin(mail_plan(tx, context, binding, call, key)).await?;
+) -> Result<MailDispatch, InferenceError> {
+    // Freezing an outbound message may allocate an idempotency key. A bad
+    // target must not consume it or leave an approval behind.
+    let mut local = tx.begin().await.map_err(|_| InferenceError::Storage)?;
+    let plan = match Box::pin(mail_plan(&mut local, context, binding, call, key)).await {
+        Ok(plan) => plan,
+        Err(error) => {
+            local.rollback().await.map_err(|_| InferenceError::Storage)?;
+            return reject_preparation(tx, context, binding, call, error).await
+                .map(MailDispatch::Rejected);
+        }
+    };
+    local.commit().await.map_err(|_| InferenceError::Storage)?;
     if plan.pending() {
         let proposal = plan.proposal().ok_or(DENIED)?;
         binding.service = Some(proposal.service);
@@ -52,5 +69,9 @@ pub(crate) async fn prepare_mail_processing(
         binding.ask = true;
         binding.mail = Some(Box::new(proposal));
     }
-    Ok(!plan.pending() && call.tool_name != "mail_process")
+    Ok(if !plan.pending() && call.tool_name != "mail_process" {
+        MailDispatch::Remote
+    } else {
+        MailDispatch::Local
+    })
 }

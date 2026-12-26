@@ -140,12 +140,12 @@ async fn directory_journey(approval_only: bool) {
         "rust_test"
     );
     if approval_only {
-        return exercise_directory(pool, true).await;
+        return Box::pin(exercise_directory(pool, true)).await;
     }
     crate::app::llm::fixture_catalog::with_catalog_slot(
         &pool,
         "anthropic-api",
-        exercise_directory(pool.clone(), false),
+        Box::pin(exercise_directory(pool.clone(), false)),
     )
     .await;
 }

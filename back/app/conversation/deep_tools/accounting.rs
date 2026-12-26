@@ -29,6 +29,7 @@ pub(crate) async fn propose(
     turn: Uuid,
     submission: Uuid,
     messages: &[AIMessage],
+    declarations: &[Value],
 ) -> Result<(), InferenceError> {
     let denied = InferenceError::Forbidden;
     let mut tools = Vec::new();
@@ -37,9 +38,11 @@ pub(crate) async fn propose(
             continue;
         };
         let name = message.tool_name.as_deref().ok_or(denied)?;
-        crate::app::mcp::native::console::work::WorkTool::from_name(name).ok_or(denied)?;
-        let arguments = message.tool_arguments.as_ref().ok_or(denied)?;
-        let id = identity(key, submission, provider_id, name, arguments)?;
+        let arguments = crate::app::mcp::native::console::work::proposal_arguments(
+            message,
+            declarations,
+        )?;
+        let id = identity(key, submission, provider_id, name, &arguments)?;
         tools.push(json!({"id":id, "type":"function", "name":name, "status":"pending"}));
     }
     if tools.is_empty() {
@@ -59,22 +62,62 @@ pub(in crate::app::conversation) async fn complete(
     call: &EffectCall,
     succeeded: bool,
 ) -> Result<(), InferenceError> {
-    let id = identity(
-        key,
-        call.turn_id,
-        &call.tool_call_id,
-        &call.tool_name,
-        &call.arguments,
-    )?;
-    let proposal = json!({"id":id, "name":call.tool_name, "status":"pending"});
-    store::settle_deep_tools(
-        db,
-        call.turn_id,
-        proposal,
-        if succeeded { "completed" } else { "rejected" },
-    )
-    .await
-    .map_err(|_| InferenceError::Storage)
+    // The directory approval checkpoint keeps the SDK input for transcript
+    // replay. Only its journal identity uses the declared scalar types.
+    let read = DirectoryRead::from_name(&call.tool_name).ok_or(InferenceError::Forbidden)?;
+    let mut typed = call.clone();
+    typed.arguments = read.normalized(typed.arguments);
+    Proposal::new(key, &typed)?.complete(db, succeeded).await
+}
+
+/// Keep the approved identity of the provider proposal across external I/O.
+pub(super) struct Proposal {
+    submission: Uuid,
+    id: Uuid,
+    name: String,
+}
+
+impl Proposal {
+    pub(super) fn new(key: &Encryption, call: &EffectCall) -> Result<Self, InferenceError> {
+        Ok(Self {
+            submission: call.turn_id,
+            id: identity(
+                key,
+                call.turn_id,
+                &call.tool_call_id,
+                &call.tool_name,
+                &call.arguments,
+            )?,
+            name: call.tool_name.clone(),
+        })
+    }
+
+    fn pending(&self) -> Value {
+        json!({"id":self.id, "name":self.name, "status":"pending"})
+    }
+
+    pub(super) async fn require_pending(&self, tx: &mut Tx<'_>) -> Result<(), InferenceError> {
+        store::require_deep_tool(tx, self.submission, json!([self.pending()]))
+            .await
+            .map_err(|_| InferenceError::Storage)?
+            .then_some(())
+            .ok_or(InferenceError::Forbidden)
+    }
+
+    pub(super) async fn complete(
+        &self,
+        db: &mut Tx<'_>,
+        succeeded: bool,
+    ) -> Result<(), InferenceError> {
+        store::settle_deep_tools(
+            db,
+            self.submission,
+            self.pending(),
+            if succeeded { "completed" } else { "rejected" },
+        )
+        .await
+        .map_err(|_| InferenceError::Storage)
+    }
 }
 
 /// A stopped or invalidated approval cannot leave an outstanding proposal.
@@ -85,24 +128,4 @@ pub(in crate::app::conversation) async fn reject_pending(
     store::settle_deep_tools(db, submission, json!({"status":"pending"}), "rejected")
         .await
         .map_err(|_| InferenceError::Storage)
-}
-
-pub(super) async fn require_pending(
-    tx: &mut Tx<'_>,
-    key: &Encryption,
-    call: &EffectCall,
-) -> Result<(), InferenceError> {
-    let id = identity(
-        key,
-        call.turn_id,
-        &call.tool_call_id,
-        &call.tool_name,
-        &call.arguments,
-    )?;
-    let expected = json!([{"id":id, "name":call.tool_name, "status":"pending"}]);
-    store::require_deep_tool(tx, call.turn_id, expected)
-        .await
-        .map_err(|_| InferenceError::Storage)?
-        .then_some(())
-        .ok_or(InferenceError::Forbidden)
 }

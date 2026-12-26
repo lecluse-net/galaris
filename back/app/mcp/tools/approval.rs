@@ -50,7 +50,7 @@ pub(super) async fn offered(
     }
     match ledger::principal::scope(tx, principal.agent_id, action).await {
         Ok(_) if action == ledger::dispatch::ACTION || action==Action::Service(caps::ServiceChange::GenerateImage) => {
-            match ledger::dispatch::binding(tx, key, principal.agent_id).await {
+            match ledger::dispatch::check_available(tx, key, principal.agent_id).await {
                 Ok(_) => Ok(true),
                 Err(InferenceError::Storage) => Err(ApiError::internal()),
                 Err(_) => Ok(false),
@@ -107,7 +107,20 @@ pub(super) async fn call(
                 .ok_or(InferenceError::Forbidden)?,
         );
     }
-    let args = call_arguments(params).ok_or(InferenceError::InvalidRequest("Invalid arguments"))?;
+    let args = if matches!(tool, Tool::Mail(_)) {
+        // Mail already checked the public arguments. Preserve the adapter's
+        // exact account-bound proposal when recording the approval.
+        params["arguments"].as_object().cloned().ok_or(InferenceError::Forbidden)?
+    } else {
+        let schema = tool.schema();
+        let Some(args) = call_arguments(params, schema) else {
+            return Ok(Dispatch::Complete(invalid_call(schema, params)));
+        };
+        if unknown_fields(schema, &args) {
+            return Ok(Dispatch::Complete(invalid_call(schema, params)));
+        }
+        args
+    };
     // Visible MCP clients can retry with just an invocation key. The ledger
     // also binds the operation to the token, account, tool and arguments.
     if matches!(action, Action::Service(caps::ServiceChange::Generation(_)))
@@ -184,6 +197,9 @@ pub(super) async fn call(
         ApprovalStatus::Approved | ApprovalStatus::Completed => {
             match ledger::complete(tx, key, &proposal, id).await? {
                 ApprovalOutcome::Completed(data) => {
+                    if decision.status == ApprovalStatus::Completed {
+                        proposal.authorize_directory_receipt(tx, &data).await?;
+                    }
                     let payload = if action.administration().is_some() || matches!(action,Action::MailProcess|Action::MailChange(_))
                         || matches!(action, Action::Service(caps::ServiceChange::Process(_) | caps::ServiceChange::PdfPage | caps::ServiceChange::AnalysisStart | caps::ServiceChange::AnalysisCancel |caps::ServiceChange::Goal(_)|caps::ServiceChange::Topic(_)|caps::ServiceChange::Lab(_)))
                         || matches!(action,Action::Service(caps::ServiceChange::Skill(op)) if !op.auxiliary())

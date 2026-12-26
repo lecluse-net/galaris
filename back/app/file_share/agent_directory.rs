@@ -36,6 +36,26 @@ fn identifier(uri: &str) -> Result<i32, InferenceError> {
         .ok_or(INVALID)
 }
 
+pub(super) async fn authorize_observation(
+    tx: &mut Transaction<'_, Postgres>, agent: i32, uris: &[&str],
+) -> Result<(), InferenceError> {
+    let mut profiles = Vec::new();
+    let mut avatars = Vec::new();
+    for uri in uris.iter().filter(|uri| **uri != ROOT) {
+        if let Some(profile) = uri.strip_suffix("/avatar") {
+            avatars.push(identifier(profile)?);
+        } else {
+            profiles.push(identifier(uri)?);
+        }
+    }
+    for (ids, avatar) in [(profiles, false), (avatars, true)] {
+        if !ids.is_empty() {
+            profile::authorize_observation(tx, agent, &ids, avatar).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn avatar(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,

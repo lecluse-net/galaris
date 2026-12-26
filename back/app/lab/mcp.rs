@@ -11,10 +11,10 @@ pub(crate) fn schema(op: LabRead) -> Value {
         return topic_range::schema();
     }
     if op == LabRead::ProcessCampaignGet {
-        return json!({"type":"object","additionalProperties":false,"properties":{"campaign_id":{"type":"string","format":"uuid"},"page":{"type":"integer","default":1},"page_size":{"type":"integer","default":50}},"required":["campaign_id"]});
+        return json!({"type":"object","additionalProperties":false,"properties":{"campaign_id":{"type":"string","format":"uuid"},"page":{"type":"integer","minimum":1,"default":1},"page_size":{"type":"integer","default":50,"enum":[10,20,50,100,500]}},"required":["campaign_id"]});
     }
     if op == LabRead::OperationGet {
-        return json!({"type":"object","additionalProperties":false,"properties":{"operation_id":{"type":"string","format":"uuid"},"offset":{"type":"integer","default":0},"length":{"type":"integer","default":50000}},"required":["operation_id"]});
+        return json!({"type":"object","additionalProperties":false,"properties":{"operation_id":{"type":"string","format":"uuid"},"offset":{"type":"integer","minimum":0,"default":0},"length":{"type":"integer","minimum":1,"maximum":100000,"default":50000}},"required":["operation_id"]});
     }
     let mut schema = json!({"type":"object","properties":{},"additionalProperties":false});
     if op.requires_sources() && op != LabRead::SourceList {
@@ -85,7 +85,7 @@ impl LabRead {
     }
     pub(super) fn paged(self) -> bool {
         use LabRead::*;
-        self.requires_sources()
+        self.requires_sources() && self != Self::TopicPreview
             || matches!(
                 self,
                 DatasetList
@@ -108,31 +108,8 @@ pub(super) mod sources;
 pub(super) mod topic_range;
 pub(super) mod source_import;
 
-// Only a terminal page can grow. A fresh query with the same arguments
-// must still return every observed row, including its revision, in place.
-pub(crate) fn dataset_page_extended(previous: &Value, current: &Value, pagination: &Value) -> bool {
-    let (Some(old), Some(new), Ok(page)) = (
-        previous.get("items").and_then(Value::as_array),
-        current.get("items").and_then(Value::as_array),
-        super::datasets::mcp::Page::parse(pagination),
-    ) else {
-        return false;
-    };
-    if previous.get("next_offset") != Some(&Value::Null)
-        || previous.as_object().is_none_or(|obj| obj.len() != 2)
-        || current.as_object().is_none_or(|obj| obj.len() != 2)
-        || new.len() > page.limit as usize
-        || !new.starts_with(old)
-    {
-        return false;
-    }
-    match current.get("next_offset") {
-        Some(Value::Null) => new.len() > old.len(),
-        Some(next) => new.len() == page.limit as usize
-            && next.as_i64() == Some(page.offset + page.limit),
-        None => false,
-    }
-}
+mod observations;
+pub(crate) use observations::authorize_observation;
 
 pub(crate) async fn read(
     tx: &mut Transaction<'_, Postgres>,
@@ -235,35 +212,15 @@ async fn read_inner(
 }
 
 #[test]
-fn claude_lab_dataset_list_preserves_the_observed_prefix_and_page_boundary() {
-    let paging = json!({"limit":10,"offset":20});
-    let row = |id: i32| json!({"id":id,"revision":1,"configuration":{"prompt":"Original"}});
-    let page = |size| json!({"items":(0..size).map(row).collect::<Vec<_>>(),"next_offset":null});
-    let grew = |old: &Value, new: &Value| dataset_page_extended(old, new, &paging);
-    assert!(grew(&page(0), &page(1)));
-    assert!(grew(&page(2), &page(3)));
-    assert!(!grew(&page(2), &page(1)));
-    assert!(!grew(&page(10), &page(11)));
-
-    let mut more = page(10);
-    more["next_offset"] = json!(30);
-    assert!(grew(&page(10), &more));
-    assert!(grew(&page(9), &more));
-    assert!(!grew(&more, &page(10)));
-    more["next_offset"] = json!(10);
-    assert!(!grew(&page(10), &more));
-    let mut short = page(3);
-    short["next_offset"] = json!(30);
-    assert!(!grew(&page(2), &short));
-
-    let mut changed = page(3);
-    changed["items"][0]["configuration"]["prompt"] = json!("Edited");
-    assert!(!grew(&page(2), &changed));
-    let mut reordered = page(3);
-    reordered["items"].as_array_mut().unwrap().swap(0, 1);
-    assert!(!grew(&page(2), &reordered));
-    let mut replaced = page(3);
-    replaced["items"][1] = row(9);
-    assert!(!grew(&page(2), &replaced));
-    assert!(!grew(&json!({"items":[]}), &page(1)));
+fn lab_pagination_accepts_empty_options_and_rejects_ambiguous_values() {
+    for op in LabRead::ALL.into_iter().filter(|op| op.paged()) {
+        let schema = schema(op);
+        assert!(schema["required"].as_array().unwrap().iter().any(|key| key == "pagination"));
+        let page = &schema["properties"]["pagination"];
+        assert_eq!(page["properties"]["limit"]["default"], 50);
+        let validator = jsonschema::validator_for(page).unwrap();
+        for input in [json!({}), json!({"limit":10}), json!(null), json!({"limit":-1}), json!({"offset":-1}), json!({"unknown":true})] {
+            assert_eq!(validator.is_valid(&input), super::datasets::mcp::Page::parse(&input).is_ok());
+        }
+    }
 }

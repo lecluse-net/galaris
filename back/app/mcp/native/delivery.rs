@@ -112,7 +112,8 @@ impl Grant {
     ) -> Result<(Value, Option<Pending>), InferenceError> {
         let args = Value::Object(call.arguments.clone());
         let (room, uri, note) = if let Some(grant) = &self.recipient {
-            let req: Direct = serde_json::from_value(args).map_err(|_| DENIED)?;
+            let req: Direct = serde_json::from_value(args)
+                .map_err(|_| InferenceError::InvalidRequest("Invalid direct file request."))?;
             if req.account_email.is_some()
                 || !matches!(req.channel.as_str(), "" | "internal")
                 || req.service_code.as_deref().is_some_and(|s| s != "chat")
@@ -123,7 +124,8 @@ impl Grant {
             }
             (grant.room.to_string(), req.resource_uri, req.message)
         } else {
-            let req: Room = serde_json::from_value(args).map_err(|_| DENIED)?;
+            let req: Room = serde_json::from_value(args)
+                .map_err(|_| InferenceError::InvalidRequest("Invalid room file request."))?;
             (req.room_id, req.filename, req.message)
         };
         let (claim, _) = context.work()?;
@@ -145,13 +147,25 @@ pub(crate) async fn prepare(
     context: &Context,
     binding: &Binding,
     call: &EffectCall,
-) -> Result<(Outcome, Pending), InferenceError> {
+) -> Result<(Outcome, Option<Pending>), InferenceError> {
     let (_, Permit::SendFile(grant)) = admit(tx, context, binding, call).await? else {
         return Err(DENIED);
     };
     let (claim, lease) = context.work()?;
-    tool_effects::reserve(tx, claim, *lease, call, binding).await?;
-    let (result, pending) = Box::pin(grant.apply(tx, context, call, false)).await?;
-    tool_effects::finish(tx, claim, call, binding, &result).await?;
-    Ok((Outcome::Completed(result), pending.ok_or(DENIED)?))
+    // The staged file is published only after this transaction returns.
+    // Roll back the local message and its reservation on a bad target.
+    let mut local = tx.begin().await.map_err(|_| InferenceError::Storage)?;
+    tool_effects::reserve(&mut local, claim, *lease, call, binding).await?;
+    let (result, pending) = match Box::pin(grant.apply(&mut local, context, call, false)).await {
+        Ok((result, Some(pending))) => (result, pending),
+        Ok((_, None)) => return Err(DENIED),
+        Err(error) => {
+            local.rollback().await.map_err(|_| InferenceError::Storage)?;
+            let refusal = reject_preparation(tx, context, binding, call, error).await?;
+            return Ok((refusal, None));
+        }
+    };
+    tool_effects::finish(&mut local, claim, call, binding, &result).await?;
+    local.commit().await.map_err(|_| InferenceError::Storage)?;
+    Ok((Outcome::Completed(result), Some(pending)))
 }

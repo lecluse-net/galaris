@@ -4,7 +4,6 @@ use crate::app::{
     services::team_directory::approval::{ApprovalOutcome, ApprovalStatus},
 };
 
-use super::super::deep_tools::{directory_receipt_visible, member_receipt_visible};
 use super::{
     DeepClaim, DirectoryRead, Encryption, InferenceError, Pending, Resolution, Tx, Uuid, approval,
     authorize_deep, lock_native_room, resolve::lock_decision_source, resolve_waiting,
@@ -211,20 +210,8 @@ async fn verify_receipt(
     match (pending.resolution.as_ref(), request.status) {
         (Some(Resolution::Approved { content }), ApprovalStatus::Completed) => {
             match approval::complete(db, encryption, &proposal, pending.request_id).await? {
-                ApprovalOutcome::Completed(receipt) if receipt == *content => match pending.read {
-                    DirectoryRead::List => directory_receipt_visible(db, &receipt).await?,
-                    DirectoryRead::Members => {
-                        member_receipt_visible(db, &pending.call.arguments, &receipt).await?
-                    }
-                    DirectoryRead::Agents => {
-                        crate::app::agent::directory::receipt_visible(
-                            db,
-                            &pending.call.arguments,
-                            &receipt,
-                        )
-                        .await?
-                    }
-                }
+                ApprovalOutcome::Completed(receipt) if receipt == *content => pending.read
+                    .receipt_visible(db, &pending.call.arguments, &receipt).await?
                 .then_some(())
                 .ok_or(InferenceError::Forbidden),
                 _ => Err(InferenceError::Forbidden),

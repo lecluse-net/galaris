@@ -171,6 +171,46 @@ fn invalid() -> InferenceError {
     InferenceError::InvalidRequest("Invalid Topic tool arguments.")
 }
 
+pub(crate) async fn authorize_observation(
+    db: &mut Transaction<'_, Postgres>, agent: i32, tool: Operation,
+    args: &serde_json::Map<String, Value>, result: &Value,
+) -> Result<(), InferenceError> {
+    let denied = InferenceError::Forbidden;
+    let (user, _, _) = binding(db, agent, tool).await?.ok_or(denied)?;
+    let parse = |v: &Value| v.as_str().and_then(|id| Uuid::parse_str(id.trim()).ok()).ok_or(denied);
+    let items = result["items"].as_array().ok_or(denied)?;
+    match tool {
+        Operation::List => {
+            let ids = items.iter().map(|row| parse(&row["id"])).collect::<Result<Vec<_>, _>>()?;
+            if !super::read::lock_topics(db, &ids).await.map_err(|_| InferenceError::Storage)? {
+                return Err(denied);
+            }
+            let mut observed = std::collections::BTreeSet::new();
+            for (row, id) in items.iter().zip(&ids) {
+                for field in ["documents", "datasets"] {
+                    for doc in row[field].as_array().into_iter().flatten() {
+                        observed.insert((*id, parse(&doc["id"])?));
+                    }
+                }
+            }
+            if !observed.is_empty() {
+                let allowed = agent_topic_resources(db, &ids, user, agent).await
+                    .map_err(|_| InferenceError::Storage)?;
+                for row in allowed { observed.remove(&(row.topic_id, row.id)); }
+            }
+            observed.is_empty().then_some(()).ok_or(denied)
+        }
+        Operation::Items => {
+            let id = parse(args.get("topic_id").ok_or(denied)?)?;
+            if !super::lock_existing(db, id).await.map_err(|_| InferenceError::Storage)? {
+                return Err(denied);
+            }
+            super::content::authorize_items(db, agent, user, id, items).await
+        }
+        Operation::Create => Err(denied),
+    }
+}
+
 pub(crate) async fn execute(
     db: &mut Transaction<'_, Postgres>,
     agent: i32,

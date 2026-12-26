@@ -22,6 +22,7 @@ mod enabled;
 mod shared;
 mod slots;
 type Tx<'a> = Transaction<'a, Postgres>;
+pub(crate) const INCOMPLETE: &str = "Calendar freshness is insufficient; availability is unknown";
 const INVALID: InferenceError =
     InferenceError::InvalidRequest("Invalid Calendar selection or window.");
 fn storage(_: sqlx::Error) -> InferenceError {
@@ -75,7 +76,8 @@ pub(crate) fn schema(op: Operation) -> Value {
     }
     if op == Operation::Create {
         fields["process_code"] = json!({"type":["string","null"],"minLength":1,"maxLength":255});
-        fields["calendar_id"] = json!({"type":"integer"});
+        fields["calendar_id"] = json!({"type":"integer",
+            "description":"Use the exact ID of a writable calendar from calendar_list for the intended account. Never guess an ID."});
         required.extend(["calendar_id", "summary", "start", "end"]);
         for field in [
             "summary",
@@ -214,6 +216,19 @@ impl Permit {
             .await.map_err(storage)
     }
 
+    async fn event_feed(
+        &self, tx: &mut Tx<'_>, account: &grants::Account, ids: &[i32], id: i32, uid: &str,
+    ) -> Result<event_store::Feed, InferenceError> {
+        match event_store::delegated_feed(tx, ids, id, false).await.map_err(storage)? {
+            Some(feed) => Ok(feed),
+            None if account.native && self.op == Operation::Detail => {
+                event_store::shared_feeds(tx, self.agent, Some(&[id]), Some(uid), false)
+                    .await.map_err(storage)?.pop().ok_or(INVALID)
+            }
+            None => Err(INVALID),
+        }
+    }
+
     /// Rebind the account and resources without initializing feeds, expanding
     /// recurrences, or comparing a later calendar window to an earlier one.
     pub(crate) async fn authorize_observation(
@@ -228,6 +243,28 @@ impl Permit {
         let query: Query = serde_json::from_value(args).map_err(|_| denied)?;
         let account = self.select(&query).map_err(|_| denied)?;
         let ids = self.connections_for(tx, account).await?;
+        if matches!(self.op, Operation::Detail | Operation::Actions) {
+            let calendar = query.calendar_id.ok_or(denied)?;
+            let uid = query.uid.as_deref().ok_or(denied)?;
+            self.event_feed(tx, account, &ids, calendar, uid).await.map_err(|error| {
+                if matches!(error, InferenceError::InvalidRequest(_)) { denied } else { error }
+            })?;
+            let actions = if self.op == Operation::Actions {
+                Some(result.as_array().ok_or(denied)?.iter().map(|action|
+                    serde_json::from_value::<uuid::Uuid>(action["id"].clone()).map_err(|_| denied)
+                ).collect::<Result<Vec<_>, _>>()?)
+            } else {
+                None
+            };
+            let event = event_store::observed_event(tx, calendar, uid, actions.as_deref())
+                .await.map_err(storage)?.ok_or(denied)?;
+            let matches = if let Some(rows) = result.as_array() {
+                rows.iter().all(|row| row["event_id"] == json!(event))
+            } else {
+                result["event_id"] == json!(event) && result["calendar_id"] == calendar && result["uid"] == uid
+            };
+            return matches.then_some(()).ok_or(denied);
+        }
         let mut calendars = BTreeSet::new();
         let mut memories = BTreeSet::new();
         let rows: &[Value] = match self.op {
@@ -238,11 +275,14 @@ impl Permit {
                 }
                 result["items"].as_array().ok_or(denied)?
             }
+            Operation::Availability => result["conflicts"].as_array().ok_or(denied)?,
+            Operation::Slots if result == INCOMPLETE => return Ok(()),
+            Operation::Slots if result.is_array() => &[],
             _ => return Err(denied),
         };
         // A complete answer covered all explicitly requested feeds. An
         // incomplete window may legitimately contain unavailable selections.
-        if result["complete"] == true {
+        if self.op == Operation::Slots || result["complete"] == true {
             calendars.extend(query.calendar_ids.iter().flatten().copied());
         }
         for row in rows {
@@ -364,13 +404,12 @@ impl Permit {
         tx: &mut Tx<'_>,
         args: Value,
         result: &Value,
-        key: Option<&Encryption>,
     ) -> Result<(), InferenceError> {
         if let Some(feed) = self.shared_target(tx, &args).await? {
             return self.verify_shared(tx, &feed, &args, result).await;
         }
         if let Some(change) = self.op.change() {
-            return self.verify_enabled(tx, change, args, result, key).await;
+            return self.verify_enabled(tx, change, args, result).await;
         }
         let (ids, id, data) = self.creation(tx, args).await?;
         let feed = event_store::delegated_feed(tx, &ids, id, false)
@@ -391,7 +430,6 @@ impl Permit {
                     || self.agent != feed.agent_id.ok_or(InferenceError::Forbidden)?))
             || result["calendar_id"] != id
             || result["event_id"] != json!(event.id)
-            || result["revision"] != event.revision
             || result["contact_id"] != json!(event.contact_id)
         {
             return Err(InferenceError::Forbidden);
@@ -447,20 +485,7 @@ impl Permit {
         if matches!(self.op, Operation::Detail | Operation::Actions) {
             let id = query.calendar_id.ok_or(INVALID)?;
             let uid = query.uid.as_deref().ok_or(INVALID)?;
-            let feed = match event_store::delegated_feed(tx, &ids, id, false)
-                .await
-                .map_err(storage)?
-            {
-                Some(feed) => feed,
-                None if account.native && self.op == Operation::Detail => {
-                    event_store::shared_feeds(tx, self.agent, Some(&[id]), Some(uid), false)
-                        .await
-                        .map_err(storage)?
-                        .pop()
-                        .ok_or(INVALID)?
-                }
-                None => return Err(INVALID),
-            };
+            let feed = self.event_feed(tx, account, &ids, id, uid).await?;
             let row = event_store::by_uid(tx, id, uid)
                 .await
                 .map_err(domain)?
@@ -544,9 +569,7 @@ impl Permit {
             );
         }
         if !complete {
-            return Err(InferenceError::Unavailable(
-                "Calendar freshness is insufficient; availability is unknown",
-            ));
+            return Err(InferenceError::Unavailable(INCOMPLETE));
         }
         slots::find(tx, &config, &query, start, end, &window.items).await
     }

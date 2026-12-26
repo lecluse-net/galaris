@@ -216,7 +216,7 @@ pub(crate) async fn finish(
     outcome: &Outcome,
 ) -> Result<(), InferenceError> {
     let (completed, result) = match outcome {
-        Outcome::Completed(value) => (true, value),
+        Outcome::Completed(value) | Outcome::Observed(value, _) => (true, value),
         Outcome::Rejected(value) => (false, value),
         Outcome::ApprovalRequired(_) => return Err(DENIED),
     };

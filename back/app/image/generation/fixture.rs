@@ -195,6 +195,47 @@ impl Portrait {
             calls,
         })
     }
+    /// A catalogue must neither hold a reservation nor wait for another
+    /// user's reservation when checking which image tools are available.
+    pub(crate) async fn check_catalogue_locks(
+        &self,
+        pool: &PgPool,
+        listing: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        key: &crate::core::params::crypto::Encryption,
+    ) -> Result<(), sqlx::Error> {
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut **listing)
+            .await?;
+        let mut other = pool.begin().await?;
+        sqlx::query(
+            "SELECT p.id FROM public.llms m JOIN public.llm_providers p ON p.id=m.llm_provider_id
+             WHERE p.id=$1 AND m.id=$2 FOR NO KEY UPDATE OF p,m NOWAIT",
+        )
+        .bind(self.provider)
+        .bind(self.model)
+        .fetch_one(&mut *other)
+        .await?;
+        let check = crate::app::services::team_directory::approval::dispatch::check_available(
+            listing, key, self.agent,
+        );
+        tokio::pin!(check);
+        loop {
+            tokio::select! {
+                result = &mut check => {
+                    result.expect("image catalogue lookup");
+                    break;
+                }
+                blocked = sqlx::query_scalar::<_, bool>(
+                    "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))",
+                ).bind(pid).fetch_one(&mut *other) => {
+                    assert!(!blocked?, "catalogue waited for provider admission");
+                    tokio::task::yield_now().await;
+                }
+            }
+        }
+        other.rollback().await
+    }
+
     pub(crate) fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }

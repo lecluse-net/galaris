@@ -31,7 +31,7 @@ async fn selected(
     tx: &mut Tx<'_>,
     agent: i32,
     run: Uuid,
-    file: Option<Uuid>,
+    files: Option<&[Uuid]>,
     offset: i64,
     limit: i64,
 ) -> Result<Vec<Attachment>, InferenceError> {
@@ -42,14 +42,14 @@ async fn selected(
            FROM public.process_run_files l JOIN public.files f ON f.id=l.file_id
            JOIN public.process_runs r ON r.id=l.run_id
            CROSS JOIN LATERAL ({delegation}) permission
-           WHERE l.run_id=$1 AND ($2::uuid IS NULL OR f.id=$2)
+           WHERE l.run_id=$1 AND ($2::uuid[] IS NULL OR f.id=ANY($2))
              AND (permission.delegated OR EXISTS (SELECT FROM public.file_agent_access rights
                   WHERE rights.file_id=f.id AND rights.agent_id=$5 AND rights.in_process))
              AND l.uri COLLATE "C"='galaris://processes/runs/'||l.run_id::text||'/attachments/'||f.id::text
              AND l.deleted_at IS NULL AND f.deleted_at IS NULL AND f.purged_at IS NULL
              AND f.backend='disk'
            ORDER BY l.position,l.created_at,l.id LIMIT $3 OFFSET $4 FOR SHARE OF l,f"#))
-        .bind(run).bind(file).bind(limit).bind(offset).bind(agent)
+        .bind(run).bind(files).bind(limit).bind(offset).bind(agent)
         .fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
     if rows
         .iter()
@@ -58,6 +58,15 @@ async fn selected(
         return Err(InferenceError::Forbidden);
     }
     Ok(rows)
+}
+
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, run: Uuid, files: &[Uuid],
+) -> Result<(), InferenceError> {
+    let count = i64::try_from(files.len()).map_err(|_| InferenceError::Storage)?;
+    let records = selected(tx, agent, run, Some(files), 0, count).await?;
+    let ids = records.iter().map(|row| row.id).collect::<std::collections::BTreeSet<_>>();
+    (ids.len() == files.len()).then_some(()).ok_or(InferenceError::Forbidden)
 }
 
 pub(crate) async fn list(
@@ -87,7 +96,7 @@ pub(crate) async fn fetch(
     file: Uuid,
     content: bool,
 ) -> Result<(Value, Option<Vec<u8>>), InferenceError> {
-    let item = selected(tx, agent, run, Some(file), 0, 1)
+    let item = selected(tx, agent, run, Some(&[file]), 0, 1)
         .await?
         .pop()
         .ok_or(InferenceError::Forbidden)?;

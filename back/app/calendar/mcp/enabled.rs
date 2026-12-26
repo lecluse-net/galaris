@@ -71,7 +71,6 @@ impl Permit {
         op: Change,
         mut args: Value,
         result: &Value,
-        key: Option<&Encryption>,
     ) -> Result<(), InferenceError> {
         let feed = self.writable_target(tx, op, &args, false).await?;
         let uid = if op == Change::Action {
@@ -88,18 +87,17 @@ impl Permit {
             return Err(InferenceError::Forbidden);
         }
         if op == Change::Action {
-            let actions = super::super::journal::event_actions(tx, event.id, key)
-                .await
-                .map_err(domain)?;
-            // Timing is a snapshot at write time. It can expire while a Work
-            // waits for a reply. Continue verifying every durable action field.
-            let mut saved = result.clone();
-            saved.as_object_mut().ok_or(InferenceError::Forbidden)?.remove("next_trigger_at");
-            return actions
-                .into_iter()
-                .any(|action| json!(action) == saved)
-                .then_some(())
-                .ok_or(InferenceError::Forbidden);
+            // The journal already authenticated the exact action and response.
+            // A later edit must not cause another read of the instructions.
+            let denied = InferenceError::Forbidden;
+            let action: Uuid = serde_json::from_value(result["id"].clone()).map_err(|_| denied)?;
+            if result["event_id"] != json!(event.id)
+                || (!args["action_id"].is_null() && args["action_id"] != result["id"])
+            {
+                return Err(denied);
+            }
+            return super::super::execution_read::lock_action_revision(tx, event.id, action)
+                .await.map_err(storage)?.map(drop).ok_or(denied);
         }
         if op == Change::Update
             && change::resolve_schedule(tx, self.agent, &mut args).await?
@@ -108,24 +106,20 @@ impl Permit {
         {
             return Err(InferenceError::Forbidden);
         }
-        let state = if op == Change::Delete {
-            "deleted"
-        } else {
-            "updated"
-        };
-        let receipt = event_store::receipt(&feed, &event, state);
-        let fresh =
-            change::present(tx, feed.agent_id.ok_or(InferenceError::Forbidden)?, receipt).await?;
-        for key in [
-            "event_id",
-            "calendar_id",
-            "uid",
-            "revision",
-            "contact_id",
-            "process_label",
-            "process_code",
-        ] {
-            if fresh[key] != result[key] {
+        // The authorized mutation is sealed. Keep the event identity and
+        // access to linked resources live without comparing changing fields.
+        if result["event_id"] != json!(event.id)
+            || result["calendar_id"] != feed.id
+            || result["contact_id"] != json!(event.contact_id)
+        {
+            return Err(InferenceError::Forbidden);
+        }
+        if !result["process_code"].is_null() || !result["process_label"].is_null() {
+            let process = event.process_definition_id.ok_or(InferenceError::Forbidden)?;
+            let agent = feed.agent_id.ok_or(InferenceError::Forbidden)?;
+            let option = crate::app::process::scheduled_definition::options(tx, agent, Some(process))
+                .await.map_err(storage)?.pop().ok_or(InferenceError::Forbidden)?;
+            if result["process_code"] != json!(option.code) {
                 return Err(InferenceError::Forbidden);
             }
         }

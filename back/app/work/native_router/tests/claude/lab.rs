@@ -26,12 +26,12 @@ pub(super) async fn serve(
         serde_json::from_str::<Value>(body.as_str().or_else(|| body[0]["text"].as_str()).unwrap()).unwrap()
     };
     let list = || tool_response(&request, turn as u64, "lab_dataset_list",
-        json!({"mechanism":"dispatcher","pagination":{"offset":offset,"summary_only":true}}));
-    if matches!(turn, 0 | 3 | 5) {
+        json!({"mechanism":"dispatcher","pagination":{"offset":offset.to_string(),"summary_only":"true"}}));
+    if matches!(turn, 0 | 3 | 5 | 7) {
         assert!(results.is_empty());
         return list();
     }
-    assert_eq!(page(0)["items"][0]["id"], json!(first));
+    if turn != 8 { assert_eq!(page(0)["items"][0]["id"], json!(first)); }
     match turn {
         1 => {
             assert_eq!(page(0)["items"].as_array().unwrap().len(), 1);
@@ -52,6 +52,11 @@ pub(super) async fn serve(
         }
         6 => {
             assert_eq!(page(0)["items"][0]["name"], "Revised sample");
+            sqlx::query("UPDATE lab_evaluation_datasets SET deleted_at=clock_timestamp() WHERE id=$1")
+                .bind(first).execute(&pool).await.unwrap();
+        }
+        8 => {
+            assert_eq!(page(0)["items"][0]["name"], "New sample");
             sqlx::query("UPDATE connection_function_state SET enabled=false,state='disabled'
                 WHERE connection_id=$1 AND function_name='lab_dataset_list'")
                 .bind(connection).execute(&pool).await.unwrap();
@@ -79,7 +84,9 @@ pub(super) async fn journey(
         VALUES($1,'dispatcher','First sample')")
         .bind(first).execute(pool).await.unwrap();
     *slot.lock().unwrap() = json!([connection,offset,first]).to_string();
-    for (expected, count) in [("SUCCESS", 3), ("ERROR", 5), ("ERROR", 7)] {
+    // Additions and a rename do not change who can read the original page.
+    // The third and fourth turns lose the row and the tool grant respectively.
+    for (expected, count) in [("SUCCESS", 3), ("SUCCESS", 5), ("ERROR", 7), ("ERROR", 9)] {
         let work = launch(client, base, agent, token, PROMPT).await;
         tokio::time::timeout(Duration::from_secs(40), async {
             loop {

@@ -35,6 +35,73 @@ pub(crate) async fn get_admin_harness(
     })
 }
 
+pub(crate) async fn authorize_agent_work_blockers(
+    tx: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+    result: &Value,
+) -> Result<(), InferenceError> {
+    if work::HarnessBlockers::receipt_visible(tx, agent_id, result)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+    {
+        Ok(())
+    } else {
+        Err(InferenceError::Forbidden)
+    }
+}
+
+/// The caller has pinned management of this agent. Keep the receipt bound
+/// to the same driver and assignment even if its display name has changed.
+pub(crate) async fn authorize_harness_receipt(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    result: &Value,
+) -> Result<(), InferenceError> {
+    let denied = InferenceError::Forbidden;
+    if result["agent_id"] != agent {
+        return Err(denied);
+    }
+    let driver = result["driver_code"].as_str().ok_or(denied)?;
+    let provider = result["provider_code"].as_str().ok_or(denied)?;
+    let current = if result["internal"] == true {
+        if !result["id"].is_null() || !result["harness_id"].is_null() || driver != provider {
+            return Err(denied);
+        }
+        sqlx::query_scalar::<_, i32>(
+            "SELECT a.id FROM public.agents a
+             WHERE a.id=$1 AND a.deleted_at IS NULL AND a.agent_driver=$2
+               AND NOT EXISTS (SELECT FROM public.agent_harnesses ah WHERE ah.agent_id=a.id)
+             FOR SHARE OF a",
+        )
+        .bind(agent)
+        .bind(driver)
+        .fetch_optional(&mut **tx)
+        .await
+    } else {
+        let id: uuid::Uuid = serde_json::from_value(result["id"].clone()).map_err(|_| denied)?;
+        let endpoint: uuid::Uuid =
+            serde_json::from_value(result["harness_id"].clone()).map_err(|_| denied)?;
+        sqlx::query_scalar::<_, i32>(
+            "SELECT a.id FROM public.agents a
+             JOIN public.agent_harnesses ah ON ah.agent_id=a.id AND ah.harness_id=a.work_harness_id
+             JOIN public.harnesses h ON h.id=ah.harness_id AND h.deleted_at IS NULL
+             WHERE a.id=$1 AND a.deleted_at IS NULL AND a.agent_driver=$2 AND h.driver_code=$2
+               AND ah.provider_code=$3 AND ah.id=$4 AND h.id=$5 FOR SHARE OF a,ah,h",
+        )
+        .bind(agent)
+        .bind(driver)
+        .bind(provider)
+        .bind(id)
+        .bind(endpoint)
+        .fetch_optional(&mut **tx)
+        .await
+    };
+    current
+        .map_err(|_| InferenceError::Storage)?
+        .map(drop)
+        .ok_or(denied)
+}
+
 pub(crate) async fn get_agent_work_blockers(
     tx: &mut Transaction<'_, Postgres>,
     agent_id: i32,

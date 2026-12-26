@@ -100,6 +100,7 @@ async fn postgres_work_image_approval_returns_to_origin_and_remembers_the_exact_
         .into_iter()
         .find(|def| def.name == "image_generate")
         .expect("image tool");
+    fixture.check_catalogue_locks(&pool, &mut tx, &key).await?;
     let binding = &definition.binding;
     let call = EffectCall {
         operation_id: Uuid::new_v4(),
@@ -300,6 +301,7 @@ async fn postgres_work_image_approval_returns_to_origin_and_remembers_the_exact_
     assert_eq!(fixture.calls(), 0);
     job.execute(&pool, &key, CancellationToken::new()).await?;
     let mut tx = pool.begin().await?;
+    let mut sealed = None;
     for _ in 0..2 {
         let Outcome::Completed(value) =
             native::resume(&mut tx, &ctx, binding, &call, ticket, &key).await?
@@ -309,7 +311,25 @@ async fn postgres_work_image_approval_returns_to_origin_and_remembers_the_exact_
         assert!(value.to_string().contains("file://"));
         native::verify_approved_receipt(&mut tx, &ctx, binding, &call, ticket, &key, &value)
             .await?;
+        if let Some(first) = &sealed {
+            assert_eq!(first, &value);
+        }
+        sealed = Some(value);
     }
+    tx.commit().await?;
+    // Delivery must allow a sibling agent to reserve another approval and
+    // read this agent's resources in the same transaction.
+    let mut tx = pool.begin().await?;
+    native::verify_approved_receipt(
+        &mut tx, &ctx, binding, &call, ticket, &key, &sealed.unwrap(),
+    ).await?;
+    let mut sibling = pool.begin().await?;
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('galaris-service-approval-owner:' || $1::integer::text, 0))",
+    ).bind(owner).fetch_one(&mut *sibling).await?);
+    sqlx::query("SELECT id FROM public.agents WHERE id=$1 FOR SHARE NOWAIT")
+        .bind(agent).fetch_one(&mut *sibling).await?;
+    sibling.rollback().await?;
     assert_eq!(fixture.calls(), 1);
     let next = native::catalogue_with_key(&mut tx, &ctx, Some(&key))
         .await?

@@ -233,18 +233,36 @@ pub(crate) async fn check(
             } else {
                 assert_eq!(value[0]["instructions"], "Synthetic reminder");
             }
-            native::verify_receipt_with_key(&mut probe, ctx, binding, &call, &value, Some(key))
+            let mut changed = probe.begin().await?;
+            sqlx::query("UPDATE calendar_events SET content_encrypted='unreadable synthetic payload' WHERE id=$1")
+                .bind(event).execute(&mut *changed).await?;
+            sqlx::query("UPDATE calendar_actions SET instructions_encrypted='unreadable synthetic payload' WHERE event_id=$1")
+                .bind(event).execute(&mut *changed).await?;
+            native::verify_receipt_with_key(&mut changed, ctx, binding, &call, &value, Some(key))
                 .await?;
+            if name == "calendar_actions" {
+                sqlx::query("UPDATE calendar_actions SET deleted_at=now() WHERE event_id=$1")
+                    .bind(event).execute(&mut *changed).await?;
+            } else {
+                sqlx::query("UPDATE calendar_feeds SET deleted_at=now() WHERE id=$1")
+                    .bind(feed).execute(&mut *changed).await?;
+            }
+            assert!(matches!(
+                native::verify_receipt_with_key(&mut changed, ctx, binding, &call, &value, Some(key)).await,
+                Err(InferenceError::Forbidden)
+            ));
+            changed.rollback().await?;
         }
         let name = "calendar_is_available";
         for (ids, expected) in [(json!([feed]), json!(false)), (json!([-1]), Value::Null)] {
             let mut query = window.clone();
             query["calendar_ids"] = ids;
+            let call = request(name, query);
             let Outcome::Completed(status) = native::invoke_with_approval(
                 &mut probe,
                 ctx,
                 &tool(name).binding,
-                &request(name, query),
+                &call,
                 key,
             )
             .await?
@@ -253,16 +271,20 @@ pub(crate) async fn check(
             };
             assert_eq!(status["available"], expected);
             assert_eq!(status["complete"], !expected.is_null());
+            native::verify_receipt_with_key(
+                &mut probe, ctx, &tool(name).binding, &call, &status, Some(key),
+            ).await?;
         }
         let name = "calendar_find_free_slots";
         let mut query = window;
         query["duration_minutes"] = json!(60);
         query["timezone_name"] = json!("UTC");
+        let call = request(name, query);
         let Outcome::Completed(slots) = native::invoke_with_approval(
             &mut probe,
             ctx,
             &tool(name).binding,
-            &request(name, query),
+            &call,
             key,
         )
         .await?
@@ -271,6 +293,21 @@ pub(crate) async fn check(
         };
         assert_eq!(slots.as_array().unwrap().len(), 1);
         assert_eq!(slots[0]["start"], "2030-01-07T10:00:00+00:00");
+        {
+            let mut changed = probe.begin().await?;
+            sqlx::query("UPDATE calendar_occurrences SET payload_encrypted='unreadable synthetic payload' WHERE event_id=$1")
+                .bind(event).execute(&mut *changed).await?;
+            native::verify_receipt_with_key(
+                &mut changed, ctx, &tool(name).binding, &call, &slots, Some(key),
+            ).await?;
+            sqlx::query("UPDATE calendar_feeds SET active=false WHERE id=$1")
+                .bind(feed).execute(&mut *changed).await?;
+            assert!(matches!(
+                native::verify_receipt_with_key(&mut changed, ctx, &tool(name).binding, &call, &slots, Some(key)).await,
+                Err(InferenceError::Forbidden)
+            ));
+            changed.rollback().await?;
+        }
         let mut probe = probe.begin().await?;
         let name = "calendar_create_event";
         let binding = &tool(name).binding;

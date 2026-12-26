@@ -48,16 +48,13 @@ pub(crate) async fn attach_project(
         },
         None => String::new(),
     };
-    let linked: Option<Option<i32>> = sqlx::query_scalar(
+    let linked: Option<Option<i32>> = sqlx::query_scalar(concat!(
         "SELECT w.project_task_id FROM public.work w
          JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
          WHERE w.id=$1 AND w.deleted_at IS NULL
-           AND (a.user_id=$2 OR $3 OR w.agent_id=$4 OR w.requester_agent_id=$4
-             OR $5='all' OR ($5='team' AND EXISTS(
-                 SELECT FROM public.agent_team_peers m
-                 WHERE m.agent_id=$4 AND m.peer_id=w.agent_id)))
+         ", include_str!("project_scope.sql"), "
          FOR UPDATE OF w FOR SHARE OF a",
-    )
+    ))
     .bind(work)
     .bind(user)
     .bind(manage_all && user.is_some())
@@ -106,7 +103,7 @@ pub(crate) async fn project_report(
         },
         None => String::new(),
     };
-    let rows = sqlx::query_as::<_, Evidence>(
+    let rows = sqlx::query_as::<_, Evidence>(concat!(
         "SELECT w.id, jsonb_build_object(
            'id',w.id,'label',w.label,'status',w.status,'revision',w.revision,
            'objective',w.objective,'objective_media_type',w.objective_media_type,
@@ -122,12 +119,9 @@ pub(crate) async fn project_report(
          FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
          LEFT JOIN public.work_attempts t ON t.work_id=w.id
          WHERE w.project_task_id=$1 AND w.deleted_at IS NULL
-           AND (a.user_id=$2 OR $3 OR w.agent_id=$4 OR w.requester_agent_id=$4
-             OR $5='all' OR ($5='team' AND EXISTS(
-                 SELECT FROM public.agent_team_peers m
-                 WHERE m.agent_id=$4 AND m.peer_id=w.agent_id)))
+         ", include_str!("project_scope.sql"), "
          GROUP BY w.id ORDER BY w.created_at,w.id",
-    )
+    ))
     .bind(task)
     .bind(user)
     .bind(manage_all && user.is_some())
@@ -156,4 +150,33 @@ pub(crate) async fn project_report(
             .collect(),
     );
     Ok(report)
+}
+
+/// Reauthorize only the linked Work identities disclosed by the original report.
+pub(crate) async fn authorize_project_report(
+    db: &mut PgConnection,
+    agent: i32,
+    task: i32,
+    ids: &[Uuid],
+) -> Result<(), crate::app::harness::contracts::InferenceError> {
+    use crate::app::harness::contracts::InferenceError;
+    let scope = agent_access(db, agent)
+        .await.map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)?;
+    let rows: Vec<Uuid> = sqlx::query_scalar(concat!(
+        "SELECT w.id FROM public.work w
+         JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
+         WHERE w.project_task_id=$1 AND w.deleted_at IS NULL ",
+        include_str!("project_scope.sql"),
+        " AND w.id=ANY($6) ORDER BY w.id FOR SHARE OF w,a"
+    ))
+    .bind(task)
+    .bind(None::<i32>)
+    .bind(false)
+    .bind(agent)
+    .bind(scope)
+    .bind(ids)
+    .fetch_all(db)
+    .await.map_err(|_| InferenceError::Storage)?;
+    (rows.len() == ids.len()).then_some(()).ok_or(InferenceError::Forbidden)
 }

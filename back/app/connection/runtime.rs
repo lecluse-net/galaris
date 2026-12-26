@@ -14,7 +14,7 @@ pub(crate) use mail::{
     mail_values, managed_mail_account, personal_mail_account, scheduled_mail_account,
 };
 pub(crate) use protocols::{
-    FILE_PROTOCOL_VALUES_SQL, ProtocolValues, browser_policy, carddav_values, file_diagnostic, file_share_values, file_share_values_many,
+    FILE_PROTOCOL_VALUES_SQL, ProtocolValues, browser_policy, carddav_stamp, carddav_values, file_diagnostic, file_share_values, file_share_values_many,
     lock_console_account, lock_file_account, lock_index_account, managed_mailboxes, routes_mail,
     personal_file_account, selected_console, values_for_external_accounts,
 };

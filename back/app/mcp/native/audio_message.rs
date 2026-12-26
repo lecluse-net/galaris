@@ -186,7 +186,5 @@ pub(crate) async fn prepare(
         return Err(DENY);
     };
     grant.arguments(call)?;
-    let (claim, lease) = ctx.work()?;
-    tool_effects::reserve(tx, claim, *lease, call, binding).await?;
     Ok(grant)
 }

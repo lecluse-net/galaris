@@ -37,7 +37,7 @@ async fn directory_provider(
     let (block, delta, reason) = if call == 0 {
         (
             json!({"type":"tool_use","id":TOOL_USE,"name":WIRE_NAME,"input":{}}),
-            json!({"type":"input_json_delta","partial_json":json!({"search":probe.search,"limit":1}).to_string()}),
+            json!({"type":"input_json_delta","partial_json":json!({"search":probe.search,"limit":"1"}).to_string()}),
             "tool_use",
         )
     } else {
@@ -51,6 +51,7 @@ async fn directory_provider(
                             block["type"] == "tool_use"
                                 && block["id"] == TOOL_USE
                                 && block["name"] == WIRE_NAME
+                                && block["input"]["limit"] == 1
                                 && block["input"]["search"] == probe.search
                         })
                     })

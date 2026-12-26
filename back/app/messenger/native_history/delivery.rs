@@ -67,7 +67,8 @@ impl Send {
             ORDER BY r.id LIMIT 2 FOR NO KEY UPDATE")
             .bind(self.connection).bind(locator).fetch_all(&mut **tx).await.map_err(|_|STORAGE)?;
         let [id] = rooms.as_slice() else {
-            return Err(DENIED);
+            // No unique room on this connection. Nothing was published.
+            return Err(INVALID);
         };
         // The locator lookup already holds FOR NO KEY UPDATE on this room.
         let target = native_input::text_target(tx, *id, self.requester)

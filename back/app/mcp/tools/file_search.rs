@@ -33,14 +33,14 @@ pub(super) async fn prepare(
         return Ok(unavailable());
     };
     let schema = TOOL.schema();
-    let Some(mut args) = call_arguments(params) else {
-        return Ok(Dispatch::Complete(invalid_arguments(&schema)));
+    let Some(mut args) = call_arguments(params, schema) else {
+        return Ok(Dispatch::Complete(invalid_call(schema, params)));
     };
     let warning = remove_extra_arguments(&mut args, &schema, TOOL.name());
     let lexical = match permit.read(tx, &args).await {
         Ok(data) => data,
         Err(InferenceError::InvalidRequest(_)) => {
-            return Ok(Dispatch::Complete(invalid_arguments(&schema)));
+            return Ok(Dispatch::Complete(invalid_call(schema, params)));
         }
         Err(InferenceError::Storage) => return Err(ApiError::internal()),
         Err(_) => return Ok(unavailable()),

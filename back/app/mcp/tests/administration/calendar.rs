@@ -66,6 +66,14 @@ pub(super) async fn exercise(
     assert_eq!(available["result"]["structuredContent"]["available"], true);
     window["duration_minutes"] = json!(30);
     window["timezone_name"] = json!("UTC");
+    let mut missing = window.clone();
+    missing["calendar_ids"] = json!([]);
+    let incomplete = response(invoke("calendar_find_free_slots", missing), StatusCode::OK).await;
+    assert_eq!(incomplete["result"]["isError"], true);
+    assert_eq!(
+        incomplete["result"]["content"][0]["text"],
+        crate::app::calendar::mcp::INCOMPLETE
+    );
     let slots = response(invoke("calendar_find_free_slots", window), StatusCode::OK).await;
     assert!(
         !slots["result"]["structuredContent"]["result"]

@@ -1,6 +1,6 @@
 //! Agent-facing Process catalogue. Only the canonical definition can grant a
 //! read. A workflow ID, catalogue hit or previous receipt is never authority.
-use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
+use super::run_access::{LOCKED_NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::{
     app::{
         harness::contracts::InferenceError,
@@ -32,22 +32,35 @@ async fn delegation(tx: &mut Tx<'_>, agent: i32) -> Result<Option<Vec<i32>>, Inf
     })
 }
 
-/// Keep cached permission rows stable until the read finishes.
-async fn lock_sharing(
-    tx: &mut Tx<'_>,
-    agent: i32,
-    definitions: &[i32],
+// Pin the matching share in the visibility predicate. A concurrent insert
+// outside the requested IDs must never invalidate a page already returned.
+fn definition_scope() -> String {
+    format!("FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id {SHARE_CONFIG}
+        WHERE d.deleted_at IS NULL AND (NOT d.archived OR $6)
+            AND NOT starts_with(d.engine_process_id,'agent_admin:')
+            AND ((d.code IS NULL AND d.agent_id=$4) OR
+                (d.code IS NOT NULL AND d.bpmn_xml IS NOT NULL AND ({LOCKED_NATIVE_ACL}
+                 OR (($6 OR $1::text IS NULL) AND ($7::int[] IS NULL OR d.agent_id=ANY($7))))))")
+}
+
+pub(crate) async fn authorize_definitions(
+    tx: &mut Tx<'_>, agent: i32, keys: &[String], native: bool, listing: bool,
 ) -> Result<(), InferenceError> {
-    if definitions.is_empty() {
-        return Ok(());
-    }
-    sqlx::query(
-        "SELECT e.id FROM public.process_definitions d
-         JOIN public.share_effective_access e ON e.share_id=d.share_id
-         WHERE d.id=ANY($1) AND e.agent_id=$2
-         ORDER BY d.id FOR SHARE OF d,e"
-    ).bind(definitions).bind(agent).execute(&mut **tx).await.map_err(storage)?;
-    Ok(())
+    let delegated = delegation(tx, agent).await?;
+    let scope = definition_scope();
+    let sql = format!("{PRINCIPALS}
+        SELECT CASE WHEN $9 THEN d.code ELSE d.engine_process_id END AS key
+        {scope} AND (CASE WHEN $9 THEN d.code ELSE d.engine_process_id END)=ANY($8)
+        ORDER BY d.id FOR SHARE OF d,s");
+    let mut visible = sqlx::query_scalar::<_, String>(&sql)
+        .bind(keys.first().filter(|_| !listing)).bind(None::<i32>).bind(false)
+        .bind(agent).bind(false).bind(native && !listing).bind(delegated)
+        .bind(keys).bind(native)
+        .fetch_all(&mut **tx).await.map_err(storage)?;
+    let mut expected = keys.to_vec();
+    visible.sort_unstable();
+    expected.sort_unstable();
+    (visible == expected).then_some(()).ok_or(InferenceError::Forbidden)
 }
 
 pub(crate) async fn fetch(
@@ -95,7 +108,6 @@ pub(crate) async fn matching(
 
 #[derive(sqlx::FromRow)]
 struct Definition {
-    id: i32,
     xml: Option<String>,
     metadata: Value,
 }
@@ -112,8 +124,9 @@ async fn definitions(
     let delegated = delegation(tx, agent).await?;
     // Resolving an engine ID always requires assignment or ordinary read
     // permission. Only a native code or catalogue can use administration.
+    let scope = definition_scope();
     let sql=format!("{PRINCIPALS}
-        SELECT d.id,CASE WHEN $1::text IS NOT NULL AND d.code IS NOT NULL THEN d.bpmn_xml END AS xml,
+        SELECT CASE WHEN $1::text IS NOT NULL AND d.code IS NOT NULL THEN d.bpmn_xml END AS xml,
             jsonb_build_object('workflow_id',d.engine_process_id,'definition_id',d.id,'native_code',d.code,
                 'label',d.label,'description',d.description,'service_id',d.service_id,
                 'service_code',CASE WHEN s.code IN ('galaris','fake','n8n') THEN s.code ELSE '' END,
@@ -121,38 +134,15 @@ async fn definitions(
             || CASE WHEN d.code IS NOT NULL AND $1 IS NOT NULL THEN
                 jsonb_build_object('id',d.id,'code',d.code,'title',d.label,'revision',d.revision,'archived',d.archived)
                ELSE '{{}}'::jsonb END AS metadata
-        FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id {SHARE_CONFIG}
-        WHERE d.deleted_at IS NULL AND (NOT d.archived OR $6)
-            AND NOT starts_with(d.engine_process_id,'agent_admin:')
-            AND ((d.code IS NULL AND d.agent_id=$4) OR
-                (d.code IS NOT NULL AND d.bpmn_xml IS NOT NULL AND ({NATIVE_ACL}
-                 OR (($6 OR $1 IS NULL) AND ($7::int[] IS NULL OR d.agent_id=ANY($7))))))
+        {scope}
             AND ($1 IS NULL OR CASE WHEN $6 THEN d.code ELSE d.engine_process_id END=$1)
             AND ($8::text='' OR strpos(lower(d.engine_process_id),lower($8))>0
                 OR strpos(lower(d.label),lower($8))>0 OR strpos(lower(d.description),lower($8))>0)
         ORDER BY d.label,d.engine_process_id,d.id OFFSET $9 LIMIT $10 FOR SHARE OF d,s");
-    let select = || {
-        sqlx::query_as::<_, Definition>(&sql)
-            .bind(key)
-            .bind(None::<i32>)
-            .bind(false)
-            .bind(agent)
-            .bind(false)
-            .bind(native)
-            .bind(delegated.as_deref())
-            .bind(query)
-            .bind(offset)
-            .bind(limit)
-    };
-    let mut rows = select().fetch_all(&mut **tx).await.map_err(storage)?;
-    if rows.iter().any(|d| d.metadata["native_code"].is_string()) {
-        let ids: Vec<_> = rows.iter().map(|d| d.id).collect();
-        lock_sharing(tx, agent, &ids).await?;
-        rows = select().fetch_all(&mut **tx).await.map_err(storage)?;
-        if rows.iter().map(|d| d.id).ne(ids) {
-            return Err(InferenceError::Forbidden);
-        }
-    }
+    let mut rows = sqlx::query_as::<_, Definition>(&sql)
+        .bind(key).bind(None::<i32>).bind(false).bind(agent).bind(false)
+        .bind(native).bind(delegated).bind(query).bind(offset).bind(limit)
+        .fetch_all(&mut **tx).await.map_err(storage)?;
     for d in &mut rows {
         let code = d.metadata["native_code"].as_str();
         let name = code

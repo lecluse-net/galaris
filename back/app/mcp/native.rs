@@ -40,6 +40,7 @@ use crate::app::services::team_directory::approval::inspection;
 pub(crate) use control::{invoke_conversation_control, verify_conversation_control};
 mod plan;
 pub(crate) use plan::plan_catalogue;
+mod feedback;
 mod receipts;
 pub(crate) mod trace;
 pub(crate) mod memory_search;
@@ -59,7 +60,7 @@ mod repository;
 mod mail;
 pub(crate) mod search;
 pub(crate) mod service_skill;
-pub(crate) use mail::{mail_plan,is_mail_read,prepare_mail_processing,REQUIRES_PROCESSING};
+pub(crate) use mail::{MailDispatch,mail_plan,is_mail_read,prepare_mail_processing,REQUIRES_PROCESSING};
 pub(crate) use repository::invoke as display_repository;
 pub(crate) use recipient::is_peer;
 mod display;
@@ -311,7 +312,7 @@ pub(crate) struct Binding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context_hash: Option<[u8; 32]>,
     name: String,
-    contacts: Option<(ContactDelegation, String)>,
+    contacts: Option<ContactScope>,
     #[serde(default)]
     ask: bool,
     #[serde(default)]
@@ -320,6 +321,27 @@ pub(crate) struct Binding {
     documentation: Option<caps::DocumentationAccounts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     requester: Option<i32>,
+}
+
+// The original two-element representation remains valid for local address
+// books and already authenticated checkpoints.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ContactScope(
+    ContactDelegation,
+    String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] Option<Vec<u8>>,
+);
+
+#[test]
+fn contact_bindings_roundtrip_old_receipts_and_pin_carddav_accounts() {
+    let legacy = serde_json::json!(["personal", "fixture"]);
+    let mut scope: ContactScope = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(scope.2.is_none());
+    assert_eq!(serde_json::to_value(&scope).unwrap(), legacy);
+    scope.2 = Some(vec![1; 32]);
+    let stored = serde_json::to_value(&scope).unwrap();
+    assert_ne!(stored, legacy);
+    assert!(serde_json::from_value::<ContactScope>(stored).unwrap() == scope);
 }
 
 #[derive(Clone, PartialEq)]
@@ -332,6 +354,21 @@ pub(crate) struct Definition {
 }
 
 impl Binding {
+    pub(crate) async fn bind_contact_account(
+        &mut self, tx: &mut Tx<'_>, call: &EffectCall,
+    ) -> Result<(), InferenceError> {
+        if let Some(scope) = &mut self.contacts
+            && let Some(code) = call.arguments.get("service_code").and_then(Value::as_str)
+            && !code.contains('\0')
+            && let Some(book) = call.arguments.get("address_book_connection_id").and_then(Value::as_i64)
+                .and_then(|id| i32::try_from(id).ok())
+        {
+            scope.2 = crate::app::connection::runtime::carddav_stamp(tx, book, code)
+                .await.map_err(|_| InferenceError::Storage)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn matches_deep(&self, claim: &DeepClaim, call: &EffectCall) -> bool {
         self.run == claim.submission_id && self.agent == claim.agent_id
             && call.turn_id == self.run && self.name == call.tool_name
@@ -367,8 +404,15 @@ impl Definition {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) enum ObservedReferences {
+    File(Box<crate::app::file_share::directory_receipts::References>),
+    ProcessMetrics(Vec<Uuid>),
+}
+
 pub(crate) enum Outcome {
     Completed(Value),
+    Observed(Value, ObservedReferences),
     Rejected(Value),
     ApprovalRequired(Uuid),
 }
@@ -1642,7 +1686,7 @@ impl Tool {
                         hash.update(id.to_be_bytes());
                     }
                 }
-                let fingerprint = (permit.delegation, hex::encode(hash.finalize()));
+                let fingerprint = ContactScope(permit.delegation, hex::encode(hash.finalize()), None);
                 (
                     permit.service,
                     permit.connection,
@@ -2012,6 +2056,9 @@ async fn admit(
         }
         current.0.binding.ask = true;
     }
+    if binding.contacts.as_ref().is_some_and(|scope| scope.2.is_some()) {
+        current.0.binding.bind_contact_account(tx, call).await?;
+    }
     if current.0.binding != *binding {
         return Err(InferenceError::Forbidden);
     }
@@ -2122,13 +2169,13 @@ async fn invoke_admitted(
     encryption: Option<&Encryption>,
 ) -> Result<Outcome, InferenceError> {
     if call.policy == EffectPolicy::Read {
-        return Box::pin(dispatch(tx, context, binding, call, encryption, true)).await;
+        return Box::pin(dispatch(tx, context, binding, call, encryption)).await;
     }
     // Chat and direct Deep file creation seal the effect in the same transaction.
     if matches!(context, Context::Conversation { .. })
         || matches!(context, Context::Deep { key: Some(_), .. }) && binding.name == caps::FILE_CREATE.name
     {
-        return Box::pin(dispatch(tx, context, binding, call, encryption, true)).await;
+        return Box::pin(dispatch(tx, context, binding, call, encryption)).await;
     }
     let mut savepoint = tx.begin().await.map_err(|_| InferenceError::Storage)?;
     verify(&mut savepoint, context, binding, call).await?;
@@ -2147,12 +2194,11 @@ async fn invoke_admitted(
         binding,
         call,
         encryption,
-        true,
     ))
     .await?;
     let result = match &outcome {
         Outcome::Completed(value) | Outcome::Rejected(value) => value,
-        Outcome::ApprovalRequired(_) => return Err(InferenceError::Forbidden),
+        Outcome::Observed(..) | Outcome::ApprovalRequired(_) => return Err(InferenceError::Forbidden),
     };
     crate::app::work::inference::tool_effects::finish(&mut savepoint, claim, call, binding, result)
         .await?;
@@ -2163,8 +2209,6 @@ async fn invoke_admitted(
     Ok(outcome)
 }
 
-// Only an omitted target selects the authenticated Work. A malformed or
-// inaccessible explicit target must never silently select another resource.
 fn work_read_uri(claim: &WorkClaim, call: &EffectCall) -> Option<String> {
     match call.arguments.len() {
         0 if claim.driver == WorkDriver::ClaudeEmbedded => Some(format!("galaris://work/{}", claim.work_id)),
@@ -2173,8 +2217,7 @@ fn work_read_uri(claim: &WorkClaim, call: &EffectCall) -> Option<String> {
     }
 }
 
-/// Never redispatch a mutation to check a receipt. A directory page can be
-/// regenerated locally. Deny release if the current view no longer matches.
+/// Check the permissions on a sealed result before releasing it.
 #[cfg(test)]
 pub(crate) async fn verify_receipt(
     tx: &mut Tx<'_>,
@@ -2306,10 +2349,42 @@ pub(crate) async fn verify_receipt_with_key(
         return crate::app::work::progress::verify_read(tx, claim, *lease_token, &uri, result).await;
     }
     if call.policy == EffectPolicy::Read {
+        if result == READ_UNAVAILABLE {
+            return recoverable_lookup(&admit(tx, context, binding, call).await?.1)
+                .then_some(()).ok_or(InferenceError::Forbidden);
+        }
+        if let Some(read) = DirectoryRead::from_name(&binding.name) {
+            verify(tx, context, binding, call).await?;
+            if result == INVALID_TOOL_ARGUMENTS {
+                return Ok(());
+            }
+            let content = result.as_str().ok_or(InferenceError::Forbidden)?;
+            return read.receipt_visible(tx, &call.arguments, content).await?
+                .then_some(()).ok_or(InferenceError::Forbidden);
+        }
+        if matches!(binding.name.as_str(), "contact_list" | "contact_get") {
+            let (_, Permit::Contact(permit)) = admit(tx, context, binding, call).await?
+                else { return Err(InferenceError::Forbidden) };
+            if matches!(result.as_str(), Some(INVALID_TOOL_ARGUMENTS | "Contact or address book unavailable."
+                | contact::PROVIDER_UNAVAILABLE | contact::BOOK_CONFLICT)) {
+                return Ok(());
+            }
+            return Box::pin(permit.authorize_observation(tx, &call.arguments, result, encryption)).await;
+        }
+        if caps::LabRead::ALL.iter().any(|op| op.tool().name == binding.name) {
+            let (_, Permit::Lab(op)) = admit(tx, context, binding, call).await?
+                else { return Err(InferenceError::Forbidden) };
+            if result == INVALID_TOOL_ARGUMENTS {
+                return Ok(());
+            }
+            return Box::pin(crate::app::lab::mcp::authorize_observation(
+                tx, binding.agent, op, &call.arguments, result,
+            )).await;
+        }
         if Box::pin(receipts::verify_files(tx, context, binding, call, result)).await? {
             return Ok(());
         }
-        if matches!(binding.name.as_str(), "calendar_list" | "calendar_events") {
+        if caps::calendar::Operation::ALL.iter().any(|op| op.tool().name == binding.name) {
             let (_, Permit::Calendar(permit)) = admit(tx, context, binding, call).await?
                 else { return Err(InferenceError::Forbidden) };
             if result == INVALID_TOOL_ARGUMENTS {
@@ -2320,17 +2395,15 @@ pub(crate) async fn verify_receipt_with_key(
                 encryption.ok_or(InferenceError::Forbidden)?,
             )).await;
         }
-        if binding.name == caps::ANALYSIS_GET.name && result.is_object() {
-            let (_, Permit::Analysis(permit)) = admit(tx, context, binding, call).await?
-                else { return Err(InferenceError::Forbidden) };
-            return Box::pin(permit.authorize_observation(tx, &call.arguments, result)).await;
-        }
         if binding.name == caps::VOICE_LIST.name {
             // The same turn can hang up after listing calls. Recheck access to
             // the sealed observation without requiring the call to stay live.
             return verify(tx,context,binding,call).await;
         }
         if binding.name == caps::search::SEARCH_WEB.name {
+            if result == INVALID_TOOL_ARGUMENTS {
+                return verify(tx, context, binding, call).await;
+            }
             // Revalidate the sealed observation, never repeat a network read.
             return Box::pin(search::prepare(tx,context,binding,call)).await.map(drop);
         }
@@ -2338,6 +2411,9 @@ pub(crate) async fn verify_receipt_with_key(
             return Box::pin(console_probe(tx,context,binding,call,encryption.ok_or(InferenceError::Forbidden)?)).await.map(drop);
         }
         if is_mail_read(&binding.name){
+            if matches!(result.as_str(), Some(INVALID_TOOL_ARGUMENTS | approval::TARGET_REFUSED)) {
+                return verify(tx, context, binding, call).await;
+            }
             // The encrypted journal retains the observed result. Rebind the
             // exact account, policy and credentials, never reissue network I/O.
             let plan=Box::pin(mail_plan(tx,context,binding,call,encryption.ok_or(InferenceError::Forbidden)?)).await?;
@@ -2350,16 +2426,15 @@ pub(crate) async fn verify_receipt_with_key(
             let (_, Permit::Review(review)) = admit(tx, context, binding, call).await? else {
                 return Err(InferenceError::Forbidden);
             };
-            let current = Box::pin(review.call(tx, &call.arguments, Some(result))).await?;
-            return (current == *result).then_some(()).ok_or(InferenceError::Forbidden);
+            return Box::pin(review.authorize_evidence(tx, &call.arguments, result)).await;
         }
-        if binding.name==caps::HISTORY.name && result.is_object(){
-            let (_,Permit::RoomRead(requester,true))=admit(tx,context,binding,call).await? else{return Err(InferenceError::Forbidden)};
-            let (claim,_)=context.work()?;
-            let current=Box::pin(crate::app::messenger::native_history::tools::call(tx,binding.agent,requester,
-                binding.connection.ok_or(InferenceError::Forbidden)?,Value::Object(call.arguments.clone()),true,
-                Some((claim.work_id,result)))).await?;
-            return (current==*result).then_some(()).ok_or(InferenceError::Forbidden)
+        if (binding.name == caps::HISTORY.name || binding.name == caps::ROOMS.name) && result.is_object() {
+            let (_, Permit::RoomRead(requester, history)) = admit(tx, context, binding, call).await?
+                else { return Err(InferenceError::Forbidden) };
+            return Box::pin(crate::app::messenger::native_history::tools::authorize_observation(
+                tx, binding.agent, requester, binding.connection.ok_or(InferenceError::Forbidden)?,
+                history, result,
+            )).await;
         }
         if binding.name == caps::MEMORY_UPCOMING.name
             && result.as_str() != Some(INVALID_TOOL_ARGUMENTS)
@@ -2376,32 +2451,27 @@ pub(crate) async fn verify_receipt_with_key(
             ))
             .await;
         }
-        if binding.name == caps::ProcessRead::Metrics.tool().name
-            && result.as_str() != Some(INVALID_TOOL_ARGUMENTS)
-        {
-            let (_, permit) = admit(tx, context, binding, call).await?;
-            if !matches!(permit, Permit::Process(caps::ProcessRead::Metrics, _)) {
-                return Err(InferenceError::Forbidden);
+        if caps::ProcessRead::ALL.iter().any(|op| op.tool().name == binding.name) {
+            let (_, Permit::Process(op, _)) = admit(tx, context, binding, call).await?
+                else { return Err(InferenceError::Forbidden) };
+            if result == INVALID_TOOL_ARGUMENTS || result == READ_UNAVAILABLE {
+                return Ok(());
             }
-            return crate::app::process::mcp::verify_metrics(
-                tx,
-                binding.agent,
-                &call.arguments,
-                result,
-                binding.connection.filter(|_| binding.ask),
-            )
-            .await;
+            return Box::pin(crate::app::process::mcp::authorize_observation(
+                tx, binding.agent, op, &call.arguments, result, binding.connection.filter(|_| binding.ask), None,
+            )).await;
         }
-        return match Box::pin(dispatch(tx, context, binding, call, encryption, false)).await? {
-            Outcome::Completed(value) | Outcome::Rejected(value) if value == *result => Ok(()),
-            // Older sealed skill receipts predate the list of available headings.
-            Outcome::Rejected(Value::String(hint)) if binding.skill.is_some()
-                && result == skills::MISSING_SECTION
-                && hint.starts_with(skills::MISSING_SECTION) => Ok(()),
-            Outcome::Completed(value) if matches!(context, Context::Conversation { .. })
-                && project::observation_visible(&binding.name, result, &value) => Ok(()),
-            _ => Err(InferenceError::Forbidden),
-        };
+        if binding.name.starts_with("project_") {
+            let (_, Permit::Project(tool)) = admit(tx, context, binding, call).await?
+                else { return Err(InferenceError::Forbidden) };
+            if matches!(result.as_str(), Some(INVALID_TOOL_ARGUMENTS | PROJECT_REJECTED)) {
+                return Ok(());
+            }
+            return Box::pin(project::authorize_observation(
+                tx, binding.agent, tool.name, &call.arguments, result, binding.connection.filter(|_| binding.ask),
+            )).await;
+        }
+        return Box::pin(receipts::authorize_read(tx, context, binding, call, result)).await;
     }
     let (_, permit) = admit(tx, context, binding, call).await?;
     if let Context::Deep { claim, key: Some(_), .. } = context && matches!(permit,Permit::CreateFile) {
@@ -2418,11 +2488,10 @@ pub(crate) async fn verify_receipt_with_key(
             Permit::Project(_) if result.as_str() == Some(PROJECT_REJECTED)
                 || result.as_str() == Some(INVALID_TOOL_ARGUMENTS) => Ok(()),
             Permit::Project(_) => project::verify_result(tx, binding.agent, &binding.name, result, binding.connection.filter(|_| binding.ask)).await,
-            Permit::Process(_, _) if result.as_str() == Some(INVALID_TOOL_ARGUMENTS) => Ok(()),
-            Permit::Process(op, _) => {
-                let current = crate::app::process::mcp::read(tx, binding.agent, op, &call.arguments, binding.connection.filter(|_| binding.ask)).await?;
-                (current == *result).then_some(()).ok_or(InferenceError::Forbidden)
-            }
+            Permit::Process(_, _) if matches!(result.as_str(), Some(INVALID_TOOL_ARGUMENTS | READ_UNAVAILABLE)) => Ok(()),
+            Permit::Process(op, _) => Box::pin(crate::app::process::mcp::authorize_observation(
+                tx, binding.agent, op, &call.arguments, result, binding.connection.filter(|_| binding.ask), None,
+            )).await,
             _ => Err(InferenceError::Forbidden),
         };
     }
@@ -2431,7 +2500,10 @@ pub(crate) async fn verify_receipt_with_key(
     // A schema rejection is a recorded Work result, with no resource to
     // prove. Recheck the live grant and the exact journal entry above before
     // passing the rejection back to the model for a corrected call.
-    if result.as_str() == Some(INVALID_TOOL_ARGUMENTS) {
+    if result.as_str() == Some(INVALID_TOOL_ARGUMENTS)
+        || (result == approval::TARGET_REFUSED && can_reject_preparation(&permit, approval::TARGET_REFUSED))
+        || (result == READ_UNAVAILABLE && matches!(permit, Permit::Inspect(..) | Permit::Process(..)))
+    {
         return Ok(());
     }
     if matches!(permit, Permit::Browser | Permit::VoiceStart(..) | Permit::VoiceStop(..)) { return Ok(()); }
@@ -2470,11 +2542,10 @@ pub(crate) async fn verify_receipt_with_key(
         .await
         .map(drop);
     }
-    if matches!(permit,Permit::RoomMessage(_) | Permit::Recipient(_)){
-        return match Box::pin(dispatch(tx,context,binding,call,encryption,false)).await?{
-            Outcome::Completed(value)|Outcome::Rejected(value) if value==*result=>Ok(()),
-            _=>Err(InferenceError::Forbidden),
-        }
+    if matches!(permit, Permit::RoomMessage(_) | Permit::Recipient(_)) {
+        // The journal authenticated the result text. Verify the original
+        // delivery without translating it again or publishing a second message.
+        return Box::pin(room_message(tx, context, binding, call, &permit, true)).await;
     }
     if let Permit::Summarize(requester,chat,contact) = permit {
         let french = context.french(tx).await?;
@@ -2523,28 +2594,17 @@ pub(crate) async fn verify_receipt_with_key(
         .await;
     }
     if let Permit::Process(op, _) = permit {
-        let current =
-            crate::app::process::mcp::read(tx, binding.agent, op, &call.arguments, binding.connection.filter(|_| binding.ask)).await?;
-        return (current == *result)
-            .then_some(())
-            .ok_or(InferenceError::Forbidden);
+        return Box::pin(crate::app::process::mcp::authorize_observation(
+            tx, binding.agent, op, &call.arguments, result, binding.connection.filter(|_| binding.ask), None,
+        )).await;
     }
     if let Permit::Topic(crate::app::topic::tools::Operation::Create) = permit {
         return crate::app::topic::change::verify_created(tx, result).await;
     }
-    if let Permit::Lab(op) = permit {
-        let current = crate::app::lab::mcp::read(tx, binding.agent, op, &call.arguments).await?;
-        return (current == *result)
-            .then_some(())
-            .ok_or(InferenceError::Forbidden);
-    }
     if let Permit::Inspect(op, grant) = permit {
-        let current = grant
-            .read(tx, op, console::work::inspection_input(context, call))
-            .await?;
-        return (result.as_str() == Some(current.as_str()))
-            .then_some(())
-            .ok_or(InferenceError::Forbidden);
+        return Box::pin(grant.authorize_observation(
+            tx, op, console::work::inspection_input(context, call), result,
+        )).await;
     }
     if matches!(permit, Permit::WorkControl(..)) {
         let uri = call
@@ -2577,12 +2637,7 @@ pub(crate) async fn verify_receipt_with_key(
     }
     if let Permit::Calendar(permit) = permit {
         return permit
-            .verify_write(
-                tx,
-                Value::Object(call.arguments.clone()),
-                result,
-                encryption,
-            )
+            .verify_write(tx, Value::Object(call.arguments.clone()), result)
             .await;
     }
     if let Permit::AgentReference(admin) = permit {
@@ -2617,17 +2672,79 @@ pub(crate) async fn verify_receipt_with_key(
     } else {
         args.insert("contact_id".into(), result["memory_item_id"].clone());
     }
-    let current = Box::pin(get.call_with_key(tx, args, encryption))
-        .await
-        .map_err(|_| InferenceError::Forbidden)?;
-    (current == *result)
-        .then_some(())
-        .ok_or(InferenceError::Forbidden)
+    Box::pin(get.authorize_observation(tx, &args, result, encryption)).await
 }
 
 const INVALID_TOOL_ARGUMENTS: &str = "Invalid tool arguments. Check the input schema.";
+
+fn can_reject_preparation(permit: &Permit, reason: &str) -> bool {
+    match permit {
+        Permit::Mail(..) => true,
+        #[cfg(target_os = "linux")]
+        Permit::Media(..) => true,
+        // A foreign document or a revoked Chat membership is a hard denial.
+        // Only malformed requests can be corrected for these operations.
+        Permit::Summarize(..) | Permit::SearchWeb => reason == INVALID_TOOL_ARGUMENTS,
+        #[cfg(target_os = "linux")]
+        Permit::SendFile(_) => reason == INVALID_TOOL_ARGUMENTS,
+        _ => false,
+    }
+}
+
+/// Only for a local preparation that failed before dispatch. The caller must
+/// roll back any provisional changes first. Never settle a lost provider reply
+/// or an existing operation as a refusal.
+pub(crate) async fn reject_preparation(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    binding: &Binding,
+    call: &EffectCall,
+    error: InferenceError,
+) -> Result<Outcome, InferenceError> {
+    let reason = match error {
+        InferenceError::InvalidRequest(_) => INVALID_TOOL_ARGUMENTS,
+        InferenceError::Forbidden => approval::TARGET_REFUSED,
+        error => return Err(error),
+    };
+    let (_, permit) = Box::pin(admit(tx, context, binding, call)).await?;
+    if binding.ask || !can_reject_preparation(&permit, reason) {
+        return Err(InferenceError::Forbidden);
+    }
+    let content = Value::String(reason.into());
+    if call.policy != EffectPolicy::Read {
+        let (claim, lease) = context.work()?;
+        use crate::app::work::inference::tool_effects;
+        tool_effects::reserve(tx, claim, *lease, call, binding).await?;
+        tool_effects::finish(tx, claim, call, binding, &content).await?;
+    }
+    Ok(Outcome::Rejected(content))
+}
 const PROJECT_REJECTED: &str = "Project task unavailable or changed. Check current access and version.";
 pub(crate) const READ_UNAVAILABLE: &str = "Resource unavailable in this agent's scope. Use a current reference from an authorized listing. Do not retry this reference or infer that the resource exists.";
+
+async fn room_message(
+    tx: &mut Tx<'_>, context: &Context, binding: &Binding, call: &EffectCall, permit: &Permit, verify_only: bool,
+) -> Result<(), InferenceError> {
+    let args = Value::Object(call.arguments.clone());
+    let (requester, args) = match permit {
+        Permit::RoomMessage(requester) => (*requester, args),
+        Permit::Recipient(grant) => (grant.requester, grant.arguments(args)?),
+        _ => return Err(InferenceError::Forbidden),
+    };
+    let (claim, _) = context.work()?;
+    let send = crate::app::messenger::native_history::delivery::Send {
+        agent: binding.agent, requester, connection: binding.connection.ok_or(InferenceError::Forbidden)?,
+        operation: call.operation_id, work: claim.work_id, attempt: claim.attempt_id,
+    };
+    send.deliver(tx, args, verify_only).await
+}
+
+// Only a target lookup after admission can give a recoverable refusal.
+// A lost lease or grant still stops the turn, including on receipt replay.
+fn recoverable_lookup(permit: &Permit) -> bool {
+    matches!(permit, Permit::Inspect(..) | Permit::Process(..) | Permit::DocumentRead(_)
+        | Permit::Analysis(_) | Permit::RoomRead(_, true))
+}
 
 async fn dispatch(
     tx: &mut Tx<'_>,
@@ -2635,29 +2752,21 @@ async fn dispatch(
     binding: &Binding,
     call: &EffectCall,
     encryption: Option<&Encryption>,
-    record_access: bool,
 ) -> Result<Outcome, InferenceError> {
-    // Keep permission checks off the large dispatch frame. Receipt replay
-    // can otherwise exhaust the local worker stack while binding a recipient.
     let admitted = admit(tx, context, binding, call).await?;
-    // Only these lookups have no external effect. Admission, lease and
-    // binding errors above must still stop the turn.
-    let lookup = matches!(context, Context::Deep { key: Some(_), .. }) && matches!(admitted.1, Permit::DocumentRead(_))
-        || matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
-        && matches!(admitted.1, Permit::Inspect(..) | Permit::Process(..) | Permit::DocumentRead(_) | Permit::Analysis(_));
-    if lookup {
-        return match Box::pin(dispatch_admitted(
-            tx, context, binding, call, encryption, record_access, admitted,
-        )).await {
-            Err(InferenceError::Forbidden) => Ok(Outcome::Rejected(Value::String(READ_UNAVAILABLE.into()))),
-            Err(InferenceError::InvalidRequest(_)) => Ok(Outcome::Rejected(Value::String(INVALID_TOOL_ARGUMENTS.into()))),
-            result => result,
-        };
+    let lookup = recoverable_lookup(&admitted.1);
+    let outcome = Box::pin(dispatch_admitted(tx, context, binding, call, encryption, admitted)).await;
+    match outcome {
+        Err(InferenceError::Forbidden) if lookup => {
+            verify(tx, context, binding, call).await?;
+            Ok(Outcome::Rejected(Value::String(READ_UNAVAILABLE.into())))
+        }
+        Err(InferenceError::InvalidRequest(_)) if lookup => {
+            verify(tx, context, binding, call).await?;
+            Ok(Outcome::Rejected(Value::String(INVALID_TOOL_ARGUMENTS.into())))
+        }
+        result => result,
     }
-    Box::pin(dispatch_admitted(
-        tx, context, binding, call, encryption, record_access, admitted,
-    ))
-    .await
 }
 
 async fn dispatch_admitted(
@@ -2666,7 +2775,6 @@ async fn dispatch_admitted(
     binding: &Binding,
     call: &EffectCall,
     encryption: Option<&Encryption>,
-    record_access: bool,
     (definition, permit): (Definition, Permit),
 ) -> Result<Outcome, InferenceError> {
     let invalid = || Outcome::Rejected(Value::String(INVALID_TOOL_ARGUMENTS.into()));
@@ -2674,13 +2782,15 @@ async fn dispatch_admitted(
         .arguments
         .keys()
         .any(|key| definition.schema["properties"].get(key).is_none())
+        || (call.policy != EffectPolicy::Read
+            && super::arguments::unknown_fields(&definition.schema, &call.arguments))
     {
         return Ok(invalid());
     }
     let outcome = match permit {
         #[cfg(target_os="linux")]
         Permit::Pdf=>{
-            if !record_access{return Err(InferenceError::Forbidden)}
+
             let (claim,_)=context.work()?;
             match Box::pin(crate::app::file_share::pdf::convert(tx,binding.agent,Some(claim.work_id),&call.arguments,None)).await {
                 Ok(value)=>Outcome::Completed(value),
@@ -2758,7 +2868,7 @@ async fn dispatch_admitted(
             let origin = context.memory_origin();
             match Box::pin(crate::app::memory::read_file(
                 tx, binding.requester.ok_or(InferenceError::Forbidden)?, binding.agent,
-                origin, read.name(), Value::Object(call.arguments.clone()), record_access,
+                origin, read.name(), Value::Object(call.arguments.clone()), true,
             )).await {
                 Ok(value) => Outcome::Completed(Value::String(value.to_string())),
                 Err(InferenceError::Forbidden) => Outcome::Rejected(Value::String("Memory unavailable.".into())),
@@ -2774,16 +2884,24 @@ async fn dispatch_admitted(
                     .and_then(Value::as_str)
                     .is_some_and(super::file_directory::handles) =>
         {
+            let mut references = None;
             match super::file_directory::read(
                 tx,
                 binding.agent,
                 read.name(),
                 call.arguments.clone(),
                 Some(call.turn_id),
+                &mut references,
             )
             .await
             {
-                Ok(value) => Outcome::Completed(Value::String(value.to_string())),
+                Ok(page) => {
+                    let value = Value::String(page.to_string());
+                    match references {
+                        Some(scope) => Outcome::Observed(value, ObservedReferences::File(scope)),
+                        None => Outcome::Completed(value),
+                    }
+                }
                 Err(InferenceError::Forbidden) => {
                     let message = if call.arguments.get("uri").and_then(Value::as_str)
                         .is_some_and(crate::app::file_share::goal_directory::handles)
@@ -2823,7 +2941,7 @@ async fn dispatch_admitted(
                 },
                 read.name(),
                 Value::Object(call.arguments.clone()),
-                record_access,
+                true,
             )
             .await
             {
@@ -2857,8 +2975,11 @@ async fn dispatch_admitted(
             .await?
         }
         Permit::Process(op, _) => {
-            match crate::app::process::mcp::read(tx, binding.agent, op, &call.arguments, binding.connection.filter(|_| binding.ask)).await {
-                Ok(value) => Outcome::Completed(value),
+            match Box::pin(crate::app::process::mcp::read_observed(
+                tx, binding.agent, op, &call.arguments, binding.connection.filter(|_| binding.ask),
+            )).await {
+                Ok((value, Some(ids))) => Outcome::Observed(value, ObservedReferences::ProcessMetrics(ids)),
+                Ok((value, None)) => Outcome::Completed(value),
                 Err(InferenceError::InvalidRequest(_)) => invalid(),
                 Err(e) => return Err(e),
             }
@@ -2914,7 +3035,7 @@ async fn dispatch_admitted(
             }
             Err(service_detail::ReadError::Storage) => return Err(InferenceError::Storage),
         },
-        Permit::Mail(caps::mail::Read::Process,_) if record_access=>{
+        Permit::Mail(caps::mail::Read::Process,_)=>{
             let plan=Box::pin(mail_plan(tx,context,binding,call,encryption.ok_or(InferenceError::Forbidden)?)).await?;
             Outcome::Completed(plan.process(tx).await?)
         }
@@ -2947,45 +3068,29 @@ async fn dispatch_admitted(
             let french=context.french(tx).await?;
             match Box::pin(crate::app::messenger::native_room::directory::search(
                 tx,binding.agent,binding.service.ok_or(InferenceError::Forbidden)?,
-                call.arguments.get("query"),record_access,french,
+                call.arguments.get("query"),true,french,
             )).await{
                 Ok(value)=>Outcome::Completed(value),
                 Err(InferenceError::InvalidRequest(_))=>invalid(),
                 Err(error)=>return Err(error),
             }
         }
-        Permit::Repository(scope) if record_access => {
+        Permit::Repository(scope) => {
             Box::pin(repository::apply(tx,scope,call,None)).await?
         }
-        Permit::Repository(_) => return Err(InferenceError::Forbidden),
         #[cfg(target_os="linux")]
         Permit::AudioMessage(_)|Permit::Media(..)|Permit::SendFile(_)=>return Err(InferenceError::Forbidden),
-        Permit::RoomMessage(_) | Permit::Recipient(_)=>{
-            let args=Value::Object(call.arguments.clone());
-            let (requester,args)=match permit {
-                Permit::RoomMessage(requester)=>(requester,args),
-                Permit::Recipient(grant)=>match grant.arguments(args){
-                    Ok(args)=>(grant.requester,args),
-                    Err(InferenceError::InvalidRequest(_))=>return Ok(invalid()),
-                    Err(error)=>return Err(error),
-                },
-                _=>return Err(InferenceError::Forbidden),
-            };
-            let (claim,_)=context.work()?;
-            let french=context.french(tx).await?;
-            let send=crate::app::messenger::native_history::delivery::Send{
-                agent:binding.agent,requester,connection:binding.connection.ok_or(InferenceError::Forbidden)?,
-                operation:call.operation_id,work:claim.work_id,attempt:claim.attempt_id,
-            };
-            match Box::pin(send.deliver(tx,args,!record_access)).await{
-                Ok(())=>Outcome::Completed(Value::String(if french{"Message envoyé."}else{"Message sent."}.into())),
-                Err(InferenceError::InvalidRequest(_))=>invalid(),
-                Err(error)=>return Err(error),
+        Permit::RoomMessage(_) | Permit::Recipient(_) => {
+            let french = context.french(tx).await?;
+            match Box::pin(room_message(tx, context, binding, call, &permit, false)).await {
+                Ok(()) => Outcome::Completed(Value::String(if french { "Message envoyé." } else { "Message sent." }.into())),
+                Err(InferenceError::InvalidRequest(_)) => invalid(),
+                Err(error) => return Err(error),
             }
         }
         Permit::Summarize(..) => return Err(InferenceError::Forbidden),
         Permit::VoiceStart(requester,pinned) => {
-            if !record_access {return Err(InferenceError::Forbidden)}
+
             let Ok(request)=serde_json::from_value(Value::Object(call.arguments.clone())) else {return Ok(invalid())};
             let french=context.french(tx).await?;
             if call.arguments.get("service_code").and_then(Value::as_str)==Some("chat") {
@@ -3012,7 +3117,7 @@ async fn dispatch_admitted(
         }
         Permit::VoiceStop(requester,pinned) => {
             use crate::app::voice::ownership::{StopTarget,stop_calls};
-            if !record_access {return Err(InferenceError::Forbidden)}
+
             if !call.arguments.values().all(Value::is_string) {return Ok(invalid())}
             let target = match context {
                 Context::Conversation{claim,..} => StopTarget::Conversation {
@@ -3037,7 +3142,7 @@ async fn dispatch_admitted(
         }
         Permit::RoomRead(requester,history)=>match Box::pin(crate::app::messenger::native_history::tools::call(
             tx,binding.agent,requester,binding.connection.ok_or(InferenceError::Forbidden)?,
-            Value::Object(call.arguments.clone()),history,None)).await{
+            Value::Object(call.arguments.clone()),history)).await{
                 Ok(value)=>Outcome::Completed(value),
                 Err(InferenceError::InvalidRequest(_))=>invalid(),
                 Err(error)=>return Err(error),
@@ -3337,6 +3442,9 @@ async fn dispatch_admitted(
             Err(contact::ReadError::Conflict) => Outcome::Rejected(Value::String(
                 "This email already belongs to a contact.".into(),
             )),
+            Err(contact::ReadError::BookConflict) => Outcome::Rejected(Value::String(contact::BOOK_CONFLICT.into())),
+            Err(contact::ReadError::ProviderUnavailable) => Outcome::Rejected(Value::String(contact::PROVIDER_UNAVAILABLE.into())),
+            Err(contact::ReadError::Unconfirmed) => Outcome::Rejected(Value::String(contact::UNCONFIRMED.into())),
             Err(contact::ReadError::Operation) => return Err(InferenceError::Storage),
         },
     };

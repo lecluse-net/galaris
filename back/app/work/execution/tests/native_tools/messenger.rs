@@ -63,6 +63,11 @@ async fn postgres_work_messenger_directory_binds_identities_without_granting_a_r
             .await?;
     assert_eq!(rooms, 0);
     Box::pin(check_recipient(&mut tx, &ctx, agent, human, account)).await?;
+    sqlx::query("UPDATE agents SET first_name='Renamed' WHERE id=$1")
+        .bind(peer.agent_id)
+        .execute(&mut *tx)
+        .await?;
+    verify_receipt(&mut tx, &ctx, &search.binding, &peer_call, &peer_value).await?;
     sqlx::query("UPDATE users SET is_active=false WHERE id=$1")
         .bind(human)
         .execute(&mut *tx)
@@ -139,6 +144,37 @@ async fn check_recipient(
     ))
     .await?;
     let defs = catalogue(&mut tx, ctx).await?;
+    let history = defs.iter().find(|t| t.name == "messenger_room_history").unwrap();
+    let read = |id: Uuid| EffectCall {
+        operation_id: Uuid::new_v4(),
+        turn_id: Uuid::new_v4(),
+        tool_call_id: "history".into(),
+        tool_name: history.name.clone(),
+        arguments: json!({"room_id":id}).as_object().unwrap().clone(),
+        policy: history.policy,
+    };
+    let absent = read(Uuid::new_v4());
+    let Outcome::Rejected(denial) = invoke(&mut tx, ctx, &history.binding, &absent).await? else {
+        panic!("An inaccessible room must return a refusal");
+    };
+    assert_eq!(denial, crate::app::mcp::native::READ_UNAVAILABLE);
+    verify_receipt(&mut tx, ctx, &history.binding, &absent, &denial).await?;
+    let own = read(room);
+    let Outcome::Completed(page) = invoke(&mut tx, ctx, &history.binding, &own).await? else {
+        panic!("The caller's own room must still be readable");
+    };
+    assert_eq!(page["messages"], json!([]));
+    verify_receipt(&mut tx, ctx, &history.binding, &own, &page).await?;
+    {
+        let mut revoked = tx.begin().await?;
+        sqlx::query("UPDATE connections SET active=false WHERE id=$1")
+            .bind(account)
+            .execute(&mut *revoked)
+            .await?;
+        assert!(invoke(&mut revoked, ctx, &history.binding, &absent).await.is_err());
+        assert!(verify_receipt(&mut revoked, ctx, &history.binding, &absent, &denial).await.is_err());
+        revoked.rollback().await?;
+    }
     let tool = defs
         .iter()
         .find(|t| t.name == "messenger_send_message_to_user")

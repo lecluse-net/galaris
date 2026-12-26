@@ -197,17 +197,19 @@ pub(super) const SHARE_CONFIG: &str =
     "LEFT JOIN public.share_configs c ON c.id=d.share_id AND c.deleted_at IS NULL AND c.resource_kind='process'";
 
 macro_rules! native_acl {
-    ($write:literal) => {
+    ($write:literal, $lock:literal) => {
         concat!("(($4 IS NULL AND $5) OR EXISTS (
             SELECT FROM public.share_effective_access e WHERE e.share_id=c.id", $write, "
               AND (e.agent_id IN (SELECT id FROM principals)
-                   OR ($4 IS NULL AND e.user_id=$2))
+                   OR ($4 IS NULL AND e.user_id=$2))", $lock, "
         ))")
     };
 }
 
-pub(super) const NATIVE_ACL: &str = native_acl!("");
-pub(super) const NATIVE_WRITE_ACL: &str = native_acl!(" AND e.can_write");
+pub(super) const NATIVE_ACL: &str = native_acl!("", "");
+pub(super) const NATIVE_WRITE_ACL: &str = native_acl!(" AND e.can_write", "");
+
+pub(super) const LOCKED_NATIVE_ACL: &str = native_acl!("", " FOR SHARE OF e");
 
 /// Apply only after authorizing the exact run. Administrative and delegated
 /// reads depend on the current session, not a persistent file grant.

@@ -29,9 +29,12 @@ pub(super) async fn prepare(
         // Only failures known before reservation are safe to report as
         // rejected. A lost response after a click may hide a real effect.
         let refusal = match &admitted {
-            Err(InferenceError::InvalidRequest(_)) => Some(
-                "Invalid browser arguments. Use the session_id from browser_open and an exact element ref from the latest page. For URLs use HTTP or HTTPS without credentials."
-            ),
+            Err(InferenceError::InvalidRequest(_)) => Some(match call.tool_name.as_str() {
+                "browser_open" => "Invalid browser arguments. Supply url as an HTTP or HTTPS URL without credentials. No browser session was opened.",
+                "browser_navigate" => "Invalid browser arguments. Use the session_id from browser_open and supply url as an HTTP or HTTPS URL without credentials.",
+                "browser_click" | "browser_type" => "Invalid browser arguments. Use the session_id from browser_open and an exact element ref from the latest page.",
+                _ => "Invalid browser arguments. Use the session_id from browser_open and the fields declared for this action.",
+            }),
             Ok(Probe::Browser(_)) if !crate::app::browser::session::executor_configured().await => Some(
                 "The browser executor is not configured for this installation. No browser action ran. Do not retry until it is available."
             ),
@@ -40,6 +43,11 @@ pub(super) async fn prepare(
         if let Some(message) = refusal {
             return turn.reject_local(tx, key, chain, call, binding, message).await;
         }
+    }
+    if native::search::direct(&binding)
+        && let Err(error @ InferenceError::InvalidRequest(_)) = admitted
+    {
+        return Box::pin(turn.reject_preparation(tx, key, chain, call, binding, error)).await;
     }
     let probe = admitted?;
     if matches!(probe, Probe::Command(_)) {

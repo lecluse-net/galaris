@@ -17,6 +17,7 @@ mod dbadmin;
 mod journal;
 pub(crate) mod mcp;
 mod models;
+mod observations;
 mod privileges;
 mod projects;
 mod read;

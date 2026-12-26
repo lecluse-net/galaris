@@ -256,6 +256,29 @@ pub(crate) async fn probe(state: &AppState, actor: &Actor, id: i32) -> Option<bo
     Some(carddav::list(&book.provider(), &book.root).await.is_ok())
 }
 
+pub(super) async fn authorize_cards(
+    db: &mut PgConnection,
+    agent: i32,
+    id: i32,
+    service_code: &str,
+    target: Option<&str>,
+    rows: &[&Value],
+    encryption: Option<&crate::core::params::crypto::Encryption>,
+) -> Result<(), ApiError> {
+    let mut keys = vec![("address_book", id.to_string())];
+    if let Some(locator) = target {
+        keys.push(("contact", locator.to_owned()));
+    }
+    require_carddav(db, Reader::Agent(agent), id, &keys, false, Some(service_code)).await?;
+    let book = resolve(db, encryption, id).await?;
+    for row in rows {
+        let locator = row["locator"].as_str().ok_or_else(unavailable)?;
+        if target.is_some_and(|expected| expected != locator) { return Err(unavailable()) }
+        book.card(locator)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn delegated(
     db: &mut PgConnection,
     agent: i32,
@@ -276,7 +299,23 @@ pub(super) async fn delegated(
         vcard: Option<String>,
         etag: Option<String>,
     }
+    let allowed: &[&str] = match tool {
+        Tool::List => &["query", "limit", "offset"],
+        Tool::Get => &["contact_id"],
+        Tool::Create => &["contact_id", "vcard"],
+        Tool::Update => &["contact_id", "vcard", "etag"],
+    };
+    if fields.as_object().ok_or_else(invalid)?.keys().any(|key| {
+        !matches!(key.as_str(), "service_code" | "address_book_connection_id") && !allowed.contains(&key.as_str())
+    }) {
+        return Err(invalid());
+    }
     let input: Selection = serde_json::from_value(fields).map_err(|_| invalid())?;
+    if input.service_code.trim().is_empty() || input.service_code.contains('\0')
+        || input.query.as_deref().is_some_and(|s| s.contains('\0') || s.chars().count() > 500)
+    {
+        return Err(invalid());
+    }
     let id = input.address_book_connection_id;
     let write = matches!(tool, Tool::Create | Tool::Update);
     let mut keys = vec![("address_book", id.to_string())];
@@ -313,9 +352,15 @@ pub(super) async fn delegated(
         if input.etag.is_some() != matches!(tool, Tool::Update) {
             return Err(invalid());
         }
-        carddav::put(&book.provider(), &url, &card, input.etag.as_deref())
+        let mut receipt = carddav::put(&book.provider(), &url, &card, input.etag.as_deref())
             .await
             .map_err(failure)?;
+        // The PUT acknowledged the write. A subsequent GET can fail or
+        // return another author's revision. Return the submitted vCard and
+        // only the ETag actually supplied by the provider.
+        receipt["locator"] = json!(locator);
+        receipt["vcard"] = Value::String(card);
+        return Ok(receipt);
     }
     let mut item = carddav::read(&book.provider(), &url)
         .await

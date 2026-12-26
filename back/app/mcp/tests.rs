@@ -563,6 +563,30 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
         json!(["limit", "offset", "search"])
     );
     assert_eq!(advice["required_parameters"], json!([]));
+    let corrected = response(
+        modern(
+            &client, &url, &token, "tools/call",
+            json!({"name":"team_list","arguments":{"limit":"1","offset":"0","search":&tag}}),
+        ),
+        StatusCode::OK,
+    ).await;
+    assert_eq!(corrected["result"]["isError"], false, "{corrected}");
+    let corrected: Value = serde_json::from_str(
+        corrected["result"]["structuredContent"]["result"].as_str().unwrap(),
+    )?;
+    assert_eq!(corrected["items"][0]["id"], team);
+    assert_eq!(corrected["limit"], 1);
+    assert!(advice["instruction"].as_str().is_some_and(|hint|
+        hint.contains("limit") && hint.contains("1") && hint.contains("500")), "{advice}");
+    let ambiguous = response(
+        legacy(&client, &url, &token, "tools/call",
+            json!({"name":"team_list","arguments":{"limit":"1.5 private input"}})),
+        StatusCode::OK,
+    ).await;
+    assert_eq!(ambiguous["result"]["isError"], true);
+    assert!(!ambiguous.to_string().contains("private input"));
+    let hint = ambiguous["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(hint.contains("integer") && hint.contains("limit"), "{hint}");
 
     // The existing Agent Service account authorizes a compact directory, not
     // a management profile or credentials. Team filters intersect live rows.

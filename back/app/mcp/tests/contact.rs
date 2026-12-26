@@ -2,6 +2,8 @@ use super::*;
 
 use sqlx::PgConnection;
 
+mod carddav;
+
 async fn canonical_contact(
     db: &mut PgConnection,
     owner: i32,
@@ -212,10 +214,9 @@ async fn postgres_mcp_contact_lists_and_reads_only_with_live_service_and_address
     let created_id: Uuid = serde_json::from_value(created["memory_item_id"].clone()).unwrap();
     contacts.push(created_id);
     assert_no_data(&result(invoke("contact_create", entry)).await);
-    assert_eq!(
-        result(list(json!({"query":"Synthetic Ada"}))).await["structuredContent"]["total"],
-        1
-    );
+    let search = json!({"query":"Synthetic Ada"});
+    let observed = result(list(search.clone())).await["structuredContent"].clone();
+    assert_eq!(observed["total"], 1);
     let rename = json!({"contact_id":created_id,"display_name":"Updated Ada"});
     assert_no_data(&result(invoke("contact_update", rename.clone())).await);
     assert_eq!(
@@ -230,8 +231,31 @@ async fn postgres_mcp_contact_lists_and_reads_only_with_live_service_and_address
     .execute(&pool)
     .await?;
     assert!(contains(&result(discover()).await, "contact_update"));
+    Box::pin(carddav::exercise(&pool, caller)).await?;
     let updated = result(invoke("contact_update", rename.clone())).await;
     assert_eq!(updated["structuredContent"]["display_name"], "Updated Ada");
+    {
+        use crate::app::contact::mcp::{Tool, authorize};
+        use crate::app::harness::contracts::InferenceError;
+        let mut tx = pool.begin().await?;
+        let permit = authorize(&mut tx, caller, Tool::List).await.unwrap();
+        let args = search.as_object().unwrap();
+        // A rename displaces the matching row but keeps the original card accessible.
+        permit.authorize_observation(&mut tx, args, &observed, None).await.unwrap();
+        let mut unrelated = observed.clone();
+        unrelated["items"][0]["owner_agent_id"] = json!(peer);
+        assert_eq!(
+            permit.authorize_observation(&mut tx, args, &unrelated, None).await,
+            Err(InferenceError::Forbidden)
+        );
+        sqlx::query("UPDATE memory_items SET deleted_at=clock_timestamp() WHERE id=$1")
+            .bind(created_id).execute(&mut *tx).await?;
+        assert_eq!(
+            permit.authorize_observation(&mut tx, args, &observed, None).await,
+            Err(InferenceError::Forbidden)
+        );
+        tx.rollback().await?;
+    }
     assert_eq!(
         updated["structuredContent"]["coordinates"],
         created["coordinates"]

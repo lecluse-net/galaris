@@ -118,7 +118,6 @@ impl Permit {
                 && args["uid"] != result["uid"])
             || result["calendar_id"] != feed.id
             || result["event_id"] != json!(event.id)
-            || result["revision"] != event.revision
         {
             return Err(InferenceError::Forbidden);
         }

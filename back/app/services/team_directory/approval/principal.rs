@@ -104,27 +104,7 @@ pub(crate) async fn propose(
             crate::app::services::agent_admin_request::AgentAdminRequest::new(action, input, hash)?,
         )
     } else {
-        let read = action.directory()?;
-        let invalid = InferenceError::InvalidRequest("Invalid directory arguments.");
-        if !read.valid_arguments(&input)
-            || input.as_object().is_none_or(|args| {
-                args.keys()
-                    .any(|name| read.schema()["properties"].get(name).is_none())
-            })
-        {
-            return Err(invalid);
-        }
-        match read {
-            DirectoryRead::List => {
-                DirectoryApprovalInput::List(serde_json::from_value(input).map_err(|_| invalid)?)
-            }
-            DirectoryRead::Members => {
-                DirectoryApprovalInput::Members(serde_json::from_value(input).map_err(|_| invalid)?)
-            }
-            DirectoryRead::Agents => {
-                DirectoryApprovalInput::Agents(serde_json::from_value(input).map_err(|_| invalid)?)
-            }
-        }
+        action.directory()?.input(input)?
     };
     Ok(DirectoryApprovalProposal {
         agent_id: agent,

@@ -68,7 +68,7 @@ pub(crate) async fn prepare(
     };
     let result = match &outcome {
         Outcome::Completed(value) | Outcome::Rejected(value) => value,
-        Outcome::ApprovalRequired(_) => return Err(InferenceError::Forbidden),
+        Outcome::Observed(..) | Outcome::ApprovalRequired(_) => return Err(InferenceError::Forbidden),
     };
     tool_effects::finish(&mut effect, claim, call, binding, result).await?;
     effect.commit().await.map_err(|_| InferenceError::Storage)?;

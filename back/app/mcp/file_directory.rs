@@ -25,19 +25,20 @@ pub(super) async fn read(
     name: &str,
     args: Map<String, Value>,
     turn: Option<uuid::Uuid>,
+    references: &mut Option<Box<crate::app::file_share::directory_receipts::References>>,
 ) -> Result<Value, InferenceError> {
     let uri = args
         .get("uri")
         .and_then(Value::as_str)
         .ok_or(InferenceError::Forbidden)?;
     if goal_directory::handles(uri) {
-        goal_directory::read(tx, agent, name, args, turn).await
+        goal_directory::read_with_references(tx, agent, name, args, turn, references).await
     } else if process_directory::handles(uri) {
-        Box::pin(process_directory::read(tx, agent, name, args)).await
+        Box::pin(process_directory::read_with_references(tx, agent, name, args, references)).await
     } else if uri.starts_with("galaris://skill/") {
         Box::pin(skill_directory::read(tx, agent, name, args)).await
     } else if resource_directory::handles(uri) {
-        resource_directory::read(tx, agent, name, args).await
+        resource_directory::read_with_references(tx, agent, name, args, references).await
     } else if uri.starts_with("galaris://agent/") {
         agent_directory::read(tx, agent, name, args).await
     } else {

@@ -8,29 +8,20 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 #[test]
-fn sealed_work_page_keeps_owners_membership_and_cursor_when_progress_changes() {
-    let entry = |id| json!({"uri":format!("galaris://work/{}",Uuid::from_u128(id)),
-        "revision":1,"modified_at":"first","metadata":{"agent_id":1,"status":"RUNNING"}});
-    let original = json!({"uri":"galaris://work/","entries":[entry(1),entry(2)],"next_cursor":"2"});
-    let same = |page: &Value| super::same_work_page(&json!(original.to_string()), &json!(page.to_string()));
-    let mut advanced = original.clone();
-    advanced["entries"].as_array_mut().unwrap().reverse();
-    advanced["entries"][0]["revision"] = json!(2);
-    advanced["entries"][0]["modified_at"] = json!("later");
-    advanced["entries"][0]["metadata"]["status"] = json!("SUCCESS");
-    assert!(same(&advanced));
-    for (field, value) in [("agent_id", json!(2)), ("label", json!("changed"))] {
-        let mut changed = advanced.clone();
-        changed["entries"][0]["metadata"][field] = value;
-        assert!(!same(&changed));
-    }
-    for replacement in [entry(1), entry(3)] {
-        let mut changed = advanced.clone();
-        changed["entries"][0] = replacement;
-        assert!(!same(&changed));
-    }
-    advanced["next_cursor"] = json!("4");
-    assert!(!same(&advanced));
+fn task_descriptor_accepts_only_the_same_target_through_the_legacy_alias() {
+    let legacy = "galaris://project_task/71";
+    assert!(super::same_target(legacy, "galaris://task/71"));
+    assert!(!super::same_target(legacy, "galaris://task/72"));
+    assert!(!super::same_target(legacy, "galaris://project/71"));
+    assert!(!super::same_target(legacy, "galaris://task/"));
+}
+
+async fn authorize(
+    tx: &mut Transaction<'_, Postgres>, agent: i32, tool: &str, page: &Value,
+) -> Result<(), InferenceError> {
+    crate::app::file_share::directory_receipts::authorize(
+        tx, agent, tool, page["uri"].as_str().unwrap(), page,
+    ).await
 }
 
 async fn agent(db: &mut PgConnection) -> Result<i32, sqlx::Error> {
@@ -232,11 +223,31 @@ async fn postgres_work_directory_scopes_pages_redacts_reads_and_rechecks_delegat
     assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
     assert_eq!(hits["hits"][0]["resource"]["uri"], shared_uri);
     assert_eq!(hits["hits"][0]["resource"]["capabilities"], json!(["info"]));
+    // A different first page is not a revocation. Keep the original cursor,
+    // revision, identity and label, and check those resources directly.
+    sqlx::query("UPDATE public.work SET label='Renamed', revision=revision+1, updated_at=now()-interval '2 days' WHERE id=$1")
+        .bind(shared).execute(&mut *tx).await?;
+    let newer = call(&mut tx, peer, "file_list", json!({"uri":"galaris://work/","max_entries":1})).await?;
+    assert_eq!(newer["entries"][0]["uri"], private_uri);
+    authorize(&mut tx, peer, "file_list", &delegated).await?;
+    authorize(&mut tx, peer, "file_search", &hits).await?;
+    authorize(&mut tx, requester, "file_info", &info).await?;
+    assert_eq!(delegated["entries"][0]["metadata"]["label"], "Requested");
+    assert_eq!(delegated["entries"][0]["revision"], 7);
+    let mut invalid = delegated.clone();
+    invalid["entries"][0]["uri"] = json!(format!("galaris://work/{}", Uuid::new_v4()));
+    assert_eq!(authorize(&mut tx, peer, "file_list", &invalid).await, Err(InferenceError::Forbidden));
+    let mut duplicate = delegated.clone();
+    duplicate["entries"].as_array_mut().unwrap().push(delegated["entries"][0].clone());
+    assert_eq!(authorize(&mut tx, peer, "file_list", &duplicate).await, Err(InferenceError::Forbidden));
     call(&mut tx, peer, "file_read", json!({"uri":private_uri})).await?;
     sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
         .bind(connection)
         .execute(&mut *tx)
         .await?;
+    assert_eq!(authorize(&mut tx, peer, "file_list", &delegated).await, Err(InferenceError::Forbidden));
+    assert_eq!(authorize(&mut tx, peer, "file_search", &hits).await, Err(InferenceError::Forbidden));
+    authorize(&mut tx, requester, "file_info", &info).await?;
     let revoked = call(
         &mut tx,
         peer,

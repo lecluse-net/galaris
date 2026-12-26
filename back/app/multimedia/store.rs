@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::contracts::{Failure, MAX_OUTPUT_BYTES, MAX_OUTPUTS, MediaType, Snapshot, Status};
 
 mod requests;
-pub(crate) use requests::ResultView;
+pub(crate) use requests::{ResultView, authorize_generation};
 pub(super) use requests::{callback_matches, enqueue_in, lock_invocation, managed_by, read_in};
 
 #[derive(Debug)]

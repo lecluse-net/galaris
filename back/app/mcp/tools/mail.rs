@@ -19,16 +19,19 @@ pub(super) async fn prepare(
         return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
     };
     let schema = Tool::Mail(op).schema();
-    let Some(mut args) = call_arguments(params) else {
-        return Ok(Dispatch::Complete(invalid_arguments(schema)));
+    let Some(mut args) = call_arguments(params, schema) else {
+        return Ok(Dispatch::Complete(invalid_call(schema, params)));
     };
+    if matches!(op, Read::Change(_) | Read::Process) && unknown_fields(schema, &args) {
+        return Ok(Dispatch::Complete(invalid_call(schema, params)));
+    }
     let warning = remove_extra_arguments(&mut args, schema, op.tool().name);
     let arguments = Value::Object(args);
     let mut request =
         match Box::pin(Plan::prepare(tx, key, principal.agent_id, op, &arguments)).await {
             Ok(plan) => plan,
             Err(InferenceError::InvalidRequest(_)) => {
-                return Ok(Dispatch::Complete(invalid_arguments(schema)));
+                return Ok(Dispatch::Complete(invalid_call(schema, params)));
             }
             Err(InferenceError::Storage) => return Err(ApiError::internal()),
             Err(_) => return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE))),

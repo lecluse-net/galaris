@@ -110,7 +110,7 @@ async fn image_provider(
             call,
             json!({"type":"tool_use","id":TOOL_USE,"name":IMAGE,"input":{}}),
             json!({"type":"input_json_delta","partial_json":json!({"prompt":"Appearance, framing and atmosphere: Natural light",
-                "destination":"file://","width":1024,"height":1024}).to_string()}),
+                "destination":"file://","width":"1024","height":1024}).to_string()}),
             "tool_use",
         )
     } else {

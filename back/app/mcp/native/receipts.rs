@@ -13,6 +13,8 @@ pub(crate) struct ToolReceipt {
     pub memory_query: Option<memory_search::Evidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_references: Option<ObservedReferences>,
 }
 
 impl ToolReceipt {
@@ -29,6 +31,7 @@ impl ToolReceipt {
         match self.content.as_str()? {
             Self::SEPARATE_TURN => Some("invalid_batch"),
             INVALID_TOOL_ARGUMENTS => Some("invalid_arguments"),
+            approval::TARGET_REFUSED => Some("permission_denied"),
             console::INVALID => Some("invalid_arguments"),
             conversation_approval::REFUSED if self.binding.ask => Some("permission_denied"),
             text if (self.binding.ask || self.binding.name == caps::FILE_CREATE.name)
@@ -40,6 +43,9 @@ impl ToolReceipt {
                 Some("permission_denied")
             }
             team_directory::TEAM_NOT_FOUND_MESSAGE | READ_UNAVAILABLE => Some("not_found"),
+            contact::BOOK_CONFLICT => Some("conflict"),
+            contact::PROVIDER_UNAVAILABLE => Some("unavailable"),
+            contact::UNCONFIRMED => Some("outcome_unknown"),
             _ => None,
         }
     }
@@ -51,23 +57,30 @@ impl ToolReceipt {
         key: &Encryption,
     ) -> Result<(), InferenceError> {
         use crate::app::mcp::native;
-        // A refused lookup contains no resource data. Recheck the live
-        // account and scope, without requiring the target to stay absent.
-        if self.rejected && !self.binding.ask && self.approval.is_none()
-            && self.attachment.is_none() && self.memory_query.is_none() && self.catalogue_change.is_none()
-            && self.content == READ_UNAVAILABLE
-            && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
-        {
-            if self.call.policy != EffectPolicy::Read {
-                let (claim, _) = context.work()?;
-                crate::app::work::inference::tool_effects::verify(
-                    tx, claim, &self.call, &self.binding, &self.content,
-                ).await?;
+        if let Some(references) = &self.observed_references {
+            if self.rejected || self.memory_query.is_some() || self.attachment.is_some()
+                || self.call.policy != EffectPolicy::Read
+            {
+                return Err(InferenceError::Forbidden);
             }
-            return match admit(tx, context, &self.binding, &self.call).await?.1 {
-                Permit::Inspect(..) | Permit::Process(..) | Permit::DocumentRead(_) | Permit::Analysis(_) => Ok(()),
-                _ => Err(InferenceError::Forbidden),
-            };
+            match references {
+                ObservedReferences::File(scope) if self.call.tool_name == "file_read" => {
+                    Box::pin(scope.authorize(tx, self.binding.agent)).await?;
+                }
+                ObservedReferences::ProcessMetrics(ids) => {
+                    let (_, Permit::Process(op @ caps::ProcessRead::Metrics, _)) =
+                        admit(tx, context, &self.binding, &self.call).await?
+                    else { return Err(InferenceError::Forbidden) };
+                    Box::pin(crate::app::process::mcp::authorize_observation(
+                        tx, self.binding.agent, op, &self.call.arguments, &self.content,
+                        self.binding.connection.filter(|_| self.binding.ask), Some(ids),
+                    )).await?;
+                    if !self.binding.ask && self.approval.is_none() {
+                        return Ok(());
+                    }
+                }
+                _ => return Err(InferenceError::Forbidden),
+            }
         }
         // A pre-dispatch rejection contains no tool output or grant. Its
         // sealed call still belongs to this run, even after a worker restart.
@@ -117,61 +130,6 @@ impl ToolReceipt {
             }
             return Ok(());
         }
-        if !self.rejected && !self.binding.ask && self.approval.is_none()
-            && self.call.policy == EffectPolicy::Read
-            && self.binding.name == caps::LabRead::DatasetList.tool().name
-            && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
-            && let Some(pagination) = self.call.arguments.get("pagination")
-        {
-            let current = Box::pin(dispatch(tx, context, &self.binding, &self.call, Some(key), false)).await?;
-            return match current {
-                Outcome::Completed(page) if page == self.content
-                    || crate::app::lab::mcp::dataset_page_extended(&self.content, &page, pagination) => Ok(()),
-                _ => Err(InferenceError::Forbidden),
-            };
-        }
-        if !self.rejected && !self.binding.ask && self.approval.is_none()
-            && self.call.policy == EffectPolicy::Read
-            && self.binding.name == "contact_list"
-            && !self.call.arguments.contains_key("service_code")
-            && !self.call.arguments.contains_key("address_book_connection_id")
-            && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
-        {
-            let current = Box::pin(dispatch(tx, context, &self.binding, &self.call, Some(key), false)).await?;
-            return match current {
-                Outcome::Completed(page) if page == self.content
-                    || contact_page_grew(&self.content, &page) => Ok(()),
-                _ => Err(InferenceError::Forbidden),
-            };
-        }
-        if !self.rejected && !self.binding.ask && self.approval.is_none()
-            && self.call.policy == EffectPolicy::Read
-            && self.binding.name == caps::FILE_LIST.name
-            && self.call.arguments.get("uri").and_then(Value::as_str) == Some("galaris://work/")
-            && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
-        {
-            let current = Box::pin(dispatch(tx, context, &self.binding, &self.call, Some(key), false)).await?;
-            return match current {
-                Outcome::Completed(page) if page == self.content
-                    || crate::app::file_share::resource_directory::same_work_page(&self.content, &page) => Ok(()),
-                _ => Err(InferenceError::Forbidden),
-            };
-        }
-        if !self.rejected && !self.binding.ask && self.approval.is_none()
-            && self.binding.name == caps::Inspection::Calls.tool().name
-            && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
-        {
-            let (_, Permit::Inspect(caps::Inspection::Calls, grant)) =
-                admit(tx, context, &self.binding, &self.call).await?
-            else { return Err(InferenceError::Forbidden) };
-            if self.call.policy != EffectPolicy::Read {
-                let (claim, _) = context.work()?;
-                crate::app::work::inference::tool_effects::verify(
-                    tx, claim, &self.call, &self.binding, &self.content,
-                ).await?;
-            }
-            return grant.verify_calls(tx, console::work::inspection_input(context, &self.call), &self.content).await;
-        }
         if let Some(request) = self.approval {
             Box::pin(native::verify_approved_receipt(
                 tx,
@@ -197,39 +155,54 @@ impl ToolReceipt {
     }
 }
 
-// Searching before creation is required. The new contact may now match the
-// search. Reuse only a sealed local page after a fresh authorized query,
-// keeping every observed card in order, including its owner and identities.
-fn contact_page_grew(previous: &Value, current: &Value) -> bool {
-    let (Some(old), Some(new), Some(total), Some(now)) = (
-        previous["items"].as_array(), current["items"].as_array(),
-        previous["total"].as_u64(), current["total"].as_u64(),
-    ) else { return false };
-    if now <= total || previous["limit"] != current["limit"]
-        || previous["offset"] != current["offset"] || new.len() < old.len()
-    {
-        return false;
+/// Every successful read must have an explicit authorization path. The
+/// receipt is authenticated by the caller. Never dispatch a tool here.
+pub(super) async fn authorize_read(
+    tx: &mut Tx<'_>, context: &Context, binding: &Binding, call: &EffectCall, result: &Value,
+) -> Result<(), InferenceError> {
+    let (_, permit) = admit(tx, context, binding, call).await?;
+    if result == INVALID_TOOL_ARGUMENTS {
+        return Ok(());
     }
-    let mut visible = new.iter();
-    old.iter().all(|card| visible.any(|item| item == card))
-}
-
-#[test]
-fn contact_search_accepts_additions_but_fences_changed_or_hidden_cards() {
-    use serde_json::json;
-    let card = json!({"owner_agent_id":1,"memory_item_id":"first","display_name":"Example"});
-    let added = json!({"owner_agent_id":1,"memory_item_id":"second","display_name":"Another"});
-    let page = |items: Value, total: usize| json!({"items":items,"total":total,"offset":0,"limit":10,"has_more":false});
-    let before = page(json!([card]), 1);
-    let mut after = page(json!([added,card]), 2);
-    assert!(contact_page_grew(&page(json!([]), 0), &before));
-    assert!(contact_page_grew(&before, &after));
-    assert!(!contact_page_grew(&before, &page(json!([added]), 2)));
-    after["items"][1]["owner_agent_id"] = json!(2);
-    assert!(!contact_page_grew(&before, &after));
-    after["items"][1] = card;
-    after["items"][1]["display_name"] = json!("Edited");
-    assert!(!contact_page_grew(&before, &after));
+    let denied = InferenceError::Forbidden;
+    let args = &call.arguments;
+    match permit {
+        Permit::Topic(op) => crate::app::topic::tools::authorize_observation(
+            tx, binding.agent, op, args, result,
+        ).await,
+        Permit::ChatDirectory => crate::app::messenger::native_room::directory::authorize_observation(
+            tx, binding.agent, binding.service.ok_or(denied)?, result,
+        ).await,
+        Permit::Inspect(op, grant) => grant.authorize_observation(
+            tx, op, console::work::inspection_input(context, call), result,
+        ).await,
+        Permit::DocumentRead(permit) => permit.authorize_observation(tx, args, result).await,
+        Permit::Analysis(permit) => permit.authorize_observation(tx, args, result).await,
+        Permit::AgentReference(_) if result == "Agent unavailable in the delegated management scope." => Ok(()),
+        Permit::AgentReference(permit) => permit.authorize_observation(tx, args, result).await,
+        Permit::AgentGet => {
+            let id = args.get("agent_id").and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok()).ok_or(denied)?;
+            if result == &Value::String(format!("Aucun agent avec l’identifiant {id}."))
+                || result == &Value::String(format!("No agent found with ID {id}."))
+            {
+                return Ok(());
+            }
+            crate::app::agent::directory::profile::authorize_observation(tx, binding.agent, &[id], false).await
+        }
+        Permit::AdminRead(permit) => permit.authorize_observation(tx, &Value::Object(args.clone())).await,
+        Permit::Detail(_) if result == "Service not found." => Ok(()),
+        Permit::Detail(permit) => permit.authorize_observation(tx, args).await,
+        Permit::Connections(_) if result == "Agent or service not found in the management scope." => Ok(()),
+        Permit::Connections(permit) => permit.authorize_observation(tx, args, result).await,
+        Permit::Package(_) if result == "Skill unavailable." => Ok(()),
+        Permit::Package(permit) => permit.authorize_observation(tx, Value::Object(args.clone()), result).await,
+        // The admission above already checked the exact assignment and
+        // revision of the generated skill or grant for the catalogue.
+        Permit::Skill(_) | Permit::Inventory | Permit::Services(_) => Ok(()),
+        Permit::Source(read, _) => read.authorize_packaged(tx, binding.agent, binding.requester, args, result).await,
+        _ => Err(denied),
+    }
 }
 
 /// Only called for successful observations in the sealed journal. Rebind
@@ -245,9 +218,11 @@ pub(super) async fn verify_files(
     let Some(text) = result.as_str().filter(|v| v.starts_with('{')) else { return Ok(false) };
     let memory = uri.starts_with("memory://");
     let document = uri.starts_with("document://") || uri.starts_with("data://");
+    let directory = super::super::file_directory::handles(uri)
+        || (binding.name == "file_search" && uri == "galaris://");
     let managed = cfg!(target_os = "linux") && uri.starts_with("file://")
         && (uri != "file://" || matches!(binding.name.as_str(), "file_search" | "file_list"));
-    if !(document || memory || managed) || !matches!(binding.name.as_str(),
+    if !(document || memory || managed || directory) || !matches!(binding.name.as_str(),
         "file_read" | "file_info" | "file_list" | "file_search" | "dataset_query")
     {
         return Ok(false);
@@ -260,6 +235,11 @@ pub(super) async fn verify_files(
         }
         Permit::DocumentRead(permit) if binding.name == "file_search" => {
             permit.authorize_search_observation(tx, uri, &call.arguments, &page).await?;
+        }
+        Permit::Source(_, _) if directory => {
+            Box::pin(crate::app::file_share::directory_receipts::authorize(
+                tx, binding.agent, &binding.name, uri, &page,
+            )).await?;
         }
         Permit::Source(_, _) => {
             let requester = binding.requester.ok_or(denied)?;

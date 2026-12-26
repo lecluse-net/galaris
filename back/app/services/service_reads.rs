@@ -62,6 +62,48 @@ pub(crate) async fn authorize(
 }
 
 impl Permit {
+    async fn target(&self, tx: &mut Tx<'_>, args: &Value) -> Result<Option<i32>, InferenceError> {
+        let agent = if args["agent_id"].is_null() {
+            if self.grant.scope != Scope::All || !args["account_email"].is_null() {
+                return Err(InferenceError::Forbidden);
+            }
+            None
+        } else {
+            let target = args["agent_id"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .filter(|v| *v > 0)
+                .ok_or(INVALID)?;
+            let allowed = match self.grant.scope {
+                Scope::All => true,
+                Scope::Personal => target == self.caller,
+                Scope::Team => active_team_agent_ids(tx, self.caller)
+                    .await
+                    .map_err(storage)?
+                    .contains(&target),
+            };
+            if !allowed {
+                return Err(InferenceError::Forbidden);
+            }
+            Some(target)
+        };
+        Ok(agent)
+    }
+
+    pub(crate) async fn authorize_observation(
+        &self, tx: &mut Tx<'_>, args: &Value,
+    ) -> Result<(), InferenceError> {
+        let agent = self.target(tx, args).await?;
+        let code = args["service_code"].as_str().ok_or(InferenceError::Forbidden)?;
+        let service = management_read::lock_by_code(tx, code).await.map_err(storage)?
+            .ok_or(InferenceError::Forbidden)?;
+        if let Some(target) = agent {
+            accounts::selected(tx, target, service, args["account_email"].as_str())
+                .await.map_err(storage)?.ok_or(InferenceError::Forbidden)?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn read(
         self,
         tx: &mut Tx<'_>,
@@ -87,30 +129,7 @@ impl Permit {
         {
             return Err(INVALID);
         }
-        let agent = if args["agent_id"].is_null() {
-            if self.grant.scope != Scope::All || !args["account_email"].is_null() {
-                return Err(InferenceError::Forbidden);
-            }
-            None
-        } else {
-            let target = args["agent_id"]
-                .as_i64()
-                .and_then(|v| i32::try_from(v).ok())
-                .filter(|v| *v > 0)
-                .ok_or(INVALID)?;
-            let allowed = match self.grant.scope {
-                Scope::All => true,
-                Scope::Personal => target == self.caller,
-                Scope::Team => active_team_agent_ids(tx, self.caller)
-                    .await
-                    .map_err(storage)?
-                    .contains(&target),
-            };
-            if !allowed {
-                return Err(InferenceError::Forbidden);
-            }
-            Some(target)
-        };
+        let agent = self.target(tx, &args).await?;
         let locked = if self.op == Read::Impact {
             None
         } else {

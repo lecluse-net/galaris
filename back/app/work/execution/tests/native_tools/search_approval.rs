@@ -86,6 +86,35 @@ async fn exercise(calls: &AtomicUsize, revoke: bool) -> Result<(), Box<dyn std::
         VALUES($1,'tool','search_web',true,'ask')").bind(connection).execute(&mut *tx).await?;
     let key = Encryption::from_master_key(Some("synthetic search web approval test key"), false)?;
     let name = "search_web";
+    sqlx::query("UPDATE public.connection_function_state SET state='enabled'
+                 WHERE connection_id=$1 AND function_name='search_web'")
+        .bind(connection).execute(&mut *tx).await?;
+    let direct = native::catalogue_with_key(&mut tx, &ctx, Some(&key))
+        .await?.into_iter().find(|def| def.name == name).expect("enabled search");
+    assert!(native::search::direct(&direct.binding));
+    for args in [json!({}), json!({"query":"  "}), json!({"query":"test","endpoint":"other"})] {
+        let missing = EffectCall {
+            operation_id: Uuid::new_v4(),
+            turn_id: Uuid::new_v4(),
+            tool_call_id: "missing-query".into(),
+            tool_name: name.into(),
+            policy: direct.policy,
+            arguments: args.as_object().unwrap().clone(),
+        };
+        let Err(error) = native::search::prepare(&mut tx, &ctx, &direct.binding, &missing).await else {
+            panic!("invalid search reached provider preparation")
+        };
+        let Outcome::Rejected(message) = native::reject_preparation(
+            &mut tx, &ctx, &direct.binding, &missing, error,
+        ).await? else { panic!("missing local refusal") };
+        native::verify_receipt_with_key(
+            &mut tx, &ctx, &direct.binding, &missing, &message, Some(&key),
+        ).await?;
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    sqlx::query("UPDATE public.connection_function_state SET state='ask'
+                 WHERE connection_id=$1 AND function_name='search_web'")
+        .bind(connection).execute(&mut *tx).await?;
     let definition = native::catalogue_with_key(&mut tx, &ctx, Some(&key))
         .await?
         .into_iter()

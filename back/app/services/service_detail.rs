@@ -46,6 +46,15 @@ pub(crate) enum ReadError {
 }
 
 impl Permit {
+    pub(crate) async fn authorize_observation(
+        self, tx: &mut Transaction<'_, Postgres>, arguments: &Map<String, Value>,
+    ) -> Result<(), InferenceError> {
+        let code = arguments.get("service_code").and_then(Value::as_str).ok_or(InferenceError::Forbidden)?;
+        management_read::lock_by_code(tx, code).await.map_err(|_| InferenceError::Storage)?
+            .ok_or(InferenceError::Forbidden)?;
+        Ok(())
+    }
+
     pub(crate) async fn read(
         self,
         tx: &mut Transaction<'_, Postgres>,

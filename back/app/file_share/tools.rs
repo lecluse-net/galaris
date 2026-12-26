@@ -93,6 +93,29 @@ fn project(mut item: Value, tools: &[&str]) -> Value {
     item
 }
 
+pub(crate) async fn authorize_roots(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    user: i32,
+    account: (i32, i32),
+    entries: &[&Value],
+) -> Result<(), InferenceError> {
+    if !allowed(tx, agent, user).await? {
+        return Err(DENIED);
+    }
+    let ops = operations(tx, user, account).await?;
+    for entry in entries {
+        let uri = entry["uri"].as_str().ok_or(DENIED)?;
+        if entry["available_tools"].as_array().ok_or(DENIED)?.iter()
+            .any(|tool| !tool.as_str().is_some_and(|name| ops.contains(&name)))
+            || connected::binding(tx, agent, uri).await.map_err(|_| STORAGE)?.is_none()
+        {
+            return Err(DENIED);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn roots(
     tx: &mut Tx<'_>,
     agent: i32,

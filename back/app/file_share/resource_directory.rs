@@ -93,6 +93,13 @@ fn parse(uri: &str) -> Result<(&'static Directory, &str)> {
     Ok((dir, path))
 }
 
+/// Historical task locators are accepted on input. Descriptors always use
+/// the canonical collection name. Both must still identify the same object.
+pub(super) fn same_target(request: &str, returned: &str) -> bool {
+    matches!((parse(request), parse(returned)),
+        (Ok((from, a)), Ok((to, b))) if from.kind == to.kind && a == b)
+}
+
 pub(crate) fn handles(uri: &str) -> bool {
     parse(uri).is_ok()
 }
@@ -288,31 +295,34 @@ impl Directory {
     }
 }
 
-/// Only for an authenticated observation and a fresh authorized listing.
-/// Progress changes the sort order, revision, timestamp and status. Retain
-/// the entire page boundary, identity, ownership and every other field.
-pub(crate) fn same_work_page(sealed: &Value, current: &Value) -> bool {
-    fn stable(raw: &Value) -> Option<Value> {
-        let mut page: Value = serde_json::from_str(raw.as_str()?).ok()?;
-        if page["uri"] != "galaris://work/" {
-            return None;
-        }
-        let entries = page["entries"].as_array_mut()?;
-        let mut seen = std::collections::HashSet::new();
-        for item in entries.iter_mut() {
-            let id = Uuid::parse_str(item["uri"].as_str()?.strip_prefix("galaris://work/")?).ok()?;
-            if !seen.insert(id) {
-                return None;
-            }
-            let fields = item.as_object_mut()?;
-            fields.remove("revision")?.as_i64()?;
-            fields.remove("modified_at")?.as_str()?;
-            fields.get_mut("metadata")?.as_object_mut()?.remove("status")?.as_str()?;
-        }
-        entries.sort_unstable_by(|a, b| a["uri"].as_str().cmp(&b["uri"].as_str()));
-        Some(page)
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, uris: &[&str], listing: bool,
+) -> Result<()> {
+    let denied = InferenceError::Forbidden;
+    let mut grouped = std::collections::BTreeMap::new();
+    for uri in uris {
+        let (dir, path) = parse(uri).map_err(|_| denied)?;
+        if path.is_empty() { continue; }
+        let (_, paths) = grouped.entry(dir.key).or_insert_with(|| (dir.kind, Vec::new()));
+        paths.push(path);
     }
-    matches!((stable(sealed), stable(current)), (Some(old), Some(new)) if old == new)
+    for (key, (kind, paths)) in grouped {
+        let numbers = || paths.iter().map(|p| number(p).map_err(|_| denied)).collect::<Result<Vec<_>>>();
+        let uuids = || paths.iter().map(|p| uuid(p).map_err(|_| denied)).collect::<Result<Vec<_>>>();
+        match kind {
+            Kind::Work => work::resources::authorize_observation(tx, agent, &uuids()?).await?,
+            Kind::Contact => contact::directory_resources::authorize_observation(tx, agent, &uuids()?, listing).await?,
+            Kind::Code => code::resources::authorize_observation(tx, agent, &uuids()?).await?,
+            Kind::Voice | Kind::Text => conversation::resources::authorize_observation(tx, agent, key, &uuids()?).await?,
+            Kind::Project | Kind::ProjectTask => {
+                let scope = project::resources::Observation::resources(kind == Kind::Project, &numbers()?);
+                Box::pin(scope.authorize(tx, agent, if listing { "list" } else { "get" }, None)).await?;
+            }
+            Kind::Calendar => calendar::resources::authorize_observation(tx, agent, &numbers()?).await?,
+            Kind::Topic => topic::resources::authorize_observation(tx, agent, &uuids()?).await?,
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn read(
@@ -321,12 +331,27 @@ pub(crate) async fn read(
     name: &str,
     args: Map<String, Value>,
 ) -> Result<Value> {
+    read_with_references(tx, agent, name, args, &mut None).await
+}
+
+pub(crate) async fn read_with_references(
+    tx: &mut Tx<'_>, agent: i32, name: &str, args: Map<String, Value>,
+    references: &mut Option<Box<super::directory_receipts::References>>,
+) -> Result<Value> {
     let tool = match name {
         "file_read" => {
             let (uri, offset, limit) =
                 documentation_read::parse_arguments(args).map_err(|_| INVALID)?;
             let (dir, path) = parse(&uri)?;
             let row = dir.fetch(tx, agent, path).await?;
+            if dir.kind == Kind::ProjectTask {
+                let scope = project::resources::Observation::detail(&row)?;
+                *references = Some(Box::new(super::directory_receipts::References::Task(scope)));
+            } else if matches!(dir.kind, Kind::Voice | Kind::Text)
+                && let Some(scope) = conversation::resources::Observation::file(&row)?
+            {
+                *references = Some(Box::new(super::directory_receipts::References::Round(scope)));
+            }
             let mut page = json!({});
             dir.version(&row, &mut page);
             let source = nav::encode_resource(row)?;

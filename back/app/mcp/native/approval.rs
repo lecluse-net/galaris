@@ -17,7 +17,7 @@ const DIRECTORY_REFUSED: &str =
     "Directory access declined or approval expired. Do not retry this request.";
 const FILE_REFUSED: &str =
     "File operation declined or approval expired. Do not retry this request.";
-const TARGET_REFUSED: &str = "Request rejected before execution. Check the required fields and use only a current reference from an authorized listing. Do not repeat this request or try to bypass access restrictions.";
+pub(super) const TARGET_REFUSED: &str = "Request rejected before execution. Check the required fields and use only a current reference from an authorized listing. Do not repeat this request or try to bypass access restrictions.";
 
 pub(super) fn invalid_message(binding: &Binding) -> &'static str {
     if console::command(&binding.name) {
@@ -270,7 +270,7 @@ async fn add_services(
         };
         if op == caps::ServiceChange::GenerateImage {
             let Some(key) = key else { continue };
-            match approval::dispatch::binding(tx, key, agent).await {
+            match approval::dispatch::check_available(tx, key, agent).await {
                 Ok(_) => (),
                 Err(InferenceError::Storage) => return Err(InferenceError::Storage),
                 Err(_) => continue,
@@ -456,7 +456,7 @@ async fn add_approvals(
             caps::AgentReference::Change(caps::Reference::AvatarGenerate)
         ) {
             let Some(key) = key else { continue };
-            match approval::dispatch::binding(tx, key, agent).await {
+            match approval::dispatch::check_available(tx, key, agent).await {
                 Ok(_) => (),
                 Err(InferenceError::Forbidden) => continue,
                 Err(err) => return Err(err),
@@ -611,8 +611,7 @@ pub(crate) fn work_proposal(
             crate::app::services::agent_admin_request::AgentAdminRequest::new(read, input, hash)?,
         )
     } else {
-        let read = read.directory()?;
-        directory_input(read,call,input)?
+        read.directory()?.input(input)?
     };
     Ok(DirectoryApprovalProposal {
         agent_id: claim.agent_id,
@@ -994,14 +993,10 @@ pub(crate) async fn verify_approved_receipt(
             .then_some(())
             .ok_or(InferenceError::Forbidden);
     };
-    let status = approval::inspect(tx, encryption, &proposal, request_id)
-        .await?
-        .status;
-    if status == ApprovalStatus::Closed && result.as_str().is_some_and(|text| is_refused(binding, text)) {
+    if result.as_str().is_some_and(|text| is_refused(binding, text))
+        && approval::inspect(tx, encryption, &proposal, request_id).await?.status == ApprovalStatus::Closed
+    {
         return Ok(());
-    }
-    if status != ApprovalStatus::Completed {
-        return Err(InferenceError::Forbidden);
     }
     if call.policy != EffectPolicy::Read || proposal.read() == approval::Action::SearchWeb {
         let (claim, _) = context.work()?;
@@ -1062,35 +1057,6 @@ pub(crate) async fn prepare_dispatch(
 
 /// Resolve a Service operation for a direct, owner-authorized Claude turn.
 /// Never accept an account, Work identity or policy override from the SDK.
-fn directory_input(
-    read: DirectoryRead,
-    call: &EffectCall,
-    input: Value,
-) -> Result<DirectoryApprovalInput, InferenceError> {
-    if !read.valid_arguments(&input)
-        || call
-            .arguments
-            .keys()
-            .any(|k| read.schema()["properties"].get(k).is_none())
-    {
-        return Err(InferenceError::InvalidRequest(
-            "Invalid directory arguments.",
-        ));
-    }
-    let invalid = |_| InferenceError::InvalidRequest("Invalid directory arguments.");
-    Ok(match read {
-        DirectoryRead::List => {
-            DirectoryApprovalInput::List(serde_json::from_value(input).map_err(invalid)?)
-        }
-        DirectoryRead::Members => {
-            DirectoryApprovalInput::Members(serde_json::from_value(input).map_err(invalid)?)
-        }
-        DirectoryRead::Agents => {
-            DirectoryApprovalInput::Agents(serde_json::from_value(input).map_err(invalid)?)
-        }
-    })
-}
-
 pub(crate) fn deep_service_proposal(
     claim: &DeepClaim,
     requester: i32,
@@ -1114,7 +1080,7 @@ pub(crate) fn deep_service_proposal(
     } else if binding.name == caps::FILE_CREATE.name {
         DirectoryApprovalInput::CreateFile(Value::Object(call.arguments.clone()))
     } else if let Some(read) = DirectoryRead::from_name(&binding.name) {
-        directory_input(read, call, Value::Object(call.arguments.clone()))?
+        read.input(Value::Object(call.arguments.clone()))?
     } else {
         let op = super::work_changes()
             .find(|op| op.tool().name == binding.name)

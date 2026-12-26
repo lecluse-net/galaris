@@ -36,6 +36,30 @@ fn size() -> i64 {
     50
 }
 
+pub(crate) async fn authorize_observation(
+    db: &mut PgConnection, members: Option<&[i32]>, list: bool, args: &Value, result: &Value,
+) -> Result<(), InferenceError> {
+    let denied = InferenceError::Forbidden;
+    let page: Value = serde_json::from_str(result.as_str().ok_or(denied)?).map_err(|_| denied)?;
+    let rows = if list {
+        page["items"].as_array().ok_or(denied)?.as_slice()
+    } else {
+        std::slice::from_ref(&page)
+    };
+    let ids = rows.iter().map(|row| serde_json::from_value::<Uuid>(row["id"].clone()).map_err(|_| denied))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !list && serde_json::from_value::<Uuid>(args["incident_id"].clone()).map_err(|_| denied)? != ids[0] {
+        return Err(denied);
+    }
+    let visible = sqlx::query_scalar::<_, Uuid>(
+        "SELECT i.id FROM public.failure_incidents i
+          WHERE i.id=ANY($1) AND ($2::int[] IS NULL OR i.agent_id=ANY($2))
+            AND ($3 OR EXISTS (SELECT FROM public.failure_incident_traces t WHERE t.incident_id=i.id FOR SHARE))
+          ORDER BY i.id FOR SHARE OF i",
+    ).bind(&ids).bind(members).bind(list).fetch_all(db).await.map_err(|_| InferenceError::Storage)?;
+    (visible.len() == ids.len()).then_some(()).ok_or(denied)
+}
+
 pub(crate) async fn inspect(
     db: &mut PgConnection,
     members: Option<&[i32]>,

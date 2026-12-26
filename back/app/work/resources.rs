@@ -1,5 +1,5 @@
-//! Agent-facing Work resources. Rebuild the public snapshot and lock current
-//! authority on every invocation, including delivery of an earlier receipt.
+//! Agent-facing Work resources. Bind current authority on each invocation
+//! and on delivery of an earlier authenticated observation.
 use super::native_read;
 use crate::{
     app::{harness::contracts::InferenceError, services::native_capabilities::resource_owners},
@@ -19,6 +19,18 @@ fn storage(_: sqlx::Error) -> InferenceError {
 // Delegated access covers owners only, never requests made by a peer.
 const VISIBLE: &str = "FROM public.work w WHERE w.deleted_at IS NULL
     AND ($2::int[] IS NULL OR w.agent_id=ANY($2) OR w.requester_agent_id=$1)";
+
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, ids: &[Uuid],
+) -> Result<(), InferenceError> {
+    let scope = resource_owners(tx, agent, "work").await?;
+    let rows = sqlx::query_scalar::<_, Uuid>(&format!(
+        "SELECT w.id {VISIBLE} AND w.id=ANY($3) ORDER BY w.id FOR SHARE OF w"
+    ))
+    .bind(agent).bind(scope).bind(ids)
+    .fetch_all(&mut **tx).await.map_err(storage)?;
+    (rows.len() == ids.len()).then_some(()).ok_or(InferenceError::Forbidden)
+}
 
 pub(crate) async fn fetch(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<Value, InferenceError> {
     let scope = resource_owners(tx, agent, "work").await?;

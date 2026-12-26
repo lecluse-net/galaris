@@ -193,6 +193,29 @@ pub(super) async fn get_for_owners(
     Ok(with_links(db, cards).await?.pop())
 }
 
+/// Check the exact card-owner pairs on a receipt, independently of live
+/// search order, display names or the number of linked memories.
+pub(super) async fn visible_cards(
+    db: &mut PgConnection,
+    owners: Option<&[i32]>,
+    observed: &BTreeMap<Uuid, i32>,
+) -> Result<bool, sqlx::Error> {
+    if observed.is_empty() {
+        return Ok(true);
+    }
+    let ids = observed.keys().copied().collect::<Vec<_>>();
+    let rows = sqlx::query_as::<_, (Uuid, i32)>(&format!(
+        "SELECT contact.id,contact.owner_agent_id {CONTACTS} ORDER BY contact.id FOR SHARE"
+    ))
+    .bind(owners)
+    .bind(&ids)
+    .bind(None::<String>)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.len() == observed.len()
+        && rows.iter().all(|(id, owner)| observed.get(id) == Some(owner)))
+}
+
 pub(super) async fn list(
     db: &mut PgConnection,
     agent: i32,

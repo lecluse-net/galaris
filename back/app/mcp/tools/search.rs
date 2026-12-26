@@ -29,8 +29,8 @@ pub(super) async fn prepare(
     let Some(account) = account(tx, principal).await? else {
         return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
     };
-    let invalid = || Dispatch::Complete(invalid_arguments(&caps::search::schema()));
-    let Some(arguments) = call_arguments(params) else {
+    let invalid = || Dispatch::Complete(invalid_call(&caps::search::schema(), params));
+    let Some(arguments) = call_arguments(params, &caps::search::schema()) else {
         return Ok(invalid());
     };
     let locale = if principal.french { "fr" } else { "en" };

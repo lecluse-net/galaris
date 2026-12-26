@@ -112,6 +112,27 @@ async fn access(
     require_address_book(db, reader, book, &keys, write).await
 }
 
+pub(super) async fn authorize_cards(
+    db: &mut PgConnection,
+    agent: i32,
+    book: i32,
+    card: Option<Uuid>,
+    rows: &[&Value],
+) -> Result<(), ApiError> {
+    access(db, Reader::Agent(agent), book, card, false).await?;
+    let ids = rows.iter().map(|row| {
+        if row["connection_id"] != book { return Err(unavailable()) }
+        let id: Uuid = serde_json::from_value(row["id"].clone()).map_err(|_| unavailable())?;
+        if card.is_some_and(|expected| id != expected) { return Err(unavailable()) }
+        Ok(id)
+    }).collect::<Result<Vec<_>, _>>()?;
+    let visible = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM address_book_contacts WHERE connection_id=$1 AND id=ANY($2) ORDER BY id FOR SHARE",
+    ).bind(book).bind(&ids).fetch_all(db).await?;
+    if visible.len() != ids.len() { return Err(unavailable()) }
+    Ok(())
+}
+
 async fn read(
     db: &mut PgConnection,
     reader: Reader,

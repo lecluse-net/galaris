@@ -31,7 +31,7 @@ pub(crate) struct Page {
     pub(crate) items: Vec<Account>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct Account {
     service_code: String,
     agent_id: i32,
@@ -95,6 +95,47 @@ pub(crate) async fn list(
             })
             .collect(),
     }))
+}
+
+/// Check only the identities disclosed in a sealed page. A changed filter,
+/// activation flag or order does not invalidate a previously authorized read.
+pub(crate) async fn visible_accounts(
+    db: &mut PgConnection,
+    members: Option<&[i32]>,
+    items: &Value,
+) -> Result<bool, sqlx::Error> {
+    let Ok(items) = serde_json::from_value::<Vec<Account>>(items.clone()) else {
+        return Ok(false);
+    };
+    if items.is_empty() {
+        return Ok(true);
+    }
+    let agents: Vec<_> = items.iter().map(|item| item.agent_id).collect();
+    let codes: Vec<_> = items.iter().map(|item| item.service_code.as_str()).collect();
+    let accounts: Vec<(i32, i32, String)> = sqlx::query_as(
+        "SELECT c.id,c.agent_id,s.code FROM public.connections c
+          JOIN public.services s ON s.id=c.service_id
+          JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+          WHERE ($1::integer[] IS NULL OR c.agent_id=ANY($1))
+            AND (c.agent_id,s.code) IN (SELECT * FROM unnest($2::integer[],$3::text[]))
+          ORDER BY c.id FOR SHARE OF c,s,a"
+    ).bind(members).bind(agents).bind(codes).fetch_all(&mut *db).await?;
+    let ids = accounts.iter().map(|row| row.0).collect::<Vec<_>>();
+    let mut addresses = mail_addresses(db, &ids).await?;
+    let mut visible = BTreeMap::<_, usize>::new();
+    for (id, agent, code) in accounts {
+        *visible.entry((agent, code, addresses.remove(&id))).or_default() += 1;
+    }
+    for item in items {
+        let Some(count) = visible.get_mut(&(item.agent_id, item.service_code, item.account_email)) else {
+            return Ok(false);
+        };
+        if *count == 0 {
+            return Ok(false);
+        }
+        *count -= 1;
+    }
+    Ok(true)
 }
 
 /// Read only the alias for each Mail connection already admitted to the page.

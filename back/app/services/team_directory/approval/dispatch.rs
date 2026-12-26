@@ -76,7 +76,23 @@ fn rejected(error: generation::Error) -> InferenceError {
     }
 }
 
-pub(crate) async fn binding(
+/// Discovery checks the same effective profile and driver as dispatch,
+/// without granting access to the model or reserving provider capacity.
+pub(crate) async fn check_available(
+    db: &mut Tx<'_>,
+    key: &Encryption,
+    agent: i32,
+) -> Result<(), InferenceError> {
+    let code = crate::app::llm::model_admission::specialist::avatar::catalogue_provider(
+        db, key, agent,
+    )
+    .await
+    .map_err(|error| rejected(error.into()))?;
+    crate::app::image::native::Driver::for_provider(&code).ok_or(DENY)?;
+    Ok(())
+}
+
+pub(super) async fn binding(
     db: &mut Tx<'_>,
     key: &Encryption,
     agent: i32,

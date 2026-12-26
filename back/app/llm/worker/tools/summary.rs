@@ -260,6 +260,7 @@ pub(super) async fn prepare(
     chain: Chain,
     call: EffectCall,
     binding: Binding,
+    key: &Encryption,
 ) -> Result<Progress, InferenceError> {
     let Context::Work { claim, lease_token } = &turn.context else {
         return Err(DENIED);
@@ -271,7 +272,12 @@ pub(super) async fn prepare(
         call,
         binding,
     };
-    let input = proof.input(tx).await?;
+    let input = match proof.input(tx).await {
+        Ok(input) => input,
+        Err(error) => {
+            return turn.reject_preparation(tx, key, chain, proof.call, proof.binding, error).await;
+        }
+    };
     tool_effects::reserve(tx, claim, *lease_token, &proof.call, &proof.binding).await?;
     let authority = InferenceAuthority {
         requester_user_id: Some(input.requester),

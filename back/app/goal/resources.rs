@@ -249,6 +249,45 @@ async fn goal(
     Ok(row)
 }
 
+pub(crate) async fn authorize_parent(
+    tx: &mut Tx<'_>, agent: i32, id: Uuid,
+) -> Result<()> {
+    let scope = resource_owners(tx, agent, "goal").await?;
+    lock_parent(tx, scope.as_deref(), Some(id), None).await.map(drop)
+}
+
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, goals: &[Uuid], cycles: &[Uuid], directory: bool, parent: Option<Uuid>,
+) -> Result<()> {
+    let scope = resource_owners(tx, agent, "goal").await?;
+    if !goals.is_empty() {
+        let visible = sqlx::query_scalar::<_, Uuid>(
+            "SELECT g.id FROM public.goals g
+             JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
+             JOIN public.documents d ON d.id=g.tracking_document_id AND d.owner_agent_id=g.agent_id
+                AND d.deletion_protected AND d.deleted_at IS NULL AND d.content IS NOT NULL AND d.media_type='text/html'
+             WHERE g.deleted_at IS NULL AND g.id=ANY($1)
+               AND ($2::int[] IS NULL OR (g.agent_id=ANY($2)
+                 AND (NOT $3 OR g.referrer_agent_id IS NULL OR g.referrer_agent_id=ANY($2))))
+             ORDER BY g.id FOR SHARE OF g,a,d"
+        ).bind(goals).bind(scope.as_deref()).bind(directory)
+         .fetch_all(&mut **tx).await.map_err(storage)?;
+        if visible.len() != goals.len() { return Err(InferenceError::Forbidden); }
+    }
+    if !cycles.is_empty() {
+        let visible = sqlx::query_scalar::<_, Uuid>(
+            "SELECT c.id FROM public.goal_cycles c
+             JOIN public.goals g ON g.id=c.goal_id AND g.deleted_at IS NULL
+             JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
+             WHERE c.id=ANY($1) AND ($2::int[] IS NULL OR g.agent_id=ANY($2))
+               AND ($3::uuid IS NULL OR c.goal_id=$3)
+             ORDER BY c.id FOR SHARE OF g,a,c"
+        ).bind(cycles).bind(scope).bind(parent).fetch_all(&mut **tx).await.map_err(storage)?;
+        if visible.len() != cycles.len() { return Err(InferenceError::Forbidden); }
+    }
+    Ok(())
+}
+
 async fn lock_parent(
     tx: &mut Tx<'_>,
     scope: Option<&[i32]>,

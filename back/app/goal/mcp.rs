@@ -249,6 +249,32 @@ pub(crate) async fn snapshot(
     }
     Ok(state)
 }
+/// A completed command already has a sealed result. Rebind the identities
+/// under the goal lock held by snapshot, independently of content revisions,
+/// cycle progress and the asynchronous Memory projection.
+pub(crate) async fn receipt_scope(
+    tx: &mut Tx<'_>,
+    state: &mut Value,
+) -> Result<(), InferenceError> {
+    let id: Uuid = serde_json::from_value(state["id"].clone()).map_err(|_| DENIED)?;
+    let owner = integer(&state["agent"])?;
+    state["signature"] = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_array(a.user_id,g.tracking_document_id,g.requester_user_id,
+            g.referrer_type,g.referrer_connection_id,g.referrer_user_id,g.referrer_platform,
+            g.referrer_agent_id,g.process_definition_id,g.parent_goal_id)
+         FROM public.goals g JOIN public.agents a ON a.id=g.agent_id
+         WHERE g.id=$1 AND g.agent_id=$2 AND g.deleted_at IS NULL AND a.deleted_at IS NULL
+         FOR SHARE OF g,a",
+    )
+    .bind(id)
+    .bind(owner)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(storage)?
+    .ok_or(DENIED)?;
+    Ok(())
+}
+
 pub(crate) async fn apply(
     tx: &mut Tx<'_>,
     change: Change,

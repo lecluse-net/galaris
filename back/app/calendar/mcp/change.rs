@@ -1,5 +1,5 @@
 //! Single-action approvals for the agent's built-in calendar. Freeze the
-//! calendar, event and action versions before consent and after application.
+//! calendar, event and action versions before consent and dispatch.
 use super::super::{event_commands, execution_read};
 use super::*;
 use grants::Change;
@@ -218,6 +218,27 @@ pub(crate) async fn snapshot(
         json!({"eligible":eligible,"calendar":id,"timezone":feed.timezone,"owner":agent,"connection":feed.connection_id,"action":action,
         "schedule":schedule,"following":following,"event":event.map(|e|json!([e.id,e.revision,e.deleted,e.content_hash,e.contact_id,e.process_definition_id,e.process_scheduled_by_agent]))}),
     )
+}
+
+/// Keep the same account, feed, event, action and linked resources during
+/// replay. Subsequent revisions and payload hashes are not permissions.
+pub(crate) fn receipt_scope(snapshot: &mut Value) -> Result<(), InferenceError> {
+    let denied = InferenceError::Forbidden;
+    for key in ["event", "following"] {
+        if let Some(event) = snapshot.get_mut(key).filter(|v| !v.is_null()) {
+            let row = event.as_array_mut().filter(|row| row.len() == 7).ok_or(denied)?;
+            row[1] = Value::Null;
+            row[3] = Value::Null;
+        }
+    }
+    if let Some(action) = snapshot.get_mut("action").filter(|v| !v.is_null()) {
+        let row = action.as_array_mut().filter(|row| row.len() == 2).ok_or(denied)?;
+        if row[1].is_null() {
+            return Err(denied);
+        }
+        row[1] = Value::Null;
+    }
+    Ok(())
 }
 
 pub(crate) async fn apply(

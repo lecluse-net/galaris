@@ -147,6 +147,12 @@ impl Visibility {
             .bind(self.limits.map_or(0, |limits| limits.max_active))
     }
 
+    pub(super) async fn contains(
+        &self, db: &mut PgConnection, id: Option<i32>, code: Option<&str>, owner: Option<i32>,
+    ) -> Result<bool, sqlx::Error> {
+        Ok(self.find(db, id, code, owner).await?.is_some())
+    }
+
     async fn find(
         &self,
         db: &mut PgConnection,

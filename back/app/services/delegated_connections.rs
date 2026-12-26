@@ -74,6 +74,29 @@ pub(crate) enum ReadError {
 }
 
 impl Permit {
+    async fn members(&self, tx: &mut Transaction<'_, Postgres>) -> Result<Option<Vec<i32>>, InferenceError> {
+        Ok(match self.grant.scope {
+            Scope::Personal => Some(vec![self.caller]),
+            Scope::Team => Some(active_team_agent_ids(tx, self.caller).await.map_err(|_| InferenceError::Storage)?),
+            Scope::All => None,
+        })
+    }
+
+    pub(crate) async fn authorize_observation(
+        self, tx: &mut Transaction<'_, Postgres>, args: &Map<String, Value>, result: &Value,
+    ) -> Result<(), InferenceError> {
+        let denied = InferenceError::Forbidden;
+        let members = self.members(tx).await?;
+        if let Some(target) = args.get("agent_id").and_then(Value::as_i64)
+            && members.as_ref().is_some_and(|ids| !ids.iter().any(|&v| i64::from(v) == target))
+        {
+            return Err(denied);
+        }
+        let page: Value = serde_json::from_str(result.as_str().ok_or(denied)?).map_err(|_| denied)?;
+        catalogue::visible_accounts(tx, members.as_deref(), &page["items"]).await
+            .map_err(|_| InferenceError::Storage)?.then_some(()).ok_or(denied)
+    }
+
     pub(crate) async fn read(
         self,
         tx: &mut Transaction<'_, Postgres>,
@@ -90,15 +113,7 @@ impl Permit {
         {
             return Err(ReadError::InvalidArguments);
         }
-        let members = match self.grant.scope {
-            Scope::Personal => Some(vec![self.caller]),
-            Scope::Team => Some(
-                active_team_agent_ids(tx, self.caller)
-                    .await
-                    .map_err(|_| ReadError::Storage)?,
-            ),
-            Scope::All => None,
-        };
+        let members = self.members(tx).await.map_err(|_| ReadError::Storage)?;
         if let (Some(target), Some(members)) = (request.agent_id, members.as_ref())
             && !members.contains(&target)
         {

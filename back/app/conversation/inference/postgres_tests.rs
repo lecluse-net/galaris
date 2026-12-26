@@ -728,7 +728,7 @@ async fn assert_directory_boundaries(
             rejected: false,
             approval: None,
             catalogue_change: None,
-            memory_query: None,
+            observed_references: None, memory_query: None,
             attachment: None,
         };
         let sealed = serde_json::to_string(&(round, requester, [receipt]))?;
@@ -1367,7 +1367,7 @@ async fn assert_directory_boundaries(
         };
         let receipt = native::ToolReceipt {
             catalogue_change: None,
-            memory_query: None,
+            observed_references: None, memory_query: None,
             attachment: None,
             call: query,
             content,
@@ -1409,7 +1409,7 @@ async fn assert_directory_boundaries(
         else { panic!("missing paused Work") };
         let observed = native::ToolReceipt {
             catalogue_change: None,
-            memory_query: None, attachment: None, call: read_again, content,
+            observed_references: None, memory_query: None, attachment: None, call: read_again, content,
             binding: read.clone(), rejected: false, approval: None,
         };
         let Outcome::Completed(resumed) = native::invoke_conversation_control(

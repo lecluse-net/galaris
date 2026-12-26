@@ -50,17 +50,21 @@ impl WorkTools {
             .ok_or(DENIED)?;
         let call = self.physical_call(&mut tx, id, definition, input).await?;
         let mut binding = definition.for_call(&call.arguments).binding;
+        binding.bind_contact_account(&mut tx, &call).await?;
         let mut approval_id = None;
         let mut reviewed = None;
         if binding.ask && (is_peer(&call) || call.tool_name == caps::WORK_RUN.name) {
             return Err(DENIED);
         }
+        let mut refused = None;
         if matches!(call.tool_name.as_str(), "mail_process" | "mail_reply" | "mail_forward"
             | "mail_send" | "mail_set_flags" | "mail_move" | "mail_trash")
+            && let MailDispatch::Rejected(outcome) =
+                Box::pin(prepare_mail_processing(&mut tx, &context, &mut binding, &call, key)).await?
         {
-            Box::pin(prepare_mail_processing(&mut tx, &context, &mut binding, &call, key)).await?;
+            refused = Some(outcome);
         }
-        if !binding.ask && !browser::needs_observation(&binding) {
+        if refused.is_none() && !binding.ask && !browser::needs_observation(&binding) {
             let previous = receipts.len();
             let operation = call.operation_id;
             Box::pin(crate::app::llm::worker::execute_work_tool(
@@ -94,7 +98,9 @@ impl WorkTools {
             }
             browser::bind_observation(&mut binding, &result)?;
         }
-        let outcome = if command(&binding.name) && let Err(error) = validate(&binding, &call, &receipts) {
+        let outcome = if let Some(refusal) = refused {
+            refusal
+        } else if command(&binding.name) && let Err(error) = validate(&binding, &call, &receipts) {
             if !matches!(error, InferenceError::InvalidRequest(_)) {
                 return Err(error);
             }
@@ -125,9 +131,10 @@ impl WorkTools {
                 outcome
             }
         };
-        let (content, rejected) = match outcome {
-            Outcome::Completed(value) => (value, false),
-            Outcome::Rejected(value) => (value, true),
+        let (content, rejected, observed_references) = match outcome {
+            Outcome::Completed(value) => (value, false, None),
+            Outcome::Observed(value, references) => (value, false, Some(references)),
+            Outcome::Rejected(value) => (value, true, None),
             Outcome::ApprovalRequired(_) => return Err(DENIED),
         };
         let catalogue_change = if let Some((expected, change)) = reviewed {
@@ -151,6 +158,7 @@ impl WorkTools {
             rejected,
             approval: approval_id,
             catalogue_change,
+            observed_references,
             memory_query: None,
             attachment: None,
         });

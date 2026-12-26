@@ -104,7 +104,7 @@ pub(crate) async fn load(
     .await
     .map_err(|_| InferenceError::Storage)?;
     let [id] = room_ids.as_slice() else {
-        return Err(InferenceError::Forbidden);
+        return Err(INVALID);
     };
     let target = native_input::text_target(tx, *id, requester)
         .await?

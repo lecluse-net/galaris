@@ -17,7 +17,7 @@ struct Source {
     label: Option<String>,
 }
 
-fn projection(key: &str) -> Result<&'static str, InferenceError> {
+pub(super) fn projection(key: &str) -> Result<&'static str, InferenceError> {
     match key{
         "dispatcher"|"work_analysis"|"work_executor"=>Ok("SELECT id,'work' AS kind,created_at,label FROM public.work WHERE deleted_at IS NULL"),
         "conversation_executor"=>Ok("SELECT id,'conversation_round' AS kind,created_at,effective_objective AS label FROM public.conversation_rounds WHERE voice_session_id IS NULL"),

@@ -103,12 +103,44 @@ fn descriptor(kind: &str, row: &Value) -> Result<Value, InferenceError> {
     Ok(item)
 }
 
+pub(super) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, root: &str, uris: &[&str], listing: bool,
+) -> Result<(), InferenceError> {
+    let mut goals = std::collections::BTreeSet::new();
+    let mut cycles = Vec::new();
+    let mut parent = None;
+    if handles(root) && let Route::Folder(id) | Route::Recent(id) = route(root)? {
+        parent = Some(id);
+        goals.insert(id);
+    }
+    for uri in uris {
+        match route(uri)? {
+            Route::Goals => {}
+            Route::Folder(id) | Route::Recent(id) | Route::Item("goal", id) => { goals.insert(id); }
+            Route::Item("goal_cycle", id) => cycles.push(id),
+            _ => return Err(InferenceError::Forbidden),
+        }
+    }
+    if goals.is_empty() && cycles.is_empty() { return Ok(()); }
+    resources::authorize_observation(
+        tx, agent, &goals.into_iter().collect::<Vec<_>>(), &cycles, listing && parent.is_none(), parent,
+    ).await
+}
+
+#[cfg(test)]
 pub(crate) async fn read(
     tx: &mut Tx<'_>,
     agent: i32,
     name: &str,
     args: Map<String, Value>,
     turn: Option<Uuid>,
+) -> Result<Value, InferenceError> {
+    read_with_references(tx, agent, name, args, turn, &mut None).await
+}
+
+pub(crate) async fn read_with_references(
+    tx: &mut Tx<'_>, agent: i32, name: &str, args: Map<String, Value>, turn: Option<Uuid>,
+    references: &mut Option<Box<super::directory_receipts::References>>,
 ) -> Result<Value, InferenceError> {
     if name == "file_read" {
         let (uri, offset, limit) =
@@ -117,6 +149,10 @@ pub(crate) async fn read(
             return Err(INVALID);
         };
         let row = resources::fetch(tx, agent, kind, id, turn).await?;
+        if let Some(parent) = row["parent_goal_id"].as_str() {
+            let id = Uuid::parse_str(parent).map_err(|_| InferenceError::Storage)?;
+            *references = Some(Box::new(super::directory_receipts::References::ParentGoal(id)));
+        }
         let revision = row["revision"].as_i64();
         let source = nav::encode_resource(row)?;
         let mut page = nav::json_page(

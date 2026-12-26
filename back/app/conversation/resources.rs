@@ -8,6 +8,9 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+mod observation;
+pub(crate) use observation::Observation;
+
 type Tx<'a> = Transaction<'a, Postgres>;
 
 fn voice(medium: &str) -> Result<bool, InferenceError> {
@@ -86,6 +89,25 @@ pub(crate) async fn fetch(
     Ok(body)
 }
 
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, medium: &str, ids: &[Uuid],
+) -> Result<(), InferenceError> {
+    let owners = resource_owners(tx, agent, "service").await?;
+    authorize_rounds(tx, None, owners.as_deref(), voice(medium)?, ids).await
+}
+
+async fn authorize_rounds(
+    tx: &mut Tx<'_>, owner: Option<i32>, members: Option<&[i32]>, voice: bool, ids: &[Uuid],
+) -> Result<(), InferenceError> {
+    let rows = sqlx::query_scalar::<_, Uuid>(concat!(
+        "SELECT r.id ", include_str!("resource_scope.sql"),
+        " AND r.id=ANY($3) AND ($4::integer IS NULL OR a.user_id=$4) ORDER BY r.id FOR SHARE OF r,m,c,a"
+    ))
+    .bind(members).bind(voice).bind(ids).bind(owner)
+    .fetch_all(&mut **tx).await.map_err(|_| InferenceError::Storage)?;
+    (rows.len() == ids.len()).then_some(()).ok_or(InferenceError::Forbidden)
+}
+
 pub(crate) async fn matching(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -99,24 +121,19 @@ pub(crate) async fn matching(
         Err(InferenceError::Forbidden) => return Ok(Vec::new()),
         result => result?,
     };
-    let mut rows: Vec<Value> = sqlx::query_scalar(
+    let mut rows: Vec<Value> = sqlx::query_scalar(concat!(
         "SELECT jsonb_build_object('id',r.id,'room_id',r.room_id,'room_label',coalesce(m.label,''),
              'room_kind',coalesce(m.kind,''),'medium',$3::text,'status',r.status,'language',r.language,
              'attempt_count',r.attempt_count,'created_at',r.created_at,'finished_at',r.finished_at,
              'resource_uri','galaris://'||$3::text||'/'||r.id::text)
-         FROM public.conversation_rounds r JOIN public.messenger_rooms m ON m.id=r.room_id
-         JOIN public.connections c ON c.id=m.connection_id JOIN public.agents a ON c.agent_id=a.id
-         WHERE ($1::int[] IS NULL OR a.id=ANY($1)) AND a.deleted_at IS NULL AND m.deleted_at IS NULL
-           AND (r.voice_session_id IS NOT NULL)=$2
-           AND (r.voice_session_id IS NULL OR EXISTS (SELECT FROM public.voice_sessions s
-                WHERE s.id=r.voice_session_id AND s.messenger_room_id=m.id AND s.deleted_at IS NULL FOR SHARE))
+         ", include_str!("resource_scope.sql"), "
            AND ($4::text IS NULL OR m.label ILIKE $4 OR r.status ILIKE $4 OR r.id::text ILIKE $4
                 OR EXISTS (SELECT FROM public.conversation_round_messages l
                     JOIN public.messenger_messages e ON e.id=l.message_id
                     WHERE l.round_id=r.id AND e.deleted_at IS NULL AND e.connection_id=c.id
                     AND e.messenger_room_id=m.id AND e.text ILIKE $4))
          ORDER BY r.created_at DESC,r.id DESC OFFSET $5 LIMIT $6 FOR SHARE OF r,m,c,a",
-    )
+    ))
     .bind(owners)
     .bind(audio)
     .bind(medium)

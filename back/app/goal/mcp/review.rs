@@ -88,21 +88,7 @@ impl Review {
         receipt: Option<&Value>,
     ) -> Result<Value, InferenceError> {
         match self.operation {
-            ReviewOperation::Evidence => {
-                let mut value = self.evidence(tx, args).await?;
-                // This cycle's record tool advances the revision. The source
-                // list and its date bounds still need exact revalidation.
-                if let Some(old) = receipt
-                    .and_then(|v| v.get("goal_revision"))
-                    .and_then(Value::as_i64)
-                    && old > 0
-                    && old <= i64::from(self.revision)
-                    && value.get("goal_revision").is_some()
-                {
-                    value["goal_revision"] = json!(old);
-                }
-                Ok(value)
-            }
+            ReviewOperation::Evidence => self.evidence(tx, args).await,
             ReviewOperation::Learn => {
                 let mut source = args.clone();
                 let operation = source.remove("operation").ok_or(INVALID)?;

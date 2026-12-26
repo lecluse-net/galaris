@@ -566,6 +566,7 @@ pub(super) async fn reply(
         output.map(|result| {
             assert_eq!(result["call_id"], "call_shell");
             let page: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
+            assert_eq!(page["limit"], 1);
             assert!(
                 page["items"].as_array().unwrap().iter().any(|entry| {
                     entry["name"]
@@ -648,7 +649,7 @@ pub(super) async fn reply(
             (
                 Phase::Directory,
                 "team_list",
-                json!({"search":"lighthouse team"}),
+                json!({"search":"lighthouse team","limit":"1"}),
             )
         } else {
             (

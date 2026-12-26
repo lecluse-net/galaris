@@ -42,10 +42,42 @@ pub(crate) async fn search(
     } else {
         entries.into_iter().map(|person| {
             let suffix = if let Some(agent) = person.agent_id {format!("agent; agent_id: {agent}")} else {"human".to_owned()};
-            format!("{} (id: {}; external_id: {}; service_code: chat; channel: internal; type: {suffix})",person.display_name,person.id,person.external_id)
+            let label = person.display_name.replace(['\n','\r'], " ");
+            format!("{label} (id: {}; external_id: {}; service_code: chat; channel: internal; type: {suffix})",person.id,person.external_id)
         }).collect::<Vec<_>>().join("\n")
     };
     Ok(Value::String(text))
+}
+
+/// Names are untrusted presentation text. Only the server-generated suffix of
+/// each sealed line identifies an internal account. Do not query by name again.
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, service: i32, result: &Value,
+) -> Result<(), InferenceError> {
+    let denied = InferenceError::Forbidden;
+    let text = result.as_str().ok_or(denied)?;
+    if matches!(text, "No users found." | "Aucun utilisateur trouvé.") { return Ok(()); }
+    let mut addresses = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let (_, suffix) = line.rsplit_once(" (id: ").ok_or(denied)?;
+        let (id, rest) = suffix.split_once("; external_id: ").ok_or(denied)?;
+        let (external, _) = rest.split_once("; service_code: chat; channel: internal; type: ").ok_or(denied)?;
+        let id = Uuid::parse_str(id).map_err(|_| denied)?;
+        if addresses.insert(id, external).is_some() { return Err(denied); }
+    }
+    let ids = addresses.keys().copied().collect::<Vec<_>>();
+    let rows = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT m.id,m.external_id FROM public.messenger_users m
+         WHERE m.service_id=$1 AND m.id=ANY($2) AND m.deleted_at IS NULL AND (
+           (m.is_ai AND m.galaris_user_id IS NULL AND m.agent_id<>$3 AND m.external_id='agent:'||m.agent_id
+             AND EXISTS (SELECT FROM public.agents a WHERE a.id=m.agent_id AND a.deleted_at IS NULL FOR SHARE))
+           OR (NOT m.is_ai AND m.agent_id IS NULL AND m.external_id='user:'||m.galaris_user_id
+             AND EXISTS (SELECT FROM public.users u WHERE u.id=m.galaris_user_id AND u.is_active FOR SHARE)))
+         ORDER BY m.id FOR SHARE OF m"
+    ).bind(service).bind(&ids).bind(agent)
+        .fetch_all(&mut **tx).await.map_err(|_| STORAGE)?;
+    (rows.len() == ids.len() && rows.iter().all(|(id, name)| addresses.get(id) == Some(&name.as_str())))
+        .then_some(()).ok_or(denied)
 }
 
 #[derive(sqlx::FromRow)]

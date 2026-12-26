@@ -128,6 +128,40 @@ pub(crate) async fn verify_list(
     (visible == ids).then_some(()).ok_or(Error::Forbidden)
 }
 
+/// Pin the originally selected row. A UUID prefix can subsequently
+/// acquire other matches without changing access to this call.
+pub(crate) async fn verify_detail(
+    db: &mut PgConnection, owner: Option<i32>, members: Option<&[i32]>, args: Value, result: &Value,
+) -> Result<(), Error> {
+    let prefix = selection_prefix(args)?;
+    let body: Value = serde_json::from_str(result.as_str().ok_or(Error::Forbidden)?)
+        .map_err(|_| Error::Forbidden)?;
+    let id: Uuid = serde_json::from_value(body["id"].clone()).map_err(|_| Error::Forbidden)?;
+    if !id.to_string().starts_with(&prefix) {
+        return Err(Error::Forbidden);
+    }
+    sqlx::query_scalar::<_, Uuid>(concat!(include_str!("../call_visibility.sql"),
+        " SELECT c.id FROM supervisable_calls s JOIN public.llm_calls c USING(id)
+          JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
+          WHERE ($3::integer[] IS NULL OR a.id=ANY($3)) AND c.status <> 'running' AND c.id=$4
+          FOR SHARE OF c,a"
+    )).bind(owner).bind(PRIVATE_REQUEST_FIELD).bind(members).bind(id)
+        .fetch_optional(db).await.map_err(|_| Error::Storage)?.ok_or(Error::Forbidden)?;
+    Ok(())
+}
+
+fn selection_prefix(args: Value) -> Result<String, Error> {
+    let invalid = || Error::InvalidRequest("Invalid inspection arguments.");
+    let input: Selection = serde_json::from_value(args).map_err(|_| invalid())?;
+    let raw = input.llm_call_id.trim();
+    match Uuid::parse_str(raw) {
+        Ok(id) => Ok(id.to_string()),
+        Err(_) if (8..36).contains(&raw.len())
+            && raw.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') => Ok(raw.to_ascii_lowercase()),
+        _ => Err(invalid()),
+    }
+}
+
 pub(crate) async fn inspect(
     db: &mut PgConnection,
     owner: Option<i32>,
@@ -135,23 +169,11 @@ pub(crate) async fn inspect(
     list: bool,
     args: Value,
 ) -> Result<String, Error> {
-    let invalid = || Error::InvalidRequest("Invalid inspection arguments.");
     if list {
         let ids = list_ids(db, owner, members, args, None).await?;
         return Ok(json!(ids).to_string());
     }
-    let input: Selection = serde_json::from_value(args).map_err(|_| invalid())?;
-    let raw = input.llm_call_id.trim();
-    let prefix = match Uuid::parse_str(raw) {
-        Ok(id) => id.to_string(),
-        Err(_)
-            if (8..36).contains(&raw.len())
-                && raw.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') =>
-        {
-            raw.to_ascii_lowercase()
-        }
-        _ => return Err(invalid()),
-    };
+    let prefix = selection_prefix(args)?;
     let trace = sqlx::query_as::<_, Trace>(DETAIL)
         .bind(owner)
         .bind(PRIVATE_REQUEST_FIELD)
@@ -180,6 +202,42 @@ pub(crate) async fn inspect(
     Ok(text)
 }
 
+/// Recheck the exact calls included in a text or voice receipt, including
+/// the private inference filter, without projecting their payloads again.
+pub(crate) async fn authorize_round_calls(
+    db: &mut PgConnection,
+    owner: Option<i32>,
+    agent: i32,
+    round: Uuid,
+    session: Option<Uuid>,
+    ids: &[Uuid],
+) -> Result<(), Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    const TEXT: &str = concat!(
+        include_str!("../call_visibility.sql"),
+        include_str!("round_scope.sql"),
+        " SELECT c.id FROM visible v JOIN public.llm_calls c USING(id)
+          WHERE c.id=ANY($5) ORDER BY c.id FOR SHARE OF c",
+    );
+    const VOICE: &str = concat!(
+        include_str!("../voice_turn_calls.sql"),
+        " SELECT c.id FROM visible v JOIN public.llm_calls c USING(id)
+          WHERE c.id=ANY($5) ORDER BY c.id FOR SHARE OF c",
+    );
+    let query = if let Some(session) = session {
+        sqlx::query_scalar::<_, Uuid>(VOICE)
+            .bind(vec![round]).bind(PRIVATE_REQUEST_FIELD).bind(session)
+    } else {
+        sqlx::query_scalar::<_, Uuid>(TEXT)
+            .bind(owner).bind(PRIVATE_REQUEST_FIELD).bind(round)
+    };
+    let visible = query.bind(agent).bind(ids)
+        .fetch_all(db).await.map_err(|_| Error::Storage)?;
+    (visible.len() == ids.len()).then_some(()).ok_or(Error::Forbidden)
+}
+
 /// Resolve exact text-round lineage before returning any physical trace.
 pub(crate) async fn round_calls(
     db: &mut sqlx::PgConnection,
@@ -188,16 +246,12 @@ pub(crate) async fn round_calls(
     round: Uuid,
 ) -> Result<Vec<Value>, Error> {
     use futures_util::TryStreamExt;
-    const SQL:&str=concat!(include_str!("../call_visibility.sql"),",
-      visible AS (
-        SELECT c.id FROM supervisable_calls s JOIN public.llm_calls c USING(id)
-        JOIN public.conversation_rounds t ON t.id=c.conversation_round_id AND t.voice_session_id IS NULL
-        WHERE t.id=$3 AND (c.agent_id IS NULL OR c.agent_id=$4)
-          AND (c.work_id IS NULL OR EXISTS (SELECT FROM public.work w WHERE w.id=c.work_id AND w.agent_id=$4))
-          AND (c.process_run_id IS NULL OR EXISTS (SELECT FROM public.process_runs p WHERE p.id=c.process_run_id AND p.launcher_agent_id=$4))
-          AND (c.deep_session_id IS NULL OR EXISTS (SELECT FROM public.deep_sessions d WHERE d.id=c.deep_session_id AND d.agent_id=$4 AND d.room_id=t.room_id))
-          AND (c.deep_submission_id IS NULL OR EXISTS (SELECT FROM public.deep_submissions sub JOIN public.deep_sessions d ON d.id=sub.session_id WHERE sub.id=c.deep_submission_id AND d.agent_id=$4 AND d.room_id=t.room_id))
-      ) ",include_str!("../physical_call_projection.sql")," ORDER BY c.started_at,c.id");
+    const SQL: &str = concat!(
+        include_str!("../call_visibility.sql"),
+        include_str!("round_scope.sql"),
+        include_str!("../physical_call_projection.sql"),
+        " ORDER BY c.started_at,c.id",
+    );
     let mut calls = sqlx::query_as::<_, super::RawCall>(SQL)
         .bind(owner)
         .bind(super::PRIVATE_REQUEST_FIELD)

@@ -58,7 +58,7 @@ pub(crate) use native_timing::round_timings;
 mod privileges;
 pub(crate) mod progress;
 mod project;
-pub(crate) use project::{attach_project, project_report};
+pub(crate) use project::{attach_project, authorize_project_report, project_report};
 
 pub(crate) use native_retention::release_goal_judgement_for_terminal_work;
 pub(crate) use native_read::{

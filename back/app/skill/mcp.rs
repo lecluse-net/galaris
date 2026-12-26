@@ -175,6 +175,54 @@ impl Permit {
         self.call(tx, args).await
     }
 
+    pub(crate) async fn authorize_observation(
+        self, tx: &mut Tx<'_>, args: Value, result: &Value,
+    ) -> Result<(), InferenceError> {
+        let denied = InferenceError::Forbidden;
+        let ids = || -> Result<Vec<i32>, InferenceError> {
+            let rows: Value = serde_json::from_str(result.as_str().ok_or(denied)?).map_err(|_| denied)?;
+            rows.as_array().ok_or(denied)?.iter().map(|row|
+                row["id"].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or(denied)
+            ).collect()
+        };
+        if args["administration"] == true || args["include_unavailable"] == true {
+            let scope = self.scope.ok_or(denied)?;
+            return match self.read {
+                Read::List => {
+                    let ids = ids()?;
+                    let rows = scope.scoped_rows(tx, serde_json::from_value(args).map_err(|_| denied)?, Some(&ids)).await?;
+                    (rows.len() == ids.len()).then_some(()).ok_or(denied)
+                }
+                Read::Guide => scope.guide_target(tx, serde_json::from_value(args).map_err(|_| denied)?)
+                    .await.map(drop),
+            };
+        }
+        let docs = catalogue_access(tx, self.agent).await?;
+        let visible = match self.read {
+            Read::Guide => {
+                let args: Guide = serde_json::from_value(args).map_err(|_| denied)?;
+                let visibility = if args.skill_code.is_some() && args.owner_agent_id.is_none() {
+                    runtime::Visibility::shared(self.agent, docs)
+                } else {
+                    runtime::Visibility::current(tx, self.agent, docs).await.map_err(|_| InferenceError::Storage)?
+                };
+                visibility.contains(tx, args.skill_id, args.skill_code.as_deref(), args.owner_agent_id)
+                    .await.map_err(|_| InferenceError::Storage)?
+            }
+            Read::List => {
+                let ids = ids()?;
+                let count = ids.len();
+                let visibility = runtime::Visibility::current(tx, self.agent, docs)
+                    .await.map_err(|_| InferenceError::Storage)?;
+                let rows = visibility.query::<(i32,)>(concat!(
+                    include_str!("eligible.sql"), " SELECT id FROM eligible WHERE id=ANY($6)",
+                )).bind(ids).fetch_all(&mut **tx).await.map_err(|_| InferenceError::Storage)?;
+                rows.len() == count
+            }
+        };
+        visible.then_some(()).ok_or(denied)
+    }
+
     pub(crate) async fn call(self, tx: &mut Tx<'_>, args: Value) -> Result<Value, InferenceError> {
         if args["administration"] == true || args["include_unavailable"] == true {
             let scope = self.scope.ok_or(InferenceError::Forbidden)?;
@@ -191,14 +239,7 @@ impl Permit {
                 }
             };
         }
-        let docs =
-            match caps::documentation_access(tx, self.agent, caps::DocumentationTool::Catalogue)
-                .await
-            {
-                Ok(()) => true,
-                Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => false,
-                Err(error) => return Err(error),
-            };
+        let docs = catalogue_access(tx, self.agent).await?;
         match self.read {
             Read::Guide => {
                 let args: Guide = serde_json::from_value(args).map_err(|_| INVALID)?;
@@ -242,6 +283,14 @@ impl Permit {
                 page(tx, visibility, args.offset, limit).await
             }
         }
+    }
+}
+
+async fn catalogue_access(tx: &mut Tx<'_>, agent: i32) -> Result<bool, InferenceError> {
+    match caps::documentation_access(tx, agent, caps::DocumentationTool::Catalogue).await {
+        Ok(()) => Ok(true),
+        Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

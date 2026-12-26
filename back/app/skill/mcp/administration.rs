@@ -73,11 +73,9 @@ impl Scope {
             .then_some(())
             .ok_or(DENIED)
     }
-    pub(super) async fn guide(
-        &self,
-        tx: &mut Tx<'_>,
-        args: Guide,
-    ) -> Result<Value, InferenceError> {
+    pub(super) async fn guide_target(
+        &self, tx: &mut Tx<'_>, args: Guide,
+    ) -> Result<(String, Option<i32>), InferenceError> {
         if !args.administration
             || !self.administrative()
             || args.skill_id.is_some() == args.skill_code.is_some()
@@ -102,6 +100,11 @@ impl Scope {
         if let Some(id) = owner {
             self.lock(tx, id).await?
         }
+        Ok((code, owner))
+    }
+
+    pub(super) async fn guide(&self, tx: &mut Tx<'_>, args: Guide) -> Result<Value, InferenceError> {
+        let (code, owner) = self.guide_target(tx, args).await?;
         let library = runtime::runtime_library();
         tokio::task::spawn_blocking(move || {
             library
@@ -113,7 +116,9 @@ impl Scope {
         .await
         .map_err(|_| InferenceError::Storage)?
     }
-    pub(super) async fn list(&self, tx: &mut Tx<'_>, args: List) -> Result<Value, InferenceError> {
+    pub(super) async fn scoped_rows(
+        &self, tx: &mut Tx<'_>, args: List, observed: Option<&[i32]>,
+    ) -> Result<Vec<Summary>, InferenceError> {
         if (args.administration && !self.administrative())
             || (!args.administration && args.agent_id.is_some_and(|id| id != self.caller))
         {
@@ -153,11 +158,13 @@ impl Scope {
           WHERE s.deleted_at IS NULL AND (s.owner_agent_id IS NULL OR (a.id IS NOT NULL AND ($6 OR a.user_id=$7) AND ($8::integer[] IS NULL OR a.id=ANY($8))))
             AND ($9::integer IS NULL OR s.id IN (SELECT id FROM eligible)
                  OR ($10 AND s.owner_agent_id=$9) OR ($11 AND s.owner_agent_id IS NULL))
+            AND ($14::integer[] IS NULL OR s.id=ANY($14))
           ORDER BY s.id OFFSET $12 LIMIT $13 FOR SHARE OF s",
         ))
           .bind(self.global).bind(self.manager).bind(allowed).bind(target)
           .bind(args.include_unavailable).bind(args.administration&&args.include_unavailable)
-          .bind(i64::try_from(args.offset).map_err(|_|INVALID)?).bind(limit as i64)
+          .bind(if observed.is_some() { 0 } else { i64::try_from(args.offset).map_err(|_|INVALID)? })
+          .bind(limit as i64).bind(observed.map(<[i32]>::to_vec))
           .fetch_all(&mut **tx).await.map_err(db)?;
         if target.is_none() {
             let mut owners: Vec<_> = rows.iter().filter_map(|row| row.owner_agent_id).collect();
@@ -176,6 +183,11 @@ impl Scope {
                 return Err(DENIED);
             }
         }
+        Ok(rows)
+    }
+
+    pub(super) async fn list(&self, tx: &mut Tx<'_>, args: List) -> Result<Value, InferenceError> {
+        let rows = self.scoped_rows(tx, args, None).await?;
         let library = runtime::runtime_library();
         tokio::task::spawn_blocking(move || {
             Value::Array(

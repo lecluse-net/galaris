@@ -99,6 +99,28 @@ fn preview(text: &str, max_chars: usize) -> String {
     }
 }
 
+pub(super) async fn authorize_items(
+    db: &mut Transaction<'_, Postgres>, agent: i32, user: i32, topic: Uuid, items: &[Value],
+) -> Result<(), InferenceError> {
+    let ids = items.iter().map(|row| {
+        serde_json::from_value::<Uuid>(row["item_id"].clone()).map_err(|_| InferenceError::Forbidden)
+    }).collect::<Result<Vec<_>, _>>()?;
+    let docs = if items.iter().any(|row| row["item_type"] == "document") {
+        agent_topic_resources(db, &[topic], user, agent).await
+            .map_err(|_| InferenceError::Storage)?.into_iter().map(|d| d.id).collect()
+    } else { Vec::new() };
+    let allowed = sqlx::query_scalar::<_, bool>(concat!(
+        include_str!("tool_candidates.sql"),
+        " SELECT count(*)=cardinality($3::uuid[]) FROM candidates
+          WHERE item_id=ANY($3) AND (item_type,item_id) IN (
+            SELECT item_type,item_id FROM jsonb_to_recordset($4) AS sealed(item_type text,item_id uuid)
+          )"
+    ))
+    .bind(topic).bind(None::<String>).bind(ids).bind(json!(items)).bind(agent).bind(docs)
+    .fetch_one(&mut **db).await.map_err(|_| InferenceError::Storage)?;
+    allowed.then_some(()).ok_or(InferenceError::Forbidden)
+}
+
 pub(super) async fn items(
     db: &mut Transaction<'_, Postgres>,
     agent: i32,
@@ -120,7 +142,7 @@ pub(super) async fn items(
         vec![]
     };
     let (total, Json(rows)): (i64, Json<Vec<ItemRow>>) =
-        sqlx::query_as(include_str!("tool_items.sql"))
+        sqlx::query_as(concat!(include_str!("tool_candidates.sql"), include_str!("tool_items.sql")))
             .bind(id)
             .bind(kind)
             .bind(offset)

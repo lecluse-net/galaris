@@ -18,7 +18,14 @@ pub(super) async fn serve(
     let step = state["step"].as_u64().unwrap();
     let year = state["year"].as_i64().unwrap();
     let previous = || {
-        let last = request["messages"].as_array().unwrap().last().unwrap();
+        // The CLI can append a progress reminder after the latest tool result.
+        let last = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|message| message["role"] != "system")
+            .unwrap();
+        assert_eq!(last["role"], "user");
         let result = last["content"]
             .as_array()
             .unwrap()
@@ -74,6 +81,16 @@ pub(super) async fn serve(
             let created = previous();
             assert_eq!(created["calendar_id"], state["feed"]);
             assert!(created["uid"].as_str().is_some_and(|id| !id.is_empty()));
+            state["uid"] = created["uid"].clone();
+            ("calendar_update_event", json!({
+                "calendar_id":state["feed"],"uid":created["uid"],
+                "expected_revision":created["revision"],"summary":"Revised event"
+            }))
+        }
+        5 => {
+            let updated = previous();
+            assert_eq!(updated["uid"], state["uid"]);
+            assert_eq!(updated["revision"], 2);
             ("", json!({}))
         }
         _ => panic!("Unexpected additional call for one deadline"),
@@ -96,7 +113,8 @@ pub(super) async fn journey(
             INSERT INTO connections(service_id,agent_id,active)
             SELECT id,$1,true FROM services WHERE code='calendar' RETURNING id)
          INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
-         SELECT id,'calendar_action_set',true,'enabled' FROM account",
+         SELECT id,op,true,'enabled' FROM account
+         CROSS JOIN unnest(ARRAY['calendar_action_set','calendar_update_event']) op",
     )
     .bind(agent)
     .execute(pool)
@@ -140,7 +158,12 @@ pub(super) async fn journey(
     assert_eq!(sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM calendar_feeds WHERE connection_id=$1 AND is_default AND deleted_at IS NULL",
     ).bind(account).fetch_one(pool).await.unwrap(), 1);
-    assert_eq!(state["step"], 5);
+    assert_eq!(state["step"], 6);
+    let versions: Vec<i32> = sqlx::query_scalar(
+        "SELECT revision FROM calendar_events WHERE calendar_id=$1 AND uid=$2 AND deleted_at IS NULL",
+    ).bind(state["feed"].as_i64().unwrap() as i32).bind(state["uid"].as_str().unwrap())
+        .fetch_all(pool).await.unwrap();
+    assert_eq!(versions, [2]);
     let rows: Vec<(String, bool)> = sqlx::query_as(
         "SELECT t.status, t.occurrence_at<e.start_at FROM calendar_triggers t
          JOIN calendar_events e ON e.id=t.event_id

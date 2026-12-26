@@ -366,10 +366,24 @@ async fn postgres_team_list_approval_reuses_the_exact_receipt_and_fences_cancell
         serde_json::from_str::<Value>(&members_page)?["team"]["id"],
         team_id
     );
+    sqlx::query("UPDATE public.agent_groups SET name=$2 WHERE id=$1")
+        .bind(team_id).bind(format!("Renamed {unique}")).execute(&mut *db).await?;
+    verify_completed(&mut db, &encryption, &proposal, request.id, &json!(content)).await?;
+    verify_completed(&mut db, &encryption, &members, member_request.id, &json!(members_page)).await?;
+    assert_eq!(
+        verify_completed(&mut db, &encryption, &proposal, request.id, &json!("substituted")).await,
+        Err(InferenceError::Forbidden)
+    );
     sqlx::query("UPDATE public.agent_groups SET deleted_at=clock_timestamp() WHERE id=$1")
         .bind(team_id)
         .execute(&mut *db)
         .await?;
+    for (proof, id, page) in [(&proposal,request.id,&content),(&members,member_request.id,&members_page)] {
+        assert_eq!(
+            verify_completed(&mut db, &encryption, proof, id, &json!(page)).await,
+            Err(InferenceError::Forbidden)
+        );
+    }
     let ApprovalOutcome::Completed(reused) =
         complete(&mut db, &encryption, &proposal, request.id).await?
     else {

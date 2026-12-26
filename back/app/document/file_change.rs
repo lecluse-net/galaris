@@ -252,6 +252,22 @@ pub(crate) async fn snapshot(
     )
 }
 
+/// A later authorized edit can advance the document again. Preserve the
+/// original file, owner, share and Work identities on the sealed effect.
+/// The full version and hash are still required before every new write.
+pub(crate) fn receipt_scope(snapshot: &mut Value) -> Result<(), InferenceError> {
+    let fields = snapshot.as_object_mut().ok_or(DENIED)?;
+    for key in ["revision", "lock", "hash", "title"] {
+        fields.remove(key);
+    }
+    if let Some(target) = fields.get_mut("target") {
+        // Copy binds its destination as well as the original source.
+        let row = target.as_array_mut().filter(|row| row.len() == 7).ok_or(DENIED)?;
+        row[1..4].fill(Value::Null);
+    }
+    Ok(())
+}
+
 pub(crate) async fn apply(
     tx: &mut Tx<'_>,
     agent: i32,

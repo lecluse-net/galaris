@@ -50,7 +50,6 @@ pub(crate) async fn call(
     connection: i32,
     args: Value,
     history: bool,
-    replay: Option<(Uuid, &Value)>,
 ) -> Result<Value, InferenceError> {
     let request = if history {
         let request: History = serde_json::from_value(args).map_err(|_| INVALID)?;
@@ -87,7 +86,7 @@ pub(crate) async fn call(
                 t.agent_id == agent && t.connection_id == connection
             })
             .ok_or(DENIED)?;
-        return page(tx, &target, external, request, replay).await;
+        return page(tx, &target, external, request).await;
     }
     let ids: Vec<_> = rows.iter().map(|(id, _, _)| *id).collect();
     let allowed = native_input::personal_text_rooms(tx, &ids, requester, connection, agent).await?;
@@ -100,41 +99,70 @@ pub(crate) async fn call(
     Ok(json!({"channel":"internal","count":rooms.len(),"rooms":rooms}))
 }
 
+pub(crate) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, requester: i32, connection: i32,
+    history: bool, result: &Value,
+) -> Result<(), InferenceError> {
+    let parse = |value: &Value| value.as_str().and_then(|id| Uuid::parse_str(id).ok()).ok_or(DENIED);
+    if !history {
+        let rooms = result["rooms"].as_array().ok_or(DENIED)?.iter()
+            .map(|r| parse(&r["id"])).collect::<Result<Vec<_>, _>>()?;
+        let visible = native_input::personal_text_rooms(tx, &rooms, requester, connection, agent).await?;
+        return (visible.len() == rooms.len()).then_some(()).ok_or(DENIED);
+    }
+    let messages = result["messages"].as_array().ok_or(DENIED)?;
+    if messages.is_empty() && result["room_id"].is_null() { return Ok(()); }
+    let room = parse(&result["room_id"])?;
+    let target = native_input::text_target(tx, room, requester).await?
+        .filter(|t| t.agent_id == agent && t.connection_id == connection).ok_or(DENIED)?;
+    let mut ids = Vec::new();
+    let mut files = Vec::new();
+    for message in messages {
+        let id = parse(&message["id"])?;
+        ids.push(id);
+        for file in message["attachments"].as_array().ok_or(DENIED)? {
+            files.push(json!({"message_id":id, "file_id":parse(&file["id"])?}));
+        }
+    }
+    let visible = sqlx::query_scalar::<_, Uuid>(concat!(
+        "SELECT m.id ", include_str!("tool_scope.sql"),
+        " AND m.id=ANY($6) ORDER BY m.id FOR SHARE OF m,u"
+    )).bind(room).bind(connection).bind(target.service_id).bind(target.sender_id)
+        .bind(target.agent_identity).bind(&ids)
+        .fetch_all(&mut **tx).await.map_err(|_| STORAGE)?;
+    if visible.len() != ids.len() { return Err(DENIED); }
+    if !files.is_empty() {
+        let rights = sqlx::query_scalar::<_, Uuid>(
+            "SELECT f.id FROM jsonb_to_recordset($1) AS item(message_id uuid,file_id uuid)
+             JOIN public.messenger_message_files l ON l.message_id=item.message_id AND l.file_id=item.file_id
+             JOIN public.messenger_files f ON f.id=l.file_id AND f.connection_id=$2 AND f.deleted_at IS NULL
+             JOIN public.file_agent_access a ON a.file_id=f.id AND a.agent_id=$3 AND a.in_chat
+             ORDER BY f.id FOR SHARE OF f,l"
+        ).bind(json!(files)).bind(connection).bind(agent)
+         .fetch_all(&mut **tx).await.map_err(|_| STORAGE)?;
+        if rights.len() != files.len() { return Err(DENIED); }
+    }
+    Ok(())
+}
+
 async fn page(
     tx: &mut Tx<'_>,
     target: &native_input::Target,
     external: &str,
     args: History,
-    replay: Option<(Uuid, &Value)>,
 ) -> Result<Value, InferenceError> {
     let limit = args.limit.unwrap_or(20);
     if !(1..=500).contains(&limit) {
         return Err(INVALID);
     }
     let key = scope(target.connection_id, external);
-    // A Work may deliberately send into the same room after reading it.
-    // Ignore only its newer, server-journalled sends during receipt replay.
-    let (own, known) = match replay {
-        Some((work, prior)) => (
-            Some(work),
-            prior["messages"]
-                .as_array()
-                .ok_or(DENIED)?
-                .iter()
-                .map(|message| {
-                    serde_json::from_value::<Uuid>(message["id"].clone()).map_err(|_| DENIED)
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        None => (None, Vec::new()),
-    };
     let cursor = args
         .cursor
         .as_deref()
         .filter(|v| !v.is_empty())
         .map(|value| decode(value, &key))
         .transpose()?;
-    let mut rows=sqlx::query_as::<_,(Uuid,DateTime<Utc>,Value)>("SELECT m.id,m.created_at,
+    let mut rows=sqlx::query_as::<_,(Uuid,DateTime<Utc>,Value)>(concat!("SELECT m.id,m.created_at,
         jsonb_build_object('id',m.id,'external_id',m.remote_message_id,'platform',m.platform,'text',m.text,'reply_to',m.reply_to,
         'sender',jsonb_build_object('id',u.id,'display_name',u.display_name,'external_id',u.external_id),
         'time',floor(extract(epoch from m.created_at))::bigint,'attachments',
@@ -143,25 +171,16 @@ async fn page(
             'mime',f.mime_type,'size',f.size_bytes,'kind',f.kind) ORDER BY a.position)
             FROM public.messenger_message_files a
             JOIN public.messenger_files f ON f.id=a.file_id AND f.connection_id=m.connection_id AND f.deleted_at IS NULL
-            JOIN public.file_agent_access rights ON rights.file_id=f.id AND rights.agent_id=$12 AND rights.in_chat
+            JOIN public.file_agent_access rights ON rights.file_id=f.id AND rights.agent_id=$10 AND rights.in_chat
             LEFT JOIN public.files stored ON stored.id=f.id AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
             WHERE a.message_id=m.id),'[]'::jsonb))
-        FROM public.messenger_messages m JOIN public.messenger_users u ON u.id=m.sender_messenger_user_id AND u.deleted_at IS NULL
-        WHERE m.messenger_room_id=$1 AND m.connection_id=$2 AND m.service_id=$3 AND m.platform='internal'
-         AND m.deleted_at IS NULL
-         AND ((m.direction='inbound' AND m.status='admitted' AND u.id=$4)
-           OR (m.direction='outbound' AND m.status IN ('accepted','sent') AND u.id=$5))
-         AND m.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
-         AND NOT EXISTS(SELECT FROM public.deep_submissions d WHERE d.message_id=m.id AND d.state='toggle')
+        ", include_str!("tool_scope.sql"), "
          AND ($6::timestamptz IS NULL OR (m.created_at,m.id)<($6,$7::uuid))
-         AND ($10::uuid IS NULL OR m.id=ANY($11::uuid[]) OR m.direction<>'outbound'
-            OR (m.metadata->>'work_id') IS DISTINCT FROM $10::uuid::text
-            OR m.remote_message_id IS DISTINCT FROM 'standalone-tool:'||(m.metadata->>'native_messenger_tool'))
-        ORDER BY m.created_at DESC,m.id DESC LIMIT $8 FOR SHARE OF m")
+        ORDER BY m.created_at DESC,m.id DESC LIMIT $8 FOR SHARE OF m"))
         .bind(target.room_id).bind(target.connection_id).bind(target.service_id)
         .bind(target.sender_id).bind(target.agent_identity).bind(cursor.as_ref().map(|c|c.t))
         .bind(cursor.map(|c|c.i)).bind(limit+1).bind(format!("chat://{}/",encode_locator(external)))
-        .bind(own).bind(known).bind(target.agent_id)
+        .bind(target.agent_id)
         .fetch_all(&mut **tx).await.map_err(|_|STORAGE)?;
     let more = rows.len() > limit as usize;
     rows.truncate(limit as usize);

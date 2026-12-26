@@ -6,6 +6,7 @@ pub(crate) mod archive_read;
 mod catalogue_binding;
 mod catalogue_resources;
 pub(crate) mod directory_search;
+pub(crate) mod directory_receipts;
 pub(crate) mod goal_directory;
 pub(crate) mod process_directory;
 pub(crate) mod resource_directory;

@@ -46,6 +46,17 @@ impl Projection {
     }
 }
 
+pub(crate) async fn authorize_generation(
+    db: &mut PgConnection, agent: i32, id: Uuid,
+) -> Result<(), crate::app::harness::contracts::InferenceError> {
+    use crate::app::harness::contracts::InferenceError;
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM multimedia_generations WHERE id=$1 AND agent_id=$2 FOR SHARE",
+    ).bind(id).bind(agent).fetch_optional(db).await.map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)?;
+    Ok(())
+}
+
 pub(in crate::app::multimedia) async fn read_in(
     db: &mut PgConnection,
     agent: i32,

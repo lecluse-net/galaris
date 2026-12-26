@@ -125,18 +125,32 @@ impl DeepTools {
             return Err(DENIED);
         }
         let entries = Box::pin(self.grant.recheck(&mut tx, &self.context, &self.key)).await?;
-        let mut resolved = entries
+        let definition = entries
             .iter()
             .find(|d| d.name == name)
-            .ok_or(DENIED)?
-            .for_call(&arguments);
+            .ok_or(DENIED)?;
+        // Match the authenticated provider journal and the approval to
+        // the same typed arguments, even if the SDK coerced them first.
+        let mut call = EffectCall {
+            turn_id: turn,
+            operation_id: Uuid::new_v4(),
+            tool_call_id: id.into(),
+            tool_name: name.into(),
+            arguments,
+            policy: definition.policy,
+        };
+        crate::app::mcp::arguments::normalize(&definition.schema, &mut call.arguments);
+        let proposed = accounting::Proposal::new(&self.key, &call)?;
+        proposed.require_pending(&mut tx).await?;
+        let mut resolved = definition.for_call(&call.arguments);
+        resolved.binding.bind_contact_account(&mut tx, &call).await?;
         let connected = if let Some(op) = connected::Operation::from_name(name) {
             let plan = Box::pin(connected::Plan::prepare(
                 &mut tx,
                 &self.key,
                 self.claim.agent_id,
                 op,
-                &Value::Object(arguments.clone()),
+                &Value::Object(call.arguments.clone()),
             ))
             .await?;
             resolved.binding.bind_connected(&plan);
@@ -145,15 +159,6 @@ impl DeepTools {
             None
         };
         let entry = &resolved;
-        let call = EffectCall {
-            turn_id: turn,
-            operation_id: Uuid::new_v4(),
-            tool_call_id: id.into(),
-            tool_name: name.into(),
-            arguments,
-            policy: entry.policy,
-        };
-        accounting::require_pending(&mut tx, &self.key, &call).await?;
         // A control target must have been issued by this submission on the same account.
         let command = console::command(name);
         let invalid_target = if command {
@@ -168,6 +173,7 @@ impl DeepTools {
             false
         };
         let mut attachment = None;
+        let mut observed_references = None;
         let mut remote = None;
         use crate::app::mcp::native::{READ_UNAVAILABLE, file_read_plan};
         if let Some(plan) = Box::pin(file_read_plan(
@@ -186,7 +192,7 @@ impl DeepTools {
                 _ = self.cancellation.cancelled() => return Err(InferenceError::Cancelled),
                 result = Box::pin(plan.execute()) => result,
             };
-            tx = Box::pin(self.resume(&call, &budget, stored.as_deref())).await?;
+            tx = Box::pin(self.resume(&proposed, &budget, stored.as_deref())).await?;
             let fresh = Box::pin(file_read_plan(
                 &mut tx,
                 &self.context,
@@ -208,7 +214,19 @@ impl DeepTools {
                 Err(error) => return Err(error),
             });
         }
-        if let Some(read) = Box::pin(self.remote_read(&mut tx, entry, &call)).await? {
+        let prepared = match Box::pin(self.remote_read(&mut tx, entry, &call)).await {
+            Err(error @ InferenceError::InvalidRequest(_))
+                if native::search::direct(&entry.binding) || native::is_mail_read(name) =>
+            {
+                let Outcome::Rejected(content) = Box::pin(native::reject_preparation(
+                    &mut tx, &self.context, &entry.binding, &call, error,
+                )).await? else { return Err(DENIED) };
+                remote = Some((content, true));
+                None
+            }
+            result => result?,
+        };
+        if let Some(read) = prepared {
             remaining(&budget)?;
             tx.commit().await.map_err(|_| STORAGE)?;
             let (proof, value) = tokio::select! {
@@ -216,7 +234,7 @@ impl DeepTools {
                 _ = self.cancellation.cancelled() => return Err(InferenceError::Cancelled),
                 result = Box::pin(read.execute()) => result?,
             };
-            tx = Box::pin(self.resume(&call, &budget, stored.as_deref())).await?;
+            tx = Box::pin(self.resume(&proposed, &budget, stored.as_deref())).await?;
             let current = Box::pin(self.remote_read(&mut tx, entry, &call))
                 .await?
                 .ok_or(DENIED)?;
@@ -234,7 +252,7 @@ impl DeepTools {
                     _ = self.cancellation.cancelled() => return Err(InferenceError::Cancelled),
                     output = Box::pin(plan.status(value)) => output.ok_or(InferenceError::Unavailable("Mail provider unavailable."))?,
                 };
-                tx = Box::pin(self.resume(&call, &budget, stored.as_deref())).await?;
+                tx = Box::pin(self.resume(&proposed, &budget, stored.as_deref())).await?;
                 current = Box::pin(self.remote_read(&mut tx, entry, &call))
                     .await?
                     .ok_or(DENIED)?;
@@ -274,13 +292,13 @@ impl DeepTools {
                     value = Box::pin(plan.execute(&self.pool, &self.key, &mut started, async |db| {
                         let (live_budget, live_log) = admission(db, &self.key, &self.claim).await?;
                         if live_budget != budget || live_log.as_deref() != Some(&sealed) { return Err(DENIED); }
-                        accounting::require_pending(db, &self.key, &call).await
+                        proposed.require_pending(db).await
                     })) => value?,
                 }
             } else {
                 Box::pin(command.ok_or(DENIED)?.execute(&self.cancellation)).await?
             };
-            let tx = Box::pin(self.resume(&call, &budget, Some(&sealed))).await?;
+            let tx = Box::pin(self.resume(&proposed, &budget, Some(&sealed))).await?;
             (tx, result, false, None)
         } else if let Some((value, rejected)) = remote {
             log.start(&call).map_err(|_| DENIED)?;
@@ -297,6 +315,10 @@ impl DeepTools {
             .await?
             {
                 Outcome::Completed(value) => (tx, value, false, None),
+                Outcome::Observed(value, references) => {
+                    observed_references = Some(references);
+                    (tx, value, false, None)
+                }
                 Outcome::Rejected(value) => (tx, value, true, None),
                 Outcome::ApprovalRequired(_) => return Err(DENIED),
             }
@@ -312,6 +334,7 @@ impl DeepTools {
             approval,
             catalogue_change: None,
             attachment,
+            observed_references,
             memory_query: None,
         };
         let rendered = text(&receipt, &entries);
@@ -325,14 +348,14 @@ impl DeepTools {
         }
         let checkpoint = snapshot(&log, &self.key, &self.claim)?;
         self.save(&mut tx, &budget, &checkpoint).await?;
-        accounting::complete(&mut tx, &self.key, &call, !receipt.rejected).await?;
+        proposed.complete(&mut tx, !receipt.rejected).await?;
         tx.commit().await.map_err(|_| STORAGE)?;
         Ok((rendered, receipt.rejected))
     }
 
     async fn resume(
         &self,
-        call: &EffectCall,
+        proposed: &accounting::Proposal,
         budget: &Value,
         stored: Option<&str>,
     ) -> Result<Tx<'static>, InferenceError> {
@@ -352,7 +375,7 @@ impl DeepTools {
         if fresh_budget != *budget || fresh_log.as_deref() != stored {
             return Err(DENIED);
         }
-        accounting::require_pending(&mut tx, &self.key, call).await?;
+        proposed.require_pending(&mut tx).await?;
         Box::pin(self.grant.recheck(&mut tx, &self.context, &self.key)).await?;
         Ok(tx)
     }

@@ -421,7 +421,21 @@ async fn exercise_ask(
     .bind(request)
     .execute(pool)
     .await?;
-    let pending = response(call(peer, json!({})), StatusCode::OK).await;
+    let unexpected = response(legacy(
+        &client, &url, token, "tools/call",
+        json!({"name":"agent_harness_reset","arguments":{"agent_id":peer,"dry_run":true}}),
+    ), StatusCode::OK).await;
+    assert_eq!(unexpected["result"]["isError"], true, "{unexpected}");
+    assert!(unexpected["result"]["content"][0]["text"].as_str().unwrap().contains("unknown"));
+    assert!(unexpected["result"].get("_meta").is_none());
+    assert_eq!(response(list(), StatusCode::OK).await["items"], json!([]));
+    assert_eq!(driver().await?, "openai_messages");
+    // The approval belongs to the typed target, including when a client
+    // resubmits the same ID as a JSON number after initially sending text.
+    let pending = response(legacy(
+        &client, &url, token, "tools/call",
+        json!({"name":"agent_harness_reset","arguments":{"agent_id":peer.to_string()}}),
+    ), StatusCode::OK).await;
     let meta = &pending["result"]["_meta"];
     let request: Uuid =
         serde_json::from_value(meta["galaris.authorization/v1"]["request_id"].clone()).unwrap();

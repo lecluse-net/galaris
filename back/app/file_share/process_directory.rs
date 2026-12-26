@@ -194,6 +194,46 @@ pub(super) async fn matching(
     }
 }
 
+pub(super) async fn authorize_observation(
+    tx: &mut Tx<'_>, agent: i32, root: &str, uris: &[&str], listing: bool,
+) -> Result<()> {
+    let mut keys = [Vec::new(), Vec::new()];
+    let mut runs = Vec::new();
+    let mut native = std::collections::BTreeSet::new();
+    let mut files = std::collections::BTreeMap::<_, Vec<_>>::new();
+    if handles(root) && let Target::Attachments(id) = parse(root)? {
+        native.insert(id);
+    }
+    for uri in uris {
+        match parse(uri)? {
+            Target::Definitions(_) | Target::Runs => {}
+            Target::Definition(key, local) => keys[usize::from(local)].push(key),
+            Target::Run(id) => runs.push(id),
+            Target::Data(id) | Target::Attachments(id) => { native.insert(id); }
+            Target::Attachment(id, file) => files.entry(id).or_default().push(file),
+            Target::Origin(id, name) => {
+                // Metadata admission checks the launcher and the declared input,
+                // without fetching any input value or resolving its references.
+                Box::pin(provenance::fetch(tx, agent, id, &name, true)).await?;
+            }
+        }
+    }
+    for (index, group) in keys.into_iter().enumerate() {
+        if !group.is_empty() {
+            resources::authorize_definitions(tx, agent, &group, index == 1, listing).await?;
+        }
+    }
+    if !runs.is_empty() { runs::authorize_observation(tx, agent, &runs, false).await?; }
+    for (id, entries) in files {
+        attachments::authorize_observation(tx, agent, id, &entries).await?;
+        native.remove(&id);
+    }
+    if !native.is_empty() {
+        runs::authorize_observation(tx, agent, &native.into_iter().collect::<Vec<_>>(), true).await?;
+    }
+    Ok(())
+}
+
 async fn listing(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -265,6 +305,7 @@ async fn open(
     uri: &str,
     selector: Option<&str>,
     range: Option<(usize, usize)>,
+    references: &mut Option<Box<super::directory_receipts::References>>,
 ) -> Result<Value> {
     let target = parse(uri)?;
     if selector.is_some() && !matches!(target, Target::Run(_)) {
@@ -337,6 +378,14 @@ async fn open(
         }
         Target::Origin(id, name) => {
             let row = Box::pin(provenance::fetch(tx, agent, id, &name, range.is_none())).await?;
+            let current = &row["current"];
+            let sources = [current, &current["resource"], &current["resource"]["conversion"]["source"]]
+                .into_iter().filter(|part| part["accessible"] == true)
+                .filter_map(|part| part["reference"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
+            if !sources.is_empty() {
+                *references = Some(Box::new(super::directory_receipts::References::ProcessSources(id, sources)));
+            }
             let item = entry(uri, "input-provenance.json", JSON);
             if range.is_none() {
                 return Ok(item);
@@ -366,11 +415,19 @@ async fn open(
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn read(
     tx: &mut Tx<'_>,
     agent: i32,
     name: &str,
-    mut args: Map<String, Value>,
+    args: Map<String, Value>,
+) -> Result<Value> {
+    read_with_references(tx, agent, name, args, &mut None).await
+}
+
+pub(crate) async fn read_with_references(
+    tx: &mut Tx<'_>, agent: i32, name: &str, mut args: Map<String, Value>,
+    references: &mut Option<Box<super::directory_receipts::References>>,
 ) -> Result<Value> {
     let tool = match name {
         "file_read" => {
@@ -381,7 +438,7 @@ pub(crate) async fn read(
             };
             let (uri, offset, limit) =
                 documentation_read::parse_arguments(args).map_err(|_| INVALID)?;
-            return open(tx, agent, &uri, selector.as_deref(), Some((offset, limit))).await;
+            return open(tx, agent, &uri, selector.as_deref(), Some((offset, limit)), references).await;
         }
         "file_info" => nav::Tool::Info,
         "file_list" => nav::Tool::List,
@@ -389,7 +446,7 @@ pub(crate) async fn read(
     };
     let (uri, op) = nav::parse_arguments(tool, args).map_err(|_| INVALID)?;
     match op {
-        nav::Operation::Info => open(tx, agent, &uri, None, None).await,
+        nav::Operation::Info => open(tx, agent, &uri, None, None, references).await,
         nav::Operation::List { limit, cursor } => listing(tx, agent, &uri, limit, &cursor).await,
     }
 }

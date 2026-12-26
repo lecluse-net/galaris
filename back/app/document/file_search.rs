@@ -88,6 +88,14 @@ impl Permit {
         page: &Value,
     ) -> Result<(), InferenceError> {
         let denied = InferenceError::Forbidden;
+        if uri.starts_with("galaris://") {
+            if !capabilities(tx, self).await?.contains(&"search") {
+                return Err(denied);
+            }
+            return Box::pin(crate::app::file_share::directory_receipts::authorize(
+                tx, self.agent, "file_search", uri, page,
+            )).await;
+        }
         if uri == "memory://" {
             let grants = capabilities(tx, self).await?;
             if !self.private_memory || !grants.contains(&"read") || !grants.contains(&"search") {
@@ -126,10 +134,11 @@ impl Permit {
     }
 }
 
-pub(super) async fn schemes(tx: &mut Tx<'_>, permit: &Permit) -> Result<String, InferenceError> {
-    let caps = capabilities(tx, permit).await?;
+async fn change_grants(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+) -> Result<(bool, Vec<&'static str>), InferenceError> {
     use crate::app::connection::capabilities::State;
-    let mut schemes = vec![];
     let mut create = false;
     let mut changes = Vec::new();
     if permit.file_tools {
@@ -164,6 +173,69 @@ pub(super) async fn schemes(tx: &mut Tx<'_>, permit: &Permit) -> Result<String, 
             changes.clear();
         }
     }
+    Ok((create, changes))
+}
+
+// A newly available scheme does not invalidate a sealed catalogue. Recheck
+// just the permissions advertised at the time, without contacting providers.
+pub(super) async fn authorize_schemes(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    result: &Value,
+) -> Result<(), InferenceError> {
+    let denied = InferenceError::Forbidden;
+    let page: Value = serde_json::from_str(result.as_str().ok_or(denied)?)
+        .map_err(|_| denied)?;
+    let reads = capabilities(tx, permit).await?;
+    let (create, changes) = change_grants(tx, permit).await?;
+    let mut connected = Vec::new();
+    for entry in page["schemes"].as_array().ok_or(denied)? {
+        if entry["native"] != true {
+            connected.push(entry);
+            continue;
+        }
+        let writable = entry.get("create_path").is_some_and(|path| !path.is_null());
+        if (writable && !create)
+            || entry["capabilities"].as_array().ok_or(denied)?.iter()
+                .any(|op| !op.as_str().is_some_and(|name| reads.contains(&name)))
+        {
+            return Err(denied);
+        }
+        match entry["scheme"].as_str() {
+            Some("galaris") => {}
+            Some("document" | "data") if permit.documents => {
+                if entry["conditional_tools"].as_array().ok_or(denied)?.iter()
+                    .any(|tool| !tool.as_str().is_some_and(|name| changes.contains(&name)))
+                {
+                    return Err(denied);
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Some("file") if crate::app::file_share::managed::allowed(
+                tx, permit.agent, permit.user, writable,
+            ).await? => {}
+            Some("memory") if permit.private_memory
+                && crate::app::memory::file_search_allowed(
+                    tx, permit.agent, permit.user, permit.work,
+                ).await? => {}
+            _ => return Err(denied),
+        }
+    }
+    if !connected.is_empty() {
+        if !permit.file_tools {
+            return Err(denied);
+        }
+        crate::app::file_share::tools::authorize_roots(
+            tx, permit.agent, permit.user, (permit.service, permit.connection), &connected,
+        ).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn schemes(tx: &mut Tx<'_>, permit: &Permit) -> Result<String, InferenceError> {
+    let caps = capabilities(tx, permit).await?;
+    let mut schemes = vec![];
+    let (create, changes) = change_grants(tx, permit).await?;
     let scope = if permit.work.is_some() {
         "Only files created in this Work"
     } else {

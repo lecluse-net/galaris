@@ -206,7 +206,7 @@ impl DirectoryApprovalInput {
         .map_err(|_| InferenceError::Storage)
     }
 
-    async fn execute(
+    pub(super) async fn execute(
         &self,
         db: &mut Tx<'_>,
         binding: Binding,
@@ -602,10 +602,25 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Execute,
+    VerifyReceipt,
+}
+
 async fn snapshot(
     db: &mut Tx<'_>,
     encryption: &Encryption,
     proposal: &DirectoryApprovalProposal,
+) -> Result<Snapshot, InferenceError> {
+    snapshot_for(db, encryption, proposal, Purpose::Execute).await
+}
+
+async fn snapshot_for(
+    db: &mut Tx<'_>,
+    encryption: &Encryption,
+    proposal: &DirectoryApprovalProposal,
+    purpose: Purpose,
 ) -> Result<Snapshot, InferenceError> {
     let identity = proposal.identity(encryption)?;
     if let ApprovalContext::Principal {
@@ -615,7 +630,20 @@ async fn snapshot(
     {
         principal::lock_token(db, proposal.agent_id, token_id, Some(token_hash)).await?;
     }
-    let mut owner = lock_owner(db, proposal.agent_id).await?;
+    // A Work can publish receipts while another agent of the same manager
+    // lists shared resources. Pin the assignment and its version for that
+    // read, without taking a write lock on the agent or reserving quota.
+    let checking_work = purpose == Purpose::VerifyReceipt
+        && matches!(proposal.context, ApprovalContext::Work { .. });
+    let mut owner = if checking_work {
+        let user_id = crate::app::agent::lock_active_manager(db, proposal.agent_id)
+            .await.map_err(storage)?.ok_or(InferenceError::Forbidden)?;
+        let authorization_version = crate::app::agent::lock_authorization_version(db, proposal.agent_id)
+            .await.map_err(storage)?.ok_or(InferenceError::Forbidden)?;
+        Owner { user_id, authorization_version }
+    } else {
+        lock_owner(db, proposal.agent_id).await?
+    };
     lock_internal_execute(db).await?;
     let (scope, mode, source) = super::proposal_policy(db,proposal).await?;
     if scope != proposal.scope {
@@ -634,7 +662,7 @@ async fn snapshot(
         if let Some(reviewer) = mail.delegate {
             // A and B can review each other's submissions. Never wait for
             // the opposite lock while holding the manager's quota lock.
-            if !sqlx::query_scalar::<_,bool>(
+            if !checking_work && !sqlx::query_scalar::<_,bool>(
                 "SELECT pg_try_advisory_xact_lock(hashtextextended('galaris-service-approval-owner:' || $1::integer::text, 0))"
             ).bind(reviewer).fetch_one(&mut **db).await.map_err(storage)? {
                 return Err(InferenceError::Unavailable("Mail approver is busy."));
@@ -737,7 +765,7 @@ async fn snapshot(
             .await?;
         cfg
     } else if let DirectoryApprovalInput::Inspect(op, args) = &proposal.arguments {
-        let (config, content) = inspection::snapshot(db, encryption, proposal, *op, args).await?;
+        let (config, content) = inspection::snapshot(db, encryption, proposal, *op, args, &identity).await?;
         inspection_content = Some(content);
         config
     } else if let Some((path, args)) = proposal.service_skill() {
@@ -1264,10 +1292,10 @@ pub(crate) async fn complete(
         return Err(InferenceError::Forbidden);
     }
     if !proposal.read().mutation() {
-        return complete_locked(db, encryption, proposal, request_id).await;
+        return complete_locked(db, encryption, proposal, request_id, Purpose::Execute).await;
     }
     let mut effect = db.begin().await.map_err(storage)?;
-    let result = complete_locked(&mut effect, encryption, proposal, request_id).await;
+    let result = complete_locked(&mut effect, encryption, proposal, request_id, Purpose::Execute).await;
     if matches!(&result, Ok(ApprovalOutcome::Completed(_))) {
         effect.commit().await.map_err(storage)?;
     } else {
@@ -1281,12 +1309,16 @@ async fn complete_locked(
     encryption: &Encryption,
     proposal: &DirectoryApprovalProposal,
     request_id: Uuid,
+    purpose: Purpose,
 ) -> Result<ApprovalOutcome, InferenceError> {
-    let snapshot = snapshot(db, encryption, proposal).await?;
+    let snapshot = snapshot_for(db, encryption, proposal, purpose).await?;
     let row = locked_row(db, proposal, &snapshot, Some(request_id))
         .await?
         .ok_or(InferenceError::Forbidden)?;
     let state = row.request(encryption, proposal, &snapshot)?.status;
+    if purpose == Purpose::VerifyReceipt && state != ApprovalStatus::Completed {
+        return Err(InferenceError::Forbidden);
+    }
     match state {
         ApprovalStatus::Pending => return Ok(ApprovalOutcome::Pending),
         ApprovalStatus::Closed => return Ok(ApprovalOutcome::Closed),
@@ -1328,9 +1360,15 @@ async fn complete_locked(
             let current=if change.op==crate::app::services::native_capabilities::ServiceChange::GenerateImage{
                 Box::pin(crate::app::image::generation::delegated::after(db,proposal.agent_id,request_id,current)).await?
             }else{current};
-            if receipt.account_after.as_deref() != Some(fingerprint(encryption, &current)?.as_str())
-            {
-                return Err(InferenceError::Forbidden);
+            let expected = receipt.account_after.as_deref().ok_or(InferenceError::Forbidden)?;
+            // Older receipts carry the entire post-write snapshot. Accept
+            // those only under their original exact fingerprint.
+            if fingerprint(encryption, &current)? != expected {
+                let mut scope = current;
+                change.receipt_scope(db, &mut scope).await?;
+                if fingerprint(encryption, &scope)? != expected {
+                    return Err(InferenceError::Forbidden);
+                }
             }
             #[cfg(target_os="linux")]
             if change.op==crate::app::services::native_capabilities::ServiceChange::PdfPage{
@@ -1454,9 +1492,10 @@ async fn complete_locked(
     // An Account receipt must remain tied to the same resolved account,
     // settings and function states, even if the public view is identical.
     let account_after = if let DirectoryApprovalInput::Service(change) = &proposal.arguments {
-        let current = change
+        let mut current = change
             .snapshot(db, proposal.agent_id, proposal.scope, encryption)
             .await?;
+        change.receipt_scope(db, &mut current).await?;
         Some(fingerprint(encryption, &current)?)
     } else if let DirectoryApprovalInput::AgentAdmin(change) = &proposal.arguments
         && matches!(change.action,Action::Change(op) if op.account())
@@ -1517,8 +1556,8 @@ fn storage(_: sqlx::Error) -> InferenceError {
     InferenceError::Storage
 }
 
-/// A receipt proves a past read. Recheck the authorized live page before
-/// releasing the protected result to a subsequent Work turn.
+/// The ledger can restore a past result even after deletion. Before giving
+/// that result to a model, reauthorize its original resources.
 pub(crate) async fn verify_completed(
     db: &mut Tx<'_>,
     encryption: &Encryption,
@@ -1526,24 +1565,31 @@ pub(crate) async fn verify_completed(
     request_id: Uuid,
     result: &Value,
 ) -> Result<(), InferenceError> {
-    if inspect(db, encryption, proposal, request_id).await?.status != ApprovalStatus::Completed {
+    if generation::applies(proposal) {
         return Err(InferenceError::Forbidden);
     }
-    let receipt = match complete(db, encryption, proposal, request_id).await? {
+    let receipt = match complete_locked(db, encryption, proposal, request_id, Purpose::VerifyReceipt).await? {
         ApprovalOutcome::Completed(content) => DirectoryReadOutcome::Page(content),
         ApprovalOutcome::CompletedMissing => DirectoryReadOutcome::TeamNotFound,
         _ => return Err(InferenceError::Forbidden),
     };
-    let binding = Binding {
-        service_id: proposal.scope.service_id,
-        connection_id: proposal.scope.connection_id,
-    };
-    if result.as_str() != Some(receipt.content())
-        || (!proposal.read().mutation()
-            && !matches!(proposal.read(), Action::Inspect(_) | Action::SearchWeb)
-            && proposal.arguments.execute(db, binding).await? != receipt)
-    {
+    if result.as_str() != Some(receipt.content()) {
         return Err(InferenceError::Forbidden);
     }
-    Ok(())
+    proposal.authorize_directory_receipt(db, receipt.content()).await
+}
+
+impl DirectoryApprovalProposal {
+    pub(crate) async fn authorize_directory_receipt(
+        &self, db: &mut Tx<'_>, content: &str,
+    ) -> Result<(), InferenceError> {
+        if let Ok(read) = self.read().directory() {
+            let input = self.arguments.value()?;
+            let args = input.as_object().ok_or(InferenceError::Forbidden)?;
+            if !read.receipt_visible(db, args, content).await? {
+                return Err(InferenceError::Forbidden);
+            }
+        }
+        Ok(())
+    }
 }

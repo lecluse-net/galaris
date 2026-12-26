@@ -2,7 +2,8 @@ use crate::modules::Module;
 
 mod administration;
 pub(crate) use administration::{
-    DriverChoice, change_admin_harness, get_admin_harness, get_agent_work_blockers,
+    DriverChoice, authorize_agent_work_blockers, authorize_harness_receipt, change_admin_harness,
+    get_admin_harness, get_agent_work_blockers,
 };
 mod catalogue;
 mod changes;

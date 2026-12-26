@@ -96,6 +96,9 @@ async fn postgres_work_tools_fence_mutations_across_attempts()
     .execute(&mut *tx)
     .await?;
     let definitions = catalogue_with_approval(&mut tx, &ctx).await?;
+    for definition in &definitions {
+        crate::app::mcp::arguments::assert_contract(&definition.name, &definition.schema);
+    }
     let tool = |name: &str| definitions.iter().find(|def| def.name == name).unwrap();
     let proposal = |name: &str, args: Value| EffectCall {
         operation_id: Uuid::new_v4(),
@@ -215,6 +218,10 @@ async fn postgres_work_tools_fence_mutations_across_attempts()
     assert_eq!(view["progress"]["current"], "Synthetic");
     assert_eq!(view["progress"]["done"], 0);
     verify_receipt(&mut tx, &ctx, reader, &query, &snapshot).await?;
+    for args in [json!({}), json!({"work_id":null}), json!({"work_id":"wrong"}), json!({"id":"wrong"})] {
+        assert!(matches!(invoke(&mut tx, &ctx, reader, &proposal("work_get", args)).await?,
+            Outcome::Rejected(_)));
+    }
     {
         let mut tree = tx.begin().await?;
         let [root, group, done, current, other] = [(); 5].map(|_| Uuid::new_v4());
@@ -399,15 +406,19 @@ async fn postgres_work_tools_fence_mutations_across_attempts()
         .bind(other.agent_id)
         .execute(&mut *probe)
         .await?;
+    // The stored profile describes what was read. A later edit is allowed
+    // while the same agent is visible under the same grant.
+    verify_receipt(&mut probe, &ctx, profile, &read, &value).await?;
+    assert!(text.contains("Personnalité : ligne 1 ligne 2"));
+    sqlx::query("UPDATE public.agents SET deleted_at=now() WHERE id=$1")
+        .bind(other.agent_id)
+        .execute(&mut *probe)
+        .await?;
     assert!(
         verify_receipt(&mut probe, &ctx, profile, &read, &value)
             .await
             .is_err()
     );
-    sqlx::query("UPDATE public.agents SET deleted_at=now() WHERE id=$1")
-        .bind(other.agent_id)
-        .execute(&mut *probe)
-        .await?;
     assert!(matches!(
         invoke(&mut probe, &ctx, profile, &read).await?,
         Outcome::Rejected(_)
@@ -976,7 +987,7 @@ async fn goal_directory_receipts(
         }
         let receipt = ToolReceipt {
             catalogue_change: None,
-            memory_query: None,
+            observed_references: None, memory_query: None,
             attachment: None,
             call,
             binding: def.binding.clone(),
@@ -1853,11 +1864,19 @@ async fn delegated_harnesses(
         .bind(paused)
         .execute(&mut *tx)
         .await?;
+    verify_receipt(&mut tx, context, blockers, &blockers_call, &items).await?;
+    assert_eq!(items["paused_work_items"][0]["label"], "Synthetic paused");
+    let mut deleted = tx.begin().await?;
+    sqlx::query("UPDATE public.work SET deleted_at=now() WHERE id=$1")
+        .bind(paused)
+        .execute(&mut *deleted)
+        .await?;
     assert!(
-        verify_receipt(&mut tx, context, blockers, &blockers_call, &items)
+        verify_receipt(&mut deleted, context, blockers, &blockers_call, &items)
             .await
             .is_err()
     );
+    deleted.rollback().await?;
 
     let endpoint = Uuid::new_v4();
     sqlx::query("INSERT INTO public.harnesses
@@ -1911,6 +1930,27 @@ async fn delegated_harnesses(
         Some(&encryption),
     )
     .await?;
+    let mut renamed = tx.begin().await?;
+    sqlx::query("UPDATE public.harnesses SET name=name||' renamed' WHERE id=$1")
+        .bind(endpoint)
+        .execute(&mut *renamed)
+        .await?;
+    verify_receipt_with_key(
+        &mut renamed, context, get, &get_call, &external, Some(&encryption),
+    )
+    .await?;
+    sqlx::query("UPDATE public.harnesses SET deleted_at=now() WHERE id=$1")
+        .bind(endpoint)
+        .execute(&mut *renamed)
+        .await?;
+    assert!(
+        verify_receipt_with_key(
+            &mut renamed, context, get, &get_call, &external, Some(&encryption),
+        )
+        .await
+        .is_err()
+    );
+    renamed.rollback().await?;
     // Default policies must park either mutation and bind the answer to
     // the managed agent, the exact driver and the current delegation.
     use crate::{

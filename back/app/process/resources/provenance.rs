@@ -147,6 +147,24 @@ async fn reference(
     }
 }
 
+pub(crate) async fn authorize_sources(
+    tx: &mut Tx<'_>, agent: i32, run: Uuid, sources: &[String],
+) -> Result<(), InferenceError> {
+    for uri in sources {
+        if file_share::resource_directory::handles(uri) {
+            file_delivery_access(tx, agent).await?;
+            file_share::resource_directory::authorize_observation(tx, agent, &[uri], false).await?;
+        } else if uri.starts_with("document://") {
+            let (service, connection) = file_delivery_access(tx, agent).await?;
+            require_enabled(tx, service, connection, &FILE_INFO).await?;
+            crate::app::document::work_files::authorize_source(tx, agent, uri).await?;
+        } else if !Box::pin(allowed(tx, agent, run, uri, &Value::Null)).await? {
+            return Err(InferenceError::Forbidden);
+        }
+    }
+    Ok(())
+}
+
 async fn allowed(
     tx: &mut Tx<'_>,
     agent: i32,

@@ -49,11 +49,11 @@ async fn project_public_and_managed_calls_keep_separate_event_requirements() {
         .find(|tool| tool.name == "project_create")
         .unwrap();
     let input = &INPUTS[tool.name];
-    let draft = json!({"title":"Release checks"});
+    let draft = json!({"title":"Release checks","project_id":1});
     let (managed, public) = tokio::join!(input.validator(tool, false), input.validator(tool, true));
     assert!(managed.unwrap().is_valid(&draft));
     assert!(!public.unwrap().is_valid(&draft));
-    let tracked = json!({"title":"Release checks", "event_id":Uuid::new_v4()});
+    let tracked = json!({"title":"Release checks","parent_id":1,"event_id":Uuid::new_v4()});
     assert!(input.validator(tool, true).await.unwrap().is_valid(&tracked));
     assert!(input.validator(tool, false).await.unwrap().is_valid(&draft));
 }
@@ -156,38 +156,7 @@ pub(crate) async fn context(
     }
 }
 
-/// A later tool in the same conversation may have edited a task. Keep the
-/// sealed observation only while the live projection still exposes its scope.
-pub(crate) fn observation_visible(name: &str, observed: &Value, current: &Value) -> bool {
-    fn visible(before: &Value, after: &Value) -> bool {
-        before == after
-            || (before["id"].is_number()
-                && before["id"] == after["id"]
-                && matches!((before["lock_version"].as_i64(), after["lock_version"].as_i64()),
-                (Some(old), Some(new)) if old < new)
-                && [
-                    "sharing",
-                    "report",
-                    "ancestors",
-                    "topics",
-                    "relations",
-                    "parent_id",
-                    "project_id",
-                ]
-                .iter()
-                .all(|field| before[*field] == after[*field]))
-    }
-    match name {
-        "project_get" => visible(observed, current),
-        "project_list" => match (observed["items"].as_array(), current["items"].as_array()) {
-            (Some(old), Some(new)) => old
-                .iter()
-                .all(|item| new.iter().any(|row| visible(item, row))),
-            _ => false,
-        },
-        _ => false,
-    }
-}
+pub(crate) use super::observations::authorize_observation;
 
 pub(crate) async fn verify_result(
     tx: &mut Tx<'_>,

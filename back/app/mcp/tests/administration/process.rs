@@ -180,6 +180,21 @@ pub(super) async fn exercise(
         2
     );
     assert!(!runs.to_string().contains("private-synthetic"));
+    let warned = response(
+        call(
+            "process_admin_list_runs",
+            json!({"agent_id":peer,"workflow_id":code,"status":"success","legacy_filter":true}),
+        ),
+        StatusCode::OK,
+    ).await;
+    let result = &warned["result"];
+    assert_eq!(result["structuredContent"], runs["result"]["structuredContent"]);
+    assert_eq!(result["_meta"]["fastmcp"]["wrap_result"], true);
+    assert_eq!(
+        result["_meta"]["galaris.tool-arguments/v1"]["ignored_parameters"],
+        json!(["legacy_filter"])
+    );
+    assert_eq!(result["content"].as_array().unwrap().len(), 2);
     let metadata = response(get(), StatusCode::OK).await;
     assert_eq!(
         metadata["result"]["structuredContent"]["service_code"], "galaris",

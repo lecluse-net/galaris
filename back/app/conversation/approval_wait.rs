@@ -101,22 +101,7 @@ impl DirectoryCall {
                 "Invalid Claude tool call identifier.",
             ));
         }
-        let value = Value::Object(self.arguments.clone());
-        if !read.valid_arguments(&value) {
-            return Err(InferenceError::InvalidRequest(
-                "Invalid team directory arguments.",
-            ));
-        }
-        match read {
-            DirectoryRead::List => serde_json::from_value(value).map(DirectoryApprovalInput::List),
-            DirectoryRead::Members => {
-                serde_json::from_value(value).map(DirectoryApprovalInput::Members)
-            }
-            DirectoryRead::Agents => {
-                serde_json::from_value(value).map(DirectoryApprovalInput::Agents)
-            }
-        }
-        .map_err(|_| InferenceError::Storage)
+        read.input(Value::Object(self.arguments.clone()))
     }
 
     fn effect(&self, read: DirectoryRead, submission_id: Uuid, operation_id: Uuid) -> EffectCall {

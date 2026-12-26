@@ -16,7 +16,7 @@ pub(super) async fn bind(
         i32,
         &'static str,
         Value,
-        Option<(ContactDelegation, String)>,
+        Option<ContactScope>,
         Permit,
     ),
     InferenceError,
@@ -44,7 +44,7 @@ pub(crate) async fn prepare(
     let (_, Permit::Media(op, _)) = admit(tx, context, binding, call).await? else {
         return Err(DENY);
     };
-    let (claim, lease) = context.work()?;
+    let (claim, _) = context.work()?;
     let french = context.french(tx).await?;
     let plan = Box::pin(Plan::prepare(
         tx,
@@ -55,7 +55,6 @@ pub(crate) async fn prepare(
         french,
     ))
     .await?;
-    tool_effects::reserve(tx, claim, *lease, call, binding).await?;
     Ok(plan.for_work(WorkSource {
         work_id: claim.work_id,
         attempt_id: claim.attempt_id,

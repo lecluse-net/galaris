@@ -115,7 +115,7 @@ async fn postgres_chat_image_resolution_holds_the_published_source_and_current_g
         .execute(&mut *partial)
         .await?;
     let catalogue = crate::app::messenger::native_history::tools::call(
-        &mut partial, agent, requester, connection, serde_json::json!({}), false, None,
+        &mut partial, agent, requester, connection, serde_json::json!({}), false,
     ).await?;
     assert_eq!(catalogue["count"], 1);
     assert_eq!(catalogue["rooms"][0]["id"], room.to_string());

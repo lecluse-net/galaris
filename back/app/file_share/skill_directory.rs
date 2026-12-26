@@ -85,6 +85,23 @@ async fn catalogue_for(
     Ok(library)
 }
 
+pub(super) async fn authorize_observation(
+    tx: &mut Transaction<'_, Postgres>, agent: i32, root: &str, uris: &[&str],
+) -> Result<(), InferenceError> {
+    let library = catalogue_for(tx, agent, &route(root)?).await?;
+    for uri in std::iter::once(root).chain(uris.iter().copied()) {
+        let parts = route(uri)?;
+        let (owner, code) = extra::skill_selection(&parts).map_err(failure)?;
+        if owner.is_none() && code.is_none() { continue; }
+        if !library.packages.iter().any(|p| p.owner == owner && code.is_none_or(|s| s == p.code))
+            && !(code.is_none() && library.personal_owner.as_ref().is_some_and(|(id, _)| Some(*id) == owner))
+        {
+            return Err(InferenceError::Forbidden);
+        }
+    }
+    Ok(())
+}
+
 fn content(
     uri: &str,
     parts: &[String],
