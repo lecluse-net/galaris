@@ -665,9 +665,8 @@ async function onRetry() {
             position: 'top'
         })
     } catch (err) {
-        console.error('Failed to retry work:', err)
         $q.notify({
-            message: t('work.notify.retryError'),
+            message: apiErrorDetail(err) || t('work.notify.retryError'),
             color: 'negative',
             icon: 'error',
             timeout: 5000,

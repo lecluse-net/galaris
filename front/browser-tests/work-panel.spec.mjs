@@ -152,6 +152,40 @@ test('chat retry remains available after failure and cannot be submitted twice w
   expect(calls).toBe(1)
 })
 
+test('work details explain a rejected retry and apply the next accepted revision', async ({ page }, testInfo) => {
+  let item = { ...work(1), status: 'ERROR', execution_result: null }
+  const attempts = []
+  await page.route('**/api/work/work-1/full', route => route.fulfill({ json: item }))
+  await page.route('**/api/work/work-1', route => route.fulfill({ json: item }))
+  await jsonRoute(page, '**/api/work/work-1/children*', [])
+  await jsonRoute(page, '**/api/work/work-1/budget', { enabled: false, scope: 'work_tree' })
+  await jsonRoute(page, '**/api/work/activity', [])
+  await jsonRoute(page, '**/api/work/recent?*', { items: [], total: 0 })
+  await page.route('**/api/work/work-1/retry', route => {
+    attempts.push(route.request().postDataJSON())
+    if (attempts.length === 1) return route.fulfill({ status: 409, json: { detail: 'La révision du travail a changé.' } })
+    item = { ...item, revision: 2, status: 'DISPATCH' }
+    return route.fulfill({ json: item })
+  })
+  await mount(page, 'app/work/components/WorkDetail.vue', {
+    props: { workId: item.id }, privileges: ['WORK_EDIT'], shell: true, locale: 'fr',
+  })
+  const retry = page.getByRole('button', { name: 'Réessayer', exact: true })
+  await retry.press('Enter')
+  const warning = page.locator('.q-notification').filter({ hasText: 'La révision du travail a changé.' })
+  await expect(warning).toBeVisible()
+  await expect(warning).toContainText('HTTP 409')
+  await expect(retry).toBeEnabled()
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('work-retry.png') })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.evaluate(() => window.testApp.dark(true))
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('work-retry-mobile.png') })
+  await retry.press('Enter')
+  await expect(retry).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+  expect(attempts).toEqual([{ expected_revision: 1 }, { expected_revision: 1 }])
+})
+
 test('completed work expansion is local to the row and does not open work details', async ({ page }) => {
   await panel(page, [work(1), work(2)])
   const toggles = page.locator('.agent-work-expansion-toggle')
