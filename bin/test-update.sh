@@ -340,6 +340,40 @@ for app_mode in dev prod; do
     fi
 done
 
+# A slow owner can take time both to acknowledge the drain and to finish
+# its jobs. Advance the controller clock without changing the system clock.
+(
+    cd "$case_dir"
+    source bin/online-update.sh
+    polls=0
+    sleep() { SECONDS=$((SECONDS + 301)); (( ++polls )); }
+    online_proxy() { [[ "$1" == standby ]]; }
+    online_role() {
+        case "$polls" in
+            0|1) echo active ;;
+            2|3) echo draining ;;
+            *) echo drained ;;
+        esac
+    }
+    online_drain previous
+    [[ $polls == 4 ]]
+
+    # A lingering connection must not conceal a failed candidate.
+    gateway=synthetic
+    polls=0
+    docker() { if (( polls < 2 )); then echo busy; fi; }
+    online_proxy() { return 42; }
+    if online_idle standby; then exit 1; else [[ $? == 42 ]]; fi
+
+    # A failed health or Docker command is not a busy server.
+    online_role() { return 36; }
+    docker() { [[ "$1" == logs ]] && echo 'Synthetic health failure'; }
+    if online_drain previous >drain.log 2>&1; then exit 1; else [[ $? == 36 ]]; fi
+    grep -q 'Synthetic health failure' drain.log
+    docker() { return 37; }
+    if online_idle standby; then exit 1; else [[ $? == 37 ]]; fi
+)
+
 # The readiness probe must cross the actual ingress. A noncritical failed
 # worker is reported in a successful HTTP response, so check the JSON too.
 (

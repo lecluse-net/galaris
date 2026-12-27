@@ -263,13 +263,13 @@ docker exec "$gateway" sh -ec '
     done' >samples &
 probe=$!
 # nginx buffers this authenticated request on the original connection.
-# Complete the body only after the new generation is serving traffic.
+# Keep the body open across the switch and more than five minutes of
+# controller time. Only the controller clock advances, not the HTTP client.
 slow_write() {
     {
         printf 'first chunk'
         for attempt in {1..300}; do
-            if [[ -f "$pending" ]] && grep -q '^drain ' "$pending"; then
-                sleep 1
+            if [[ -f release-upload ]]; then
                 printf 'last chunk'
                 return 0
             fi
@@ -281,7 +281,23 @@ slow_write() {
 }
 slow_write >stream-result &
 transfer=$!
-online_update
+(
+    polls=0
+    sleep() {
+        if [[ ${FUNCNAME[1]} == online_idle ]]; then
+            SECONDS=$((SECONDS + 301))
+            (( ++polls ))
+            if (( polls == 2 )); then
+                grep -q '^drain ' "$pending" || return
+                [[ $(online_role "$initial") == drained && $(fetch '') == b ]] || return
+                touch release-upload
+            fi
+        fi
+        command sleep "$@"
+    }
+    online_update
+    (( polls >= 2 ))
+)
 wait "$transfer"
 unset transfer
 [[ $(<stream-result) == 204 ]]

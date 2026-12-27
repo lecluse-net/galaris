@@ -417,18 +417,46 @@ online_discard() {
     rm -f -- "$pending"
 }
 
-online_idle() {
-    local start=$SECONDS
-    # nginx marks retired workers until their last HTTP stream is finished.
-    until docker exec "$gateway" sh -ec '
-        for p in /proc/[0-9]*/cmdline; do
-            if [ -r "$p" ] && grep -q "[n]ginx: worker process is shutting down" "$p"; then exit 1; fi
-        done'; do
-        if (( SECONDS - start >= 300 )); then
-            online_fail 'Connections still active. Retry make update to resume without forcing a disconnect.'
-            return
+# The owner may still be acknowledging the drain or finishing jobs and
+# calls. Check that the candidate still serves traffic throughout the wait.
+online_drain() {
+    local id=$1 state previous= result
+    while :; do
+        state=$(online_role "$id") || {
+            result=$?
+            echo 'Online update: could not read the previous server drain state.' >&2
+            docker logs --tail 60 "$id" || echo 'Cannot collect previous server logs.' >&2
+            return "$result"
+        }
+        if [[ "$state" == drained ]]; then return 0; fi
+        if [[ "$state" != "$previous" ]]; then
+            echo "Online update: waiting for the previous server to drain (state=$state)."
+            previous=$state
         fi
-        sleep 1
+        online_proxy standby || return
+        sleep 1 || return
+    done
+}
+
+online_idle() {
+    local role=$1 busy waiting=false
+    # A retired nginx worker may still be buffering a request for the old
+    # server. Report that separately from a failed Docker command.
+    while :; do
+        busy=$(docker exec "$gateway" sh -ec '
+            for p in /proc/[0-9]*/cmdline; do
+                if [ -r "$p" ] && grep -q "[n]ginx: worker process is shutting down" "$p"; then
+                    echo busy
+                    break
+                fi
+            done') || return
+        [[ -n "$busy" ]] || return 0
+        if [[ "$waiting" == false ]]; then
+            echo 'Online update: waiting for existing connections on the previous route to finish.'
+            waiting=true
+        fi
+        online_proxy "$role" || return
+        sleep 1 || return
     done
 }
 
@@ -437,7 +465,7 @@ online_rollback() {
     online_write "$control/drain" none || return
     online_wait "$old_api" active 30 || return
     online_route "$old_api" "$old_front" "$new_front" active || return
-    online_idle || return
+    online_idle active || return
     online_prune "${old_front:0:12}" "${new_front:0:12}" || return
     online_discard
 }
@@ -455,7 +483,7 @@ online_handover() {
     if [[ "$running" == true ]]; then
         online_proxy standby || { online_restore_route "$?"; return; }
         online_write "$control/drain" "${old_api:0:12}" || return
-        online_wait "$old_api" drained 300 && online_idle || {
+        online_drain "$old_api" && online_idle standby || {
             local result=$?
             online_write "$control/drain" none || echo 'Cannot release the drain request.' >&2
             online_proxy standby || { online_restore_route "$result"; return; }
