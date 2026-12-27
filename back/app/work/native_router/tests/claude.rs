@@ -13,6 +13,7 @@ mod writes;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Journey {
     Text,
+    Translated,
     Calendar,
     Console,
     Documents,
@@ -22,9 +23,56 @@ enum Journey {
 }
 
 const MODEL: &str = "fixture-native-claude-work";
+const TRANSLATED_MODEL: &str = "accounts/fireworks/models/synthetic-work";
 const PROMPT: &str = "Summarize the synthetic report.";
 const ANSWER: &str = "The synthetic report is complete.";
 const SECRET: &str = "synthetic-claude-work-provider-key";
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
+async fn postgres_work_official_claude_translates_the_work_catalogue() {
+    crate::core::tls::install_default();
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    crate::app::llm::fixture_catalog::with_catalog_slot(
+        &pool,
+        "fireworks",
+        run_forced_claude_work("high", Journey::Translated),
+    )
+    .await;
+}
+
+async fn translated_message(
+    State(calls): State<Arc<AtomicUsize>>,
+    Json(request): Json<Value>,
+) -> impl IntoResponse {
+    calls.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(request["model"], TRANSLATED_MODEL);
+    // Exercise the former Chat Completions parser limit on the way to Responses.
+    let tools = request["tools"].as_array().unwrap();
+    assert!(tools.len() > 128, "only {} tools reached the provider", tools.len());
+    assert!(tools.iter().any(|tool| tool["name"] == "work_get"));
+    assert!(tools.iter().all(|tool| tool["name"] != "console_exec"));
+    let response = json!({
+        "id":"resp_synthetic","object":"response","model":request["model"],
+        "created_at":1,"status":"completed",
+        "output":[{"type":"message","id":"msg_synthetic","role":"assistant","status":"completed",
+            "content":[{"type":"output_text","text":ANSWER,"annotations":[]}]}],
+        "usage":{"input_tokens":11,"output_tokens":4,"total_tokens":15},
+    });
+    let events = [
+        json!({"type":"response.output_text.delta","item_id":"msg_synthetic","output_index":0,
+            "content_index":0,"delta":ANSWER}),
+        json!({"type":"response.output_item.done","output_index":0,"item":response["output"][0]}),
+        json!({"type":"response.completed","response":response}),
+    ];
+    let data = events
+        .into_iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect::<String>();
+    ([(CONTENT_TYPE, "text/event-stream")], data)
+}
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
@@ -55,7 +103,11 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let slot = Arc::new(std::sync::Mutex::new(String::new()));
     let directory = journey == Journey::Text && effort == "high";
+    let translated = journey == Journey::Translated;
     let upstream = match journey {
+        Journey::Translated => Router::new()
+            .route("/v1/responses", post(translated_message))
+            .with_state(calls.clone()),
         Journey::Lab => Router::new().route("/v1/messages", post(lab::serve)).with_state((pool.clone(), calls.clone(), slot.clone())),
         Journey::Writes => Router::new().route("/v1/messages", post(writes::serve)).with_state(slot.clone()),
         Journey::Pause => Router::new().route("/v1/messages", post(pause::serve)).with_state((calls.clone(),slot.clone())),
@@ -74,9 +126,12 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     let (owner, email) = user(&pool, &format!("claude-work-{fixture}"), "en").await;
     let role = role(&pool, &format!("claude-work-{fixture}")).await;
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO public.role_privileges (role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='WORK_EDIT' OR ($2 AND code='PERMISSION_DECIDE')")
+    sqlx::query("INSERT INTO public.role_privileges (role_id,privilege_id)
+        SELECT $1,id FROM public.privileges
+        WHERE $3 OR code='WORK_EDIT' OR ($2 AND code='PERMISSION_DECIDE')")
         .bind(role)
         .bind(journey != Journey::Text)
+        .bind(translated)
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -88,11 +143,12 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
         .unwrap();
     let provider: i32 = sqlx::query_scalar(
         "INSERT INTO public.llm_providers(name,catalog_code,base_url,api_key,max_concurrent_calls)
-         VALUES($1,'anthropic-api',$2,$3,1) RETURNING id",
+         VALUES($1,$4,$2,$3,1) RETURNING id",
     )
     .bind(format!("Synthetic Work Claude {fixture}"))
     .bind(upstream_url)
     .bind(encryption.encrypt(SECRET))
+    .bind(if translated { "fireworks" } else { "anthropic-api" })
     .fetch_one(&mut *tx)
     .await
     .unwrap();
@@ -102,20 +158,21 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     )
     .bind(provider)
     .bind(format!("claude-work-model-{fixture}"))
-    .bind(MODEL)
+    .bind(if translated { TRANSLATED_MODEL } else { MODEL })
     .fetch_one(&mut *tx)
     .await
     .unwrap();
     let profile: i32 = sqlx::query_scalar(
         "INSERT INTO public.llm_profiles
-           (code,label,created_at,updated_at,text_standard_llm_id,text_high_llm_id)
+           (code,label,created_at,updated_at,text_standard_llm_id,text_high_llm_id,text_high_reasoning_effort)
          VALUES($1,'Synthetic Work Claude',now(),now(),
-                CASE WHEN $3 THEN NULL ELSE $2 END,CASE WHEN $3 THEN $2 ELSE NULL END)
+                CASE WHEN $3 THEN NULL ELSE $2 END,CASE WHEN $3 THEN $2 ELSE NULL END,$4)
          RETURNING id",
     )
     .bind(format!("claude-work-profile-{fixture}"))
     .bind(llm)
     .bind(effort == "high")
+    .bind(translated.then_some("xhigh"))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
@@ -137,6 +194,17 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     .fetch_one(&mut *tx)
     .await
     .unwrap();
+    if translated {
+        sqlx::query(
+            "INSERT INTO public.connections (service_id,agent_id,active)
+             SELECT id,$1,true FROM public.services WHERE NOT can_disable OR code IN
+             ('agent','service','project','process','browser','skills','lab')",
+        )
+        .bind(agent)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
     if !directory {
         crate::app::skill::disable_shared_for_test(&mut *tx, agent).await.unwrap();
     }
@@ -202,7 +270,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let base = "http://127.0.0.1:8000/api/work";
-    if journey != Journey::Text {
+    if !matches!(journey, Journey::Text | Journey::Translated) {
         let stop = shutdown.child_token();
         let mut worker = tokio::spawn(native_text::serve(pool.clone(), Some(encryption.clone()), stop.clone()));
         match journey {
@@ -225,7 +293,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
             Journey::Calendar => Box::pin(calendar::journey(&pool,client,base,agent,&bearer,slot)).await,
             Journey::Console => Box::pin(console::journey(&pool,client,base,agent,&bearer,&encryption,slot)).await,
             Journey::Documents => Box::pin(documents::journey(&pool,client,base,agent,&bearer,slot)).await,
-            Journey::Text => unreachable!(),
+            Journey::Text | Journey::Translated => unreachable!(),
         }
         shutdown.cancel();
         worker.await.unwrap();
