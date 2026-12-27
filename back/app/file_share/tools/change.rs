@@ -9,7 +9,11 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use caps::FileChange as Op;
 
 pub(crate) fn connected_change(args: &Value) -> bool {
-    args["expected_etag"].is_string()
+    args.get("uri")
+        .or_else(|| args.get("source"))
+        .and_then(Value::as_str)
+        .and_then(|reference| reference.split_once("://"))
+        .is_some_and(|(scheme, _)| archive_read::service_scheme(scheme))
 }
 
 pub(crate) fn connected_creation(args: &Value) -> bool {
@@ -32,6 +36,7 @@ pub(crate) fn change_schema(op: Op) -> Value {
     schema["properties"]["expected_etag"] = json!({"type":["string","null"],"minLength":1,
         "description":"Pass the exact etag from file_info or file_read for versioned files."});
     if op == Op::Copy {
+        schema["properties"]["overwrite"] = json!({"type":"boolean","default":false});
         schema["properties"]["destination"] = json!({"type":"string","maxLength":4224});
         schema["properties"]["name"] = json!({"type":"string","maxLength":500});
     }
@@ -71,11 +76,13 @@ fn child(folder: &str, name: &str) -> Result<String, InferenceError> {
 pub(crate) struct Change {
     client: connected::Transport,
     binding: MediaBinding,
+    destination: Option<(MediaBinding, connected::Transport)>,
     agent: i32,
     op: Option<Op>,
     source: String,
     target: String,
     args: Value,
+    approved_copy: Option<Value>,
 }
 
 enum Action {
@@ -86,6 +93,7 @@ enum Action {
 pub(crate) struct Ready {
     change: Change,
     action: Action,
+    write_version: Option<String>,
     started: chrono::DateTime<chrono::Utc>,
 }
 
@@ -115,7 +123,7 @@ impl Change {
         let logical = decoded(path)?;
         if op.is_some() {
             if logical.is_empty()
-                || field("expected_etag")?.is_empty()
+                || (op != Some(Op::Copy) && field("expected_etag")?.is_empty())
                 || args.get("expected_revision").is_some()
                 || args.get("expected_lock_version").is_some()
             {
@@ -133,7 +141,13 @@ impl Change {
                 let name = args["name"]
                     .as_str()
                     .unwrap_or_else(|| logical.rsplit('/').next().unwrap_or_default());
-                child(field("destination")?, name)?
+                let destination = field("destination")?;
+                if destination.ends_with('/') {
+                    child(destination, name)?
+                } else {
+                    decoded(parts(destination)?.1)?;
+                    destination.to_owned()
+                }
             }
             Some(Op::Rename) => {
                 let slash = source.trim_end_matches('/').rfind('/').ok_or(INVALID)?;
@@ -150,7 +164,22 @@ impl Change {
             .await
             .map_err(|_| STORAGE)?
             .ok_or(DENIED)?;
-        if !connected::writable(tx, agent, &binding, source, Some(&target))
+        let destination = if op == Some(Op::Copy) && parts(&target)?.0 != scheme {
+            let (other, client) = connected::bound_account(tx, agent, &target, None, Some(key))
+                .await
+                .map_err(|_| STORAGE)?
+                .ok_or(DENIED)?;
+            if !connected::writable(tx, agent, &other, &target, None)
+                .await
+                .map_err(|_| STORAGE)?
+            {
+                return Err(DENIED);
+            }
+            Some((other, client))
+        } else {
+            None
+        };
+        if !connected::writable(tx, agent, &binding, source, destination.is_none().then_some(target.as_str()))
             .await
             .map_err(|_| STORAGE)?
         {
@@ -166,46 +195,149 @@ impl Change {
         .await
         .map_err(|_| STORAGE)?
         .ok_or(DENIED)?;
-        Ok(Self {
+        let change = Self {
             client,
             binding,
+            destination,
             agent,
             op,
             source: source.into(),
             target,
             args: args.clone(),
-        })
+            approved_copy: None,
+        };
+        if op == Some(Op::Copy) && !field("destination")?.ends_with('/') {
+            let (_, path) = parts(&change.target)?;
+            if let Some(name) = args["name"].as_str()
+                && Some(name) != decoded(path)?.rsplit('/').next()
+            {
+                return Err(INVALID);
+            }
+        }
+        Ok(change)
     }
 
     pub(crate) fn proof(&self) -> Value {
-        json!({"eligible":true,"connection":self.binding.connection_id,"stamp":self.binding.stamp,
-            "source":self.source,"target":self.target,"etag":self.args["expected_etag"]})
+        let mut proof = json!({"eligible":true,"connection":self.binding.connection_id,"stamp":self.binding.stamp,
+            "source":self.source,"target":self.target,"etag":self.args["expected_etag"]});
+        if let Some((binding, _)) = &self.destination {
+            proof["destination"] =
+                json!({"connection":binding.connection_id,"stamp":binding.stamp});
+        }
+        proof
     }
 
-    async fn require(&self, reference: &str, operation: &str) -> Result<Value, InferenceError> {
+    fn destination(&self) -> (&MediaBinding, &connected::Transport) {
+        self.destination
+            .as_ref()
+            .map(|(binding, client)| (binding, client))
+            .unwrap_or((&self.binding, &self.client))
+    }
+
+    fn check(item: &Value, reference: &str, operation: &str) -> Result<(), InferenceError> {
         let (scheme, path) = parts(reference)?;
-        let item = self.client.info(scheme, path).await.map_err(|_| DENIED)?;
-        if item["uri"] != reference
+        let (returned, locator) = parts(item["uri"].as_str().ok_or(DENIED)?)?;
+        if scheme != returned
+            || decoded(locator)? != decoded(path)?
             || !item["capabilities"]
                 .as_array()
                 .is_some_and(|list| list.iter().any(|op| op == operation))
         {
             return Err(DENIED);
         }
+        Ok(())
+    }
+
+    async fn require(
+        client: &connected::Transport,
+        reference: &str,
+        operation: &str,
+    ) -> Result<Value, InferenceError> {
+        let (scheme, path) = parts(reference)?;
+        let item = client.info(scheme, path).await.map_err(|_| DENIED)?;
+        Self::check(&item, reference, operation)?;
         Ok(item)
+    }
+
+    async fn copy_version(&self) -> Result<Option<String>, InferenceError> {
+        let (_, client) = self.destination();
+        let (scheme, path) = parts(&self.target)?;
+        if self.args["overwrite"] == true {
+            match client.info(scheme, path).await {
+                Ok(item) => {
+                    Self::check(&item, &self.target, "write")?;
+                    return client
+                        .write_version(item["etag"].as_str())
+                        .map_err(|_| DENIED);
+                }
+                Err(axum::http::StatusCode::NOT_FOUND) => (),
+                Err(_) => return Err(DENIED),
+            }
+        }
+        let slash = self.target.rfind('/').ok_or(INVALID)?;
+        Self::require(client, &self.target[..=slash], "create").await?;
+        Ok(None)
+    }
+
+    pub(crate) async fn observe_copy(&self) -> Result<Value, InferenceError> {
+        if self.op != Some(Op::Copy) || self.args["overwrite"] != true {
+            return Err(INVALID);
+        }
+        let etag = self.copy_version().await?;
+        Ok(json!({"binding": self.proof(), "etag": etag}))
+    }
+
+    pub(crate) fn bind_copy(&mut self, observed: Value) -> Result<(), InferenceError> {
+        if observed["binding"] != self.proof()
+            || !matches!(observed.get("etag"), Some(Value::String(_) | Value::Null))
+        {
+            return Err(DENIED);
+        }
+        self.approved_copy = Some(observed);
+        Ok(())
     }
 
     pub(crate) async fn stage(self) -> Result<Ready, InferenceError> {
         let started = chrono::Utc::now();
         let operation = self.op.map_or("file_create", |op| op.tool().name);
-        let item = self
-            .require(&self.source, operation.trim_start_matches("file_"))
+        let item = Self::require(&self.client, &self.source, operation.trim_start_matches("file_"))
             .await?;
         let (_, path) = parts(&self.source)?;
-        let expected = self.args["expected_etag"].as_str();
-        if self.op.is_some() && item["etag"].as_str() != expected {
-            return Err(INVALID);
+        let expected = item["etag"].as_str();
+        // Recheck the approved version. An append can use the current version
+        // because it reads the live content and writes conditionally.
+        for (argument, field) in [
+            ("expected_etag", "etag"),
+            ("expected_revision", "revision"),
+            ("expected_lock_version", "lock_version"),
+        ] {
+            if !self.args[argument].is_null() && self.args[argument] != item[field] {
+                return Err(INVALID);
+            }
         }
+        let write_version = match self.op {
+            Some(Op::Copy) => {
+                let live = self.copy_version().await?;
+                if self.args["overwrite"] == true {
+                    let approved = self.approved_copy.as_ref().ok_or(DENIED)?;
+                    if live.as_deref() != approved["etag"].as_str() {
+                        return Err(InferenceError::InvalidRequest(
+                            "The copy destination changed after approval was requested.",
+                        ));
+                    }
+                }
+                // The provider also enforces this version (or create-only)
+                // atomically, including changes while reading the source.
+                live
+            }
+            Some(Op::Write | Op::Edit) => self.client
+                .write_version(self.args["expected_etag"].as_str())
+                .map_err(|_| INVALID)?,
+            Some(Op::Append) => {
+                self.client.write_version(expected).map_err(|_| DENIED)?
+            }
+            _ => None,
+        };
         let content = || self.args["content"].as_str().ok_or(INVALID);
         let action = match self.op {
             Some(Op::Rename) => {
@@ -222,13 +354,13 @@ impl Change {
                 Action::Rename(entry, self.args["name"].as_str().ok_or(INVALID)?.to_owned())
             }
             Some(Op::Append | Op::Edit | Op::Copy) => {
-                if self.op == Some(Op::Copy) {
-                    self.require(self.args["destination"].as_str().ok_or(INVALID)?, "create")
-                        .await?;
-                }
                 let (_, version, mut bytes) =
                     self.client.read_bytes(path).await.map_err(|_| DENIED)?;
-                if version.as_deref() != expected {
+                if !self.args["expected_etag"].is_null() && version.as_deref() != expected
+                    || version
+                        .as_deref()
+                        .is_some_and(|live| expected.is_some_and(|v| v != live))
+                {
                     return Err(INVALID);
                 }
                 match self.op {
@@ -256,6 +388,7 @@ impl Change {
         Ok(Ready {
             change: self,
             action,
+            write_version,
             started,
         })
     }
@@ -273,11 +406,11 @@ impl Ready {
                 change.client.mutate(entry, Some(name)).await.map(|_| None)
             }
             Action::Put(bytes) => {
-                let version = match change.op {
-                    None | Some(Op::Copy) => None,
-                    _ => change.args["expected_etag"].as_str(),
-                };
-                change.client.put(&path, bytes.clone(), version).await
+                change
+                    .destination()
+                    .1
+                    .put(&path, bytes.clone(), self.write_version.as_deref())
+                    .await
             }
         };
         let etag = match result {
@@ -312,8 +445,8 @@ impl Ready {
         let change = &self.change;
         Observation {
             agent: change.agent,
-            connection: change.binding.connection_id,
-            stamp: &change.binding.stamp,
+            connection: change.destination().0.connection_id,
+            stamp: &change.destination().0.stamp,
             started: self.started,
         }
         .enqueue(

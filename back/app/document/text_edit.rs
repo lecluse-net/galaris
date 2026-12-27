@@ -314,6 +314,7 @@ async fn write_goal_tracking(
         payload: None,
         content_type: None,
         media_type: None,
+        ..Edit::default()
     };
     let editor = Editor {
         user: manager,
@@ -452,7 +453,8 @@ async fn publish_editor(
     let manifest_changed = manifest
         .as_ref()
         .is_some_and(|manifest| manifest.metadata != head.metadata);
-    let changed = title.is_some_and(|title| title != head.title)
+    let changed = edit.properties_changed
+        || title.is_some_and(|title| title != head.title)
         || keywords
             .as_ref()
             .is_some_and(|keywords| *keywords != head.keywords)

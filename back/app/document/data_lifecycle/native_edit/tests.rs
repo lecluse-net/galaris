@@ -149,7 +149,10 @@ async fn postgres_document_native_data_editor_checks_live_rights_and_seals_the_s
     let autosave = json!({
         "expected_revision":r1,"expected_lock_version":lock1,
         "payload":{"text":source},"media_type":"application/json",
-        "title":"Updated synthetic Data","keywords":[" Straße ","STRASSE",""]
+        "title":"Updated synthetic Data","keywords":[" Straße ","STRASSE",""],
+        "filename":"data.json","metadata":{"origin":"synthetic"},"read_only":false,
+        "visibility":initial["visibility"], "valid_from":"2026-04-04T10:00:00Z",
+        "valid_until":null, "temporal":{"year":2026,"month":4,"day":4}
     });
 
     json_response(
@@ -186,6 +189,31 @@ async fn postgres_document_native_data_editor_checks_live_rights_and_seals_the_s
     assert_eq!(saved["media_type"], "application/json");
     assert_eq!(saved["title"], "Updated synthetic Data");
     assert_eq!(saved["keywords"], json!(["Straße"]));
+    assert_eq!(saved["filename"], "data.json");
+    assert_eq!(saved["metadata"]["origin"], "synthetic");
+    assert_eq!(saved["temporal"]["year"], 2026);
+    assert!(saved["valid_from"].is_string());
+    assert!(saved["valid_until"].is_null());
+    json_response(
+        patch(&owner_token, "", json!({"filename":"unversioned.json"})),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let unchanged = json_response(
+        patch(&owner_token, "", json!({"metadata":{"origin":"synthetic"}})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(unchanged, saved);
+    json_response(
+        patch(
+            &owner_token,
+            "",
+            json!({"metadata":{"document_attachments":[{"id":"forged"}]}}),
+        ),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
     assert_eq!(saved["content_hash"], hex::encode(Sha256::digest(source)));
     assert_eq!(saved["size_bytes"], source.len());
     assert_eq!(saved["access"]["can_write"], true);
@@ -244,7 +272,7 @@ async fn postgres_document_native_data_editor_checks_live_rights_and_seals_the_s
     .unwrap();
 
     let metadata =
-        json!({"title":"Acting as the Agent","expected_revision":r2,"expected_lock_version":lock2});
+        json!({"title":"Acting as the Agent","metadata":{"topic":"science"},"expected_revision":r2,"expected_lock_version":lock2});
     json_response(
         patch(&compat_token, "", metadata.clone()),
         StatusCode::FORBIDDEN,
@@ -270,6 +298,13 @@ async fn postgres_document_native_data_editor_checks_live_rights_and_seals_the_s
     assert_eq!(authorized["revision"], r2);
     assert_eq!(authorized["lock_version"], lock3);
     assert_eq!(authorized["title"], metadata["title"]);
+    assert_eq!(authorized["metadata"]["origin"], "synthetic");
+    assert_eq!(authorized["metadata"]["topic"], "science");
+    json_response(
+        patch(&owner_token, "", json!({"metadata":{"topic":"stale"},"expected_lock_version":lock2})),
+        StatusCode::CONFLICT,
+    )
+    .await;
     sqlx::query("DELETE FROM public.share_grants WHERE share_id=$1 AND agent_id=$2")
         .bind(share)
         .bind(agent)

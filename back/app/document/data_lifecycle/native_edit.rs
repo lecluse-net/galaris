@@ -29,6 +29,10 @@ use super::{
     scoped_transaction, unavailable, validated_title, write_metadata,
 };
 
+mod properties;
+use super::super::summary_http::manual::{Temporal, present};
+use chrono::{DateTime, Utc};
+
 const EDIT: &[&str] = &["DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
 
 pub(in crate::app::document) fn routes() -> Router<AppState> {
@@ -45,9 +49,22 @@ struct Context {
     actor_agent_id: Option<i32>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::app::document) struct Edit {
+    #[serde(default, deserialize_with = "present")]
+    pub(in crate::app::document) filename: Option<Option<String>>,
+    pub(in crate::app::document) metadata: Option<serde_json::Map<String, Value>>,
+    #[serde(default, deserialize_with = "present")]
+    pub(in crate::app::document) valid_from: Option<Option<DateTime<Utc>>>,
+    #[serde(default, deserialize_with = "present")]
+    pub(in crate::app::document) valid_until: Option<Option<DateTime<Utc>>>,
+    #[serde(default, deserialize_with = "present")]
+    pub(in crate::app::document) temporal: Option<Option<Temporal>>,
+    pub(in crate::app::document) visibility: Option<String>,
+    pub(in crate::app::document) read_only: Option<bool>,
+    #[serde(skip)]
+    pub(in crate::app::document) properties_changed: bool,
     pub(in crate::app::document) expected_revision: Option<i32>,
     pub(in crate::app::document) expected_lock_version: Option<i32>,
     pub(in crate::app::document) title: Option<String>,
@@ -137,10 +154,20 @@ async fn save(
         selected,
         global,
     };
+    edit.properties_changed = edit.write_properties(&mut tx, &editor, id).await?;
     if let Some(text) = text {
+        let properties_changed = edit.properties_changed;
         let changed = super::super::text_edit::publish(&mut tx, &actor, &editor, id, edit, text).await?;
         let output = editor.public(&mut tx, id).await?;
-        crate::core::events::Fact::DocumentContentRevised.commit_if(tx, changed).await?;
+        use crate::core::events::Fact;
+        let mut facts = Vec::new();
+        if changed {
+            facts.push(Fact::DocumentContentRevised);
+        }
+        if properties_changed {
+            facts.push(Fact::DocumentMetadataChanged);
+        }
+        crate::core::events::commit(tx, facts).await?;
         if changed {
             super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
         }
@@ -180,7 +207,7 @@ async fn save(
         if (title.is_some() || keywords.is_some()) && current["deletion_protected"] == true {
             return Err(forbidden("Protected document metadata."));
         }
-        if title.is_some() || keywords.is_some() {
+        if title.is_some() || keywords.is_some() || edit.properties_changed {
             if edit.expected_lock_version.is_none() {
                 return Err(conflict(
                     "Reload the document and supply expected_lock_version to change its metadata.",
@@ -283,6 +310,17 @@ async fn save(
     let renamed = metadata.title.is_some();
     let keywords = metadata.keywords.is_some();
     let edited = write_metadata(&mut tx, &actor, &row, metadata, !saved).await?;
+    if edit.properties_changed && !saved && !edited {
+        sqlx::query(
+            "UPDATE public.documents SET updated_at=now(),updated_by=$2,
+              lock_version=lock_version+1 WHERE id=$1",
+        )
+        .bind(id)
+        .bind(editor.user)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let edited = edited || edit.properties_changed;
     let mut facts = Vec::new();
     if saved || edited {
         facts.push(Fact::DocumentUpdated);
@@ -398,6 +436,7 @@ async fn restore_text(
         media_type: None,
         title: None,
         keywords: None,
+        ..Edit::default()
     };
     let prepared = super::super::text_edit::prepare(state, actor, id, initial.selected, &mut edit)
         .await?.ok_or_else(unavailable)?;

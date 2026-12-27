@@ -397,6 +397,40 @@ impl DirectoryApprovalProposal {
         }
     }
 
+    pub(crate) fn overwrite_copy(&self) -> bool {
+        matches!(self.file_change(),
+            Some((Some(crate::app::services::native_capabilities::FileChange::Copy), args))
+                if args["overwrite"] == true)
+    }
+
+    pub(crate) async fn copy_plan(
+        &self, db: &mut Tx<'_>, key: &Encryption,
+    ) -> Result<crate::app::file_share::tools::Change, InferenceError> {
+        if !self.overwrite_copy() {
+            return Err(InferenceError::Forbidden);
+        }
+        let (op, args) = self.file_change().ok_or(InferenceError::Forbidden)?;
+        let (_, requester) = self.context.file_origin()?;
+        let checked = Box::pin(snapshot(db, key, self)).await?;
+        if checked.missing_reference || checked.mode == PolicyMode::Disabled {
+            return Err(InferenceError::Forbidden);
+        }
+        Box::pin(crate::app::file_share::tools::Change::prepare(
+            db, self.agent_id, requester, op, args, key,
+        )).await
+    }
+
+    pub(crate) fn bind_copy(&mut self, observation: Value) -> Result<(), InferenceError> {
+        if !self.overwrite_copy() {
+            return Err(InferenceError::Forbidden);
+        }
+        let DirectoryApprovalInput::Service(request) = &mut self.arguments else {
+            return Err(InferenceError::Forbidden);
+        };
+        request.copy_observation = Some(observation);
+        Ok(())
+    }
+
     pub(crate) fn dispatch(&self) -> bool {
         self.read().dispatch() || self.service_skill().is_some() || self.file_change().is_some()
     }
@@ -836,6 +870,23 @@ struct ActionRow {
     encrypted_receipt: Option<String>,
 }
 
+// Bind the observed destination to this request without changing the caller's
+// arguments, operation key or subsequent receipt. Retries reuse the first seal.
+fn open_arguments(
+    key: &Encryption, proposal: &DirectoryApprovalProposal, id: Uuid, ciphertext: &str,
+) -> Result<(String, Option<Value>), InferenceError> {
+    let raw = key.decrypt(ciphertext).map_err(|_| InferenceError::Forbidden)?;
+    if !proposal.overwrite_copy() {
+        return Ok((raw, None));
+    }
+    let mut envelope: Value = serde_json::from_str(&raw).map_err(|_| InferenceError::Forbidden)?;
+    if envelope["copy_request"] != json!(id) || !envelope["destination"].is_object() {
+        return Err(InferenceError::Forbidden);
+    }
+    let arguments = envelope["arguments"].as_str().ok_or(InferenceError::Forbidden)?.to_owned();
+    Ok((arguments, Some(envelope["destination"].take())))
+}
+
 impl ActionRow {
     fn authorized(&self) -> bool {
         self.human_decided
@@ -901,9 +952,7 @@ impl ActionRow {
                 .encrypted_arguments
                 .as_deref()
                 .ok_or(InferenceError::Forbidden)?;
-            if encryption
-                .decrypt(ciphertext)
-                .map_err(|_| InferenceError::Forbidden)?
+            if open_arguments(encryption, proposal, self.id, ciphertext)?.0
                 != principal::sealed_arguments(proposal, &snapshot.arguments)?
             {
                 return Err(InferenceError::Forbidden);
@@ -1097,6 +1146,20 @@ async fn reserve_snapshot(
         return Err(InferenceError::BudgetExhausted);
     }
     let id = Uuid::new_v4();
+    let mut sealed = principal::sealed_arguments(proposal, &snapshot.arguments)?;
+    if proposal.overwrite_copy() {
+        let DirectoryApprovalInput::Service(request) = &proposal.arguments else {
+            return Err(InferenceError::Forbidden);
+        };
+        let observed = request.copy_observation.as_ref().ok_or(InferenceError::Forbidden)?;
+        let (op, args) = proposal.file_change().ok_or(InferenceError::Forbidden)?;
+        let (_, requester) = proposal.context.file_origin()?;
+        let mut plan = Box::pin(crate::app::file_share::tools::Change::prepare(
+            db, proposal.agent_id, requester, op, args, encryption,
+        )).await?;
+        plan.bind_copy(observed.clone())?;
+        sealed = canonical(&json!({"copy_request":id, "arguments":sealed, "destination":observed}))?;
+    }
     let name = proposal.read().name();
     let preview = format!(
         "{}: {name}\nmcp/tool: {name}\n{}\n{{}}",
@@ -1118,7 +1181,7 @@ async fn reserve_snapshot(
      .bind(proposal.scope.service_id).bind(proposal.scope.connection_id).bind(&snapshot.context_key)
      .bind(&snapshot.fingerprint).bind(&snapshot.configuration_fingerprint).bind(&snapshot.remember_fingerprint)
      .bind(snapshot.policy_source).bind(snapshot.owner.authorization_version).bind(preview)
-     .bind(encryption.encrypt(&principal::sealed_arguments(proposal,&snapshot.arguments)?)).bind(name).bind(automatic).fetch_optional(&mut **db).await.map_err(storage)?;
+     .bind(encryption.encrypt(&sealed)).bind(name).bind(automatic).fetch_optional(&mut **db).await.map_err(storage)?;
     if inserted != Some(id) {
         return Err(InferenceError::Forbidden);
     }

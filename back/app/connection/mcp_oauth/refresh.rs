@@ -1,6 +1,7 @@
 //! Only a bound, already-authorized MCP grant can rotate its credentials.
 //! No tool request or human session locks are held during token exchange.
 use super::*;
+use sqlx::Connection;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{
     Client, Method, StatusCode,
@@ -13,14 +14,24 @@ impl Lease {
         if self.live() {
             return Some(());
         }
-        // Rotate under the same per-account OAuth lock as the Python client.
-        // Another request may have refreshed or disconnected in the meantime.
-        let mut tx = pool.begin().await.ok()?;
+        // Serialize only refreshers of this exact grant, including other
+        // workers. A dedicated session drops the advisory lock on cancellation
+        // and never returns it to the pool. Reconnection and revocation remain
+        // independent of a provider that has stopped responding.
+        let mut db = PgConnection::connect_with(&pool.connect_options()).await.ok()?;
+        let owner = Sha256::new()
+            .chain_update(b"galaris:mcp:refresh:")
+            .chain_update(self.connection.to_be_bytes())
+            .chain_update(self.saved.as_bytes())
+            .finalize();
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(i64::from_be_bytes(owner[..8].try_into().ok()?))
+            .execute(&mut db).await.ok()?;
         let current=sqlx::query_scalar::<_,String>("SELECT o.\"grant\" FROM public.connection_oauth o
             JOIN public.connections c ON c.id=o.connection_id AND c.active
             JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
-            WHERE o.connection_id=$1 AND c.agent_id=$2 AND c.service_id=$3 AND o.\"grant\" IS NOT NULL FOR UPDATE OF o")
-            .bind(self.connection).bind(self.agent).bind(self.service).fetch_optional(&mut *tx).await.ok()??;
+            WHERE o.connection_id=$1 AND c.agent_id=$2 AND c.service_id=$3 AND o.\"grant\" IS NOT NULL")
+            .bind(self.connection).bind(self.agent).bind(self.service).fetch_optional(&mut db).await.ok()??;
         if current != self.saved {
             return Some(());
         }
@@ -42,12 +53,20 @@ impl Lease {
             grant["token"] = token;
             grant["token_expires_at"] = expiry;
         }
-        let updated=sqlx::query("UPDATE public.connection_oauth SET \"grant\"=$2 WHERE connection_id=$1 AND \"grant\"=$3")
-            .bind(self.connection).bind(key.encrypt(&grant.to_string())).bind(current).execute(&mut *tx).await.ok()?;
-        if updated.rows_affected() != 1 {
-            return None;
-        }
-        tx.commit().await.ok()
+        let updated = sqlx::query(
+            r#"UPDATE public.connection_oauth o SET "grant"=$2
+               FROM public.connections c JOIN public.agents a ON c.agent_id=a.id
+               WHERE o.connection_id=$1 AND o."grant"=$3 AND c.id=o.connection_id
+                 AND c.active AND c.agent_id=$4 AND c.service_id=$5 AND a.deleted_at IS NULL"#,
+        )
+        .bind(self.connection)
+        .bind(key.encrypt(&grant.to_string()))
+        .bind(current)
+        .bind(self.agent)
+        .bind(self.service)
+        .execute(&mut db)
+        .await.ok()?;
+        (updated.rows_affected() == 1).then_some(())
     }
 }
 

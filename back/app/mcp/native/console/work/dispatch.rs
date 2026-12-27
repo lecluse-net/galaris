@@ -85,6 +85,20 @@ impl WorkTools {
             tx.commit().await.map_err(|_| STORAGE)?;
             return Ok((text(receipt, &entries), receipt.rejected));
         }
+        let mut copy = None;
+        if crate::app::mcp::native::probe::overwrite(&call, &binding) {
+            let proposal = Box::pin(crate::app::mcp::native::approval::proposal(
+                &mut tx, &context, &binding, &call,
+            )).await?;
+            let plan = Box::pin(proposal.copy_plan(&mut tx, key)).await?;
+            tx.commit().await.map_err(|_| STORAGE)?;
+            copy = Some(Box::pin(plan.observe_copy()).await?);
+            tx = self.pool.begin().await.map_err(|_| STORAGE)?;
+            self.grant.recheck(&mut tx, &context, key).await?;
+            if self.live_inference(&mut tx).await? != inference_id {
+                return Err(DENIED);
+            }
+        }
         if browser::needs_observation(&binding) {
             let plan = Box::pin(browser::observation_plan(&mut tx, &context, &binding, &call)).await?;
             let signature = plan.signature();
@@ -106,8 +120,8 @@ impl WorkTools {
             }
             rejected()
         } else {
-            let outcome = Box::pin(invoke_with_approval(
-                &mut tx, &context, &binding, &call, key,
+            let outcome = Box::pin(crate::app::mcp::native::invoke_observed(
+                &mut tx, &context, &binding, &call, key, copy,
             ))
             .await?;
             if let Outcome::ApprovalRequired(request_id) = outcome {

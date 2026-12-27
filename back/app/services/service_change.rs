@@ -188,6 +188,7 @@ pub(crate) async fn grant(tx: &mut Tx<'_>, caller: i32, op: Op) -> Result<Grant,
 pub(crate) struct Request {
     pub(super) op: Op,
     pub(super) args: Value,
+    pub(super) copy_observation: Option<Value>,
     target: i32,
     pub(crate) work:Option<uuid::Uuid>,
     operation:uuid::Uuid,
@@ -282,6 +283,7 @@ impl Request {
             args,
             target,
             work:None,
+            copy_observation: None,
             operation,
             hash,
         })

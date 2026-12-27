@@ -304,6 +304,7 @@ pub(crate) async fn apply(
             payload: None,
             content_type: None,
             media_type: None,
+            ..Default::default()
         };
         let editor = data::native_edit::Editor {
             user,

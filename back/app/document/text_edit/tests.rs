@@ -137,6 +137,11 @@ async fn postgres_document_editor_publishes_canonical_rich_text_and_preserves_hi
             "media_type":"text/html","payload":{"text":body}
         })
     };
+    reply(
+        patch(&member_token, json!({"metadata":{"editor_fixture":"unversioned"}})),
+        StatusCode::CONFLICT,
+    )
+    .await;
     let bad = reply(
         patch(&member_token, update(1, 1, "<p><b>x</p>")),
         StatusCode::UNPROCESSABLE_ENTITY,

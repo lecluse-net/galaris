@@ -323,7 +323,20 @@ impl DeepTools {
                 Outcome::ApprovalRequired(_) => return Err(DENIED),
             }
         } else {
-            Box::pin(self.service(tx, entry, &call, &budget, &mut log)).await?
+            let mut copy = None;
+            if native::probe::overwrite(&call, &entry.binding) {
+                let (requester, room) = owner(&mut tx, &self.key, &self.claim).await?;
+                let proposal = deep_service_proposal(&self.claim, requester, room, &entry.binding, &call)?;
+                let plan = Box::pin(proposal.copy_plan(&mut tx, &self.key)).await?;
+                tx.commit().await.map_err(|_| STORAGE)?;
+                copy = Some(tokio::select! {
+                    biased;
+                    _ = self.cancellation.cancelled() => return Err(InferenceError::Cancelled),
+                    observed = Box::pin(plan.observe_copy()) => observed?,
+                });
+                tx = Box::pin(self.resume(&proposed, &budget, stored.as_deref())).await?;
+            }
+            Box::pin(self.service(tx, entry, &call, &budget, &mut log, copy)).await?
         };
         let failed = connected::Operation::from_name(name).is_some_and(|op| op.failed(&content));
         let receipt = ToolReceipt {
@@ -628,6 +641,7 @@ impl DeepTools {
         call: &EffectCall,
         budget: &Value,
         log: &mut EffectJournal,
+        copy: Option<Value>,
     ) -> Result<(Tx<'static>, Value, bool, Option<Uuid>), InferenceError> {
         let key = self.key.as_ref();
         let (requester, room) = owner(&mut tx, key, &self.claim).await?;
@@ -640,7 +654,10 @@ impl DeepTools {
                         Err(error) => return Err(error),
                     }
                 }
-                Ok(proposal) => {
+                Ok(mut proposal) => {
+                    if let Some(observed) = copy {
+                        proposal.bind_copy(observed)?;
+                    }
                     Box::pin(approval::reserve_work_service(&mut tx, key, &proposal)).await?
                 }
                 Err(InferenceError::InvalidRequest(_)) => None,

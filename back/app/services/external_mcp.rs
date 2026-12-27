@@ -17,6 +17,7 @@ use uuid::Uuid;
 pub(crate) use crate::app::connection::capabilities::Kind;
 pub(crate) mod approval;
 pub(crate) mod chat;
+pub(crate) mod catalogue;
 pub(crate) mod diagnostic;
 mod dispatch;
 pub(crate) mod deep;
@@ -489,14 +490,22 @@ pub(crate) fn bound_account(accounts: &[Account], name: &str) -> Option<i32> {
         .map(|a| a.connection)
 }
 pub(crate) fn definitions(discovery: &[Discovery], accounts: &[Account]) -> Vec<Value> {
+    offers(discovery.iter().filter(|d| accounts.contains(&d.account))
+        .map(|found| (&found.account, found.tools.as_slice())), accounts)
+}
+
+fn offers<'a>(
+    ready: impl Iterator<Item = (&'a Account, &'a [Value])>,
+    accounts: &[Account],
+) -> Vec<Value> {
     let mut offers = BTreeMap::new();
-    for found in discovery.iter().filter(|d| accounts.contains(&d.account)) {
-        for item in &found.tools {
+    for (account, tools) in ready {
+        for item in tools {
             if let Some(name) = item
                 .get("uriTemplate")
-                .unwrap_or(&item[protocol::field(found.account.kind)])
+                .unwrap_or(&item[protocol::field(account.kind)])
                 .as_str()
-                .filter(|n| !found.account.private_input(n) && unique(accounts, n))
+                .filter(|n| !account.private_input(n) && unique(accounts, n))
             {
                 offers
                     .entry(name)

@@ -74,7 +74,7 @@ use crate::app::services::external_mcp::deep as connected;
 #[cfg(test)]
 pub(crate) use approval::catalogue_with_approval;
 pub(crate) use approval::{
-    catalogue_with_key, deep_service_proposal, invalidate_work, invoke_with_approval, pending,
+    catalogue_with_key, deep_service_proposal, invalidate_work, invoke_observed, invoke_with_approval, pending,
     prepare_dispatch, resume, verify_approved_receipt, work_proposal,
 };
 pub(crate) use skills::{sensitive_context, verify_sensitive_context};

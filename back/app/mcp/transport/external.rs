@@ -21,10 +21,7 @@ pub(super) struct Exchange<'a> {
 }
 
 impl Exchange<'_> {
-    async fn fresh(
-        &self,
-        reserve: bool,
-    ) -> Result<(Transaction<'static, Postgres>, Vec<remote::Account>), ApiError> {
+    async fn authorized(&self, reserve: bool) -> Result<Transaction<'static, Postgres>, ApiError> {
         let (fresh, mut tx) = authenticate(self.state, self.headers, self.code, reserve).await?;
         if fresh.agent_id != self.principal.agent_id
             || fresh.token_id != self.principal.token_id
@@ -40,7 +37,15 @@ impl Exchange<'_> {
             .await
             .map_err(|_| ApiError::internal())?;
         }
-        let accounts = remote::accounts(&mut tx, fresh.agent_id, self.key, self.kind).await?;
+        Ok(tx)
+    }
+
+    async fn fresh(
+        &self,
+        reserve: bool,
+    ) -> Result<(Transaction<'static, Postgres>, Vec<remote::Account>), ApiError> {
+        let mut tx = self.authorized(reserve).await?;
+        let accounts = remote::accounts(&mut tx, self.principal.agent_id, self.key, self.kind).await?;
         Ok((
             tx,
             accounts
@@ -63,13 +68,44 @@ impl Exchange<'_> {
         Ok(remote::discover(&self.state.pool, accounts, self.templates, name).await)
     }
 
+    async fn tool_list(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
+        authority: Option<(i32, i32)>,
+    ) -> Result<Option<(Transaction<'static, Postgres>, Vec<Value>, Vec<(i32, Value)>)>, ApiError> {
+        let agent = self.principal.agent_id;
+        let accounts = remote::accounts(&mut tx, agent, self.key, remote::Kind::Tool).await?;
+        tx.commit().await?;
+        let remote = remote::catalogue::start(self.state, agent, &accounts);
+        let mut tx = self.authorized(false).await?;
+        if let Some(expected) = authority
+            && tools::inventory::admit(&mut tx, self.principal).await? != Some(expected)
+        {
+            return Ok(None);
+        }
+        let native = tools::list(&mut tx, self.principal, Some(self.key)).await?;
+        let current = remote::accounts(&mut tx, agent, self.key, remote::Kind::Tool).await?;
+        let (definitions, _) = remote.ready(self.key, &current);
+        let external = definitions.into_iter().filter_map(|item| {
+            let name = item["name"].as_str().filter(|n| !tools::reserved(n))?;
+            Some((remote::bound_account(&current, name)?, item))
+        }).collect();
+        Ok(Some((tx, native, external)))
+    }
+
     pub(super) async fn list(
         &self,
         mut tx: Transaction<'static, Postgres>,
     ) -> Result<Value, ApiError> {
+        if self.kind == remote::Kind::Tool {
+            let (tx, mut native, external) = self.tool_list(tx, None).await?.ok_or_else(ApiError::internal)?;
+            native.extend(external.into_iter().map(|(_, item)| item));
+            tx.commit().await?;
+            return Ok(json!({"tools":native}));
+        }
         let accounts =
             remote::accounts(&mut tx, self.principal.agent_id, self.key, self.kind).await?;
-        let (mut tx, external) = if !accounts.is_empty() {
+        let (tx, external) = if !accounts.is_empty() {
             tx.commit().await?;
             let discovered = self.discover(accounts, None).await?;
             let (fresh, accounts) = self.fresh(false).await?;
@@ -77,57 +113,27 @@ impl Exchange<'_> {
         } else {
             (tx, vec![])
         };
-        if self.kind != remote::Kind::Tool {
-            tx.commit().await?;
-            return Ok(if self.templates {
-                json!({"resourceTemplates":external})
-            } else if self.kind == remote::Kind::Resource {
-                json!({"resources":external})
-            } else {
-                json!({"prompts":external})
-            });
-        }
-        let mut tools = tools::list(&mut tx, self.principal, Some(self.key)).await?;
-        tools.extend(
-            external
-                .into_iter()
-                .filter(|item| item["name"].as_str().is_some_and(|n| !tools::reserved(n))),
-        );
         tx.commit().await?;
-        Ok(json!({"tools":tools}))
+        Ok(if self.templates {
+            json!({"resourceTemplates":external})
+        } else if self.kind == remote::Kind::Resource {
+            json!({"resources":external})
+        } else {
+            json!({"prompts":external})
+        })
     }
 
     pub(super) async fn inventory(
         &self,
-        mut tx: Transaction<'static, Postgres>,
+        tx: Transaction<'static, Postgres>,
         params: &Value,
         authority: (i32, i32),
     ) -> Result<Value, ApiError> {
-        let accounts = remote::accounts(
-            &mut tx,
-            self.principal.agent_id,
-            self.key,
-            remote::Kind::Tool,
-        )
-        .await?;
-        tx.commit().await?;
-        let discovered = self.discover(accounts, None).await?;
-        let (mut current, accounts) = self.fresh(false).await?;
-        if tools::inventory::admit(&mut current, self.principal).await? != Some(authority) {
+        let Some((mut current, native, external)) = self.tool_list(tx, Some(authority)).await? else {
             return Ok(tools::tool_error("Tool not available for this agent"));
-        }
-        let external: Vec<_> = remote::definitions(&discovered, &accounts)
-            .into_iter()
-            .filter_map(|item| {
-                let name = item["name"]
-                    .as_str()
-                    .filter(|name| !tools::reserved(name))?;
-                Some((remote::bound_account(&accounts, name)?, item))
-            })
-            .collect();
-        let reply =
-            tools::inventory::present(&mut current, self.principal, params, Some(self.key), &external)
-                .await?;
+        };
+        let reply = tools::inventory::present(&mut current, self.principal, params, &native, &external)
+            .await?;
         current.commit().await?;
         Ok(reply)
     }

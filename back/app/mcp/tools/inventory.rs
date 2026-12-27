@@ -26,7 +26,7 @@ pub(in crate::app::mcp) async fn present(
     tx: &mut Transaction<'_, Postgres>,
     principal: &Principal,
     params: &Value,
-    key: Option<&Encryption>,
+    native: &[Value],
     external: &[(i32, Value)],
 ) -> Result<Value, ApiError> {
     let Some(mut args) = call_arguments(params, &definition()["inputSchema"]) else {
@@ -37,7 +37,6 @@ pub(in crate::app::mcp) async fn present(
         &definition()["inputSchema"],
         caps::SERVICES_LIST.name,
     );
-    let native = list(tx, principal, key).await?;
     let entries: Vec<_> = native
         .iter()
         .map(|d| (None, d))

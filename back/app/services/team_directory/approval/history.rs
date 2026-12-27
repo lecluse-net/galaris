@@ -71,9 +71,8 @@ pub(crate) async fn matches_human_history(
         arguments.as_deref(),
         receipt.as_deref(),
     ) {
-        (HumanDecision::Approved, None, Some(sealed), None) => Ok(encryption
-            .decrypt(sealed)
-            .is_ok_and(|value| value == identity.arguments)),
+        (HumanDecision::Approved, None, Some(sealed), None) => Ok(super::open_arguments(encryption, proposal, request, sealed)
+            .is_ok_and(|(value, _)| value == identity.arguments)),
         (HumanDecision::Denied, None, None, None) => Ok(true),
         (
             HumanDecision::Completed | HumanDecision::CompletedMissing,

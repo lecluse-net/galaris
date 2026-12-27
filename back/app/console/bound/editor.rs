@@ -83,8 +83,18 @@ impl BoundConsole {
         verb: &str,
         payload: Value,
     ) -> Outcome {
-        let request = Control::new(id, verb, payload)?;
         let endpoint = self.editor_endpoint(db, state, id).await?;
+        self.control_editor(endpoint, id, verb, payload).await
+    }
+
+    pub(crate) async fn control_editor(
+        &self,
+        endpoint: EditorEndpoint,
+        id: Uuid,
+        verb: &str,
+        payload: Value,
+    ) -> Outcome {
+        let request = Control::new(id, verb, payload)?;
         if self.embedded() {
             return embedded(request, endpoint.credential.as_deref().ok_or(REJECTED)?).await;
         }

@@ -653,6 +653,7 @@ impl Turn {
             encryption.ok_or(InferenceError::Forbidden)?,
             chain,
             batch,
+            None,
         )
         .await
     }
@@ -664,6 +665,7 @@ impl Turn {
         key: &Encryption,
         mut chain: Chain,
         mut batch: Batch,
+        mut copy: Option<Value>,
     ) -> Result<Progress, InferenceError> {
         if batch.first > chain.reads.len() {
             return Err(InferenceError::Forbidden);
@@ -709,7 +711,7 @@ impl Turn {
                     )
                     .await?
                 }
-                _ => native::invoke_with_approval(tx, &self.context, &binding, &call, key).await?,
+                _ => native::invoke_observed(tx, &self.context, &binding, &call, key, copy.take()).await?,
             };
             if let Outcome::ApprovalRequired(request) = outcome {
                 chain
@@ -1243,7 +1245,7 @@ pub(super) async fn resume(
     checkpoint::clear_wait(&mut tx, attempt_id, request_id).await?;
     let first = batch.first;
     let progress = turn
-        .dispatch(&mut tx, claim.lease.inference_id, key, next, batch)
+        .dispatch(&mut tx, claim.lease.inference_id, key, next, batch, None)
         .await?;
     let status = match progress {
         Progress::ServiceSkill(..) | Progress::Desktop(_) => return Err(InferenceError::Forbidden),

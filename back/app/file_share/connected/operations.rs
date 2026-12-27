@@ -12,6 +12,20 @@ const MISSING: StatusCode = StatusCode::NOT_FOUND;
 const TOO_LARGE: StatusCode = StatusCode::PAYLOAD_TOO_LARGE;
 
 impl Transport {
+    /// A content-addressed upload leaves the source blob intact. All
+    /// in-place replacements still require an exact live version.
+    pub(in crate::app::file_share) fn write_version(
+        &self,
+        etag: Option<&str>,
+    ) -> Result<Option<String>> {
+        match self {
+            Self::Affine(_) => Ok(None),
+            _ => etag
+                .map(|version| Some(version.to_owned()))
+                .ok_or(StatusCode::CONFLICT),
+        }
+    }
+
     pub(in crate::app::file_share) async fn info(&self, scheme: &str, path: &str) -> Result<Value> {
         #[cfg(target_os = "linux")]
         if let Self::Affine(blobs) = self {

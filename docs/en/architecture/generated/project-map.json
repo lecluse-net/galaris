@@ -5147,6 +5147,7 @@
       {
         "files": [
           "back/app/services/desktop_mcp/mod.rs",
+          "back/app/services/external_mcp/catalogue.rs",
           "back/app/services/external_mcp/chat.rs",
           "back/app/services/inventory_router/agent_tools.rs",
           "back/app/services/mod.rs",
@@ -17339,7 +17340,7 @@
         "declared_path": "/api/documents/{document_id}",
         "file": "back/app/document/data_lifecycle/native_edit.rs",
         "handler": "save",
-        "line": 36,
+        "line": 40,
         "method": "PATCH",
         "module": "app.document"
       },
@@ -17347,7 +17348,7 @@
         "declared_path": "/api/documents/{document_id}/content-revisions/{revision}/restore",
         "file": "back/app/document/data_lifecycle/native_edit.rs",
         "handler": "restore",
-        "line": 37,
+        "line": 41,
         "method": "POST",
         "module": "app.document"
       },

@@ -127,14 +127,19 @@ impl Pending {
             Outcome::Rejected(message) if matches!(now, Probe::Search(_) | Probe::File(_)) => (message, true),
             _ => return Err(DENIED),
         };
-        if matches!(now, Probe::Observation(_)) {
-            native::browser::bind_observation(&mut binding, &result)?;
+        if matches!(now, Probe::Observation(_) | Probe::Copy(_)) {
+            let copy = if matches!(now, Probe::Copy(_)) {
+                Some(result)
+            } else {
+                native::browser::bind_observation(&mut binding, &result)?;
+                None
+            };
             let batch = Batch {
                 first: chain.reads.len(),
                 queued: [(call, binding)].into(),
             };
             let Progress::Waiting(id) =
-                Box::pin(turn.dispatch(&mut tx, parent.lease.inference_id, key, chain, batch))
+                Box::pin(turn.dispatch(&mut tx, parent.lease.inference_id, key, chain, batch, copy))
                     .await?
             else {
                 return Err(DENIED);

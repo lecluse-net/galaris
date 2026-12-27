@@ -28,6 +28,10 @@ impl PartialEq for Lease {
 impl Eq for Lease {}
 
 impl Lease {
+    pub(crate) fn fingerprint(&self) -> [u8; 32] {
+        Sha256::digest(self.saved.as_bytes()).into()
+    }
+
     pub(crate) fn live(&self) -> bool {
         self.expires_at
             .is_none_or(|expires| expires > chrono::Utc::now().timestamp() as f64 + 30.0)

@@ -339,7 +339,8 @@ async fn handle(
                 let result = remote.inventory(tx, params, authority).await?;
                 return Ok(success(id, result, modern.then_some(server)));
             }
-            tools::inventory::present(&mut tx, &principal, params, None, &[]).await?
+            let native = tools::list(&mut tx, &principal, None).await?;
+            tools::inventory::present(&mut tx, &principal, params, &native, &[]).await?
         }
         "tools/call" => {
             if let Some(remote) = remote

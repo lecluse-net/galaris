@@ -192,9 +192,14 @@ pub(crate) async fn start(
         _ if proposal.file_change().is_some() => {
             let (op, args) = proposal.file_change().ok_or(DENY)?;
             let (_, requester) = proposal.context.file_origin()?;
-            let plan = Box::pin(crate::app::file_share::tools::Change::prepare(
+            let mut plan = Box::pin(crate::app::file_share::tools::Change::prepare(
                 &mut tx,proposal.agent_id,requester,op,args,key,
             )).await?;
+            if proposal.overwrite_copy() {
+                let ciphertext = row.encrypted_arguments.as_deref().ok_or(DENY)?;
+                let (_, observed) = open_arguments(key, &proposal, id, ciphertext)?;
+                plan.bind_copy(observed.ok_or(DENY)?)?;
+            }
             Preparation::File(Box::new(plan))
         }
         DirectoryApprovalInput::CreateFile(_) if proposal.service_skill().is_some() => {

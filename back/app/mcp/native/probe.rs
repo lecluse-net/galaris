@@ -5,9 +5,16 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
+pub(crate) fn overwrite(call: &EffectCall, binding: &Binding) -> bool {
+    binding.ask && call.tool_name == "file_copy"
+        && call.arguments.get("overwrite") == Some(&Value::Bool(true))
+        && crate::app::file_share::tools::connected_change(&Value::Object(call.arguments.clone()))
+}
+
 pub(crate) fn required(call: &EffectCall, binding: &Binding) -> bool {
     (matches!(call.tool_name.as_str(), "file_read" | "file_info")
         && crate::app::file_share::archive_read::handles(&call.arguments))
+        || overwrite(call, binding)
         || call.tool_name == "console_status"
         || native::console::direct(binding)
         || native::search::direct(binding)
@@ -25,6 +32,7 @@ pub(crate) async fn mounted_file(
 }
 
 pub(crate) enum Probe {
+    Copy(Box<crate::app::file_share::tools::Change>),
     File(Box<crate::app::file_share::tools::Plan>),
     Attachment(Box<crate::app::file_share::archive_read::Plan>),
     Console(Box<console::Probe>),
@@ -42,6 +50,11 @@ impl Probe {
         call: &EffectCall,
         key: &Encryption,
     ) -> Result<Self, InferenceError> {
+        if overwrite(call, binding) {
+            let proposal = Box::pin(native::approval::proposal(tx, context, binding, call)).await?;
+            let plan = Box::pin(proposal.copy_plan(tx, key)).await?;
+            return Ok(Self::Copy(Box::new(plan)));
+        }
         if let Some(plan) = Box::pin(native::file_read_plan(tx, context, binding, call, key)).await? {
             return Ok(Self::File(Box::new(plan)));
         }
@@ -77,6 +90,7 @@ impl Probe {
 
     pub(crate) fn signature(&self) -> Value {
         match self {
+            Self::Copy(plan) => plan.proof(),
             Self::Attachment(plan) => json!(plan.signature()),
             Self::File(plan) => json!(plan.signature),
             Self::Console(probe) => json!(probe.binding),
@@ -96,6 +110,7 @@ impl Probe {
         shutdown: &CancellationToken,
     ) -> Result<Outcome, InferenceError> {
         let value = match self {
+            Self::Copy(plan) => plan.observe_copy().await,
             Self::File(plan) => return match Box::pin(plan.execute()).await {
                 Ok(value) => Ok(Outcome::Completed(Value::String(value.to_string()))),
                 Err(InferenceError::Forbidden | InferenceError::InvalidRequest(_)) =>

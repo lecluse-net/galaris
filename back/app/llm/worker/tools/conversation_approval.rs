@@ -135,7 +135,7 @@ impl PendingBatch {
         }
         let first = batch.first;
         let Progress::Continue(next) =
-            Box::pin(turn.dispatch(&mut tx, parent.lease.inference_id, key, chain, batch)).await?
+            Box::pin(turn.dispatch(&mut tx, parent.lease.inference_id, key, chain, batch, None)).await?
         else {
             return Err(InferenceError::Forbidden);
         };

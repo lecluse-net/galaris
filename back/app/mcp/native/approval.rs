@@ -743,10 +743,21 @@ pub(crate) async fn invoke_with_approval(
     call: &EffectCall,
     encryption: &Encryption,
 ) -> Result<Outcome, InferenceError> {
+    invoke_observed(tx, context, binding, call, encryption, None).await
+}
+
+pub(crate) async fn invoke_observed(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    binding: &Binding,
+    call: &EffectCall,
+    encryption: &Encryption,
+    copy: Option<Value>,
+) -> Result<Outcome, InferenceError> {
     if !binding.ask {
         return invoke_with_key(tx, context, binding, call, Some(encryption)).await;
     }
-    let proposal = match proposal(tx, context, binding, call).await {
+    let mut proposal = match proposal(tx, context, binding, call).await {
         Ok(proposal) => proposal,
         Err(InferenceError::InvalidRequest(_)) => {
             return Ok(Outcome::Rejected(Value::String(
@@ -755,6 +766,9 @@ pub(crate) async fn invoke_with_approval(
         }
         Err(error) => return Err(error),
     };
+    if let Some(observation) = copy {
+        proposal.bind_copy(observation)?;
+    }
     let request = if matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
         && (matches!(proposal.arguments, DirectoryApprovalInput::Service(_))
             || matches!(proposal.read(), approval::Action::Change(op) if op.account()))

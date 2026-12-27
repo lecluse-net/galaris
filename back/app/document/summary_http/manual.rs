@@ -35,7 +35,7 @@ struct Edit {
     temporal: Option<Option<Temporal>>,
 }
 
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+pub(in crate::app::document) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     data: D,
 ) -> Result<Option<Option<T>>, D::Error> {
     Option::deserialize(data).map(Some)
@@ -43,7 +43,7 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Temporal {
+pub(in crate::app::document) struct Temporal {
     year: Option<i32>,
     month: Option<u32>,
     day: Option<u32>,
@@ -53,7 +53,7 @@ struct Temporal {
 }
 
 impl Temporal {
-    fn valid(&self) -> bool {
+    pub(in crate::app::document) fn valid(&self) -> bool {
         if self.year.is_some_and(|n| !(1..=9999).contains(&n))
             || self.month.is_some_and(|n| !(1..=12).contains(&n))
             || self.day.is_some_and(|n| !(1..=31).contains(&n))

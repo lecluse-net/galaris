@@ -304,12 +304,12 @@ pub(super) async fn closing(
 }
 
 pub(super) async fn closed(
-    tx: &mut Transaction<'_, Postgres>,
+    pool: &PgPool,
     id: Uuid,
 ) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE public.code_sessions SET state='closed' WHERE id=$1 AND state='closing'")
         .bind(id)
-        .execute(&mut **tx)
+        .execute(pool)
         .await?;
     Ok(())
 }

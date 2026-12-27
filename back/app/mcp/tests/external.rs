@@ -155,10 +155,27 @@ pub(super) async fn exercise(
     };
     let rotations = Arc::new(AtomicUsize::new(0));
     let rotated = rotations.clone();
+    let oauth_pool = pool.clone();
+    let entered = CancellationToken::new();
+    let release = CancellationToken::new();
+    let refreshing = entered.clone();
+    let respond = release.clone();
     let app = Router::new()
         .route("/token",post(move |body:String| async move {
             assert!(body.contains("grant_type=refresh_token")&&body.contains("client_id=synthetic")&&body.contains("refresh_token=prior"));
-            rotated.fetch_add(1,Ordering::SeqCst);
+            if rotated.fetch_add(1, Ordering::SeqCst) == 0 {
+                refreshing.cancel();
+                respond.cancelled().await;
+            } else {
+                // Revoke during the exchange. A retained row lock would
+                // prevent this transaction from even acquiring the grant.
+                let mut tx = oauth_pool.begin().await.unwrap();
+                sqlx::query("SELECT 1 FROM public.connection_oauth WHERE connection_id=$1 FOR UPDATE NOWAIT")
+                    .bind(connection).fetch_one(&mut *tx).await.unwrap();
+                sqlx::query(r#"UPDATE public.connection_oauth SET "grant"=NULL WHERE connection_id=$1"#)
+                    .bind(connection).execute(&mut *tx).await.unwrap();
+                tx.commit().await.unwrap();
+            }
             Json(json!({"token_type":"bearer","access_token":"synthetic-upstream","refresh_token":"rotated","expires_in":900}))
         }))
         .route("/rpc", post(upstream))
@@ -167,6 +184,19 @@ pub(super) async fn exercise(
     let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
     let name = format!("{code}_write");
     let list = || modern(client, url, token, "tools/list", json!({}));
+    // A second server accepts initialization but never answers. Native and
+    // healthy remote tools must remain usable without duplicate discovery.
+    let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_, slow_service, slow_connection) = connector(pool, agent, slow.local_addr().unwrap()).await?;
+    let starts = Arc::new(AtomicUsize::new(0));
+    let attempts = starts.clone();
+    let slow_server = tokio::spawn(async move {
+        let app = Router::new().route("/rpc", post(move || async move {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<StatusCode>().await
+        }));
+        axum::serve(slow, app).await.unwrap();
+    });
     let catalog = response(list(), StatusCode::OK).await;
     assert!(!catalog.to_string().contains("synthetic-upstream"));
     assert!(
@@ -200,6 +230,12 @@ pub(super) async fn exercise(
         "{visible}"
     );
     assert!(summary.contains("**services_list**"));
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    slow_server.abort();
+    sqlx::query("DELETE FROM public.connections WHERE id=$1")
+        .bind(slow_connection).execute(pool).await?;
+    sqlx::query("DELETE FROM public.services WHERE id=$1")
+        .bind(slow_service).execute(pool).await?;
     assert!(!summary.contains("**service_list**"));
     assert!(
         !summary.contains("synthetic-upstream") && !summary.contains(&format!("{code}_private"))
@@ -450,9 +486,29 @@ pub(super) async fn exercise(
         "token_expires_at":0,"token":{"access_token":"expired","token_type":"Bearer","refresh_token":"prior"}}).to_string());
     sqlx::query(save)
         .bind(connection)
-        .bind(expired)
+        .bind(&expired)
         .execute(pool)
         .await?;
+    let mut db = pool.acquire().await?;
+    let (expired_lease, _) = crate::app::connection::mcp_oauth::load(
+        &mut db, key, connection, agent, service, &oauth_url,
+    ).await?.unwrap();
+    drop(db);
+    // Both clients get native tools while the provider holds its response.
+    let (a, b, ()) = tokio::join!(
+        response(list(), StatusCode::OK),
+        response(list(), StatusCode::OK),
+        entered.cancelled(),
+    );
+    for partial in [a, b] {
+        assert!(!partial["result"]["tools"].as_array().unwrap().is_empty());
+        assert!(!partial.to_string().contains(&name));
+    }
+    assert_eq!(rotations.load(Ordering::SeqCst), 1);
+    release.cancel();
+    // A competing refresher observes the committed rotation and must not
+    // submit the original refresh token a second time.
+    assert!(expired_lease.refresh(pool, key).await.is_some());
     let (a, b) = tokio::join!(
         response(list(), StatusCode::OK),
         response(list(), StatusCode::OK)
@@ -466,6 +522,19 @@ pub(super) async fn exercise(
             .await?;
     let stored: Value = serde_json::from_str(&key.decrypt(&sealed).unwrap()).unwrap();
     assert_eq!(stored["token"]["refresh_token"], "rotated");
+    sqlx::query(save).bind(connection).bind(&expired).execute(pool).await?;
+    let mut db = pool.acquire().await?;
+    let (lease, _) = crate::app::connection::mcp_oauth::load(
+        &mut db, key, connection, agent, service, &oauth_url,
+    ).await?.unwrap();
+    drop(db);
+    assert!(lease.refresh(pool, key).await.is_none());
+    assert_eq!(rotations.load(Ordering::SeqCst), 2);
+    let revoked: bool = sqlx::query_scalar(
+        r#"SELECT "grant" IS NULL AND calendar_grant='synthetic-calendar'
+           FROM public.connection_oauth WHERE connection_id=$1"#,
+    ).bind(connection).fetch_one(pool).await?;
+    assert!(revoked, "A late token response restored a revoked grant");
     sqlx::query(switch)
         .bind(service)
         .bind(json!({"type":"sse","url":format!("http://{address}/sse"),"auth":{"type":"bearer","token_static":"synthetic-upstream"}}))
