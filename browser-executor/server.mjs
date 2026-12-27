@@ -129,8 +129,8 @@ async function pageSummary(session) {
       return '';
     };
     return {
-      description: meta('og:description', 'twitter:description', 'description').slice(0, 600),
-      site_name: meta('og:site_name').slice(0, 160),
+      description: meta('og:description', 'twitter:description', 'description'),
+      site_name: meta('og:site_name'),
     };
   });
   return {
@@ -145,22 +145,25 @@ async function pageSummary(session) {
 
 async function waitForDocument(page) {
   await page.waitForTimeout(250);
-  await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {});
-  await page.locator("body").waitFor({ state: "attached", timeout: 10_000 });
+  await page.waitForLoadState("domcontentloaded").catch(() => {});
+  await page.locator("body").waitFor({ state: "attached" });
 }
 
 async function contentResult(session, config, offset = 0, requestedMaxChars = config.content_max_chars) {
   await waitForDocument(session.page);
   const content = await session.page.locator("body").ariaSnapshot({
-    timeout: 10_000,
     mode: "ai",
   });
   const start = Math.min(Math.max(0, Number.parseInt(String(offset), 10) || 0), content.length);
   const maxChars = Math.min(
     config.content_max_chars,
-    Math.max(1_000, Number.parseInt(String(requestedMaxChars), 10) || config.content_max_chars),
+    Math.max(1, Number.parseInt(String(requestedMaxChars), 10) || config.content_max_chars),
   );
-  const end = Math.min(content.length, start + maxChars);
+  // Keep the existing UTF-16 offsets while never cutting a code point in two.
+  let end = start;
+  for (let count = 0; count < maxChars && end < content.length; count += 1) {
+    end += content.codePointAt(end) > 0xffff ? 2 : 1;
+  }
   return {
     ...(await pageSummary(session)),
     content: content.slice(start, end),
@@ -293,10 +296,16 @@ async function requestedOutput(session, body) {
     : contentResult(session, body.settings, body.offset, body.max_chars);
 }
 
-async function createSession(owner, viewport, config) {
+function operationTimeout(body) {
+  // Supplied by the authenticated client from BROWSER_EXECUTOR_TIMEOUT_SECONDS.
+  return Math.ceil((body.executor_timeout_seconds ?? 0) * 1_000);
+}
+
+async function createSession(owner, viewport, body) {
   const browser = await browsers.get();
+  const config = body.settings;
   const network = await startNetworkProxy({
-    owner, token: AUTH_TOKEN,
+    owner, token: AUTH_TOKEN, timeout: operationTimeout(body),
     authorizationUrl: process.env.GALARIS_ROLLOUT === '1'
       ? 'http://edge:8000/api/browser/network/authorize' : undefined,
   });
@@ -314,7 +323,7 @@ async function createSession(owner, viewport, config) {
     context.on('close', () => network.close());
     await installNetworkRouting(context);
     const page = await context.newPage();
-    page.setDefaultTimeout(15_000);
+    page.setDefaultTimeout(operationTimeout(body));
     page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
     return {
       id: crypto.randomUUID(), owner, context, page, network,
@@ -336,7 +345,7 @@ async function open(body) {
     width: dimensions.viewportWidth, height: dimensions.viewportHeight,
   });
   return sessions.create(
-    () => createSession(owner, viewport, body.settings),
+    () => createSession(owner, viewport, body),
     async (session) => {
       await session.page.goto(url.href, { waitUntil: "domcontentloaded" });
       return requestedOutput(session, body);
@@ -355,7 +364,7 @@ async function renderHtml(body) {
     throw new BrowserRequestError("payload_too_large", "The HTML payload is too large.", 413);
   }
   return sessions.create(
-    () => createSession(owner, { width: dimensions.viewportWidth, height: dimensions.viewportHeight }, config),
+    () => createSession(owner, { width: dimensions.viewportWidth, height: dimensions.viewportHeight }, body),
     async (session) => {
       await session.page.setContent(html.toString("utf8"), { waitUntil: "domcontentloaded" });
       return screenshotResult(session, config, "jpeg", dimensions.maxWidth, dimensions.maxHeight);
@@ -367,6 +376,8 @@ async function renderHtml(body) {
 async function performAction(body) {
   return sessions.run(sessionFor(body), (session) => {
     session.idleTtlMs = body.settings.session_ttl_seconds * 1_000;
+    session.page.setDefaultTimeout(operationTimeout(body));
+    session.network.setTimeout(operationTimeout(body));
     return performSessionAction(session, body);
   });
 }
@@ -389,9 +400,6 @@ async function performSessionAction(session, body) {
   } else if (action === "type") {
     const locator = session.page.locator(`aria-ref=${safeReference(body.ref)}`);
     const text = String(body.text ?? "");
-    if (text.length > 20_000) {
-      throw new BrowserRequestError("text_too_long", "The input text is too long.");
-    }
     if (body.submit === true) {
       await locator.fill(text);
       await locator.press("Enter");
@@ -400,7 +408,7 @@ async function performSessionAction(session, body) {
     }
   } else if (action === "press") {
     const key = String(body.key ?? "");
-    if (!/^[A-Za-z0-9+_-]{1,40}$/.test(key)) {
+    if (!key) {
       throw new BrowserRequestError("invalid_key", "The keyboard key is invalid.");
     }
     await session.page.keyboard.press(key);
@@ -421,9 +429,7 @@ async function inspectAction(session, body) {
   if (body.ref != null) {
     const reference = safeReference(body.ref);
     // Keep Playwright's AI references usable for reinspection and dispatch.
-    target = (await session.page.locator(`aria-ref=${reference}`).ariaSnapshot({
-      mode: "ai", timeout: 3_000,
-    })).slice(0, 16_000);
+    target = await session.page.locator(`aria-ref=${reference}`).ariaSnapshot({ mode: "ai" });
   }
   return { session_id: session.id, revision: session.revision, url: session.page.url(),
     ref: body.ref ?? null, target, settings: body.settings };
@@ -470,9 +476,10 @@ async function route(request, response) {
       }
       const model = request.url === '/v1/render-model-thumbnail';
       const svg = request.url === '/v1/render-svg-thumbnail';
-      const result = svg ? await renderSvgThumbnail(await browsers.get(), body)
-        : model ? await renderModelThumbnail(await browsers.get(), body)
-        : await renderStaticPdf(await browsers.get(), body.html, { firstPageOnly: body.first_page_only === true });
+      const browser = () => browsers.get();
+      const result = svg ? await renderSvgThumbnail(browser, body, response)
+        : model ? await renderModelThumbnail(browser, body, response)
+        : await renderStaticPdf(browser, body.html, { firstPageOnly: body.first_page_only === true }, response);
       response.writeHead(200, { 'content-type': model || svg ? 'image/png' : 'application/pdf', 'content-length': result.length, 'cache-control': 'no-store' });
       response.end(result);
     });

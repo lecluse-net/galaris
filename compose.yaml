@@ -93,6 +93,7 @@ services:
             DB_POOL_SIZE: ${DB_POOL_SIZE-20}
             DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW-20}
             DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT-30}
+            BROWSER_RENDER_TIMEOUT_SECONDS: ${BROWSER_RENDER_TIMEOUT_SECONDS-}
             DB_POOL_RECYCLE: ${DB_POOL_RECYCLE-1800}
             DB_POOL_PRE_PING: ${DB_POOL_PRE_PING-true}
             DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS-120000}
@@ -181,6 +182,7 @@ services:
         restart: unless-stopped
         environment:
             - TZ=${TZ:-UTC}
+            - BROWSER_RENDER_TIMEOUT_SECONDS=${BROWSER_RENDER_TIMEOUT_SECONDS-30}
         group_add: ["19998"]
         volumes:
             - browser_credentials:/run/galaris-browser:ro

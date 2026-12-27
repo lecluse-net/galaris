@@ -1,6 +1,6 @@
 //! One cleanup loop per active pool, with only execution IDs and deadlines.
 //! The browser executor owns contexts, enforces capacity and expires idle tabs.
-use super::{InferenceError, PgPool, Uuid, json, render_browser};
+use super::{PgPool, Uuid, json, render_browser};
 use crate::app::{signals, work};
 use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use sqlx::postgres::PgConnectOptions;
@@ -9,23 +9,17 @@ use std::{
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
-use tokio::sync::{Semaphore, SemaphorePermit};
 
 // Work, logical run, connection, agent. Never group different logical runs
 // or accounts even if they refer to the same Work.
 type Owner = (Uuid, Uuid, i32, i32);
-type Slot = SemaphorePermit<'static>;
 const RETRY: Duration = Duration::from_secs(2);
 const GRACE_SECONDS: u64 = 60;
-// At most 256 concurrent contexts, six generations in the cleanup grace
-// period at the minimum ten-second TTL, and one generation in flight.
-static SLOTS: Semaphore = Semaphore::const_new(256 * 8);
 static POOLS: Mutex<Vec<Monitor>> = Mutex::new(Vec::new());
 
 struct Session {
     touched: Instant,
     expires: Instant,
-    slot: Slot,
 }
 
 struct Monitor {
@@ -44,30 +38,13 @@ impl Drop for Worker {
     }
 }
 
-pub(super) fn reserve() -> Result<Slot, InferenceError> {
-    // Reserve before the remote operation. Never drop an existing owner to
-    // make space, and always allow explicit close to release its own slot.
-    if let Ok(slot) = SLOTS.try_acquire() {
-        return Ok(slot);
-    }
-    // Pressure can arrive between two scheduled checks.
-    let now = Instant::now();
-    for monitor in POOLS.lock().unwrap().iter_mut() {
-        monitor.sessions.retain(|_, session| session.expires > now);
-    }
-    SLOTS
-        .try_acquire()
-        .map_err(|_| InferenceError::Unavailable("Browser session tracking capacity reached."))
-}
-
-pub(super) fn track(pool: &PgPool, owner: Owner, id: Uuid, ttl: u64, slot: Slot) {
+pub(super) fn track(pool: &PgPool, owner: Owner, id: Uuid, ttl: u64) {
     let source = Arc::downgrade(&pool.connect_options());
     let mut pools = POOLS.lock().unwrap();
     let touched = Instant::now();
     let session = Session {
         touched,
         expires: touched + Duration::from_secs(ttl + GRACE_SECONDS),
-        slot,
     };
     if let Some(active) = pools.iter_mut().find(|m| m.source.ptr_eq(&source)) {
         let expires = session.expires;
@@ -113,7 +90,7 @@ impl Monitor {
         self.sessions.values().map(|session| session.expires).min()
     }
 
-    fn retire(&mut self, mut ended: BTreeSet<Owner>, snapshot: Instant) -> BTreeMap<Owner, Slot> {
+    fn retire(&mut self, mut ended: BTreeSet<Owner>, snapshot: Instant) -> BTreeSet<Owner> {
         // A new operation may have arrived while the SQL check was in flight.
         // Recheck that owner before closing any of its contexts.
         for ((owner, _), session) in &self.sessions {
@@ -123,7 +100,7 @@ impl Monitor {
         }
         self.sessions
             .extract_if(.., |(owner, _), _| ended.contains(owner))
-            .map(|((owner, _), session)| (owner, session.slot))
+            .map(|((owner, _), _)| owner)
             .collect()
     }
 }
@@ -220,12 +197,11 @@ async fn watch(pool: PgPool, worker: Worker) {
                 (retired, live)
             };
             controls.0.retain(|id, _| live.contains(id));
-            for ((work, run, connection, agent), slot) in retired {
+            for (work, run, connection, agent) in retired {
                 tokio::spawn(async move {
-                    let _slot = slot;
                     let owner =
                         json!({"agent_id":agent,"work_id":format!("{work}:{run}:{connection}")});
-                    if render_browser("close-owner", json!({"owner":owner}), 4096)
+                    if render_browser("close-owner", json!({"owner":owner}), usize::MAX)
                         .await
                         .is_err()
                     {
@@ -295,9 +271,17 @@ mod tests {
                 .find(|m| m.source.ptr_eq(&source))
                 .map(|m| m.sessions.len())
         };
-        track(&first, owner, tab, 60, reserve().unwrap());
-        track(&first, owner, sibling, 60, reserve().unwrap());
-        track(&second, owner, tab, 60, reserve().unwrap());
+        track(&first, owner, tab, 60);
+        track(&first, owner, sibling, 60);
+        track(&second, owner, tab, 60);
+        // A pending cleanup from another pool must not consume browser capacity.
+        for id in 1..=2049 {
+            track(&first, owner, Uuid::from_u128(id), 60);
+        }
+        assert_eq!(count(&first), Some(2051));
+        for id in 1..=2049 {
+            release(&first, owner, Uuid::from_u128(id));
+        }
         release(&first, owner, tab);
         assert_eq!(count(&first), Some(1));
         assert_eq!(count(&second), Some(1));
@@ -327,7 +311,6 @@ mod tests {
         let live = |touched| Session {
             touched,
             expires: touched + Duration::from_secs(30),
-            slot: reserve().unwrap(),
         };
         let before = snapshot - Duration::from_secs(1);
         let first = (owner, Uuid::new_v4());
@@ -345,7 +328,7 @@ mod tests {
         let later = snapshot + Duration::from_secs(1);
         let retired = monitor.retire([owner].into(), later);
         assert_eq!(retired.len(), 1);
-        assert!(retired.contains_key(&owner));
+        assert!(retired.contains(&owner));
         assert_eq!(monitor.owners(later), [other_run]);
         assert!(
             monitor

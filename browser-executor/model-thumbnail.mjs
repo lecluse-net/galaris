@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { BrowserRequestError } from './lib.mjs';
+import { renderContext } from './render-context.mjs';
 
-export const MODEL_MAX_BYTES = 32_000_000;
 const origin = 'https://model-preview.invalid';
 const formats = {
   'model/gltf-binary': 'glb', 'model/gltf+json': 'gltf', 'model/obj': 'obj',
@@ -12,17 +12,17 @@ const formats = {
 };
 
 /** Only library modules are served locally; model dependencies never reach a network. */
-export async function renderModelThumbnail(browser, { name, media_type: mime, data }) {
+export async function renderModelThumbnail(browser, { name, media_type: mime, data }, response) {
   const format = formats[mime] ?? /\.(glb|gltf|obj|stl|ply)$/i.exec(String(name))?.[1]?.toLowerCase();
-  if (!format || typeof data !== 'string' || data.length > Math.ceil(MODEL_MAX_BYTES / 3) * 4
+  if (!format || typeof data !== 'string'
     || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
-    throw new BrowserRequestError('invalid_model', 'Invalid or oversized model.', 413);
+    throw new BrowserRequestError('invalid_model', 'Invalid model.', 422);
   }
   const bytes = Buffer.from(data, 'base64');
-  if (!bytes.length || bytes.length > MODEL_MAX_BYTES) throw new BrowserRequestError('invalid_model', 'Invalid model.', 413);
-  const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false, viewport: { width: 320, height: 220 }, deviceScaleFactor: 1 });
-  const deadline = setTimeout(() => { void context.close().catch(() => {}); }, 30_000);
-  try {
+  if (!bytes.length) throw new BrowserRequestError('invalid_model', 'Invalid model.', 422);
+  return renderContext(browser, {
+    serviceWorkers: 'block', acceptDownloads: false, viewport: { width: 320, height: 220 }, deviceScaleFactor: 1,
+  }, response, async context => {
     await context.route('**/*', async route => {
       const url = new URL(route.request().url());
       const allowed = url.origin === origin && /^\/(?:build|examples\/jsm)\/[\w/.-]+\.js$/.test(url.pathname)
@@ -34,9 +34,9 @@ export async function renderModelThumbnail(browser, { name, media_type: mime, da
       } catch { await route.abort('blockedbyclient'); }
     });
     const page = await context.newPage();
-    await page.setContent(`<html><head><script type="importmap">{"imports":{"three":"${origin}/build/three.module.js"}}</script></head><body style="margin:0"><canvas></canvas></body></html>`);
+    await page.setContent(`<html><head><script type="importmap">{"imports":{"three":"${origin}/build/three.module.js"}}</script></head><body style="margin:0"><canvas></canvas></body></html>`, { timeout: 0 });
     // The only executed code is our renderer. Source bytes are passed as data.
-    await page.evaluate(async ({ format, data, origin, maxBytes }) => {
+    await page.evaluate(async ({ format, data, origin }) => {
       const THREE = await import(`${origin}/build/three.module.js`);
       const bytes = Uint8Array.from(atob(data), character => character.charCodeAt(0));
       const text = () => new TextDecoder().decode(bytes);
@@ -52,17 +52,14 @@ export async function renderModelThumbnail(browser, { name, media_type: mime, da
         } else document = JSON.parse(text());
         for (const key of ['buffers', 'images']) {
           if (document[key] !== undefined && !Array.isArray(document[key])) throw new Error('Invalid dependencies');
-          let total = 0;
           for (const entry of document[key] ?? []) {
             if (!entry || typeof entry !== 'object') throw new Error('Invalid dependency');
             if (entry.uri !== undefined && (typeof entry.uri !== 'string'
               || !/^data:(?:application\/octet-stream|application\/gltf-buffer|image\/(?:png|jpeg|webp));base64,/i.test(entry.uri))) throw new Error('External dependencies');
             if (entry.byteLength !== undefined) {
               if (!Number.isSafeInteger(entry.byteLength) || entry.byteLength < 0) throw new Error('Invalid buffer');
-              total += entry.byteLength;
             }
           }
-          if (total > maxBytes) throw new Error('Oversized buffers');
         }
         if ((document.extensionsRequired ?? []).some(extension => ['KHR_draco_mesh_compression', 'KHR_texture_basisu'].includes(extension))) throw new Error('Unsupported compression');
         const { GLTFLoader } = await import(`${origin}/examples/jsm/loaders/GLTFLoader.js`);
@@ -90,7 +87,6 @@ export async function renderModelThumbnail(browser, { name, media_type: mime, da
         const position = object.geometry.getAttribute('position');
         if (!position) throw new Error('Invalid geometry');
         vertices += position.count;
-        if (vertices > 2_000_000) throw new Error('Oversized geometry');
         for (const value of position.array) if (!Number.isFinite(value)) throw new Error('Invalid vertex');
         if (format !== 'glb' && format !== 'gltf' && object.isMesh) {
           if (!object.geometry.hasAttribute('normal')) object.geometry.computeVertexNormals();
@@ -113,10 +109,7 @@ export async function renderModelThumbnail(browser, { name, media_type: mime, da
       const camera = new THREE.PerspectiveCamera(40, 320 / 220, 0.01, 100);
       camera.position.set(1, 0.7, 1).normalize().multiplyScalar(1.8 / Math.sin(Math.PI / 9));
       camera.lookAt(0, 0, 0); renderer.render(scene, camera);
-    }, { format, data, origin, maxBytes: MODEL_MAX_BYTES });
-    return await page.locator('canvas').screenshot({ type: 'png', timeout: 5_000 });
-  } finally {
-    clearTimeout(deadline);
-    await context.close();
-  }
+    }, { format, data, origin });
+    return await page.locator('canvas').screenshot({ type: 'png', timeout: 0 });
+  });
 }

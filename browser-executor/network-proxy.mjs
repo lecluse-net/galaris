@@ -37,9 +37,10 @@ const stripHopHeaders = headers => {
   return result;
 };
 
-export async function startNetworkProxy({ owner, token, authorizationUrl = 'http://back:8000/api/browser/network/authorize' }) {
+export async function startNetworkProxy({ owner, token, timeout = 0, authorizationUrl = 'http://back:8000/api/browser/network/authorize' }) {
   const sockets = new Set();
   const issues = new Map();
+  const lifecycle = new AbortController();
   const secureContext = tls.createSecureContext(await localCertificate());
   let closed = false;
   async function authorize(raw, method, connectedTarget = null) {
@@ -50,7 +51,8 @@ export async function startNetworkProxy({ owner, token, authorizationUrl = 'http
       const response = await fetch(authorizationUrl, {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-galaris-browser-token': token },
         body: JSON.stringify({ owner, url: target.url.href, method, addresses: target.addresses }),
-        signal: AbortSignal.timeout(15000), redirect: 'error',
+        signal: timeout ? AbortSignal.any([lifecycle.signal, AbortSignal.timeout(timeout)]) : lifecycle.signal,
+        redirect: 'error',
       });
       if (!response.ok) throw new Error('Authorization unavailable');
       decision = await response.json();
@@ -179,8 +181,9 @@ export async function startNetworkProxy({ owner, token, authorizationUrl = 'http
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   return {
     server: `http://127.0.0.1:${server.address().port}`,
+    setTimeout(milliseconds) { timeout = milliseconds; },
     issues: () => [...issues.values()],
     clearIssues: () => issues.clear(),
-    close() { closed = true; for (const socket of sockets) socket.destroy(); server.close(); },
+    close() { closed = true; lifecycle.abort(); for (const socket of sockets) socket.destroy(); server.close(); },
   };
 }

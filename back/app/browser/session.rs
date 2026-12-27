@@ -1,5 +1,5 @@
 //! Work-scoped sessions. The executor checks the same owner on every operation.
-//! Only private file references and bounded page observations enter the journal.
+//! Only private file references and authorized observations enter the journal.
 use super::{render::settings_in, render_browser};
 use crate::app::{
     connection::runtime, harness::contracts::InferenceError,
@@ -132,7 +132,15 @@ impl Plan {
     }
 
     pub(crate) fn signature(&self) -> Value {
-        json!({"body": self.body, "expected": self.expected})
+        // Presentation preferences can change while the browser works.
+        // Keep the owner, operation, authorized target and approval proof.
+        let mut target = self.body.clone();
+        if let Some(fields) = target.as_object_mut() {
+            for field in ["settings", "output", "image_format"] {
+                fields.remove(field);
+            }
+        }
+        json!({"body": target, "expected": self.expected})
     }
 
     pub(crate) fn require_observation(&mut self, digest: [u8; 32]) {
@@ -144,15 +152,21 @@ impl Plan {
             "action":"inspect", "owner":self.body["owner"], "session_id":self.body["session_id"],
             "ref":self.body["ref"], "settings":self.body["settings"]
         });
-        let raw = render_browser("action", body, 160_000)
+        let raw = render_browser("action", body, usize::MAX)
             .await
             .map_err(|_| BAD)?;
-        let value: Value = serde_json::from_slice(&raw).map_err(|_| BAD)?;
+        self.observation(&raw)
+    }
+
+    fn observation(&self, raw: &[u8]) -> Result<Value, InferenceError> {
+        let value: Value = serde_json::from_slice(raw).map_err(|_| BAD)?;
+        let mut settings = self.body["settings"].clone();
+        super::render::take_executor_timeout(&mut settings);
         if value["session_id"] != self.body["session_id"]
             || !value["revision"].is_u64()
             || !value["url"].is_string()
             || value["ref"] != self.body["ref"]
-            || value["settings"] != self.body["settings"]
+            || value["settings"] != settings
             || (self.body["ref"].is_string() && !value["target"].is_string())
         {
             return Err(BAD);
@@ -166,17 +180,6 @@ impl Plan {
 
     pub(crate) async fn execute(&self, pool: &PgPool) -> Result<Value, InferenceError> {
         let screenshot = self.body["output"] == "screenshot";
-        let limit = if screenshot {
-            self.body["settings"]["screenshot_max_total_bytes"]
-                .as_u64()
-                .ok_or(STORAGE)?
-                .min(100_000_000) as usize
-                * 4
-                / 3
-                + 1_048_576
-        } else {
-            2_000_000
-        };
         let mut body = self.body.clone();
         if let Some(expected) = self.expected {
             let current = self.observe().await?;
@@ -186,8 +189,9 @@ impl Plan {
             // The executor repeats the check inside the serialized session operation.
             body["expected_snapshot"] = current;
         }
-        let slot = (self.operation != "close").then(owners::reserve).transpose()?;
-        let raw=render_browser(self.operation,body,limit).await
+        // Settings apply to content and decoded image bytes, not the JSON
+        // envelope, escaped metadata or base64 transport.
+        let raw=render_browser(self.operation,body,usize::MAX).await
             .map_err(|_|InferenceError::Unavailable("Browser operation failed. Check the session and destination policy before retrying."))?;
         let result: Value = serde_json::from_slice(&raw).map_err(|_| BAD)?;
         let id = result["session_id"].as_str().ok_or(BAD)?;
@@ -196,9 +200,9 @@ impl Plan {
             return Err(BAD);
         }
         let owner = (self.work, self.run, self.connection, self.agent);
-        if let Some(slot) = slot {
+        if self.operation != "close" {
             let ttl = self.body["settings"]["session_ttl_seconds"].as_u64().ok_or(STORAGE)?;
-            owners::track(pool, owner, id, ttl, slot);
+            owners::track(pool, owner, id, ttl);
             if !result["revision"].is_u64()
                 || !result["url"].is_string()
                 || !result["title"].is_string()
@@ -295,8 +299,51 @@ mod tests {
         let mut args = json!({"session_id":Uuid::new_v4(),"ref":"e4","text":"synthetic"});
         assert!(validate(name, &json!({}), &args).is_err());
         assert!(validate(name, &schema, &args).is_ok());
+        args["text"] = json!("a".repeat(20_001));
+        assert!(validate(name, &schema, &args).is_ok());
+        for (name, args) in [
+            (
+                "browser_open",
+                json!({"url": format!("https://example.invalid/{}", "u".repeat(4097)),
+                                    "viewport_width":4096,"viewport_height":128}),
+            ),
+            (
+                "browser_press",
+                json!({"session_id":Uuid::new_v4(),"key":"."}),
+            ),
+        ] {
+            assert!(validate(name, &browser::schema(name), &args).is_ok());
+        }
         assert!(validate("browser_click", &schema, &args).is_err());
         args["ref"] = json!("invalid");
         assert!(validate(name, &schema, &args).is_err());
+    }
+
+    #[test]
+    fn full_browser_observation_binds_the_target_beyond_old_envelope_limits() {
+        let id = Uuid::new_v4();
+        let plan = Plan {
+            agent: 1,
+            work: Uuid::new_v4(),
+            run: Uuid::new_v4(),
+            connection: 2,
+            expected: None,
+            operation: "action",
+            body: json!({"session_id":id, "ref":"e4", "settings":{"executor_timeout_seconds":65.5}}),
+        };
+        let mut observed = json!({"session_id":id, "revision":1, "url":"https://example.invalid",
+            "ref":"e4", "target":"x".repeat(2_000_001), "settings":{}});
+        let parsed = plan
+            .observation(&serde_json::to_vec(&observed).unwrap())
+            .unwrap();
+        let digest = Plan::digest(&parsed).unwrap();
+        assert_eq!(parsed, observed);
+        observed["target"] = json!(format!("{}y", "x".repeat(2_000_000)));
+        assert_ne!(Plan::digest(&observed).unwrap(), digest);
+        observed["session_id"] = json!(Uuid::new_v4());
+        assert!(
+            plan.observation(&serde_json::to_vec(&observed).unwrap())
+                .is_err()
+        );
     }
 }

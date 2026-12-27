@@ -1,4 +1,4 @@
-//! Bounded rendering transport for authorized local content and owner-scoped captures.
+//! Rendering transport for authorized local content and owner-scoped captures.
 use crate::core::http::ApiError;
 use crate::core::params;
 use axum::http::StatusCode;
@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use std::{collections::BTreeMap, time::Duration};
 
+const EXECUTOR_TIMEOUT: &str = "BROWSER_EXECUTOR_TIMEOUT_SECONDS";
 const SETTINGS: &[&str] = &[
+    EXECUTOR_TIMEOUT,
     "BROWSER_SESSION_TTL_SECONDS",
     "BROWSER_MAX_SESSIONS",
     "BROWSER_CONTENT_MAX_CHARS",
@@ -32,16 +34,37 @@ fn snapshot(values: BTreeMap<String, Option<String>>) -> Result<Value, ApiError>
     for &name in SETTINGS {
         let key = name.trim_start_matches("BROWSER_").to_ascii_lowercase();
         let stored = values.get(name).and_then(Option::as_deref);
-        let value = params::normalized_runtime_value(name, stored)
-            .and_then(|v| v.parse::<u64>().ok())
-            .ok_or_else(ApiError::internal)?;
-        settings[key] = json!(value);
+        let value =
+            params::normalized_runtime_value(name, stored).ok_or_else(ApiError::internal)?;
+        settings[key] = if name == EXECUTOR_TIMEOUT {
+            json!(value.parse::<f64>().map_err(|_| ApiError::internal())?)
+        } else {
+            json!(value.parse::<u64>().map_err(|_| ApiError::internal())?)
+        };
     }
     Ok(settings)
 }
 
+// Transport preferences are not part of an approved page observation.
+// Offline PDF, SVG and 3D rendering do not carry browser session settings.
+pub(super) fn take_executor_timeout(settings: &mut Value) -> Option<Duration> {
+    let seconds = settings
+        .as_object_mut()?
+        .remove("executor_timeout_seconds")?
+        .as_f64()?;
+    Duration::try_from_secs_f64(seconds).ok()
+}
+
 fn failed() -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, "Browser rendering failed")
+}
+
+fn offline_timeout(seconds: Option<&str>) -> Option<Duration> {
+    let timeout = seconds
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .and_then(|value| Duration::try_from_secs_f64(value).ok())
+        .unwrap_or(Duration::from_secs(40));
+    (!timeout.is_zero()).then_some(timeout)
 }
 
 pub(super) async fn browser_token() -> Result<String, ApiError> {
@@ -56,7 +79,7 @@ pub(super) async fn browser_token() -> Result<String, ApiError> {
 
 pub(crate) async fn render_browser(
     operation: &'static str,
-    body: Value,
+    mut body: Value,
     limit: usize,
 ) -> Result<Vec<u8>, ApiError> {
     if !matches!(
@@ -73,12 +96,24 @@ pub(crate) async fn render_browser(
         return Err(failed());
     }
     let token = browser_token().await?;
-    let client = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(40))
-        .build()
-        .map_err(|_| failed())?;
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(timeout) = body.get_mut("settings").and_then(take_executor_timeout) {
+        // As in the original browser client, allow a transfer to keep
+        // progressing beyond a single read timeout.
+        client = client.connect_timeout(timeout).read_timeout(timeout);
+        body["executor_timeout_seconds"] = json!(timeout.as_secs_f64());
+    } else if matches!(
+        operation,
+        "render-pdf" | "render-model-thumbnail" | "render-svg-thumbnail"
+    ) && let Some(timeout) = offline_timeout(
+        std::env::var("BROWSER_RENDER_TIMEOUT_SECONDS").ok().as_deref(),
+    ) {
+        // A stalled executor may never even start the Chromium job.
+        client = client.connect_timeout(timeout).read_timeout(timeout);
+    }
+    let client = client.build().map_err(|_| failed())?;
     let mut response = client
         .post(format!("http://browser-executor:3000/v1/{operation}"))
         .header("x-galaris-browser-token", token.trim())
@@ -99,7 +134,16 @@ pub(crate) async fn render_browser(
         if chunk.len() > limit - bytes.len() {
             return Err(failed());
         }
+        bytes.try_reserve(chunk.len()).map_err(|_| failed())?;
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+#[test]
+fn offline_transport_honors_the_render_timeout() {
+    assert_eq!(offline_timeout(None), Some(Duration::from_secs(40)));
+    assert_eq!(offline_timeout(Some("")), Some(Duration::from_secs(40)));
+    assert_eq!(offline_timeout(Some("0")), None);
+    assert_eq!(offline_timeout(Some("2.5")), Some(Duration::from_millis(2500)));
 }
