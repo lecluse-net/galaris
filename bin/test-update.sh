@@ -358,20 +358,21 @@ done
     online_drain previous
     [[ $polls == 4 ]]
 
-    # A lingering connection must not conceal a failed candidate.
+    # Never close old connections until the candidate answers through ingress.
     gateway=synthetic
-    polls=0
-    docker() { if (( polls < 2 )); then echo busy; fi; }
+    docker() { touch unexpected-close; }
     online_proxy() { return 42; }
-    if online_idle standby; then exit 1; else [[ $? == 42 ]]; fi
+    if online_close_retired_connections standby; then exit 1; else [[ $? == 42 ]]; fi
+    [[ ! -e unexpected-close ]]
 
     # A failed health or Docker command is not a busy server.
     online_role() { return 36; }
     docker() { [[ "$1" == logs ]] && echo 'Synthetic health failure'; }
     if online_drain previous >drain.log 2>&1; then exit 1; else [[ $? == 36 ]]; fi
     grep -q 'Synthetic health failure' drain.log
+    online_proxy() { return 0; }
     docker() { return 37; }
-    if online_idle standby; then exit 1; else [[ $? == 37 ]]; fi
+    if online_close_retired_connections standby; then exit 1; else [[ $? == 37 ]]; fi
 )
 
 # The readiness probe must cross the actual ingress. A noncritical failed

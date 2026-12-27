@@ -438,26 +438,20 @@ online_drain() {
     done
 }
 
-online_idle() {
-    local role=$1 busy waiting=false
-    # A retired nginx worker may still be buffering a request for the old
-    # server. Report that separately from a failed Docker command.
-    while :; do
-        busy=$(docker exec "$gateway" sh -ec '
-            for p in /proc/[0-9]*/cmdline; do
-                if [ -r "$p" ] && grep -q "[n]ginx: worker process is shutting down" "$p"; then
-                    echo busy
-                    break
-                fi
-            done') || return
-        [[ -n "$busy" ]] || return 0
-        if [[ "$waiting" == false ]]; then
-            echo 'Online update: waiting for existing connections on the previous route to finish.'
-            waiting=true
-        fi
-        online_proxy "$role" || return
-        sleep 1 || return
-    done
+online_close_retired_connections() {
+    # Only retire connections after the selected route answers through ingress.
+    # nginx marks workers that have stopped accepting new requests on reload.
+    online_proxy "$1" || return
+    docker exec "$gateway" sh -ec '
+        for p in /proc/[0-9]*/cmdline; do
+            [ -r "$p" ] || continue
+            grep -q "^nginx: worker process is shutting down" "$p" || continue
+            pid=${p#/proc/}
+            pid=${pid%/cmdline}
+            echo "Online update: closing connections on retired nginx worker $pid."
+            # A worker may finish its last connection before the signal.
+            kill -TERM "$pid" || [ ! -e "$p" ] || exit 1
+        done'
 }
 
 online_rollback() {
@@ -465,7 +459,7 @@ online_rollback() {
     online_write "$control/drain" none || return
     online_wait "$old_api" active 30 || return
     online_route "$old_api" "$old_front" "$new_front" active || return
-    online_idle active || return
+    online_close_retired_connections active || return
     online_prune "${old_front:0:12}" "${new_front:0:12}" || return
     online_discard
 }
@@ -481,9 +475,9 @@ online_handover() {
     local running
     running=$(docker inspect --format '{{.State.Running}}' "$old_api") || return
     if [[ "$running" == true ]]; then
-        online_proxy standby || { online_restore_route "$?"; return; }
+        online_close_retired_connections standby || { online_restore_route "$?"; return; }
         online_write "$control/drain" "${old_api:0:12}" || return
-        online_drain "$old_api" && online_idle standby || {
+        online_drain "$old_api" || {
             local result=$?
             online_write "$control/drain" none || echo 'Cannot release the drain request.' >&2
             online_proxy standby || { online_restore_route "$result"; return; }

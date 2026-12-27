@@ -239,9 +239,11 @@ connexions PostgreSQL pour deux instances du serveur Rust pendant la bascule.
 
 Sur un site en service, `make update` vérifie la base en lecture seule et prépare le nouveau serveur
 pendant que l’ancien répond. Les nouvelles requêtes changent de serveur après vérification.
-Les connexions temps réel se rétablissent et les tâches en attente peuvent prendre du retard
-pendant que l’ancien serveur termine ses traitements. Une communication longue peut retarder
-la fin de la commande. Les ressources web de la version précédente restent disponibles.
+Une fois la nouvelle route vérifiée, la passerelle ferme les connexions de l’ancienne route
+sans attendre la déconnexion des clients. Les sessions temps réel peuvent se reconnecter.
+Si un transfert a été interrompu, vérifiez son résultat avant de le relancer. Les tâches en file
+attendent que l’ancien serveur termine ses traitements protégés avant de reprendre.
+Les ressources web de la version précédente restent disponibles.
 
 - Sur une ancienne installation sans passerelle ou si un changement est incompatible,
   la commande refuse la mise à jour et laisse le site en service. Planifiez une interruption,

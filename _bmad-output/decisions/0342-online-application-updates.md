@@ -27,8 +27,9 @@ with an active Chat call, draft or multipart upload defers automatic reload.
 
 The host maintenance lock serializes deployment and backup. A read-only selector
 mounted into Rust allows one instance to start background workers. The other
-accepts HTTP while waiting. After routing, close old realtime connections for
-resubscription and wait for protected jobs, calls and retired nginx workers.
+accepts HTTP while waiting. After confirming the selected route through ingress,
+terminate only retired nginx workers so persistent clients cannot delay the switch.
+This can interrupt transfers on the old route. Let protected jobs and calls drain.
 Stop the old owner before releasing the successor. Retain the handover phase
 on disk so a retry can finish it. Never replay a client write at the gateway.
 

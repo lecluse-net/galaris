@@ -266,45 +266,29 @@ docker exec "$gateway" sh -ec '
         sleep 0.05
     done' >samples &
 probe=$!
-# nginx buffers this authenticated request on the original connection.
-# Keep the body open across the switch and more than five minutes of
-# controller time. Only the controller clock advances, not the HTTP client.
-slow_write() {
-    {
-        printf 'first chunk'
-        for attempt in {1..300}; do
-            if [[ -f release-upload ]]; then
-                printf 'last chunk'
-                return 0
-            fi
-            sleep 0.1
-        done
-        return 1
-    } | client --max-time 40 --upload-file - -H "Authorization: Bearer $token" \
-        -H 'Expect:' -o /dev/null -w '%{http_code}' "$api/auth/me/help-dismissals/stream"
-}
-slow_write >stream-result &
+# Keep a raw WebSocket open before authentication. Socket.IO cannot close it.
+# The controller must disconnect it without waiting for the client to leave.
+docker run --rm -i --pull never --network "${project}_galaris_net" --read-only \
+    --entrypoint bash "$ONLINE_TEST_IMAGE" -es >stream-result <<'CLIENT' &
+    exec 3<>/dev/tcp/edge/8484
+    printf "GET /ws/desktop-vnc HTTP/1.1\r\nHost: localhost:8484\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n" >&3
+    IFS= read -r status <&3
+    [[ "$status" == "HTTP/1.1 101 "* ]]
+    while IFS= read -r line <&3 && [[ "$line" != $'\r' ]]; do :; done
+    echo connected
+    if IFS= read -r -t 40 -N 1 byte <&3; then exit 1; else [[ $? == 1 ]]; fi
+    echo disconnected
+CLIENT
 transfer=$!
-(
-    polls=0
-    sleep() {
-        if [[ ${FUNCNAME[1]} == online_idle ]]; then
-            SECONDS=$((SECONDS + 301))
-            (( ++polls ))
-            if (( polls == 2 )); then
-                grep -q '^drain ' "$pending" || return
-                [[ $(online_role "$initial") == drained && $(fetch '') == b ]] || return
-                touch release-upload
-            fi
-        fi
-        command sleep "$@"
-    }
-    online_update
-    (( polls >= 2 ))
-)
+until grep -q '^connected$' stream-result; do
+    kill -0 "$transfer" || exit 1
+    sleep 0.1
+done
+online_update
 wait "$transfer"
 unset transfer
-[[ $(<stream-result) == 204 ]]
+grep -q '^disconnected$' stream-result
+authenticated -X PUT "$api/auth/me/help-dismissals/stream" >/dev/null
 [[ $(online_container back) != "$initial" && ! -e "$pending" ]]
 [[ $(docker exec "$(online_container back)" printenv DBADMIN_COMMAND_TIMEOUT_SECONDS) == 0 ]]
 [[ $(fetch '') == b && $(fetch assets/a.js) == a && $(fetch assets/b.js) == b ]]

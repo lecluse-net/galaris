@@ -229,8 +229,10 @@ connections for two Rust instances during the switch.
 
 On a running site `make update` checks the database in read-only mode and prepares the new
 server while the old one serves traffic. New requests switch servers after verification.
-Real-time connections reconnect and queued tasks may wait while the old server finishes
-its work. A long call can delay completion. The previous version’s web assets remain available.
+Once the new route is verified, the gateway closes connections on the previous route
+without waiting for clients to disconnect. Real-time sessions can reconnect. If a transfer
+was interrupted, check its outcome before retrying. Queued tasks resume after the old
+server finishes protected work. The previous version’s web assets remain available.
 
 - For a legacy installation without a gateway or an incompatible change, the updater
   refuses the switch and leaves the site running. Schedule an interruption, back up
