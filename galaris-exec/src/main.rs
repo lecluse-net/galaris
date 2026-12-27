@@ -1,5 +1,5 @@
 use ed25519_dalek::VerifyingKey;
-use galaris_exec::authentication::{Challenge, MAX_TOKEN_BYTES};
+use galaris_exec::authentication::Challenge;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -91,9 +91,7 @@ fn read_authorization_line(input: &mut impl BufRead, fd: libc::c_int) -> io::Res
         };
         let newline = buffer.iter().position(|byte| *byte == b'\n');
         let end = newline.unwrap_or(buffer.len());
-        if line.len() + end > MAX_TOKEN_BYTES {
-            return Err(invalid());
-        }
+        line.try_reserve(end).map_err(io::Error::other)?;
         line.extend_from_slice(&buffer[..end]);
         input.consume(end + usize::from(newline.is_some()));
         if newline.is_some() {
