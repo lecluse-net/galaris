@@ -82,10 +82,7 @@ async fn batch(pool: &PgPool, only: Option<Uuid>) -> Result<Duration, sqlx::Erro
             return Ok(next.min(Duration::from_secs(row.wait as u64)));
         }
         next = RETRY;
-        if !matches!(
-            tokio::time::timeout(Duration::from_secs(10), deliver(pool, row)).await,
-            Ok(Ok(()))
-        ) {
+        if deliver(pool, row).await.is_err() {
             tracing::warn!("Native choice reminder interrupted");
         }
     }
@@ -109,6 +106,10 @@ struct Question {
 
 async fn deliver(pool: &PgPool, row: Candidate) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
+    if !crate::app::messenger::native_reply::try_notification_room(&mut tx, row.room).await? {
+        // Contention is not revocation. Keep this reminder's due slot intact.
+        return Ok(());
+    }
     // Chat admissions lock the room first. Re-read the exact due slot under
     // lock so a concurrent answer or another delivery wins cleanly.
     let target = native_input::lock_target(&mut tx, row.room, row.user_id)

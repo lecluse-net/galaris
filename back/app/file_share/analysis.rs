@@ -7,20 +7,19 @@ use crate::app::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
-use uuid::Uuid;
 const DENY: InferenceError = InferenceError::Forbidden;
 type Tx<'a> = Transaction<'a, Postgres>;
 
 pub(crate) struct Analysis {
     agent: i32,
-    id: Uuid,
+    uri: String,
     key: String,
     operation: String,
     name: String,
     media: String,
     digest: String,
     sources: Value,
-    dependency: Option<(Uuid, String, String)>,
+    dependency: Option<(String, String, String)>,
 }
 impl Analysis {
     pub(crate) fn new(
@@ -45,7 +44,7 @@ impl Analysis {
         options: &[Value],
         dependency: Option<(&str, &str, &str)>,
     ) -> Result<Self, InferenceError> {
-        let id = super::managed::file_id(uri).ok_or(DENY)?;
+        let primary = uri;
         if !matches!(
             operation,
             "image_read" | "audio_listen" | "audio_transcribe" | "audio_summary" | "video_read" | "video_transcript"
@@ -66,16 +65,27 @@ impl Analysis {
             .join(", ");
         let mut sources = json!({(uri):sha256});
         let mut extra = String::new();
-        let dependency = if let Some((uri, media, digest)) = dependency {
-            let other = super::managed::file_id(uri)
-                .filter(|other| *other != id)
-                .ok_or(DENY)?;
+        // The same immutable file may fill two roles. Verify it once while
+        // retaining both roles in the operation key.
+        let dependency = if let Some((uri, other_media, digest)) = dependency {
             if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err(DENY);
             }
-            extra = format!(", [{}, {}, {}]", json!(uri), json!(media), json!(digest));
+            extra = format!(
+                ", [{}, {}, {}]",
+                json!(uri),
+                json!(other_media),
+                json!(digest)
+            );
             sources[uri] = json!(digest);
-            Some((other, media.into(), digest.into()))
+            if uri == primary {
+                if other_media != media || digest != sha256 {
+                    return Err(DENY);
+                }
+                None
+            } else {
+                Some((uri.into(), other_media.into(), digest.into()))
+            }
         } else {
             None
         };
@@ -88,7 +98,7 @@ impl Analysis {
         );
         Ok(Self {
             agent,
-            id,
+            uri: uri.into(),
             key: hex::encode(Sha256::digest(raw)),
             operation: operation.into(),
             name: name.into(),
@@ -103,19 +113,25 @@ impl Analysis {
     }
     pub(crate) async fn read(&self, tx: &mut Tx<'_>) -> Result<Option<String>, InferenceError> {
         let root = crate::core::storage::configured_file_root().ok_or(DENY)?;
-        let mut ids = vec![self.id];
-        if let Some((id, _, _)) = &self.dependency {
-            ids.push(*id);
+        let mut inputs = vec![(&self.uri, &self.media, &self.digest)];
+        if let Some((uri, media, digest)) = &self.dependency {
+            inputs.push((uri, media, digest));
         }
+        let ids: Vec<_> = inputs.iter().filter_map(|(uri, ..)| super::managed::file_id(uri)).collect();
         let files = super::verified_manifests(tx, &root, self.agent, &ids).await.map_err(|_| DENY)?;
-        let (name, media, _, digest) = files.get(&self.id).ok_or(DENY)?;
-        if digest != &self.digest || media != &self.media || name != &self.name {
-            return Err(DENY);
-        }
-        if let Some((id, expected_media, expected_hash)) = &self.dependency {
-            let (_, media, _, digest) = files.get(id).ok_or(DENY)?;
-            if digest != expected_hash || media != expected_media {
-                return Err(DENY);
+        for (uri, media, digest) in inputs {
+            if let Some(id) = super::managed::file_id(uri) {
+                let (_, stored_media, _, hash) = files.get(&id).ok_or(DENY)?;
+                if hash != digest || stored_media != media {
+                    return Err(DENY);
+                }
+            } else {
+                let (_, file) = super::managed::conversion_source(tx, &root, self.agent, uri)
+                    .await
+                    .map_err(|_| DENY)?;
+                if file.sha256 != *digest || file.media_type != *media {
+                    return Err(DENY);
+                }
             }
         }
         media_analysis::read(tx, self.agent, &self.key, &self.operation, &self.sources)
@@ -134,8 +150,10 @@ impl Analysis {
             .execute(&mut **tx)
             .await
             .map_err(|_| InferenceError::Storage)?;
-        if let Some(first) = self.read(tx).await? {
-            return if first == result { Ok(()) } else { Err(DENY) };
+        // A concurrent analysis may already have published a usable answer.
+        // Keep the first stored result and let this call deliver its own.
+        if self.read(tx).await?.is_some() {
+            return Ok(());
         }
         let metadata = json!({"runtime":"internal","sources":self.sources,"operation":self.operation,"result":result});
         let title = format!("{} · {}", self.name, self.operation);

@@ -149,6 +149,33 @@ pub(crate) async fn read(
     account_details(tx, agent, locked, selected).await
 }
 
+pub(crate) async fn details_by_id(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    code: &str,
+    id: i32,
+) -> Result<Value, InferenceError> {
+    let locked = management::lock_configuration(tx, code)
+        .await
+        .map_err(storage)?
+        .ok_or(INVALID)?;
+    let active = sqlx::query_scalar::<_, bool>(
+        "SELECT active FROM public.connections WHERE id=$1 AND agent_id=$2 AND service_id=$3 FOR SHARE",
+    )
+    .bind(id)
+    .bind(agent)
+    .bind(locked.id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(storage)?
+    .ok_or(InferenceError::Forbidden)?;
+    let address = accounts::mail_addresses(tx, &[id])
+        .await
+        .map_err(storage)?
+        .remove(&id);
+    account_details(tx, agent, locked, (id, active, address)).await
+}
+
 pub(super) async fn account_details(
     tx: &mut Tx<'_>,
     agent: i32,

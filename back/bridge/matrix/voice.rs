@@ -286,9 +286,7 @@ pub(super) async fn joined_room(
         .path_segments_mut()
         .ok()?
         .extend(["state", "m.room.encryption"]);
-    let response = client
-        .get(encryption)
-        .bearer_auth(token)
+    let response = crate::core::http::control_request(client.get(encryption).bearer_auth(token), 20)
         .send()
         .await
         .ok()?;

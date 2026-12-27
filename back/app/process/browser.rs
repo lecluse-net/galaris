@@ -38,14 +38,14 @@ pub(crate) async fn resources(
                     'output',r.output,'error',r.error_message,'error_code',r.error_code,
                     'definition_revision',r.launch_snapshot#>'{definition,revision}',
                     'paused',coalesce(r.engine_metadata#>'{native,paused}','false'::jsonb),
-                    'page',1,'page_size',50,
+                    'page',1,'page_size',greatest(1,(SELECT count(*) FROM public.process_node_runs n WHERE n.run_id=r.id)),
                     'total',(SELECT count(*) FROM public.process_node_runs n WHERE n.run_id=r.id),
                     'nodes',coalesce((SELECT jsonb_agg(n ORDER BY n.admission_order,n.id) FROM
                         (SELECT id,node_key,occurrence,admission_order,status,started_at,finished_at
-                         FROM public.process_node_runs WHERE run_id=r.id ORDER BY admission_order,id LIMIT 50) n),'[]'::jsonb),
+                         FROM public.process_node_runs WHERE run_id=r.id ORDER BY admission_order,id) n),'[]'::jsonb),
                     'events',coalesce((SELECT jsonb_agg(e ORDER BY e.id) FROM
                         (SELECT id,event_type AS type,payload FROM public.process_run_events
-                         WHERE run_id=r.id AND event_type<>'run.inputs.provenance' ORDER BY id LIMIT 50) e),'[]'::jsonb))
+                         WHERE run_id=r.id AND event_type<>'run.inputs.provenance' ORDER BY id) e),'[]'::jsonb))
                  ELSE '{}'::jsonb END",
                 "",
                 "($1::uuid IS NULL OR r.id=$1) AND (strpos(lower(concat_ws(' ',d.label,d.engine_process_id,r.status,r.id::text)),lower($6))>0)");
@@ -57,8 +57,8 @@ pub(crate) async fn resources(
                 .bind(acting)
                 .bind(admin)
                 .bind(query)
-                .bind(offset as i64)
-                .bind(limit as i64)
+                .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+                .bind(i64::try_from(limit).unwrap_or(i64::MAX))
                 .fetch_all(&mut **db)
                 .await?)
         }
@@ -82,8 +82,8 @@ pub(crate) async fn resources(
                 .bind(agent)
                 .bind(native)
                 .bind(query)
-                .bind(offset as i64)
-                .bind(limit as i64)
+                .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+                .bind(i64::try_from(limit).unwrap_or(i64::MAX))
                 .fetch_all(&mut **db)
                 .await?)
         }

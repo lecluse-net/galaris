@@ -106,10 +106,19 @@ fn random_suffix() -> io::Result<String> {
 }
 
 fn wait_for_socket(pid: libc::pid_t, socket: &Path, log: &Path) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(40);
+    // The supervisor watches the session lease even during startup. A stop
+    // request or loss of the owner ends it without an extra launch deadline.
     loop {
         let mut status = 0;
-        if unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } == pid {
+        let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if reaped == -1 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if reaped == pid {
             use std::os::unix::process::ExitStatusExt;
             let detail = fs::read_to_string(log).unwrap_or_default();
             return Err(io::Error::other(format!(
@@ -121,17 +130,24 @@ fn wait_for_socket(pid: libc::pid_t, socket: &Path, log: &Path) -> io::Result<()
         if fs::symlink_metadata(socket).is_ok_and(|info| info.file_type().is_socket()) {
             return Ok(());
         }
-        if Instant::now() >= deadline {
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-            unsafe { libc::waitpid(pid, &mut status, 0) };
-            let detail = fs::read_to_string(log).unwrap_or_default();
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("The VS Code socket was not ready: {}", detail.trim()),
-            ));
-        }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+#[test]
+fn editor_start_reports_supervisor_loss_without_waiting_for_a_socket() {
+    let child = Command::new("/bin/false").spawn().unwrap();
+    let pid = child.id() as libc::pid_t;
+    let missing = Path::new("");
+    let error = wait_for_socket(pid, missing, missing).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("supervisor exited during startup")
+    );
+    // The supervisor was already reaped. ECHILD must not start another wait.
+    let error = wait_for_socket(pid, missing, missing).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
 }
 
 fn reuse_legacy_profile(
@@ -216,11 +232,6 @@ pub fn serve(
     private_dir(&sessions)?;
     let registry = lock(&connection, "editor-registry.lock")?;
     let directory = sessions.join(session.to_string());
-    if !directory.exists() && fs::read_dir(&sessions)?.count() >= 64 {
-        return Err(io::Error::other(
-            "Retained profile quota reached; administrator cleanup is required",
-        ));
-    }
     private_dir(&directory)?;
     let _lock = match lock(&directory, "editor.lock") {
         Ok(file) => file,
@@ -229,17 +240,6 @@ pub fn serve(
         }
         Err(error) => return Err(error),
     };
-    let mut running = 0;
-    for entry in fs::read_dir(&sessions)? {
-        let entry = entry?;
-        if entry.path() != directory && entry.file_type()?.is_dir() && !session_idle(&entry.path())?
-        {
-            running += 1;
-        }
-    }
-    if running >= 8 {
-        return Err(io::Error::other("Editor session quota reached"));
-    }
     record_checkout(&directory, checkout)?;
     let profile = directory.join("profile");
     reuse_legacy_profile(&home, session, checkout, &profile)?;
@@ -457,8 +457,7 @@ pub fn control(
         let request: Navigation = serde_json::from_slice(data)?;
         if !matches!(request.view.as_str(), "files" | "changes")
             || request.file.as_ref().is_some_and(|file| {
-                file.len() > 1024
-                    || file.contains('\\')
+                file.contains('\\')
                     || file.chars().any(|character| character < ' ')
                     || !Path::new(file)
                         .components()

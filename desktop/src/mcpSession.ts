@@ -13,7 +13,6 @@ const fileReadDenied = { error: { code: -32003, message: 'Direct local file read
 const methods = new Set(['ping', 'tools/list', 'tools/call', 'resources/list', 'resources/templates/list',
   'resources/read', 'prompts/list', 'prompts/get'])
 const idleMs = 120_000
-const sessionLimit = 16
 
 type AccessRejection = 401 | 403
 
@@ -42,7 +41,7 @@ function transportFor(options: LocalMcp['options'], sessionSignal: AbortSignal,
 
 export class LocalMcpSessions {
   private readonly clients = new Map<string, {
-    client: Client; transport: ReturnType<typeof transportFor>; timeout?: NodeJS.Timeout
+    client: Client; transport: ReturnType<typeof transportFor>; pending: number; timeout?: NodeJS.Timeout
   }>()
   private readonly options: LocalMcp['options']
   private readonly signal: AbortSignal
@@ -71,7 +70,7 @@ export class LocalMcpSessions {
 
   private refresh(key: string): void {
     const session = this.clients.get(key)
-    if (!session) return
+    if (!session || session.pending !== 0) return
     clearTimeout(session.timeout)
     session.timeout = setTimeout(() => { void this.close(key) }, idleMs)
     session.timeout.unref()
@@ -88,15 +87,15 @@ export class LocalMcpSessions {
     const method = request.data.method
     if (method === 'initialize') {
       const init = InitializeRequestSchema.safeParse(delivery.message)
-      if (!init.success || this.clients.has(key) || this.clients.size >= sessionLimit) return localFailure
+      if (!init.success || this.clients.has(key)) return localFailure
       const { protocolVersion, capabilities } = init.data.params
       const client = new Client({ name: 'Galaris Desktop', version: '1.0.0' }, {
         capabilities: { extensions: capabilities.extensions }
       })
       try {
         const transport = transportFor(this.options, this.signal, this.onAccessRejected)
-        this.clients.set(key, { client, transport })
-        await client.connect(transport, { signal: this.signal, timeout: 4_000 })
+        this.clients.set(key, { client, transport, pending: 0 })
+        await client.connect(transport, { signal: this.signal })
         const server = client.getServerCapabilities()
         const version = client.getServerVersion()
         if (this.signal.aborted || this.clients.get(key)?.client !== client || !version) throw new Error('MCP session closed')
@@ -120,12 +119,16 @@ export class LocalMcpSessions {
       if (!read.success) return localFailure
       if (/^file:/i.test(read.data.params.uri.trim())) return fileReadDenied
     }
-    this.refresh(key)
+    session.pending++
+    clearTimeout(session.timeout)
     try {
-      const result = await session.client.request(request.data, ResultSchema, { signal: this.signal, timeout: 20_000 })
+      const result = await session.client.request(request.data, ResultSchema, { signal: this.signal })
       return { result }
     } catch {
       return localFailure
+    } finally {
+      session.pending--
+      if (this.clients.get(key) === session) this.refresh(key)
     }
   }
 }

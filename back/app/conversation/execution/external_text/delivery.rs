@@ -182,7 +182,7 @@ async fn one(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> 
         &draft.id,
         format!("galaris:conversation:{}:reply/v1", scope.protocol).as_bytes(),
     );
-    let receipts = tokio::time::timeout(Duration::from_secs(110), async {
+    let dispatch = async {
         match scope.protocol {
             "matrix" => {
                 matrix::reply_to_admitted(state, scope, source, delivery_id, answer, expected)
@@ -211,10 +211,28 @@ async fn one(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> 
             }
             _ => None,
         }
-    })
-    .await
-    .ok()
-    .flatten()
+    };
+    tokio::pin!(dispatch);
+    // Keep ownership during a slow bridge call. A lost lease or uncertain
+    // acknowledgement is reconciled as UNKNOWN, never sent a second time.
+    let mut renewal = tokio::time::interval(Duration::from_secs(40));
+    renewal.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    renewal.tick().await;
+    let receipts = loop {
+        tokio::select! {
+            result = &mut dispatch => break result,
+            _ = renewal.tick() => {
+                let renewed = sqlx::query(
+                    "UPDATE public.conversation_rounds SET lease_expires_at=clock_timestamp()+interval '2 minutes'
+                     WHERE id=$1 AND status='SUCCEEDED' AND delivery_state='SENDING'
+                       AND lease_token=$2 AND lease_owner=$3 AND lease_expires_at>clock_timestamp()"
+                ).bind(draft.id).bind(lease).bind(owner).execute(&state.pool).await?;
+                if renewed.rows_affected() != 1 {
+                    return Ok(true);
+                }
+            }
+        }
+    }
     // OneBot returns an empty receipt only for a group member who left
     // before dispatch. A lost acknowledgement still yields UNKNOWN.
     .filter(|ids| !ids.is_empty() || scope.protocol == "one_bot");

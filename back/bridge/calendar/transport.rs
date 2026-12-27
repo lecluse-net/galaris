@@ -1,8 +1,8 @@
-//! Bounded HTTPS for Agenda providers, with per-hop DNS validation and pinning.
+//! HTTPS for Agenda providers, with per-hop DNS validation and pinning.
 
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    time::Duration,
+    collections::HashSet,
 };
 
 use super::monitor::{Event, report};
@@ -11,16 +11,11 @@ use reqwest::{
     header::{self, HeaderMap},
     redirect::Policy,
 };
-use tokio::{net::lookup_host, time::timeout};
+use tokio::net::lookup_host;
 use url::Url;
 
 #[cfg(test)]
 pub(crate) mod fixture;
-
-const MAX_BYTES: usize = 64 * 1024 * 1024;
-const MAX_REDIRECTS: usize = 5;
-const CONNECT: Duration = Duration::from_secs(10);
-const RESOURCE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy)]
 pub(crate) enum Authorization<'a> {
@@ -142,9 +137,8 @@ async fn addresses(url: &Url, allow_private: bool) -> Result<Vec<SocketAddr>, Er
         url::Host::Ipv6(address) => vec![(address, port).into()],
         #[cfg(test)]
         url::Host::Domain(name) if fixture::active() => fixture::resolve(name, port),
-        url::Host::Domain(name) => timeout(CONNECT, lookup_host((name, port)))
+        url::Host::Domain(name) => lookup_host((name, port))
             .await
-            .map_err(|_| Error::Dns)?
             .map_err(|_| Error::Dns)?
             .collect(),
     };
@@ -193,18 +187,17 @@ pub(crate) async fn request_with_network_policy(
         crate::core::tls::install_default();
     }
     let mut current = parse_https(request.url.as_str())?;
-    if request.body.is_some_and(|body| body.len() > MAX_BYTES) {
-        return Err(Error::Size);
-    }
-    for redirects in 0..=MAX_REDIRECTS {
+    let mut seen = HashSet::new();
+    loop {
+        if !seen.insert(current.clone()) {
+            return Err(Error::Redirect);
+        }
         report(Event::Resolving).await;
         let resolved = addresses(&current, allow_private).await?;
         let mut builder = Client::builder()
             .https_only(true)
             .no_proxy()
-            .redirect(Policy::none())
-            .connect_timeout(CONNECT)
-            .timeout(RESOURCE);
+            .redirect(Policy::none());
         if let Some(url::Host::Domain(name)) = current.host() {
             builder = builder.resolve_to_addrs(name, &resolved);
         }
@@ -276,9 +269,6 @@ pub(crate) async fn request_with_network_policy(
         }
         report(Event::Reached(status.as_u16())).await;
         if [301, 302, 303, 307, 308].contains(&status.as_u16()) {
-            if redirects == MAX_REDIRECTS {
-                return Err(Error::Redirect);
-            }
             let location = incoming
                 .headers()
                 .get(header::LOCATION)
@@ -290,12 +280,6 @@ pub(crate) async fn request_with_network_policy(
         if !status.is_success() && !request.accept_status.contains(&status) {
             return Err(Error::Http(status));
         }
-        if incoming
-            .content_length()
-            .is_some_and(|size| size > MAX_BYTES as u64)
-        {
-            return Err(Error::Size);
-        }
         let headers = incoming.headers().clone();
         let mut content = Vec::new();
         let total = incoming
@@ -303,9 +287,7 @@ pub(crate) async fn request_with_network_policy(
             .and_then(|size| usize::try_from(size).ok());
         report(Event::Receiving(0, total)).await;
         while let Some(bytes) = incoming.chunk().await.map_err(|_| Error::Transfer)? {
-            if bytes.len() > MAX_BYTES - content.len() {
-                return Err(Error::Size);
-            }
+            content.try_reserve(bytes.len()).map_err(|_| Error::Size)?;
             content.extend_from_slice(&bytes);
             report(Event::Receiving(content.len(), total)).await;
         }
@@ -319,7 +301,6 @@ pub(crate) async fn request_with_network_policy(
             status,
         });
     }
-    Err(Error::Redirect)
 }
 
 #[cfg(test)]

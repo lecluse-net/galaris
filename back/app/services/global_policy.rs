@@ -20,7 +20,7 @@ pub(super) async fn snapshot(
     if HUMAN_ONLY.contains(&code) || code.contains('\0') {
         return Err(DENIED);
     }
-    let (id,calendar):(i32,bool)=sqlx::query_as("SELECT id,coalesce(jsonb_typeof(calendar_config)='object',false) FROM public.services WHERE code=$1 AND can_disable AND coalesce(mcp_config,'null')='null' AND coalesce(mail_config,'null')='null' AND coalesce(rest_config,'null')='null' AND coalesce(file_share_config,'null')='null' AND coalesce(listener_config,'null')='null' AND coalesce(work_config,'null')='null' AND coalesce(messenger_config,'null')='null' FOR UPDATE SKIP LOCKED")
+    let (id,calendar):(i32,bool)=sqlx::query_as("SELECT id,coalesce(jsonb_typeof(calendar_config)='object',false) FROM public.services WHERE code=$1 AND can_disable AND coalesce(mcp_config,'null')='null' AND coalesce(mail_config,'null')='null' AND coalesce(rest_config,'null')='null' AND coalesce(file_share_config,'null')='null' AND coalesce(listener_config,'null')='null' AND coalesce(work_config,'null')='null' AND coalesce(messenger_config,'null')='null' FOR UPDATE")
  .bind(code).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     if args.get("params").is_some() {
         defaults(tx, id, args, key).await?;

@@ -1,4 +1,3 @@
-use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
@@ -14,8 +13,6 @@ use crate::{
     core::http::{ApiError, AppState},
 };
 
-const MAX_JSON: usize = 16_000_000;
-pub(super) const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) fn validate_capability(capability: &str) -> Result<(), ApiError> {
     if matches!(
@@ -49,6 +46,12 @@ pub(crate) fn upstream(detail: &'static str) -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, detail)
 }
 
+// Only catalogue pages use this deadline. The shared client also carries
+// inference, speech and model downloads, which have separate lifetimes.
+pub(super) async fn catalog_json(request: reqwest::RequestBuilder) -> Result<Value, ApiError> {
+    request_json(crate::core::http::control_request(request, 30)).await
+}
+
 pub(crate) async fn request_json(request: reqwest::RequestBuilder) -> Result<Value, ApiError> {
     let response = request
         .send()
@@ -67,21 +70,15 @@ pub(crate) async fn request_json(request: reqwest::RequestBuilder) -> Result<Val
 }
 
 pub(crate) async fn read_json(mut response: reqwest::Response) -> Result<Value, ApiError> {
-    if response
-        .content_length()
-        .is_some_and(|len| len > MAX_JSON as u64)
-    {
-        return Err(upstream("The provider response is too large"));
-    }
     let mut buffer = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|_| upstream("The provider response was interrupted"))?
     {
-        if chunk.len() > MAX_JSON - buffer.len() {
-            return Err(upstream("The provider response is too large"));
-        }
+        buffer
+            .try_reserve(chunk.len())
+            .map_err(|_| ApiError::internal())?;
         buffer.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&buffer).map_err(|_| upstream("The provider returned invalid JSON"))
@@ -370,7 +367,7 @@ async fn standard_models(
         url.query_pairs_mut()
             .append_pair("output_modalities", output);
     }
-    let mut request = client()?.get(url).timeout(DISCOVERY_TIMEOUT);
+    let mut request = client()?.get(url);
     if ollama {
         request = request.header("content-type", "application/json");
     }
@@ -385,7 +382,7 @@ async fn standard_models(
     } else {
         bearer(request, key)
     };
-    let data = request_json(request).await?;
+    let data = catalog_json(request).await?;
     let rows = if ollama {
         data["models"].as_array()
     } else {
@@ -427,7 +424,7 @@ async fn decision_models(base: &str, key: Option<&str>) -> Result<Vec<Value>, Ap
         .ok()
         .and_then(|endpoint| endpoint.join("models").ok())
         .ok_or_else(|| provider_admin::invalid("Invalid decision provider URL"))?;
-    let response = bearer(client()?.get(url).timeout(DISCOVERY_TIMEOUT), key)
+    let response = crate::core::http::control_request(bearer(client()?.get(url), key), 30)
         .send()
         .await
         .map_err(|_| upstream("The provider request failed"))?;
@@ -504,8 +501,8 @@ async fn openrouter_metadata(
     url.query_pairs_mut()
         .append_pair("output_modalities", "all");
     let key = provider_admin::credential(state, p.api_key.as_deref())?;
-    let data = request_json(bearer(
-        client()?.get(url).timeout(DISCOVERY_TIMEOUT),
+    let data = catalog_json(bearer(
+        client()?.get(url),
         key.as_deref(),
     ))
     .await?;
@@ -711,7 +708,7 @@ pub(super) async fn test_decision(
             system_prompt: "Read the sample.",
             prompt: "The color is blue.",
             questions: &questions,
-            timeout: Some(DISCOVERY_TIMEOUT),
+            timeout: None,
         },
     )
     .await
@@ -740,12 +737,10 @@ pub(super) async fn manage(
         client
             .post(append(&provider.base_url, "api/pull"))
             .json(&json!({"name":model,"stream":false}))
-            .timeout(Duration::from_secs(600))
     } else {
         client
             .delete(append(&provider.base_url, "api/delete"))
             .json(&json!({"name":model}))
-            .timeout(DISCOVERY_TIMEOUT)
     };
     let response = bearer(request, key.as_deref())
         .send()

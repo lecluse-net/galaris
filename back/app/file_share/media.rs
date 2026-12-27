@@ -204,9 +204,6 @@ async fn prepare(
     let cookie = format!(
         "galaris_file_media={token}; HttpOnly; Max-Age={TTL}; Path={path}; SameSite=Strict{secure}"
     );
-    if cookie.len() > 4096 {
-        return Ok(Json(json!({"url":null})).into_response());
-    }
     Ok((
         [
             (header::SET_COOKIE, cookie),
@@ -234,7 +231,7 @@ async fn read(
     let grant = validate(token, &key(&state).await?, id)?;
     if !grant.uri.starts_with("file://") {
         let actor = live_actor(&state, &grant).await?;
-        let response = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        let response = async {
             let response = reads::playback(
                 &state,
                 &actor,
@@ -266,9 +263,8 @@ async fn read(
                 parts,
                 Body::from_stream(first.chain(chunks)),
             ))
-        })
-        .await
-        .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "Resource provider timed out"))??;
+        }
+        .await?;
         // A provider lookup can outlive a logout. Recheck before handing out bytes.
         live_actor(&state, &grant).await?;
         return Ok(response);
@@ -303,10 +299,15 @@ async fn live_actor(state: &AppState, grant: &Grant) -> Result<Actor, ApiError> 
 fn normalized(value: &str, size: u64) -> Option<String> {
     let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
     let parse = |s: &str| -> Option<u64> {
-        if s.len() > 20 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        Some(s.parse::<u128>().ok()?.min(u128::from(size)) as u64)
+        Some(s.bytes().fold(0u64, |value, digit| {
+            value
+                .saturating_mul(10)
+                .saturating_add(u64::from(digit - b'0'))
+                .min(size)
+        }))
     };
     let last = size.checked_sub(1)?;
     let (first, last) = if start.is_empty() {

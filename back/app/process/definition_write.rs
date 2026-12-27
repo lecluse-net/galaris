@@ -180,9 +180,6 @@ pub(super) fn previous_namespace(xml: &str) -> Result<String, ApiError> {
 }
 
 pub(super) fn inherit_sources(body: &mut Value, previous: Option<&Value>) -> Result<(), ApiError> {
-    if !body["location"].is_null() && body["imports"].is_null() {
-        return Err(invalid());
-    }
     let Some(sources) = previous.filter(|v| !v.is_null()) else {
         return Ok(());
     };
@@ -229,22 +226,12 @@ async fn update(
         body["graph"] = Value::Null;
     }
     inherit_sources(&mut body, previous)?;
-    // Imported models may be renamed without replacing their immutable source
-    // files. Never permit a graph conversion or an explicit empty bundle to
-    // silently discard dependencies outside the standalone compiler.
-    let (xml, sources) = if let Some(bundle) = previous
-        .filter(|v| v["imports"].as_object().is_some_and(|m| !m.is_empty()))
+    // Metadata-only edits keep the original snapshot, including models
+    // created with an older compiler. Changed XML is validated as a bundle.
+    let (xml, sources) = if body["xml"] == row.bpmn_xml
+        && body["process_ref"].is_null()
+        && previous.is_some_and(|old| body["imports"] == old["imports"] && body["location"] == old["location"])
     {
-        if body["xml"] != row.bpmn_xml
-            || !body["process_ref"].is_null()
-            || body["imports"] != bundle["imports"]
-            || body["location"] != bundle["location"]
-        {
-            return Err(ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Cannot replace an imported Process in the standalone editor",
-            ));
-        }
         (row.bpmn_xml, row.sources)
     } else {
         let namespace = if body["graph"].is_null() {

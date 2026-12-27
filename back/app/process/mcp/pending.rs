@@ -21,36 +21,7 @@ pub(crate) async fn read(
     let mut items = Vec::new();
     for choice in choices {
         let meta = choice.metadata;
-        if meta["assigned_user_id"] != participant.user {
-            continue;
-        }
-        let Some(attempt) = meta["attempt_id"]
-            .as_str()
-            .and_then(|s| uuid::Uuid::parse_str(s).ok())
-        else {
-            continue;
-        };
-        let question = if meta["question_id"].is_null() {
-            None
-        } else {
-            let Some(q) = meta["question_id"]
-                .as_str()
-                .and_then(|s| uuid::Uuid::parse_str(s).ok())
-            else {
-                continue;
-            };
-            Some(q.to_string())
-        };
-        let open=sqlx::query("SELECT a.id FROM public.process_node_attempts a
-            JOIN public.process_node_runs n ON n.id=a.node_run_id
-            JOIN public.process_runs r ON r.id=n.run_id
-            WHERE a.id=$1 AND n.status='waiting' AND n.context->'human_user_id'=to_jsonb($2::integer)
-              AND r.status IN ('waiting','running','queued') AND r.engine_code='galaris' AND r.deleted_at IS NULL
-              AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
-              AND (($3::text IS NULL AND a.status='human_waiting') OR (a.status='accepted' AND n.context#>>'{activity_question,status}'='pending'
-                  AND n.context#>>'{activity_question,id}'=$3)) FOR SHARE OF r,n,a")
-           .bind(attempt).bind(participant.user).bind(question).fetch_optional(&mut **tx).await.map_err(storage)?;
-        if open.is_some() {
+        if active(tx, participant, &meta).await? {
             items.push(
                 json!({"reference":choice.reference,"title":choice.title,"instructions":choice.body,
                    "input":meta["input"],"outputs":meta["outputs"],"files":meta["files"]}),
@@ -58,10 +29,44 @@ pub(crate) async fn read(
         }
     }
     let result = json!({"page":page,"has_more":has_more,"items":items});
-    if result.to_string().len() > 900_000 {
-        return Err(DENIED);
-    }
     Ok(result)
+}
+
+async fn active(
+    tx: &mut Tx<'_>,
+    participant: &Participant,
+    meta: &Value,
+) -> Result<bool, InferenceError> {
+    if meta["assigned_user_id"] != participant.user {
+        return Ok(false);
+    }
+    let Some(attempt) = meta["attempt_id"]
+        .as_str()
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+    else {
+        return Ok(false);
+    };
+    let question = if meta["question_id"].is_null() {
+        None
+    } else {
+        let Some(q) = meta["question_id"]
+            .as_str()
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+            return Ok(false);
+        };
+        Some(q.to_string())
+    };
+    let open=sqlx::query("SELECT a.id FROM public.process_node_attempts a
+        JOIN public.process_node_runs n ON n.id=a.node_run_id
+        JOIN public.process_runs r ON r.id=n.run_id
+        WHERE a.id=$1 AND n.status='waiting' AND n.context->'human_user_id'=to_jsonb($2::integer)
+          AND r.status IN ('waiting','running','queued') AND r.engine_code='galaris' AND r.deleted_at IS NULL
+          AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
+          AND (($3::text IS NULL AND a.status='human_waiting') OR (a.status='accepted' AND n.context#>>'{activity_question,status}'='pending'
+              AND n.context#>>'{activity_question,id}'=$3)) FOR SHARE OF r,n,a")
+       .bind(attempt).bind(participant.user).bind(question).fetch_optional(&mut **tx).await.map_err(storage)?;
+    Ok(open.is_some())
 }
 
 // A response from the same turn can legitimately remove an item from the
@@ -77,10 +82,7 @@ pub(crate) async fn verify(
         return Ok(());
     }
     let page = live["items"].as_array().ok_or(DENIED)?;
-    let old = result["items"]
-        .as_array()
-        .filter(|v| !v.is_empty() && v.len() <= 20)
-        .ok_or(DENIED)?;
+    let old = result["items"].as_array().ok_or(DENIED)?;
     if live["page"] != result["page"] {
         return Err(DENIED);
     }
@@ -91,11 +93,16 @@ pub(crate) async fn verify(
         let reference = item["reference"].as_str().ok_or(DENIED)?;
         let choice = participant.request(tx, reference, None).await?;
         let meta = &choice.metadata;
-        if choice.status != "RESOLVED"
-            || *item
+        if *item
                 != json!({"reference":reference,"title":choice.title,"instructions":choice.body,
                    "input":meta["input"],"outputs":meta["outputs"],"files":meta["files"]})
         {
+            return Err(DENIED);
+        }
+        if choice.status == "PENDING" && active(tx, participant, meta).await? {
+            continue;
+        }
+        if choice.status != "RESOLVED" {
             return Err(DENIED);
         }
         let data = choice

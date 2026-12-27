@@ -136,7 +136,6 @@ impl Change {
         };
         if !service.editable()
             || self.name.is_empty()
-            || self.name.len() > 255
             || self.name.contains('\0')
             || (self.enabled && !supported)
         {
@@ -274,7 +273,7 @@ async fn collect(pool: &sqlx::PgPool, target: &Option<Inventory>) -> (BTreeSet<S
     let mut names = BTreeSet::new();
     let mut incomplete = false;
     for (_, name, _) in rows {
-        if name.len() > 255 || !target.safe_metadata(&name) {
+        if !target.safe_metadata(&name) {
             incomplete = true;
         } else {
             names.insert(name);
@@ -306,12 +305,15 @@ pub(super) async fn discover(
         .collect::<Vec<_>>();
     let results = stream::iter(requests).buffered(4).collect::<Vec<_>>().await;
     let (service, channels, current) = sources(&state, &actor, &headers, id, after).await?;
-    if before != current {
+    if before.stamp != current.stamp {
         return Ok(render(&service, &channels, BTreeSet::new(), true, None));
     }
     let mut all = BTreeSet::new();
-    let mut incomplete = false;
+    let mut incomplete = before != current;
     for (i, (names, partial)) in results.into_iter().enumerate() {
+        if !current.page.contains(&before.page[i]) {
+            continue;
+        }
         if i == 0 && after.is_none() && before.page.len() > 1 && names.is_empty() {
             continue;
         }

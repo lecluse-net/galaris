@@ -180,9 +180,7 @@ async fn exchange(grant: &Value) -> Option<Value> {
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
-        if bytes.len() + chunk.len() > 128 * 1024 {
-            return None;
-        }
+        bytes.try_reserve(chunk.len()).ok()?;
         bytes.extend_from_slice(&chunk);
     }
     let token: Value = serde_json::from_slice(&bytes).ok()?;

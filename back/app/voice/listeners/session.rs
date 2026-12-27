@@ -5,7 +5,6 @@ use crate::app::{
     voice::{history_notice, ownership::Ownership},
 };
 use sqlx::PgPool;
-use tokio::time::{Duration, timeout};
 use uuid::Uuid;
 
 pub(crate) struct Call {
@@ -50,9 +49,12 @@ impl Call {
     ) -> Option<Self> {
         let external = format!("{}:call:{external_call}", scope.protocol);
         if local == remote
+            || [local, remote, &external]
+                .iter()
+                .any(|key| key.chars().count() > 512)
             || [local, remote, room, external_call, &external]
                 .iter()
-                .any(|key| key.trim().is_empty() || key.chars().count() > 512 || key.contains('\0'))
+                .any(|key| key.trim().is_empty() || key.contains('\0'))
         {
             return None;
         }
@@ -113,10 +115,7 @@ impl Call {
             return true;
         };
         let exchange = async {
-            if !matches!(
-                timeout(Duration::from_secs(45), peer.connected()).await,
-                Ok(true)
-            ) {
+            if !matches!(crate::core::settings::remote_control(45, peer.connected()).await, Ok(true)) {
                 return true;
             }
             let Ok(provider) = profile::open(false, &self.state, self.agent, &self.language).await else {

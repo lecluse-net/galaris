@@ -52,6 +52,22 @@ pub(crate) fn work_reply_remote_id(link_id: Uuid, attempt_count: i32) -> String 
     format!("standalone-task:{link_id}:{attempt_count}")
 }
 
+/// Only background deliveries may yield to a busy room. This takes the
+/// same lock as admission. The caller still verifies the live target and
+/// permissions in this transaction before writing a message or receipt.
+pub(crate) async fn try_notification_room(
+    tx: &mut Transaction<'_, Postgres>,
+    room: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT true FROM public.messenger_rooms WHERE id=$1 FOR NO KEY UPDATE SKIP LOCKED",
+    )
+    .bind(room)
+    .fetch_optional(&mut **tx)
+    .await
+    .map(|row| row.unwrap_or(false))
+}
+
 #[derive(FromRow)]
 struct Context {
     connection_id: i32,

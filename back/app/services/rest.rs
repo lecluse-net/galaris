@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod request;
 mod response;
+pub(super) mod uploads;
 #[cfg(test)]
 mod tests;
 
@@ -37,7 +38,7 @@ pub(crate) async fn prepare(
     service_code: &str,
     request: &Value,
 ) -> Result<Prepared, Error> {
-    resolve(tx, encryption, agent, service_code, request)
+    resolve(tx, encryption, agent, service_code, None, request)
         .await
         .map(|(_, _, prepared)| prepared)
 }
@@ -51,7 +52,7 @@ pub(crate) async fn versioned(
     request: &Value,
 ) -> Result<(String, Prepared), Error> {
     let (service, connection, prepared) =
-        resolve(tx, Some(key), agent, service_code, request).await?;
+        resolve(tx, Some(key), agent, service_code, None, request).await?;
     let version = super::service_reads::locked_account_version(tx, service, connection, key)
         .await
         .map_err(Error::Storage)?;
@@ -62,6 +63,7 @@ async fn account(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
     service_code: &str,
+    selected: Option<i32>,
 ) -> Result<(i32, i32, Value), Error> {
     // Process uses an exact service_code and no account selector. Refuse an
     // ambiguous match, even if only one account has complete credentials.
@@ -69,11 +71,12 @@ async fn account(
         "SELECT s.id,c.id,s.rest_config FROM public.services s
          JOIN public.connections c ON c.service_id=s.id AND c.active
          JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         WHERE s.code=$1 AND c.agent_id=$2 ORDER BY c.id LIMIT 2
+         WHERE s.code=$1 AND c.agent_id=$2 AND ($3::integer IS NULL OR c.id=$3) ORDER BY c.id LIMIT 2
          FOR SHARE OF s,c,a",
     )
     .bind(service_code)
     .bind(agent)
+    .bind(selected)
     .fetch_all(&mut **tx)
     .await
     .map_err(Error::Storage)?;
@@ -94,7 +97,7 @@ pub(crate) async fn account_version(
     agent: i32,
     service_code: &str,
 ) -> Result<String, Error> {
-    let (service, connection, config) = account(tx, agent, service_code).await?;
+    let (service, connection, config) = account(tx, agent, service_code, None).await?;
     configuration_fields::rest(&config).map_err(|_| Error::Rejected)?;
     super::service_reads::locked_account_version(tx, service, connection, key)
         .await
@@ -106,9 +109,10 @@ pub(super) async fn resolve(
     encryption: Option<&Encryption>,
     agent: i32,
     service_code: &str,
+    selected: Option<i32>,
     request: &Value,
 ) -> Result<(i32, i32, Prepared), Error> {
-    let (service, connection, config) = account(tx, agent, service_code).await?;
+    let (service, connection, config) = account(tx, agent, service_code, selected).await?;
     let config = &config;
     let references =
         catalog_validation::rest_parameter_references(config).map_err(|_| Error::Rejected)?;

@@ -24,8 +24,7 @@ fn checked_config(
     key: Option<&Encryption>,
 ) -> Option<Value> {
     let mut config = config::mcp(config).ok()?;
-    if params.len() > 100 || config["headers"].as_object()?.len() > 100
-        || config["auth"]["type"] == "oauth"
+    if config["auth"]["type"] == "oauth"
     {
         return None;
     }
@@ -198,7 +197,7 @@ impl Target {
             pool: pool.clone(),
             grant: None,
             failure: "protocol",
-            response_limit: 2 * 1024 * 1024,
+            last_id: 0,
             discovery_timeout: crate::core::settings::remote_control_timeout(30),
         })
     }
@@ -247,15 +246,12 @@ async fn discover(session: &mut Session, secrets: &[String]) -> Option<(Vec<Valu
     let mut tools = Vec::new();
     let mut params = json!({});
     let mut seen = std::collections::BTreeSet::new();
-    let mut size = 0;
-    for id in 2..12 {
-        let page = session.exchange("tools/list", Some(id), params).await?;
+    loop {
+        let page = session.exchange("tools/list", Some(2), params).await?;
         for tool in page["tools"].as_array()? {
-            size += tool.to_string().len();
-            if tools.len() >= 500 || size > 1024 * 1024 {
-                return Some((tools, true));
+            if let Some(item) = project(tool, secrets) {
+                tools.push(item);
             }
-            tools.push(project(tool, secrets)?);
         }
         if page["nextCursor"].is_null() || page["nextCursor"] == "" {
             return Some((tools, false));
@@ -273,15 +269,14 @@ fn project(tool: &Value, secrets: &[String]) -> Option<Value> {
     let name = tool["name"].as_str()?;
     let description = tool["description"].as_str().unwrap_or("");
     let mut result = json!({"input_schema":tool["inputSchema"],"output_schema":tool["outputSchema"],"annotations":tool["annotations"]});
-    let oversized = result.to_string().len() > 65536;
     for key in ["input_schema", "output_schema", "annotations"] {
-        if oversized || !result[key].is_object() {
+        if !result[key].is_object() {
             result[key] = Value::Null;
         }
     }
-    result["name"] = json!(name.chars().take(255).collect::<String>());
-    result["description"] = json!(description.chars().take(8192).collect::<String>());
-    result["truncated"] = json!(oversized || description.chars().count() > 8192);
+    result["name"] = json!(name);
+    result["description"] = json!(description);
+    result["truncated"] = json!(false);
     // Schema property names and descriptions can both echo credentials.
     for field in result.as_object_mut()?.values_mut() {
         scrub(field, secrets);

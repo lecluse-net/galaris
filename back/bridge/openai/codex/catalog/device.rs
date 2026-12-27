@@ -118,7 +118,7 @@ fn required_text<'a>(row: &'a Value, field: &str) -> Result<&'a str, ApiError> {
     row[field]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !s.contains('\0'))
         .ok_or_else(|| upstream("ChatGPT returned an incomplete device response"))
 }
 
@@ -142,17 +142,21 @@ pub(crate) async fn start(
         20,
     ))
     .await?;
-    let user_code = required_text(&payload, "user_code")?;
+    let user_code =
+        required_text(&payload, "user_code").or_else(|_| required_text(&payload, "usercode"))?;
     let auth_id = required_text(&payload, "device_auth_id")?;
-    let interval = number(&payload["interval"]).unwrap_or(5.0).clamp(3.0, 60.0) as i64;
-    let expires_in = number(&payload["expires_in"])
-        .unwrap_or(900.0)
-        .clamp(60.0, 1800.0) as i64;
+    // The device service supplies the lifetime. The Codex login protocol
+    // uses a 15-minute one-time code when the response omits expires_in.
+    let interval = number(&payload["interval"])
+        .filter(|n| *n >= 0.0)
+        .unwrap_or(5.0)
+        .ceil() as i64;
+    let expires_in = number(&payload["expires_in"]).unwrap_or(900.0) as i64;
     let mut tx = state.pool.begin().await?;
     if before != account(&mut tx, id, actor, headers, owner).await? {
         return Err(expired());
     }
-    let challenge = json!({"actor":actor.user.id,"digest":digest(auth_id,user_code),"expires":Utc::now().timestamp()+expires_in,"delegation":delegation(actor.user.id,owner)});
+    let challenge = json!({"actor":actor.user.id,"digest":digest(auth_id,user_code),"expires":Utc::now().timestamp().saturating_add(expires_in),"delegation":delegation(actor.user.id,owner)});
     codex_accounts::challenge(&mut tx, id, &challenge, actor.user.id).await?;
     crate::core::store::commit(tx, &state.pool, &["llm_providers"]).await?;
     Ok(json!({
@@ -169,7 +173,8 @@ pub(crate) async fn poll(
     payload: DevicePoll,
 ) -> Result<Value, ApiError> {
     let encryption = encryption(state)?;
-    if payload.device_auth_id.len() > 8000 || payload.user_code.len() > 128 {
+    // The digest uses a NUL delimiter between the two credential fields.
+    if payload.device_auth_id.contains('\0') || payload.user_code.contains('\0') {
         return Err(expired());
     }
     let mut tx = state.pool.begin().await?;

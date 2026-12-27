@@ -6,7 +6,7 @@ use crate::{
 };
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
-use tokio::time::{Duration, MissedTickBehavior, timeout};
+use tokio::time::{Duration, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -26,8 +26,8 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
         tokio::select! {
             biased;
             _=shutdown.cancelled()=>return,
-            result=timeout(Duration::from_secs(450),tick(&pool))=>{
-                if !matches!(result,Ok(Ok(()))) {
+            result=tick(&pool)=>{
+                if result.is_err() {
                     tracing::warn!("Mail approval notification sweep deferred");
                 }
             }
@@ -43,7 +43,7 @@ struct Notifications {
 
 const FINISHED: &str = "SELECT id FROM public.mail_outbound_deliveries
     WHERE status<>'pending_approval' AND approval_notified_at IS NOT NULL
-      AND approval_notification_after IS NOT NULL ORDER BY updated_at,id LIMIT 20";
+      AND approval_notification_after IS NOT NULL ORDER BY updated_at,id";
 
 impl Notifications {
     async fn withdrawals(self, pool: &PgPool) -> Result<Vec<Uuid>, sqlx::Error> {
@@ -63,7 +63,7 @@ async fn due(pool: &PgPool) -> Result<Notifications, sqlx::Error> {
             SELECT id FROM public.mail_outbound_deliveries
             WHERE status='pending_approval' AND raw_message IS NOT NULL AND approval_notified_at IS NULL
               AND (approval_notification_after IS NULL OR approval_notification_after<=statement_timestamp())
-            ORDER BY created_at,id LIMIT 20
+            ORDER BY created_at,id
          ) AS pending)
          SELECT pending,CASE WHEN cardinality(pending)=0 THEN ARRAY({FINISHED}) END AS finished FROM queue"
     ))
@@ -74,18 +74,12 @@ async fn due(pool: &PgPool) -> Result<Notifications, sqlx::Error> {
 async fn tick(pool: &PgPool) -> Result<(), sqlx::Error> {
     let batch = due(pool).await?;
     for &id in &batch.pending {
-        if !matches!(
-            timeout(Duration::from_secs(20), attempt(pool, id)).await,
-            Ok(Ok(()))
-        ) {
+        if attempt(pool, id).await.is_err() {
             tracing::warn!(%id,"Mail approval notification deferred");
         }
     }
     for id in batch.withdrawals(pool).await? {
-        if !matches!(
-            timeout(Duration::from_secs(2), withdraw(pool, id)).await,
-            Ok(Ok(()))
-        ) {
+        if withdraw(pool, id).await.is_err() {
             tracing::warn!(%id,"Mail approval withdrawal deferred");
         }
     }

@@ -42,7 +42,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
   const messages = ref<MessengerMessage[]>([])
   const activity = ref<ConversationActivity[]>([])
   const commands = ref<ChatCommandCode[]>([])
-  const invitation = ref<{ roomId: string; id: string; expires: number } | null>(null)
+  const invitation = ref<{ roomId: string; id: string; expires?: number } | null>(null)
   let invitationTimer: ReturnType<typeof setTimeout> | undefined
   function dismissInvitation(): void {
     clearTimeout(invitationTimer)
@@ -775,10 +775,18 @@ export function useChatState(objectUri: () => string | null = () => null) {
     const roomId = event.data?.room_id
     if (event.data?.status === 'ringing') {
       const { call_id: id, expires_at: expires } = event.data
-      if (!roomId || !id || !expires || expires <= Date.now() || viewerAgentId.value !== null || activeCall.value) return
+      if (!roomId || !id || (expires !== undefined && (!Number.isFinite(expires) || expires <= Date.now())) || viewerAgentId.value !== null || activeCall.value) return
       dismissInvitation()
       invitation.value = { roomId, id, expires }
-      invitationTimer = setTimeout(dismissInvitation, Math.min(45000, expires - Date.now()))
+      // Legacy servers send an expiry. New invitations last until answered or dismissed.
+      if (expires !== undefined) {
+        const expire = () => {
+          const remaining = expires - Date.now()
+          if (remaining <= 0) dismissInvitation()
+          else invitationTimer = setTimeout(expire, Math.min(0x7fffffff, remaining))
+        }
+        expire()
+      }
       return
     }
     if (roomId === invitation.value?.roomId && event.data?.status === 'active') dismissInvitation()

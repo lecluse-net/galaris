@@ -828,42 +828,20 @@ pub(super) async fn stop_and_notify(
     tx.commit().await?;
     // Goal takes Goal -> cycle -> Work locks, so the stop transaction must be
     // completed first. A repeated stop may repair a previously failed follow-up.
-    let goal_id = match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        crate::app::goal::close_cycle_after_forced_work(pool, work_id, revision, stopped_at),
-    )
-    .await
-    {
-        Ok(Ok(goal_id)) => goal_id,
-        Ok(Err(error)) => {
+    let goal_id = match crate::app::goal::close_cycle_after_forced_work(pool, work_id, revision, stopped_at).await {
+        Ok(goal_id) => goal_id,
+        Err(error) => {
             let sqlstate = error.as_database_error().and_then(|cause| cause.code());
             tracing::warn!(%work_id, sqlstate = sqlstate.as_deref().unwrap_or("unavailable"),
                 "Work force termination committed, Goal cycle follow-up failed");
             None
         }
-        Err(_) => {
-            tracing::warn!(%work_id, "Work force termination committed, Goal cycle follow-up timed out");
-            None
-        }
     };
-    if child {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            super::collaboration::apply_terminal(pool, work_id, revision),
-        )
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(%work_id, sqlstate=?error.as_database_error().and_then(|e|e.code()),"Work stop committed, collaboration follow-up failed")
-            }
-            Err(_) => {
-                tracing::warn!(%work_id,"Work stop committed, collaboration follow-up timed out")
-            }
-        }
+    if child && let Err(error) = super::collaboration::apply_terminal(pool, work_id, revision).await {
+        tracing::warn!(%work_id, sqlstate=?error.as_database_error().and_then(|e|e.code()), "Work stop committed, collaboration follow-up failed");
     }
     if changed || goal_id.is_some() {
-        let notification = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let notification = async {
             let mut connection = pool.acquire().await?;
             crate::core::websocket::notify(
                 &mut connection,
@@ -872,9 +850,9 @@ pub(super) async fn stop_and_notify(
                 serde_json::json!({"id":work_id,"goal_id":goal_id.or(linked_goal)}),
             )
             .await
-        })
+        }
         .await;
-        if !matches!(notification, Ok(Ok(()))) {
+        if notification.is_err() {
             tracing::warn!(%work_id, "Work force termination committed, notification failed");
         }
     }

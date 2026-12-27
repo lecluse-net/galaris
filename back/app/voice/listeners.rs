@@ -20,13 +20,13 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{task::{AbortHandle, JoinSet}, time::timeout};
+use tokio::task::{AbortHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 const ELIGIBLE: &str = "
  SELECT c.id,c.service_id,a.id,s.messenger_config->>'service'
  FROM public.connections c JOIN public.services s ON s.id=c.service_id
- JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL AND a.agent_driver='internal'
+ JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
  JOIN public.users manager ON manager.id=a.user_id AND manager.is_active
  JOIN public.connections local ON local.agent_id=a.id AND local.active
  JOIN public.services chat ON chat.id=local.service_id AND chat.code='chat'
@@ -64,15 +64,12 @@ async fn admitted(
 }
 
 pub(crate) async fn current(state: &AppState, scope: Scope, account: &Account) -> bool {
-    let check = async {
+    super::ownership::probe(async {
         let Ok(mut tx) = state.pool.begin().await else {
             return false;
         };
         admitted(&mut tx, state, scope, account).await && tx.commit().await.is_ok()
-    };
-    timeout(Duration::from_secs(5), check)
-        .await
-        .unwrap_or(false)
+    }).await.unwrap_or(false)
 }
 
 async fn monitor(state: AppState, scope: Scope, stop: CancellationToken) {
@@ -105,7 +102,7 @@ async fn monitor(state: AppState, scope: Scope, stop: CancellationToken) {
         _=&mut listener=>return,
     }
     token.cancel();
-    let _ = timeout(Duration::from_secs(15), listener).await;
+    listener.await;
 }
 
 struct Worker {
@@ -115,6 +112,7 @@ struct Worker {
 
 pub(crate) async fn serve(state: AppState) {
     let mut calls = JoinSet::new();
+    let mut dialing = HashMap::new();
     let mut monitors = JoinSet::new();
     let mut workers = HashMap::<i32, Worker>::new();
     let mut timer = crate::app::signals::LISTENERS.clock(Duration::from_secs(2));
@@ -132,7 +130,8 @@ pub(crate) async fn serve(state: AppState) {
                 continue;
             }
             _ = dial.tick() => {
-                if let Err(error) = outgoing::poll(&state, &mut calls).await {
+                let poll = outgoing::poll(&state, &mut calls, &mut dialing);
+                if let Err(error) = super::ownership::probe(poll).await.unwrap_or(Err(sqlx::Error::PoolTimedOut)) {
                     dial.retry();
                     tracing::warn!(%error, "Outbound voice queue unavailable");
                 }
@@ -144,12 +143,12 @@ pub(crate) async fn serve(state: AppState) {
         let query = sqlx::query_as::<_, Binding>(ELIGIBLE)
             .bind(None::<i32>)
             .fetch_all(&state.pool);
-        let rows = match timeout(Duration::from_secs(5), query).await {
+        let rows = match super::ownership::probe(query).await {
             Ok(Ok(rows)) => rows,
             _ => {
                 timer.retry();
                 tracing::warn!("Voice listener configuration unavailable");
-                Vec::new()
+                continue;
             }
         };
         let mut active = HashSet::new();

@@ -19,7 +19,7 @@ pub(crate) async fn reconcile_internal_admissions(
     let pending = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM public.messenger_messages WHERE platform='internal' AND direction='inbound'
          AND status IN ('received','failed') AND deleted_at IS NULL
-         ORDER BY created_at,id LIMIT 500",
+         ORDER BY created_at,id",
     )
     .fetch_all(pool)
     .await?;
@@ -88,7 +88,8 @@ async fn retry(
          AND m.status IN ('received','failed') FOR NO KEY UPDATE OF r")
         .bind(id).fetch_optional(&mut **db).await?;
     let row = sqlx::query_as::<_, (Option<i32>, bool)>(
-        "SELECT requester_user_id,created_at<clock_timestamp()-interval '1 hour'
+        "SELECT requester_user_id,
+                metadata#>>'{inbound_admission,disposition}' IS NOT DISTINCT FROM 'dream_only'
          FROM public.messenger_messages WHERE id=$1 AND messenger_room_id IS NOT DISTINCT FROM $2
          AND platform='internal' AND direction='inbound' AND status IN ('received','failed')
          AND deleted_at IS NULL FOR NO KEY UPDATE",
@@ -97,7 +98,7 @@ async fn retry(
     .bind(room)
     .fetch_optional(&mut **db)
     .await?;
-    let Some((requester, stale)) = row else {
+    let Some((requester, archived)) = row else {
         return Ok(false);
     };
     let linked:bool=sqlx::query_scalar(
@@ -105,14 +106,15 @@ async fn retry(
           OR EXISTS(SELECT FROM public.deep_submissions WHERE message_id=$1)
           OR EXISTS(SELECT FROM public.work WHERE messenger_message_id=$1)")
         .bind(id).fetch_one(&mut **db).await?;
-    if linked || stale {
+    if linked || archived {
         // A lost receipt must never open another turn. Unprocessed historical
         // text remains available to Dream without creating business effects.
-        sqlx::query("UPDATE public.messenger_messages SET status='admitted',last_error=NULL,
-            metadata=CASE WHEN $2 THEN metadata ELSE metadata || jsonb_build_object('inbound_admission',
-              jsonb_build_object('disposition','dream_only','reason','instant_message_older_than_one_hour',
-                'decided_at',clock_timestamp(),'age_seconds',floor(extract(epoch FROM clock_timestamp()-created_at)))) END
-            WHERE id=$1").bind(id).bind(linked).execute(&mut **db).await?;
+        sqlx::query(
+            "UPDATE public.messenger_messages SET status='admitted',last_error=NULL WHERE id=$1",
+        )
+        .bind(id)
+        .execute(&mut **db)
+        .await?;
         return Ok(true);
     }
     let (Some(room), Some(requester)) = (room, requester) else {
@@ -142,7 +144,7 @@ async fn retry(
            AND m.metadata->>'sender_id'=$6 AND m.metadata->'sender_is_ai'='false'::jsonb
            AND m.metadata->>'recipient_id'=$7 AND m.metadata->'recipient_agent_id'=to_jsonb($8::int)
            AND m.metadata->'recipient_is_ai'='true'::jsonb
-           AND NOT m.topic_overridden AND char_length(m.text) BETWEEN 1 AND 100000
+           AND NOT m.topic_overridden AND char_length(m.text) >= 1
            AND coalesce(m.attachments,'[]'::jsonb)='[]'::jsonb
            AND NOT EXISTS(SELECT FROM public.messenger_message_files WHERE message_id=m.id)
            AND NOT EXISTS(SELECT FROM public.messenger_messages later WHERE later.messenger_room_id=m.messenger_room_id

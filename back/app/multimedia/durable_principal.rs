@@ -249,20 +249,17 @@ pub(super) async fn serve_managed_at(
         callback_base,
         runtime: &runtime,
     };
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+    let mut in_flight = FuturesUnordered::new();
     const POLL: Duration = Duration::from_secs(1);
     let mut timer = crate::app::signals::MULTIMEDIA.clock(POLL);
     loop {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => return Ok(()),
-            _ = timer.tick() => {},
-        }
-        tokio::select! {
-            biased;
-            // An in-flight operation keeps its persisted lease and submission
-            // fence if shutdown interrupts an external effect.
-            _ = shutdown.cancelled() => return Ok(()),
-            outcome = coordinator::turn_next(pool, &effects, WorkerScope::ManagedPrincipal) => match outcome {
+            // A slow provider must not block other due generations. Claims,
+            // provider permits and delivery fences remain transactional.
+            Some(outcome) = in_flight.next(), if !in_flight.is_empty() => match outcome {
                 Ok(None) if crate::app::signals::online() => {
                     let next = tokio::select! {
                         biased;
@@ -282,6 +279,12 @@ pub(super) async fn serve_managed_at(
                     tracing::warn!("Managed multimedia worker could not advance its operation");
                 }
             },
+            _ = timer.tick() => {
+                in_flight.push(Box::pin(coordinator::turn_next(
+                    pool, &effects, WorkerScope::ManagedPrincipal,
+                )));
+                timer.retry();
+            }
         }
     }
 }

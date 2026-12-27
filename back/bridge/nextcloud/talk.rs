@@ -1,11 +1,11 @@
-//! Private Talk transport shared by the live inbox and Goal questions.
+//! Talk transport shared by the live inbox and private Goal questions.
 //! Each reader maintains its own cursor, independent of passive history.
 use super::history;
 mod inbox;
 use crate::{
     app::messenger::{
         external_delivery::{self, Anchor, Claim, DeliveryBatch, DeliveryError, Sent},
-        external_ingress::Scope,
+        external_ingress::{RoomKind, Scope},
         remote::{self, Account},
     },
     core::{http::AppState, params::crypto::Encryption},
@@ -67,17 +67,20 @@ async fn proof(
     if transport.is_some_and(|client| !client.matches_binding(scope, &current, fingerprint)) {
         return Err(DENIED);
     }
-    Ok(Sha256::digest(
-        json!([
+    let mut proof = json!([
             current,
             fingerprint,
             anchor.room_id(),
             anchor.sender_id(),
             anchor.remote_id()
-        ])
-        .to_string(),
-    )
-    .into())
+        ]);
+    if matches!(anchor.room_kind(), RoomKind::Group) {
+        if base.is_some() {
+            return Err(DENIED);
+        }
+        proof.as_array_mut().ok_or(DENIED)?.push(json!("group"));
+    }
+    Ok(Sha256::digest(proof.to_string()).into())
 }
 
 fn request(account: &Account, method: Method, path: &str) -> Option<RequestBuilder> {
@@ -105,18 +108,59 @@ async fn data(request: RequestBuilder) -> Option<Value> {
     ocs.get_mut("data").map(Value::take)
 }
 
-fn valid_token(token: &str) -> bool {
-    !token.is_empty()
-        && token.len() <= 512
-        && token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+pub(crate) fn valid_token(token: &str) -> bool {
+    !matches!(token, "" | "." | "..")
+        && !token.trim().is_empty()
+        && !token.contains(['/', '\\'])
+        && token.chars().count() <= 512
+        && !token.chars().any(char::is_control)
 }
 
-async fn peer(account: &Account, token: &str, bot: &str) -> Option<String> {
-    let path = format!("v4/room/{token}");
+pub(crate) fn segment(token: &str) -> String {
+    url::form_urlencoded::byte_serialize(token.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
+}
+
+fn group(room: &Value) -> Option<bool> {
+    match number(&room["type"])? {
+        1 => Some(false),
+        2 | 3 => Some(true),
+        _ => None,
+    }
+}
+
+fn joined(members: &Value, bot: &str, group: bool) -> Option<std::collections::HashSet<String>> {
+    let mut ids = std::collections::HashSet::new();
+    for member in members.as_array()? {
+        if !member["actorType"].is_null() && member["actorType"] != "users" {
+            if group {
+                continue;
+            }
+            return None;
+        }
+        let id = member["actorId"]
+            .as_str()
+            .or_else(|| member["userId"].as_str())?;
+        if !id.is_empty() {
+            ids.insert(id.to_owned());
+        }
+    }
+    if !ids.remove(bot) || (!group && ids.len() != 1) {
+        return None;
+    }
+    Some(ids)
+}
+
+async fn participants(
+    account: &Account,
+    token: &str,
+    bot: &str,
+    expected_group: bool,
+) -> Option<std::collections::HashSet<String>> {
+    let path = format!("v4/room/{}", segment(token));
     let room = data(request(account, Method::GET, &path)?).await?;
-    if room["type"] != 1
+    if group(&room)? != expected_group
         || room["token"] != token
         || room["isArchived"] == true
         || room["actorId"].as_str().is_some_and(|id| id != bot)
@@ -129,27 +173,18 @@ async fn peer(account: &Account, token: &str, bot: &str) -> Option<String> {
         &format!("{path}/participants"),
     )?)
     .await?;
-    let members = members.as_array()?;
-    if members.len() != 2 {
-        return None;
-    }
-    let mut ids = Vec::new();
-    for member in members {
-        if !member["actorType"].is_null() && member["actorType"] != "users" {
-            return None;
-        }
-        ids.push(
-            member["actorId"]
-                .as_str()
-                .or_else(|| member["userId"].as_str())?,
-        );
-    }
-    if !ids.contains(&bot) {
-        return None;
-    }
-    ids.into_iter()
-        .find(|id| *id != bot && !id.is_empty())
-        .map(str::to_owned)
+    joined(&members, bot, expected_group)
+}
+
+#[test]
+fn talk_keeps_the_authorized_audience_and_encodes_the_whole_token() {
+    let members = json!([{"actorId":"local"},{"actorId":"peer"},{"actorId":"other"}]);
+    assert!(joined(&members, "local", false).is_none());
+    assert!(joined(&members, "local", true).unwrap().contains("other"));
+    assert!(joined(&members, "absent", true).is_none());
+    assert!(valid_token(&"é".repeat(512)));
+    assert_eq!(segment("a:b #x"), "a%3Ab%20%23x");
+    assert!(!valid_token("../other"));
 }
 
 async fn checked(
@@ -193,10 +228,11 @@ async fn open(
     let mut tx = state.pool.begin().await?;
     let anchor = checked(&mut tx, state, &account, source, expected, referrer).await?;
     tx.commit().await?;
-    if peer(&account, anchor.room_id(), anchor.bot_id())
-        .await
-        .as_deref()
-        != Some(anchor.sender_id())
+    let group = matches!(anchor.room_kind(), RoomKind::Group);
+    if (group && referrer)
+        || !participants(&account, anchor.room_id(), anchor.bot_id(), group)
+            .await
+            .is_some_and(|members| members.contains(anchor.sender_id()))
     {
         return Err(DENIED);
     }
@@ -239,7 +275,7 @@ async fn send(
     let send = request(
         &account,
         Method::POST,
-        &format!("v1/chat/{}", anchor.room_id()),
+        &format!("v1/chat/{}", segment(anchor.room_id())),
     )
     .ok_or(DENIED)?
     .json(&json!({"message":text,"replyTo":parent}));
@@ -265,7 +301,7 @@ async fn send(
                 && v["token"].as_str().is_none_or(|t| t == anchor.room_id())
         })
         .and_then(|v| number(&v["id"]))
-        .filter(|&id| id > parent)
+        .filter(|&id| id != 0 && id != parent)
     else {
         external_delivery::mark_unknown(&mut tx, scope, &attempt).await?;
         tx.commit().await?;
@@ -315,10 +351,10 @@ pub(crate) async fn replies(
         if id <= after || row["actorType"] != "users" || row["actorId"] != anchor.sender_id() {
             continue;
         }
-        let Some(parent) = number(&row["parent"]["id"]).filter(|&p| p < id) else {
+        let Some(parent) = number(&row["parent"]["id"]).filter(|&p| p != 0 && p != id) else {
             continue;
         };
-        let Some(message) = history::message(row).filter(|m| m.files.is_empty()) else {
+        let Some(message) = history::message(row).filter(|m| !m.text.trim().is_empty()) else {
             continue;
         };
         let Some(observed) = chrono::DateTime::from_timestamp(message.timestamp, 0) else {
@@ -340,7 +376,7 @@ async fn page(
     token: &str,
     after: Option<u64>,
 ) -> Result<Vec<Value>, DeliveryError> {
-    let mut url = request(account, Method::GET, &format!("v1/chat/{token}"))
+    let mut url = request(account, Method::GET, &format!("v1/chat/{}", segment(token)))
         .ok_or(DENIED)?
         .build()
         .map_err(|_| DENIED)?;
@@ -349,7 +385,7 @@ async fn page(
         .append_pair("lookIntoFuture", if after.is_some() { "1" } else { "0" })
         .append_pair("timeout", "0")
         .append_pair("setReadMarker", "0")
-        .append_pair("limit", if after.is_some() { "100" } else { "20" });
+        .append_pair("limit", "200");
     if let Some(after) = after {
         url.url_mut()
             .query_pairs_mut()
@@ -363,7 +399,6 @@ async fn page(
     let body = remote::response_json(response).await.ok_or(DENIED)?;
     let rows = body["ocs"]["data"]
         .as_array()
-        .filter(|r| r.len() <= 100)
         .ok_or(DENIED)?;
     if body["ocs"]["meta"]["status"] == "failure" {
         return Err(DENIED);

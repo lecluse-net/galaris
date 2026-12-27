@@ -37,25 +37,27 @@ pub(in crate::app::conversation) async fn candidates(
     db: &mut sqlx::PgConnection,
     cursor: Option<(DateTime<Utc>, Uuid)>,
 ) -> Result<Vec<Candidate>, InferenceError> {
-    // Push bridges admit their own receipts. Only Telegram needs polling
-    // for new inputs. All channels can resume after contact consent.
+    // Push bridges admit live inputs, marking only temporary congestion for
+    // replay. All channels can resume after contact consent.
     let (created, id) = cursor.unzip();
     sqlx::query_as(
         "SELECT m.created_at,m.id AS source,m.connection_id,m.service_id,c.agent_id,r.id AS round,
                 m.platform,m.status='admitted' AS admitted
          FROM public.messenger_messages m JOIN public.connections c ON c.id=m.connection_id AND c.active
-         JOIN public.messenger_rooms room ON room.id=m.messenger_room_id AND (room.kind='direct' OR (room.kind='group' AND m.platform='one_bot'))
+         JOIN public.messenger_rooms room ON room.id=m.messenger_room_id AND (room.kind='direct' OR (room.kind='group' AND m.platform IN ('one_bot','telegram','matrix','nextcloud_talk')))
          LEFT JOIN public.conversation_round_messages l ON l.message_id=m.id AND l.role='input'
          LEFT JOIN public.conversation_rounds r ON r.id=l.round_id
          WHERE m.direction='inbound' AND m.platform = ANY($3::text[]) AND m.deleted_at IS NULL
-           AND (m.platform <> 'telegram' OR (m.attachments='[]'::jsonb AND NOT EXISTS (
-               SELECT FROM public.messenger_message_files WHERE message_id=m.id)))
            AND ((m.status='received' AND m.metadata->'rust_external_observation'='true'::jsonb
                 AND ((r.id IS NULL AND NOT m.metadata ? 'native_goal_reply'
-                      AND (m.platform='telegram' OR (m.platform='one_bot' AND m.metadata ?| ARRAY['awaiting_one_bot_receipt','one_bot_deferred']
+                      AND (m.platform='telegram'
+                           OR (m.platform IN ('whatsapp','matrix')
+                               AND m.metadata->'rust_deferred_input'='true'::jsonb)
+                           OR (m.platform IN ('one_bot','nextcloud_talk')
+                                AND m.metadata ?| ARRAY['awaiting_one_bot_receipt','awaiting_nextcloud_talk_receipt','one_bot_deferred','rust_deferred_input']
                         AND NOT EXISTS(SELECT FROM messenger_interactions i WHERE i.connection_id=m.connection_id
                           AND i.room_id=room.id::text AND i.user_id=m.user_id AND i.status='PENDING'
-                          AND i.expires_at>clock_timestamp() AND i.metadata ? 'one_bot_delivery')))) OR (r.status='PAUSED' AND r.contact_authorization_pending
+                          AND (i.expires_at IS NULL OR i.expires_at>clock_timestamp()) AND i.metadata ? (m.platform||'_delivery'))))) OR (r.status='PAUSED' AND r.contact_authorization_pending
                   AND EXISTS(SELECT FROM public.permission_decisions p WHERE p.agent_id=c.agent_id
                     AND p.permission_key=r.contact_permission_key AND p.allowed IS NOT NULL AND p.deleted_at IS NULL))))
              OR (m.status='admitted' AND r.status='FROZEN' AND r.attempt_count=0 AND l.sequence=1
@@ -95,9 +97,8 @@ async fn poll(
         let mut tx = pool.begin().await.map_err(storage)?;
         let result = if let (Some(round), true) = (round, admitted) {
             dispatch(&mut tx, store, key, round).await.map(|_| ())
-        } else if round.is_some() || scope.protocol == "one_bot" {
-            // A paused contact must re-enter the admission path. The earlier
-            // message may be older than the ordinary age limit after consent.
+        } else if round.is_some() || scope.protocol != "telegram" {
+            // Recheck the live contact and identity after a pause or deferral.
             admit_observed_text(&mut tx, scope, source)
                 .await
                 .map(|_| ())
@@ -123,17 +124,7 @@ pub(in crate::app::conversation) async fn observe(
     let input = external_ingress::input::lock_input(tx, scope, source)
         .await
         .map_err(ingress)?;
-    if !input.is_direct() {
-        return Err(DENIED);
-    }
-    crate::bridge::telegram::live::admitted_binding(
-        tx,
-        scope,
-        key,
-        input.room_id(),
-        input.sender_id(),
-        input.recipient_id(),
-    )
+    crate::bridge::telegram::live::observed_binding(tx, scope, key, &input)
     .await
     .map_err(|_| DENIED)?;
     admit_observed_text(tx, scope, source)

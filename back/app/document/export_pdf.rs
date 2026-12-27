@@ -21,9 +21,6 @@ use std::future::Future;
 use uuid::Uuid;
 
 const READ: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
-const HTML_CHARS: usize = 12_000_000;
-const HTML_BYTES: usize = 12 * 1024 * 1024;
-const PDF_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Snapshot {
@@ -49,18 +46,17 @@ fn routes_with<F: Future<Output = Result<Vec<u8>, ApiError>> + Send + 'static>(
                 require_profile(&state, &actor, &headers, id).await?;
                 let Json(snapshot) = request.map_err(|_| invalid())?;
                 let body = snapshot.render_request()?;
-                pdf_response(render("render-pdf", body, PDF_BYTES).await)
+                pdf_response(render("render-pdf", body, usize::MAX).await)
             },
         )
-        // A JSON-escaped ASCII code point can take six bytes.
-        .layer(DefaultBodyLimit::max(6 * HTML_CHARS + 1024)),
+        .layer(DefaultBodyLimit::disable()),
     )
 }
 
 impl Snapshot {
     fn render_request(self) -> Result<Value, ApiError> {
         let html = self.html;
-        if html.len() > HTML_BYTES || html.chars().count() > HTML_CHARS || html.trim().is_empty() {
+        if html.trim().is_empty() {
             return Err(invalid());
         }
         let mut body = json!({"first_page_only":false});
@@ -113,14 +109,14 @@ async fn require_profile(
 fn invalid() -> ApiError {
     ApiError::new(
         StatusCode::UNPROCESSABLE_ENTITY,
-        "PDF document is empty or exceeds the size limit",
+        "PDF export requires non-empty HTML",
     )
 }
 
 fn pdf_response(result: Result<Vec<u8>, ApiError>) -> Result<Response, ApiError> {
     let bytes = result
         .ok()
-        .filter(|bytes| bytes.starts_with(b"%PDF-") && bytes.len() <= PDF_BYTES)
+        .filter(|bytes| bytes.starts_with(b"%PDF-"))
         .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "PDF export unavailable"))?;
     Ok((
         [

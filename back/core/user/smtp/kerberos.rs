@@ -1,8 +1,7 @@
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::{Shutdown, TcpStream},
     sync::Arc,
-    time::{Duration, Instant},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -16,9 +15,6 @@ use url::Url;
 
 use super::Security;
 
-const MAX_REPLY: usize = 128 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(8);
-
 type Result<T> = std::result::Result<T, &'static str>;
 
 enum Stream {
@@ -26,12 +22,13 @@ enum Stream {
     Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
 }
 
-impl Stream {
-    fn socket(&self) -> &TcpStream {
-        match self {
-            Self::Plain(socket) => socket,
-            Self::Tls(tls) => &tls.sock,
-        }
+// The asynchronous caller owns this handle throughout the blocking exchange.
+// A dropped request interrupts both plain and TLS reads and writes.
+struct RelayGuard(TcpStream);
+
+impl Drop for RelayGuard {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(Shutdown::Both);
     }
 }
 
@@ -61,32 +58,9 @@ impl Write for Stream {
 
 struct Session {
     io: BufReader<Stream>,
-    deadline: Instant,
-}
-
-fn remaining(deadline: Instant) -> Result<Duration> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|time| !time.is_zero())
-        .ok_or("SMTP timed out")
 }
 
 impl Session {
-    fn connect(host: &str, port: u16, deadline: Instant) -> Result<Self> {
-        for address in (host, port)
-            .to_socket_addrs()
-            .map_err(|_| "SMTP relay could not be resolved")?
-        {
-            if let Ok(socket) = TcpStream::connect_timeout(&address, remaining(deadline)?) {
-                return Ok(Self {
-                    io: BufReader::new(Stream::Plain(socket)),
-                    deadline,
-                });
-            }
-        }
-        Err("SMTP connection failed")
-    }
-
     fn upgrade(self, host: &str) -> Result<Self> {
         let Stream::Plain(socket) = self.io.into_inner() else {
             return Err("SMTP TLS already in use");
@@ -107,17 +81,10 @@ impl Session {
             .map_err(|_| "SMTP TLS initialization failed")?;
         Ok(Self {
             io: BufReader::new(Stream::Tls(Box::new(StreamOwned::new(connection, socket)))),
-            deadline: self.deadline,
         })
     }
 
     fn send(&mut self, data: &[u8]) -> Result<()> {
-        let socket = self.io.get_ref().socket();
-        let timeout = Some(remaining(self.deadline)?);
-        socket
-            .set_read_timeout(timeout)
-            .and_then(|_| socket.set_write_timeout(timeout))
-            .map_err(|_| "SMTP socket timeout setup failed")?;
         self.io
             .get_mut()
             .write_all(data)
@@ -125,15 +92,9 @@ impl Session {
             .map_err(|_| "SMTP write failed")
     }
 
-    fn line(&mut self, limit: usize) -> Result<Vec<u8>> {
+    fn line(&mut self) -> Result<Vec<u8>> {
         let mut line = Vec::new();
         loop {
-            let socket = self.io.get_ref().socket();
-            let timeout = Some(remaining(self.deadline)?);
-            socket
-                .set_read_timeout(timeout)
-                .and_then(|_| socket.set_write_timeout(timeout))
-                .map_err(|_| "SMTP socket timeout setup failed")?;
             let available = self
                 .io
                 .fill_buf()
@@ -143,9 +104,8 @@ impl Session {
             }
             let end = available.iter().position(|byte| *byte == b'\n');
             let size = end.map_or(available.len(), |pos| pos + 1);
-            if size > limit - line.len() {
-                return Err("SMTP reply exceeds its size limit");
-            }
+            line.try_reserve(size)
+                .map_err(|_| "SMTP response allocation failed")?;
             line.extend_from_slice(&available[..size]);
             self.io.consume(size);
             if end.is_some() {
@@ -157,10 +117,8 @@ impl Session {
     fn reply(&mut self) -> Result<(u16, Vec<Vec<u8>>)> {
         let mut lines = Vec::new();
         let mut code = None;
-        let mut remaining = MAX_REPLY;
-        for _ in 0..64 {
-            let line = self.line(remaining)?;
-            remaining -= line.len();
+        loop {
+            let line = self.line()?;
             let line = line.strip_suffix(b"\r\n").ok_or("Invalid SMTP reply")?;
             let [a, b, c, rest @ ..] = line else {
                 return Err("Invalid SMTP reply");
@@ -185,7 +143,6 @@ impl Session {
                 _ => return Err("Invalid SMTP reply separator"),
             }
         }
-        Err("Too many SMTP reply lines")
     }
 
     fn command(&mut self, command: &str) -> Result<(u16, Vec<Vec<u8>>)> {
@@ -229,7 +186,7 @@ fn authenticate(session: &mut Session, host: &str) -> Result<()> {
         .map_err(|_| "Could not initialize SMTP Kerberos authentication")?
         .ok_or("Missing initial SMTP Kerberos token")?;
     let mut reply = session.command(&format!("AUTH GSSAPI {}", STANDARD.encode(&*initial)))?;
-    for _ in 0..8 {
+    loop {
         let (code, lines) = reply;
         if code != 334 || lines.len() != 1 {
             return Err("SMTP Kerberos challenge was not accepted");
@@ -273,19 +230,42 @@ fn authenticate(session: &mut Session, host: &str) -> Result<()> {
             .unwrap_or_default();
         reply = session.command(&response)?;
     }
-    Err("Too many SMTP Kerberos challenges")
 }
 
-pub(super) fn submit(
+pub(super) async fn submit(
     url: &Url,
+    security: Security,
+    sender: &str,
+    recipient: &str,
+    message: String,
+) -> Result<()> {
+    let host = url.host_str().ok_or("Invalid SMTP host")?.to_owned();
+    let port = url.port().ok_or("Missing SMTP port")?;
+    let socket = tokio::net::TcpStream::connect((host.as_str(), port))
+        .await
+        .map_err(|_| "SMTP connection failed")?
+        .into_std()
+        .map_err(|_| "SMTP socket setup failed")?;
+    socket.set_nonblocking(false).map_err(|_| "SMTP socket setup failed")?;
+    let _guard = RelayGuard(socket.try_clone().map_err(|_| "SMTP socket setup failed")?);
+    let sender = sender.to_owned();
+    let recipient = recipient.to_owned();
+    tokio::task::spawn_blocking(move || {
+        exchange(socket, &host, security, &sender, &recipient, message.as_bytes())
+    })
+    .await
+    .map_err(|_| "SMTP submission worker failed")?
+}
+
+fn exchange(
+    socket: TcpStream,
+    host: &str,
     security: Security,
     sender: &str,
     recipient: &str,
     message: &[u8],
 ) -> Result<()> {
-    let host = url.host_str().ok_or("Invalid SMTP host")?;
-    let port = url.port().ok_or("Missing SMTP port")?;
-    let mut session = Session::connect(host, port, Instant::now() + TIMEOUT)?;
+    let mut session = Session { io: BufReader::new(Stream::Plain(socket)) };
     if matches!(security, Security::Tls) {
         session = session.upgrade(host)?;
     }
@@ -344,4 +324,35 @@ pub(super) fn submit(
     session.expect(".", &[250], "SMTP relay did not confirm delivery")?;
     let _ = session.send(b"QUIT\r\n");
     Ok(())
+}
+
+#[tokio::test]
+async fn cancellation_interrupts_a_blocking_relay_read_after_a_long_greeting() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+        time::{Duration, timeout},
+    };
+
+    let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = Url::parse(&format!("smtp://{}/", relay.local_addr().unwrap())).unwrap();
+    let caller = tokio::spawn(async move {
+        submit(
+            &url, Security::None, "from@example.invalid", "to@example.invalid",
+            "synthetic body".into(),
+        ).await
+    });
+    let (mut peer, _) = timeout(Duration::from_secs(5), relay.accept()).await.unwrap().unwrap();
+    let greeting = format!("220-{}\r\n", "a".repeat(480)).repeat(300);
+    peer.write_all(greeting.as_bytes()).await.unwrap();
+    peer.write_all(b"220 Ready\r\n").await.unwrap();
+    let mut hello = [0; b"EHLO localhost\r\n".len()];
+    timeout(Duration::from_secs(5), peer.read_exact(&mut hello)).await.unwrap().unwrap();
+    assert_eq!(&hello, b"EHLO localhost\r\n");
+    // Never reply to EHLO. The async request owns the shutdown handle,
+    // even while the blocking worker is inside the socket read.
+    caller.abort();
+    assert!(caller.await.is_err_and(|e| e.is_cancelled()));
+    let mut byte = [0];
+    assert_eq!(timeout(Duration::from_secs(5), peer.read(&mut byte)).await.unwrap().unwrap(), 0);
 }

@@ -8,12 +8,10 @@ use axum::extract::{
     rejection::PathRejection,
 };
 
-const MAX_SEGMENT: usize = 2_000_000;
-
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route(
         "/api/chat/rooms/{room_id}/dictation",
-        post(transcribe).layer(DefaultBodyLimit::max(MAX_SEGMENT + 64 * 1024)),
+        post(transcribe).layer(DefaultBodyLimit::disable()),
     )
 }
 
@@ -104,7 +102,7 @@ impl Segment {
         let mut language = None;
         while let Some(mut field) = form.next_field().await.map_err(multipart)? {
             match field.name() {
-                Some("audio") if audio.is_none() && field.file_name().is_some() => {
+                Some("audio") => {
                     let mime = field
                         .content_type()
                         .unwrap_or_default()
@@ -113,17 +111,18 @@ impl Segment {
                         .unwrap_or_default()
                         .trim()
                         .to_ascii_lowercase();
-                    if !matches!(mime.as_str(), "audio/webm" | "audio/ogg" | "audio/mp4") {
-                        return Err(ApiError::new(
-                            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                            "Unsupported dictation audio type.",
-                        ));
-                    }
+                    let mime = if mime.is_empty() || mime == "application/octet-stream" {
+                        field
+                            .file_name()
+                            .and_then(|name| mime_guess::from_path(name).first_raw())
+                            .unwrap_or_default()
+                            .to_owned()
+                    } else {
+                        mime
+                    };
                     let mut bytes = Vec::new();
                     while let Some(chunk) = field.chunk().await.map_err(multipart)? {
-                        if bytes.len() + chunk.len() > MAX_SEGMENT {
-                            return Err(too_large());
-                        }
+                        bytes.try_reserve(chunk.len()).map_err(|_| too_large())?;
                         bytes.extend_from_slice(&chunk);
                     }
                     if bytes.is_empty() {
@@ -134,15 +133,12 @@ impl Segment {
                     }
                     audio = Some((mime, bytes));
                 }
-                Some("language") if language.is_none() && field.file_name().is_none() => {
+                Some("language") => {
                     let raw = field.bytes().await.map_err(multipart)?;
                     let value = std::str::from_utf8(&raw).map_err(|_| invalid())?;
-                    if value.chars().count() > 10 || value.chars().any(char::is_control) {
-                        return Err(invalid());
-                    }
-                    language = Some(value.to_owned());
+                    language = Some(value.trim().to_owned());
                 }
-                _ => return Err(invalid()),
+                _ => continue,
             }
         }
         let (mime, bytes) = audio.ok_or_else(invalid)?;

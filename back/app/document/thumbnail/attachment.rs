@@ -2,7 +2,6 @@ use super::*;
 use std::{
     collections::HashSet,
     sync::{LazyLock, Mutex},
-    time::Duration,
 };
 use tokio::io::AsyncReadExt;
 
@@ -13,14 +12,13 @@ pub(super) struct Options {
     cached_only: bool,
 }
 
-// A full queue is retried by the next poll. Duplicate polls never retain
-// extra descriptors, credentials or background tasks.
+// Duplicate polls must not retain extra descriptors or background tasks.
 static PENDING: LazyLock<Mutex<HashSet<(Uuid, Uuid)>>> = LazyLock::new(Mutex::default);
 struct Pending(Uuid, Uuid);
 impl Pending {
     fn reserve(document: Uuid, attachment: Uuid) -> Option<Self> {
         let mut pending = PENDING.lock().ok()?;
-        if pending.len() >= 32 || !pending.insert((document, attachment)) {
+        if !pending.insert((document, attachment)) {
             return None;
         }
         Some(Self(document, attachment))
@@ -48,13 +46,18 @@ struct Identity {
 pub(in crate::app::document) fn raster(file: impl std::io::Read + std::io::Seek) -> Option<Vec<u8>> {
     use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, imageops::FilterType};
     use std::io::{BufReader, Cursor};
-    let mut decoder = ImageReader::new(BufReader::new(file))
+    let mut reader = ImageReader::new(BufReader::new(file))
         .with_guessed_format()
-        .ok()?
-        .into_decoder()
         .ok()?;
+    let mut limits = image::Limits::no_limits();
+    limits.max_alloc = Some(crate::core::allocation_capacity() as u64);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 40_000_000 {
+    if width == 0
+        || height == 0
+        || decoder.total_bytes() > crate::core::allocation_capacity() as u64
+    {
         return None;
     }
     let orientation = decoder.orientation().ok()?;
@@ -110,9 +113,6 @@ impl Reader {
         let media = source.media.split(';').next()?.trim().to_ascii_lowercase();
         let name = source.name.to_ascii_lowercase();
         if let Some((_, extension @ ("docx" | "ods"))) = name.rsplit_once('.') {
-            if source.size > 16 * 1024 * 1024 {
-                return None;
-            }
             let mut bytes = Vec::new();
             file.take(source.size + 1).read_to_end(&mut bytes).await.ok()?;
             if bytes.len() as u64 != source.size {
@@ -161,9 +161,6 @@ impl Reader {
             && !file_response::source_code(&name, &media)
             && !name.ends_with(".svg")
         {
-            if source.size > 512 * 1024 * 1024 {
-                return None;
-            }
             let file = file.into_std().await;
             return tokio::task::spawn_blocking(move || raster(file))
                 .await
@@ -198,12 +195,7 @@ impl Reader {
         if current != source || cache::read(&cache::root(), key).await.is_some() {
             return Ok(());
         }
-        let Ok(Some(image)) = tokio::time::timeout(
-            Duration::from_secs(130),
-            self.render(&source, file, url.as_deref()),
-        )
-        .await
-        else {
+        let Some(image) = self.render(&source, file, url.as_deref()).await else {
             return Ok(());
         };
         let (mut tx, current, _) = self.attachment(id).await?;
@@ -245,7 +237,7 @@ pub(super) async fn read(
         || source.name.to_ascii_lowercase().ends_with(".url")
     {
         let mut bytes = Vec::new();
-        if file.take(16_000).read_to_end(&mut bytes).await.is_ok() {
+        if file.take(source.size).read_to_end(&mut bytes).await.is_ok() {
             url = dream::thumbnail_url(&bytes);
         }
     }
@@ -273,7 +265,11 @@ pub(super) async fn read(
 fn thumbnail_polling_coalesces_only_same_parent_and_attachment() {
     let doc = Uuid::new_v4();
     let file = Uuid::new_v4();
+    let pending = (0..35)
+        .map(|_| Pending::reserve(doc, Uuid::new_v4()).unwrap())
+        .collect::<Vec<_>>();
     let first = Pending::reserve(doc, file).unwrap();
+    assert_eq!(pending.len(), 35);
     assert!(Pending::reserve(doc, file).is_none());
     assert!(Pending::reserve(Uuid::new_v4(), file).is_some());
     drop(first);

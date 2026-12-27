@@ -2,7 +2,7 @@
 //! database write locks. The caller rechecks grants and the selected row
 //! before publishing a probe or applying a change.
 
-use std::{collections::HashSet, time::Duration};
+use std::collections::HashSet;
 
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -90,9 +90,16 @@ fn unavailable() -> ApiError {
 pub(super) fn normalized(value: &str) -> Result<String, ApiError> {
     let value = value.trim().trim_end_matches('/');
     let absolute = || invalid("Harness base_url must be an absolute http:// or https:// URL.");
-    let parsed = Url::parse(value).map_err(|_| absolute())?;
+    // A literal backslash in a path is data. In the authority, parsers may
+    // disagree on where the destination ends, so never send credentials there.
+    let (scheme, rest) = value.split_once("://").ok_or_else(absolute)?;
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    if authority.contains('\\') || authority.is_empty() || value.contains('\0') {
+        return Err(absolute());
+    }
+    let value = format!("{scheme}://{authority}{}", path.replace('\\', "%5C"));
+    let parsed = Url::parse(&value).map_err(|_| absolute())?;
     if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host()
-        || !value.contains("://") || value.contains('\\') || value.chars().count() > 2000
     {
         return Err(absolute());
     }
@@ -101,7 +108,7 @@ pub(super) fn normalized(value: &str) -> Result<String, ApiError> {
     {
         return Err(invalid("Harness base_url cannot contain credentials, a query, or a fragment."));
     }
-    Ok(value.to_string())
+    Ok(value)
 }
 
 fn clean(value: Option<String>) -> Option<String> {
@@ -115,7 +122,7 @@ fn credential(
     current: Option<&Stored>,
 ) -> Result<Option<String>, ApiError> {
     if let Some(token) = clean(supplied) {
-        if token.chars().count() > 20_000 || token.chars().any(char::is_control) {
+        if axum::http::HeaderValue::from_bytes(format!("Bearer {token}").as_bytes()).is_err() {
             return Err(invalid("Invalid Harness token."));
         }
         return Ok(Some(token));
@@ -137,19 +144,18 @@ async fn discover(base_url: &str, token: Option<&str>) -> Result<Vec<String>, Ap
     let transport = provider_transport().map_err(|_| unavailable())?;
     let client = transport.inner().ok_or_else(unavailable)?;
     let mut request = client.get(format!("{base_url}/models"))
-        .header("Accept", "application/json").timeout(Duration::from_secs(30));
+        .header("Accept", "application/json");
     if let Some(value) = token {
         request = request.bearer_auth(value);
     }
-    let mut response = request.send().await.map_err(|_| unavailable())?;
+    let mut response = crate::core::http::control_request(request, 30)
+        .send().await.map_err(|_| unavailable())?;
     if !response.status().is_success() {
         return Err(unavailable());
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-        if body.len() + chunk.len() > 4 * 1024 * 1024 {
-            return Err(unavailable());
-        }
+        body.try_reserve(chunk.len()).map_err(|_| unavailable())?;
         body.extend_from_slice(&chunk);
     }
     let payload: Value = serde_json::from_slice(&body).map_err(|_| unavailable())?;
@@ -158,8 +164,8 @@ async fn discover(base_url: &str, token: Option<&str>) -> Result<Vec<String>, Ap
     let mut models = Vec::new();
     for id in records.iter().filter_map(|row| row["id"].as_str()).map(str::trim) {
         if !id.is_empty() && seen.insert(id) {
-            if id.chars().count() > 500 || token.is_some_and(|secret| id.contains(secret)) {
-                return Err(unavailable());
+            if id.contains('\0') || token.is_some_and(|secret| id.contains(secret)) {
+                continue;
             }
             models.push(id.to_owned());
         }
@@ -218,11 +224,18 @@ impl Edit {
             return Err(invalid("Invalid Harness configuration."));
         }
         let name = self.name.trim().to_owned();
-        if name.is_empty() || name.chars().count() > 200 {
+        if name.is_empty() || name.chars().count() > 200 || name.contains('\0') {
             return Err(invalid("Invalid Harness name."));
         }
         let base_url = normalized(self.base_url.as_deref().ok_or_else(|| invalid("An OpenAI Messages Harness requires a base URL."))?)?;
         let streams = self.settings.streams_ai_messages.unwrap_or(true);
+        // A probe never persists an endpoint. Only a save is constrained
+        // by the varchar columns in the Harness catalogue.
+        if base_url.chars().count() > 2000 {
+            return Err(invalid(
+                "The stored Harness URL cannot exceed 2000 characters.",
+            ));
+        }
         let mut model = clean(self.model);
         let supplied = clean(self.token);
         let changed = current.is_none_or(|row| {
@@ -240,12 +253,30 @@ impl Edit {
             }
             db.commit().await?;
             let token = credential(state, &base_url, supplied, current)?;
-            let models = discover(&base_url, token.as_deref()).await?;
-            match &model {
-                Some(selected) if !models.contains(selected) => return Err(invalid("The Harness does not expose this model.")),
-                None if models.len() > 1 => return Err(invalid("The Harness exposes multiple models; select one explicitly.")),
-                None => model = models.into_iter().next(),
-                _ => {}
+            // An explicitly selected endpoint can serve a model without
+            // implementing discovery or listing every accessible deployment.
+            if model.is_none() {
+                let models = discover(&base_url, token.as_deref()).await?;
+                if models.len() > 1 {
+                    return Err(invalid(
+                        "The Harness exposes multiple models; select one explicitly.",
+                    ));
+                }
+                model = models.into_iter().next();
+            }
+            if let Some(selected) = &model {
+                if selected.chars().count() > 500 {
+                    return Err(invalid(
+                        "The stored model identifier cannot exceed 500 characters.",
+                    ));
+                }
+                if selected.contains('\0')
+                    || token
+                        .as_deref()
+                        .is_some_and(|secret| selected.contains(secret))
+                {
+                    return Err(invalid("Invalid model identifier."));
+                }
             }
             if let Some(secret) = token {
                 sealed = Some(state.encryption.as_ref().ok_or_else(ApiError::internal)?.encrypt(&secret));

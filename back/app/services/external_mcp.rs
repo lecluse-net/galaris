@@ -275,16 +275,29 @@ pub(crate) async fn accounts(
     key: &Encryption,
     kind: Kind,
 ) -> Result<Vec<Account>, sqlx::Error> {
+    selectable_accounts(tx, agent, key, kind, false).await
+}
+
+// Only the connected tools accept an explicit account selector. A bare,
+// qualified MCP name still has to resolve to a single account on its own.
+async fn selectable_accounts(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    key: &Encryption,
+    kind: Kind,
+    explicit: bool,
+) -> Result<Vec<Account>, sqlx::Error> {
     let rows = sqlx::query_as::<_, AccountRow>(
         "SELECT a.user_id,a.authorization_version,s.code,s.id,c.id,s.mcp_config,s.calendar_config
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
          JOIN public.agents a ON c.agent_id=a.id
          WHERE c.agent_id=$1 AND c.active AND s.can_disable AND s.mcp_config->>'type' IN ('http','sse')
-           AND NOT EXISTS (SELECT FROM public.connections other WHERE other.agent_id=c.agent_id
-                AND other.service_id=s.id AND other.active AND other.id<>c.id)
-         ORDER BY s.id LIMIT 16 FOR SHARE OF s,c",
+           AND ($2 OR NOT EXISTS (SELECT FROM public.connections other WHERE other.agent_id=c.agent_id
+                AND other.service_id=s.id AND other.active AND other.id<>c.id))
+         ORDER BY s.id,c.id FOR SHARE OF s,c",
     )
     .bind(agent)
+    .bind(explicit)
     .fetch_all(&mut **tx)
     .await?;
     load_accounts(tx, agent, key, kind, rows).await
@@ -317,10 +330,6 @@ async fn load_accounts(
         .map(|(_, _, _, service, connection, ..)| (*connection, *service))
         .collect::<Vec<_>>();
     let mut policies = capabilities::external_policies_many(tx, &pairs, kind).await?;
-    // An oversized rule set cannot become an unconfigured account by truncation.
-    rows.retain(|(_, _, _, _, connection, ..)| {
-        policies.get(connection).is_none_or(|rules| rules.len() <= 1024)
-    });
     let requested = rows
         .iter()
         .map(|(_, _, code, _, id, _, calendar)| (*id, code.as_str(), calendar.as_ref()))

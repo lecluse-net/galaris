@@ -17,7 +17,6 @@ pub(super) const WORKER: &str = "native-claude-deep";
 pub(super) const RESUME_WORKER: &str = "native-claude-deep-resume";
 const WORKERS: &[&str] = &[WORKER, RESUME_WORKER];
 const WORKER_INTERVAL: Duration = Duration::from_secs(1);
-const MAX_ACTIVE: usize = 16;
 
 /// Keep the Deep lease binding and manual inference reservation in the input transaction.
 pub(crate) async fn enqueue_claude_deep(
@@ -110,14 +109,8 @@ async fn run_queue(
                     clock.retry();
                     tracing::warn!(%error, "Could not renew queued Deep Claude leases");
                 }
-                if active.len() == MAX_ACTIVE {
-                    continue;
-                }
                 match store.pending_scheduled_workers(WORKERS).await {
                     Ok(pending) => for (id, worker) in pending {
-                        if active.len() == MAX_ACTIVE {
-                            break;
-                        }
                         if scheduled.values().any(|scheduled| *scheduled == id) {
                             continue;
                         }

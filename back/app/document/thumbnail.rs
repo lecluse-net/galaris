@@ -44,7 +44,7 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/documents/{document_id}/thumbnail",
             post(document)
                 .get(current_thumbnail)
-                .layer(DefaultBodyLimit::max(72_001_024)),
+                .layer(DefaultBodyLimit::disable()),
         )
         .route(
             "/api/documents/{document_id}/attachments/{attachment_id}/thumbnail",
@@ -212,7 +212,6 @@ impl Reader {
         if !snapshot.matches(&row)
             || hash != row.content_hash
             || bytes.is_empty()
-            || bytes.len() > 5 * 1024 * 1024
         {
             return Ok(empty());
         }
@@ -292,7 +291,6 @@ async fn document(
     if snapshot.revision < 1
         || snapshot.lock_version < 1
         || snapshot.html.is_empty()
-        || snapshot.html.chars().count() > 12_000_000
         || context.agent_id.is_some_and(|agent| agent < 1)
     {
         return Err(invalid());

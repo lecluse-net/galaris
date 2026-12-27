@@ -5,10 +5,8 @@ use serde_json::json;
 use tokio::{
     io::AsyncReadExt,
     sync::Semaphore,
-    time::{Duration, timeout},
 };
 
-const MAX_RASTER: usize = 5 * 1024 * 1024;
 static RENDERERS: Semaphore = Semaphore::const_new(2);
 
 enum Format {
@@ -54,16 +52,10 @@ fn format(name: &str, media: &str) -> Format {
 }
 
 async fn local(source: ManagedDownload) -> Option<Vec<u8>> {
-    timeout(
-        Duration::from_secs(20),
-        downloads::thumbnail::render(source),
-    )
-    .await
-    .ok()
-    .flatten()
+    downloads::thumbnail::render(source).await
 }
 
-pub(crate) async fn render_thumbnail(source: ManagedDownload) -> Option<Vec<u8>> {
+pub(crate) async fn render_thumbnail(mut source: ManagedDownload) -> Option<Vec<u8>> {
     use crate::app::browser::render_browser;
     let media = source
         .media_type
@@ -71,21 +63,21 @@ pub(crate) async fn render_thumbnail(source: ManagedDownload) -> Option<Vec<u8>>
         .next()?
         .trim()
         .to_ascii_lowercase();
+    if let Ok(Some(pdf)) = crate::app::file_share::pdf::preview_office(&mut source).await {
+        return local(pdf).await;
+    }
     let target = format(&source.name, &media);
-    let limit = match target {
-        Format::Local => return local(source).await,
-        Format::Model => 32_000_000,
-        Format::Svg => MAX_RASTER,
-        Format::Html => 12 * 1024 * 1024,
-    };
-    if source.size == 0 || source.size > limit as u64 {
+    if matches!(target, Format::Local) {
+        return local(source).await;
+    }
+    if source.size == 0 {
         return None;
     }
     let _slot = RENDERERS.acquire().await.ok()?;
-    let mut data = Vec::with_capacity(source.size as usize);
+    let mut data = Vec::new();
     source
         .file
-        .take(source.size + 1)
+        .take(source.size.saturating_add(1))
         .read_to_end(&mut data)
         .await
         .ok()?;
@@ -99,7 +91,7 @@ pub(crate) async fn render_thumbnail(source: ManagedDownload) -> Option<Vec<u8>>
             let pdf = render_browser(
                 "render-pdf",
                 json!({"html":html,"first_page_only":true}),
-                16 * 1024 * 1024,
+                usize::MAX,
             )
             .await
             .ok()?;
@@ -120,7 +112,7 @@ pub(crate) async fn render_thumbnail(source: ManagedDownload) -> Option<Vec<u8>>
                     json!({"data":STANDARD.encode(data)}),
                 )
             };
-            let png = render_browser(operation, parameters, MAX_RASTER)
+            let png = render_browser(operation, parameters, usize::MAX)
                 .await
                 .ok()?;
             (png, "capture.png", "image/png")

@@ -9,7 +9,6 @@ use url::Url;
 
 use super::inbound::{self, BotIdentity, Incoming, Policy, Update};
 
-const MAX_REPLY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_UPDATES: usize = 100;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,10 +82,8 @@ impl BotApi {
         if id.is_empty()
             || !id.bytes().all(|byte| byte.is_ascii_digit())
             || secret.is_empty()
-            || token.len() > 256
-            || !secret
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            || secret.chars().any(char::is_control)
+            || secret.contains(['/', '\\', '?', '#'])
         {
             return Err(Error::Configuration);
         }
@@ -152,12 +149,12 @@ impl BotApi {
         if let Some(message_id) = reply_id {
             request["reply_parameters"] = json!({"message_id": message_id});
         }
-        for attempt in 0..3 {
+        loop {
             // A retry is only safe if Telegram explicitly rejected the last
             // request due to rate limiting. Recheck authority before each try.
             journal.check().await?;
             match self.call::<SentMessage>("sendMessage", &request).await {
-                Err(Error::RateLimited(delay)) if attempt < 2 => tokio::time::sleep(delay).await,
+                Err(Error::RateLimited(delay)) => tokio::time::sleep(delay).await,
                 Err(Error::Transport | Error::BadResponse | Error::ReplyTooLarge) => {
                     // The Bot API has no idempotency key and may already have
                     // applied the send. Do not retry on unknown delivery.
@@ -180,7 +177,6 @@ impl BotApi {
                 }
             }
         }
-        unreachable!("final retry returns the upstream outcome")
     }
 
     async fn updates<J: Authority>(
@@ -196,10 +192,7 @@ impl BotApi {
         let updates: Vec<Update> = self
             .retry(journal, "getUpdates", request)
             .await?;
-        if updates.len() > MAX_UPDATES
-            || updates
-                .iter()
-                .any(|update| update.update_id < 0 || update.update_id == i64::MAX)
+        if updates.iter().any(|update| update.update_id < 0 || update.update_id == i64::MAX)
         {
             return Err(Error::BadResponse);
         }
@@ -214,17 +207,18 @@ impl BotApi {
         operation: &str,
         request: Value,
     ) -> Result<T, Error> {
-        for attempt in 0..3 {
+        let mut transport_errors = 0;
+        loop {
             journal.check().await?;
             match self.call(operation, &request).await {
-                Err(Error::Transport) if attempt < 2 => {
-                    tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                Err(Error::Transport) if transport_errors < 2 => {
+                    tokio::time::sleep(Duration::from_secs(1 << transport_errors)).await;
+                    transport_errors += 1;
                 }
-                Err(Error::RateLimited(delay)) if attempt < 2 => tokio::time::sleep(delay).await,
+                Err(Error::RateLimited(delay)) => tokio::time::sleep(delay).await,
                 result => return result,
             }
         }
-        unreachable!("final retry returns the upstream outcome")
     }
 
     async fn call<T: DeserializeOwned>(
@@ -254,17 +248,10 @@ impl BotApi {
         if !(status.is_success() || status == StatusCode::TOO_MANY_REQUESTS) {
             return Err(Error::Rejected);
         }
-        if response
-            .content_length()
-            .is_some_and(|size| size > MAX_REPLY_BYTES as u64)
-        {
-            return Err(Error::ReplyTooLarge);
-        }
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
-            if chunk.len() > MAX_REPLY_BYTES - body.len() {
-                return Err(Error::ReplyTooLarge);
-            }
+            body.try_reserve(chunk.len())
+                .map_err(|_| Error::ReplyTooLarge)?;
             body.extend_from_slice(&chunk);
         }
         let envelope = serde_json::from_slice::<Envelope<T>>(&body);
@@ -278,7 +265,7 @@ impl BotApi {
                 .and_then(|reply| reply.parameters)
                 .and_then(|parameters| parameters.retry_after);
             return Err(Error::RateLimited(Duration::from_secs(
-                delay.unwrap_or(1).clamp(1, 60),
+                delay.unwrap_or(1),
             )));
         }
         let envelope = envelope.map_err(|_| Error::BadResponse)?;
@@ -340,7 +327,8 @@ pub(crate) async fn poll_once<J: Journal>(
     if updates.iter().any(Update::has_album) {
         let pending = updates.first().map(|first| first.update_id);
         let mut seen: BTreeSet<_> = updates.iter().map(|update| update.update_id).collect();
-        for _ in 0..3 {
+        // The provider cannot add a further update to a full getUpdates page.
+        while updates.len() < MAX_UPDATES {
             tokio::time::sleep(Duration::from_millis(350)).await;
             let following = api.updates(journal, pending, 0).await?;
             let count = updates.len();
@@ -408,14 +396,10 @@ fn media_endpoint(root: &Url, path: &str) -> Option<Url> {
         return None;
     }
     let mut endpoint = root.clone();
-    let account = root.path_segments()?.next_back()?;
-    endpoint
-        .path_segments_mut()
-        .ok()?
-        .pop()
-        .push("file")
-        .push(account)
-        .extend(path.split('/'));
+    // The bot token has already been encoded as one path segment.
+    let (parent, account) = root.path().rsplit_once('/')?;
+    endpoint.set_path(&format!("{parent}/file/{account}"));
+    endpoint.path_segments_mut().ok()?.extend(path.split('/'));
     Some(endpoint)
 }
 

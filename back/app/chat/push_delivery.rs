@@ -17,7 +17,6 @@ use crate::{
 };
 
 type Tx<'a> = Transaction<'a, Postgres>;
-const MAX_ATTEMPTS: i32 = 8;
 const BATCH_SIZE: i64 = 20;
 static SOCKETS: OnceLock<SocketIo> = OnceLock::new();
 const READY: &str = "(status='pending' AND available_at<=statement_timestamp())
@@ -115,29 +114,25 @@ pub(super) async fn claim(db: &mut Tx<'_>) -> Result<Vec<Claim>, sqlx::Error> {
         "WITH ready AS (
            SELECT id FROM public.chat_push_deliveries
            WHERE {READY}
-           ORDER BY available_at,created_at,id LIMIT $2 FOR UPDATE SKIP LOCKED
+           ORDER BY available_at,created_at,id LIMIT $1 FOR UPDATE SKIP LOCKED
          ), claimed AS (
            UPDATE public.chat_push_deliveries d
-           SET status=CASE WHEN d.attempts<$1 THEN 'sending' ELSE 'failed' END,
-               attempts=CASE WHEN d.attempts<$1 THEN d.attempts+1 ELSE d.attempts END,
-               locked_at=CASE WHEN d.attempts<$1 THEN statement_timestamp() ELSE NULL END,
-               last_error=CASE WHEN d.attempts<$1 THEN d.last_error ELSE 'Web Push attempt limit reached' END
+           SET status='sending',locked_at=statement_timestamp(),
+               attempts=least(d.attempts::bigint+1,2147483647)::integer
            FROM ready WHERE d.id=ready.id RETURNING d.id,d.attempts,d.locked_at,d.status
          ) SELECT id,attempts,locked_at FROM claimed WHERE status='sending'",
     ))
-    .bind(MAX_ATTEMPTS)
     .bind(BATCH_SIZE)
     .fetch_all(&mut **db)
     .await
 }
 
 /// No provider attempt took place. An unavailable or concurrently replaced
-/// signer must not consume the device's network retry allowance.
+/// signer must not be counted as a delivery attempt.
 pub(super) async fn defer_identity(db: &mut Tx<'_>, claim: &Claim) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE public.chat_push_deliveries SET status='pending',locked_at=NULL,attempts=attempts-1,
            available_at=statement_timestamp()+interval '2 seconds'
-         WHERE id=$1 AND status='sending' AND attempts=$2 AND locked_at=$3
-           AND locked_at>statement_timestamp()-interval '5 minutes'")
+         WHERE id=$1 AND status='sending' AND attempts=$2 AND locked_at=$3")
         .bind(claim.id).bind(claim.attempts).bind(claim.locked_at).execute(&mut **db).await?;
     Ok(())
 }
@@ -207,19 +202,18 @@ pub(super) async fn finish(
         Outcome::Gone => ("cancelled", Some("Web Push device is gone"), 0),
         Outcome::Unknown => ("failed", Some("Web Push delivery outcome unknown"), 0),
         Outcome::TooLarge | Outcome::Rejected => ("failed", Some("Web Push rejected"), 0),
-        Outcome::Retryable if claim.attempts < MAX_ATTEMPTS => (
+        Outcome::Retryable => (
             "pending",
             Some("Web Push delivery temporarily unavailable"),
-            2_i32.pow(claim.attempts.clamp(1, MAX_ATTEMPTS) as u32),
+            // Keep the existing retry cadence even after the eighth attempt.
+            2_i32.pow(claim.attempts.clamp(1, 8) as u32),
         ),
-        Outcome::Retryable => ("failed", Some("Web Push attempt limit reached"), 0),
     };
     let device: Option<(Uuid, i32)> = sqlx::query_as(
         "UPDATE public.chat_push_deliveries SET status=$4,locked_at=NULL,last_error=$5,
            available_at=CASE WHEN $4='pending' THEN statement_timestamp()+make_interval(secs=>$6::integer) ELSE available_at END,
            delivered_at=CASE WHEN $4='sent' THEN statement_timestamp() ELSE delivered_at END
          WHERE id=$1 AND status='sending' AND attempts=$2 AND locked_at=$3
-           AND locked_at>statement_timestamp()-interval '5 minutes'
          RETURNING subscription_id,user_id",
     )
     .bind(claim.id).bind(claim.attempts).bind(claim.locked_at)

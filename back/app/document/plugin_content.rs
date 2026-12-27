@@ -38,14 +38,35 @@ async fn resolve(tx: &mut Tx<'_>, code: &str) -> Result<i32, ApiError> {
 }
 
 fn validate(bytes: &[u8]) -> Result<(), ApiError> {
-    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let capacity = crate::core::allocation_capacity();
+    let mut decoder =
+        png::Decoder::new_with_limits(std::io::Cursor::new(bytes), png::Limits { bytes: capacity });
+    // The source is kept unchanged. Metadata need not be inflated to
+    // validate the pixel data and the final PNG chunk.
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
     let mut reader = decoder.read_info().map_err(|_| invalid())?;
     let info = reader.info();
-    if info.width > 2048 || info.height > 2048 || info.animation_control.is_some() {
-        return Err(invalid());
+    let frames = match &info.animation_control {
+        None => 1,
+        Some(animation) => animation
+            .num_frames
+            .checked_add(u32::from(info.frame_control.is_none()))
+            .ok_or_else(invalid)?,
+    };
+    let stride = reader
+        .output_line_size(info.width)
+        .filter(|&size| size <= capacity)
+        .ok_or_else(invalid)?;
+    let mut row = Vec::new();
+    row.try_reserve_exact(stride).map_err(|_| invalid())?;
+    row.resize(stride, 0);
+    for frame in 0..frames {
+        if frame > 0 {
+            reader.next_frame_info().map_err(|_| invalid())?;
+        }
+        while reader.read_row(&mut row).map_err(|_| invalid())?.is_some() {}
     }
-    let mut frame = vec![0; reader.output_buffer_size().ok_or_else(invalid)?];
-    reader.next_frame(&mut frame).map_err(|_| invalid())?;
     reader.finish().map_err(|_| invalid())?;
     Ok(())
 }
@@ -54,8 +75,7 @@ impl Upload {
     async fn stage(tx: &mut Tx<'_>, user: i32, bytes: Vec<u8>) -> Result<Self, ApiError> {
         let quota = super::text_edit::source_limit(
             stored_value_in(&mut **tx, "MEMORY_RESOURCE_MAX_BYTES").await?,
-        )
-        .min(8 * 1024 * 1024);
+        );
         if bytes.len() > quota {
             return Err(invalid());
         }
@@ -201,4 +221,27 @@ pub(super) async fn revise(
     }
     record(tx, id, user, agent, "document.update").await?;
     Ok(upload)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn png_validation_reads_wide_rows_and_all_frames_including_a_default_image() {
+        for separate in [false, true] {
+            let mut input = Vec::new();
+            {
+                let mut encoder = png::Encoder::new(&mut input, 2049, 1);
+                encoder.set_animated(2, 0).unwrap();
+                encoder.set_sep_def_img(separate).unwrap();
+                let mut writer = encoder.write_header().unwrap();
+                for index in 0..(2 + u8::from(separate)) {
+                    writer.write_image_data(&vec![index; 2049]).unwrap();
+                }
+                writer.finish().unwrap();
+            }
+            assert!(super::validate(&input).is_ok());
+            input.truncate(input.len() / 2);
+            assert!(super::validate(&input).is_err());
+        }
+    }
 }

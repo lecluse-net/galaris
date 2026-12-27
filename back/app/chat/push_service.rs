@@ -24,14 +24,10 @@ pub(super) async fn identity(pool: &PgPool, encryption: &Encryption) -> Option<w
             .await
             .map(Some)
     };
-    match tokio::time::timeout(std::time::Duration::from_secs(2), load).await {
-        Ok(Ok(identity)) => identity,
-        Ok(Err(error)) => {
+    match load.await {
+        Ok(identity) => identity,
+        Err(error) => {
             tracing::warn!(%error, "Web Push identity unavailable");
-            None
-        }
-        Err(_) => {
-            tracing::warn!("Web Push identity lookup timed out");
             None
         }
     }
@@ -58,11 +54,10 @@ pub(super) fn endpoint(value: &str) -> Option<&str> {
 /// JavaScript publishes milliseconds since the epoch, including a possible fraction.
 pub(super) fn expiration(milliseconds: f64) -> Option<DateTime<Utc>> {
     // Keep the supported UTC range and reject overflow.
-    if !milliseconds.is_finite() || !(0.0..253_402_300_800_000.0).contains(&milliseconds) {
+    if !milliseconds.is_finite() || milliseconds < 0.0 {
         return None;
     }
     DateTime::from_timestamp_micros((milliseconds * 1000.0).round_ties_even() as i64)
-        .filter(|value| value.timestamp() < 253_402_300_800)
 }
 
 fn endpoint_hash(endpoint: &str) -> String {

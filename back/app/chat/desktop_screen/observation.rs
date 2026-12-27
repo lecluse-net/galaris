@@ -28,7 +28,6 @@ impl Observation {
             .ok_or_else(denied)?;
         match command {
             Command::Watch { key } => {
-                if self.tabs.len() >= 16 { return Err(denied()); }
                 let mut tx = state.pool.begin().await?;
                 check_grant(&mut tx, actor).await?;
                 session::register(&mut tx, actor, tab, session::Open::Observation).await?;
@@ -42,7 +41,9 @@ impl Observation {
                 }
             }
             Command::Capture { request, jpeg, .. } => {
-                if !self.tabs.contains_key(&tab) || jpeg.len() > 500_000 { return Err(denied()); }
+                if !self.tabs.contains_key(&tab) {
+                    return Err(denied());
+                }
                 let data = STANDARD.decode(jpeg).map_err(|_| denied())?;
                 let mut headers = HeaderMap::new();
                 headers.insert(header::CONTENT_TYPE, axum::http::HeaderValue::from_static("image/jpeg"));

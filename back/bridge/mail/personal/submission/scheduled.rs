@@ -30,7 +30,8 @@ pub(super) async fn schedule(
     mail: Message, message: String, when: DateTime<Utc>,
 ) -> Result<Json<Value>, ApiError> {
     let (draft, revision) = reservation.draft.ok_or_else(invalid)?;
-    if when <= Utc::now() { return Err(invalid()); }
+    // A timestamp can pass while the authenticated request is in flight.
+    // The usual worker claims overdue drafts after rechecking permissions.
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
     let agent = match owner { accounts::Owner::Agent(id) => Some(id), _ => None };
     let (sender, recipients, bytes) = mail.into_human_submission(&message);

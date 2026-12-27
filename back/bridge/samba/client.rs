@@ -5,18 +5,19 @@ use crate::bridge::file_locator::{Entry, decode};
 use axum::http::StatusCode;
 use chrono::NaiveDateTime;
 use sha2::{Digest, Sha256};
-use std::{process::Stdio, time::Duration};
-use tokio::{io::AsyncReadExt, process::Command, sync::Semaphore, time::timeout};
+use std::process::Stdio;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Command,
+};
 use unicode_normalization::UnicodeNormalization;
-use url::Url;
+use url::{Host, Url};
 
 type Result<T> = std::result::Result<T, StatusCode>;
 const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
 const UNAVAILABLE: StatusCode = StatusCode::NOT_FOUND;
 const FAILED: StatusCode = StatusCode::BAD_GATEWAY;
 const CHANGED: StatusCode = StatusCode::CONFLICT;
-const LIMIT: u64 = 8 * 1024 * 1024;
-static SLOTS: Semaphore = Semaphore::const_new(6);
 
 pub(crate) struct Client {
     host: String,
@@ -32,7 +33,7 @@ fn path(encoded: &str) -> Result<String> {
     if text.is_empty() && decoded.is_empty() {
         return Ok(String::new());
     }
-    if text.len() > 4096 || text.split('/').count() > 64 || !text.split('/').all(segment) {
+    if !text.split('/').all(segment) {
         return Err(INVALID);
     }
     Ok(text.nfc().collect())
@@ -43,7 +44,6 @@ fn segment(value: &str) -> bool {
     // we never invoke a shell. Never allow these in interpolated components.
     !value.is_empty()
         && !value.ends_with(['.', ' '])
-        && !value.starts_with(' ')
         && !value
             .chars()
             .any(|c| c.is_control() || r#":*?"<>|;\/"#.contains(c))
@@ -123,7 +123,7 @@ fn metadata(text: &str, logical: &str) -> Result<Entry> {
     ))
 }
 
-fn listing(text: &str, parent: &str) -> Result<Vec<Entry>> {
+fn listing(text: &str, parent: &str, for_removal: bool) -> Result<Vec<Entry>> {
     static ROW: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^  (.+?) +([A-Z]+) +([0-9]+) +([A-Z][a-z]{2} [A-Z][a-z]{2} +[0-9]+ [0-9:]+ [0-9]{4})$").unwrap()
     });
@@ -134,10 +134,15 @@ fn listing(text: &str, parent: &str) -> Result<Vec<Entry>> {
         }
         let row = ROW.captures(line).ok_or(FAILED)?;
         let name = &row[1];
-        if !matches!(name, "." | "..") && (!segment(name) || row[2].contains('L')) {
-            return Err(UNAVAILABLE);
-        }
         if matches!(name, "." | "..") {
+            continue;
+        }
+        if !segment(name) || row[2].contains('L') {
+            // An inaccessible sibling must not hide the rest of the folder.
+            // Removal, however, requires a complete safe inventory up front.
+            if for_removal {
+                return Err(UNAVAILABLE);
+            }
             continue;
         }
         let logical = if parent.is_empty() {
@@ -152,12 +157,45 @@ fn listing(text: &str, parent: &str) -> Result<Vec<Entry>> {
             timestamp(&row[4]),
             None,
         ));
-        if entries.len() > 10000 {
-            return Err(StatusCode::PAYLOAD_TOO_LARGE);
-        }
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
+}
+
+// Read command output to EOF, or exactly the requested file range. A digest
+// uses the same range checks without retaining the file bytes in memory.
+async fn collect_output(
+    output: &mut (impl AsyncRead + Unpin),
+    mut remaining: Option<u64>,
+    hash: bool,
+) -> Result<Vec<u8>> {
+    let mut result = Vec::new();
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    while remaining != Some(0) {
+        let size = remaining.map_or(buffer.len(), |left| left.min(buffer.len() as u64) as usize);
+        let n = output.read(&mut buffer[..size]).await.map_err(|_| FAILED)?;
+        if n == 0 {
+            if remaining.is_some() {
+                return Err(CHANGED);
+            }
+            break;
+        }
+        if hash {
+            digest.update(&buffer[..n]);
+        } else {
+            result
+                .try_reserve(n)
+                .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+            result.extend_from_slice(&buffer[..n]);
+        }
+        remaining = remaining.map(|left| left - n as u64);
+    }
+    Ok(if hash {
+        digest.finalize().to_vec()
+    } else {
+        result
+    })
 }
 
 impl Client {
@@ -169,13 +207,7 @@ impl Client {
         while let Some((path, node)) = pending.pop() {
             if node.directory {
                 let listing_text = self.execute(share, &format!("ls \"{path}\\*\"")).await?;
-                for child in listing(&listing_text, &node.path)? {
-                    if entries.len() + pending.len() >= 9999
-                        || child.path.split('/').count() > 64
-                        || child.path.len() > 4096
-                    {
-                        return Err(INVALID);
-                    }
+                for child in listing(&listing_text, &node.path, true)? {
                     let (child_share, child_path) = self.remote(&child.path)?;
                     if child_share != share
                         || child_path.rsplit_once('\\').map(|p| p.0) != Some(path.as_str())
@@ -212,27 +244,29 @@ impl Client {
     ) -> Option<Self> {
         if login.is_empty()
             || password.is_empty()
-            || login
-                .chars()
-                .chain(password.chars())
-                .chain(base.chars())
-                .any(char::is_control)
+            || login.contains(['\0', '\r', '\n'])
+            || password.contains(['\0', '\r', '\n'])
+            || base.chars().any(char::is_control)
             || base.contains('\\')
         {
             return None;
         }
         let url = Url::parse(base).ok()?;
-        let host = url.host_str()?;
+        // A non-special URL scheme retains escaped Unicode host labels.
+        // Resolve them as a host, keeping the authority separate from paths.
+        let host = match Host::parse(url.host_str()?).ok()? {
+            Host::Domain(name) => name,
+            Host::Ipv4(address) => address.to_string(),
+            Host::Ipv6(address) => address.to_string(),
+        };
         if url.scheme() != "smb"
             || !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
             || url.fragment().is_some()
             || url.port() == Some(0)
+            || host.is_empty()
             || host.starts_with('-')
-            || !host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
         {
             return None;
         }
@@ -247,7 +281,7 @@ impl Client {
             credentials.push_str(&format!("domain = {domain}\n"));
         }
         Some(Self {
-            host: host.to_owned(),
+            host,
             port: url.port().unwrap_or(445),
             root,
             credentials,
@@ -317,39 +351,24 @@ impl Client {
     }
 
     async fn run(&self, mut command: Command) -> Result<String> {
-        timeout(Duration::from_secs(30), async {
-            let _slot = SLOTS.acquire().await.map_err(|_| FAILED)?;
-            let mut child = command.spawn().map_err(|_| FAILED)?;
-            let mut bytes = Vec::new();
-            child
-                .stdout
-                .take()
-                .ok_or(FAILED)?
-                .take(LIMIT + 1)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|_| FAILED)?;
-            if bytes.len() as u64 > LIMIT {
-                return Err(StatusCode::PAYLOAD_TOO_LARGE);
-            }
-            let ok = child.wait().await.map_err(|_| FAILED)?.success();
-            let text = String::from_utf8(bytes).map_err(|_| FAILED)?;
-            if !ok || text.lines().any(|l| l.starts_with("NT_STATUS_")) {
-                return Err(if text.contains("OBJECT_NAME_COLLISION") {
-                    CHANGED
-                } else if text.contains("NOT_FOUND")
-                    || text.contains("ACCESS_DENIED")
-                    || text.contains("NO_SUCH_FILE")
-                {
-                    UNAVAILABLE
-                } else {
-                    FAILED
-                });
-            }
-            Ok(text)
-        })
-        .await
-        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+        let mut child = command.spawn().map_err(|_| FAILED)?;
+        let mut output = child.stdout.take().ok_or(FAILED)?;
+        let bytes = collect_output(&mut output, None, false).await?;
+        let ok = child.wait().await.map_err(|_| FAILED)?.success();
+        let text = String::from_utf8(bytes).map_err(|_| FAILED)?;
+        if !ok || text.lines().any(|l| l.starts_with("NT_STATUS_")) {
+            return Err(if text.contains("OBJECT_NAME_COLLISION") {
+                CHANGED
+            } else if text.contains("NOT_FOUND")
+                || text.contains("ACCESS_DENIED")
+                || text.contains("NO_SUCH_FILE")
+            {
+                UNAVAILABLE
+            } else {
+                FAILED
+            });
+        }
+        Ok(text)
     }
 
     async fn shares(&self) -> Result<Vec<Entry>> {
@@ -412,7 +431,7 @@ impl Client {
         } else {
             format!("ls \"{remote}\\*\"")
         };
-        listing(&self.execute(&share, &command).await?, &logical)
+        listing(&self.execute(&share, &command).await?, &logical, false)
     }
 
     async fn transfer(
@@ -432,10 +451,7 @@ impl Client {
         if before.directory || offset > before.size || length > before.size - offset {
             return Err(StatusCode::RANGE_NOT_SATISFIABLE);
         }
-        let mut result = Vec::new();
-        let mut digest = Sha256::new();
-        {
-            let _slot = SLOTS.acquire().await.map_err(|_| FAILED)?;
+        let result = {
             let mut child = self
                 .command(&share, &format!("get \"{remote}\" -"))?
                 .spawn()
@@ -449,23 +465,9 @@ impl Client {
             {
                 return Err(CHANGED);
             }
-            let mut remaining = length;
-            let mut buffer = vec![0u8; 65536];
-            while remaining > 0 {
-                let size = remaining.min(buffer.len() as u64) as usize;
-                let n = output.read(&mut buffer[..size]).await.map_err(|_| FAILED)?;
-                if n == 0 {
-                    return Err(CHANGED);
-                }
-                if hash {
-                    digest.update(&buffer[..n])
-                } else {
-                    result.extend_from_slice(&buffer[..n]);
-                }
-                remaining -= n as u64;
-            }
+            let result = collect_output(&mut output, Some(length), hash).await?;
             if length + offset == before.size {
-                if output.read(&mut buffer).await.map_err(|_| FAILED)? != 0
+                if output.read(&mut [0u8]).await.map_err(|_| FAILED)? != 0
                     || !child.wait().await.map_err(|_| FAILED)?.success()
                 {
                     return Err(CHANGED);
@@ -473,7 +475,8 @@ impl Client {
             } else {
                 let _ = child.kill().await;
             }
-        }
+            result
+        };
         let after = self
             .browse(encoded, false)
             .await?
@@ -482,38 +485,22 @@ impl Client {
         if before.etag != after.etag || before.size != after.size {
             return Err(CHANGED);
         }
-        Ok(if hash {
-            digest.finalize().to_vec()
-        } else {
-            result
-        })
+        Ok(result)
     }
 
     pub(crate) async fn read(&self, encoded: &str, offset: u64, length: u64) -> Result<Vec<u8>> {
-        if length > 64 * 1024 * 1024 {
-            return Err(StatusCode::PAYLOAD_TOO_LARGE);
-        }
-        timeout(
-            Duration::from_secs(120),
-            self.transfer(encoded, offset, length, false),
-        )
-        .await
-        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+        self.transfer(encoded, offset, length, false).await
     }
 
     pub(crate) async fn checksum(&self, encoded: &str) -> Option<String> {
         let source = self.browse(encoded, false).await.ok()?.pop()?;
-        if source.directory || source.size > 512 * 1024 * 1024 {
+        if source.directory {
             return None;
         }
-        timeout(
-            Duration::from_secs(120),
-            self.transfer(encoded, 0, source.size, true),
-        )
-        .await
-        .ok()?
-        .ok()
-        .map(hex::encode)
+        self.transfer(encoded, 0, source.size, true)
+            .await
+            .ok()
+            .map(hex::encode)
     }
 
     #[cfg(target_os = "linux")]
@@ -594,12 +581,7 @@ impl Client {
             );
             format!("rename \"{remote}\" \"{to}\"")
         } else if source.directory {
-            return timeout(
-                Duration::from_secs(120),
-                self.remove_tree(&share, &remote, current),
-            )
-            .await
-            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?;
+            return self.remove_tree(&share, &remote, current).await;
         } else {
             format!("del \"{remote}\"")
         };
@@ -614,6 +596,68 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formatted_paths_and_browsable_siblings_survive_without_widening_removal() {
+        let component = format!("{}/", "é".repeat(34));
+        let nested = format!("{} résumé.txt", component.repeat(65));
+        assert!(nested.len() > 4096);
+        assert_eq!(path(&nested).unwrap(), nested);
+        assert_eq!(path("%20notes").unwrap(), " notes");
+        let login = |base| Client::new(base, "user".into(), "fixture".into(), true);
+        assert_eq!(login("smb://[::1]:1445/share").unwrap().host, "::1");
+        assert_eq!(
+            login("smb://bücher.example/share").unwrap().host,
+            "xn--bcher-kva.example"
+        );
+        assert!(login("smb://bad%2fother/share").is_none());
+        assert!(login("smb://-option/share").is_none());
+        let mut rows = String::new();
+        for index in 0..10_001 {
+            rows.push_str(&format!(
+                "  item-{index:05}   A   1  Mon May  4 05:00:00 2026\n"
+            ));
+        }
+        rows.push_str("  link   DL   0  Mon May  4 05:00:00 2026\n");
+        rows.push_str("  bad;command   A   1  Mon May  4 05:00:00 2026\n");
+        let visible = listing(&rows, "folder", false).unwrap();
+        assert_eq!(visible.len(), 10_001);
+        assert_eq!(visible.last().unwrap().path, "folder/item-10000");
+        assert!(matches!(listing(&rows, "folder", true), Err(UNAVAILABLE)));
+    }
+
+    #[tokio::test]
+    async fn output_and_byte_ranges_reach_the_requested_end_and_detect_short_reads() {
+        let mut output = tokio::io::repeat(7).take(8 * 1024 * 1024 + 1);
+        assert_eq!(
+            collect_output(&mut output, None, false)
+                .await
+                .unwrap()
+                .len(),
+            8 * 1024 * 1024 + 1
+        );
+        let length = 64 * 1024 * 1024 + 1;
+        let bytes = collect_output(&mut tokio::io::repeat(5), Some(length), false)
+            .await
+            .unwrap();
+        assert_eq!(bytes.len() as u64, length);
+        assert_eq!(bytes.last(), Some(&5));
+        drop(bytes);
+        let digest = collect_output(&mut tokio::io::repeat(0), Some(512 * 1024 * 1024 + 1), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            hex::encode(digest),
+            "7c40fe5ce847740d0f0d0cdde3949d6585804cdec3ae61a15b923165699c8137"
+        );
+        for hash in [true, false] {
+            assert_eq!(
+                collect_output(&mut tokio::io::empty(), Some(1), hash).await,
+                Err(CHANGED)
+            );
+        }
+    }
+
     #[test]
     fn nested_paths_stay_under_the_selected_share_and_cannot_change_commands() {
         let client = Client::new(
@@ -670,7 +714,7 @@ mod tests {
         assert_eq!(info.modified.as_deref(), Some("2026-05-04T05:00:00+00:00"));
         assert!(metadata(&data.replace("(20)", "(420)"), "link").is_err());
         assert!(metadata("NT_STATUS_OBJECT_NAME_NOT_FOUND", "missing").is_err());
-        let listing=listing("  .    D    0  Mon May  4 05:00:00 2026\n  Test folder   D    0  Mon May  4 05:00:00 2026\n  File name.txt   A   17  Mon May  4 05:00:00 2026\n","Demo").unwrap();
+        let listing=listing("  .    D    0  Mon May  4 05:00:00 2026\n  Test folder   D    0  Mon May  4 05:00:00 2026\n  File name.txt   A   17  Mon May  4 05:00:00 2026\n","Demo",false).unwrap();
         assert_eq!(listing.len(), 2);
         assert_eq!(listing[0].path, "Demo/File name.txt");
         assert!(listing[1].directory);

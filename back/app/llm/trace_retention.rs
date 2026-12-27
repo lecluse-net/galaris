@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::{PgConnection, PgPool};
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
@@ -21,13 +21,12 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => return,
-            result = timeout(Duration::from_secs(30), run(&pool)) => match result {
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => tracing::warn!(
+            result = run(&pool) => match result {
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
                     sqlstate = error.as_database_error().and_then(|e| e.code()).as_deref().unwrap_or("unavailable"),
                     "LLM trace retention failed"
                 ),
-                Err(_) => tracing::warn!("LLM trace retention timed out"),
             }
         }
         // Keep disk maintenance off the claim loop and out of the SQL trace
@@ -35,10 +34,9 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => return,
-            result = timeout(Duration::from_secs(30), super::store::files::prune_orphans(&pool)) => match result {
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => tracing::warn!(%error, "Could not reclaim expired execution files"),
-                Err(_) => tracing::warn!("Execution file retention timed out"),
+            result = super::store::files::prune_orphans(&pool) => match result {
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "Could not reclaim expired execution files"),
             }
         }
     }
@@ -55,9 +53,6 @@ pub(super) async fn cutoff(db: &mut PgConnection) -> Result<DateTime<Utc>, sqlx:
 
 async fn run(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL statement_timeout = '30s'")
-        .execute(&mut *tx)
-        .await?;
     let before = cutoff(&mut tx).await?;
     let archived = prune(&mut tx, before).await?;
     tx.commit().await?;

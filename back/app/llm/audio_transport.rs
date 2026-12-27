@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use url::Url;
@@ -9,9 +7,6 @@ use crate::{
     app::harness::contracts::{InferenceError, Usage, UsageQuality},
     bridge,
 };
-
-pub(super) const AUDIO_DEADLINE: Duration = Duration::from_secs(120);
-const MAX_TRANSCRIPT: usize = 1_000_000;
 
 pub(super) fn primary_language(raw: &str) -> String {
     raw.trim()
@@ -124,18 +119,15 @@ impl TranscriptionDriver {
                 ));
             }
         };
-        let endpoint = provider_resources::safe_endpoint(base)
+        // Hugging Face audio resolves a live model on its own pinned origins.
+        // The configured chat URL neither receives this token nor gates audio.
+        let endpoint =
+            provider_resources::safe_endpoint(if matches!(protocol, Protocol::HuggingFace) {
+                bridge::huggingface::PROVIDER_PROFILE.base_url
+            } else {
+                base
+            })
             .map_err(|_| InferenceError::Unavailable("Invalid transcription endpoint."))?;
-        if matches!(protocol, Protocol::HuggingFace)
-            && (endpoint.scheme() != "https"
-                || endpoint.host_str() != Some("router.huggingface.co")
-                || endpoint.port().is_some()
-                || endpoint.path().trim_end_matches('/') != "/v1")
-        {
-            return Err(InferenceError::Unavailable(
-                "Invalid Hugging Face transcription endpoint.",
-            ));
-        }
         Ok(Self {
             endpoint,
             model: model.to_owned(),
@@ -196,7 +188,7 @@ impl TranscriptionDriver {
                 Wire::Multipart
             }
         };
-        let mut request = client.post(endpoint).timeout(AUDIO_DEADLINE);
+        let mut request = client.post(endpoint);
         if !self.credential.is_empty() {
             request = if matches!(wire, Wire::ElevenLabs) {
                 request.header("xi-api-key", &self.credential)
@@ -254,7 +246,7 @@ impl TranscriptionDriver {
                 .get(key)?
                 .to_str()
                 .ok()
-                .filter(|id| id.len() <= 300 && !id.is_empty())
+                .filter(|id| id.chars().count() <= 300 && !id.is_empty())
                 .map(str::to_owned)
         });
         let value = provider_resources::read_json(response)
@@ -263,7 +255,6 @@ impl TranscriptionDriver {
         let text = value["text"]
             .as_str()
             .map(str::trim)
-            .filter(|text| text.len() <= MAX_TRANSCRIPT)
             .ok_or(InferenceError::InvalidOutput(
                 "The transcription provider returned no usable transcript.",
             ))?
@@ -389,6 +380,20 @@ mod tests {
         assert_eq!(silent.request_id.as_deref(), Some("receipt"));
         assert!(driver().run_segment(input("malformed")).await.is_err());
         service.abort();
+    }
+
+    #[test]
+    fn huggingface_transcription_ignores_the_saved_chat_origin() {
+        let driver = TranscriptionDriver::new(
+            "https://proxy.invalid:9443/custom/v1",
+            "openai_compatible",
+            Some("huggingface"),
+            "org/fixture",
+            "synthetic-only".into(),
+        )
+        .unwrap();
+        assert!(matches!(driver.protocol, Protocol::HuggingFace));
+        assert_eq!(driver.endpoint.as_str(), "https://router.huggingface.co/v1");
     }
 
     #[tokio::test]

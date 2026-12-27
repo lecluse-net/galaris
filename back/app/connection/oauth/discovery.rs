@@ -170,7 +170,7 @@ fn client(
 ) -> Result<Value, ApiError> {
     if !data["client_id"]
         .as_str()
-        .is_some_and(|v| (1..=2048).contains(&v.len()))
+        .is_some_and(|v| !v.is_empty())
     {
         return Err(invalid());
     }
@@ -509,16 +509,15 @@ pub(in crate::app::connection) async fn start(
             let expires = values["expires_in"]
                 .as_i64()
                 .filter(|v| *v > 0)
-                .ok_or_else(invalid)?
-                .min(600);
+                .ok_or_else(invalid)?;
             let interval = values["interval"].as_u64().unwrap_or(5);
-            if !(1..=600).contains(&interval)
+            if interval == 0
                 || !values["device_code"]
                     .as_str()
-                    .is_some_and(|s| (1..=8192).contains(&s.len()))
+                    .is_some_and(|s| !s.is_empty())
                 || !values["user_code"]
                     .as_str()
-                    .is_some_and(|s| (1..=128).contains(&s.len()))
+                    .is_some_and(|s| !s.is_empty())
             {
                 return Err(invalid());
             }

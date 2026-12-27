@@ -10,13 +10,11 @@ use uuid::Uuid;
 use super::{Actor, PROFILE_COLUMNS, Profile, WebAccount, account_language, profile};
 use crate::core::http::{ApiError, AppState, localized};
 
-const MAX_BYTES: usize = 5_000_000;
-
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/auth/avatars/{key}", get(avatar))
         .route("/api/auth/me/avatar", post(upload).delete(remove))
-        .layer(DefaultBodyLimit::max(MAX_BYTES + 16 * 1024))
+        .layer(DefaultBodyLimit::disable())
 }
 
 fn detect(bytes: &[u8]) -> Option<&'static str> {
@@ -33,33 +31,13 @@ fn detect(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn too_large(headers: &HeaderMap) -> ApiError {
-    ApiError::new(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        localized(
-            headers,
-            [
-                "The avatar must not exceed 5 MB",
-                "L’avatar ne doit pas dépasser 5 Mo",
-                "头像大小不得超过 5 MB",
-            ],
-        ),
-    )
-}
-
 async fn upload(
     State(state): State<AppState>,
     WebAccount(actor, headers): WebAccount,
     body: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<Profile>, ApiError> {
     let malformed = || ApiError::body_validation("file", "missing", "Field required");
-    let parse_error = |error: axum::extract::multipart::MultipartError| {
-        if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            too_large(&headers)
-        } else {
-            malformed()
-        }
-    };
+    let parse_error = |_| malformed();
     let mut body = body.map_err(|_| malformed())?;
     let mut upload = None;
     while let Some(mut part) = body.next_field().await.map_err(parse_error)? {
@@ -70,9 +48,9 @@ async fn upload(
         let declared = part.content_type().map(str::to_owned);
         let mut bytes = Vec::new();
         while let Some(chunk) = part.chunk().await.map_err(parse_error)? {
-            if chunk.len() > MAX_BYTES - bytes.len() {
-                return Err(too_large(&headers));
-            }
+            bytes
+                .try_reserve(chunk.len())
+                .map_err(|_| ApiError::internal())?;
             bytes.extend_from_slice(&chunk);
         }
         upload = Some((bytes, declared));

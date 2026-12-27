@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{InvalidIndex, MAX_INDEX_BYTES, SIGNATURE_BYTES, VerifiedIndex};
+use super::{InvalidIndex, VerifiedIndex};
 
 #[derive(Debug)]
 pub(in crate::app::plugin) enum CacheError {
@@ -76,8 +76,7 @@ impl CatalogueCache {
             return Err(io::Error::other("Invalid catalogue cache file").into());
         }
         let mut envelope = Vec::new();
-        file.take(u64::try_from(SIGNATURE_BYTES + MAX_INDEX_BYTES + 1).expect("bounded size"))
-            .read_to_end(&mut envelope)?;
+        (&file).read_to_end(&mut envelope)?;
         VerifiedIndex::read(&envelope, &self.key).map(Some).map_err(CacheError::Invalid)
     }
 

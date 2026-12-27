@@ -42,8 +42,6 @@ use super::{
 
 const KEEPALIVE: Duration = Duration::from_secs(30);
 const SSE: &str = "text/event-stream";
-const MAX_COUNT_REPLY: usize = 16 * 1024;
-const COUNT_TIMEOUT: Duration = Duration::from_secs(30);
 const CALL_PRIORITY: i32 = 2;
 
 use crate::app::llm::chat_proxy::anthropic;
@@ -510,11 +508,7 @@ async fn count_tokens(
         }
         let mut content = Vec::new();
         while let Some(bytes) = reply.chunk().await.map_err(|_| failed())? {
-            if content.len().saturating_add(bytes.len()) > MAX_COUNT_REPLY {
-                return Err(InferenceError::Protocol(
-                    "The Claude token count reply is too large.",
-                ));
-            }
+            content.try_reserve(bytes.len()).map_err(|_| failed())?;
             content.extend_from_slice(&bytes);
         }
         let result: Value = serde_json::from_slice(&content).map_err(|_| failed())?;
@@ -522,7 +516,7 @@ async fn count_tokens(
     };
     let input_tokens = tokio::select! {
         _ = state.shutdown.cancelled() => return Err(InferenceError::Cancelled.into()),
-        result = tokio::time::timeout(COUNT_TIMEOUT, count) => result.map_err(|_| InferenceError::Deadline)??,
+        result = count => result?,
     };
     Ok(Json(json!({"input_tokens": input_tokens})))
 }

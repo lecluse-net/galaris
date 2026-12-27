@@ -1,7 +1,7 @@
-use std::{fmt::Write, time::Duration};
+use std::fmt::Write;
 
 use sqlx::PgPool;
-use tokio::{fs, time::timeout};
+use tokio::fs;
 
 // Restrict to other client sessions of the same role and database. Never fetch SQL text.
 const ACTIVITY: &str = "
@@ -24,16 +24,15 @@ fn field(data: &str, name: &str) -> Option<u64> {
 }
 
 pub(super) async fn append(out: &mut String, pool: &PgPool) {
-    // Limit the extra work even when the pool is under pressure.
     let query = sqlx::query_as::<_, (i64, i64, i64, i64)>(ACTIVITY).fetch_one(pool);
     let (activity, cpu, memory, io) = tokio::join!(
-        timeout(Duration::from_millis(750), query),
+        query,
         fs::read_to_string("/sys/fs/cgroup/cpu.stat"),
         fs::read_to_string("/sys/fs/cgroup/memory.current"),
         fs::read_to_string("/proc/self/io"),
     );
     let mut values = Vec::new();
-    if let Ok(Ok((active, slow, blocked, idle))) = activity {
+    if let Ok((active, slow, blocked, idle)) = activity {
         values.extend([
             ("db_activity_available", 1.0, "gauge"),
             ("db_active", active as f64, "gauge"),

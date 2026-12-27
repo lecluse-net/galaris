@@ -197,12 +197,6 @@ async fn catalogue(
     } else {
         driver.trim_matches(' ').to_ascii_lowercase()
     };
-    if !matches!(
-        driver.as_str(),
-        "internal" | "claude_embedded" | "openai_messages"
-    ) {
-        return Err(ApiError::internal());
-    }
     let expected=sqlx::query_scalar::<_,i64>("SELECT count(*) FROM public.connections c JOIN public.services s ON s.id=c.service_id
        WHERE c.agent_id=$1 AND c.active AND s.mcp_config IS NOT NULL AND s.mcp_config<>'null'::jsonb")
         .bind(id).fetch_one(&mut *tx).await? as usize;

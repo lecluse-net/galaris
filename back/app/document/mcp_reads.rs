@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
+mod pixel_diff;
 pub(super) type Tx<'a> = Transaction<'a, Postgres>;
 pub(super) const DENIED: InferenceError = InferenceError::Forbidden;
 const INVALID: InferenceError =
@@ -27,20 +28,26 @@ pub(crate) fn schema(op: DocumentRead) -> Value {
         DocumentRead::Chart => return super::chart::schema(),
         DocumentRead::Sharing => {
             schema["properties"] = json!({"document_id":{"type":"string"},"kind":{"enum":["agent","user","team",null]},
-                "search":{"type":"string","default":""},"limit":{"type":"integer","minimum":1,"maximum":500,"default":50},
+                "search":{"type":"string","default":""},"limit":{"type":"integer","minimum":1,"default":50},
                 "offset":{"type":"integer","minimum":0,"default":0}});
         }
         DocumentRead::List => {
             schema["properties"]["offset"] = json!({"type":"integer","minimum":0,"default":0});
             schema["properties"]["limit"] =
-                json!({"type":"integer","minimum":1,"maximum":50,"default":20});
+                json!({"type":"integer","minimum":1,"default":20});
         }
         DocumentRead::Compare => {
             schema["required"] = json!(["document_id", "before_revision", "after_revision"]);
             for key in ["before_revision", "after_revision"] {
                 schema["properties"][key] = json!({"type":"integer","minimum":1});
             }
-            schema["properties"]["region"] = json!({"type":"null"});
+            schema["properties"]["region"] = json!({
+                "type":["object","null"],"required":["x","y","width","height"],
+                "additionalProperties":false,"properties":{
+                    "x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},
+                    "width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}
+                }
+            });
         }
     }
     schema
@@ -149,7 +156,7 @@ impl Permit {
         let id = document_id(args.get("document_id").ok_or(DENIED)?)?;
         let sql = format!("{} SELECT id FROM access WHERE allowed AND
             (NOT $5 OR (owner_agent_id IS NOT NULL AND (owner_agent_id=$3 OR (NOT read_only AND agent_write))))",
-            access_query());
+            access_query(self.op != DocumentRead::Sharing));
         sqlx::query_scalar::<_, Uuid>(&sql)
             .bind(id).bind(self.user).bind(self.agent).bind(&self.scope)
             .bind(self.op == DocumentRead::Sharing)
@@ -183,7 +190,7 @@ impl Permit {
         }
         let id = document_id(&input["document_id"])?;
         let uri = format!("document://{id}");
-        let access = access_query();
+        let access = access_query(self.op != DocumentRead::Sharing);
         let value = match self.op {
             DocumentRead::Chart
             | DocumentRead::Query
@@ -244,29 +251,57 @@ impl Permit {
             }
             DocumentRead::Compare => {
                 let query=format!("{access}, sealed AS ({})
-                    SELECT metadata->>'content_hash' FROM sealed WHERE allowed AND file_id IS NULL
-                    AND provider_code='native' AND content_type='text' AND octet_length(content)<=8000000
-                    AND encode(sha256(convert_to(content,'UTF8')),'hex')=metadata->>'content_hash'",
+                    SELECT metadata,content,file_id,resource_id,media_type FROM sealed
+                    WHERE allowed AND provider_code='native' AND metadata IS NOT NULL",
                     include_str!("history-detail.sql").replace("$7","$5"));
-                let mut hashes = Vec::new();
+                let mut revisions = Vec::new();
                 for name in ["before_revision", "after_revision"] {
                     let revision: i32 =
                         serde_json::from_value(input[name].clone()).map_err(|_| INVALID)?;
-                    hashes.push(
-                        sqlx::query_scalar::<_, String>(&query)
-                            .bind(id)
-                            .bind(self.user)
-                            .bind(self.agent)
-                            .bind(&self.scope)
-                            .bind(revision)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(storage)?
-                            .ok_or(DENIED)?,
-                    );
+                    let mut row = sqlx::query_as::<_, super::work_files::Revision>(&query)
+                        .bind(id)
+                        .bind(self.user)
+                        .bind(self.agent)
+                        .bind(&self.scope)
+                        .bind(revision)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(storage)?
+                        .ok_or(DENIED)?;
+                    let bytes = row.bytes(tx).await?;
+                    revisions.push((
+                        row.metadata,
+                        (row.media_type == "image/png").then_some(bytes),
+                    ));
                 }
-                json!({"uri":uri,"document_format":"text","before_revision":input["before_revision"],
-                    "after_revision":input["after_revision"],"content_changed":hashes[0]!=hashes[1],"comparison":"content_hash"})
+                let [(before, left), (after, right)]: [(Value, Option<Vec<u8>>); 2] =
+                    revisions.try_into().map_err(|_| InferenceError::Storage)?;
+                let mut result = json!({"uri":uri,"document_format":after["document_format"],
+                    "before_revision":input["before_revision"],"after_revision":input["after_revision"],
+                    "content_changed":before["content_hash"]!=after["content_hash"],"comparison":"content_hash"});
+                if let (Some(left), Some(right)) = (left, right)
+                    && before["format_version"] == after["format_version"]
+                    && crate::app::plugin::document_formats(tx)
+                        .await
+                        .map_err(storage)?
+                        .iter()
+                        .any(|entry| {
+                            after["document_format"] == entry.code
+                                && after["format_version"] == entry.version
+                        })
+                {
+                    let region = input["region"].clone();
+                    let details = tokio::task::spawn_blocking(move || {
+                        pixel_diff::compare(left, right, region)
+                    })
+                    .await
+                    .map_err(|_| InferenceError::Storage)??;
+                    if let Some(details) = details {
+                        result["comparison"] = json!("format");
+                        result["details"] = details;
+                    }
+                }
+                result
             }
         };
         Ok(value.to_string())
@@ -278,14 +313,19 @@ fn document_id(value: &Value) -> Result<Uuid, InferenceError> {
     Uuid::parse_str(path.strip_prefix("document://").unwrap_or(path)).map_err(|_| INVALID)
 }
 
-fn access_query() -> String {
+fn access_query(history: bool) -> String {
+    let source = if history {
+        "(d.document_format IN ('text','mindmap','data') OR position('.' in d.document_format)>0)
+            AND d.storage_kind IN ('text','file')"
+    } else {
+        "d.document_format='text' AND d.storage_kind='text'"
+    };
     format!("WITH access AS (
             SELECT candidate.id,candidate.document_format,acl.allowed,acl.agent_write,candidate.share_id,
                 candidate.owner_agent_id,candidate.lock_version,candidate.read_only FROM (
                 SELECT d.*,s.global_access,s.group_access,false AS orphan_process FROM documents d
                 JOIN share_configs s ON s.id=d.share_id AND s.deleted_at IS NULL AND s.resource_kind='document'
-                WHERE d.id=$1 AND d.deleted_at IS NULL AND d.document_format='text'
-                    AND d.provider_code='native' AND d.storage_kind='text'
+                WHERE d.id=$1 AND d.deleted_at IS NULL AND d.provider_code='native' AND {source}
                     AND (d.owner_agent_id IS NULL OR d.owner_agent_id=$3 OR $4='all'
                       OR ($4='team' AND EXISTS (SELECT FROM public.agent_team_peers m
                           WHERE m.agent_id=$3 AND m.peer_id=d.owner_agent_id)))
@@ -307,7 +347,7 @@ pub(super) async fn sharing(
     agent: i32,
     scope: &str,
 ) -> Result<Sharing, InferenceError> {
-    let access = access_query();
+    let access = access_query(false);
     use crate::app::{
         agent::share_directory,
         share::{Kind, Policy},

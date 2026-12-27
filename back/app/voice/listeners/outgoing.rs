@@ -53,14 +53,14 @@ async fn target(
         "SELECT c.id,c.service_id,s.messenger_config->>'service',r.external_id
          FROM messenger_rooms r JOIN connections c ON c.id=r.connection_id AND c.active
          JOIN services s ON s.id=c.service_id
-         JOIN agents a ON a.id=c.agent_id AND a.user_id=$3 AND a.agent_driver='internal' AND a.deleted_at IS NULL
+         JOIN agents a ON a.id=c.agent_id AND a.user_id=$3 AND a.deleted_at IS NULL
          JOIN params p ON p.name='VOICE_ENABLED' AND p.value='true'
          WHERE r.id=$1 AND c.agent_id=$2 AND r.kind='direct' AND r.conversation_type='text'
            AND r.deleted_at IS NULL AND s.messenger_config->>'service' IS NOT NULL
          FOR NO KEY UPDATE OF r FOR SHARE OF s,a,p")
         .bind(source).bind(agent).bind(user).fetch_optional(&mut **tx).await.map_err(|_|STORAGE)?.ok_or(DENIED)?;
     let protocol =
-        if matches_protocol(&configured, "matrix") && room.starts_with('!') && room.len() <= 512 {
+        if matches_protocol(&configured, "matrix") && room.starts_with('!') {
             "matrix"
         } else if matches_protocol(&configured, "nextcloud_talk") && talk::valid_room(&room) {
             "nextcloud_talk"
@@ -298,6 +298,10 @@ pub(crate) struct Dial {
 
 impl Dial {
     pub(crate) async fn current(&self, state: &AppState, account: &Account) -> bool {
+        crate::app::voice::ownership::probe(self.check_account(state, account)).await.unwrap_or(false)
+    }
+
+    async fn check_account(&self, state: &AppState, account: &Account) -> bool {
         let Some(key) = state.encryption.as_deref() else {
             return false;
         };
@@ -326,10 +330,9 @@ impl Dial {
 async fn claim(state: &AppState, id: Uuid) -> Result<Option<(Dial, Call)>, sqlx::Error> {
     let owner = Ownership::claim_new(&state.pool, id).await?;
     let mut tx = state.pool.begin().await?;
-    let Some((signature, agent, user, language, fresh)) =
-        sqlx::query_as::<_, (String, i32, Option<i32>, String, bool)>(
-            "SELECT r.external_id,c.agent_id,v.created_by,coalesce(u.language,'en'),
-            v.started_at BETWEEN clock_timestamp()-interval '30 seconds' AND clock_timestamp()
+    let Some((signature, agent, user, language)) =
+        sqlx::query_as::<_, (String, i32, Option<i32>, String)>(
+            "SELECT r.external_id,c.agent_id,v.created_by,coalesce(u.language,'en')
          FROM voice_sessions v JOIN messenger_rooms r ON r.id=v.messenger_room_id
          JOIN connections c ON c.id=r.connection_id LEFT JOIN users u ON u.id=v.created_by
          WHERE v.id=$1 AND v.status='DIALING' AND v.deleted_at IS NULL AND r.deleted_at IS NULL
@@ -346,8 +349,8 @@ async fn claim(state: &AppState, id: Uuid) -> Result<Option<(Dial, Call)>, sqlx:
         .or_else(|| signature.strip_prefix("matrix:call:out:"))
         .and_then(|s| s.split_once(':'))
         .and_then(|(id, _)| id.parse().ok());
-    let dial = match (source, user, state.encryption.as_deref(), fresh) {
-        (Some(source), Some(user), Some(key), true) => {
+    let dial = match (source, user, state.encryption.as_deref()) {
+        (Some(source), Some(user), Some(key)) => {
             target(&mut tx, agent, user, source, id, key, AccountCheck::Select(None))
                 .await
                 .ok()
@@ -357,7 +360,7 @@ async fn claim(state: &AppState, id: Uuid) -> Result<Option<(Dial, Call)>, sqlx:
         _ => None,
     };
     let Some(dial) = dial else {
-        sqlx::query("UPDATE voice_sessions SET status='ERROR',finished_at=clock_timestamp(),error='Outbound call expired or no longer authorized.' WHERE id=$1")
+        sqlx::query("UPDATE voice_sessions SET status='ERROR',finished_at=clock_timestamp(),error='Outbound call no longer authorized.' WHERE id=$1")
             .bind(id).execute(&mut *tx).await?;
         history_notice::notify_update(&mut tx, id).await?;
         tx.commit().await?;
@@ -420,11 +423,7 @@ async fn run(state: AppState, id: Uuid) {
         let watch = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                if !matches!(
-                    tokio::time::timeout(Duration::from_secs(5), dial.current(&state, &account))
-                        .await,
-                    Ok(true)
-                ) {
+                if !dial.current(&state, &account).await {
                     return;
                 }
             }
@@ -440,20 +439,20 @@ async fn run(state: AppState, id: Uuid) {
 pub(super) async fn poll(
     state: &AppState,
     tasks: &mut tokio::task::JoinSet<()>,
+    dialing: &mut std::collections::HashMap<Uuid, tokio::task::AbortHandle>,
 ) -> Result<(), sqlx::Error> {
-    while tasks.try_join_next().is_some() {}
-    if tasks.len() >= 32 {
-        return Ok(());
-    }
+    // Never spawn another task for a reservation still waiting for its row lock.
+    dialing.retain(|_, task| !task.is_finished());
     let ids = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM voice_sessions WHERE status='DIALING'
-        AND deleted_at IS NULL ORDER BY started_at,id LIMIT $1",
+        AND deleted_at IS NULL ORDER BY started_at,id",
     )
-    .bind((32 - tasks.len()) as i64)
     .fetch_all(&state.pool)
     .await?;
     for id in ids {
-        tasks.spawn(run(state.clone(), id));
+        dialing
+            .entry(id)
+            .or_insert_with(|| tasks.spawn(run(state.clone(), id)));
     }
     Ok(())
 }

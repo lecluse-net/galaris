@@ -19,10 +19,10 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
     loop {
         tokio::select! {biased; _=shutdown.cancelled()=>return, _=timer.tick()=>{}}
         tokio::select! {biased; _=shutdown.cancelled()=>return,
-            result=tokio::time::timeout(Duration::from_secs(60),tick(&pool))=>{
+            result=tick(&pool)=>{
                 timer.deadline(sqlx::query_scalar("SELECT min(available_at) FROM public.process_message_dispatches
                     WHERE delivered_at IS NULL").fetch_one(&pool).await);
-                if !matches!(result,Ok(Ok(()))) {
+                if result.is_err() {
                     timer.retry();
                     tracing::warn!("Process Message Flow delivery deferred");
                 }
@@ -109,7 +109,7 @@ async fn attempt(pool: &PgPool, selected: Option<Uuid>) -> Result<bool, sqlx::Er
 }
 
 async fn deliver(tx: &mut Tx<'_>, dispatch: Dispatch) -> Result<Option<Receipt>, sqlx::Error> {
-    let Ok(route) = serde_json::from_value::<Route>(dispatch.route) else {
+    let Ok(route) = serde_json::from_value::<Route>(dispatch.route.clone()) else {
         return Ok(None);
     };
     let signal = serde_json::from_value::<Signal>(
@@ -129,7 +129,7 @@ async fn deliver(tx: &mut Tx<'_>, dispatch: Dispatch) -> Result<Option<Receipt>,
            AND (d.owner_user_id IS NOT NULL OR d.agent_id IS NOT NULL) FOR SHARE OF d,r"
     ).bind(dispatch.source_occurrence_id).fetch_optional(&mut **tx).await? else {return Ok(None)};
     if route.instantiates {
-        return start(tx, &sender, &route, signal, dispatch.id).await;
+        return start(tx, &sender, &route, dispatch.route, signal, dispatch.id).await;
     }
     let mut expected = json!({"message_ref":route.message_ref,"correlation":signal["correlation"]});
     let nodes = if route.waiting_targets.is_empty() {
@@ -147,14 +147,11 @@ async fn deliver(tx: &mut Tx<'_>, dispatch: Dispatch) -> Result<Option<Receipt>,
              SELECT FROM public.process_node_runs n WHERE n.run_id=r.id AND n.status='waiting'
                AND n.context->'pending_waits' @> $6 AND n.context->>'wake_receipt' IS NULL)
              OR ($7 AND r.engine_metadata#>'{native,scope_messages}' @> $8))
-         ORDER BY r.id LIMIT 100 FOR SHARE OF d FOR UPDATE OF r"
+         ORDER BY r.id FOR SHARE OF d FOR UPDATE OF r"
     ).bind(sender.id).bind(sender.launcher_agent_id).bind(sender.requester_user_id)
         .bind(sender.owner_user_id).bind(sender.agent_id).bind(json!([expected]))
         .bind(!route.waiting_targets.is_empty()).bind(json!([{"wait":expected}]))
         .fetch_all(&mut **tx).await?;
-    if ids.len() == 100 {
-        return Ok(None);
-    }
     let mut selected = None;
     let at = Utc::now();
     for run in ids {
@@ -190,22 +187,20 @@ async fn start(
     tx: &mut Tx<'_>,
     sender: &Sender,
     route: &Route,
+    address: Value,
     signal: Value,
     id: Uuid,
 ) -> Result<Option<Receipt>, sqlx::Error> {
-    if !signal["payload"].is_null() || route.target_requires_participant {
+    if route.target_requires_participant && !address["target_pool"].is_object() {
         return Ok(None);
     }
     let ids:Vec<i32>=sqlx::query_scalar(
         "SELECT id FROM public.process_definitions WHERE id<>$1 AND owner_user_id IS NOT DISTINCT FROM $2
           AND agent_id IS NOT DISTINCT FROM $3 AND deleted_at IS NULL AND NOT archived AND code IS NOT NULL
-          AND strpos(bpmn_xml,$4)>0 AND strpos(bpmn_xml,$5)>0 ORDER BY id LIMIT 100 FOR SHARE"
+          AND strpos(bpmn_xml,$4)>0 AND strpos(bpmn_xml,$5)>0 ORDER BY id FOR SHARE"
     ).bind(sender.process_id).bind(sender.owner_user_id).bind(sender.agent_id)
         .bind(route.message_ref["namespace"].as_str().unwrap_or_default()).bind(&route.target_node)
         .fetch_all(&mut **tx).await?;
-    if ids.len() == 100 {
-        return Ok(None);
-    }
     let mut selected = None;
     for target in ids {
         let xml: String =
@@ -213,7 +208,7 @@ async fn start(
                 .bind(target)
                 .fetch_one(&mut **tx)
                 .await?;
-        if route.matches(&xml, None) && selected.replace(target).is_some() {
+        if route.matches(&xml, address.get("target_pool")) && selected.replace(target).is_some() {
             return Ok(None);
         }
     }
@@ -228,7 +223,7 @@ async fn start(
         &route.target_node,
         &format!("bpmn-message:{id}"),
         signal,
-        None,
+        Some(address),
     )
     .await
     {

@@ -2,6 +2,7 @@ use crate::app::messenger::remote::{Account, response_json};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, header};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use super::segment;
 use url::Url;
 
 pub(super) struct Ocs {
@@ -99,9 +100,7 @@ impl Ocs {
 
     async fn login_page(&mut self) -> Result<(), ()> {
         let login = format!("{}/login", self.base);
-        let mut page = self
-            .client
-            .get(&login)
+        let mut page = crate::core::http::control_request(self.client.get(&login), 20)
             .send()
             .await
             .map_err(|_| ())?
@@ -110,9 +109,6 @@ impl Ocs {
         self.remember(&page);
         let mut bytes = Vec::new();
         while let Some(chunk) = page.chunk().await.map_err(|_| ())? {
-            if bytes.len() + chunk.len() > 1024 * 1024 {
-                return Err(());
-            }
             bytes.extend_from_slice(&chunk);
         }
         let html = std::str::from_utf8(&bytes).map_err(|_| ())?;
@@ -131,13 +127,14 @@ impl Ocs {
             .map_err(|_| ())?
             .origin()
             .ascii_serialization();
-        let response = self
+        let request = self
             .session(self.client.post(&login))?
             .header("requesttoken", token)
             .header(header::ORIGIN, origin)
             .header(header::REFERER, &login)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(body)
+            .body(body);
+        let response = crate::core::http::control_request(request, 20)
             .send()
             .await
             .map_err(|_| ())?;
@@ -187,7 +184,12 @@ impl Ocs {
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(form);
         }
-        self.session(request)?.send().await.map_err(|_| ())
+        let mut request = self.session(request)?;
+        // The cleanup task owns the configured finalization deadline.
+        if method != Method::DELETE {
+            request = crate::core::http::control_request(request, 20);
+        }
+        request.send().await.map_err(|_| ())
     }
 
     pub(super) async fn get(&self, path: &str) -> Result<Value, ()> {
@@ -196,7 +198,10 @@ impl Ocs {
 
     pub(super) async fn active(&mut self, room: &str, active: &mut bool) -> Result<Value, ()> {
         let response = self
-            .send(Method::POST, &format!("v4/room/{room}/participants/active"))
+            .send(
+                Method::POST,
+                &format!("v4/room/{}/participants/active", segment(room)),
+            )
             .await?;
         // A successful POST may have opened a session even if reading the
         // response body later fails. Never evict a conflicting session (409).
@@ -209,7 +214,7 @@ impl Ocs {
         data(
             self.send(
                 Method::DELETE,
-                &format!("v4/room/{room}/participants/active"),
+                &format!("v4/room/{}/participants/active", segment(room)),
             )
             .await?,
         )
@@ -254,7 +259,7 @@ impl Ocs {
             let response = self
                 .send_form(
                     method.clone(),
-                    &format!("v{version}/call/{room}{path}{suffix}"),
+                    &format!("v{version}/call/{}{path}{suffix}", segment(room)),
                     form,
                 )
                 .await?;

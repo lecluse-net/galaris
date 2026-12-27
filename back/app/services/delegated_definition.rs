@@ -61,7 +61,8 @@ pub(super) fn code(op: Op, args: &Value) -> Result<&str, InferenceError> {
         if let Some(params) = data["connection_schema"]["params"].as_object() {
             if params.iter().any(|(name, param)| {
                 crate::app::connection::parameters::is_local_scope(name)
-                    || param["default"].as_str().is_some_and(|s| !s.is_empty())
+                    || (crate::app::connection::parameters::is_password(param)
+                        && param["default"].as_str().is_some_and(|s| !s.is_empty()))
             }) {
                 return Err(DENIED);
             }
@@ -130,19 +131,16 @@ pub(super) async fn snapshot(
         Some(data) => data.definition["code"].as_str().ok_or(DENIED)?,
         None => code(op, args)?,
     };
-    if !sqlx::query_scalar::<_, bool>(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended('galaris-service-code:'||$1::text,0))",
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('galaris-service-code:'||$1::text,0))",
     )
     .bind(code)
-    .fetch_one(&mut **tx)
+    .execute(&mut **tx)
     .await
-    .map_err(storage)?
-    {
-        return Err(DENIED);
-    }
+    .map_err(storage)?;
     if let Some(data) = data.as_ref() {
         let id: Option<i32> =
-            sqlx::query_scalar("SELECT id FROM services WHERE code=$1 FOR UPDATE NOWAIT")
+            sqlx::query_scalar("SELECT id FROM services WHERE code=$1 FOR UPDATE")
                 .bind(code)
                 .fetch_optional(&mut **tx)
                 .await
@@ -164,7 +162,7 @@ pub(super) async fn snapshot(
     AND coalesce(rest_config,'null')='null' AND coalesce(file_share_config,'null')='null'
     AND coalesce(listener_config,'null')='null' AND coalesce(mail_config,'null')='null'
     AND coalesce(calendar_config,'null')='null' AND coalesce(work_config,'null')='null'
-    AND coalesce(messenger_config,'null')='null' FROM public.services WHERE code=$1 FOR UPDATE NOWAIT")
+    AND coalesce(messenger_config,'null')='null' FROM public.services WHERE code=$1 FOR UPDATE")
     .bind(code).fetch_optional(&mut **tx).await.map_err(storage)?;
     let Some((id, allowed)) = row else {
         return Ok(json!({"code":code,"eligible":op==Op::Add}));
@@ -172,10 +170,21 @@ pub(super) async fn snapshot(
     if !allowed {
         return Err(DENIED);
     }
-    if op==Op::Edit && args["changes"].get("label").is_some() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.file_catalog_entries e JOIN public.connections c ON c.id=e.connection_id WHERE c.service_id=$1 AND e.present)").bind(id).fetch_one(&mut **tx).await.map_err(storage)? {return Err(DENIED)}
-    if op==Op::Remove&&(
-    sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.connections WHERE service_id=$1 UNION ALL SELECT FROM public.service_function_state WHERE service_id=$1)").bind(id).fetch_one(&mut **tx).await.map_err(storage)?
-    ||!references(tx,id,None).await?.is_empty()){return Err(DENIED)}
+    // Label edits already reconcile file root titles in write_locked. Policy
+    // rows belong to the service, are covered by its signed version and
+    // cascade on deletion. Connections and independent references do not.
+    if op == Op::Remove
+        && (sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.connections WHERE service_id=$1)",
+        )
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage)?
+            || !references(tx, id, None).await?.is_empty())
+    {
+        return Err(DENIED);
+    }
     let stamp = version(tx, code, key).await?;
     Ok(
         json!({"code":code,"service":id,"version":stamp,"eligible":op!=Op::Add&&args["expected_version"]==stamp}),

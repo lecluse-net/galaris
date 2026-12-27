@@ -21,9 +21,6 @@ use crate::core::{
 pub(crate) mod generation;
 
 const EDIT: &[&str] = &["AGENT_EDIT"];
-pub(super) const MAX_BYTES: usize = 15 * 1024 * 1024;
-const MAX_SIDE: u32 = 8192;
-const MAX_PIXELS: u64 = 16_000_000;
 const STORED_SIDE: u32 = 500;
 
 /// Directory profiles are readable by any live agent. Return only whether
@@ -42,7 +39,7 @@ pub(crate) fn media_source_sql() -> &'static str {
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/agents/{id}/avatar", post(upload).delete(remove))
-        .layer(DefaultBodyLimit::max(MAX_BYTES + 16 * 1024))
+        .layer(DefaultBodyLimit::disable())
         .merge(generation::availability())
         .merge(generation::routes())
 }
@@ -84,9 +81,9 @@ async fn upload(
             localized(
                 &headers,
                 [
-                    "Choose a valid JPEG, PNG, GIF or WebP avatar up to 15 MiB and 16 million pixels",
-                    "Choisissez un avatar JPEG, PNG, GIF ou WebP valide, de 15 Mio et 16 millions de pixels au maximum",
-                    "请选择有效的 JPEG、PNG、GIF 或 WebP 头像，不超过 15 MiB 和 1600 万像素",
+                    "Choose a valid JPEG, PNG, GIF, BMP or WebP avatar",
+                    "Choisissez un avatar JPEG, PNG, GIF, BMP ou WebP valide",
+                    "请选择有效的 JPEG、PNG、GIF、BMP 或 WebP 头像",
                 ],
             ),
         )
@@ -107,17 +104,11 @@ async fn upload(
         if bytes.is_some() {
             return Err(malformed());
         }
-        if !matches!(
-            part.content_type(),
-            Some("image/jpeg" | "image/png" | "image/gif" | "image/webp")
-        ) {
-            return Err(invalid());
-        }
         let mut content = Vec::new();
         while let Some(chunk) = part.chunk().await.map_err(part_error)? {
-            if chunk.len() > MAX_BYTES - content.len() {
-                return Err(invalid());
-            }
+            content
+                .try_reserve(chunk.len())
+                .map_err(|_| ApiError::internal())?;
             content.extend_from_slice(&chunk);
         }
         bytes = Some(content);
@@ -219,18 +210,16 @@ fn require_target(
 }
 
 pub(super) fn normalize(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+    if bytes.is_empty() {
         return None;
     }
     let format = image::guess_format(bytes).ok()?;
     let image = match format {
         ImageFormat::Gif => decode_gif(bytes)?,
-        ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP => {
+        ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP | ImageFormat::Bmp => {
             let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(MAX_SIDE);
-            limits.max_image_height = Some(MAX_SIDE);
-            limits.max_alloc = Some(160 * 1024 * 1024);
+            let mut limits = image::Limits::no_limits();
+            limits.max_alloc = Some(crate::core::allocation_capacity() as u64);
             reader.limits(limits);
             let mut decoder = reader.into_decoder().ok()?;
             dimensions(decoder.dimensions())?;
@@ -266,18 +255,23 @@ pub(super) fn normalize(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn dimensions((width, height): (u32, u32)) -> Option<()> {
-    (width > 0
-        && height > 0
-        && width.max(height) <= MAX_SIDE
-        && u64::from(width) * u64::from(height) <= MAX_PIXELS)
-        .then_some(())
+    // The converter creates an RGBA canvas. Reject only an impossible
+    // allocation or zero dimensions before allocating that canvas.
+    let bytes = u64::from(width)
+        .checked_mul(u64::from(height))?
+        .checked_mul(4)?;
+    (bytes != 0 && bytes <= crate::core::allocation_capacity() as u64).then_some(())
 }
 
 fn decode_gif(bytes: &[u8]) -> Option<DynamicImage> {
     let mut options = gif::DecodeOptions::new();
     options.set_color_output(gif::ColorOutput::RGBA);
     options.check_frame_consistency(true);
-    options.set_memory_limit(gif::MemoryLimit::Bytes((MAX_PIXELS * 4).try_into().ok()?));
+    options.set_memory_limit(gif::MemoryLimit::Bytes(
+        (crate::core::allocation_capacity() as u64)
+            .try_into()
+            .ok()?,
+    ));
     let mut reader = options.read_info(Cursor::new(bytes)).ok()?;
     let (width, height) = (u32::from(reader.width()), u32::from(reader.height()));
     dimensions((width, height))?;

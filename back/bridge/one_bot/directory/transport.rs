@@ -29,8 +29,6 @@ use tokio_tungstenite::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-pub(super) const MAX_FRAME_BYTES:usize=4*1024*1024;
-
 pub(crate) fn routes() -> Router<AppState> {
     Router::new().route("/ws/onebot/{platform}/{user_id}", get(upgrade))
 }
@@ -129,8 +127,8 @@ async fn upgrade(
             },
         };
         let limits = WebSocketConfig::default()
-            .max_message_size(Some(MAX_FRAME_BYTES))
-            .max_frame_size(Some(MAX_FRAME_BYTES));
+            .max_message_size(None)
+            .max_frame_size(Some(crate::core::allocation_capacity()));
         let socket =
             WebSocketStream::from_raw_socket(TokioIo::new(stream), Role::Server, Some(limits))
                 .await;
@@ -268,22 +266,20 @@ async fn listen(
     mut socket: Socket,
     mut commands: mpsc::Receiver<Command>,
 ) -> Option<()> {
-    let mut pending: Option<(String, oneshot::Sender<Value>)> = None;
+    // OneBot correlates each reply by echo, including out-of-order replies.
+    let mut pending = HashMap::<String, oneshot::Sender<Value>>::new();
     let key = state.encryption.as_deref()?;
     let mut refresh = crate::app::signals::LISTENERS.clock(Duration::from_secs(30));
     loop {
-        if pending.as_ref().is_some_and(|(_, reply)| reply.is_closed()) {
-            pending = None
-        }
         tokio::select! {
             _=refresh.tick()=>{
+                pending.retain(|_, reply| !reply.is_closed());
                 let mut tx=state.pool.begin().await.ok()?;
                 current(&mut tx,key,account).await?;
                 tx.commit().await.ok()?;
                 refresh.scanned(false);
             }
-            _=async{if let Some((_,tx))=&mut pending{tx.closed().await}},if pending.is_some()=>{pending=None;}
-            command=commands.recv(),if pending.is_none()=>{
+            command=commands.recv()=>{
                 let command=command?;
                 let mut tx=state.pool.begin().await.ok()?;
                 current(&mut tx,key,account).await?;
@@ -293,7 +289,7 @@ async fn listen(
                 let payload=json!({"action":command.action,"params":command.params,"echo":echo});
                 crate::core::settings::remote_control(5, socket.send(Message::Text(payload.to_string().into())))
                     .await.ok()?.ok()?;
-                pending=Some((echo,command.answer));
+                pending.insert(echo,command.answer);
             }
             frame=socket.next()=>{
                 let frame=frame?.ok()?;
@@ -306,8 +302,7 @@ async fn listen(
                 let Ok(event)=serde_json::from_str::<Value>(&text) else{continue};
                 if event.get("post_type").is_some(){
                     messages::receive(state,account,event).await?;
-                } else if pending.as_ref().is_some_and(|(echo,_)|event["echo"]==*echo){
-                    let (echo,answer)=pending.take()?;
+                } else if let Some((echo,answer))=event["echo"].as_str().and_then(|id|pending.remove_entry(id)){
                     if let Some(data)=parse_reply(event,&echo){let _=answer.send(data);}
                 }
             }

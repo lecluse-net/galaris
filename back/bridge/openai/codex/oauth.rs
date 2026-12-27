@@ -17,8 +17,6 @@ use crate::{
 pub(super) const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
 pub(super) const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 pub(super) const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-const REFRESH_SKEW_SECONDS: f64 = 120.0;
-const MAX_TOKEN_RESPONSE: usize = 64 * 1024;
 
 pub(crate) struct CodexSession {
     access_token: String,
@@ -364,7 +362,7 @@ fn credentials_are_fresh(credentials: &Value, now: f64) -> bool {
         .get("expires_at")
         .and_then(Value::as_f64)
         .or_else(|| jwt_claims(token)?.get("exp")?.as_f64());
-    expires.is_none_or(|expires| expires > now + REFRESH_SKEW_SECONDS)
+    expires.is_none_or(|expires| expires > now)
 }
 
 pub(super) fn jwt_claims(token: &str) -> Option<Value> {
@@ -434,9 +432,8 @@ async fn refresh_credentials(
         .await
         .map_err(|_| RefreshFailure::Unavailable)?
     {
-        if chunk.len() > MAX_TOKEN_RESPONSE - raw.len() {
-            return Err(RefreshFailure::Unavailable);
-        }
+        raw.try_reserve(chunk.len())
+            .map_err(|_| RefreshFailure::Unavailable)?;
         raw.extend_from_slice(&chunk);
     }
     let payload: Value = serde_json::from_slice(&raw).map_err(|_| RefreshFailure::Unavailable)?;

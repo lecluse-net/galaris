@@ -804,7 +804,7 @@ const callerName = computed(() => {
 function answerInvitation(): void {
   const invitation = store.invitation
   store.dismissInvitation()
-  if (invitation && invitation.roomId === store.selectedRoom?.id && invitation.expires > Date.now() && !store.activeCall) {
+  if (invitation && invitation.roomId === store.selectedRoom?.id && (invitation.expires === undefined || invitation.expires > Date.now()) && !store.activeCall) {
     void voicePanel.value?.start()
   }
 }

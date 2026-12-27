@@ -31,15 +31,6 @@ pub(super) async fn lock_catalogue(db: &mut PgConnection) -> Result<(), sqlx::Er
     Ok(())
 }
 
-/// A returning tool call may already hold a Work/agent lock. Avoid waiting
-/// behind a writer which is itself trying to acquire that agent lock.
-pub(super) async fn try_read_catalogue(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock_shared($1)")
-        .bind(CATALOGUE_LOCK)
-        .fetch_one(db)
-        .await
-}
-
 pub(super) async fn read_catalogue(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(CATALOGUE_LOCK)
@@ -270,17 +261,6 @@ pub(crate) async fn lock_agent_assignment_catalogue(
     db: &mut PgConnection,
 ) -> Result<(), sqlx::Error> {
     lock_catalogue(db).await
-}
-
-/// MCP may already hold a Work or caller lock. Never block a catalogue
-/// writer that could be waiting to lock that same caller.
-pub(crate) async fn try_lock_agent_assignment_catalogue(
-    db: &mut PgConnection,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-        .bind(CATALOGUE_LOCK)
-        .fetch_one(db)
-        .await
 }
 
 /// Called during authorized Agent archival, after the same transaction takes
@@ -644,7 +624,35 @@ mod tests {
             ]
         );
 
+        // A live catalogue change delays a concurrent reader. It must not
+        // make the reader see an empty or forbidden catalogue.
+        let mut reader = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *reader)
+            .await
+            .unwrap();
+        let wait_for_contention = async {
+            loop {
+                let blocked: bool =
+                    sqlx::query_scalar("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))")
+                        .bind(pid)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .unwrap();
+                if blocked {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let acquired = read_catalogue(&mut reader);
+        tokio::pin!(acquired);
+        tokio::select! {
+            result = &mut acquired => panic!("read completed while writer held the catalogue: {result:?}"),
+            () = wait_for_contention => (),
+        }
         tx.rollback().await.unwrap();
+        acquired.await.unwrap();
         let leaked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM public.agents WHERE id=$1)
             OR EXISTS(SELECT 1 FROM public.agent_skills WHERE agent_id=$1)",

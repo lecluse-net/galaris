@@ -11,7 +11,7 @@ tests restent l’autorité sur le comportement.
 
 - 76 modules backend déclarés ;
 - 39 modules frontend déclarés ;
-- 780 arêtes de dépendance backend ;
+- 787 arêtes de dépendance backend ;
 - 239 arêtes de dépendance frontend ;
 - 463 arêtes entre domaines `app`/`bridge` ;
 - 121 paires de domaines directement bidirectionnelles ;
@@ -294,7 +294,7 @@ tests restent l’autorité sur le comportement.
 | `app.conversation` | `app.incident` | `back/app/conversation/execution/incident.rs` |
 | `app.conversation` | `app.llm` | `back/app/conversation/activity.rs`, `back/app/conversation/approval_wait.rs`, `back/app/conversation/deep_control.rs`, `back/app/conversation/deep_text_admission.rs`, `back/app/conversation/deep_text_admission/pending_text.rs`, `back/app/conversation/deep_text_admission/pending_text/redirect.rs`, `back/app/conversation/execution.rs`, `back/app/conversation/execution/claude.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/external_deep.rs`, `back/app/conversation/execution/external_text.rs`, `back/app/conversation/execution/projection.rs`, `back/app/conversation/resources/observation.rs`, `back/app/conversation/round_control.rs`, `back/app/conversation/rounds.rs`, `back/app/conversation/work_command/admission.rs`, `back/app/conversation/work_command/worker.rs` |
 | `app.conversation` | `app.mcp` | `back/app/conversation/activity.rs`, `back/app/conversation/activity/persisted.rs`, `back/app/conversation/deep_tools.rs`, `back/app/conversation/deep_tools/accounting.rs`, `back/app/conversation/deep_tools/native.rs`, `back/app/conversation/execution.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/projection.rs`, `back/app/conversation/work_command/submit.rs` |
-| `app.conversation` | `app.messenger` | `back/app/conversation/execution.rs`, `back/app/conversation/execution/external_text/binding.rs`, `back/app/conversation/external_text_admission.rs`, `back/app/conversation/resources.rs`, `back/app/conversation/work_notifications.rs` |
+| `app.conversation` | `app.messenger` | `back/app/conversation/execution.rs`, `back/app/conversation/execution/external_text/binding.rs`, `back/app/conversation/external_text_admission.rs`, `back/app/conversation/process_notifications.rs`, `back/app/conversation/resources.rs`, `back/app/conversation/work_notifications.rs` |
 | `app.conversation` | `app.process` | `back/app/conversation/rounds/active.rs` |
 | `app.conversation` | `app.services` | `back/app/conversation/approval_wait/resolve.rs`, `back/app/conversation/approval_wait/service_deleted.rs`, `back/app/conversation/deep_tools/native.rs`, `back/app/conversation/execution/external_deep.rs` |
 | `app.conversation` | `app.signals` | `back/app/conversation/deep_tools/native.rs`, `back/app/conversation/execution/claude_queue.rs`, `back/app/conversation/execution/claude_queue/resume.rs`, `back/app/conversation/execution/external_deep.rs`, `back/app/conversation/execution/external_text/delivery.rs`, `back/app/conversation/execution/external_text/queue.rs`, `back/app/conversation/process_notifications.rs`, `back/app/conversation/work_notifications.rs` |
@@ -430,6 +430,7 @@ tests restent l’autorité sur le comportement.
 | `app.harnesses` | `bridge.openai_messages` | `back/app/harnesses/external.rs` |
 | `app.harnesses` | `core.dbadmin` | `back/app/harnesses/dbadmin.rs`, `back/app/harnesses/models.rs` |
 | `app.harnesses` | `core.events` | `back/app/harnesses/changes.rs`, `back/app/harnesses/router.rs`, `back/app/harnesses/router/endpoints.rs` |
+| `app.harnesses` | `core.http` | `back/app/harnesses/endpoints.rs` |
 | `app.harnesses` | `core.params` | `back/app/harnesses/administration.rs`, `back/app/harnesses/external.rs` |
 | `app.harnesses` | `core.store` | `back/app/harnesses/router.rs` |
 | `app.image` | `app.agent` | `back/app/image/generation.rs` |
@@ -773,8 +774,9 @@ tests restent l’autorité sur le comportement.
 | `app.voice` | `core.dbadmin` | `back/app/voice/legacy_service_migration.rs`, `back/app/voice/models.rs` |
 | `app.voice` | `core.events` | `back/app/voice/browser.rs`, `back/app/voice/listeners/session.rs` |
 | `app.voice` | `core.health` | `back/app/voice/ownership.rs` |
-| `app.voice` | `core.http` | `back/app/voice/history/export.rs`, `back/app/voice/listeners.rs` |
+| `app.voice` | `core.http` | `back/app/voice/history/export.rs`, `back/app/voice/listeners.rs`, `back/app/voice/listeners/talk/ocs/transport.rs` |
 | `app.voice` | `core.params` | `back/app/voice/browser.rs`, `back/app/voice/listeners/talk.rs` |
+| `app.voice` | `core.settings` | `back/app/voice/listeners/session.rs`, `back/app/voice/listeners/talk/hpb.rs`, `back/app/voice/ownership.rs` |
 | `app.voice` | `core.websocket` | `back/app/voice/deletion.rs`, `back/app/voice/hangup.rs`, `back/app/voice/listeners/outgoing.rs` |
 | `app.work` | `app.agent` | `back/app/work/inference/process_operation.rs`, `back/app/work/legacy_recovery.rs`, `back/app/work/native_control.rs`, `back/app/work/native_create.rs`, `back/app/work/native_edit.rs`, `back/app/work/native_plan/activate.rs`, `back/app/work/native_plan/context.rs`, `back/app/work/native_plan/reserve.rs`, `back/app/work/native_plan/synthesis.rs`, `back/app/work/native_text.rs`, `back/app/work/native_text/catalog.rs`, `back/app/work/native_text/delegation.rs`, `back/app/work/native_text/external.rs`, `back/app/work/native_text/openai.rs`, `back/app/work/native_text/retry.rs`, `back/app/work/scheduled_admission.rs`, `back/app/work/skill_admission.rs` |
 | `app.work` | `app.connection` | `back/app/work/native_text/delegation.rs`, `back/app/work/progress/conversation.rs`, `back/app/work/project.rs` |
@@ -820,6 +822,7 @@ tests restent l’autorité sur le comportement.
 | `bridge.elevenlabs` | `app.llm` | `back/bridge/elevenlabs/mod.rs` |
 | `bridge.elevenlabs` | `app.multimedia` | `back/bridge/elevenlabs/generation.rs` |
 | `bridge.elevenlabs` | `core.allocation_capacity` | `back/bridge/elevenlabs/realtime.rs` |
+| `bridge.elevenlabs` | `core.settings` | `back/bridge/elevenlabs/realtime.rs` |
 | `bridge.fireworks` | `app.image` | `back/bridge/fireworks/native_image.rs` |
 | `bridge.fireworks` | `app.llm` | `back/bridge/fireworks/mod.rs` |
 | `bridge.google` | `app.image` | `back/bridge/google/native_image.rs`, `back/bridge/google/native_image/sizes.rs` |
@@ -827,6 +830,7 @@ tests restent l’autorité sur le comportement.
 | `bridge.groq` | `app.llm` | `back/bridge/groq/mod.rs` |
 | `bridge.huggingface` | `app.image` | `back/bridge/huggingface/native_image.rs` |
 | `bridge.huggingface` | `app.llm` | `back/bridge/huggingface/mod.rs` |
+| `bridge.huggingface` | `core.http` | `back/bridge/huggingface/audio.rs` |
 | `bridge.mail` | `app.connection` | `back/bridge/mail/administration.rs`, `back/bridge/mail/agent.rs`, `back/bridge/mail/browser.rs`, `back/bridge/mail/indexed.rs`, `back/bridge/mail/personal.rs`, `back/bridge/mail/personal/accounts.rs`, `back/bridge/mail/personal/folders.rs`, `back/bridge/mail/personal/submission/scheduled.rs`, `back/bridge/mail/personal/sync.rs` |
 | `bridge.mail` | `app.contact` | `back/bridge/mail/agent/read.rs`, `back/bridge/mail/journal/outbound/review.rs` |
 | `bridge.mail` | `app.document` | `back/bridge/mail/agent/outbound/attachments.rs` |
@@ -855,6 +859,7 @@ tests restent l’autorité sur le comportement.
 | `bridge.mistral` | `app.llm` | `back/bridge/mistral/mod.rs` |
 | `bridge.models_dev` | `app.llm` | `back/bridge/models_dev/catalog.rs` |
 | `bridge.models_dev` | `core.http` | `back/bridge/models_dev/catalog.rs` |
+| `bridge.models_dev` | `core.settings` | `back/bridge/models_dev/catalog.rs` |
 | `bridge.n8n` | `app.process` | `back/bridge/n8n/configuration.rs` |
 | `bridge.n8n` | `core.params` | `back/bridge/n8n/configuration.rs` |
 | `bridge.n8n` | `core.tls` | `back/bridge/n8n/client.rs` |
@@ -879,11 +884,13 @@ tests restent l’autorité sur le comportement.
 | `bridge.openai` | `core.allocation_capacity` | `back/bridge/openai/realtime.rs` |
 | `bridge.openai` | `core.http` | `back/bridge/openai/codex/catalog.rs`, `back/bridge/openai/codex/catalog/device.rs`, `back/bridge/openai/codex/oauth.rs` |
 | `bridge.openai` | `core.params` | `back/bridge/openai/codex/oauth.rs` |
+| `bridge.openai` | `core.settings` | `back/bridge/openai/realtime.rs` |
 | `bridge.openai` | `core.store` | `back/bridge/openai/codex/catalog/device.rs`, `back/bridge/openai/codex/oauth.rs` |
 | `bridge.openai_messages` | `app.harness` | `back/bridge/openai_messages/mod.rs`, `back/bridge/openai_messages/trace.rs` |
 | `bridge.openrouter` | `app.image` | `back/bridge/openrouter/native_image.rs` |
 | `bridge.openrouter` | `app.llm` | `back/bridge/openrouter/mod.rs` |
 | `bridge.openrouter` | `app.multimedia` | `back/bridge/openrouter/generation.rs` |
+| `bridge.openrouter` | `core.http` | `back/bridge/openrouter/native_image/capabilities.rs` |
 | `bridge.perplexity` | `app.llm` | `back/bridge/perplexity/mod.rs` |
 | `bridge.samba` | `bridge.file_locator` | `back/bridge/samba/client.rs` |
 | `bridge.samba` | `core.storage` | `back/bridge/samba/client.rs` |
@@ -2017,8 +2024,8 @@ Aucune composante cyclique détectée.
 | PUT | `/api/llm-profiles/{id}` | `app.llm` | `update` | `back/app/llm/profile_admin.rs:43` |
 | DELETE | `/api/llm-profiles/{id}` | `app.llm` | `remove` | `back/app/llm/profile_admin.rs:43` |
 | POST | `/api/llm-profiles/{id}/use` | `app.llm` | `activate` | `back/app/llm/profile_admin.rs:47` |
-| GET | `/{*path}` | `app.llm` | `catalog` | `back/app/llm/provider_resources.rs:931` |
-| GET | `/compatibility/v1/models` | `app.llm` | `catalog` | `back/app/llm/provider_resources.rs:999` |
+| GET | `/{*path}` | `app.llm` | `catalog` | `back/app/llm/provider_resources.rs:937` |
+| GET | `/compatibility/v1/models` | `app.llm` | `catalog` | `back/app/llm/provider_resources.rs:1005` |
 | PUT | `/api/llm-providers/catalog/openai-chatgpt/concurrency` | `app.llm` | `set_capacity` | `back/app/llm/provider_router.rs:48` |
 | GET | `/api/llm/me/chatgpt` | `app.llm` | `personal_chatgpt` | `back/app/llm/provider_router.rs:52` |
 | PUT | `/api/llm/me/chatgpt` | `app.llm` | `set_consent` | `back/app/llm/provider_router.rs:52` |

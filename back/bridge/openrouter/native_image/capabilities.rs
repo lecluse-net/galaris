@@ -1,7 +1,5 @@
 //! OpenRouter publishes per-endpoint sizing parameters for model authors
 //! without a local pixel table. A tier alone never predicts a file's pixels.
-use std::time::Duration;
-
 use serde_json::{Value, json};
 use url::Url;
 
@@ -106,10 +104,7 @@ pub(crate) async fn apply_advertised_size(
     };
     // Only the configured origin receives the key. Send no prompt, input
     // bytes or other user data to this optional catalogue request.
-    let request = client
-        .get(url)
-        .bearer_auth(credential)
-        .timeout(Duration::from_secs(3));
+    let request = crate::core::http::control_request(client.get(url).bearer_auth(credential), 3);
     let Ok(data) = provider_resources::request_json(request).await else {
         return;
     };

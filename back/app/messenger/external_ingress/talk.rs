@@ -111,27 +111,8 @@ pub(crate) async fn advance(
     Ok(updated.rows_affected() == 1)
 }
 
-pub(crate) async fn awaiting_receipt(
-    db: &mut Tx<'_>,
-    scope: Scope,
-    token: &str,
-    sender: &str,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.messenger_interactions i
-         JOIN public.messenger_rooms r ON i.room_id=r.id::text AND i.connection_id=r.connection_id
-         WHERE i.connection_id=$1 AND r.external_id=$2 AND i.user_id=$3 AND i.status='PENDING'
-           AND i.expires_at>clock_timestamp() AND i.metadata ? 'nextcloud_talk_delivery')",
-    )
-    .bind(scope.connection_id)
-    .bind(token)
-    .bind(sender)
-    .fetch_one(&mut **db)
-    .await
-}
-
 /// A concurrent passive import may have inserted the provider message.
-/// Mark only an identical receipt and exclude all captions from text admission.
+/// Mark only an identical receipt before admitting its text or attachments.
 pub(crate) async fn observe_import(
     db: &mut Tx<'_>,
     scope: Scope,
@@ -139,14 +120,12 @@ pub(crate) async fn observe_import(
     parent: Option<&str>,
     text: &str,
 ) -> Result<bool, sqlx::Error> {
-    let text_only = sqlx::query_scalar::<_, bool>(
+    let receipt = sqlx::query_scalar::<_, bool>(
         "UPDATE public.messenger_messages
          SET reply_to=$2,metadata=metadata||jsonb_build_object('rust_external_observation',true)
          WHERE id=$1 AND text=$3 AND connection_id=$4 AND (reply_to IS NULL OR reply_to IS NOT DISTINCT FROM $2)
            AND status='received' AND deleted_at IS NULL AND NOT metadata ? 'native_goal_reply'
-         RETURNING NOT EXISTS(SELECT FROM public.messenger_message_files link
-            JOIN public.messenger_files f ON f.id=link.file_id
-            WHERE link.message_id=$1 AND f.connection_id=$4 AND f.deleted_at IS NULL)",
+         RETURNING true",
     )
     .bind(source)
     .bind(parent)
@@ -154,5 +133,5 @@ pub(crate) async fn observe_import(
     .bind(scope.connection_id)
     .fetch_optional(&mut **db)
     .await?;
-    Ok(text_only.unwrap_or(false))
+    Ok(receipt.unwrap_or(false))
 }

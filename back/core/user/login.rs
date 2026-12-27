@@ -114,10 +114,16 @@ fn invalid_input() -> ApiError {
 
 pub(crate) fn normalized_email(raw: &str) -> Option<String> {
     let raw = raw.trim();
+    let raw = match raw.strip_suffix('>').and_then(|name| name.split_once('<')) {
+        Some((label, address))
+            if !label.contains(['<', '>']) && !label.contains(char::is_control) =>
+        {
+            address.trim()
+        }
+        _ => raw,
+    };
     let (local, domain) = raw.rsplit_once('@')?;
-    if raw.len() > 254
-        || local.is_empty()
-        || local.len() > 64
+    if local.is_empty()
         || local.starts_with('.')
         || local.ends_with('.')
         || local.contains("..")
@@ -399,6 +405,16 @@ mod tests {
             assert!(result.text().await.unwrap().contains("Invalid login credentials format"));
         }
         server.abort();
+    }
+
+    #[test]
+    fn accepts_complete_account_identifiers_and_separates_display_names() {
+        let address = format!("{}@example.org", "x".repeat(256));
+        assert_eq!(
+            normalized_email(&format!("Example <{address}>")),
+            Some(address)
+        );
+        assert!(normalized_email("Example\r\n<user@example.org>").is_none());
     }
 
     #[test]

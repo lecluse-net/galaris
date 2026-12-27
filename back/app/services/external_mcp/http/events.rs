@@ -69,7 +69,6 @@ impl Events {
 
     async fn next(&mut self) -> Option<(String, String)> {
         let mut offset = 0;
-        let mut count = 0;
         loop {
             let end = (offset..self.buffer.len()).find(|&i| {
                 self.buffer[i] == b'\n'
@@ -78,10 +77,6 @@ impl Events {
             });
             if let Some(end) = end {
                 let bytes = self.buffer.drain(..=end).collect::<Vec<_>>();
-                count += bytes.len();
-                if count > MAX_RESPONSE {
-                    return None;
-                }
                 offset = 0;
                 let mut kind = "message";
                 let mut data = vec![];
@@ -99,16 +94,14 @@ impl Events {
             } else {
                 offset = self.buffer.len();
                 let chunk = self.response.chunk().await.ok()??;
-                if count + offset + chunk.len() > MAX_RESPONSE {
-                    return None;
-                }
+                self.buffer.try_reserve(chunk.len()).ok()?;
                 self.buffer.extend_from_slice(&chunk);
             }
         }
     }
 
-    pub(super) async fn receive(&mut self, id: u8) -> Option<Value> {
-        for _ in 0..32 {
+    pub(super) async fn receive(&mut self, id: u64) -> Option<Value> {
+        loop {
             let (kind, data) = self.next().await?;
             if kind != "message" {
                 return None;
@@ -123,12 +116,11 @@ impl Events {
             }
             return result(frame, id);
         }
-        None
     }
 }
 
 fn same_origin(base: &reqwest::Url, target: &str) -> Option<reqwest::Url> {
-    if target.is_empty() || target.len() > 8192 {
+    if target.is_empty() {
         return None;
     }
     let url = base.join(target).ok()?;

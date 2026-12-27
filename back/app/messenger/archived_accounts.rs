@@ -24,10 +24,6 @@ pub(crate) async fn archived_accounts(
            AND CASE WHEN pg_input_is_valid(channels.value, 'jsonb')
                     THEN channels.value::jsonb @> jsonb_build_array(s.messenger_config->>'service')
                     ELSE false END
-           AND nullif(s.mail_config, 'null'::jsonb) IS NULL
-           AND nullif(s.file_share_config, 'null'::jsonb) IS NULL
-           AND NOT EXISTS (SELECT FROM public.connections other
-               WHERE other.agent_id=$1 AND other.service_id=s.id AND other.active AND other.id<>c.id)
            AND EXISTS(SELECT FROM public.messenger_files f
                       WHERE f.connection_id=c.id AND f.deleted_at IS NULL)
            AND CASE s.messenger_config->>'service'
@@ -128,7 +124,7 @@ pub(crate) fn with_archive_accounts(statement: &str, parameter: &str) -> String 
     statement.replace("/* local archive accounts */ '[]'::jsonb", parameter)
 }
 
-/// Only exact single-account Messenger bindings may need a remote identity.
+/// Verify each active Messenger account with files using its own credentials.
 pub(crate) async fn remote_archives(db: &mut PgConnection, agent: i32) -> Result<Vec<i32>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT c.id FROM public.connections c
@@ -137,10 +133,6 @@ pub(crate) async fn remote_archives(db: &mut PgConnection, agent: i32) -> Result
          WHERE c.agent_id=$1 AND c.active AND s.messenger_config->>'service' IN ('telegram','whatsapp')
            AND CASE WHEN pg_input_is_valid(channels.value, 'jsonb')
                     THEN channels.value::jsonb @> jsonb_build_array(s.messenger_config->>'service') ELSE false END
-           AND nullif(s.mail_config,'null'::jsonb) IS NULL
-           AND nullif(s.file_share_config,'null'::jsonb) IS NULL
-           AND NOT EXISTS (SELECT FROM public.connections other
-               WHERE other.agent_id=$1 AND other.service_id=s.id AND other.active AND other.id<>c.id)
            AND EXISTS(SELECT FROM public.messenger_files f
                       WHERE f.connection_id=c.id AND f.deleted_at IS NULL)"
     ).bind(agent).fetch_all(db).await

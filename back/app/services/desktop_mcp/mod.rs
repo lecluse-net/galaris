@@ -110,9 +110,9 @@ async fn poll(
 }
 
 async fn parse<T: serde::de::DeserializeOwned>(body: Body, detail: &str) -> Result<T, ApiError> {
-    let bytes = to_bytes(body, 1024 * 1024)
+    let bytes = to_bytes(body, usize::MAX)
         .await
-        .map_err(|_| ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "MCP message is too large"))?;
+        .map_err(|_| bad(detail))?;
     serde_json::from_slice(&bytes).map_err(|_| bad(detail))
 }
 

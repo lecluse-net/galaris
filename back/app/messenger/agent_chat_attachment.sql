@@ -7,8 +7,7 @@ WITH reference AS (
     FROM regexp_match(source.uri COLLATE "C", '^chat://([^/]+)/(.+)$') ref(parts)
     WHERE parts IS NOT NULL
 ), active_accounts AS MATERIALIZED (
-    SELECT c.id, s.id AS service_id, s.messenger_config, s.global_params, s.connection_schema,
-           s.mail_config, s.file_share_config
+    SELECT c.id, s.id AS service_id, s.messenger_config, s.global_params, s.connection_schema
     FROM public.connections c
     JOIN public.services s ON s.id = c.service_id AND s.code = 'chat'
     JOIN public.agents a ON a.id = c.agent_id AND a.deleted_at IS NULL
@@ -16,7 +15,7 @@ WITH reference AS (
     ORDER BY c.id
     LIMIT 2
 ), account AS (
-    SELECT c.id, c.service_id, c.file_share_config
+    SELECT c.id, c.service_id
     FROM active_accounts c
     CROSS JOIN LATERAL (
         SELECT coalesce((SELECT p.value FROM public.params p
@@ -30,7 +29,6 @@ WITH reference AS (
         AND local.param_name = 'chat.channel_enabled'
     WHERE (SELECT count(*) FROM active_accounts) = 1
       AND c.messenger_config->>'service' = 'internal'
-      AND nullif(c.mail_config, 'null'::jsonb) IS NULL
       AND CASE WHEN pg_input_is_valid(channels.value, 'jsonb') THEN
             channels.value::jsonb @> '["internal"]'::jsonb
           ELSE false END
@@ -45,8 +43,7 @@ WITH reference AS (
     CROSS JOIN account
     JOIN public.messenger_rooms room ON room.connection_id = account.id AND room.deleted_at IS NULL
     WHERE CASE WHEN reference.room_id IS NOT NULL THEN room.id = reference.room_id
-               AND (nullif(account.file_share_config, 'null'::jsonb) IS NULL OR room.external_id = reference.room_locator)
-          ELSE room.external_id NOT IN ('', '.', '..')
+                 ELSE room.external_id NOT IN ('', '.', '..')
               AND room.external_id COLLATE "C" !~ '[[:cntrl:]]|^messenger:'
               AND strpos(room.external_id, '/') = 0 AND strpos(room.external_id, chr(92)) = 0
               AND room.external_id = normalize(room.external_id, NFC)

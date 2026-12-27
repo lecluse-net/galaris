@@ -1,14 +1,14 @@
-//! Commit a private Talk page and its checkpoint together. Room discovery
+//! Commit a Talk page and its checkpoint together. Room discovery
 //! starts at the latest message on first use and resumes the saved cursor
 //! after a restart. Opening history never moves the live checkpoint.
 use super::*;
 use crate::app::{
     conversation::external_text_admission::admit_observed_text,
-    messenger::external_ingress::{ObservedText, RoomKind, push, talk as journal},
+    messenger::external_ingress::{ObservedText, push, talk as journal},
 };
 use futures_util::{StreamExt, stream};
 use std::time::Duration;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 const POLL: Duration = Duration::from_secs(5);
@@ -41,39 +41,56 @@ pub(crate) async fn serve(state: AppState, shutdown: CancellationToken) {
 }
 
 async fn supervise(state: &AppState) {
+    use crate::core::params;
+    const INTERVAL: &str = "MESSENGER_NEXTCLOUD_TALK_ROOM_DISCOVERY_INTERVAL";
+
     let mut discovery = crate::app::signals::LISTENERS.clock(POLL);
-    let mut accounts: Vec<Scope> = Vec::new();
-    let mut next_poll = Instant::now();
+    let mut running = std::collections::HashSet::new();
+    let mut polls = stream::FuturesUnordered::new();
     loop {
         tokio::select! {
-            _ = discovery.tick() => match journal::scopes(&state.pool, None).await {
-                Ok(found) => {
-                    accounts = found;
+            biased;
+            Some(done) = polls.next(), if !polls.is_empty() => {
+                running.remove(&done);
+            }
+            _ = discovery.tick() => {
+                let accounts = match journal::scopes(&state.pool, None).await {
+                    Ok(found) => found,
+                    Err(error) => {
+                        tracing::warn!(%error, "Talk account discovery failed");
+                        discovery.retry();
+                        continue;
+                    }
+                };
+                if accounts.is_empty() {
                     discovery.scanned(false);
+                    continue;
                 }
-                Err(error) => {
-                    accounts.clear();
+                let configured = params::stored_value(&state.pool, INTERVAL).await.ok().flatten();
+                let delay = params::normalized_runtime_value(INTERVAL, configured.as_deref())
+                    .and_then(|value| value.parse::<f64>().ok())
+                    .and_then(|value| Duration::try_from_secs_f64(value).ok());
+                if let Some(at) = delay.and_then(|delay| Instant::now().checked_add(delay)) {
+                    discovery.at(at);
+                } else {
                     discovery.retry();
-                    tracing::warn!(%error, "Talk account discovery failed");
                 }
-            },
-            _ = sleep_until(next_poll), if !accounts.is_empty() => {}
-        }
-        // Configuration changes must not accelerate remote polling. Reload
-        // credentials and permissions for every poll, even for known scopes.
-        if accounts.is_empty() || Instant::now() < next_poll {
-            continue;
-        }
-        stream::iter(accounts.iter().copied())
-            .for_each_concurrent(4, |scope| async move {
-                if let Some(account) = Account::load(state, scope).await
-                    && synchronize(state, &account).await.is_err()
-                {
-                    tracing::warn!(connection_id = scope.connection_id, "Talk inbox synchronization deferred");
+                // A slow account must neither stall the other connections
+                // nor consume the same checkpoint twice on a settings wake.
+                for scope in accounts {
+                    if running.insert(scope.connection_id) {
+                        polls.push(async move {
+                            if let Some(account) = Account::load(state, scope).await
+                                && synchronize(state, &account).await.is_err()
+                            {
+                                tracing::warn!(connection_id = scope.connection_id, "Talk inbox synchronization deferred");
+                            }
+                            scope.connection_id
+                        });
+                    }
                 }
-            })
-            .await;
-        next_poll = Instant::now() + POLL;
+            }
+        }
     }
 }
 
@@ -94,9 +111,9 @@ async fn synchronize(state: &AppState, account: &Account) -> Result<(), Delivery
     let mut checkpoints = json!({});
     let mut active = Vec::new();
     for room in rooms {
-        if room["type"] != 1 {
+        let Some(is_group) = group(room) else {
             continue;
-        }
+        };
         let Some(token) = room["token"].as_str().filter(|s| valid_token(s)) else {
             continue;
         };
@@ -109,7 +126,10 @@ async fn synchronize(state: &AppState, account: &Account) -> Result<(), Delivery
         }
         let latest = number(&room["lastMessage"]["id"]);
         let prior = previous.as_ref().and_then(|v| v["rooms"].get(token));
-        if previous.is_none() || prior == Some(&Value::Null) {
+        // Existing checkpoints only tracked direct rooms. Establish a baseline
+        // for pre-existing group history before admitting live group events.
+        let first_group_sync = is_group && previous.as_ref().is_none_or(|v| v["groups"] != true);
+        if previous.is_none() || prior == Some(&Value::Null) || first_group_sync {
             let baseline = match latest {
                 Some(n) => n,
                 None => page(account, token, None)
@@ -124,11 +144,11 @@ async fn synchronize(state: &AppState, account: &Account) -> Result<(), Delivery
                 checkpoints[token] = prior.clone();
             }
             if latest.is_none() || prior.and_then(number) != latest {
-                active.push((token, prior.and_then(number)));
+                active.push((token, prior.and_then(number), is_group));
             }
         }
     }
-    let snapshot = json!({"account":id,"rooms":checkpoints});
+    let snapshot = json!({"account":id,"rooms":checkpoints,"groups":true});
     if previous.as_ref() != Some(&snapshot) {
         let mut tx = state.pool.begin().await?;
         if !account.current(&mut tx).await {
@@ -142,8 +162,8 @@ async fn synchronize(state: &AppState, account: &Account) -> Result<(), Delivery
     let bot = bot.as_str();
     let id = id.as_str();
     stream::iter(active)
-        .for_each_concurrent(4, |(token, after)| async move {
-            if receive(state, account, bot, id, token, after)
+        .for_each_concurrent(None, |(token, after, is_group)| async move {
+            if receive(state, account, bot, id, token, after, is_group)
                 .await
                 .is_err()
             {
@@ -164,6 +184,7 @@ async fn receive(
     identity: &str,
     token: &str,
     after: Option<u64>,
+    is_group: bool,
 ) -> Result<(), DeliveryError> {
     let scope = account.scope();
     let rows = page(account, token, after).await?;
@@ -171,7 +192,9 @@ async fn receive(
     if after.is_some_and(|prior| prior >= cursor) {
         return Ok(());
     }
-    let sender = peer(account, token, bot).await.ok_or(DENIED)?;
+    let members = participants(account, token, bot, is_group)
+        .await
+        .ok_or(DENIED)?;
     let mut tx = state.pool.begin().await?;
     if !account.current(&mut tx).await {
         return Err(DENIED);
@@ -182,7 +205,13 @@ async fn receive(
     }
     for row in rows {
         let remote = number(&row["id"]).ok_or(DENIED)?;
-        if remote <= after.unwrap_or(0) || row["actorType"] != "users" || row["actorId"] != sender {
+        let Some(sender) = row["actorId"].as_str() else {
+            continue;
+        };
+        if remote <= after.unwrap_or(0)
+            || (!row["actorType"].is_null() && row["actorType"] != "users")
+            || !members.contains(sender)
+        {
             continue;
         }
         let Some(item) =
@@ -190,19 +219,11 @@ async fn receive(
         else {
             continue;
         };
-        let Some(observed_at) = chrono::DateTime::from_timestamp(item.timestamp, 0) else {
-            continue;
-        };
+        let observed_at =
+            chrono::DateTime::from_timestamp(item.timestamp, 0).unwrap_or_else(chrono::Utc::now);
         let parent = number(&row["parent"]["id"])
-            .filter(|&p| p > 0 && p < remote)
+            .filter(|&p| p != 0 && p != remote)
             .map(|p| p.to_string());
-        // A Goal can be waiting for its provider receipt. Retry the page once
-        // the prompt and its remote id have been committed together.
-        if parent.is_some()
-            && journal::awaiting_receipt(&mut tx, scope, token, &sender).await?
-        {
-            return Err(DeliveryError::Conflict);
-        }
         let (source, inserted) = push::record_locked_files(
             &mut tx,
             scope,
@@ -210,8 +231,12 @@ async fn receive(
                 remote_id: &item.id,
                 room_id: token,
                 room_label: &item.label,
-                room_kind: RoomKind::Direct,
-                sender_id: &sender,
+                room_kind: if is_group {
+                    RoomKind::Group
+                } else {
+                    RoomKind::Direct
+                },
+                sender_id: sender,
                 sender_label: &item.label,
                 sender_profile: &Value::Null,
                 recipient_id: bot,
@@ -223,13 +248,11 @@ async fn receive(
             &item.files,
         )
         .await?;
-        let text_only = if inserted {
-            item.files.is_empty()
-        } else {
-            journal::observe_import(&mut tx, scope, source, parent.as_deref(), &item.text).await?
-                && item.files.is_empty()
-        };
-        if text_only {
+        if (inserted
+            || journal::observe_import(&mut tx, scope, source, parent.as_deref(), &item.text)
+                .await?)
+            && !item.text.trim().is_empty()
+        {
             admit_observed_text(&mut tx, scope, source).await?;
         }
     }

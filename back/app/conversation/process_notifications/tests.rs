@@ -134,6 +134,20 @@ async fn postgres_conversation_process_notifications_publish_once_to_the_origina
         AND NOT EXISTS(SELECT FROM public.messenger_messages WHERE messenger_room_id=$2 AND direction='outbound')
         FROM public.conversation_process_links WHERE id=$1").bind(success).bind(room).fetch_one(&pool).await?;
     assert!(clean);
+    let mut busy = pool.begin().await?;
+    sqlx::query("SELECT id FROM public.messenger_rooms WHERE id=$1 FOR UPDATE")
+        .bind(room).execute(&mut *busy).await?;
+    let (_, deferred) = tokio::time::timeout(
+        Duration::from_secs(2), scan(&pool, None, Some(success)),
+    ).await??;
+    assert!(deferred);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT notification_state FROM public.conversation_process_links WHERE id=$1",
+        ).bind(success).fetch_one(&pool).await?,
+        "PENDING"
+    );
+    busy.rollback().await?;
     let (one, two) = tokio::join!(
         scan(&pool, None, Some(success)),
         scan(&pool, None, Some(success))

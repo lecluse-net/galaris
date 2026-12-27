@@ -17,16 +17,7 @@ pub(super) fn parse(
     version: &str,
     extra_protocols: &[String],
 ) -> Option<(Value, bool)> {
-    if data.len() > 512 * 1024 {
-        return None;
-    }
-    let options = serde_saphyr::options! {
-        budget: serde_saphyr::budget! {
-            max_documents: 1, max_events: 4096, max_depth: 16, max_aliases: 0,
-        },
-    };
-    let mut definition: Value =
-        serde_saphyr::from_str_with_options(std::str::from_utf8(data).ok()?, options).ok()?;
+    let mut definition = services::parse_catalogue_yaml(std::str::from_utf8(data).ok()?).ok()?;
     if definition["code"] != code {
         return None;
     }
@@ -247,7 +238,7 @@ impl DocumentFormat {
         }
         Some(Self {
             code: code.to_owned(),
-            version: version as i32,
+            version: i32::try_from(version).ok()?,
             editor: Some(serde_json::json!({
                 "module_url":format!("/api/plugins/assets/{digest}/{code}.mjs"),
                 "label":label

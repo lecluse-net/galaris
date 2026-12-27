@@ -11,7 +11,6 @@ use std::{
 use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
-const MAX: usize = 5 * 1024 * 1024;
 static LOCKS: LazyLock<[Mutex<()>; 64]> = LazyLock::new(|| std::array::from_fn(|_| Mutex::new(())));
 
 pub(crate) async fn generation(key: &str) -> MutexGuard<'static, ()> {
@@ -35,7 +34,7 @@ fn path(root: &Path, key: &str) -> PathBuf {
 }
 
 pub(crate) fn bytes(path: &Path) -> Option<Vec<u8>> {
-    let input = fs::OpenOptions::new()
+    let mut input = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
@@ -44,8 +43,8 @@ pub(crate) fn bytes(path: &Path) -> Option<Vec<u8>> {
         return None;
     }
     let mut data = Vec::new();
-    input.take((MAX + 1) as u64).read_to_end(&mut data).ok()?;
-    (1..=MAX).contains(&data.len()).then_some(data)
+    input.read_to_end(&mut data).ok()?;
+    (!data.is_empty()).then_some(data)
 }
 
 fn lookup(root: &Path, key: &str) -> Option<Vec<u8>> {
@@ -58,7 +57,7 @@ fn lookup(root: &Path, key: &str) -> Option<Vec<u8>> {
     let (w, h) = image::ImageReader::with_format(Cursor::new(&png), image::ImageFormat::Png)
         .into_dimensions()
         .ok()?;
-    if w.checked_mul(h)? > 40_000_000 {
+    if (w as usize).checked_mul(h as usize)?.checked_mul(4)? > crate::core::allocation_capacity() {
         return None;
     }
     let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).ok()?;
@@ -70,9 +69,6 @@ fn lookup(root: &Path, key: &str) -> Option<Vec<u8>> {
     let mut result = Cursor::new(Vec::new());
     image.write_to(&mut result, image::ImageFormat::WebP).ok()?;
     let data = result.into_inner();
-    if data.len() > MAX {
-        return None;
-    }
     if publish(&current, &data, false).is_ok() {
         let _ = fs::remove_file(old);
         return bytes(&current).or(Some(data));
@@ -125,7 +121,7 @@ pub(crate) async fn available(root: &Path, key: &str) -> bool {
     for candidate in [current, legacy] {
         if tokio::fs::symlink_metadata(candidate)
             .await
-            .is_ok_and(|info| info.is_file() && (1..=MAX as u64).contains(&info.len()))
+            .is_ok_and(|info| info.is_file() && info.len() > 0)
         {
             return true;
         }
@@ -134,7 +130,7 @@ pub(crate) async fn available(root: &Path, key: &str) -> bool {
 }
 
 pub(crate) async fn write(root: &Path, key: &str, data: &[u8]) -> bool {
-    if data.is_empty() || data.len() > MAX {
+    if data.is_empty() {
         return false;
     }
     let path = path(root, key);

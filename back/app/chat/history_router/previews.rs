@@ -11,7 +11,6 @@ use crate::{
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-const LIMIT: usize = 64 * 1024 * 1024;
 type Tx = Transaction<'static, Postgres>;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -63,7 +62,7 @@ async fn authorized_preview(
     let mut db = state.pool.begin().await?;
     access::require(&mut db, actor, headers, ACCESS, forbidden).await?;
     if viewer.is_some_and(|id| id < 1)
-        || requested.is_some_and(|uri| uri.is_empty() || uri.chars().count() > 2048)
+        || requested.is_some_and(|uri| uri.is_empty())
     {
         return Err(invalid_filters(headers));
     }
@@ -87,8 +86,7 @@ async fn authorized_preview(
         }
         let root = configured_file_root().ok_or_else(missing)?;
         let file = file_share::open_managed_file(&mut db, &root, target.agent_id, id).await?;
-        return Ok((1..=LIMIT as u64).contains(&file.size)
-            .then(|| (db, uri.to_owned(), PreviewSource::File(id, file))));
+        return Ok(Some((db, uri.to_owned(), PreviewSource::File(id, file))));
     }
     let Some(image) = native_resources::published_image(&mut db, &target, message)
         .await?
@@ -144,7 +142,7 @@ async fn list(
             .ok_or_else(missing)?;
     let mut previews = Vec::new();
     let mut deferred = Vec::new();
-    for uri in uris.iter().take(8) {
+    for uri in uris.iter() {
         if let Some(id) = uri
             .strip_prefix("document://")
             .and_then(|raw| raw.parse::<Uuid>().ok())
@@ -164,7 +162,7 @@ async fn list(
         {
             previews.push(reference_preview(uri, "work", &label, json!({})));
         } else if viewer.is_none() && file_share::managed::file_id(uri).is_some()
-            || uri.starts_with("https://") && uri.chars().count() <= 2048
+            || uri.starts_with("https://")
         {
             deferred.push((previews.len(), uri));
         }
@@ -187,7 +185,6 @@ async fn list(
     for (index, uri) in deferred.into_iter().rev() {
         let item = if let Some(id) = file_share::managed::file_id(uri) {
             metadata.remove(&id)
-                .filter(|(_, _, size)| (1..=LIMIT as u64).contains(size))
                 .map(|(name, media, size)| {
                     file_preview(uri, &name, "", &media, size, json!({"is_collection":false}))
                 })
@@ -218,11 +215,18 @@ struct Viewer {
     agent_id: Option<i32>,
 }
 
-fn file_preview(uri: &str, name: &str, subtitle: &str, media: &str, size: u64, metadata: Value) -> Value {
+fn file_preview(
+    uri: &str,
+    name: &str,
+    subtitle: &str,
+    media: &str,
+    _size: u64,
+    metadata: Value,
+) -> Value {
     json!({
         "uri":uri,"deleted":false,"kind":"file","title":name,"subtitle":subtitle,
         "description":"","media_type":media,"content":null,"content_format":"none",
-        "truncated":false,"image_available":false,"download_available":size <= LIMIT as u64,
+        "truncated":false,"image_available":false,"download_available":true,
         "open_mode":"inline","external_url":null,"embed_url":null,"metadata":metadata,
     })
 }
@@ -253,7 +257,7 @@ async fn content(
         }
     };
     let root = configured_file_root().ok_or_else(missing)?;
-    let image = read_immutable_image(&mut db, &root, id, LIMIT)
+    let image = read_immutable_image(&mut db, &root, id, usize::MAX)
         .await
         .map_err(|_| missing())?;
     db.commit().await?;

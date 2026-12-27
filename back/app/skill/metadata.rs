@@ -2,9 +2,6 @@ use serde::Deserialize;
 
 use super::storage::{Error, valid_code};
 
-const MAX_YAML_BYTES: usize = 64 * 1024;
-const MAX_RUNTIME_BYTES: usize = 4096;
-
 #[derive(Deserialize)]
 struct Frontmatter {
     name: Option<String>,
@@ -13,7 +10,13 @@ struct Frontmatter {
 
 fn yaml<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, Error> {
     let options = serde_saphyr::options! {
-        budget: serde_saphyr::budget! { max_documents: 1, max_events: 8_192 },
+        budget: serde_saphyr::budget! {
+            max_documents: 1,
+            max_reader_input_bytes: None,
+            max_events: usize::MAX,
+            max_nodes: usize::MAX,
+            max_total_scalar_bytes: usize::MAX,
+        },
     };
     serde_saphyr::from_str_with_options(input, options)
         .map_err(|_| Error::Invalid("Frontmatter YAML invalide"))
@@ -37,9 +40,7 @@ pub(super) fn from_markdown(
         if line.trim() == "---" {
             break;
         }
-        if source.len() + line.len() + 1 > MAX_YAML_BYTES {
-            return Err(Error::Invalid("Frontmatter YAML trop volumineux"));
-        }
+
         source.push_str(line);
         source.push('\n');
     }
@@ -97,9 +98,7 @@ pub(super) fn rename_markdown(content: &str, code: &str) -> Result<String, Error
         ))?;
         if line.trim() == "---" {
             let source = &content[first.len()..offset];
-            if source.len() > MAX_YAML_BYTES {
-                return Err(Error::Invalid("Frontmatter YAML trop volumineux"));
-            }
+
             let mut value: serde_json::Value = yaml(source)?;
             value
                 .as_object_mut()
@@ -130,9 +129,6 @@ struct Runtime {
 }
 
 pub(super) fn loading(policy: &str) -> Loading {
-    if policy.len() > MAX_RUNTIME_BYTES {
-        return Loading::Deferred;
-    }
     yaml::<Runtime>(policy)
         .map(|config| config.loading)
         .unwrap_or_default()
@@ -141,6 +137,23 @@ pub(super) fn loading(policy: &str) -> Loading {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_flat_metadata_and_runtime_preserve_the_policy_and_body() {
+        let fields = (0..5_000)
+            .map(|id| format!("  property-{id}: entry\n"))
+            .collect::<String>();
+        let text = format!(
+            "---\nname: old-name\ndescription: only a fixture\nmetadata:\n{fields}---\nbody"
+        );
+        let renamed = rename_markdown(&text, "new-name").unwrap();
+        assert!(renamed.contains("property-4999"));
+        assert!(renamed.ends_with("\nbody"));
+        assert_eq!(
+            loading(&format!("#{}\nloading: eager", "x".repeat(4096))),
+            Loading::Eager
+        );
+    }
 
     #[test]
     fn structured_yaml_remains_data_and_multiline_description_is_preserved() {

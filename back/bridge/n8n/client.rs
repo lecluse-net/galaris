@@ -7,10 +7,6 @@ use serde_json::json;
 
 type Object = Map<String, Value>;
 
-const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_CATALOGUE_BYTES: usize = 32 * 1024 * 1024;
-const MAX_PAGES: usize = 128;
-const MAX_ROWS: usize = 50_000;
 const API_KEY: HeaderName = HeaderName::from_static("x-n8n-api-key");
 
 /// No URL, headers or response body in diagnostics or retry classification.
@@ -72,14 +68,14 @@ impl std::error::Error for Error {}
 /// IDs and webhook paths are appended as encoded path segments, never joined
 /// as URLs. Self-hosted installations can intentionally use an internal n8n.
 pub(super) fn base_url(value: &str, code: &'static str) -> Result<Url, Error> {
-    let url = Url::parse(value.trim()).map_err(|_| Error::new(code, false))?;
+    let mut url = Url::parse(value.trim()).map_err(|_| Error::new(code, false))?;
     if matches!(url.scheme(), "http" | "https")
         && url.has_host()
         && url.username().is_empty()
         && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none()
     {
+        // Keep configured routing parameters. Fragments never travel over HTTP.
+        url.set_fragment(None);
         Ok(url)
     } else {
         Err(Error::new(code, false))
@@ -87,9 +83,12 @@ pub(super) fn base_url(value: &str, code: &'static str) -> Result<Url, Error> {
 }
 
 pub(super) fn append_path(base: &Url, parts: &[&str], code: &'static str) -> Result<Url, Error> {
-    if parts.iter().any(|part| {
-        part.is_empty() || matches!(*part, "." | "..") || part.chars().any(char::is_control)
-    }) {
+    // URL parsers discard dot segments and literal tabs or newlines.
+    // Never let an identifier silently resolve to a different endpoint.
+    if parts
+        .iter()
+        .any(|part| matches!(*part, "." | "..") || part.contains(['\n', '\r', '\t']))
+    {
         return Err(Error::new(code, false));
     }
     let mut result = base.clone();
@@ -140,8 +139,7 @@ impl N8nClient {
         target: Url,
         headers: HeaderMap,
         body: Option<&Object>,
-        max_bytes: usize,
-    ) -> Result<(Object, usize), Error> {
+    ) -> Result<Object, Error> {
         let mut request = self.http.request(method, target).headers(headers);
         if let Some(body) = body {
             request = request
@@ -152,47 +150,25 @@ impl N8nClient {
         if !response.status().is_success() {
             return Err(Error::status(response.status().as_u16()));
         }
-        let too_large = Error::new("response_too_large", false);
-        if response
-            .content_length()
-            .is_some_and(|len| len > max_bytes as u64)
-        {
-            return Err(too_large);
-        }
+        // Allocate as chunks arrive, independently of advertised lengths.
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(Error::transport)? {
-            if chunk.len() > max_bytes - bytes.len() {
-                return Err(too_large);
-            }
+            bytes
+                .try_reserve(chunk.len())
+                .map_err(|_| Error::new("response_too_large", false))?;
             bytes.extend_from_slice(&chunk);
         }
         if bytes.is_empty() {
-            return Ok((Object::new(), 0));
+            return Ok(Object::new());
         }
-        match serde_json::from_slice(&bytes).map_err(|_| Error::new("invalid_response", false))? {
-            Value::Object(object) => Ok((object, bytes.len())),
-            value => Ok((Object::from_iter([("data".into(), value)]), bytes.len())),
+        match serde_json::from_slice(&bytes) {
+            Ok(Value::Object(object)) => Ok(object),
+            Ok(value) => Ok(Object::from_iter([("data".into(), value)])),
+            Err(_) => Ok(Object::from_iter([(
+                "text".into(),
+                Value::String(String::from_utf8_lossy(&bytes).into_owned()),
+            )])),
         }
-    }
-
-    async fn api_request(
-        &self,
-        method: Method,
-        parts: &[&str],
-        query: &[(&str, &str)],
-        body: Option<&Object>,
-        max_bytes: usize,
-    ) -> Result<(Object, usize), Error> {
-        if self.api_key.is_empty() {
-            return Err(Error::new("missing_api_key", false));
-        }
-        let mut target = append_path(&self.api_base, parts, "invalid_request")?;
-        if !query.is_empty() {
-            target.query_pairs_mut().extend_pairs(query);
-        }
-        let mut headers = HeaderMap::new();
-        headers.insert(API_KEY, self.api_key.clone());
-        self.request(method, target, headers, body, max_bytes).await
     }
 
     async fn api(
@@ -202,9 +178,16 @@ impl N8nClient {
         query: &[(&str, &str)],
         body: Option<&Object>,
     ) -> Result<Object, Error> {
-        self.api_request(method, parts, query, body, MAX_RESPONSE_BYTES)
-            .await
-            .map(|page| page.0)
+        if self.api_key.is_empty() {
+            return Err(Error::new("missing_api_key", false));
+        }
+        let mut target = append_path(&self.api_base, parts, "invalid_request")?;
+        if !query.is_empty() {
+            target.query_pairs_mut().extend_pairs(query);
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(API_KEY, self.api_key.clone());
+        self.request(method, target, headers, body).await
     }
 
     #[cfg(test)]
@@ -238,44 +221,35 @@ impl N8nClient {
         let mut seen = HashSet::new();
         let mut cursor: Option<String> = None;
         let mut rows = 0;
-        let mut bytes_remaining = MAX_CATALOGUE_BYTES;
-        for _ in 0..MAX_PAGES {
+        loop {
             let mut query = query.to_vec();
             if let Some(cursor) = &cursor {
                 query.push(("cursor", cursor));
             }
-            let limit = MAX_RESPONSE_BYTES.min(bytes_remaining);
-            let (mut payload, bytes) = self
-                .api_request(Method::GET, &[resource], &query, None, limit)
-                .await
-                .map_err(|error| {
-                    if limit < MAX_RESPONSE_BYTES && error.code == "response_too_large" {
-                        Error::new("catalogue_too_large", false)
-                    } else {
-                        error
-                    }
-                })?;
-            bytes_remaining -= bytes;
+            let mut payload = self.api(Method::GET, &[resource], &query, None).await?;
             let Some(Value::Array(page)) = payload.remove("data") else {
                 return Err(Error::new("invalid_response", false));
             };
             for entry in page {
                 if let Value::Object(row) = entry {
-                    if rows == MAX_ROWS {
-                        return Err(Error::new("catalogue_too_large", false));
-                    }
                     emit(row)?;
                     rows += 1;
                 }
             }
-            cursor = match payload.remove("nextCursor") {
-                None | Some(Value::Null) => return Ok(rows),
-                Some(Value::String(cursor)) if cursor.is_empty() => return Ok(rows),
-                Some(Value::String(cursor)) if seen.insert(cursor.clone()) => Some(cursor),
-                _ => return Err(Error::new("invalid_response", false)),
+            let next = match payload.remove("nextCursor") {
+                None | Some(Value::Null | Value::Bool(false)) => return Ok(rows),
+                Some(Value::String(value)) if value.is_empty() => return Ok(rows),
+                Some(Value::Number(value)) if value.as_u64() == Some(0) => return Ok(rows),
+                Some(Value::String(value)) => value,
+                Some(value) => value.to_string(),
+            };
+            // A repeated cursor cannot advance this request. Do not silently
+            // report an incomplete catalogue as the full set of workflows.
+            if !seen.insert(next.clone()) {
+                return Err(Error::new("invalid_response", false));
             }
+            cursor = Some(next);
         }
-        Err(Error::new("catalogue_too_large", false))
     }
 
     // The setup probe only counts workflows. Discovery projects each row
@@ -326,6 +300,7 @@ impl N8nClient {
         workflow_id: Option<&str>,
         limit: u16,
     ) -> Result<Vec<Object>, Error> {
+        // n8n limits an individual request, never the number of pages.
         let limit = limit.clamp(1, 250).to_string();
         let mut query = vec![("limit", limit.as_str())];
         if let Some(id) = workflow_id {
@@ -363,14 +338,7 @@ impl N8nClient {
         payload: &Object,
         headers: HeaderMap,
     ) -> Result<Object, Error> {
-        self.request(
-            Method::POST,
-            url,
-            headers,
-            Some(payload),
-            MAX_RESPONSE_BYTES,
-        )
-        .await
-        .map(|page| page.0)
+        self.request(Method::POST, url, headers, Some(payload))
+            .await
     }
 }

@@ -88,7 +88,7 @@ pub(super) async fn probe(
                     report.step("configuration", "error", "url_invalid", &[], None);
                     return Err("configuration");
                 }
-                if addresses.len() < 8 && !addresses.contains(&address) {
+                if !addresses.contains(&address) {
                     addresses.push(address);
                 }
             }

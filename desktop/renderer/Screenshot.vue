@@ -74,17 +74,16 @@ async function capture(): Promise<void> {
     video.srcObject = running
     await video.play()
     if (!video.videoWidth || !video.videoHeight) throw new Error('Empty screen')
-    const scale = Math.min(1, 1920 / Math.max(video.videoWidth, video.videoHeight))
     const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(video.videoWidth * scale))
-    canvas.height = Math.max(1, Math.round(video.videoHeight * scale))
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
     const context = canvas.getContext('2d')
     if (!context) throw new Error('Capture unavailable')
     context.drawImage(video, 0, 0, canvas.width, canvas.height)
     running.getTracks().forEach(track => track.stop())
     video.srcObject = null
     image = await new Promise<Blob | undefined>(resolve => canvas.toBlob(value => resolve(value ?? undefined), 'image/jpeg', 0.84))
-    if (!image || image.size > 1_500_000) throw new Error('Invalid capture')
+    if (!image) throw new Error('Invalid capture')
     if (!cancelled) preview.value = URL.createObjectURL(image)
   } catch {
     if (!cancelled) {

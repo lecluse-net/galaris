@@ -158,13 +158,7 @@ async fn refresh(state: &AppState, zone: &str) -> Result<(), sqlx::Error> {
         let Ok(provider) = provider_admin::read(&state.pool, id).await else {
             continue;
         };
-        let duration = Duration::from_secs(120);
-        let prices = tokio::time::timeout(
-            duration,
-            collect(state, &provider, &claims, &models_dev::CATALOG),
-        )
-        .await
-        .unwrap_or_default();
+        let prices = collect(state, &provider, &claims, &models_dev::CATALOG).await;
         apply(state, &provider, &claims, &prices).await?;
     }
     Ok(())
@@ -185,8 +179,7 @@ async fn collect(
             .iter()
             .map(|claim| claim.llm_name.as_str())
             .collect::<Vec<_>>();
-        if let Ok(Ok(prices)) =
-            tokio::time::timeout(Duration::from_secs(30), catalog.prices(id, &names)).await
+        if let Ok(prices) = catalog.prices(id, &names).await
         {
             for claim in claims {
                 if let Some(model_prices) = prices.get(&claim.llm_name) {
@@ -211,12 +204,7 @@ async fn collect(
             .push(claim);
     }
     for (capability, claims) in usages {
-        if let Ok(Ok(models)) = tokio::time::timeout(
-            Duration::from_secs(45),
-            discover_live(state, provider, capability),
-        )
-        .await
-        {
+        if let Ok(models) = discover_live(state, provider, capability).await {
             let live: BTreeMap<_, _> = models
                 .iter()
                 .filter(|row| row["resource_type"] == "model")

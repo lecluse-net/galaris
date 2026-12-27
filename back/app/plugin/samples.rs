@@ -41,7 +41,7 @@ const SAMPLES: [(&str, &str, Option<&str>); 3] = [
 ];
 
 async fn read(path: std::path::PathBuf) -> Option<Vec<u8>> {
-    let file = tokio::fs::OpenOptions::new()
+    let mut file = tokio::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
@@ -51,8 +51,8 @@ async fn read(path: std::path::PathBuf) -> Option<Vec<u8>> {
         return None;
     }
     let mut bytes = Vec::new();
-    file.take(524289).read_to_end(&mut bytes).await.ok()?;
-    (bytes.len() <= 524288).then_some(bytes)
+    file.read_to_end(&mut bytes).await.ok()?;
+    Some(bytes)
 }
 
 pub(super) async fn get(policy: &ProviderPolicy, code: &str) -> Option<Value> {

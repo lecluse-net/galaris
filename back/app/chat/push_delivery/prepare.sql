@@ -22,7 +22,6 @@ CROSS JOIN LATERAL (
     ) AS membership
 ) AS member
 WHERE d.id=$1 AND d.attempts=$2 AND d.locked_at=$3 AND d.status='sending'
-  AND d.locked_at>statement_timestamp()-interval '5 minutes'
   AND device.enabled AND (device.expiration_time IS NULL OR device.expiration_time>statement_timestamp())
   AND room.deleted_at IS NULL AND room.conversation_type='text' AND message.platform='internal'
   AND message.deleted_at IS NULL AND message.counts_as_unread

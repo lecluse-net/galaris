@@ -11,17 +11,12 @@ fn parse(args: &Value) -> Result<(Uuid, String, Value), InferenceError> {
         .ok_or(INVALID)?;
     let name = args["name"]
         .as_str()
-        .filter(|s| {
-            s.len() <= 100
-                && s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        })
+        .filter(|s| crate::app::process::run_events::identifier(s, false))
         .ok_or(INVALID)?;
     let correlation = args["correlation"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && s.chars().count() <= 500 && !s.contains('\0'))
+        .filter(|s| !s.is_empty() && !s.contains('\0'))
         .ok_or(INVALID)?;
     Ok((
         id,
@@ -40,7 +35,7 @@ pub(super) async fn snapshot(
  coalesce(r.engine_metadata->'native','{}'::jsonb) FROM public.process_runs r
  JOIN public.process_definitions d ON d.id=r.process_id
  WHERE r.id=$1 AND d.agent_id=$2 AND d.code IS NOT NULL AND d.deleted_at IS NULL
- AND r.engine_code='galaris' AND r.deleted_at IS NULL FOR UPDATE OF r NOWAIT FOR SHARE OF d NOWAIT",
+ AND r.engine_code='galaris' AND r.deleted_at IS NULL FOR UPDATE OF r FOR SHARE OF d",
     )
     .bind(id)
     .bind(agent)
@@ -69,7 +64,7 @@ pub(super) async fn snapshot(
     let waits = sqlx::query(
         "SELECT id,context->'pending_waits' AS waits,context ? 'wake_receipt' AS received,
  context ? 'parallel_correlation' AS is_parallel FROM public.process_node_runs
- WHERE run_id=$1 AND status='waiting' AND context ? 'pending_waits' LIMIT 2 FOR UPDATE NOWAIT",
+ WHERE run_id=$1 AND status='waiting' AND context ? 'pending_waits' LIMIT 2 FOR UPDATE",
     )
     .bind(id)
     .fetch_all(&mut **tx)

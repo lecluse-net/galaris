@@ -142,7 +142,6 @@ fn talk_item(folder: &Url, xml: &[u8], id: &str) -> Option<Url> {
     let doc = Document::parse_with_options(
         std::str::from_utf8(xml).ok()?,
         ParsingOptions {
-            nodes_limit: 100_000,
             allow_dtd: false,
             ..Default::default()
         },
@@ -163,7 +162,12 @@ fn talk_item(folder: &Url, xml: &[u8], id: &str) -> Option<Url> {
             .children()
             .find(|n| n.has_tag_name(("DAV:", "href")))?
             .text()?;
-        if href.starts_with("//") || href.contains(['?', '#', '\\']) || decode(href)?.contains('%')
+        if href.starts_with("//")
+            || href.contains(['?', '#', '\\'])
+            || decode(href)?
+                .as_bytes()
+                .windows(3)
+                .any(|s| s[0] == b'%' && s[1..].iter().all(u8::is_ascii_hexdigit))
         {
             return None;
         }
@@ -175,7 +179,7 @@ fn talk_item(folder: &Url, xml: &[u8], id: &str) -> Option<Url> {
         let folder = decode(folder.path())?;
         let path = decode(url.path())?;
         let filename = path.strip_prefix(&folder)?;
-        if filename.is_empty() || filename.contains('/') {
+        if filename.split('/').any(str::is_empty) {
             return None;
         }
         return Some(url);
@@ -203,9 +207,7 @@ async fn resolve_talk_item(
     }
     let mut xml = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
-        if chunk.len() > 8 * 1024 * 1024 - xml.len() {
-            return None;
-        }
+        xml.try_reserve(chunk.len()).ok()?;
         xml.extend_from_slice(&chunk);
     }
     Some(talk_item(folder, &xml, id))
@@ -217,7 +219,7 @@ fn fallback(folder: &Url, reference: &str) -> Option<Url> {
     let path = reference.trim_start_matches('/');
     let name = path.strip_prefix("Talk/").unwrap_or(path);
     if name.is_empty()
-        || name.contains(['/', '\\', '?', '#'])
+        || name.contains(['/', '\\'])
         || name.chars().any(char::is_control)
         || matches!(name, "." | "..")
     {
@@ -259,7 +261,6 @@ pub(crate) async fn download(
         .client
         .get(endpoint)
         .basic_auth(login, Some(password))
-        .timeout(std::time::Duration::from_secs(120))
         .send()
         .await
         .ok()
@@ -280,6 +281,15 @@ fn talk_uses_the_receiving_folder_even_for_absolute_dav_hrefs() {
         fallback(&folder, "/Talk/report one.pdf")
     );
     assert!(talk_item(&folder, valid.as_bytes(), "41").is_none());
+    let nested = "/remote.php/dav/files/demo/Talk/reports/sales%2010%25.txt";
+    let large = xml(nested).replace(
+        "<d:response>",
+        &format!("{}<d:response>", "<d:response/>".repeat(100_001)),
+    );
+    assert_eq!(
+        talk_item(&folder, large.as_bytes(), "42").unwrap().path(),
+        nested
+    );
     for href in [
         "https://outside.invalid/remote.php/dav/files/demo/Talk/a",
         "/remote.php/dav/files/other/Talk/a",

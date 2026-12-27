@@ -1,12 +1,16 @@
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, Write},
+    io::{Seek, Write},
     os::fd::FromRawFd,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{ExitStatus, Stdio},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::Utc;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, Command},
+};
 use url::Url;
 use uuid::Uuid;
 
@@ -44,6 +48,7 @@ enum Authentication {
 
 enum Submission {
     Process(ExitStatus),
+    LoginRejected(ExitStatus),
     NoAuthentication,
 }
 
@@ -142,21 +147,16 @@ impl Transport {
         let Some(recipient) = normalized_email(&recipient) else {
             return false;
         };
-        let subject = subject.to_owned();
-        match tokio::task::spawn_blocking(move || self.submit(&recipient, &subject, &body)).await {
-            Ok(Ok(())) => true,
-            Ok(Err(cause)) => {
+        match self.submit(&recipient, subject, &body).await {
+            Ok(()) => true,
+            Err(cause) => {
                 tracing::warn!(%cause, "Platform SMTP submission failed");
-                false
-            }
-            Err(_) => {
-                tracing::warn!("Platform SMTP submission worker failed");
                 false
             }
         }
     }
 
-    fn submit(&self, recipient: &str, subject: &str, body: &str) -> Result<(), String> {
+    async fn submit(&self, recipient: &str, subject: &str, body: &str) -> Result<(), String> {
         let domain = self
             .sender
             .rsplit_once('@')
@@ -181,8 +181,9 @@ impl Transport {
                 self.security,
                 &self.sender,
                 recipient,
-                message.as_bytes(),
+                message,
             )
+            .await
             .map_err(str::to_owned);
         }
         let mechanisms: &[Option<&str>] = match self.authentication {
@@ -196,23 +197,25 @@ impl Transport {
         for (index, mechanism) in mechanisms.iter().enumerate() {
             let submission = self
                 .send_once(recipient, message.as_bytes(), *mechanism)
+                .await
                 .map_err(|error| error.kind().to_string())?;
-            let Submission::Process(status) = submission else {
-                return Err("The SMTP relay did not authenticate the backend".into());
-            };
-            if status.success() {
-                return Ok(());
-            }
-            // curl code 67 is a rejected login, before any message submission.
-            // Never resend if the server could have already accepted DATA.
-            if status.code() != Some(67) || index + 1 == mechanisms.len() {
-                return Err(format!("curl exited with {status}"));
+            match submission {
+                Submission::Process(status) if status.success() => return Ok(()),
+                // Only try another mechanism if the login was rejected
+                // while the entire message was still withheld.
+                Submission::LoginRejected(_) if index + 1 < mechanisms.len() => continue,
+                Submission::LoginRejected(status) | Submission::Process(status) => {
+                    return Err(format!("curl exited with {status}"));
+                }
+                Submission::NoAuthentication => {
+                    return Err("The SMTP relay did not authenticate the backend".into());
+                }
             }
         }
         unreachable!("at least one authentication mode is selected")
     }
 
-    fn send_once(
+    async fn send_once(
         &self,
         recipient: &str,
         message: &[u8],
@@ -236,8 +239,6 @@ impl Transport {
             "--disable",
             "--silent",
             "--show-error",
-            "--max-time",
-            "8",
             "--noproxy",
             "*",
             "--proto",
@@ -259,29 +260,28 @@ impl Transport {
         if mechanism.is_some() {
             command.arg("--verbose");
         }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::from(config))
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let result = submit_message(&mut child, message, mechanism.is_some());
+        let mut child = launch(command.stdout(Stdio::from(config)))?;
+        let result = submit_message(&mut child, message, mechanism.is_some()).await;
         if result.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = child.kill().await;
         }
         result
     }
 }
 
-fn submit_message(
+fn launch(command: &mut Command) -> std::io::Result<Child> {
+    command
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+}
+
+async fn submit_message(
     child: &mut Child,
     message: &[u8],
     require_auth: bool,
 ) -> std::io::Result<Submission> {
-    let mut input = child
-        .stdin
-        .take()
-        .ok_or_else(|| std::io::Error::other("Missing curl input"))?;
     let mut trace = BufReader::new(
         child
             .stderr
@@ -296,15 +296,12 @@ fn submit_message(
         let mut line = Vec::new();
         loop {
             line.clear();
-            if trace
-                .by_ref()
-                .take(128 * 1024)
-                .read_until(b'\n', &mut line)?
-                == 0
-            {
-                let status = child.wait()?;
+            if trace.read_until(b'\n', &mut line).await? == 0 {
+                let status = child.wait().await?;
                 return Ok(if status.success() {
                     Submission::NoAuthentication
+                } else if status.code() == Some(67) {
+                    Submission::LoginRejected(status)
                 } else {
                     Submission::Process(status)
                 });
@@ -315,8 +312,8 @@ fn submit_message(
             {
                 // Close the connection before giving curl any message bytes or
                 // closing its stdin. The relay cannot accept a completed DATA.
-                let _ = child.kill();
-                child.wait()?;
+                let _ = child.start_kill();
+                child.wait().await?;
                 return Ok(Submission::NoAuthentication);
             }
             if line.starts_with(b"> AUTH ") {
@@ -327,12 +324,63 @@ fn submit_message(
             }
         }
     }
-    let sent = input.write_all(message);
-    drop(input);
-    std::io::copy(&mut trace, &mut std::io::sink())?;
-    let status = child.wait()?;
-    if status.success() {
-        sent?;
+    // Drain stderr while writing. Waiting for one pipe to empty before
+    // servicing the other can deadlock on a large transfer.
+    // Keep stdin owned by the child until a complete write. Cancelling a
+    // pending write kills curl before its pipe can signal a successful EOF.
+    let send = async {
+        let input = child.stdin.as_mut()
+            .ok_or_else(|| std::io::Error::other("Missing curl input"))?;
+        input.write_all(message).await?;
+        drop(child.stdin.take());
+        Ok::<(), std::io::Error>(())
+    };
+    let mut sink = tokio::io::sink();
+    tokio::try_join!(send, tokio::io::copy(&mut trace, &mut sink))?;
+    Ok(Submission::Process(child.wait().await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{io::AsyncReadExt, time::{Duration, timeout}};
+
+    #[tokio::test]
+    async fn cancellation_terminates_the_process_waiting_for_auth() {
+        // This stand-in deliberately ignores stdin, so merely closing the
+        // upload pipe cannot terminate it. Its stdout proves process exit.
+        let mut command = Command::new("sh");
+        command.args(["-c", r"printf '> AUTH PLAIN\r\n' >&2; printf R; exec sleep 60"])
+            .stdout(Stdio::piped());
+        let mut child = launch(&mut command).unwrap();
+        let mut witness = child.stdout.take().unwrap();
+        let request = tokio::spawn(async move {
+            submit_message(&mut child, b"synthetic body", true).await
+        });
+        let mut byte = [0];
+        timeout(Duration::from_secs(5), witness.read_exact(&mut byte)).await.unwrap().unwrap();
+        assert_eq!(byte, [b'R']);
+        request.abort();
+        assert!(request.await.is_err_and(|e| e.is_cancelled()));
+        assert_eq!(timeout(Duration::from_secs(5), witness.read(&mut byte)).await.unwrap().unwrap(), 0);
     }
-    Ok(Submission::Process(status))
+
+    #[tokio::test]
+    async fn only_a_rejected_login_before_data_allows_another_mechanism() {
+        let run = |script: &'static str| async move {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]).stdout(Stdio::null());
+            let mut child = launch(&mut command).unwrap();
+            submit_message(&mut child, b"synthetic body", true).await.unwrap()
+        };
+        assert!(matches!(run("exit 67").await, Submission::LoginRejected(_)));
+        assert!(matches!(
+            run(r"printf '> MAIL FROM:<test@example.invalid>\r\n' >&2; exec cat").await,
+            Submission::NoAuthentication
+        ));
+        assert!(matches!(
+            run(r"printf '> AUTH PLAIN\r\n< 235 OK\r\n' >&2; cat >/dev/null; exit 67").await,
+            Submission::Process(code) if code.code() == Some(67)
+        ));
+    }
 }

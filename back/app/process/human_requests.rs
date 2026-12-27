@@ -81,10 +81,16 @@ pub(super) async fn current(
           AND r.engine_metadata#>>'{native,wait_refresh_at}'='infinity'
           AND r.engine_metadata#>>'{native,execution_profile}'=$5
           AND (r.launch_snapshot->>'http_dispatch_runtime'='rust'
+               OR ((r.launch_snapshot->>'event_dispatch_runtime'='rust' OR r.launch_snapshot->>'calendar_dispatch_runtime'='rust')
+                      AND r.launch_snapshot->'native_scheduled_requester'=to_jsonb(r.requester_user_id)
+                      AND r.launch_snapshot->'native_work_requester'=to_jsonb(r.requester_user_id))
+               OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'mcp_request'
+                      AND r.launch_snapshot->'native_mcp_requester'=to_jsonb(r.requester_user_id)
+                      AND r.launch_snapshot->'native_work_requester'=to_jsonb(r.requester_user_id))
                OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'native_dossier'
                    AND r.launch_snapshot->'native_participant'=to_jsonb(r.requester_user_id)))
           AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
-          AND i.status='PENDING' AND i.expires_at>clock_timestamp() AND i.kind='process_human_activity'
+          AND i.status='PENDING' AND (i.expires_at IS NULL OR i.expires_at>clock_timestamp()) AND i.kind='process_human_activity'
           AND i.agent_id=$2 AND i.user_id='user:'||$3::integer::text AND i.room_id=n.context#>>'{human_request_delivery,room_id}'
           AND i.metadata->'native_human'='true' AND i.metadata->'attempt_id'=to_jsonb(a.id)
           AND i.metadata->'assigned_user_id'=to_jsonb($3::integer) AND i.metadata->'run_id'=to_jsonb(r.id)
@@ -159,9 +165,9 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => return,
-            result = tokio::time::timeout(Duration::from_secs(60), batch(&pool, None)) => match result {
-                Ok(Ok(Some(delay))) => timer.after(delay),
-                Ok(Ok(None)) => {}
+            result = batch(&pool, None) => match result {
+                Ok(Some(delay)) => timer.after(delay),
+                Ok(None) => {}
                 _ => {
                     timer.retry();
                     tracing::warn!("Process human request batch interrupted");
@@ -185,9 +191,6 @@ pub(super) async fn batch(
             continue;
         }
         let mut tx = pool.begin().await?;
-        sqlx::query("SET LOCAL statement_timeout='5s'")
-            .execute(&mut *tx)
-            .await?;
         let mut deferred = Vec::new();
         for entry in delivery::claim(&mut tx, only, close).await? {
             let mut effect = tx.begin().await?;

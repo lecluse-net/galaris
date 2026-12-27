@@ -12,7 +12,7 @@ use crate::{
         services::{
             agent_connections,
             management_read::connection_configuration,
-            native_capabilities::{self as caps, AccountRead, Reference},
+            native_capabilities::{self as caps, Reference},
             service_detail::HUMAN_ONLY,
         },
     },
@@ -63,8 +63,8 @@ pub(crate) async fn snapshot(
 ) -> Result<Value, InferenceError> {
     validate(op, args)?;
     let code = args["service_code"].as_str().ok_or(INVALID)?;
-    let (service, acquired) = sqlx::query_as::<_, (i32, bool)>(
-        "SELECT id,pg_try_advisory_xact_lock(147,id) FROM public.services
+    let service = sqlx::query_scalar::<_, i32>(
+        "SELECT id FROM public.services
          WHERE code=$1 AND can_disable",
     )
     .bind(code)
@@ -72,15 +72,15 @@ pub(crate) async fn snapshot(
     .await
     .map_err(storage)?
     .ok_or(DENIED)?;
-    if !acquired {
-        return Err(DENIED);
-    }
+    capabilities::lock_service_policy_write(tx, service)
+        .await
+        .map_err(storage)?;
     // Hash in PostgreSQL so that no password, URI credential or OAuth grant
     // becomes part of the approval preview or the receipt.
     let digest: String = sqlx::query_scalar(
         "SELECT encode(sha256(convert_to(to_jsonb(s)::text,'UTF8')),'hex')
          FROM public.services s WHERE s.id=$1 AND s.code=$2 AND can_disable
-            AND coalesce(s.mcp_config->>'type','')<>'stdio' FOR UPDATE SKIP LOCKED",
+            AND coalesce(s.mcp_config->>'type','')<>'stdio' FOR UPDATE",
     )
     .bind(service)
     .bind(code)
@@ -99,14 +99,16 @@ pub(crate) async fn snapshot(
              (SELECT jsonb_agg(f ORDER BY f.id) FROM public.connection_function_state f WHERE f.connection_id=c.id),
              (SELECT jsonb_agg(s ORDER BY s.id) FROM public.service_function_state s WHERE s.service_id=c.service_id),
              (SELECT jsonb_agg(o ORDER BY o.connection_id) FROM public.connection_oauth o WHERE o.connection_id=c.id)
-             )::text,'UTF8')),'hex') FROM public.connections c WHERE c.id=$1 AND c.agent_id=$2 AND c.service_id=$3 FOR UPDATE SKIP LOCKED")
+             )::text,'UTF8')),'hex') FROM public.connections c WHERE c.id=$1 AND c.agent_id=$2 AND c.service_id=$3 FOR UPDATE")
              .bind(id).bind(agent).bind(service).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?)
     } else {
         None
     };
     let eligible = if op == Reference::AccountCreate {
-        account.is_none() && !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.connections WHERE service_id=$1 AND agent_id=$2)",
+        sqlx::query_scalar::<_, bool>(
+            "SELECT coalesce(jsonb_typeof(mail_config)='object',false)
+                    OR NOT EXISTS(SELECT FROM public.connections WHERE service_id=$1 AND agent_id=$2)
+             FROM public.services WHERE id=$1",
         )
         .bind(service)
         .bind(agent)
@@ -152,9 +154,10 @@ pub(crate) async fn apply(
     let active = args["active"].as_bool().unwrap_or(false);
     match op {
         Reference::AccountCreate => {
-            sqlx::query("INSERT INTO public.connections(service_id,agent_id,active,singleton_key) VALUES($1,$2,$3,$4)")
-                .bind(service).bind(agent).bind(active).bind(config.mail.is_null().then_some(0i32)).execute(&mut **tx).await.map_err(storage)?;
+            let id = sqlx::query_scalar::<_, i32>("INSERT INTO public.connections(service_id,agent_id,active,singleton_key) VALUES($1,$2,$3,$4) RETURNING id")
+                .bind(service).bind(agent).bind(active).bind((!config.mail.is_object()).then_some(0i32)).fetch_one(&mut **tx).await.map_err(storage)?;
             crate::core::store::stage(tx, &["connections"]).await.map_err(storage)?;
+            return agent_connections::details_by_id(tx, agent, &config.code, id).await;
         }
         Reference::AccountDelete => {
             sqlx::query("DELETE FROM public.connections WHERE id=$1")
@@ -230,16 +233,7 @@ pub(crate) async fn apply(
         }
         _ => return Err(DENIED),
     }
-    let selector =
-        json!({"agent_id":agent,"service_code":config.code,"account_email":args["account_email"]});
-    if op != Reference::AccountCreate
-        && selected(tx, agent, service, args["account_email"].as_str())
-            .await
-            .map_err(storage)?
-            .map(|v| v.0)
-            != Some(account()?)
-    {
-        return Err(DENIED);
-    }
-    agent_connections::read(tx, AccountRead::Get, agent, selector).await
+    // A successful parameter edit can change the address used for selection.
+    // The target remains the locked account, never the new holder of the old address.
+    agent_connections::details_by_id(tx, agent, &config.code, account()?).await
 }

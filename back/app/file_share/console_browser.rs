@@ -70,12 +70,14 @@ pub(crate) async fn dataset_attachment(
         management: false,
         preview: false,
     };
-    let Json(item) = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        describe(state, actor, headers, query, MetadataAccess::DatasetAttachment),
+    let Json(item) = describe(
+        state,
+        actor,
+        headers,
+        query,
+        MetadataAccess::DatasetAttachment,
     )
-    .await
-    .map_err(|_| unavailable(headers))??;
+    .await?;
     if item["is_collection"] == true {
         return Err(invalid(headers));
     }
@@ -97,12 +99,7 @@ pub(crate) async fn internal_attachment(
         management: true,
         preview: false,
     };
-    let Json(item) = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        describe(state, actor, headers, query, MetadataAccess::Attachment),
-    )
-    .await
-    .map_err(|_| unavailable(headers))?
+    let Json(item) = describe(state, actor, headers, query, MetadataAccess::Attachment).await
     .map_err(|error| match error.status() {
         StatusCode::FORBIDDEN | StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT => unavailable(headers),
         _ => error,
@@ -466,7 +463,7 @@ async fn entries(
     headers: HeaderMap,
     Query(query): Query<Listing>,
 ) -> Result<Json<Value>, ApiError> {
-    if !(1..=500).contains(&query.limit) || query.cursor.as_ref().is_some_and(|c| c.len() > 8192) {
+    if query.limit == 0 {
         return Err(invalid(&headers));
     }
     reads::domain!(
@@ -512,9 +509,6 @@ async fn entries(
         },
     )
     .await?;
-    if !(1..=500).contains(&query.limit) {
-        return Err(invalid(&headers));
-    }
     let listing = binding
         .files
         .file_list(path, false, query.limit, query.cursor)
@@ -574,10 +568,7 @@ async fn search(
     headers: HeaderMap,
     Query(query): Query<Search>,
 ) -> Result<Json<Value>, ApiError> {
-    if query.query.is_empty()
-        || query.query.chars().count() > 500
-        || query.cursor.as_ref().is_some_and(|c| c.len() > 8192)
-    {
+    if query.query.is_empty() {
         return Err(invalid(&headers));
     }
     reads::domain!(
@@ -624,7 +615,7 @@ async fn search(
     )
     .await?;
     let name = query.query.trim();
-    if name.is_empty() || name.chars().count() > 500 {
+    if name.is_empty() {
         return Err(invalid(&headers));
     }
     let offset = query
@@ -633,27 +624,13 @@ async fn search(
         .unwrap_or("0")
         .parse::<usize>()
         .ok()
-        .filter(|value| *value <= 500)
         .ok_or_else(|| invalid(&headers))?;
     let page = binding
         .files
-        .file_list(path, true, 500, None)
+        .search_names(path, name.to_lowercase(), offset.saturating_add(51))
         .await
         .map_err(|error| failure(error, &headers))?;
-    let name_lower = name.to_lowercase();
-    let mut matches = page
-        .entries
-        .into_iter()
-        .filter(|entry| {
-            entry
-                .path
-                .rsplit('/')
-                .next()
-                .unwrap_or_default()
-                .to_lowercase()
-                .contains(&name_lower)
-        })
-        .skip(offset);
+    let mut matches = page.entries.into_iter().skip(offset);
     let hits = (&mut matches)
         .take(50)
         .map(|entry| json!({"resource":descriptor(&entry),"excerpt":""}))
@@ -736,7 +713,7 @@ pub(crate) async fn import_resource(
             "Import exceeds the resource quota.",
         )
     };
-    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+    {
         let info = reads::describe(state, actor, agent, uri, true).await?;
         if !attachable(&info) || info["is_collection"] == true {
             return Err(invalid(&headers));
@@ -769,9 +746,7 @@ pub(crate) async fn import_resource(
             bytes.extend_from_slice(&chunk);
         }
         Ok((name, mime, bytes))
-    })
-    .await
-    .map_err(|_| unavailable(&headers))?
+    }
 }
 
 async fn download(

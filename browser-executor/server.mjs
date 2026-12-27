@@ -31,7 +31,7 @@ const NAVIGATION_TIMEOUT_MS =
 
 const sessions = new SessionPool(32);
 const browsers = new BrowserLifecycle(
-  () => chromium.launch({ headless: true, args: ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] }),
+  () => chromium.launch({ headless: true, timeout: 0, args: ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] }),
   () => {
     console.error("browser disconnected unexpectedly; terminating for recovery");
     void shutdown(1);
@@ -65,17 +65,13 @@ function sameOwner(left, right) {
   return left.agent_id === right.agent_id && left.user_id === right.user_id && left.work_id === right.work_id;
 }
 
-async function readBody(request, maxBytes = 1_048_576) {
-  const chunks = [];
-  let size = 0;
+async function readBody(request) {
+  request.setEncoding("utf8");
+  let source = "";
   for await (const chunk of request) {
-    size += chunk.length;
-    if (size > maxBytes) {
-      throw new BrowserRequestError("payload_too_large", "The request is too large.", 413);
-    }
-    chunks.push(chunk);
+    source += chunk;
   }
-  return parseBody(Buffer.concat(chunks).toString("utf8"));
+  return parseBody(source);
 }
 
 function parseBody(source) {
@@ -204,14 +200,14 @@ function requestedViewport(body, fallback) {
   return {
     width: parseOptionalBoundedInt(
       body.viewport_width,
-      320,
-      3_840,
+      1,
+      Number.MAX_SAFE_INTEGER,
       "invalid_viewport",
     ) ?? fallback.width,
     height: parseOptionalBoundedInt(
       body.viewport_height,
-      240,
-      2_160,
+      1,
+      Number.MAX_SAFE_INTEGER,
       "invalid_viewport",
     ) ?? fallback.height,
   };
@@ -413,7 +409,7 @@ async function performSessionAction(session, body) {
     }
     await session.page.keyboard.press(key);
   } else if (action === "scroll") {
-    const deltaY = Math.min(20_000, Math.max(-20_000, Number(body.delta_y) || 0));
+    const deltaY = Number(body.delta_y) || 0;
     await session.page.mouse.wheel(0, deltaY);
   } else if (action === "back") {
     await session.page.goBack({ waitUntil: "domcontentloaded" });
@@ -501,7 +497,7 @@ async function route(request, response) {
   }
 }
 
-const server = http.createServer((request, response) => {
+const server = http.createServer({ requestTimeout: 0 }, (request, response) => {
   route(request, response).catch((error) => {
     const known = error instanceof BrowserRequestError;
     const errorType =

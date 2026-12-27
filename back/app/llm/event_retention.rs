@@ -3,7 +3,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
@@ -21,13 +21,12 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => return,
-            result = timeout(Duration::from_secs(30), run(&pool)) => match result {
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => tracing::warn!(
+            result = run(&pool) => match result {
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
                     sqlstate = error.as_database_error().and_then(|e| e.code()).as_deref().unwrap_or("unavailable"),
                     "LLM call event retention failed"
                 ),
-                Err(_) => tracing::warn!("LLM call event retention timed out"),
             }
         }
     }
@@ -35,10 +34,6 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
 
 async fn run(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    // Dropping a Tokio future alone does not interrupt an executing SQL command.
-    sqlx::query("SET LOCAL statement_timeout = '30s'")
-        .execute(&mut *tx)
-        .await?;
     let removed = prune(&mut tx, Utc::now()).await?;
     tx.commit().await?;
     Ok(removed)

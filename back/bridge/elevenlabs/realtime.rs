@@ -5,8 +5,8 @@ use crate::app::{llm::provider_resources, voice::realtime::Error};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, Stream, StreamExt};
 use serde_json::{Value, json};
-use std::time::Duration;
-use tokio::{net::TcpStream, time::timeout};
+use tokio::net::TcpStream;
+use crate::core::settings::remote_control;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
     tungstenite::{
@@ -15,7 +15,6 @@ use tokio_tungstenite::{
 };
 use url::Url;
 
-const MAX_MESSAGE: usize = 1024 * 1024;
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 fn endpoint(base: &str) -> Result<Url, Error> {
@@ -50,17 +49,13 @@ async fn connect(url: Url, key: &str) -> Result<Socket, Error> {
     }
     provider_resources::client().map_err(|_| Error::Unavailable)?;
     let limits = WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE))
-        .max_frame_size(Some(MAX_MESSAGE))
-        .write_buffer_size(0)
-        .max_write_buffer_size(MAX_MESSAGE * 2);
-    let (ws, _) = timeout(
-        Duration::from_secs(10),
-        connect_async_tls_with_config(req, Some(limits), true, None),
-    )
-    .await
-    .map_err(|_| Error::Unavailable)?
-    .map_err(|_| Error::Unavailable)?;
+        .max_message_size(None)
+        .max_frame_size(Some(crate::core::allocation_capacity()))
+        .write_buffer_size(0);
+    let connect = connect_async_tls_with_config(req, Some(limits), true, None);
+    let (ws, _) = remote_control(10, connect)
+        .await.map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Unavailable)?;
     Ok(ws)
 }
 
@@ -69,16 +64,9 @@ async fn send(
     value: Value,
 ) -> Result<(), Error> {
     let data = value.to_string();
-    if data.len() > MAX_MESSAGE {
-        return Err(Error::Protocol);
-    }
-    timeout(
-        Duration::from_secs(10),
-        sink.send(Message::Text(data.into())),
-    )
-    .await
-    .map_err(|_| Error::Unavailable)?
-    .map_err(|_| Error::Unavailable)
+    remote_control(10, sink.send(Message::Text(data.into())))
+        .await.map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Unavailable)
 }
 
 async fn read(
@@ -146,7 +134,7 @@ pub(crate) fn synthesize<'a>(
         loop {
             let frame=tokio::select!{
                 result=&mut sending,if !done=>{done=true;result.map(|_|None)},
-                received=timeout(Duration::from_secs(180),read(&mut source))=>received.unwrap_or(Err(Error::Unavailable)).map(Some)
+                received=read(&mut source)=>received.map(Some)
             };
             let Some(frame)=frame? else{continue};
             if let Some(encoded)=frame["audio"].as_str().filter(|s|!s.is_empty()){
@@ -154,7 +142,7 @@ pub(crate) fn synthesize<'a>(
                 yield bytes;
             }
             if frame["is_final"]==true || frame["isFinal"]==true{
-                if !done{timeout(Duration::from_secs(10),&mut sending).await.map_err(|_|Error::Unavailable)??;}
+                // A provider final ends the stream, even if the caller still has input.
                 break;
             }
         }
@@ -206,20 +194,23 @@ pub(crate) fn transcribe<'a>(
     channels: u16,
     audio: impl Stream<Item = Input> + Send + 'a,
 ) -> Option<impl Stream<Item = Result<Transcript, Error>> + Send + 'a> {
-    if !model.ends_with("_realtime") {
+    if !model.ends_with("_realtime") && !model.ends_with("_live") {
         return None;
     }
     Some(async_stream::try_stream! {
         let mut url=endpoint(base)?;
-        if !(8000..=192000).contains(&sample_rate)||!(1..=2).contains(&channels){Err(Error::Configuration)?;}
+        if sample_rate==0 || channels==0{Err(Error::Configuration)?;}
         url.path_segments_mut().map_err(|_|Error::Configuration)?.pop_if_empty().extend(["speech-to-text","realtime"]);
         let locale=language(locale);
         url.query_pairs_mut().extend_pairs([("model_id",model),("audio_format",&format!("pcm_{sample_rate}")),("commit_strategy","manual")]);
         if !locale.is_empty(){url.query_pairs_mut().append_pair("language_code",&locale);}
+        if channels!=1 {url.query_pairs_mut().append_pair("num_channels",&channels.to_string());}
         let mut socket=connect(url,key.trim()).await?;
-        let first=timeout(Duration::from_secs(10),read(&mut socket)).await.map_err(|_|Error::Unavailable)??;
+        let first=remote_control(10,read(&mut socket)).await.map_err(|_|Error::Unavailable)??;
         if first["message_type"]!="session_started"{Err(Error::Protocol)?;}
-        let byte_rate=sample_rate as usize*channels as usize*2;
+        let byte_rate=(sample_rate as usize).checked_mul(channels as usize)
+            .and_then(|n| n.checked_mul(2)).ok_or(Error::Configuration)?;
+        let chunk_size=(byte_rate/10).max(1);
         let mut segment=Segment::new();
         let mut committed=String::new();
         let mut previous=String::new();
@@ -227,8 +218,8 @@ pub(crate) fn transcribe<'a>(
         tokio::pin!(audio);
         enum Action{Input(Option<Input>),Event(Result<Value,Error>)}
         loop {
-            let action=if let Some((deadline,_))=awaiting{
-                Action::Event(tokio::time::timeout_at(deadline,read(&mut socket)).await.unwrap_or(Err(Error::Unavailable)))
+            let action=if awaiting.is_some(){
+                Action::Event(read(&mut socket).await)
             }else{
                 tokio::select!{
                     input=audio.next()=>Action::Input(input),
@@ -237,27 +228,31 @@ pub(crate) fn transcribe<'a>(
             };
             match action{
                 Action::Input(None)=>{
-                    let _=timeout(Duration::from_secs(2),socket.close(None)).await;
+                    let _=remote_control(2,socket.close(None)).await;
                     break;
                 }
                 Action::Input(Some(input))=>{
                     let manual=matches!(input,Input::Commit);
                     if let Input::Audio{pcm,speech_detected}=input{
                         if pcm.is_empty(){continue;}
-                        if pcm.len()>MAX_MESSAGE/2{Err(Error::Protocol)?;}
-                        segment.bytes+=pcm.len();
+                        segment.bytes=segment.bytes.saturating_add(pcm.len());
                         segment.speech|=speech_detected;
-                        segment.pending.extend_from_slice(&pcm);
-                        if segment.pending.len()>=byte_rate/10 {
-                            segment.flush(&mut socket,false).await?;
+                        let mut remaining=pcm.as_slice();
+                        while !remaining.is_empty(){
+                            let take=remaining.len().min(chunk_size-segment.pending.len());
+                            segment.pending.extend_from_slice(&remaining[..take]);
+                            remaining=&remaining[take..];
+                            if segment.pending.len()==chunk_size {
+                                segment.flush(&mut socket,false).await?;
+                            }
                         }
                     }
                     if manual&&segment.bytes==0{
                         previous.clear();
                         yield Transcript::Committed(std::mem::take(&mut committed));
-                    }else if manual||segment.bytes>=byte_rate*20{
+                    }else if manual||segment.bytes>=byte_rate.saturating_mul(20){
                         segment.flush(&mut socket,true).await?;
-                        awaiting=Some((tokio::time::Instant::now()+Duration::from_secs(15),manual));
+                        awaiting=Some(manual);
                     }
                 }
                 Action::Event(frame)=>{
@@ -267,10 +262,8 @@ pub(crate) fn transcribe<'a>(
                         Some("committed_transcript")=>true,
                         _=>continue,
                     };
-                    if complete&&awaiting.is_none(){Err(Error::Protocol)?;}
                     let text=frame["text"].as_str().ok_or(Error::Protocol)?.trim();
                     if segment.speech{
-                        if committed.len()+text.len()+1>MAX_MESSAGE{Err(Error::Protocol)?;}
                         let partial=format!("{committed} {text}").trim().to_owned();
                         if partial!=previous{
                             previous.clone_from(&partial);
@@ -280,7 +273,7 @@ pub(crate) fn transcribe<'a>(
                     }
                     if complete{
                         segment=Segment::new();
-                        if awaiting.take().is_some_and(|(_,manual)|manual){
+                        if awaiting.take()==Some(true){
                             previous.clear();
                             yield Transcript::Committed(std::mem::take(&mut committed));
                         }

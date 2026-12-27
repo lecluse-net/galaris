@@ -1,4 +1,4 @@
-//! Bounded, disk-backed normalization of one materialized audio or video resource.
+//! Disk-backed normalization of one materialized audio or video resource.
 //!
 //! The decoder receives only the open source descriptor, so it can seek (needed by
 //! some MP4 files) without gaining permission to resolve URLs or reopen local files.
@@ -8,22 +8,18 @@ use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
 };
 
 use serde::Deserialize;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::{Child, ChildStdin, Command},
-    time::timeout,
 };
 use tokio_util::sync::CancellationToken;
 
 const SAMPLE_RATE: u64 = 32_000;
 const SAMPLE_BYTES: u64 = 2;
 const PCM_BUFFER_BYTES: usize = 64 * 1024;
-const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_CONVERSION_TIME: Duration = Duration::from_secs(120);
 use super::{TRANSCRIPTION_CHUNK_SECONDS, codec_command};
 
 #[derive(Debug)]
@@ -60,7 +56,6 @@ pub(crate) enum NormalizationError {
     EncodeFailed,
     EmptyAudio,
     Cancelled,
-    Timeout,
 }
 
 impl fmt::Display for NormalizationError {
@@ -70,7 +65,7 @@ impl fmt::Display for NormalizationError {
                 "Transcription duration and segment size must be positive and finite"
             }
             Self::InvalidSource => {
-                "The source must be a non-empty media file no larger than 512 MiB"
+                "The source must be a non-empty media file"
             }
             Self::CodecUnavailable(_) => "The audio codec could not be started",
             Self::Io(_) => "The audio conversion files or pipes could not be accessed",
@@ -79,7 +74,6 @@ impl fmt::Display for NormalizationError {
             Self::EncodeFailed => "A transcription segment could not be encoded as MP3",
             Self::EmptyAudio => "The source contains no decodable audio",
             Self::Cancelled => "Audio conversion was cancelled",
-            Self::Timeout => "Audio conversion exceeded its time budget",
         })
     }
 }
@@ -118,9 +112,7 @@ pub(crate) async fn media_audio_duration(
     tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(NormalizationError::Cancelled),
-        result = timeout(MAX_CONVERSION_TIME, probe_duration(source)) => {
-            result.map_err(|_| NormalizationError::Timeout)?
-        },
+        result = probe_duration(source) => result,
     }
 }
 
@@ -183,10 +175,7 @@ pub(crate) async fn normalize_for_transcription(
     let chunks = tokio::select! {
         biased;
         _ = cancellation.cancelled() => return Err(NormalizationError::Cancelled),
-        result = timeout(
-            MAX_CONVERSION_TIME,
-            convert(source, destination, chunk_bytes, maximum_bytes, &mut created),
-        ) => result.map_err(|_| NormalizationError::Timeout)??,
+        result = convert(source, destination, chunk_bytes, maximum_bytes, &mut created) => result?,
     };
     created.0.clear();
     Ok(chunks)
@@ -232,7 +221,7 @@ fn ffmpeg() -> Command {
 
 async fn open_source(source: &Path) -> Result<fs::File, NormalizationError> {
     let metadata = tokio::fs::metadata(source).await?;
-    if !metadata.is_file() || !(1..=MAX_SOURCE_BYTES).contains(&metadata.len()) {
+    if !metadata.is_file() || metadata.len() == 0 {
         return Err(NormalizationError::InvalidSource);
     }
     Ok(tokio::fs::File::open(source).await?.into_std().await)

@@ -299,9 +299,10 @@ pub(crate) async fn stage_process(
     let data = json!({"execution_scope":draft_scope(id,draft.objective,1),"_original_demand":draft.objective,
  "process_run_id":draft.run,"process_node_run_id":draft.node,"native_process_activity":true});
     sqlx::query("INSERT INTO public.work
- (id,label,objective,objective_media_type,status,ai,cost,effort,agent_id,requester_agent_id,requester_user_id,lease_owner,data,forced_route,forced_effort)
- VALUES($1,$2,$3,'text/html','CREATE',true,0,'standard',$4,$4,$5,$6,$7,'EXEC','standard')")
- .bind(id).bind(label).bind(objective).bind(draft.agent).bind(draft.requester).bind(WORKER).bind(data).execute(&mut **tx).await?;
+ (id,label,objective,objective_media_type,status,ai,cost,effort,agent_id,requester_agent_id,requester_user_id,lease_owner,data,forced_route,forced_effort,source_work_id)
+ SELECT $1,$2,$3,'text/html','CREATE',true,0,'standard',$4,r.launcher_agent_id,$5,$6,$7,'EXEC','standard',r.work_id
+ FROM public.process_runs r WHERE r.id=$8 AND r.deleted_at IS NULL")
+ .bind(id).bind(label).bind(objective).bind(draft.agent).bind(draft.requester).bind(WORKER).bind(data).bind(draft.run).execute(&mut **tx).await?;
     Ok(id)
 }
 
@@ -334,9 +335,10 @@ pub(crate) async fn stop_process(
     node: Uuid,
 ) -> Result<bool, LaunchError> {
     let (revision,user,finished):(i32,i32,bool)=sqlx::query_as("SELECT revision,requester_user_id,status IN ('SUCCESS','ERROR') FROM public.work
- WHERE id=$1 AND data->>'process_run_id'=$2 AND data->>'process_node_run_id'=$3 AND data->'native_process_activity'='true'
- AND requester_agent_id=agent_id AND (lease_owner=$4 OR status IN ('SUCCESS','ERROR')) FOR UPDATE SKIP LOCKED")
- .bind(work).bind(run.to_string()).bind(node.to_string()).bind(WORKER).fetch_optional(&mut **tx).await?.ok_or(LaunchError::Conflict)?;
+ WHERE id=$1 AND data->>'process_run_id'=$2::uuid::text AND data->>'process_node_run_id'=$3::uuid::text AND data->'native_process_activity'='true'
+ AND requester_agent_id=(SELECT launcher_agent_id FROM public.process_runs WHERE id=$2)
+ AND (lease_owner=$4 OR status IN ('SUCCESS','ERROR')) FOR UPDATE SKIP LOCKED")
+ .bind(work).bind(run).bind(node).bind(WORKER).fetch_optional(&mut **tx).await?.ok_or(LaunchError::Conflict)?;
     if finished {
         return Ok(false);
     }
@@ -360,8 +362,11 @@ pub(crate) async fn request_input(
     agent: i32,
     id: Uuid,
 ) -> Result<(), InferenceError> {
-    let count=sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{input_request}',jsonb_build_object('key',$3::uuid,'status','pending','request_run_id',data#>'{_agent_run_identity,request_run_id}'))
- WHERE id=$1 AND agent_id=$2 AND data->'native_process_activity'='true' AND status='EXEC' AND NOT paused AND NOT cancel_requested AND lease_owner=$4 AND lease_token IS NOT NULL AND lease_expires_at>clock_timestamp() AND data->>'input_request' IS NULL")
+    let count=sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{input_request}',jsonb_build_object('key',$3::uuid,'status','pending','request_run_id',data#>'{_agent_run_identity,request_run_id}',
+ 'previous',data#>'{input_request,key}'))
+ WHERE id=$1 AND agent_id=$2 AND data->'native_process_activity'='true' AND status='EXEC' AND NOT paused AND NOT cancel_requested AND lease_owner=$4 AND lease_token IS NOT NULL AND lease_expires_at>clock_timestamp() AND (data->>'input_request' IS NULL
+ OR (data#>>'{input_request,status}'='delivered' AND data#>'{input_request,consumed}'='true'
+     AND data#>'{input_request,request_run_id}'=data#>'{_agent_run_identity,request_run_id}'))")
  .bind(work).bind(agent).bind(id).bind(WORKER).execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?.rows_affected();
     if count != 1 {
         return Err(InferenceError::Forbidden);

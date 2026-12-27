@@ -13,7 +13,7 @@ let origin: string
 let profile: string
 let client: ElectronApplication | undefined
 let pageErrors: string[] = []
-let screen: { room: string; key: string; requests: string[]; results: Buffer[]; revoked?: boolean } | undefined
+let screen: { room: string; key: string; requests: string[]; results: Buffer[]; revoked?: boolean; stallInit?: boolean } | undefined
 const desktopRoute = '/api/services/desktop-mcp'
 let relay: {
   id: string; token: string; registrations: number; polls: number; stopped: boolean
@@ -43,7 +43,10 @@ test.beforeAll(async () => {
         if (request.url === route + '/poll?initialize=true' && typeof key === 'string'
           && request.headers.authorization === 'Bearer synthetic.test.token') {
           state.key = key
+          if (state.stallInit) return
           response.writeHead(200, { 'Content-Type': 'application/json' }).end('null')
+        } else if (state.stallInit && request.url === '/api/chat/rooms/' + state.room + '/messages') {
+          response.writeHead(key === undefined ? 201 : 403).end()
         } else if (typeof key !== 'string' || key !== state.key) {
           response.writeHead(403).end()
         } else if (request.url === '/api/chat/rooms/' + state.room + '/messages') {
@@ -217,10 +220,10 @@ test.afterEach(async ({}, info) => {
   expect(pageErrors).toEqual([])
 })
 
-async function launch(expectVisible = true): Promise<Page> {
+async function launch(expectVisible = true, env: Record<string, string> = {}): Promise<Page> {
   client = await electron.launch({
     args: ['--no-sandbox', '--lang=en-US', '--use-fake-device-for-media-stream', '.'],
-    env: { ...process.env, LANG: 'en_US.UTF-8', GALARIS_DESKTOP_USER_DATA: profile, CODEX_HOME: profile }
+    env: { ...process.env, ...env, LANG: 'en_US.UTF-8', GALARIS_DESKTOP_USER_DATA: profile, CODEX_HOME: profile }
   })
   const launcher = await client.firstWindow()
   for (const page of client.windows()) page.on('pageerror', error => pageErrors.push(error.message))
@@ -268,6 +271,22 @@ async function expectQuitConfirmation(): Promise<void> {
     { owner: 'about:blank#galaris-workspace', buttons: expect.arrayContaining(['Cancel', 'Quit without saving']) }
   ])
 }
+
+test('desktop Chat sends without a screen key when screen registration stalls', async () => {
+  const state = { room: randomUUID(), key: '', requests: [], results: [], stallInit: true }
+  screen = state
+  const remote = await openServer(await launch(true, { REMOTE_CONTROL_TIMEOUT_SECONDS: '1' }))
+  const sent = await remote.evaluate(async room => {
+    const response = await fetch('/api/chat/rooms/' + room + '/messages', {
+      method: 'POST', headers: { Authorization: 'Bearer synthetic.test.token' },
+      signal: AbortSignal.timeout(6000)
+    })
+    return response.status
+  }, state.room)
+  expect(state.key).not.toBe('')
+  expect(sent).toBe(201)
+  expect(state.results).toHaveLength(0)
+})
 
 test('desktop Chat asks locally and uploads a single image only after confirmation', async () => {
   const state = { room: randomUUID(), key: '', requests: [], results: [] as Buffer[] }

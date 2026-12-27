@@ -11,9 +11,6 @@ use tar::Archive;
 
 const TRAILER_BYTES: usize = 16;
 const ARCHIVE_TAG: &[u8; 8] = b"GALXVS01";
-const MAX_COMPRESSED: u64 = 512 * 1024 * 1024;
-const MAX_UNCOMPRESSED: u64 = 1536 * 1024 * 1024;
-const MAX_ENTRIES: usize = 50_000;
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -29,25 +26,21 @@ fn archive(executable: &mut File) -> io::Result<(u64, u64)> {
         ));
     }
     let length = u64::from_be_bytes(trailer[..8].try_into().unwrap());
-    if length == 0 || length > MAX_COMPRESSED || length >= tail {
+    if length == 0 || length >= tail {
         return Err(invalid("Invalid compressed VS Code archive size"));
     }
     Ok((tail - length, length))
 }
 
 fn unpack(compressed: impl Read, directory: &Path) -> io::Result<()> {
-    let mut archive = Archive::new(GzDecoder::new(compressed).take(MAX_UNCOMPRESSED + 1));
+    let mut archive = Archive::new(GzDecoder::new(compressed));
     archive.set_overwrite(false);
     archive.set_preserve_permissions(false);
     archive.set_preserve_mtime(false);
-    let mut total = 0;
-    for (number, entry) in archive.entries()?.enumerate() {
+    // Only the signed archive range is supplied. Extract directly to staging
+    // and let the filesystem report any space or inode exhaustion.
+    for entry in archive.entries()? {
         let mut entry = entry?;
-        total = u64::checked_add(total, entry.size())
-            .ok_or_else(|| invalid("The VS Code archive exceeds its size limit"))?;
-        if number >= MAX_ENTRIES || total > MAX_UNCOMPRESSED {
-            return Err(invalid("The VS Code archive exceeds its unpacking limits"));
-        }
         let kind = entry.header().entry_type();
         if !(kind.is_dir() || kind.is_file())
             || !entry
@@ -67,11 +60,6 @@ fn unpack(compressed: impl Read, directory: &Path) -> io::Result<()> {
     }
     let mut rest = archive.into_inner();
     io::copy(&mut rest, &mut io::sink())?;
-    if rest.limit() == 0 {
-        return Err(invalid(
-            "The expanded VS Code archive exceeds its size limit",
-        ));
-    }
     let entry = fs::symlink_metadata(directory.join("bin/code-server"))?;
     if !entry.is_file() || entry.mode() & 0o100 == 0 {
         return Err(invalid(

@@ -124,7 +124,7 @@ pub(super) async fn read(
 ) -> Result<Response, ApiError> {
     let Path(ids) = path.map_err(|_| invalid_filters(&headers))?;
     let Query(query) = query.map_err(|_| invalid_filters(&headers))?;
-    if query.uri.is_empty() || query.uri.chars().count() > 2048 {
+    if query.uri.is_empty() {
         return Err(invalid_filters(&headers));
     }
     let authorized = authorize_image(&state, &actor, &headers, ids, &query).await?;

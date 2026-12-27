@@ -14,7 +14,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::{
     PgPool, RunDir, StoreError, Uuid, Value, digest,
-    disk::{MAX_FILES, descriptor, root},
+    disk::{descriptor, root},
     valid_digest,
 };
 use crate::app::llm::{
@@ -24,7 +24,6 @@ use crate::app::llm::{
 
 const GRACE: Duration = Duration::from_secs(24 * 3600);
 const PAGE: usize = 32;
-const MAX_PRODUCERS: usize = 256;
 
 pub(crate) async fn prune_orphans(pool: &PgPool) -> Result<usize, StoreError> {
     let runs = tokio::task::spawn_blocking(candidates)
@@ -132,11 +131,10 @@ pub(crate) async fn prune_one(
         "SELECT id,result,final_sequence FROM llm_inference_attempts
          WHERE inference_id=$1 AND result ? 'run_file' AND completed_at<$2
            AND status IN ('completed','failed','stopped','paused','interrupted')
-         ORDER BY number LIMIT $3 FOR UPDATE SKIP LOCKED",
+         ORDER BY number FOR UPDATE SKIP LOCKED",
     )
     .bind(run)
     .bind(cutoff)
-    .bind(MAX_FILES as i64)
     .fetch_all(&mut *tx)
     .await?;
     let mut committed = HashMap::new();
@@ -220,7 +218,7 @@ async fn settled(
 ) -> Result<bool, StoreError> {
     let mut seen = HashSet::new();
     loop {
-        if !current.cleared || seen.len() >= 256 || !seen.insert(run) {
+        if !current.cleared || !seen.insert(run) {
             return Ok(false);
         }
         match current.status.as_str() {
@@ -254,12 +252,11 @@ async fn counts(
     final_sequence: i32,
 ) -> Result<Value, StoreError> {
     let calls: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM llm_calls WHERE inference_attempt_id=$1 LIMIT $2")
+        sqlx::query_scalar("SELECT id FROM llm_calls WHERE inference_attempt_id=$1")
             .bind(attempt)
-            .bind((MAX_PRODUCERS + 1) as i64)
             .fetch_all(&mut **tx)
             .await?;
-    if calls.len() > MAX_PRODUCERS || final_sequence < 1 {
+    if final_sequence < 1 {
         return Err(StoreError::storage());
     }
     let mut counts: HashMap<_, _> = calls.into_iter().map(|id| (id, 0u64)).collect();
@@ -318,16 +315,13 @@ fn discard_files(
     committed: Option<&HashMap<Uuid, String>>,
 ) -> Result<usize, StoreError> {
     let mut remove = Vec::new();
-    for (index, entry) in fs::read_dir(dir.path())
-        .map_err(|_| StoreError::storage())?
-        .enumerate()
-    {
+    for entry in fs::read_dir(dir.path()).map_err(|_| StoreError::storage())? {
         let name = entry
             .map_err(|_| StoreError::storage())?
             .file_name()
             .into_string()
             .map_err(|_| StoreError::storage())?;
-        if index >= MAX_FILES || !owned(&name) {
+        if !owned(&name) {
             return Err(StoreError::storage());
         }
         if let Some(map) = committed

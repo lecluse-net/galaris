@@ -4,11 +4,19 @@ use std::time::Duration;
 
 use blake2::{Blake2b, Digest, digest::consts::U8};
 use sqlx::{Connection, PgConnection, PgPool};
-use tokio::time::{interval, timeout};
+use tokio::time::interval;
 use uuid::Uuid;
 
 const RECHECK_INTERVAL: Duration = Duration::from_millis(250);
-pub(super) const DATABASE_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) async fn probe<T>(
+    check: impl Future<Output = T>,
+) -> Result<T, tokio::time::error::Elapsed> {
+    let seconds = crate::core::settings::db_probe_seconds(
+        std::env::var("DB_PROBE_TIMEOUT_SECONDS").ok().as_deref(), 5,
+    );
+    crate::core::settings::db_probe(seconds, check).await
+}
 
 fn lock_key(session: Uuid) -> i64 {
     // Same digest size and signed big-endian wire order as Python hashlib.
@@ -32,20 +40,19 @@ impl Ownership {
     /// ACTIVE row. Existing sessions must pass the admission check below.
     pub(super) async fn claim_new(pool: &PgPool, session: Uuid) -> Result<Self, sqlx::Error> {
         let transport = crate::core::health::rollout::transport().ok_or(sqlx::Error::PoolClosed)?;
-        timeout(DATABASE_TIMEOUT, async {
+        let connection = probe(async {
             let mut connection = PgConnection::connect_with(&pool.connect_options()).await?;
             sqlx::query("SELECT pg_advisory_lock_shared($1)")
                 .bind(lock_key(session))
                 .execute(&mut connection)
                 .await?;
-            Ok(Self {
-                connection,
-                session,
-                _transport: transport,
-            })
+            Ok::<_, sqlx::Error>(connection)
+        }).await.map_err(|_| sqlx::Error::PoolTimedOut)??;
+        Ok(Self {
+            connection,
+            session,
+            _transport: transport,
         })
-        .await
-        .map_err(|_| sqlx::Error::PoolTimedOut)?
     }
 
     /// Attempt admission only after acquiring the cross-runtime shared lock.
@@ -53,16 +60,12 @@ impl Ownership {
     /// checks it, or see the lock of an owner who was already admitted.
     #[cfg(test)]
     pub(crate) async fn acquire(pool: &PgPool, session: Uuid) -> Result<Option<Self>, sqlx::Error> {
-        timeout(DATABASE_TIMEOUT, async {
-            let mut guard = Self::claim_new(pool, session).await?;
-            if active(&mut guard.connection, session).await? {
-                Ok(Some(guard))
-            } else {
-                Ok(None)
-            }
-        })
-        .await
-        .map_err(|_| sqlx::Error::PoolTimedOut)?
+        let mut guard = Self::claim_new(pool, session).await?;
+        if active(&mut guard.connection, session).await? {
+            Ok(Some(guard))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Race this watcher with live engine/transport work. It fails closed on
@@ -72,7 +75,7 @@ impl Ownership {
         loop {
             ticks.tick().await;
             if !matches!(
-                timeout(DATABASE_TIMEOUT, active(&mut self.connection, self.session)).await,
+                probe(active(&mut self.connection, self.session)).await,
                 Ok(Ok(true)),
             ) {
                 return;

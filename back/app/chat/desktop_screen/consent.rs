@@ -15,7 +15,7 @@ const DISCONNECTED: InferenceError =
 async fn source(
     tx: &mut Tx<'_>,
     claim: &RoundClaim,
-) -> Result<(Uuid, Uuid, String), InferenceError> {
+) -> Result<(Uuid, Uuid, String, DateTime<Utc>), InferenceError> {
     let user = authorize_native_round_source(tx, claim)
         .await?
         .ok_or(InferenceError::Forbidden)?
@@ -23,7 +23,7 @@ async fn source(
     // Select the latest input before checking its source. A browser reply must
     // never fall back to a desktop tab from a prior message.
     sqlx::query_as(
-        "SELECT s.id,r.room_id,left(coalesce(nullif(trim(concat_ws(' ',a.first_name,a.last_name)),''),a.code),255)
+        "SELECT s.id,r.room_id,left(coalesce(nullif(trim(concat_ws(' ',a.first_name,a.last_name)),''),a.code),255),f.expires_at
          FROM conversation_rounds r
          JOIN agents a ON a.id=$3 AND a.deleted_at IS NULL
          JOIN messenger_messages m ON m.id=(SELECT message_id FROM conversation_round_messages
@@ -62,12 +62,12 @@ pub(crate) async fn begin_in(
             "Explain the screenshot request in 1 to 400 characters.",
         ));
     }
-    let (tab, room, label) = source(tx, claim).await?;
+    let (tab, room, label, expires) = source(tx, claim).await?;
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO chat_desktop_screen_requests
         (id,session_id,round_id,room_id,agent_label,reason,expires_at)
-        VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()+interval '50 seconds')",
+        VALUES($1,$2,$3,$4,$5,$6,$7)",
     )
     .bind(id)
     .bind(tab)
@@ -75,6 +75,7 @@ pub(crate) async fn begin_in(
     .bind(room)
     .bind(label)
     .bind(reason)
+    .bind(expires)
     .execute(&mut **tx)
     .await
     .map_err(|_| STORAGE)?;
@@ -107,7 +108,7 @@ pub(crate) async fn take(
     encryption: &Encryption,
 ) -> Result<Option<Vec<u8>>, InferenceError> {
     let mut tx = pool.begin().await.map_err(|_| STORAGE)?;
-    let (tab, room, _) = source(&mut tx, claim).await?;
+    let (tab, room, _, _) = source(&mut tx, claim).await?;
     let (outcome, cipher): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT outcome,image_ciphertext FROM chat_desktop_screen_requests
          WHERE id=$1 AND session_id=$2 AND round_id=$3 AND room_id=$4
@@ -137,9 +138,6 @@ pub(crate) async fn take(
         .decrypt(&cipher.ok_or(STORAGE)?)
         .map_err(|_| STORAGE)?;
     let image = STANDARD.decode(encoded).map_err(|_| STORAGE)?;
-    if image.len() > LIMIT {
-        return Err(STORAGE);
-    }
     Ok(Some(image))
 }
 
@@ -154,7 +152,7 @@ pub(crate) async fn eligible(tx: &mut Tx<'_>, claim: &RoundClaim) -> Result<(), 
 pub(crate) async fn control(
     tx: &mut Tx<'_>, claim: &RoundClaim, user: i32, key: &Encryption,
 ) -> Result<Option<crate::app::services::external_mcp::desktop::Grant>, InferenceError> {
-    let (tab, room, _) = match source(tx, claim).await {
+    let (tab, room, _, _) = match source(tx, claim).await {
         Ok(current) => current,
         Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => return Ok(None),
         Err(error) => return Err(error),
@@ -229,8 +227,8 @@ pub(crate) async fn verify_result(
         .map_err(|_| STORAGE)?;
     metadata
         .get(&id)
-        .is_some_and(|(name, mime, size)| {
-            name == "screenshot.jpg" && mime == "image/jpeg" && *size <= LIMIT as u64
+        .is_some_and(|(name, mime, _)| {
+            name == "screenshot.jpg" && mime == "image/jpeg"
         })
         .then_some(())
         .ok_or(InferenceError::Forbidden)

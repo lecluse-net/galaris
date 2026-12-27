@@ -36,8 +36,8 @@ pub(crate) async fn account(
     read_html: bool,
 ) -> Result<Account, ApiError> {
     if !uri.starts_with("ui://")
-        || !(6..=1000).contains(&uri.chars().count())
-        || !(1..=255).contains(&tool.chars().count())
+        || uri.len() <= "ui://".len()
+        || tool.is_empty()
         || tool.contains('\0')
         || uri.contains('\0')
     {
@@ -121,7 +121,6 @@ fn validate(
     if let Some(args) = arguments {
         let schema = &definition["inputSchema"];
         if !schema.is_object()
-            || schema.to_string().len() > 32768
             || !http::safe_schema(schema)
             || !protocol::arguments(Kind::Tool, definition, args)
         {
@@ -205,7 +204,7 @@ fn document(response: &Value, uri: &str) -> Option<Value> {
     (item["uri"] == uri
         && item["mimeType"] == MIME
         && item.get("blob").is_none()
-        && (1..=256_000).contains(&text.len()))
+        && !text.is_empty())
     .then(|| json!({"html":text}))
 }
 
@@ -226,6 +225,13 @@ mod tests {
         let check = |tools: &[Value]| validate(tools, "calendar", URI, Some(&args)).is_ok();
         assert!(check(std::slice::from_ref(&tool)));
         assert!(!check(&[tool.clone(), tool.clone()]));
+        let mut local = tool.clone();
+        local["inputSchema"] = json!({
+            "description":"x".repeat(32_769),
+            "$defs":{"month":{"type":"integer"}},
+            "properties":{"month":{"$ref":"#/$defs/month"},"code":{"type":"string","pattern":"^[a-z]+$"}}
+        });
+        assert!(check(&[local]));
         assert!(
             validate(
                 std::slice::from_ref(&tool),
@@ -251,13 +257,16 @@ mod tests {
     }
 
     #[test]
-    fn chat_mcp_app_limits_a_single_exact_html_document_in_utf8_bytes() {
+    fn chat_mcp_app_reads_one_exact_html_document_without_a_byte_quota() {
         let item = json!({"uri":URI,"mimeType":MIME,"text":"é".repeat(128_000)});
         assert!(document(&json!({"contents":[item]}), URI).is_some());
         assert!(document(&json!({"contents":[item,item]}), URI).is_none());
         assert!(document(&json!({"contents":[item]}), "ui://garden/other").is_none());
-        let mut too_big = item;
-        too_big["text"] = json!("é".repeat(128_001));
-        assert!(document(&json!({"contents":[too_big]}), URI).is_none());
+        let mut large = item;
+        large["text"] = json!("é".repeat(128_001));
+        assert_eq!(
+            document(&json!({"contents":[large]}), URI).unwrap()["html"],
+            large["text"]
+        );
     }
 }

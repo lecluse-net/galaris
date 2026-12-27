@@ -97,7 +97,7 @@ async fn postgres_voice_ownership_survives_revocation_until_all_finalizers_exit(
     let mut blocked = pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE public.voice_sessions IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *blocked).await.unwrap();
-    timeout(DATABASE_TIMEOUT + Duration::from_secs(2), stalled.revoked()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(7), stalled.revoked()).await.unwrap();
     drop(stalled);
     blocked.rollback().await.unwrap();
     let mut legacy_owner = PgConnection::connect_with(&pool.connect_options())

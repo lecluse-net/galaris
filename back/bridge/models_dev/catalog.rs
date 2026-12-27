@@ -16,7 +16,6 @@ use registry::Registry;
 
 const URL: &str = "https://models.dev/api.json";
 const CACHE_TTL: Duration = Duration::from_secs(3600);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 pub(crate) static CATALOG: Catalog<'static> = Catalog::new(URL);
 
 type PriceCatalog = BTreeMap<String, Value>;
@@ -83,7 +82,7 @@ impl<'a> Catalog<'a> {
         };
         let fetched = loading.result
             .get_or_try_init(|| async {
-                let request = client()?.get(self.url).timeout(REQUEST_TIMEOUT);
+                let request = crate::core::http::control_request(client()?.get(self.url), 20);
                 Registry::project(request_json(request).await?).map(Arc::new)
             })
             .await;
@@ -324,6 +323,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn discovery_reads_the_complete_catalog_beyond_the_old_wire_limit() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api.json", listener.local_addr().unwrap());
+        let router = Router::new().route(
+            "/api.json",
+            get(|| async {
+                let mut payload = " ".repeat(16_000_001);
+                payload.push_str(r#"{"synthetic":{"models":{"last":{"cost":{"input":3}}}}}"#);
+                payload
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let catalog = Catalog::new(&url);
+        let prices = catalog.prices("synthetic", &["last"]).await.unwrap();
+        assert_eq!(prices["last"]["input"], 3.0);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn discovery_and_nightly_prices_use_the_correct_catalog_and_cache_policy() {
         // The socket only serves this synthetic catalogue. Production keeps its fixed public URL.
         let requests = Arc::new(AtomicUsize::new(0));
@@ -490,7 +508,7 @@ mod tests {
             get(move || {
                 let (started, calls) = (started.clone(), calls.clone());
                 async move {
-                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    if calls.fetch_add(1, Ordering::SeqCst) < 2 {
                         started.notify_one();
                         std::future::pending::<()>().await;
                     }
@@ -509,6 +527,11 @@ mod tests {
                 _ = started.notified() => {}
                 _ = catalog.model("synthetic", "model", true) => panic!("refresh did not block"),
             }
+            let stalled = crate::core::settings::TEST_CONTROL_TIMEOUT.scope(
+                Some(Duration::from_millis(250)),
+                catalog.model("synthetic", "model", false),
+            ).await;
+            assert!(stalled.is_none());
             catalog.model("synthetic", "model", false).await.unwrap()
         })
         .await

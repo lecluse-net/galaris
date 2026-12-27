@@ -3,7 +3,6 @@ import type { Locale, ScreenRequest } from './contracts.ts'
 import { remotePreferences } from './policy.ts'
 
 export const screenURL = 'galaris-desktop://launcher/index.html?screenshot'
-export const screenMaxBytes = 1_500_000
 
 interface PendingScreen {
   window: BrowserWindow
@@ -74,7 +73,7 @@ export class ScreenPrompt {
     ipcMain.handle('desktop:screen-finish', (event, image: unknown) => {
       const pending = this.authorize(event)
       if (image === null) { pending.finish(null); return }
-      if (!pending.captured || !(image instanceof ArrayBuffer) || !image.byteLength || image.byteLength > screenMaxBytes) {
+      if (!pending.captured || !(image instanceof ArrayBuffer) || !image.byteLength) {
         throw new Error('Invalid screen capture')
       }
       pending.finish(image)

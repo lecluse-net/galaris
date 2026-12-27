@@ -9,7 +9,6 @@ use std::time::Duration;
 fn destination(base: &str, path: &str) -> Option<Url> {
     if base.contains(['\\', '?', '#'])
         || base.chars().any(|c| c.is_control() || c.is_whitespace())
-        || path.chars().count() > 8192
     {
         return None;
     }
@@ -25,10 +24,9 @@ fn destination(base: &str, path: &str) -> Option<Url> {
     }
     // Check decoded path components without changing the caller's encoding.
     let mut decoded = path.to_owned();
-    for _ in 0..8 {
-        if !decoded.contains('%') {
-            break;
-        }
+    // Decoding each escape strictly shortens the string. Check every
+    // level without assuming a fixed number of encoding passes.
+    while decoded.contains('%') {
         let mut bytes = decoded.bytes();
         let mut next = Vec::new();
         while let Some(b) = bytes.next() {
@@ -40,7 +38,7 @@ fn destination(base: &str, path: &str) -> Option<Url> {
                 b
             });
         }
-        decoded = String::from_utf8(next).ok()?;
+        decoded = String::from_utf8_lossy(&next).into_owned();
     }
     if decoded.trim_start().starts_with("//")
         || decoded.contains(['%', '\\', '?', '#'])
@@ -85,7 +83,7 @@ pub(super) fn build(
     if obj.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "method" | "path" | "params" | "headers" | "json_body" | "text_body"
+            "method" | "path" | "params" | "headers" | "json_body" | "text_body" | "form"
         )
     }) {
         return None;
@@ -169,7 +167,30 @@ pub(super) fn build(
         _ => return None,
     }
     let mut request = Request::new(Method::from_bytes(method.as_bytes()).ok()?, url);
-    if let Some(value) = obj.get("json_body") {
+    if !input["form"].is_null() {
+        if obj.contains_key("json_body") || !input["text_body"].is_null() {
+            return None;
+        }
+        let mut encoded = url::form_urlencoded::Serializer::new(String::new());
+        for (name, value) in input["form"].as_object()? {
+            if let Some(items) = value.as_array() {
+                for item in items {
+                    encoded.append_pair(name, item.as_str()?);
+                }
+            } else {
+                encoded.append_pair(name, value.as_str()?);
+            }
+        }
+        if !headers.contains_key(CONTENT_TYPE) {
+            header(
+                &mut headers,
+                "Content-Type",
+                "application/x-www-form-urlencoded",
+                false,
+            )?;
+        }
+        *request.body_mut() = Some(encoded.finish().into());
+    } else if let Some(value) = obj.get("json_body") {
         if !input["text_body"].is_null() {
             return None;
         }

@@ -22,10 +22,6 @@ mod functions;
 mod tests;
 use functions::Function;
 
-const MAX_FRAME: usize = 2 * 1024 * 1024;
-const MAX_NATIVE_BYTES: usize = 32 * 1024 * 1024;
-const MAX_NATIVE_EVENTS: usize = 50_000;
-
 #[derive(Clone)]
 pub(super) struct ResponsesRelay {
     transport: ReqwestClient,
@@ -62,12 +58,10 @@ impl Transport<Responses> for ResponsesRelay {
                 let mut fence = Fence::default();
                 let mut terminal = None;
                 let mut pending = Vec::new();
-                let mut pending_bytes = 0usize;
                 let mut inserted=0u64;
                 while let Some(frame) = frames.next().await {
                     let frame = frame?;
                     let bytes = frame.as_bytes();
-                    fence.charge(bytes.len())?;
                     if bytes == b"[DONE]" {
                         if terminal.is_none() {
                             Err(ProviderError::Truncated)?;
@@ -86,9 +80,6 @@ impl Transport<Responses> for ResponsesRelay {
                         let before=event["sequence_number"].as_u64()
                             .unwrap_or_else(||fence.last_sequence.unwrap_or_default().saturating_add(1));
                         extra["sequence_number"]=adjusted(before,inserted)?;
-                        let len=extra.to_string().len();
-                        fence.charge(len)?;
-                        pending_bytes+=len;
                         pending.push(extra);
                         inserted+=1;
                     }
@@ -100,10 +91,6 @@ impl Transport<Responses> for ResponsesRelay {
                             if fence.calls.is_empty() && !validate_before_publication{
                                 sender.send(event).await.map_err(|_| invalid("The Responses reader closed"))?;
                             }else{
-                                pending_bytes+=bytes.len();
-                                if pending_bytes>MAX_FRAME {
-                                    Err(invalid("Responses functions exceeded their delivery budget"))?;
-                                }
                                 pending.push(event);
                             }
                             yield frame;
@@ -144,8 +131,6 @@ struct Fence {
     items: BTreeMap<u64, Item>,
     item_ids: HashSet<String>,
     calls: HashSet<String>,
-    bytes: usize,
-    count: usize,
 }
 
 struct Item {
@@ -165,15 +150,6 @@ enum FrameKind {
 }
 
 impl Fence {
-    fn charge(&mut self, length: usize) -> Result<(), ProviderError> {
-        self.bytes = self.bytes.saturating_add(length);
-        self.count += 1;
-        if length > MAX_FRAME || self.bytes > MAX_NATIVE_BYTES || self.count > MAX_NATIVE_EVENTS {
-            return Err(invalid("The Responses stream exceeded its journal budget"));
-        }
-        Ok(())
-    }
-
     fn classify(
         &mut self,
         event: &Value,

@@ -1,4 +1,4 @@
-//! Submit scalar results only from the active Work linked to the frozen task.
+//! Submit typed results only from the active Work linked to the frozen task.
 //! The scheduler consumes the receipt when the Work completes.
 pub(crate) mod question;
 use super::*;
@@ -7,6 +7,8 @@ use uuid::Uuid;
 
 pub(crate) struct Activity {
     node: Uuid,
+    run: Uuid,
+    agent: i32,
     signature: [u8; 32],
     previous: Value,
     outputs: Map<String, Value>,
@@ -33,7 +35,7 @@ impl Activity {
  AND a.status='accepted' AND n.status='waiting' AND r.deleted_at IS NULL
  AND r.status IN ('running','waiting','queued') AND r.engine_code='galaris'
  AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
- AND coalesce(n.context->'body_path','[]'::jsonb)='[]' AND (n.context->>'activity_question' IS NULL OR (w.data->'native_process_activity'='true' AND n.context#>>'{activity_question,status}' IN ('pending','answered') AND n.context#>'{activity_question,id}'=w.data#>'{input_request,key}'))
+ AND (n.context->>'activity_question' IS NULL OR (w.data->'native_process_activity'='true' AND n.context#>>'{activity_question,status}' IN ('pending','answered') AND n.context#>'{activity_question,id}'=w.data#>'{input_request,key}'))
  AND r.launch_snapshot#>>'{definition,graph,schema_version}'='galaris.bpmn/v2'
  LIMIT 2 FOR SHARE OF w,r,n,a").bind(work).bind(agent).fetch_all(&mut **tx).await.map_err(storage)?;
         let [(run, node, attempt, graph, previous, key, launcher)] = rows.as_slice() else {
@@ -42,18 +44,28 @@ impl Activity {
         let task = crate::app::process::execution_plan::iteration::activity(graph,key)
             .filter(|n| n["kind"] == "task")
             .ok_or(DENIED)?;
-        let actor = &task["config"]["actor"];
-        let executor = match actor.as_str() {
+        let role = task["config"]["actor"].as_str();
+        let fallback = graph["execution_agent_id"]
+            .as_i64()
+            .and_then(|id| i32::try_from(id).ok());
+        let executor = match role {
             Some("_launching_agent") => *launcher,
-            Some(id) => graph["actors"]
-                .as_array()
-                .and_then(|a| a.iter().find(|v| v["id"] == id && v["kind"] == "agent"))
-                .and_then(|v| v["agent_id"].as_i64())
-                .and_then(|v| i32::try_from(v).ok())
-                .ok_or(DENIED)?,
-            None if actor.is_null() && graph["execution_agent_id"].is_null() => *launcher,
-            None if actor.is_null() && graph["execution_agent_id"] == agent => agent,
-            _ => return Err(DENIED),
+            Some(id) => {
+                let actor = graph["actors"]
+                    .as_array()
+                    .and_then(|actors| {
+                        actors
+                            .iter()
+                            .find(|v| v["id"] == id && v["kind"] == "agent")
+                    })
+                    .ok_or(DENIED)?;
+                actor["agent_id"]
+                    .as_i64()
+                    .and_then(|id| i32::try_from(id).ok())
+                    .or(fallback)
+                    .unwrap_or(*launcher)
+            }
+            None => fallback.unwrap_or(*launcher),
         };
         if agent != executor {
             return Err(DENIED);
@@ -73,7 +85,18 @@ impl Activity {
             let declaration = registry.iter().find(|v| v["name"] == *name).ok_or(DENIED)?;
             if !matches!(
                 declaration["type"].as_str(),
-                Some("string" | "int" | "bool" | "float" | "date" | "datetime" | "array" | "object")
+                Some(
+                    "string"
+                        | "int"
+                        | "bool"
+                        | "float"
+                        | "date"
+                        | "datetime"
+                        | "array"
+                        | "object"
+                        | "File"
+                        | "Document"
+                )
             ) {
                 return Err(DENIED);
             }
@@ -86,6 +109,8 @@ impl Activity {
         .into();
         Ok(Self {
             node: *node,
+            run: *run,
+            agent,
             signature,
             previous: previous.clone(),
             outputs,
@@ -102,7 +127,7 @@ impl Activity {
             None => "",
             Some(v) => v.as_str().ok_or(INVALID)?,
         };
-        if message.chars().count() > 12000 || message.contains('\0') {
+        if message.contains('\0') {
             return Err(INVALID);
         }
         let mut output = Map::new();
@@ -114,7 +139,7 @@ impl Activity {
             let declaration = self.outputs.get(key).ok_or(INVALID)?;
             output.insert(
                 key.clone(),
-                super::super::execution_plan::scalar_reply(declaration, value, false)
+                super::preparation::collection::normalize(declaration, value, false)
                     .ok_or(INVALID)?,
             );
         }
@@ -138,6 +163,18 @@ impl Activity {
     ) -> Result<Value, InferenceError> {
         let receipt = self.receipt(args)?;
         if self.previous.is_null() {
+            if !super::super::run_inputs::verify_resources(
+                tx,
+                self.run,
+                self.agent,
+                &self.outputs.values().cloned().collect::<Vec<_>>(),
+                receipt["output"].as_object().ok_or(INVALID)?,
+            )
+            .await
+            .map_err(storage)?
+            {
+                return Err(INVALID);
+            }
             let updated=sqlx::query("UPDATE public.process_node_runs SET context=jsonb_set(context,'{activity_result}',$2) WHERE id=$1 AND context->>'activity_result' IS NULL AND context#>>'{activity_question,status}' IS DISTINCT FROM 'pending'")
    .bind(self.node).bind(receipt).execute(&mut **tx).await.map_err(storage)?.rows_affected();
             if updated != 1 {

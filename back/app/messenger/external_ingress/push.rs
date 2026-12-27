@@ -11,14 +11,7 @@ pub(crate) struct Media {
     pub kind: &'static str,
 }
 
-pub(crate) async fn has_media(
-    db: &mut Tx<'_>,
-    scope: Scope,
-    source: Uuid,
-) -> Result<bool, sqlx::Error> {
-    has_any_media(db, scope, &[source]).await
-}
-
+#[cfg(test)]
 pub(crate) async fn has_any_media(
     db: &mut Tx<'_>,
     scope: Scope,
@@ -44,8 +37,6 @@ pub(crate) async fn record(
     lock_scope(db, scope).await?;
     record_locked_media(db, scope, message, media, None).await
 }
-
-pub(crate) const MAX_RECEIVED_FILES: usize = 20;
 
 #[derive(Debug, PartialEq, serde::Serialize)]
 pub(crate) struct ReceivedFile {
@@ -178,9 +169,6 @@ pub(super) async fn append_files(
     message: ObservedText<'_>,
     files: &[ReceivedFile],
 ) -> Result<(Uuid, bool), IngressError> {
-    if files.len() > MAX_RECEIVED_FILES {
-        return Err(IngressError::Invalid);
-    }
     let token = message.room_id;
     let (source, inserted) = append(db, scope, message, !files.is_empty()).await?;
     if inserted && !files.is_empty() {
@@ -233,7 +221,7 @@ pub(crate) async fn record_locked_media(
         .bind(&mime)
         .bind(media.kind)
         .bind(source)
-        .bind(serde_json::json!([{"id":media.id,"name":name,"mime":mime,"kind":media.kind,
+        .bind(serde_json::json!([{"id":media.id,"name":media.name,"mime":media.mime,"kind":media.kind,
             "size":size,"url":(scope.protocol=="matrix").then_some(&media.id)}]))
         .fetch_one(&mut **db)
         .await?;
@@ -287,9 +275,9 @@ pub(crate) async fn delivery(
     .fetch_optional(&mut **db)
     .await?;
     if let Some((id, current)) = row && advance(&current, status) {
-        sqlx::query("UPDATE public.messenger_messages SET status=left($2,50),last_error=nullif(left($3,2000),'')
+        sqlx::query("UPDATE public.messenger_messages SET status=left($2,50),last_error=nullif($3,'')
             WHERE id=$1 AND (status IS DISTINCT FROM left($2,50)
-                OR last_error IS DISTINCT FROM nullif(left($3,2000),''))")
+                OR last_error IS DISTINCT FROM nullif($3,''))")
             .bind(id)
             .bind(status)
             .bind(error)

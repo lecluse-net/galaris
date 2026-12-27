@@ -149,14 +149,7 @@ pub(super) async fn import(
 ) -> Result<Json<Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &["SERVICE_EDIT"]).await?;
     let overwrite = query_flag(options.overwrite.as_deref())?.unwrap_or(false);
-    if body.len() > 524_288 {
-        return Err(invalid());
-    }
-    let options = serde_saphyr::options! {
-        budget: serde_saphyr::budget! { max_documents: 1, max_events: 65_536 },
-    };
-    let mut definition: Value =
-        serde_saphyr::from_str_with_options(&body, options).map_err(|_| invalid())?;
+    let mut definition = super::catalogue::yaml(&body).map_err(|_| invalid())?;
     let code = definition["code"]
         .as_str()
         .filter(|s| !s.is_empty() && !s.contains('\0'))

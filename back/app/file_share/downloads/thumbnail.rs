@@ -5,11 +5,10 @@ use crate::app::file_share::pdf_insights;
 use crate::app::audio::codec_command;
 use axum::{http::header, response::IntoResponse};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
-use std::{io::Cursor, process::Stdio, time::Duration};
-use tokio::{io::AsyncReadExt, sync::Semaphore, time::timeout};
+use std::{io::Cursor, process::Stdio};
+use tokio::{io::AsyncReadExt, sync::Semaphore};
 
 static RENDERERS: Semaphore = Semaphore::const_new(2);
-const MAX: u64 = 5 * 1024 * 1024;
 
 #[derive(Deserialize)]
 pub(super) struct Reference {
@@ -27,7 +26,7 @@ pub(super) async fn direct(
     Query(q): Query<AgentQuery>,
     Extension(StorageRoot(root)): Extension<StorageRoot>,
 ) -> Result<Response, ApiError> {
-    respond(state, actor, headers, q.agent_id, id, root, false).await
+    respond(state, actor, headers, q.agent_id, id, root).await
 }
 
 pub(super) async fn browser(
@@ -38,12 +37,7 @@ pub(super) async fn browser(
     Extension(StorageRoot(root)): Extension<StorageRoot>,
 ) -> Result<Response, ApiError> {
     if !q.uri.starts_with("file://") {
-        return timeout(
-            Duration::from_secs(150),
-            provider_thumbnail(&state, &actor, &q),
-        )
-        .await
-        .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "Resource provider timed out"))?;
+        return provider_thumbnail(&state, &actor, &q).await;
     }
     respond(
         state,
@@ -52,53 +46,13 @@ pub(super) async fn browser(
         q.agent_id,
         managed::file_id(&q.uri).ok_or_else(invalid)?,
         root,
-        true,
     )
     .await
 }
 
-const PREVIEW_LIMIT: usize = 50 * 1024 * 1024;
 static MATERIALIZATIONS: Semaphore = Semaphore::const_new(2);
 
-async fn thumbnail(source: ManagedDownload) -> Option<Vec<u8>> {
-    let name = source.name.to_ascii_lowercase();
-    let extension = name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext)
-        .unwrap_or_default();
-    let media = source
-        .media_type
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    let seconds = if matches!(
-        extension,
-        "doc" | "docx" | "odt" | "ods" | "odp" | "ppt" | "pptx" | "xls" | "xlsx" | "rtf"
-    ) || media.contains("officedocument")
-        || media.contains("opendocument")
-        || media.starts_with("application/vnd.ms-")
-    {
-        130
-    } else if matches!(
-        extension,
-        "html" | "htm" | "svg" | "gltf" | "glb" | "stl" | "obj" | "ply"
-    ) || media.starts_with("model/")
-        || matches!(media.as_str(), "text/html" | "image/svg+xml")
-    {
-        60
-    } else {
-        20
-    };
-    timeout(
-        Duration::from_secs(seconds),
-        crate::app::file_share::render_thumbnail(source),
-    )
-    .await
-    .ok()
-    .flatten()
-}
+use crate::app::file_share::render_thumbnail as thumbnail;
 
 fn descriptor_version(mut info: Value) -> Value {
     if let Some(fields) = info.as_object_mut() {
@@ -138,7 +92,7 @@ where
         .map_err(|_| ApiError::internal())?;
     let before = descriptor_version(snapshot().await?);
     let expected = before["size"].as_u64();
-    if before["is_collection"] == true || expected.is_some_and(|size| size > PREVIEW_LIMIT as u64) {
+    if before["is_collection"] == true {
         return Err(missing());
     }
     let response = load.await?;
@@ -151,23 +105,30 @@ where
         .ok_or_else(missing)?
         .to_owned();
     let name = before["name"].as_str().unwrap_or("file").to_owned();
-    let bytes = axum::body::to_bytes(response.into_body(), PREVIEW_LIMIT)
-        .await
-        .map_err(|_| missing())?;
-    let size = bytes.len() as u64;
+    use futures_util::StreamExt;
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+    let mut file = tokio::fs::File::from_std(super::scratch_file().map_err(|_| missing())?);
+    let mut digest = Sha256::new();
+    let mut body = response.into_body().into_data_stream();
+    let mut size = 0u64;
+    while let Some(bytes) = body.next().await {
+        let bytes = bytes.map_err(|_| missing())?;
+        size = size.checked_add(bytes.len() as u64).ok_or_else(missing)?;
+        if expected.is_some_and(|n| size > n) {
+            return Err(missing());
+        }
+        digest.update(&bytes);
+        file.write_all(&bytes).await.map_err(|_| missing())?;
+    }
     if expected.is_some_and(|original| original != size) {
         return Err(missing());
     }
-    let (file, sha256) = tokio::task::spawn_blocking(move || {
-        use sha2::{Digest, Sha256};
-        let digest = hex::encode(Sha256::digest(&bytes));
-        crate::core::storage::sealed_file(&bytes).map(|file| (file, digest))
-    })
-    .await
-    .map_err(|_| ApiError::internal())?
-    .map_err(|_| missing())?;
+    file.flush().await.map_err(|_| missing())?;
+    file.rewind().await.map_err(|_| missing())?;
+    let sha256 = hex::encode(digest.finalize());
     let source = ManagedDownload {
-        file: tokio::fs::File::from_std(file),
+        file,
         media_type,
         name,
         size,
@@ -195,12 +156,8 @@ async fn respond(
     agent: i32,
     id: Uuid,
     root: Option<PathBuf>,
-    browser: bool,
 ) -> Result<Response, ApiError> {
     let source = resolve(&state, &actor, &headers, agent, id, root).await?;
-    if browser && source.size > PREVIEW_LIMIT as u64 {
-        return Err(unavailable(&headers));
-    }
     let digest = source.sha256.clone();
     let cached = if pdf_insights::is_pdf(&source.media_type) {
         pdf_insights::thumbnail(&state.pool, id, &digest).await?
@@ -252,8 +209,6 @@ pub(crate) async fn render(source: ManagedDownload) -> Option<Vec<u8>> {
         })
         .await
         .ok()??;
-    } else if source.size > 512 * 1024 * 1024 {
-        return None;
     }
     let (exe, args): (&str, &[&str]) = if pdf || text {
         (
@@ -277,8 +232,6 @@ pub(crate) async fn render(source: ManagedDownload) -> Option<Vec<u8>> {
                 "-nostdin",
                 "-v",
                 "error",
-                "-max_alloc",
-                "64000000",
                 "-threads",
                 "1",
                 "-protocol_whitelist",
@@ -316,11 +269,10 @@ pub(crate) async fn render(source: ManagedDownload) -> Option<Vec<u8>> {
     child
         .stdout
         .take()?
-        .take(MAX + 1)
         .read_to_end(&mut data)
         .await
         .ok()?;
-    if data.len() as u64 > MAX || !child.wait().await.ok()?.success() {
+    if !child.wait().await.ok()?.success() {
         return None;
     }
     tokio::task::spawn_blocking(move || {
@@ -342,7 +294,7 @@ fn webp(bytes: Vec<u8>) -> Option<Vec<u8>> {
     let image = DynamicImage::from_decoder(decoder).ok()?.into_rgba8();
     let mut out = Cursor::new(Vec::new());
     image.write_to(&mut out, ImageFormat::WebP).ok()?;
-    (out.position() <= MAX).then(|| out.into_inner())
+    Some(out.into_inner())
 }
 
 // Courier on one small page. Hexadecimal text operands keep user input

@@ -1,16 +1,12 @@
 //! Keep one smbclient process alive for the selected range. Closing the HTTP
-//! body drops the child (kill_on_drop) and releases the shared provider slot.
+//! body drops the child (kill_on_drop) and closes its output pipe.
 use super::*;
 use axum::body::{Body, Bytes};
 use std::io;
-use tokio::{
-    process::{Child, ChildStdout},
-    sync::SemaphorePermit,
-};
+use tokio::process::{Child, ChildStdout};
 
 const CHUNK: u64 = 64 * 1024;
 struct Transfer {
-    _slot: SemaphorePermit<'static>,
     child: Child,
     output: ChildStdout,
     remaining: u64,
@@ -47,58 +43,53 @@ impl Client {
         size: u64,
         etag: Option<&str>,
     ) -> Result<Body> {
-        timeout(Duration::from_secs(120), async {
-            let end = offset
-                .checked_add(length)
-                .filter(|n| *n <= size)
-                .ok_or(StatusCode::RANGE_NOT_SATISFIABLE)?;
-            let logical = path(encoded)?;
-            let (share, remote) = self.remote(&logical)?;
-            let current = self
-                .browse(encoded, false)
-                .await?
-                .pop()
-                .ok_or(UNAVAILABLE)?;
-            if current.directory || current.size != size || current.etag.as_deref() != etag {
-                return Err(CHANGED);
-            }
-            let slot = SLOTS.acquire().await.map_err(|_| FAILED)?;
-            let mut child = self
-                .command(&share, &format!("get \"{remote}\" -"))?
-                .spawn()
-                .map_err(|_| FAILED)?;
-            let mut output = child.stdout.take().ok_or(FAILED)?;
-            if offset > 0
-                && tokio::io::copy(&mut (&mut output).take(offset), &mut tokio::io::sink())
-                    .await
-                    .map_err(|_| FAILED)?
-                    != offset
-            {
-                return Err(CHANGED);
-            }
-            let mut transfer = Transfer {
-                _slot: slot,
-                child,
-                output,
-                remaining: length,
-                to_end: end == size,
-            };
-            let first = transfer.next().await.map_err(|_| FAILED)?.ok_or(FAILED)?;
-            Ok(Body::from_stream(futures_util::stream::try_unfold(
-                (transfer, Some(first)),
-                |(mut transfer, first)| async move {
-                    let next = if first.is_some() {
-                        first
-                    } else {
-                        timeout(Duration::from_secs(30), transfer.next())
-                            .await
-                            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??
-                    };
-                    Ok::<_, io::Error>(next.map(|chunk| (chunk, (transfer, None))))
-                },
-            )))
-        })
-        .await
-        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+        let end = offset
+            .checked_add(length)
+            .filter(|n| *n <= size)
+            .ok_or(StatusCode::RANGE_NOT_SATISFIABLE)?;
+        let logical = path(encoded)?;
+        let (share, remote) = self.remote(&logical)?;
+        let current = self
+            .browse(encoded, false)
+            .await?
+            .pop()
+            .ok_or(UNAVAILABLE)?;
+        if current.directory || current.size != size || current.etag.as_deref() != etag {
+            return Err(CHANGED);
+        }
+        if length == 0 {
+            return Ok(Body::empty());
+        }
+        let mut child = self
+            .command(&share, &format!("get \"{remote}\" -"))?
+            .spawn()
+            .map_err(|_| FAILED)?;
+        let mut output = child.stdout.take().ok_or(FAILED)?;
+        if offset > 0
+            && tokio::io::copy(&mut (&mut output).take(offset), &mut tokio::io::sink())
+                .await
+                .map_err(|_| FAILED)?
+                != offset
+        {
+            return Err(CHANGED);
+        }
+        let mut transfer = Transfer {
+            child,
+            output,
+            remaining: length,
+            to_end: end == size,
+        };
+        let first = transfer.next().await.map_err(|_| FAILED)?.ok_or(FAILED)?;
+        Ok(Body::from_stream(futures_util::stream::try_unfold(
+            (transfer, Some(first)),
+            |(mut transfer, first)| async move {
+                let next = if first.is_some() {
+                    first
+                } else {
+                    transfer.next().await?
+                };
+                Ok::<_, io::Error>(next.map(|chunk| (chunk, (transfer, None))))
+            },
+        )))
     }
 }

@@ -4,14 +4,12 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
 };
 
 static MENTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[@#]([\w][\w-]*)").unwrap());
 struct Session {
     agent: i32,
     code: String,
-    seen: Instant,
 }
 // Retain only the current selection. Each request resolves the selected
 // identity against a fresh directory, even when its code has been reused.
@@ -103,7 +101,6 @@ pub(super) fn select<'a>(
         "/reset" | "/restart"
     );
     let mut sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
-    sessions.retain(|_, s| s.seen.elapsed() < Duration::from_secs(3600));
     if reset {
         sessions.remove(&key);
     }
@@ -177,21 +174,11 @@ pub(super) fn select<'a>(
         };
         return Err(format!("{message}\n\n{}", directory_text(rows, fr)));
     };
-    if sessions.len() >= 4096
-        && !sessions.contains_key(&key)
-        && let Some(oldest) = sessions
-            .iter()
-            .min_by_key(|(_, s)| s.seen)
-            .map(|(key, _)| *key)
-    {
-        sessions.remove(&oldest);
-    }
     sessions.insert(
         key,
         Session {
             agent: agent.id,
             code: agent.code.clone(),
-            seen: Instant::now(),
         },
     );
     drop(sessions);

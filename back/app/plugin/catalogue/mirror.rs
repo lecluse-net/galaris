@@ -11,7 +11,7 @@ use chrono::Utc;
 
 use super::{CatalogueRelease, SIGNATURE_BYTES, VerifiedIndex};
 use crate::app::plugin::{
-    archive::{self, MAX_UPLOAD_BYTES},
+    archive,
     provider::ProviderPolicy,
 };
 
@@ -101,17 +101,12 @@ fn local(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((releases, None)),
         Err(error) => return Err(error),
     };
-    let mut count = 0;
     for entry in entries {
         let entry = entry?;
         if !entry.path().extension().is_some_and(|ext| ext == "zip")
             || !entry.file_type()?.is_file()
         {
             continue;
-        }
-        count += 1;
-        if count > 64 {
-            return Err(io::Error::other("Too many plugin archives"));
         }
         let file = match OpenOptions::new()
             .read(true)
@@ -126,8 +121,7 @@ fn local(
             continue;
         }
         let mut bytes = Vec::new();
-        file.take((MAX_UPLOAD_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)?;
+        (&file).read_to_end(&mut bytes)?;
         let Ok(bundle) = archive::read(&bytes, &policy.publishers) else {
             continue;
         };
@@ -245,7 +239,9 @@ mod tests {
         let bytes = release("https://first.example.invalid/v1");
         let digest = hex::encode(Sha256::digest(&bytes));
         fs::create_dir(directory).unwrap();
-        fs::write(directory.join("invalid.zip"), b"broken").unwrap();
+        for index in 0..65 {
+            fs::write(directory.join(format!("invalid-{index}.zip")), b"broken").unwrap();
+        }
         fs::write(directory.join("first.zip"), &bytes).unwrap();
         fs::write(directory.join("copy.zip"), &bytes).unwrap();
         assert_eq!(list(policy.clone()).await.unwrap().len(), 1);

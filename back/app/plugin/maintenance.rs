@@ -4,7 +4,7 @@
 use super::{catalogue::mirror, provider::ProviderPolicy, registry};
 use sqlx::PgPool;
 use std::time::Duration;
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) async fn serve_catalogue(pool: PgPool, shutdown: CancellationToken) {
@@ -21,8 +21,8 @@ pub(crate) async fn serve_catalogue(pool: PgPool, shutdown: CancellationToken) {
     tokio::select! {
         biased;
         _=shutdown.cancelled()=>return,
-        result=timeout(Duration::from_secs(30),registry::apply_revocations(&pool,policy))=>{
-            if !matches!(result,Ok(Ok(()))){
+        result=registry::apply_revocations(&pool,policy)=>{
+            if result.is_err(){
                 tracing::warn!("No usable local catalogue or plugin withdrawal not yet committed");
             }
         }

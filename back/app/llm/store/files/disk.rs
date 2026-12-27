@@ -11,7 +11,6 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{Duration, Instant},
 };
 
 use uuid::Uuid;
@@ -20,8 +19,6 @@ use super::StoreError;
 use crate::core::storage::{DiskError, link_anonymous, open_path, open_root};
 
 const BENEATH: u64 = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_XDEV;
-pub(super) const MAX_FILES: usize = 2048;
-pub(super) const RUN_BYTES: u64 = 128 * 1024 * 1024;
 const DISK_RESERVE: u64 = 128 * 1024 * 1024;
 // All runs share the same mount. Account for other pending writes without
 // holding a cross-run lock over file I/O or sync.
@@ -97,16 +94,9 @@ impl RunDir {
             0,
         )
         .map_err(|_| StoreError::storage())?;
-        // Do not strand a worker or its SQL transaction behind a stuck writer.
-        let started = Instant::now();
-        while let Err(error) = dir.try_lock() {
-            if io::Error::from(error).kind() != io::ErrorKind::WouldBlock
-                || started.elapsed() >= Duration::from_secs(2)
-            {
-                return Err(StoreError::storage());
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        // Writers run on blocking threads. The kernel releases this lock
+        // when the directory descriptor closes, including on process loss.
+        dir.lock().map_err(|_| StoreError::storage())?;
         let meta = dir.metadata().map_err(|_| StoreError::storage())?;
         // A concurrent orphan sweep can remove a directory between opening
         // and acquiring the lock. Never publish to an unlinked directory.
@@ -170,27 +160,8 @@ impl RunDir {
         Ok(Some(file))
     }
 
-    /// Include journals and earlier attempts. Recount under the lock so
-    /// another process or a crash cannot leave a stale allowance. Leave
-    /// space for other services even on small, dedicated volumes.
+    /// Leave space for recovery on this volume, regardless of run size.
     pub(crate) fn reserve(&self, extra: u64) -> Result<Reservation, StoreError> {
-        let mut available = RUN_BYTES
-            .checked_sub(extra)
-            .ok_or_else(StoreError::storage)?;
-        for (index, entry) in fs::read_dir(self.path())
-            .map_err(|_| StoreError::storage())?
-            .enumerate()
-        {
-            let meta = entry
-                .and_then(|e| e.metadata())
-                .map_err(|_| StoreError::storage())?;
-            if index >= MAX_FILES - 1 || !meta.is_file() || meta.nlink() != 1 {
-                return Err(StoreError::storage());
-            }
-            available = available
-                .checked_sub(meta.len())
-                .ok_or_else(StoreError::storage)?;
-        }
         let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
         // SAFETY: the live directory descriptor backs this volume. Only a

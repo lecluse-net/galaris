@@ -3,12 +3,10 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::{
-    audio_transport::{AUDIO_DEADLINE, primary_language},
+    audio_transport::primary_language,
     provider_catalog, provider_resources,
 };
 use crate::{app::harness::contracts::InferenceError, bridge};
-
-const MAX_MP3: usize = 32_000_000;
 
 enum SpeechWire {
     Compatible,
@@ -84,21 +82,13 @@ impl SpeechDriver {
                 InferenceError::Unavailable("A valid Azure Speech region is required."),
             )?;
             &configured_url
+        } else if matches!(wire, SpeechWire::HuggingFace) {
+            bridge::huggingface::PROVIDER_PROFILE.base_url
         } else {
             base
         };
         let endpoint = provider_resources::safe_endpoint(base)
             .map_err(|_| InferenceError::Unavailable("Invalid speech endpoint."))?;
-        if matches!(wire, SpeechWire::HuggingFace)
-            && (endpoint.scheme() != "https"
-                || endpoint.host_str() != Some("router.huggingface.co")
-                || endpoint.port().is_some()
-                || endpoint.path().trim_end_matches('/') != "/v1")
-        {
-            return Err(InferenceError::Unavailable(
-                "Invalid Hugging Face speech endpoint.",
-            ));
-        }
         if matches!(
             wire,
             SpeechWire::ElevenLabs | SpeechWire::Azure | SpeechWire::GoogleCloud
@@ -249,7 +239,6 @@ impl SpeechDriver {
                     "audio/mpeg"
                 },
             )
-            .timeout(AUDIO_DEADLINE)
             .send()
             .await
             .map_err(|_| failed())?;
@@ -262,7 +251,7 @@ impl SpeechDriver {
                 .get(name)?
                 .to_str()
                 .ok()
-                .filter(|id| id.len() <= 300 && !id.is_empty())
+                .filter(|id| id.chars().count() <= 300 && !id.is_empty())
                 .map(str::to_owned)
         });
         let bytes = if google {
@@ -273,23 +262,14 @@ impl SpeechDriver {
                 .decode(data["audioContent"].as_str().ok_or_else(failed)?)
                 .map_err(|_| failed())?
         } else {
-            if response
-                .content_length()
-                .is_some_and(|size| size > MAX_MP3 as u64)
-            {
-                return Err(failed());
-            }
             let mut content = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|_| failed())? {
-                if chunk.len() > MAX_MP3 - content.len() {
-                    return Err(failed());
-                }
+                content.try_reserve(chunk.len()).map_err(|_| failed())?;
                 content.extend_from_slice(&chunk);
             }
             content
         };
-        if bytes.len() > MAX_MP3
-            || !(bytes.starts_with(b"ID3")
+        if !(bytes.starts_with(b"ID3")
                 || matches!(bytes.as_slice(),[0xff,flags,..] if flags&0xe0==0xe0))
         {
             return Err(InferenceError::InvalidOutput(
@@ -336,6 +316,25 @@ fn failed() -> InferenceError {
 mod tests {
     use super::*;
     use axum::{Json, Router, extract::OriginalUri, http::HeaderMap, routing::post};
+
+    #[test]
+    fn huggingface_speech_uses_only_the_pinned_audio_origin() {
+        let driver = |kind| {
+            SpeechDriver::new(
+                "https://proxy.invalid:9443/custom/v1",
+                "openai_compatible",
+                Some("huggingface"),
+                "org/fixture",
+                kind,
+                &json!({}),
+                "synthetic-only".into(),
+            )
+        };
+        assert!(driver("voice").is_err());
+        let audio = driver("model").unwrap();
+        assert!(matches!(audio.wire, SpeechWire::HuggingFace));
+        assert_eq!(audio.endpoint.as_str(), "https://router.huggingface.co/v1");
+    }
 
     #[tokio::test]
     async fn elevenlabs_speech_uses_the_configured_voice_and_returns_only_mp3() {

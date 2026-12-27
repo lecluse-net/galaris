@@ -92,6 +92,46 @@ async fn authorized(
     job: &Job,
     launch: &Launch,
 ) -> Result<bool, ApiError> {
+    if job.launch_snapshot["calendar_trigger"] == true {
+        let (Ok(trigger), Some(by_agent)) = (
+            serde_json::from_value::<Uuid>(job.launch_snapshot["calendar_trigger_id"].clone()),
+            job.launch_snapshot["scheduled_by_agent"].as_bool(),
+        ) else {
+            return Ok(false);
+        };
+        return Ok(job.launch_snapshot["calendar_dispatch_runtime"] == "rust"
+            && job.launch_snapshot["scheduled_definition_id"] == job.process_id
+            && job.work_id.is_none()
+            && job.await_work_id.is_none()
+            && job.parent_run_id.is_none()
+            && job.root_run_id.is_none()
+            && job.caller_node_attempt_id.is_none()
+            && launch.external_dispatch_retry_source.is_none()
+            && launch.external_dispatch_role_id.is_none()
+            && launch.external_dispatch_work_id.is_none()
+            && launch.files.is_empty()
+            && launch.input.is_empty()
+            && crate::app::calendar::owns_process(
+                tx,
+                job.launcher_agent_id,
+                job.process_id,
+                trigger,
+                job.run_id,
+                by_agent,
+            )
+            .await?
+            && super::scheduled_admission::visible_definition(
+                tx,
+                job.launcher_agent_id,
+                job.process_id,
+                by_agent,
+            )
+            .await?
+            .is_some_and(|row| row.engine == "n8n" && row.workflow == launch.workflow_id)
+            && eligible(tx, job.launcher_agent_id, &launch.workflow_id)
+                .await?
+                .is_some_and(|(id, _)| id == job.process_id));
+    }
     if job.launch_snapshot["goal_cycle"] == true {
         return Ok(job.launch_snapshot["goal_dispatch_runtime"] == "rust"
             && job.launch_snapshot["scheduled_definition_id"] == job.process_id
@@ -199,6 +239,7 @@ async fn authorize_delivery(
     attempt: i32,
     launch: &Launch,
     settings: &BTreeMap<String, Option<String>>,
+    resources_available: bool,
 ) -> Result<bool, ApiError> {
     let mut tx = state.pool.begin().await?;
     let current = sqlx::query_as::<_, Job>(&format!(
@@ -229,6 +270,8 @@ async fn authorize_delivery(
         .await?;
     } else if current != *job || !authorized(&mut tx, &current, launch).await? {
         fail(&mut tx, job, revoked(job), false).await?;
+    } else if !resources_available {
+        fail(&mut tx, job, "process_file_unavailable", false).await?;
     } else if params::lock_stored_values(&mut tx, n8n::LAUNCH_SETTINGS).await? != *settings {
         fail(&mut tx, job, "configuration_changed", false).await?;
     } else {
@@ -285,11 +328,11 @@ pub(super) async fn dispatch(
     .fetch_one(&mut *tx)
     .await?;
     job.locked_at = Some(locked);
-    let Ok(launch) = Launch::deserialize(&job.launch_snapshot) else {
+    let Ok(mut launch) = Launch::deserialize(&job.launch_snapshot) else {
         fail(&mut tx, &job, "invalid_launch_snapshot", false).await?;
         return commit_outcome(tx, state, &job).await;
     };
-    let Some(files) = files::project(&launch.files).filter(|_| {
+    let Some(_) = files::project(&launch.files).filter(|_| {
         launch.version == 1
             && launch.service_code == n8n::SERVICE_CODE
             && !launch.workflow_id.is_empty()
@@ -314,9 +357,12 @@ pub(super) async fn dispatch(
     let result = match n8n::prepare_launch(state.encryption.as_deref(), &settings, app_host) {
         Ok(engine) => match engine.prepare_start(&launch.workflow_id, &reference).await {
             Ok(prepared) => {
-                if !authorize_delivery(state, &mut job, attempt, &launch, &settings).await? {
+                let ready =
+                    Box::pin(files::describe(state, &mut job, attempt, &mut launch.files)).await?;
+                if !authorize_delivery(state, &mut job, attempt, &launch, &settings, ready).await? {
                     return Ok(true);
                 }
+                let files = files::project(&launch.files).ok_or_else(ApiError::internal)?;
                 engine.deliver_start(prepared, launch.input, &files).await
             }
             Err(error) => Err(error),
@@ -334,7 +380,8 @@ pub(super) async fn dispatch(
     .bind(job.id)
     .bind(job.run_id)
     .bind(attempt)
-    .bind(locked)
+    // Provider lookups may have renewed the claim before delivery.
+    .bind(job.locked_at)
     .fetch_optional(&mut *tx)
     .await?;
     let Some((status, remote)) = current else {

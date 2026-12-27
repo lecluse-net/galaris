@@ -5,7 +5,7 @@ use reqwest::{
     Url,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
@@ -52,14 +52,37 @@ pub(crate) struct WebhookFile<'a> {
     pub(crate) expires_at: DateTime<Utc>,
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct WorkflowDefinition {
-    #[serde(rename(deserialize = "id"))]
     pub(crate) engine_process_id: String,
-    #[serde(rename(deserialize = "name"))]
     pub(crate) label: String,
-    #[serde(default)]
     pub(crate) active: bool,
+}
+
+impl WorkflowDefinition {
+    fn from_wire(mut row: Map<String, Value>) -> Option<Self> {
+        let engine_process_id = identifier(row.get("id")?)?;
+        let label = match row.remove("name") {
+            Some(Value::String(name)) if !name.trim().is_empty() => name,
+            _ => engine_process_id.clone(),
+        };
+        // n8n instances and their proxies may serialize activation as a
+        // string or number. Never infer activation from a nonempty string.
+        let active = match row.get("active") {
+            Some(Value::Bool(active)) => *active,
+            Some(Value::Number(value)) => value.as_f64() == Some(1.0),
+            Some(Value::String(value)) => matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "on" | "yes" | "t" | "y"
+            ),
+            _ => false,
+        };
+        Some(Self {
+            engine_process_id,
+            label,
+            active,
+        })
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
@@ -106,7 +129,7 @@ pub(crate) struct ExecutionError {
 
 pub(crate) struct StartReceipt {
     pub(crate) engine_run_id: String,
-    /// Caller must apply Process diagnostic limits and field redaction before storage.
+    /// Process owns diagnostic settings and field redaction before storage.
     pub(crate) raw: Value,
 }
 
@@ -174,14 +197,11 @@ impl Engine {
         let mut definitions = Vec::new();
         self.client
             .visit_workflows(None, |row| {
-                let definition: WorkflowDefinition = serde_json::from_value(Value::Object(row))
-                    .map_err(|_| Error::new("invalid_response", false))?;
-                if definition.engine_process_id.trim().is_empty()
-                    || definition.label.trim().is_empty()
-                {
-                    return Err(Error::new("invalid_response", false));
+                if let Some(definition) = WorkflowDefinition::from_wire(row) {
+                    definitions.push(definition);
+                } else {
+                    tracing::warn!("Skipped n8n workflow without a usable identity");
                 }
-                definitions.push(definition);
                 Ok(())
             })
             .await?;
@@ -212,9 +232,7 @@ impl Engine {
         let mut workflow = timeout_at(deadline, self.client.get_workflow(workflow_id))
             .await
             .map_err(|_| Error::new("engine_timeout", true))??;
-        if workflow.get("id").and_then(Value::as_str) != Some(workflow_id)
-            || workflow.get("name").and_then(Value::as_str).is_none()
-        {
+        if workflow.get("id").and_then(identifier).as_deref() != Some(workflow_id) {
             return Err(Error::new("invalid_response", false));
         }
         let webhook = self.webhook_target(workflow.remove("nodes"))?;
@@ -261,7 +279,7 @@ impl Engine {
             .map_err(Error::after_webhook)?;
         let engine_run_id = ["executionId", "execution_id", "id"]
             .into_iter()
-            .find_map(|key| response.get(key).and_then(execution_id))
+            .find_map(|key| response.get(key).and_then(identifier))
             .ok_or(Error::new("missing_execution_id", false).after_webhook())?;
         if engine_run_id.chars().count() > 255
             || matches!(engine_run_id.as_str(), "." | "..")
@@ -290,8 +308,8 @@ impl Engine {
         id: &str,
     ) -> Result<RunStatus, Error> {
         let response = self.client.get_execution(id, false).await?;
-        if response.get("id").and_then(execution_id).as_deref() != Some(id)
-            || response.get("workflowId").and_then(execution_id).as_deref() != Some(workflow)
+        if response.get("id").and_then(identifier).as_deref() != Some(id)
+            || response.get("workflowId").and_then(identifier).as_deref() != Some(workflow)
         {
             return Err(Error::new("invalid_response", false));
         }
@@ -303,7 +321,7 @@ impl Engine {
             return Ok(Snapshot::default());
         };
         let mut response = self.client.get_execution(id, true).await?;
-        if response.get("id").and_then(execution_id).as_deref() != Some(id) {
+        if response.get("id").and_then(identifier).as_deref() != Some(id) {
             return Err(Error::new("invalid_response", false));
         }
         let status = RunStatus::from_wire(response.get("status"));
@@ -318,7 +336,7 @@ impl Engine {
             result
                 .and_then(|result| result.get("error"))
                 .and_then(Value::as_object)
-                .map(|error| self.execution_error(error, run.callback_token))
+                .map(Self::execution_error)
         } else {
             None
         };
@@ -339,7 +357,7 @@ impl Engine {
         let mut response = self.client.stop_execution(id).await?;
         if response
             .get("id")
-            .is_some_and(|returned| execution_id(returned).as_deref() != Some(id))
+            .is_some_and(|returned| identifier(returned).as_deref() != Some(id))
         {
             return Err(Error::new("invalid_response", false));
         }
@@ -453,18 +471,20 @@ impl Engine {
             .get("parameters")
             .and_then(Value::as_object)
             .ok_or(missing)?;
-        if let Some(method) = options.get("httpMethod").and_then(Value::as_str)
-            && !method.eq_ignore_ascii_case("POST")
-        {
+        // n8n identifies a webhook by both method and path. POST to the
+        // same path as a GET-only node could trigger a different workflow.
+        let post = |method: &str| method.trim().eq_ignore_ascii_case("POST");
+        let accepts_post = match options.get("httpMethod") {
+            Some(Value::String(method)) => post(method),
+            Some(Value::Array(methods)) => methods.iter().filter_map(Value::as_str).any(post),
+            _ => true,
+        };
+        if !accepts_post {
             return Err(missing);
         }
-        let path = options
-            .get("path")
-            .and_then(Value::as_str)
-            .ok_or(missing)?
-            .trim()
-            .trim_matches('/');
-        if path.is_empty() || path.contains(['?', '#', '\\', '%']) {
+        let path = options.get("path").and_then(identifier).ok_or(missing)?;
+        let path = path.trim_matches('/');
+        if path.is_empty() {
             return Err(missing);
         }
         let mut parts = vec!["webhook"];
@@ -484,41 +504,27 @@ impl Engine {
         )
     }
 
-    fn execution_error(&self, raw: &Map<String, Value>, callback_token: &str) -> ExecutionError {
-        let clean = |value: &str, max_chars| {
-            let mut value = value.to_owned();
-            for secret in [
-                &*self.configuration.api_key,
-                &*self.configuration.webhook_auth_token,
-                callback_token,
-            ] {
-                if !secret.is_empty() {
-                    value = value.replace(secret, "***");
-                }
-            }
-            value.chars().take(max_chars).collect::<String>()
-        };
+    // The complete response has already been redacted by mask_echoes.
+    fn execution_error(raw: &Map<String, Value>) -> ExecutionError {
         ExecutionError {
-            code: clean(
-                raw.get("name")
-                    .and_then(Value::as_str)
-                    .filter(|text| !text.is_empty())
-                    .unwrap_or("n8n_execution_error"),
-                120,
-            ),
-            message: clean(
-                raw.get("message")
-                    .and_then(Value::as_str)
-                    .filter(|text| !text.is_empty())
-                    .unwrap_or("n8n execution error"),
-                2_000,
-            ),
+            code: raw
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("n8n_execution_error")
+                .to_owned(),
+            message: raw
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("n8n execution error")
+                .to_owned(),
             node_name: raw
                 .get("node")
                 .and_then(|node| node.get("name"))
                 .and_then(Value::as_str)
                 .filter(|text| !text.is_empty())
-                .map(|text| clean(text, 255)),
+                .map(str::to_owned),
         }
     }
 }
@@ -545,12 +551,12 @@ fn auth_header(value: &str) -> Result<HeaderName, Error> {
     Ok(header)
 }
 
-fn execution_id(value: &Value) -> Option<String> {
+fn identifier(value: &Value) -> Option<String> {
     match value {
-        Value::String(id) if !id.trim().is_empty() && !id.chars().any(char::is_control) => {
+        Value::String(id) if !id.trim().is_empty() && !id.contains('\0') => {
             Some(id.trim().to_owned())
         }
-        Value::Number(number) if number.is_i64() || number.is_u64() => Some(number.to_string()),
+        Value::Number(number) => Some(number.to_string()),
         _ => None,
     }
 }

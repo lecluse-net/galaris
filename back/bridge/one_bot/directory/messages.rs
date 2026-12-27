@@ -91,17 +91,13 @@ fn media(kind: &str, data: &Value) -> Option<push::ReceivedFile> {
             !s.trim().is_empty() && !s.contains(['/', '\\']) && !s.chars().any(char::is_control)
         })
         .unwrap_or(&id)
-        .chars()
-        .take(512)
-        .collect();
+        .to_owned();
     let mime = data["mime_type"]
         .as_str()
         .or_else(|| data["mime"].as_str())
         .filter(|s| s.contains('/') && !s.chars().any(char::is_control))
         .unwrap_or("application/octet-stream")
-        .chars()
-        .take(255)
-        .collect();
+        .to_owned();
     let size = data
         .get("file_size")
         .or_else(|| data.get("size"))
@@ -124,30 +120,98 @@ fn media(kind: &str, data: &Value) -> Option<push::ReceivedFile> {
     })
 }
 
-fn content(value: &Value) -> Option<(String, Option<String>, Vec<push::ReceivedFile>)> {
-    let mut files = Vec::new();
-    let mut text = String::new();
-    let mut parent = None;
-    if let Some(raw) = value.as_str() {
-        if raw.contains("[CQ:") {
-            return None;
+#[derive(Default)]
+struct Content {
+    text: String,
+    parent: Option<String>,
+    files: Vec<push::ReceivedFile>,
+}
+
+impl Content {
+    fn segment(&mut self, kind: &str, data: &Value) {
+        match kind {
+            "reply" if self.parent.is_none() => {
+                self.parent = identifier(&data["id"])
+                    .filter(|id| id.chars().count() <= 512 && !id.contains('\0'));
+            }
+            "text" => {
+                if let Some(text) = data["text"].as_str() {
+                    self.text.push_str(text);
+                }
+            }
+            "image" | "record" | "video" | "file" => {
+                if let Some(file) = media(kind, data) {
+                    self.files.push(file);
+                }
+            }
+            _ => {}
         }
-        text.push_str(raw);
+    }
+
+    fn from_cq(&mut self, mut raw: &str) {
+        // Split before unescaping. An escaped bracket is always literal text.
+        while let Some((before, tail)) = raw.split_once("[CQ:") {
+            self.text.push_str(&unescape(before));
+            let end = tail.find(['[', ']']).unwrap_or(tail.len());
+            if !tail[end..].starts_with(']') {
+                self.text.push_str("[CQ:");
+                self.text.push_str(&unescape(&tail[..end]));
+                raw = &tail[end..];
+                continue;
+            }
+            let segment = &tail[..end];
+            let rest = &tail[end + 1..];
+            let mut fields = segment.split(',');
+            let kind = fields.next().unwrap_or_default();
+            if kind.is_empty() || kind.contains(' ') {
+                self.text.push_str("[CQ:");
+                raw = tail;
+                continue;
+            }
+            let mut data = serde_json::Map::new();
+            for entry in fields {
+                if let Some((key, value)) = entry.split_once('=') {
+                    data.insert(
+                        key.to_owned(),
+                        Value::String(unescape(&value.replace("&#44;", ","))),
+                    );
+                }
+            }
+            self.segment(kind, &Value::Object(data));
+            raw = rest;
+        }
+        self.text.push_str(&unescape(raw));
+    }
+}
+
+fn unescape(raw: &str) -> String {
+    raw.replace("&#91;", "[")
+        .replace("&#93;", "]")
+        .replace("&amp;", "&")
+}
+
+fn content(value: &Value) -> Option<Content> {
+    let mut result = Content::default();
+    if let Some(raw) = value.as_str() {
+        result.from_cq(raw);
     } else {
         for part in value.as_array()? {
-            match part["type"].as_str()? {
-                "reply" if parent.is_none() => parent = Some(identifier(&part["data"]["id"])?),
-                "text" => text.push_str(part["data"]["text"].as_str()?),
-                "at" | "face" => {}
-                kind @ ("image" | "record" | "video" | "file") if files.len() < 20 => {
-                    files.push(media(kind, &part["data"])?)
-                }
-                _ => return None,
+            if let Some(kind) = part["type"].as_str() {
+                result.segment(kind, &part["data"]);
             }
         }
     }
-    ((!text.trim().is_empty() || !files.is_empty()) && text.chars().count() <= 100000)
-        .then_some((text, parent, files))
+    (!result.text.trim().is_empty() || !result.files.is_empty()).then_some(result)
+}
+
+fn timestamp(value: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    if let Some(t) = value
+        .as_i64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+    {
+        return chrono::DateTime::from_timestamp(t, 0);
+    }
+    value.as_str()?.parse().ok()
 }
 
 pub(super) async fn receive(state: &AppState, account: &Binding, event: Value) -> Option<()> {
@@ -156,24 +220,26 @@ pub(super) async fn receive(state: &AppState, account: &Binding, event: Value) -
     {
         return Some(());
     }
-    let (Some(peer), Some(remote), Some((text, parent, files)), Some(at)) = (
+    let (
+        Some(peer),
+        Some(remote),
+        Some(Content {
+            text,
+            parent,
+            files,
+        }),
+    ) = (
         identifier(&event["user_id"]),
         identifier(&event["message_id"]),
-        content(&event["message"]),
-        event["time"]
-            .as_i64()
-            .and_then(|t| chrono::DateTime::from_timestamp(t, 0)),
+        content(&event["message"]).or_else(|| content(&event["raw_message"])),
     ) else {
         return Some(());
     };
-    if peer == account.user
-        || (!event["sender"]["user_id"].is_null()
-            && identifier(&event["sender"]["user_id"]).as_ref() != Some(&peer))
-    {
+    if peer == account.user {
         return Some(());
     }
     let (room, kind) = match event["message_type"].as_str() {
-        Some("private") if event["group_id"].is_null() && event["sub_type"] != "group" => {
+        Some("private") => {
             (format!("direct:{peer}"), RoomKind::Direct)
         }
         Some("group") => {
@@ -187,29 +253,39 @@ pub(super) async fn receive(state: &AppState, account: &Binding, event: Value) -
     let scope = account.scope;
     let mut tx = state.pool.begin().await.ok()?;
     transport::current(&mut tx, state.encryption.as_deref()?, account).await?;
+    // The top-level user_id is authoritative. OneBot allows stale cached sender
+    // details and temporary private conversations originating in a group.
+    let profile = &event["sender"];
+    let label = if profile["user_id"].is_null()
+        || identifier(&profile["user_id"]).as_ref() == Some(&peer)
+    {
+        profile["nickname"].as_str().unwrap_or_default()
+    } else {
+        ""
+    };
     let message = ObservedText {
         remote_id: &remote,
         room_id: &room,
         room_label: "",
         room_kind: kind,
         sender_id: &peer,
-        sender_label: event["sender"]["nickname"].as_str().unwrap_or_default(),
+        sender_label: label,
         sender_profile: &Value::Null,
         recipient_id: &account.user,
         recipient_label: "",
         text: &text,
         reply_to: parent.as_deref(),
-        observed_at: at,
+        observed_at: timestamp(&event["time"]).unwrap_or_else(chrono::Utc::now),
     };
     if !files.is_empty() {
         archive::pin(&mut tx, account).await?;
     }
-    let (id, inserted) = match push::record_locked_files(&mut tx, scope, message, &files).await {
+    let (id, _) = match push::record_locked_files(&mut tx, scope, message, &files).await {
         Ok(id) => id,
         Err(external_ingress::IngressError::Invalid) => return Some(()),
         Err(_) => return None,
     };
-    if files.is_empty() && (inserted || !push::has_media(&mut tx, scope, id).await.ok()?) {
+    if !text.trim().is_empty() {
         use crate::app::conversation::external_text_admission::{Admission, admit_observed_text};
         let outcome = admit_observed_text(&mut tx, scope, id).await.ok()?;
         if matches!(kind, RoomKind::Group) && matches!(outcome, Admission::Unavailable) {
@@ -358,4 +434,34 @@ async fn send(
     .await?;
     tx.commit().await?;
     Ok(vec![id])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cq_and_structured_parts_preserve_captions_and_all_usable_files() {
+        let parsed = content(&json!(
+            "A &#91;CQ:face&#93; &amp; [CQ:reply,id=42][CQ:reply,id=17][CQ:image,file=one&#44;two.png][CQ:other,key=secret]B"
+        )).unwrap();
+        assert_eq!(parsed.text, "A [CQ:face] & B");
+        assert_eq!(parsed.parent.as_deref(), Some("42"));
+        assert_eq!(parsed.files[0].id, "one,two.png");
+        let body = "a".repeat(100_001);
+        let mut parts = vec![
+            json!({"type":"text","data":{"text":body}}),
+            json!({"type":"image","data":{"file":"file:///not-an-id"}}),
+            json!({"type":"unsupported"}),
+            Value::Null,
+        ];
+        parts.extend((0..21).map(|id| json!({"type":"file","data":{"file_id":id}})));
+        let parsed = content(&Value::Array(parts)).unwrap();
+        assert_eq!(parsed.text, body);
+        assert_eq!(parsed.files.len(), 21);
+        assert_eq!(
+            timestamp(&json!("1700000000")),
+            timestamp(&json!(1700000000))
+        );
+    }
 }

@@ -55,12 +55,7 @@ pub(crate) fn nearest<T>(
     let (a, b) = (u128::from(requested.width), u128::from(requested.height));
     candidates
         .into_iter()
-        .filter(|(p, _)| {
-            p.valid()
-                && p.width <= 8192
-                && p.height <= 8192
-                && u64::from(p.width) * u64::from(p.height) <= 33_554_432
-        })
+        .filter(|(p, _)| p.valid())
         .min_by_key(|(p, _)| {
             let (w, h) = (u128::from(p.width), u128::from(p.height));
             if w >= a && h >= b {

@@ -62,12 +62,9 @@ pub(crate) async fn snapshot(
     args: &Value,
 ) -> Result<Value, InferenceError> {
     use crate::app::agent::directory::management::lock_shared_team;
-    if !service::try_lock_agent_assignment_catalogue(tx)
+    service::lock_agent_assignment_catalogue(tx)
         .await
-        .map_err(db)?
-    {
-        return Err(DENIED);
-    }
+        .map_err(db)?;
     if op == Change::Rename
         && args["label"]
             .as_str()
@@ -91,7 +88,7 @@ pub(crate) async fn snapshot(
             id(&args["skill_id"])?
         };
         sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'code',code,'label',label,'revision',revision,'owner',owner_agent_id,
-        'system',system,'enabled',enabled,'global',global_enabled,'category',category_id,'deleted',deleted_at IS NOT NULL) FROM public.skills WHERE id=$1 AND ($2 OR deleted_at IS NULL) FOR UPDATE SKIP LOCKED")
+        'system',system,'enabled',enabled,'global',global_enabled,'category',category_id,'deleted',deleted_at IS NOT NULL) FROM public.skills WHERE id=$1 AND ($2 OR deleted_at IS NULL) FOR UPDATE")
            .bind(key).bind(op==Change::Delete).fetch_optional(&mut **tx).await.map_err(db)?.ok_or(DENIED)?
     };
     let global = lock_any(tx, manager, None, &["AGENT_MANAGE_ALL"])

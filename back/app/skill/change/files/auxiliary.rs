@@ -10,16 +10,11 @@ pub(in crate::app::skill::change) struct Auxiliary {
     overwrite: bool,
 }
 fn path(name: &str) -> Result<String, InferenceError> {
-    storage::check_relative(name).map_err(|_| INVALID)?;
-    if name.eq_ignore_ascii_case("SKILL.md")
-        || name.split('/').any(|p| p.starts_with('.') || p.len() > 255)
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"/_-.".contains(&c))
-    {
+    let name = storage::relative_name(name).map_err(|_| INVALID)?;
+    if name.eq_ignore_ascii_case("SKILL.md") {
         return Err(INVALID);
     }
-    Ok(name.into())
+    Ok(name)
 }
 impl Auxiliary {
     pub(in crate::app::skill::change) fn parse(
@@ -36,7 +31,7 @@ impl Auxiliary {
             let id = who
                 .parse::<i32>()
                 .ok()
-                .filter(|v| *v > 0 && v.to_string() == who)
+                .filter(|v| *v > 0 && who.bytes().all(|b| b.is_ascii_digit()))
                 .ok_or(INVALID)?;
             (Some(id), body)
         } else {
@@ -54,13 +49,14 @@ impl Auxiliary {
                 .ok_or(INVALID)?
                 .strip_prefix(&root)
                 .ok_or(DENIED)?;
-            if suffix == file
-                || suffix.starts_with(&format!("{file}/"))
-                || file.starts_with(&format!("{suffix}/"))
+            let target = path(suffix)?;
+            if target == source
+                || target.starts_with(&format!("{source}/"))
+                || source.starts_with(&format!("{target}/"))
             {
                 return Err(INVALID);
             }
-            Some(path(suffix)?)
+            Some(target)
         } else {
             None
         };
@@ -84,7 +80,7 @@ impl Auxiliary {
     ) -> Result<i32, InferenceError> {
         sqlx::query_scalar(
             "SELECT id FROM public.skills WHERE code=$1 AND owner_agent_id IS NOT DISTINCT FROM $2
-            AND deleted_at IS NULL AND NOT system FOR UPDATE SKIP LOCKED",
+            AND deleted_at IS NULL AND NOT system FOR UPDATE",
         )
         .bind(&self.code)
         .bind(self.owner)
@@ -132,5 +128,27 @@ impl Auxiliary {
             let change=library.publish(&self.code,self.owner,files,true).map_err(|_|DENIED)?;
             Ok((result,Pending{removal:Some(change),release:None}))
         }).await.map_err(|_|InferenceError::Storage)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn auxiliary_files_allow_unicode_and_dotfiles_within_one_authorized_package() {
+        let value = json!({"uri":"galaris://skill/personnal/0007/demo/./.notes//同事 2.md"});
+        let file = Auxiliary::parse(Change::DeleteFile, &value).unwrap();
+        assert_eq!(file.owner, Some(7));
+        assert_eq!(file.source, ".notes/同事 2.md");
+        for bad in [
+            "SKILL.md",
+            "././SKILL.md",
+            "sKiLL.Md",
+            "../SKILL.md",
+            "dir/../SKILL.md",
+            "/another",
+        ] {
+            assert!(path(bad).is_err());
+        }
     }
 }

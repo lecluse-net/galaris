@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::messenger::external_ingress::input::{self, ContactAuthority, InputStatus};
-use crate::bridge::telegram::live::admitted_binding;
+use crate::bridge::telegram::live::observed_binding;
 use sha2::{Digest, Sha256};
 
 pub(super) struct Inputs {
@@ -32,7 +32,10 @@ async fn account_binding(
         _ => DENIED,
     };
     Ok(match scope.protocol {
-        "matrix" => matrix::admitted_binding(tx, scope, key, room, sender, bot).await?,
+        "matrix" => {
+            matrix::admitted_room_binding(tx, scope, key, room, sender, bot, row.is_direct())
+                .await?
+        }
         "whatsapp" => whatsapp::admitted_binding(tx, scope, key, room, sender, bot)
             .await
             .map_err(delivery_error)?,
@@ -46,7 +49,7 @@ async fn account_binding(
                 .await
                 .map_err(delivery_error)?
         }
-        "telegram" => admitted_binding(tx, scope, key, room, sender, bot)
+        "telegram" => observed_binding(tx, scope, key, row)
             .await
             .map_err(|error| match error {
                 crate::bridge::telegram::polling::Error::Journal => InferenceError::Storage,
@@ -84,7 +87,7 @@ pub(super) async fn capture(
     let (room,requester,language,contact,group):(Uuid,Option<i32>,String,String,bool)=sqlx::query_as(
         "SELECT room.id,r.requester_user_id,r.language,r.contact_permission_key,room.kind='group'
          FROM public.conversation_rounds r JOIN public.messenger_rooms room ON room.id=r.room_id
-         WHERE room.connection_id=$2 AND (room.kind='direct' OR (room.kind='group' AND $5='one_bot')) AND room.deleted_at IS NULL
+         WHERE room.connection_id=$2 AND (room.kind='direct' OR (room.kind='group' AND $5 IN ('one_bot','matrix','telegram','nextcloud_talk'))) AND room.deleted_at IS NULL
            AND EXISTS(SELECT FROM public.agents WHERE id=$4 AND agent_driver IN ('internal','claude_embedded') AND deleted_at IS NULL)
            AND r.id=$1 AND r.contact_permission_key IS NOT NULL AND NOT r.contact_authorization_pending
            AND r.voice_session_id IS NULL AND r.driver_code='internal' AND r.control_action IS NULL
@@ -94,9 +97,9 @@ pub(super) async fn capture(
     ).bind(round).bind(connection).bind(channel.worker).bind(agent).bind(channel.protocol).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     let ids:Vec<Uuid>=sqlx::query_scalar(
         "SELECT message_id FROM public.conversation_round_messages WHERE round_id=$1 AND role='input'
-         AND consumed_at IS NULL ORDER BY sequence LIMIT 101 FOR SHARE"
+         AND consumed_at IS NULL ORDER BY sequence FOR SHARE"
     ).bind(round).fetch_all(&mut **tx).await.map_err(storage)?;
-    if ids.is_empty() || ids.len() > 100 {
+    if ids.is_empty() {
         return Err(DENIED);
     }
     // The account is pinned above. Messenger locks the whole ordered batch,
@@ -104,25 +107,28 @@ pub(super) async fn capture(
     let rows = input::lock_round_inputs(tx, scope, &ids).await.map_err(ingress)?;
     let first = rows.first().ok_or(DENIED)?;
     if rows.iter().any(|row| {
-        (!row.is_direct() && channel.protocol != "one_bot")
+        row.is_direct() == group
             || row.status() != InputStatus::Admitted
             || !row.belongs_to(round)
-            || (channel.protocol == "telegram" && row.has_attachments())
             || row.contact_key() != contact
             || row.room() != room
             || row.requester_user_id() != requester
             || row.sender() != first.sender()
             || row.sender_id() != first.sender_id()
             || row.recipient_id() != first.recipient_id()
-            || row.text().trim().is_empty()
-            || row.text().len() > 65536
+            || (row.text().trim().is_empty() && !row.has_attachments())
     }) {
         return Err(DENIED);
     }
-    if matches!(channel.protocol, "matrix" | "whatsapp" | "one_bot")
-        && external_ingress::push::has_any_media(tx, scope, &ids).await.map_err(storage)?
-    {
-        return Err(DENIED);
+    if channel.protocol == "telegram" && group {
+        for row in rows.iter().skip(1) {
+            observed_binding(tx, scope, key, row)
+                .await
+                .map_err(|error| match error {
+                    crate::bridge::telegram::polling::Error::Journal => InferenceError::Storage,
+                    _ => DENIED,
+                })?;
+        }
     }
     // Every row now has the same locked sender, requester and contact.
     if !matches!(
@@ -150,7 +156,13 @@ pub(super) async fn capture(
             ]))
             .map_err(|_| InferenceError::Storage)?,
         );
+        // The text worker has no access to the attachment bytes. Preserve
+        // the caption, including when a configured file limit excluded the file.
         prompts.push(row.text());
+        if row.has_attachments() {
+            digest.update(b"\0attachment");
+            prompts.push("[Attachment content unavailable in this text conversation.]");
+        }
     }
     let prompt = prompts.join("\n\n");
     if prompt.trim().is_empty() {
@@ -217,7 +229,7 @@ pub(in crate::app::conversation::execution) async fn authorize(
         requester_user_id: inputs.requester,
         room_id: inputs.room,
         lease_until: lease,
-        request_limit: Some(1),
+        request_limit: round.request_limit,
         correlation_ref: correlation,
         canonical_prompt_digest: None,
         checkout: None,

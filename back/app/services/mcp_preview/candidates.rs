@@ -60,7 +60,6 @@ pub(super) fn validate(data: &Candidate, key: &Encryption) -> Option<String> {
         || fields
             .get("connection_schema")
             .is_some_and(|s| !s.is_object())
-        || data.params.len() > 100
     {
         return None;
     }
@@ -122,7 +121,7 @@ pub(super) fn validate(data: &Candidate, key: &Encryption) -> Option<String> {
         fields.entry(name).or_insert(Value::Null);
     }
     let payload = normalized.to_string();
-    (payload.len() <= 131072).then_some(payload)
+    Some(payload)
 }
 
 pub(in crate::app::services) fn updates(data: &Candidate) -> BTreeMap<String, GlobalUpdate> {
@@ -150,7 +149,7 @@ fn store(data: &Candidate, key: &Encryption) -> Option<String> {
     let mut cache = CACHE.lock().ok()?;
     let now = Instant::now();
     cache.retain(|_, entry| entry.expires > now);
-    if cache.len() >= 32 || cache.contains_key(&reference) {
+    if cache.contains_key(&reference) {
         return None;
     }
     cache.insert(

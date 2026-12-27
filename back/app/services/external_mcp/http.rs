@@ -6,7 +6,6 @@ use reqwest::{Client, StatusCode};
 mod events;
 pub(in crate::app::services) mod preview;
 const VERSION: &str = "2025-11-25";
-const MAX_RESPONSE: usize = 512 * 1024;
 
 pub(super) struct Session {
     client: Client,
@@ -16,7 +15,7 @@ pub(super) struct Session {
     pool: sqlx::PgPool,
     grant: Option<crate::app::connection::mcp_oauth::Lease>,
     failure: &'static str,
-    response_limit: usize,
+    last_id: u64,
     discovery_timeout: Option<std::time::Duration>,
 }
 
@@ -24,7 +23,7 @@ impl Session {
     pub(super) async fn exchange(
         &mut self,
         method: &str,
-        id: Option<u8>,
+        id: Option<u64>,
         params: Value,
     ) -> Option<Value> {
         // A session can carry a long tool call after discovery, including
@@ -46,10 +45,18 @@ impl Session {
     async fn rpc(
         &mut self,
         method: &str,
-        id: Option<u8>,
+        id: Option<u64>,
         params: Value,
     ) -> Option<Value> {
         self.failure = "protocol";
+        // Each page and each subsequent invocation needs a fresh JSON-RPC ID.
+        let id = match id {
+            Some(preferred) => {
+                self.last_id = preferred.max(self.last_id.checked_add(1)?);
+                Some(self.last_id)
+            }
+            None => None,
+        };
         let mut message = json!({"jsonrpc":"2.0","method":method,"params":params});
         if let Some(id) = id {
             message["id"] = json!(id)
@@ -95,18 +102,11 @@ impl Session {
             }
             return stream.receive(id).await;
         }
-        if response.status() != StatusCode::OK
-            || response
-                .content_length()
-                .is_some_and(|size| size > self.response_limit as u64)
-        {
+        if response.status() != StatusCode::OK {
             return None;
         }
         if method == "initialize" {
             if let Some(session) = response.headers().get("mcp-session-id") {
-                if session.len() > 2048 {
-                    return None;
-                }
                 let mut session = session.clone();
                 session.set_sensitive(true);
                 self.headers.insert("mcp-session-id", session);
@@ -124,9 +124,7 @@ impl Session {
         let mut bytes = Vec::new();
         let mut start = 0;
         while let Some(chunk) = response.chunk().await.ok()? {
-            if bytes.len() + chunk.len() > self.response_limit {
-                return None;
-            }
+            bytes.try_reserve(chunk.len()).ok()?;
             let offset = bytes.len();
             bytes.extend_from_slice(&chunk);
             if kind == "text/event-stream" {
@@ -140,6 +138,11 @@ impl Session {
                         }
                         start = i + 1;
                     }
+                }
+                // Drop consumed notifications while waiting for the reply.
+                if start > 0 {
+                    bytes.drain(..start);
+                    start = 0;
                 }
             }
         }
@@ -185,7 +188,7 @@ impl Session {
             events,
             headers: account.headers.clone(),
             failure: "protocol",
-            response_limit: MAX_RESPONSE,
+            last_id: 0,
             discovery_timeout: crate::core::settings::remote_control_timeout(8),
         };
         let init=session.exchange("initialize",Some(1),json!({"protocolVersion":VERSION,"capabilities":capabilities,"clientInfo":{"name":"Galaris","version":env!("CARGO_PKG_VERSION")}})).await?;
@@ -264,21 +267,18 @@ impl Session {
         };
         let mut incoming = vec![];
         let mut params = json!({});
-        let mut total = 0;
-        for id in start..start + 8 {
-            let mut page = self.exchange(&method, Some(id), params).await?;
-            total += page.to_string().len();
-            if total > MAX_RESPONSE {
-                return None;
-            }
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let mut page = self.exchange(&method, Some(start), params).await?;
             incoming.append(page[key].as_array_mut()?);
-            if page["nextCursor"].is_null() {
+            if page["nextCursor"].is_null() || page["nextCursor"] == "" {
                 break;
             }
-            if id == start + 7 {
-                return None;
+            let cursor = page["nextCursor"].as_str()?;
+            if !seen.insert(cursor.to_owned()) {
+                break;
             }
-            params = json!({"cursor":page["nextCursor"].as_str()?});
+            params = json!({"cursor":cursor});
         }
         Some(incoming)
     }
@@ -328,12 +328,17 @@ impl Session {
                 json!({"isError":true,"content":[{"type":"text","text":"Invalid desktop screenshot. No image available."}]})
             }));
         }
-        let mut blocks = vec![];
-        for item in result["content"].as_array()? {
-            if item["type"] != "text" {
-                return None;
-            }
-            blocks.push(json!({"type":"text","text":item["text"].as_str()?}));
+        let content = result["content"].as_array();
+        let blocks: Vec<_> = content
+            .into_iter()
+            .flatten()
+            .filter_map(protocol::content)
+            .collect();
+        if blocks.is_empty()
+            && !result["structuredContent"].is_object()
+            && content.is_none_or(|items| !items.is_empty())
+        {
+            return None;
         }
         let mut data = json!({"isError":is_error,"content":blocks});
         if result["structuredContent"].is_object() {
@@ -364,7 +369,6 @@ fn desktop_frame(result: &Value, session: &str) -> Option<Value> {
         || info["geometry_generation"].as_u64()? == 0
         || info["frame"].as_u64()? == 0
         || info.get("refreshed").is_some_and(|value| !value.is_boolean())
-        || data.len() > 500_000 // 375,000 bytes encoded as base64
     {
         return None;
     }
@@ -377,7 +381,8 @@ fn desktop_frame(result: &Value, session: &str) -> Option<Value> {
             if w.as_u64()? >= u64::from(width) && h.as_u64()? >= u64::from(height) => (),
         _ => return None,
     }
-    if !matches!((width, height), (1..=1600, 1..=1200))
+    if width == 0
+        || height == 0
         || info["width"] != width
         || info["height"] != height
         || !bytes.ends_with(&[0xff, 0xd9])
@@ -392,10 +397,10 @@ fn desktop_frame(result: &Value, session: &str) -> Option<Value> {
 }
 
 #[test]
-fn desktop_frames_require_a_complete_bounded_jpeg() {
+fn desktop_frames_require_a_complete_jpeg_matching_the_active_session() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let session = Uuid::new_v4().to_string();
-    for (width, allowed) in [(12, true), (1601, false)] {
+    for width in [12, 1601] {
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::RgbImage::new(width, 10)
             .write_to(&mut bytes, image::ImageFormat::Jpeg)
@@ -407,10 +412,6 @@ fn desktop_frames_require_a_complete_bounded_jpeg() {
             {"type":"text","text":info.to_string()},
             {"type":"image","mimeType":"image/jpeg","data":data}
         ]});
-        if !allowed {
-            assert!(desktop_frame(&reply, &session).is_none());
-            continue;
-        }
         assert_eq!(desktop_frame(&reply, &session).as_ref(), Some(&reply));
         assert!(desktop_frame(&reply, "another-session").is_none());
         info["source_width"] = json!(width);
@@ -432,12 +433,18 @@ fn desktop_frames_require_a_complete_bounded_jpeg() {
             info[field] = saved;
         }
         reply["content"][0]["text"] = json!(info.to_string());
-        let mut oversized = bytes.into_inner();
-        oversized.truncate(oversized.len() - 2);
-        let truncated = oversized.clone();
-        oversized.resize(375_000, 0xff);
-        oversized.push(0xd9);
-        for invalid in [vec![0xff, 0xd8, 0xff], truncated, oversized] {
+        let original = bytes.into_inner();
+        let mut large = original[..2].to_vec();
+        // JPEG permits multiple comment segments before the image.
+        for _ in 0..6 {
+            large.extend_from_slice(&[0xff, 0xfe, 0xff, 0xff]);
+            large.resize(large.len() + 65533, b'x');
+        }
+        large.extend_from_slice(&original[2..]);
+        reply["content"][1]["data"] = json!(STANDARD.encode(&large));
+        assert!(desktop_frame(&reply, &session).is_some());
+        let truncated = original[..original.len() - 2].to_vec();
+        for invalid in [vec![0xff, 0xd8, 0xff], truncated] {
             reply["content"][1]["data"] = json!(STANDARD.encode(invalid));
             assert!(desktop_frame(&reply, &session).is_none());
         }
@@ -466,7 +473,7 @@ async fn silent_discovery_times_out_but_a_slow_tool_can_finish() {
         pool: sqlx::PgPool::connect_lazy("postgres://unused:unused@localhost/unused").unwrap(),
         grant: None,
         failure: "protocol",
-        response_limit: MAX_RESPONSE,
+        last_id: 0,
         discovery_timeout: Some(Duration::from_millis(50)),
     };
     assert!(session.exchange("tools/list", Some(1), json!({})).await.is_none());
@@ -478,7 +485,7 @@ async fn silent_discovery_times_out_but_a_slow_tool_can_finish() {
     task.abort();
 }
 
-fn result(mut frame: Value, id: u8) -> Option<Value> {
+fn result(mut frame: Value, id: u64) -> Option<Value> {
     (frame["jsonrpc"] == "2.0"
         && frame["id"] == id
         && frame["result"].is_object()
@@ -486,7 +493,7 @@ fn result(mut frame: Value, id: u8) -> Option<Value> {
     .then(|| frame["result"].take())
 }
 
-fn stream_response(bytes: &[u8], id: u8) -> Option<Value> {
+fn stream_response(bytes: &[u8], id: u64) -> Option<Value> {
     let text = std::str::from_utf8(bytes).ok()?.replace("\r\n", "\n");
     let (complete, _) = text.rsplit_once("\n\n")?;
     complete.split("\n\n").find_map(|event| {
@@ -503,10 +510,10 @@ pub(super) fn safe_schema(value: &Value) -> bool {
     match value {
         Value::Array(values) => values.iter().all(safe_schema),
         Value::Object(object) => object.iter().all(|(key, value)| {
-            !matches!(
-                key.as_str(),
-                "$ref" | "$recursiveRef" | "$dynamicRef" | "pattern" | "patternProperties"
-            ) && safe_schema(value)
+            match key.as_str() {
+                "$ref" | "$recursiveRef" | "$dynamicRef" => value.as_str().is_some_and(|s| s.starts_with('#')),
+                _ => safe_schema(value),
+            }
         }),
         _ => true,
     }
@@ -550,13 +557,11 @@ impl Inventory {
                 protocol::field(kind)
             };
             for item in session.pages(category, template).await? {
-                let name = item[field].as_str()?;
-                if rows.len() >= 4096
-                    || name.is_empty()
-                    || name.chars().count() > 2000
-                    || name.contains('\0')
-                {
-                    return None;
+                let Some(name) = item[field].as_str() else {
+                    continue;
+                };
+                if name.is_empty() || name.contains('\0') {
+                    continue;
                 }
                 rows.push((
                     kind,

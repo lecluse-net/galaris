@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{
     provider_admin::{self, CHATGPT, Provider},
     provider_resources::{
-        self, DISCOVERY_TIMEOUT, add_capability, client, number, read_json, request_json, resource,
+        self, add_capability, catalog_json, client, number, read_json, request_json, resource,
         upstream,
     },
 };
@@ -129,7 +129,7 @@ pub(super) async fn resources(
                 p.base_url.trim_end_matches('/')
             ))?;
             url.query_pairs_mut().append_pair("key", key);
-            let response = request_json(client()?.get(url).timeout(DISCOVERY_TIMEOUT)).await?;
+            let response = catalog_json(client()?.get(url)).await?;
             Ok(array(&response["voices"])
                 .iter()
                 .filter_map(|row| {
@@ -157,15 +157,14 @@ async fn elevenlabs(p: &Provider, key: Option<&str>) -> Result<Vec<Value>, ApiEr
     let req = |url: reqwest::Url| {
         let request = client
             .get(url)
-            .header("Content-Type", "application/json")
-            .timeout(DISCOVERY_TIMEOUT);
+            .header("Content-Type", "application/json");
         if let Some(key) = key {
             request.header("xi-api-key", key)
         } else {
             request
         }
     };
-    let models = request_json(req(provider_resources::safe_endpoint(&format!(
+    let models = catalog_json(req(provider_resources::safe_endpoint(&format!(
         "{base}/models"
     ))?))
     .await?;
@@ -186,14 +185,14 @@ async fn elevenlabs(p: &Provider, key: Option<&str>) -> Result<Vec<Value>, ApiEr
     let mut next = None::<String>;
     let mut tokens = BTreeSet::new();
     let mut ids = BTreeSet::new();
-    for _ in 0..100 {
+    loop {
         let mut url = voices_url.clone();
         url.query_pairs_mut()
             .extend_pairs([("page_size", "100"), ("include_total_count", "false")]);
         if let Some(token) = next.as_deref() {
             url.query_pairs_mut().append_pair("next_page_token", token);
         }
-        let page = request_json(req(url)).await?;
+        let page = catalog_json(req(url)).await?;
         for row in array(&page["voices"]) {
             let Some(id) = present(&row["voice_id"]).filter(|id| ids.insert((*id).to_owned()))
             else {
@@ -245,15 +244,13 @@ async fn elevenlabs(p: &Provider, key: Option<&str>) -> Result<Vec<Value>, ApiEr
             return Ok(data);
         }
     }
-    Err(upstream("The voice catalog did not finish paginating"))
 }
 
 async fn azure_voices(base: &str, key: &str) -> Result<Vec<Value>, ApiError> {
-    let response = request_json(
+    let response = catalog_json(
         client()?
             .get(format!("{base}/voices/list"))
-            .header("Ocp-Apim-Subscription-Key", key)
-            .timeout(DISCOVERY_TIMEOUT),
+            .header("Ocp-Apim-Subscription-Key", key),
     )
     .await?;
     Ok(array(&response)
@@ -302,9 +299,6 @@ impl PublicVoices {
         *cache = None;
         let html = public_voice_page(url).await?;
         let names = parse(&html);
-        if names.len() > 100_000 {
-            return Err(upstream("The public voice catalog is too large"));
-        }
         let names: std::sync::Arc<[String]> = names.into_iter().map(str::to_owned).collect();
         let bytes = names.iter().fold(std::mem::size_of_val(names.as_ref()), |sum, name| {
             sum.saturating_add(name.capacity())
@@ -329,10 +323,8 @@ async fn azure_public_voices(
 }
 
 async fn public_voice_page(url: &str) -> Result<String, ApiError> {
-    let mut response = client()?
-        .get(url)
-        .header("Accept", "text/html")
-        .timeout(DISCOVERY_TIMEOUT)
+    let request = client()?.get(url).header("Accept", "text/html");
+    let mut response = crate::core::http::control_request(request, 30)
         .send()
         .await
         .map_err(|_| upstream("The public voice catalog is unavailable"))?;
@@ -345,9 +337,8 @@ async fn public_voice_page(url: &str) -> Result<String, ApiError> {
         .await
         .map_err(|_| upstream("The public voice catalog is unavailable"))?
     {
-        if chunk.len() > 8_000_000 - body.len() {
-            return Err(upstream("The public voice catalog is too large"));
-        }
+        body.try_reserve(chunk.len())
+            .map_err(|_| ApiError::internal())?;
         body.extend_from_slice(&chunk);
     }
     String::from_utf8(body).map_err(|_| upstream("Invalid public voice catalog"))
@@ -443,15 +434,13 @@ pub(super) async fn huggingface(
         ]);
         let mut visited = BTreeSet::new();
         loop {
-            if visited.len() == 100 || !visited.insert(url.to_string()) {
+            if !visited.insert(url.to_string()) {
                 return Err(upstream(
                     "The Hugging Face catalog did not finish paginating",
                 ));
             }
-            let response = client
-                .get(url.clone())
-                .bearer_auth(key)
-                .timeout(DISCOVERY_TIMEOUT)
+            let request = client.get(url.clone()).bearer_auth(key);
+            let response = crate::core::http::control_request(request, 30)
                 .send()
                 .await
                 .map_err(|_| upstream("Hugging Face model discovery failed"))?;
@@ -469,7 +458,9 @@ pub(super) async fn huggingface(
                 .as_array()
                 .ok_or_else(|| upstream("Invalid Hugging Face catalog"))?
             {
-                let Some(id) = present(&row["id"]).filter(|id| valid_hub_id(id)) else {
+                let Some(id) =
+                    present(&row["id"]).filter(|id| bridge::huggingface::hub_model(id).is_some())
+                else {
                     continue;
                 };
                 let mapping = &row["inferenceProviderMapping"];
@@ -538,32 +529,18 @@ fn hf_next(header: &str) -> Option<&str> {
     })
 }
 
-fn valid_hub_id(id: &str) -> bool {
-    let Some((owner, model)) = id.split_once('/') else {
-        return false;
-    };
-    [owner, model].into_iter().all(|part| {
-        !matches!(part, "" | "." | "..")
-            && part
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
-    })
-}
-
 pub(super) async fn mammouth(base: &str, capability: &str) -> Result<Vec<Value>, ApiError> {
     let base = base.trim_end_matches('/');
     let root = base.strip_suffix("/v1").unwrap_or(base);
     let client = client()?;
     let (models, details) = tokio::try_join!(
-        request_json(
+        catalog_json(
             client
                 .get(format!("{root}/public/models"))
-                .timeout(DISCOVERY_TIMEOUT)
         ),
-        request_json(
+        catalog_json(
             client
                 .get(format!("{root}/public/model/info"))
-                .timeout(DISCOVERY_TIMEOUT)
         ),
     )?;
     let detail: BTreeMap<_, _> = array(&details["data"])
@@ -697,11 +674,10 @@ pub(super) async fn verify_mammouth(
         }
         segments.extend(["models", id]);
     }
-    request_json(
+    catalog_json(
         client()?
             .get(url)
-            .bearer_auth(key)
-            .timeout(DISCOVERY_TIMEOUT),
+            .bearer_auth(key),
     )
     .await?;
     Ok(())
@@ -861,9 +837,7 @@ async fn quota_payload(
             "Provider quota requires a credential",
         )
     })?;
-    let request = client()?
-        .get(format!("{base}/{path}"))
-        .timeout(Duration::from_secs(20));
+    let request = crate::core::http::control_request(client()?.get(format!("{base}/{path}")), 20);
     request_json(if xi {
         request.header("xi-api-key", key)
     } else {

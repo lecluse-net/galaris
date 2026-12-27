@@ -2041,21 +2041,17 @@
         "properties": {
           "command": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 32768
+            "minLength": 1
           },
           "cwd": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
             "default": "."
           },
           "timeout_s": {
             "anyOf": [
               {
                 "type": "number",
-                "minimum": 1,
-                "maximum": 86400
+                "exclusiveMinimum": 0
               },
               {
                 "type": "null"
@@ -2090,8 +2086,6 @@
         "properties": {
           "cursor": {
             "type": "integer",
-            "minimum": 0,
-            "maximum": 18446744073709551615,
             "default": 0
           },
           "run_id": {
@@ -2125,13 +2119,10 @@
         "properties": {
           "command": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 32768
+            "minLength": 1
           },
           "cwd": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
             "default": "."
           }
         },
@@ -2210,9 +2201,7 @@
         "type": "object",
         "properties": {
           "data": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096
+            "type": "string"
           },
           "run_id": {
             "type": "string",
@@ -2228,7 +2217,7 @@
       "effect": null,
       "service": "console",
       "name": "console_write",
-      "description": "Write up to 4096 UTF-8 bytes to stdin of a running command from this Work. Include a newline when the program expects Enter.",
+      "description": "Write UTF-8 bytes to stdin of a running command from this Work. Include a newline when the program expects Enter.",
       "default": "ask",
       "conversation": false,
       "enabled": false,
@@ -3056,7 +3045,7 @@
       },
       "service": "file_sharing",
       "name": "file_read",
-      "description": "Read any resource URI. UTF-8 text is returned in bounded pages; small binary files are returned completely as base64. Keep large binaries out of model context: pass their exact URI to file_search with mode='semantic' for cited document passages, or use a specialized tool, or copy to console:// only when console software must handle them. Raw base64 is not decoded text or verified page coverage: do not claim full PDF/Office reading from a binary payload. Use document_analyze for exhaustive or visual analysis of documents. Use next_offset to continue text reads. Dataset JSON pages retain character offsets and include one-based start_line/end_line, total_lines and start_line_complete/end_line_complete flags for file_edit; a false flag means the first/last line is partial, so read its missing text before replacing that line. A document://folders/<uuid>/ read returns a complete JSON hierarchy page of up to 200 items, including subfolders and nested Documents, filtered by live access rights. Its fixed item budget replaces max_chars: offset and next_offset count items (offset_unit=item). Follow all pages; continuations attach to parent_key from earlier pages, and keys distinguish repeated placements. HTML Memory/document pages contain complete numbered blocks, format, profile and revision. Their offsets count blocks. Start with the default max_chars=20000. If a block requires more, retry with the same offset and revision and the reported max_chars (up to 2 MB). For a document:// URI, pass revision to read that exact saved revision. Optional selector reads a format-defined subpart, with offsets within that selection. For galaris://processes/runs/<uuid>, /nodes/<page> and /events/<cursor> page through native run occurrences and events using next_node_page and next_event_cursor. For a mind map, selector='/nodes' lists branches, a branch ID selects its JSON, and '<branch-id>/body_html' reads its rich content.",
+      "description": "Read any resource URI. UTF-8 text supports pagination. Binary data is returned as base64. Keep large binaries out of model context: pass their exact URI to file_search with mode='semantic' for cited document passages, or use a specialized tool, or copy to console:// only when console software must handle them. Raw base64 is not decoded text or verified page coverage: do not claim full PDF/Office reading from a binary payload. Use document_analyze for exhaustive or visual analysis of documents. Use next_offset to continue text reads. Dataset JSON pages retain character offsets and include one-based start_line/end_line, total_lines and start_line_complete/end_line_complete flags for file_edit; a false flag means the first/last line is partial, so read its missing text before replacing that line. A document://folders/<uuid>/ read returns a JSON hierarchy page, including subfolders and nested Documents, filtered by live access rights. For these pages, offset and next_offset count items (offset_unit=item). Follow all pages; continuations attach to parent_key from earlier pages, and keys distinguish repeated placements. HTML Memory/document pages contain complete numbered blocks, format, profile and revision. Their offsets count blocks. Use max_chars to request a shorter page. If a block needs more room, retry at the same offset and revision with a larger max_chars or omit it. For a document:// URI, pass revision to read that exact saved revision. Optional selector reads a format-defined subpart, with offsets within that selection. For galaris://processes/runs/<uuid>, /nodes/<page> and /events/<cursor> page through native run occurrences and events using next_node_page and next_event_cursor. For a mind map, selector='/nodes' lists branches, a branch ID selects its JSON, and '<branch-id>/body_html' reads its rich content.",
       "default": "enabled",
       "conversation": true,
       "enabled": true,
@@ -3189,7 +3178,7 @@
       "effect": null,
       "service": "file_sharing",
       "name": "file_to_pdf",
-      "description": "Convert a readable resource to a real PDF without an AI model or console. source is its exact canonical URI; destination is a writable collection such as file:// or an unused exact .pdf URI. Supports PNG/JPEG/WebP/GIF/TIFF/BMP images (all frames, up to 100), Word/Excel/PowerPoint and OpenDocument files, RTF, HTML, SVG, Markdown, UTF-8/UTF-16 text, CSV/TSV, JSON/XML/YAML, and existing PDFs. Preserves the original and never overwrites an existing destination. HTML rendering is static: no scripts or external resources. Spreadsheet exports follow printable layout. Unsupported binary formats, archives, audio and video are rejected explicitly. Returns the created application/pdf URI, source URI, page count and conversion warnings. An unchanged source and identical destination may reuse a verified earlier conversion. Use that URI for a Process requiring PDF instead of asking the human to convert it. Limits: 64 MB source/output, 8 MB text/HTML input and 2000 PDF pages; renderer limits also apply.",
+      "description": "Convert a readable resource to a real PDF without an AI model or console. source is its exact canonical URI; destination is a writable collection such as file:// or an unused exact .pdf URI. Supports PNG/JPEG/WebP/GIF/TIFF/BMP images (all frames), Word/Excel/PowerPoint and OpenDocument files, RTF, HTML, SVG, Markdown, UTF-8/UTF-16 text, CSV/TSV, JSON/XML/YAML, and existing PDFs. Preserves the original and never overwrites an existing destination. HTML rendering is static: no scripts or external resources. Spreadsheet exports follow printable layout. Unsupported binary formats, archives, audio and video are rejected explicitly. Returns the created application/pdf URI, source URI, page count and conversion warnings. An unchanged source and identical destination may reuse a verified earlier conversion. Use that URI for a Process requiring PDF instead of asking the human to convert it.",
       "default": "enabled",
       "conversation": true,
       "enabled": false,
@@ -6819,7 +6808,7 @@
       "effect": null,
       "service": "multimedia",
       "name": "audio_listen",
-      "description": "Analyze the sound itself from a canonical audio file URI (up to 32 MB and 20 minutes): music, instruments, ambience, tone of voice and audible events. The audio is converted to MP3 at 96 kbit/s before analysis. Equivalent results are reused from Memory. For the words spoken, use audio_transcribe.",
+      "description": "Analyze music, instruments, ambience, tone of voice and audible events from a canonical audio URI. Galaris converts the audio to stereo MP3 at 128 kbit/s and reuses equivalent analyses from Memory. For spoken words, use audio_transcribe.",
       "default": "enabled",
       "conversation": true,
       "enabled": true,
@@ -6853,7 +6842,7 @@
       "effect": null,
       "service": "multimedia",
       "name": "audio_transcribe",
-      "description": "Transcribe an audio/video resource from any canonical file_schemes URI, or retrieve the available captions from a public YouTube video URL. Use this whenever a user asks to read, transcribe, summarize, or analyze spoken content from an audio file, video file, or YouTube link. Galaris converts a bounded temporary copy to mono MP3 at 96 kbit/s for the dedicated speech-to-text model. For music or non-speech sounds, use audio_listen. YouTube manual or automatic captions are retrieved without downloading the video. Sources are processed in full unless minutes is provided: a positive number (decimals allowed) limits processing to the first N minutes. Media is cropped before speech-to-text; YouTube captions are limited by snippet start timestamps. Portions over about 10 minutes are split into bounded text segments and hierarchically summarized without placing the full transcript in executor context. Equivalent file transcripts are reused from Memory. destination accepts any writable resource URI; it may be omitted only when console:// is advertised.",
+      "description": "Transcribe an audio/video resource from any canonical file_schemes URI, or retrieve the available captions from a public YouTube video URL. Use this whenever a user asks to read, transcribe, summarize, or analyze spoken content from an audio file, video file, or YouTube link. Galaris converts each audio segment to mono MP3 at 96 kbit/s for the dedicated speech-to-text model. For music or non-speech sounds, use audio_listen. YouTube manual or automatic captions are retrieved without downloading the video. Sources are processed in full unless minutes is provided: a positive number (decimals allowed) limits processing to the first N minutes. Media is cropped before speech-to-text; YouTube captions are limited by snippet start timestamps. Long recordings are transcribed in segments of about 10 minutes. A standalone call can also produce a summary. If the summary model is unavailable, the transcript remains available. Equivalent file transcripts are reused from Memory. destination accepts any writable resource URI; it may be omitted only when console:// is advertised.",
       "default": "enabled",
       "conversation": true,
       "enabled": true,
@@ -6886,7 +6875,7 @@
       "effect": null,
       "service": "multimedia",
       "name": "image_from_pdf",
-      "description": "Convert one physical PDF page to a faithful PNG image, without an AI model or content changes. Use this when a user supplies a PDF but a Process File variable requires image/*. file is the exact readable canonical PDF URI; destination is a writable collection such as file:// or an unused .png URI. page is 1-based, default 1; inspect the source to choose the relevant page and clarify ambiguous multi-page selections. Returns the created image URI, dimensions and page count. Use that URI for the Process input or human reply, never relabel the PDF as an image. The original remains intact; existing destinations are never overwritten. An unchanged source, page and destination may reuse a verified earlier conversion. Limited to a 64 MB source, 144 dpi and a 3000-pixel longest side.",
+      "description": "Convert one physical PDF page to a faithful PNG image, without an AI model or content changes. Use this when a user supplies a PDF but a Process File variable requires image/*. file is the exact readable canonical PDF URI; destination is a writable collection such as file:// or an unused .png URI. page is 1-based, default 1; inspect the source to choose the relevant page and clarify ambiguous multi-page selections. Returns the created image URI, dimensions and page count. Use that URI for the Process input or human reply, never relabel the PDF as an image. The original remains intact; existing destinations are never overwritten. An unchanged source, page and destination may reuse a verified earlier conversion. Rendering uses 144 dpi, reduced only if the page exceeds available raster memory or Poppler's image dimensions.",
       "default": "ask",
       "conversation": true,
       "enabled": false,
@@ -7076,7 +7065,7 @@
       "effect": null,
       "service": "multimedia",
       "name": "video_read",
-      "description": "Analyze scenes, actions and spoken content from a canonical video file URI (up to 32 MB and 20 minutes). Uses supplied SRT/WebVTT subtitles_uri, then embedded text subtitles, otherwise the agent's configured speech-to-text model. Returns visual analysis and a separate transcript with provenance and coverage warnings. Equivalent analyses and available transcripts are reused from Memory. A bounded transcript excerpt also goes to the video specialist. language is optional; omit it for automatic speech detection. Use audio_transcribe for longer recordings or a full saved transcript. Public YouTube page URLs use audio_transcribe for captions; uri here must resolve to a media file.",
+      "description": "Analyze scenes, actions and spoken content from a canonical video file URI. Uses supplied SRT/WebVTT subtitles_uri, then embedded text subtitles, otherwise the agent's configured speech-to-text model. Returns visual analysis and a separate transcript with provenance and coverage warnings. Equivalent analyses and available transcripts are reused from Memory. The video specialist receives the available transcript as untrusted evidence. language is optional; omit it for automatic speech detection. Use audio_transcribe to save a full transcript. Public YouTube page URLs use audio_transcribe for captions; uri here must resolve to a media file.",
       "default": "enabled",
       "conversation": true,
       "enabled": false,
@@ -8802,7 +8791,7 @@
       "effect": null,
       "service": "rest",
       "name": "rest_request",
-      "description": "Call the REST API using the service_code listed here or by services_list. For a multi-account Service, also supply account_email. Supply a path relative to the configured API base, method, optional query params and headers. Bodies: json_body, text_body, file_uri for raw bytes, or form and files. Each multipart file has field and uri, with optional filename and content_type. Use exact readable resource URIs. Authentication is supplied by the connection. Use the provider's documented routes. Inspect status_code, headers and body even for HTTP errors. Responses are JSON or text. Binary uploads are limited to 16 files and 32 MiB combined. A transport failure may have applied a write.",
+      "description": "Call the REST API using the service_code listed here or by services_list. For a multi-account Service, also supply account_email. Supply a path relative to the configured API base, method, optional query params and headers. Bodies: json_body, text_body, file_uri for raw bytes, or form and files. Each multipart file has field and uri, with optional filename and content_type. Use exact readable resource URIs. Authentication is supplied by the connection. Use the provider's documented routes. Inspect status_code, headers and body even for HTTP errors. Responses are JSON or text. A transport failure may have applied a write.",
       "default": "ask",
       "conversation": true,
       "enabled": false,

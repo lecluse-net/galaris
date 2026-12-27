@@ -1,12 +1,13 @@
 //! Standalone signaling. The publisher belongs to this connection. The
 //! subscriber is bound to the peer identified by Talk's participants update.
 use super::{transport, wire};
+use crate::core::settings::remote_control;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{
     net::TcpStream,
-    time::{interval, timeout},
+    time::interval,
 };
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async_with_config,
@@ -19,13 +20,8 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const PROTOCOL: &str = "com.nextcloud.spreed-signaling-v1";
 
 async fn send(socket: &mut Socket, data: Value) -> Result<(), ()> {
-    timeout(
-        Duration::from_secs(5),
-        socket.send(Message::Text(data.to_string().into())),
-    )
-    .await
-    .map_err(|_| ())?
-    .map_err(|_| ())
+    remote_control(5, socket.send(Message::Text(data.to_string().into())))
+        .await.map_err(|_| ())?.map_err(|_| ())
 }
 
 async fn read(socket: &mut Socket) -> Result<Value, ()> {
@@ -82,13 +78,14 @@ impl<'a> Link<'a> {
         req.headers_mut()
             .insert("Sec-WebSocket-Protocol", PROTOCOL.parse().map_err(|_| ())?);
         let config = WebSocketConfig::default()
-            .max_message_size(Some(1_048_576))
-            .max_frame_size(Some(1_048_576));
-        let (mut ws, _) = connect_async_with_config(req, Some(config), true)
-            .await
+            .max_message_size(None)
+            .max_frame_size(Some(crate::core::allocation_capacity()))
+            .write_buffer_size(0);
+        let (mut ws, _) = remote_control(20, connect_async_with_config(req, Some(config), true))
+            .await.map_err(|_| ())?
             .map_err(|_| ())?;
         send(&mut ws, wire::hello(base, settings, room, session, user)).await?;
-        let hello = expect(&mut ws, "hello").await?;
+        let hello = remote_control(20, expect(&mut ws, "hello")).await.map_err(|_| ())??;
         let local = hello["hello"]["sessionid"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -101,7 +98,8 @@ impl<'a> Link<'a> {
             return Err(());
         }
         send(&mut ws, wire::join(room, session, settings)).await?;
-        if expect(&mut ws, "room").await?["room"]["roomid"] != room {
+        let joined = remote_control(20, expect(&mut ws, "room")).await.map_err(|_| ())??;
+        if joined["room"]["roomid"] != room {
             return Err(());
         }
         let (publisher, sdp, output) = transport::publish(wire::servers(settings))
@@ -123,9 +121,12 @@ impl<'a> Link<'a> {
             subscriber: None,
             pending: Vec::new(),
         };
-        while !link.answered {
-            link.next().await?;
-        }
+        remote_control(45, async {
+            while !link.answered {
+                link.next().await?;
+            }
+            Ok::<_, ()>(())
+        }).await.map_err(|_| ())??;
         Ok(link)
     }
 
@@ -192,9 +193,6 @@ impl<'a> Link<'a> {
                 self.subscriber = Some((sid.to_owned(), peer, Some(input)));
             }
             Some(kind @ ("candidate" | "endOfCandidates")) => {
-                if self.pending.len() >= 128 {
-                    return Err(());
-                }
                 let candidate = if kind == "candidate" {
                     payload["candidate"].clone()
                 } else {
@@ -240,14 +238,19 @@ impl<'a> Link<'a> {
         loop {
             if let Some((_, subscriber, _)) = &self.subscriber {
                 let peer = subscriber.clone();
-                tokio::select! {
-                    connected=peer.connected()=>{
-                        if !connected{return Err(())}
-                        let mut output=self.output.take().ok_or(())?;
-                        output.incoming=self.subscriber.as_mut().ok_or(())?.2.take().ok_or(())?.incoming;
-                        return Ok(output);
+                // Start once after the offer, independently of signaling traffic.
+                let connected = remote_control(45, peer.connected());
+                tokio::pin!(connected);
+                loop {
+                    tokio::select! {
+                        ready=&mut connected=>{
+                            if !matches!(ready, Ok(true)){return Err(())}
+                            let mut output=self.output.take().ok_or(())?;
+                            output.incoming=self.subscriber.as_mut().ok_or(())?.2.take().ok_or(())?.incoming;
+                            return Ok(output);
+                        }
+                        result=self.next()=>result?,
                     }
-                    result=self.next()=>result?,
                 }
             } else {
                 tokio::select! {
@@ -272,7 +275,8 @@ impl<'a> Link<'a> {
             tokio::select! {
                 _=subscriber.ended()=>return Ok(()),
                 result=self.next()=>result?,
-                _=heartbeat.tick()=>timeout(Duration::from_secs(4),self.ws.send(Message::Ping(Default::default()))).await.map_err(|_|())?.map_err(|_|())?,
+                _=heartbeat.tick()=>remote_control(4, self.ws.send(Message::Ping(Default::default())))
+                    .await.map_err(|_|())?.map_err(|_|())?,
             }
         }
     }

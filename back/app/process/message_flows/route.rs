@@ -27,6 +27,13 @@ pub(super) struct Route {
     #[serde(default)]
     pub instantiates: bool,
     payload_contract: Option<Value>,
+    operation_ref: Option<Value>,
+    source_operation_ref: Option<Value>,
+    collaboration_namespace: Option<String>,
+    source_namespace: Option<String>,
+    target_namespace: Option<String>,
+    #[serde(default, alias = "context_keys")]
+    correlation_keys: Vec<Value>,
 }
 
 fn local<'a>(node: Node<'a, '_>, attr: &str, ns: &str) -> Option<&'a str> {
@@ -39,17 +46,47 @@ fn local<'a>(node: Node<'a, '_>, attr: &str, ns: &str) -> Option<&'a str> {
 fn yes(node: Node<'_, '_>, attr: &str) -> bool {
     matches!(node.attribute(attr).map(str::trim), Some("true" | "1"))
 }
-fn carries(node: Node<'_, '_>, ns: &str, message: &str) -> bool {
-    if node.has_attribute("operationRef") {
+fn operation(node: Node<'_, '_>, ns: &str, message: &str, reference: Option<&Value>) -> bool {
+    let Some(raw) = node.attribute("operationRef") else {
+        return reference.is_none();
+    };
+    let Some(key) = local(node, "operationRef", ns) else {
+        return false;
+    };
+    if reference.is_some_and(|r| r["namespace"] != ns || r["id"] != key) || raw.trim().is_empty() {
         return false;
     }
-    if node.has_attribute("messageRef") {
-        return local(node, "messageRef", ns) == Some(message);
+    node.document().root_element().descendants().any(|op| {
+        tagged(op, "operation")
+            && op.attribute("id") == Some(key)
+            && op
+                .children()
+                .filter(|n| tagged(*n, "inMessageRef") || tagged(*n, "outMessageRef"))
+                .any(|n| {
+                    n.text().is_some_and(|s| match s.trim().split_once(':') {
+                        Some((prefix, id)) => {
+                            id == message && n.lookup_namespace_uri(Some(prefix)) == Some(ns)
+                        }
+                        None => s.trim() == message,
+                    })
+                })
+    })
+}
+
+fn tagged(node: Node<'_, '_>, name: &str) -> bool {
+    node.has_tag_name((BPMN, name))
+}
+
+fn carries(node: Node<'_, '_>, ns: &str, message: &str, reference: Option<&Value>) -> bool {
+    if node.has_attribute("messageRef") || node.has_attribute("operationRef") {
+        return (!node.has_attribute("messageRef")
+            || local(node, "messageRef", ns) == Some(message))
+            && operation(node, ns, message, reference);
     }
     node.children().any(|e| {
-        e.has_tag_name((BPMN, "messageEventDefinition"))
-            && !e.has_attribute("operationRef")
+        tagged(e, "messageEventDefinition")
             && local(e, "messageRef", ns) == Some(message)
+            && operation(e, ns, message, reference)
     })
 }
 
@@ -61,6 +98,17 @@ impl Route {
     fn check(&self, xml: &str, participant: Option<&Value>) -> Option<bool> {
         let ns = self.message_ref["namespace"].as_str()?;
         let message = self.message_ref["id"].as_str()?;
+        if [
+            &self.collaboration_namespace,
+            &self.source_namespace,
+            &self.target_namespace,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|expected| expected != ns)
+        {
+            return None;
+        }
         let doc = Document::parse(xml).ok()?;
         let root = doc.root_element();
         if !root.has_tag_name((BPMN, "definitions")) || root.attribute("targetNamespace")? != ns {
@@ -93,12 +141,18 @@ impl Route {
                 source.tag_name().name(),
                 "sendTask" | "intermediateThrowEvent" | "endEvent"
             )
-            || (source.tag_name().name() != "sendTask" || source.has_attribute("messageRef"))
-                && !carries(source, ns, message)
+            || (source.tag_name().name() != "sendTask"
+                || source.has_attribute("messageRef")
+                || source.has_attribute("operationRef")
+                || self.source_operation_ref.is_some())
+                && !carries(source, ns, message, self.source_operation_ref.as_ref())
             || flow.has_attribute("messageRef") && local(flow, "messageRef", ns)? != message
-            || collaboration
-                .descendants()
-                .any(|n| n.has_tag_name((BPMN, "correlationKey")))
+            || self.correlation_keys.iter().any(|key| {
+                !collaboration.descendants().any(|n| {
+                    tagged(n, "correlationKey")
+                        && n.attribute("id").is_some_and(|id| key["id"] == id)
+                })
+            })
         {
             return None;
         }
@@ -180,7 +234,13 @@ impl Route {
             if dest != self.target_node {
                 return None;
             }
-            let mut candidates = target_pools.iter().copied().filter(|p| *p != from);
+            let mut candidates = target_pools.iter().copied().filter(|p| {
+                *p != from
+                    && self
+                        .target_pool
+                        .as_ref()
+                        .is_none_or(|selected| pool(p) == *selected)
+            });
             let one = candidates.next()?;
             if candidates.next().is_some() {
                 return None;
@@ -215,7 +275,7 @@ impl Route {
                 && !node.has_attribute("messageRef")
                 && !node.has_attribute("operationRef")
                 && flow.has_attribute("messageRef");
-            if !implicit && !carries(node, ns, message) {
+            if !implicit && !carries(node, ns, message, self.operation_ref.as_ref()) {
                 continue;
             }
             let starts = node.tag_name().name() == "startEvent" || yes(node, "instantiate");

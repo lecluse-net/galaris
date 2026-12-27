@@ -146,9 +146,7 @@ pub(crate) async fn response_json(mut response: reqwest::Response) -> Option<Val
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
-        if chunk.len() > 16 * 1024 * 1024 - bytes.len() {
-            return None;
-        }
+        bytes.try_reserve(chunk.len()).ok()?;
         bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).ok()

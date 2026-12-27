@@ -3,7 +3,7 @@
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
-use tokio::time::{Duration, sleep, timeout};
+use tokio::time::{Duration, sleep};
 use uuid::Uuid;
 
 use super::{
@@ -129,8 +129,7 @@ pub(crate) async fn ring(
         return Ok(false);
     }
     websocket::notify(db, "chat.call", Some(&format!("ChatRoom:{room}")),
-        json!({"room_id":room,"call_id":operation,"status":"ringing","user_id":user,
-               "expires_at":chrono::Utc::now().timestamp_millis()+45000})).await.map_err(|_|Storage)?;
+        json!({"room_id":room,"call_id":operation,"status":"ringing","user_id":user})).await.map_err(|_|Storage)?;
     Ok(true)
 }
 
@@ -302,7 +301,7 @@ impl Session {
                     db.commit().await?;
                     Ok::<_, ApiError>(target)
                 };
-                if !matches!(timeout(ownership::DATABASE_TIMEOUT, check).await, Ok(Ok(pair)) if pair == expected)
+                if !matches!(ownership::probe(check).await, Ok(Ok(pair)) if pair == expected)
                 {
                     return;
                 }

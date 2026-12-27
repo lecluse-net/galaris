@@ -1,4 +1,4 @@
-//! Bounded verification of signed plugin contributions without extracting files.
+//! Verification of signed plugin contributions without extracting files.
 
 use std::{
     collections::BTreeMap,
@@ -13,11 +13,6 @@ use super::{
     manifest::{Manifest, Member},
     provider::ProviderDeclaration,
 };
-
-pub(super) const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
-const MAX_ENTRY_BYTES: u64 = 512 * 1024;
-const MAX_EXPANDED_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_ENTRIES: usize = 34;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum InvalidArchive {
@@ -52,9 +47,14 @@ fn member(archive: &mut Archive<'_>, index: usize) -> Result<Vec<u8>, InvalidArc
             ZipReadOptions::new().enforce_header_consistency(true),
         )
         .map_err(|_| InvalidArchive::Invalid)?;
-    let expected = file.size() as usize;
-    let mut bytes = Vec::with_capacity(expected);
-    file.take(MAX_ENTRY_BYTES + 1)
+    // A forged ZIP size is never an allocation request. Read only as far
+    // as the signed inventory can describe and check for a trailing byte.
+    let expected = usize::try_from(file.size()).map_err(|_| InvalidArchive::TooLarge)?;
+    if expected > crate::core::allocation_capacity() {
+        return Err(InvalidArchive::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    file.take(expected as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| InvalidArchive::Invalid)?;
     if bytes.len() != expected {
@@ -67,13 +67,7 @@ pub(super) fn read(
     bytes: &[u8],
     publishers: &BTreeMap<String, String>,
 ) -> Result<VerifiedArchive, InvalidArchive> {
-    if bytes.len() > MAX_UPLOAD_BYTES {
-        return Err(InvalidArchive::TooLarge);
-    }
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| InvalidArchive::Invalid)?;
-    if archive.len() > MAX_ENTRIES {
-        return Err(InvalidArchive::TooLarge);
-    }
     if archive.has_duplicate_names()
         || archive
             .has_overlapping_entries()
@@ -82,7 +76,6 @@ pub(super) fn read(
         return Err(InvalidArchive::Invalid);
     }
     let mut inventory = BTreeMap::new();
-    let mut expanded = 0;
     for index in 0..archive.len() {
         let file = archive
             .by_index_raw(index)
@@ -97,10 +90,6 @@ pub(super) fn read(
         {
             return Err(InvalidArchive::Invalid);
         }
-        if file.size() > MAX_ENTRY_BYTES || file.size() > MAX_EXPANDED_BYTES - expanded {
-            return Err(InvalidArchive::TooLarge);
-        }
-        expanded += file.size();
         let name = std::str::from_utf8(file.name_raw()).map_err(|_| InvalidArchive::Invalid)?;
         if inventory.insert(name.to_owned(), index).is_some() {
             return Err(InvalidArchive::Invalid);
@@ -158,7 +147,7 @@ pub(super) fn read(
         std::str::from_utf8(&data).map_err(|_| InvalidArchive::Invalid)?;
         match item {
             Member::Template(code, _) => {
-                serde_json::from_slice::<serde_json::Value>(&data)
+                serde_json::from_slice::<&serde_json::value::RawValue>(&data)
                     .map_err(|_| InvalidArchive::Invalid)?;
                 templates.insert(code.to_owned(), data);
             }
@@ -187,18 +176,15 @@ pub(super) fn read(
                 previews.insert(config.extension, code.to_owned());
             }
             Member::Files(code, _) => {
-                let config: Files =
+                let mut config: Files =
                     serde_json::from_slice(&data).map_err(|_| InvalidArchive::Invalid)?;
                 let mut unique = std::collections::BTreeSet::new();
                 if config.transport != "http_bearer"
-                    || !(1..=16).contains(&config.names.len())
-                    || config
-                        .names
-                        .iter()
-                        .any(|name| !safe_name(name) || !unique.insert(name))
+                    || config.names.iter().any(|name| !safe_name(name))
                 {
                     return Err(InvalidArchive::Invalid);
                 }
+                config.names.retain(|name| unique.insert(name.clone()));
                 files.insert(code.to_owned(), config.names);
             }
             Member::Preset(code, _) => {
@@ -248,12 +234,7 @@ struct Files {
 }
 
 fn safe_name(value: &str) -> bool {
-    value.len() <= 128
-        && value
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    !matches!(value, "" | "." | "..")
+        && !value.contains(['/', '\\', '?', '#', '%'])
+        && !value.chars().any(char::is_control)
 }

@@ -1,16 +1,13 @@
 //! Bounded streaming of pinned Console files without a local materialization.
 
-use std::{
-    io::{self, Write},
-    time::{Duration, Instant},
-};
+use std::io::{self, Write};
 
 use axum::{
     body::{Body, Bytes},
     http::{HeaderMap, StatusCode, header},
     response::Response,
 };
-use tokio::sync::mpsc::{self, Sender, error::TrySendError};
+use tokio::sync::mpsc::{self, Sender};
 
 use crate::{
     app::console::{ConsoleFiles, FileEntry},
@@ -19,7 +16,6 @@ use crate::{
 
 use super::{invalid, uri};
 
-const MAX_BYTES: u64 = 512 * 1024 * 1024;
 type Chunk = Result<Bytes, io::Error>;
 
 pub(super) fn response(
@@ -30,12 +26,6 @@ pub(super) fn response(
 ) -> Result<Response, ApiError> {
     if entry.is_dir {
         return Err(invalid(headers));
-    }
-    if entry.size > MAX_BYTES {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Resource exceeds the size limit",
-        ));
     }
     let ranges: Vec<_> = headers.get_all(header::RANGE).iter().collect();
     let (first, length, partial) = match ranges.as_slice() {
@@ -94,7 +84,6 @@ pub(super) fn stream(files: ConsoleFiles, path: String, first: u64, length: u64)
         tokio::spawn(async move {
             let writer = StreamWriter {
                 sender: sender.clone(),
-                deadline: Instant::now() + Duration::from_secs(60),
             };
             if files
                 .download_to(path, writer, first, Some(length), length, true)
@@ -161,25 +150,16 @@ pub(in crate::app::file_share) fn parse_range(value: &str, size: u64) -> Option<
 
 struct StreamWriter {
     sender: Sender<Chunk>,
-    deadline: Instant,
 }
 
 impl Write for StreamWriter {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        let mut chunk = Ok(Bytes::copy_from_slice(data));
-        loop {
-            match self.sender.try_send(chunk) {
-                Ok(()) => return Ok(data.len()),
-                Err(TrySendError::Closed(_)) => return Err(io::ErrorKind::BrokenPipe.into()),
-                Err(TrySendError::Full(_)) if Instant::now() >= self.deadline => {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                Err(TrySendError::Full(remaining)) => {
-                    chunk = remaining;
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-        }
+        // ConsoleFiles runs this writer on its blocking SFTP thread. The
+        // bounded channel supplies backpressure and closes on disconnect.
+        self.sender
+            .blocking_send(Ok(Bytes::copy_from_slice(data)))
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        Ok(data.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {

@@ -15,10 +15,7 @@ JOIN public.services s ON s.id=c.service_id
 LEFT JOIN public.messenger_listener_state listener ON listener.connection_id=c.id
     AND s.messenger_config->>'service' IN ('nextcloud_talk','one_bot')
 WHERE ($2::integer IS NULL OR f.connection_id=$2) AND f.id=$4 AND f.deleted_at IS NULL
-  AND nullif(s.mail_config,'null'::jsonb) IS NULL
-  AND nullif(s.file_share_config,'null'::jsonb) IS NULL
-  AND NOT EXISTS (SELECT FROM public.connections other
-      WHERE other.agent_id=$1 AND other.service_id=s.id AND other.active AND other.id<>c.id)
+  -- The file UUID binds one connection, even on a multi-account Service.
   AND EXISTS (
       SELECT FROM public.messenger_message_files attachment
       CROSS JOIN LATERAL (

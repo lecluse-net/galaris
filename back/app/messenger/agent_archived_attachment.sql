@@ -18,11 +18,6 @@ SELECT CASE
              AND (/* local archive accounts */ '[]'::jsonb) @> jsonb_build_array(live.connection_id) END
         AND CASE WHEN pg_input_is_valid(channels.value, 'jsonb')
             THEN channels.value::jsonb @> jsonb_build_array(kind.protocol) ELSE false END
-        AND NOT EXISTS (
-            SELECT FROM public.connections other
-            WHERE other.agent_id = $1 AND other.service_id = service.id
-              AND other.active AND other.id <> live.connection_id
-        )
     THEN 1 ELSE 0 END
 FROM public.services service
 CROSS JOIN LATERAL (SELECT service.messenger_config->>'service' AS protocol) kind
@@ -34,5 +29,3 @@ LEFT JOIN public.connection_params identity_value
     AND identity_value.param_name = mapping.identity_name
 LEFT JOIN public.params channels ON channels.name = 'MESSENGER_ENABLED_CHANNELS'
 WHERE service.id = live.service_id AND kind.protocol IN ('matrix','one_bot','nextcloud_talk','telegram','whatsapp')
-    AND nullif(service.mail_config, 'null'::jsonb) IS NULL
-    AND nullif(service.file_share_config, 'null'::jsonb) IS NULL

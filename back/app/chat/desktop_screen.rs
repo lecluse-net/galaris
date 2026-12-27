@@ -10,7 +10,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    body::{Body, to_bytes},
+    body::Body,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     routing::{delete, post},
@@ -32,7 +32,6 @@ mod session;
 pub(crate) use observation::Observation;
 
 const HEADER: &str = "x-galaris-chat-desktop";
-const LIMIT: usize = 1_500_000;
 const SEND: &str = "CHAT_SEND";
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -228,8 +227,11 @@ async fn disconnect(
 }
 
 fn valid_jpeg(data: &[u8]) -> bool {
-    let reader = || ImageReader::with_format(Cursor::new(data), ImageFormat::Jpeg);
-    matches!(reader().into_dimensions(), Ok((1..=1920, 1..=1920))) && reader().decode().is_ok()
+    let mut reader = ImageReader::with_format(Cursor::new(data), ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(crate::core::allocation_capacity() as u64);
+    reader.limits(limits);
+    reader.decode().is_ok()
 }
 
 async fn complete(
@@ -244,10 +246,8 @@ async fn complete(
     let request = Uuid::parse_str(&id).map_err(|_| {
         ApiError::path_validation("identifier", "uuid_parsing", "Input should be a valid UUID")
     })?;
-    let data = to_bytes(body, LIMIT)
-        .await
-        .map_err(|_| ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Request Entity Too Large"))?;
-    submit(&state, &actor, &headers, tab, request, data).await
+    let data = crate::core::http::read_body(body).await?;
+    submit(&state, &actor, &headers, tab, request, data.into()).await
 }
 
 async fn submit(

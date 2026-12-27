@@ -29,12 +29,18 @@ const PAGE: i64 = 16;
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
     let mut timer = crate::app::signals::PROCESS_RESULT.clock(Duration::from_secs(1));
     let mut cursor = None;
+    let mut retry_page = false;
     loop {
         tokio::select! {biased; _=shutdown.cancelled()=>return, _=timer.tick()=>{}}
         tokio::select! {biased;
             _=shutdown.cancelled()=>return,
             result=scan(&pool,cursor,None)=>match result{
-                Ok(next)=>{cursor=next; if cursor.is_some(){timer.retry();}},
+                Ok((next, deferred))=>{
+                    retry_page |= deferred;
+                    if retry_page || next.is_some() { timer.retry(); }
+                    if next.is_none() { retry_page = false; }
+                    cursor=next;
+                },
                 Err(error)=>{timer.retry();tracing::warn!(sqlstate=?error.as_database_error().and_then(|e|e.code()),"Could not scan Chat Process notifications")},
             }
         }
@@ -47,7 +53,7 @@ async fn scan(
     pool: &PgPool,
     cursor: Option<Cursor>,
     only: Option<Uuid>,
-) -> Result<Option<Cursor>, sqlx::Error> {
+) -> Result<(Option<Cursor>, bool), sqlx::Error> {
     // A previous runtime may have sent a remote message without recording
     // the receipt. Leave these to the existing manual resolution workflow.
     sqlx::query(
@@ -75,34 +81,35 @@ async fn scan(
           AND ($1::timestamptz IS NULL OR (l.created_at,l.id)>($1,$2::uuid)) AND ($3::uuid IS NULL OR l.id=$3)
          ORDER BY l.created_at,l.id LIMIT $4")
          .bind(cursor.map(|v|v.0)).bind(cursor.map(|v|v.1)).bind(only).bind(PAGE).fetch_all(pool).await?;
+    let mut deferred = false;
     for &(_, id) in &items {
-        if !matches!(
-            tokio::time::timeout(Duration::from_secs(15), publish(pool, id)).await,
-            Ok(Ok(_) | Err(InferenceError::Forbidden))
-        ) {
-            tracing::warn!(%id,"Chat Process notification deferred");
+        match publish(pool, id).await {
+            Ok(true) | Err(InferenceError::Forbidden) => {}
+            Ok(false) => deferred = true,
+            Err(_) => {
+                deferred = true;
+                tracing::warn!(%id,"Chat Process notification deferred");
+            }
         }
     }
     // A revoked grant can be restored. Move past blocked rows on the next tick.
-    Ok(if items.len() == PAGE as usize {
+    let next = if items.len() == PAGE as usize {
         items.last().copied()
     } else {
         None
-    })
+    };
+    Ok((next, deferred))
 }
 
 fn storage(_: sqlx::Error) -> InferenceError {
     InferenceError::Storage
 }
 
-async fn publish(pool: &PgPool, id: Uuid) -> Result<(), InferenceError> {
+async fn publish(pool: &PgPool, id: Uuid) -> Result<bool, InferenceError> {
     let mut tx = pool.begin().await.map_err(storage)?;
-    sqlx::query("SET LOCAL statement_timeout='5s'")
-        .execute(&mut *tx)
-        .await
-        .map_err(storage)?;
-    deliver(&mut tx, id).await?;
-    tx.commit().await.map_err(storage)
+    let ready = deliver(&mut tx, id).await?;
+    tx.commit().await.map_err(storage)?;
+    Ok(ready)
 }
 
 #[derive(FromRow)]
@@ -119,12 +126,15 @@ struct Terminal {
     typed: bool,
 }
 
-async fn deliver(tx: &mut Tx<'_>, id: Uuid) -> Result<(), InferenceError> {
+async fn deliver(tx: &mut Tx<'_>, id: Uuid) -> Result<bool, InferenceError> {
     let Some((room,user))=sqlx::query_as::<_,(Uuid,i32)>(
         "SELECT r.room_id,r.requester_user_id FROM public.conversation_process_links l
          JOIN public.conversation_rounds r ON r.id=l.round_id WHERE l.id=$1 AND l.notification_state='PENDING'
            AND r.room_id IS NOT NULL AND r.requester_user_id IS NOT NULL")
-        .bind(id).fetch_optional(&mut **tx).await.map_err(storage)? else{return Ok(())};
+        .bind(id).fetch_optional(&mut **tx).await.map_err(storage)? else{return Ok(true)};
+    if !crate::app::messenger::native_reply::try_notification_room(tx, room).await.map_err(storage)? {
+        return Ok(false);
+    }
     // Chat admissions lock rooms before their source records. Resolve the
     // authenticated input again after acquiring the live membership locks.
     let target = lock_target(tx, room, user)
@@ -141,7 +151,7 @@ async fn deliver(tx: &mut Tx<'_>, id: Uuid) -> Result<(), InferenceError> {
             .await
             .map_err(storage)?
     else {
-        return Ok(());
+        return Ok(true);
     };
     if !authorize::lock_any(tx, user, None, &["CHAT_SEND"])
         .await
@@ -177,5 +187,5 @@ async fn deliver(tx: &mut Tx<'_>, id: Uuid) -> Result<(), InferenceError> {
     if updated.rows_affected() != 1 {
         return Err(InferenceError::Storage);
     }
-    Ok(())
+    Ok(true)
 }

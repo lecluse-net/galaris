@@ -12,7 +12,6 @@ use crate::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use tokio::time::{Duration, timeout};
 
 mod listing;
 type Result<T> = std::result::Result<T, ApiError>;
@@ -147,8 +146,8 @@ impl Browser {
             .as_str()
             .unwrap_or("")
             .replace(|c: char| c.is_control() || matches!(c, '/' | '\\'), "_");
-        let title = title.trim().chars().take(180).collect::<String>();
-        let name = if title.is_empty() { "message" } else { &title };
+        let title = title.trim();
+        let name = if title.is_empty() { "message" } else { title };
         let mut row = self.entry(
             &format!("{folder}message-{reference}.eml"),
             &format!("{name}.eml"),
@@ -294,27 +293,23 @@ async fn read(
     read: Read<'_>,
     rights: super::MetadataAccess,
 ) -> Result<(Value, Vec<u8>)> {
-    timeout(Duration::from_secs(120), async {
-        let (browser, probe) = Browser::bind(state, actor, agent, uri, rights).await?;
-        let result = match read {
-            Read::Info if browser.path.is_empty() || browser.path.ends_with('/') => {
-                (browser.directory().await?, Vec::new())
-            }
-            Read::Info | Read::Content => {
-                browser.file(probe, matches!(read, Read::Content)).await?
-            }
-            Read::Page(limit, cursor) => (browser.list(limit, cursor).await?, Vec::new()),
-            // The browser requests recursive traversal. Mail accepts only a
-            // single IMAP folder at a time and never advertises search.
-            Read::Search => return Err(invalid()),
-        };
-        if Browser::bind(state, actor, agent, uri, rights).await?.0 != browser {
-            return Err(missing());
+    let (browser, probe) = Browser::bind(state, actor, agent, uri, rights).await?;
+    let result = match read {
+        Read::Info if browser.path.is_empty() || browser.path.ends_with('/') => {
+            (browser.directory().await?, Vec::new())
         }
-        Ok(result)
-    })
-    .await
-    .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "Mail provider timed out"))?
+        Read::Info | Read::Content => {
+            browser.file(probe, matches!(read, Read::Content)).await?
+        }
+        Read::Page(limit, cursor) => (browser.list(limit, cursor).await?, Vec::new()),
+        // The browser requests recursive traversal. Mail accepts only a
+        // single IMAP folder at a time and never advertises search.
+        Read::Search => return Err(invalid()),
+    };
+    if Browser::bind(state, actor, agent, uri, rights).await?.0 != browser {
+        return Err(missing());
+    }
+    Ok(result)
 }
 
 pub(super) async fn info(
@@ -353,19 +348,6 @@ pub(super) async fn search(
 ) -> Result<Json<Value>> {
     Ok(Json(read(state, actor, agent, uri, Read::Search, super::MetadataAccess::Browser).await?.0))
 }
-// Keep the allowance until the HTTP body or its final byte range is dropped.
-// IMAP admission alone would not bound simultaneous slow clients.
-static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-struct Payload {
-    bytes: Vec<u8>,
-    _permit: tokio::sync::SemaphorePermit<'static>,
-}
-
-impl AsRef<[u8]> for Payload {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
-    }
-}
 
 pub(super) async fn content(
     state: &AppState,
@@ -376,9 +358,6 @@ pub(super) async fn content(
     preview: bool,
     headers: &HeaderMap,
 ) -> Result<Response> {
-    let permit = DOWNLOADS
-        .try_acquire()
-        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Busy"))?;
     let (entry, bytes) = read(state, actor, agent, uri, Read::Content, super::MetadataAccess::Browser).await?;
     let size = bytes.len() as u64;
     let (media, disposition) = super::content::presentation(
@@ -398,10 +377,7 @@ pub(super) async fn content(
         .header("Accept-Ranges", "bytes")
         .header("Content-Security-Policy", "sandbox; default-src 'none'")
         .header("X-Content-Type-Options", "nosniff");
-    let mut bytes = axum::body::Bytes::from_owner(Payload {
-        bytes,
-        _permit: permit,
-    });
+    let mut bytes = axum::body::Bytes::from(bytes);
     if headers.get_all("range").iter().count() > 1 {
         return super::content::unsatisfiable(size);
     }

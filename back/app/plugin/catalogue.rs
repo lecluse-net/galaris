@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Datelike, TimeDelta, Timelike, Utc};
+use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -13,8 +13,6 @@ pub(super) mod cache;
 pub(super) mod mirror;
 
 const SIGNATURE_BYTES: usize = 64;
-const MAX_INDEX_BYTES: usize = 1024 * 1024;
-const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -50,7 +48,7 @@ pub(super) struct VerifiedIndex(CatalogueIndex);
 
 impl VerifiedIndex {
     pub(super) fn read(envelope: &[u8], key: &[u8; 32]) -> Result<Self, InvalidIndex> {
-        if !(SIGNATURE_BYTES + 1..=SIGNATURE_BYTES + MAX_INDEX_BYTES).contains(&envelope.len()) {
+        if envelope.len() <= SIGNATURE_BYTES {
             return Err(InvalidIndex::Size);
         }
         let (signature, body) = envelope.split_at(SIGNATURE_BYTES);
@@ -60,14 +58,8 @@ impl VerifiedIndex {
         let mut index: CatalogueIndex =
             serde_json::from_slice(body).map_err(|_| InvalidIndex::Contents)?;
         if index.format_version != 1
-            || !(1..=MAX_SEQUENCE).contains(&index.sequence)
-            || [index.issued_at, index.expires_at].iter().any(|instant| {
-                !(1..=9999).contains(&instant.year()) || instant.nanosecond() >= 1_000_000_000
-            })
+            || index.sequence == 0
             || index.issued_at >= index.expires_at
-            || index.expires_at - index.issued_at > TimeDelta::days(7)
-            || index.releases.len() > 128
-            || index.revoked.len() > 2_048
         {
             return Err(InvalidIndex::Contents);
         }
@@ -96,6 +88,7 @@ impl VerifiedIndex {
                 return Err(InvalidIndex::Contents);
             }
         }
+        index.revoked.sort_unstable();
         Ok(Self(index))
     }
 
@@ -116,7 +109,10 @@ impl VerifiedIndex {
     pub(super) fn revocations(&self) -> &[String] { &self.0.revoked }
 
     pub(super) fn is_revoked(&self, digest: &str) -> bool {
-        self.0.revoked.iter().any(|value| value == digest)
+        self.0
+            .revoked
+            .binary_search_by(|value| value.as_str().cmp(digest))
+            .is_ok()
     }
 
     pub(super) fn available(

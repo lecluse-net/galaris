@@ -14,7 +14,7 @@ pub(super) async fn read(
     source: Reference,
     limit: usize,
 ) -> Result<Vec<u8>, ApiError> {
-    if source.agent_id < 1 || source.uri.is_empty() || source.uri.chars().count() > 4096 {
+    if source.agent_id < 1 || source.uri.is_empty() {
         return Err(invalid("Invalid source resource."));
     }
     let missing = || ApiError::new(StatusCode::NOT_FOUND, "Source resource unavailable");
@@ -54,7 +54,13 @@ pub(super) async fn read(
                 return Err(missing());
             }
             create::lock_managed_agent(&mut tx, actor, source.agent_id).await?;
-            let file = file_share::managed::file_id(&source.uri).ok_or_else(missing)?;
+            let Some(file) = file_share::managed::file_id(&source.uri) else {
+                tx.commit().await?;
+                let (_, _, bytes) =
+                    file_share::import_resource(state, actor, source.agent_id, &source.uri, limit)
+                        .await?;
+                return Ok(bytes);
+            };
             let root = configured_file_root().ok_or_else(missing)?;
             // A file alias alone must not bypass the privileges of its source domain.
             let managed =
@@ -85,14 +91,10 @@ pub(super) async fn read(
 pub(super) fn expand(bytes: Vec<u8>, limit: usize) -> Result<Response, ApiError> {
     let bad = || invalid("Invalid or unsupported ZIP archive");
     let unsafe_path = || invalid("ZIP archive contains an unsafe path or special file");
-    let many = || invalid("Expanded ZIP exceeds the 2000-entry limit");
     if bytes.len() > limit {
         return Err(too_large(limit));
     }
     let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|_| bad())?;
-    if zip.len() > 2000 {
-        return Err(many());
-    }
     if zip.has_duplicate_names() || zip.has_overlapping_entries().map_err(|_| bad())? {
         return Err(bad());
     }
@@ -112,9 +114,8 @@ pub(super) fn expand(bytes: Vec<u8>, limit: usize) -> Result<Response, ApiError>
         let name = file.name().map_err(|_| bad())?.replace('\\', "/");
         let path = name.strip_suffix('/').unwrap_or(&name);
         let mode = (file.external_attributes() >> 16) & 0o170000;
-        let parts: Vec<_> = path.split('/').take(33).collect();
-        if parts.len() > 32
-            || parts.iter().any(|s| matches!(*s, "" | "." | ".."))
+        let parts: Vec<_> = path.split('/').collect();
+        if parts.iter().any(|s| matches!(*s, "" | "." | ".."))
             || parts[0].contains(':')
             || name.chars().any(|c| c.is_ascii_control())
             || !matches!(mode, 0 | 0o100000 | 0o040000)
@@ -133,22 +134,16 @@ pub(super) fn expand(bytes: Vec<u8>, limit: usize) -> Result<Response, ApiError>
         }
         let folders = parts.len() - usize::from(!name.ends_with('/'));
         for i in 0..folders {
-            if parts[i].trim() != parts[i] || parts[i].chars().count() > 100 {
+            if parts[i].trim() != parts[i] {
                 return Err(unsafe_path());
             }
             directories.insert(parts[..=i].join("/"));
-            if directories.len() + files.len() > 2000 {
-                return Err(many());
-            }
         }
         if name.ends_with('/') {
             if file.size() != 0 {
                 return Err(unsafe_path());
             }
             continue;
-        }
-        if directories.len() + files.len() >= 2000 {
-            return Err(many());
         }
         let size = file.size();
         remaining = remaining

@@ -35,7 +35,7 @@ pub(crate) async fn query(account: &Account, query: Option<&str>) -> Option<Repl
                 .client
                 .post(format!("{url}/user_directory/search"))
                 .bearer_auth(token)
-                .json(&json!({"search_term":term,"limit":10000})),
+                .json(&json!({"search_term":term,"limit":i32::MAX})),
         )
         .await?;
         let users = response["results"]
@@ -156,7 +156,6 @@ pub(crate) async fn download(account: &Account, content: &str) -> Option<reqwest
             .client
             .get(endpoint)
             .bearer_auth(&token)
-            .timeout(std::time::Duration::from_secs(120))
             .send()
             .await
             .ok()?;

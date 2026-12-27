@@ -141,8 +141,8 @@ Sensitive actions use the common authorization policy; discoverability never gra
 manager's scope. Creation uses the internal Harness; code and Harness changes use their
 dedicated contracts. `agent_avatar_set`, `agent_avatar_delete` and `agent_avatar_generate`
 manage portraits. To regenerate another agent's avatar, call `agent_avatar_generate`
-with its `agent_id` and the user's appearance/style request in `instructions` (up to 4,000
-characters), including realistic human portraits when requested. This function generates
+with its `agent_id` and the user's appearance/style request in `instructions`,
+including realistic human portraits when requested. This function generates
 and replaces the avatar directly through the Agent Service.
 Wait for `registered=true` before reporting success. If the function is absent, inspect
 `services_list` before stating that generation is unavailable: Agent delegation and a
@@ -174,8 +174,8 @@ the configured credentials. For binary uploads, use `request.file_uri` for raw b
 `request.files=[{"field":"file","uri":"<exact resource URI>"}]` for multipart. Add
 `request.form` for accompanying text fields, or use it alone for URL-encoded data.
 Use the provider's field names. Files can override `filename` and `content_type`.
-The limit is 16 files and 32 MiB combined. Keep the query in `params`; a list of strings
-repeats its key. For an Axios example, map relative `url` to `path` and choose the body
+Keep the query in `params`. A list of strings repeats its key. For an Axios example,
+map relative `url` to `path` and choose the body
 field for its `data` format. Omit body fields for an empty request. Explicit `json_body: null`
 sends JSON null. Read `status_code`, `headers` and `body` even for redirects and HTTP errors.
 Responses are decoded as JSON or text. A binary response cannot be recovered byte for byte.
@@ -191,7 +191,7 @@ have separate delegations. Mandatory services remain software-owned; integrated 
 are read-only. Only humans delegate Services, Agent, Processes,
 Lab, Goals, Skills and Console.
 
-Use `service_list(search="...", offset=0, limit=50)` and `service_get(service_code="...")` before creating. Lists are paginated, with a maximum of 500. Read
+Use `service_list(search="...", offset=0, limit=50)` and `service_get(service_code="...")` before creating. Lists are paginated. Read
 `allowed_actions` and keep the opaque `version`; every update or deletion of an existing
 object provides `expected_version` from a fresh read. On `conflict`, reconcile by Service code
 or the agent/Service pair instead of repeating a possibly completed mutation.
@@ -334,8 +334,8 @@ option returns a canonical Dataset URI too. Read MIME, metadata and revision bef
 Dataset reads paginate by character; `file_edit` uses actual lines. The complete result of
 write/edit/append must remain valid JSON; prefer write/edit to concatenating JSON. Keep
 `expected_revision` from the read. Invalid JSON and non-finite numbers are rejected without
-changing the saved version. Dataset content is limited to 2,000,000 UTF-8 bytes, subject to
-the configured storage quota. Preserve JSON source; do not wrap it in HTML or code fences.
+changing the saved version. The configured resource quota applies to the UTF-8 size of the
+Dataset. Preserve JSON source. Do not wrap it in HTML or code fences.
 Copying an `application/json` source to `data://` creates a new private Dataset;
 copying into an existing document keeps its type. Restore changes content, not sharing.
 
@@ -388,14 +388,12 @@ sandbox disables WebRTC constructors but is not a universal network firewall; ru
 only trusted document code with sensitive data. Bundle code and dependencies.
 Blob URLs accept only passive raster image/audio/video MIME types; HTML, SVG and untyped
 blobs cannot create new executable contexts. Prefer embedded data URLs for portable assets.
-Native form actions are blocked, so use JavaScript and the SDK. At most 10 Dataset bindings and the
-existing overall document limits apply. Editing or changing the document context stops the runtime;
-it renders again after a valid save. Opening a document executes its code with the viewer's
+Native form actions are blocked, so use JavaScript and the SDK. Editing or changing the document
+context stops the runtime. It renders again after a valid save. Opening a document executes its code with the viewer's
 permissions and recorded consent for its declared Datasets; only share executable documents
-from trusted authors. Application writes accept finite JSON within depth 32, 20,000 nodes and
-2,000,000 serialized UTF-8 bytes. A server quota shared across all apps for each viewer and
-Dataset allows 30 writes and 4,000,000 resulting bytes per minute. On `limit`, wait one minute
-and reread before a new submission; do not reload or create another document to evade limits.
+from trusted authors. Application writes require finite JSON and the resulting Dataset must fit
+the configured resource quota. If the browser reports `limit`, check the request size and
+pending operations. Reread the Dataset before retrying an uncertain write.
 
 Example: `file_create(path="document://", name="Investigation", content="<h2>Findings</h2><p>Verified evidence.</p>")`.
 
@@ -550,7 +548,7 @@ loading them into model context.
 
 For an independent file without a Console, use the managed `file://` provider advertised by
 `file_schemes`. Create with `file_create(path="file://", name="results.csv", content=CSV_TEXT)`
-for plain UTF-8 text up to 2 MB when this destination is available. Find files by name
+for plain UTF-8 text when this destination is available. Find files by name
 at `file://`, then search the exact URI of a plain text match for passages.
 Keep the returned `file://<uuid>` URI for reading, specialized analysis or delivery. It is an
 opaque resource identity, not a path: never append a filename or invent its UUID. Managed file
@@ -585,9 +583,8 @@ for authored HTML and Datasets for editable JSON when those are the requested re
   a new PDF at a writable collection (`file://` for a private managed result) or unused `.pdf` URI.
   Supports PNG/JPEG/WebP/GIF/TIFF/BMP images, Word/Excel/PowerPoint and OpenDocument files, RTF,
   HTML, SVG, Markdown, UTF-8/UTF-16 text, CSV/TSV, JSON/XML/YAML, and existing PDFs. All image
-  frames are exported (up to 100); Office files use their printable layout. HTML/Markdown/SVG
-  rendering is static, without scripts or external resources. Source/output are limited to
-  64 MB, text/HTML input to 8 MB, and output to 2000 pages; renderer limits also apply.
+  frames are exported. Office files use their printable layout. HTML/Markdown/SVG
+  rendering is static, without scripts or external resources.
   The result provides `uri`, `source_uri`, `page_count`, MIME, size and warnings. Use the
   returned PDF URI for Process fields requiring `application/pdf` or a requested delivery.
   No console or AI model is needed. Originals stay intact and existing destinations are never
@@ -636,8 +633,8 @@ cursor: refine the query for different evidence. A missing hit does not prove ab
 selected passages do not establish exhaustive coverage; use `document_analyze` for a complete
 or visual analysis. Retrieval does not create personal memories or copy the source into Memory.
 
-`file_read` detects UTF-8 text and returns bounded pages; small binaries are returned completely
-with `encoding="base64"`. A binary larger than 1 MiB must stay out of model context. Pass its URI
+`file_read` detects UTF-8 text and returns pages. Binary reads return the complete file
+with `encoding="base64"`. To keep binary content out of the conversation, pass its URI
 to `file_search` for document passages. Raw base64 is not decoded text or verified page coverage;
 never claim a complete PDF/Office reading merely because the binary payload was returned.
 For exhaustive or visual coverage, use `document_analyze` and its actual coverage result. Pass the URI
@@ -674,7 +671,7 @@ that the console is not configured.
   `galaris_exec_available` alone also accepts legacy helpers and is insufficient.
 - `console_poll(run_id: UUID, cursor: int = 0) -> dict` returns output produced since `cursor`.
   Pass the returned `cursor` to the next poll so output is not repeated.
-- `console_write(run_id: UUID, data: str) -> dict` writes up to 4096 UTF-8 bytes to a running command's stdin.
+- `console_write(run_id: UUID, data: str) -> dict` writes UTF-8 text to a running command's stdin.
   Add `\n` when the program expects Enter.
 - `console_stop(run_id: UUID) -> dict` stops the complete process group of a durable run.
 
@@ -809,7 +806,7 @@ mean the colleague is unknown or unreachable. Contact permissions still apply.
   across the instance, including empty teams. Each item contains `id`, `name` and `description`
   previews, `human_count` (active accounts) and `agent_count` (non-deleted agents).
   `search` is a literal case-insensitive substring of the team name, with surrounding spaces
-  ignored (maximum 200 characters). Homonymous teams remain separate: keep the returned ID.
+  ignored. Keep the returned ID to distinguish teams with identical names.
 - `team_members(team_id: int, kind: "agent" | "user" | None = None, search: str = "",
   offset: int = 0, limit: int = 50) -> str` reads one team's current roster. The response
   includes `team` (`id`, name preview); each item has `kind`, `id` and a name preview.
@@ -820,8 +817,7 @@ mean the colleague is unknown or unreachable. Contact permissions still apply.
   `kind` filters the member type; `search` filters the full member name using the same literal
   substring rules. Unknown/deleted teams fail; an existing empty team has an empty page.
   These two functions return compact JSON with `items`, `count`, `offset`, `limit`,
-  `has_more` and `next_offset`. Follow `next_offset` until null and retain the same filters;
-  the 4,000-character budget may shorten pages below `limit` (1–500). Memberships and account
+  `has_more` and `next_offset`. Follow `next_offset` until null and retain the same filters. Memberships and account
   state are read afresh: restart an exhaustive traversal if they change. They follow Galaris
   function activation and conversation policy. Discovery grants no contact, document access,
   sharing, or management rights. For example, use `team_list(search="Research")`, select the
@@ -830,8 +826,7 @@ mean the colleague is unknown or unreachable. Contact permissions still apply.
 - `agent_list(limit: int = 50, offset: int = 0, team_id: int | None = None,
   team_name: str | None = None) -> str` returns compact JSON with
   `items` (ID, profile URI, code, name and job-title preview), `count`, `offset`, `limit`,
-  `has_more` and `next_offset`. Follow `next_offset` until null for an exhaustive inventory;
-  the character budget can make a page shorter than `limit` (1–500). Detailed profiles
+  `has_more` and `next_offset`. Follow `next_offset` until null for an exhaustive inventory. Detailed profiles
   and assigned models are available through `agent_get`. To find colleagues in an intended
   team, pass `team_name="Research"` (exact name, case-insensitive, surrounding spaces ignored)
   or its positive `team_id`. If both are supplied, both must match the same active team.
@@ -921,13 +916,12 @@ Always reuse an exact UUID copied from the Galaris interface or another trusted 
   UUID or a unique prefix.
 - `llm_calls(date_debut: datetime, date_fin: datetime, limit: int = 20) -> str` returns a JSON
   array containing only the IDs of the most recent calls whose `started_at` is in the inclusive
-  range, newest first. Use ISO 8601 datetimes with a timezone offset; `limit` must be between 1
-  and 100.
+  range, newest first. Use ISO 8601 datetimes with a timezone offset and a positive `limit`.
 - `incidents_list(page=1, page_size=50, occurred_from=None, occurred_until=None, kind=None,
   category=None, recovered=None, search=None) -> dict` reads the failure journal shown at
   `/incident`. It returns `items`, `total`, `page` and `page_size`, newest first, without traces.
   Use inclusive ISO 8601 dates with timezone offsets to bound an audit, then follow pages until
-  all matching incidents have been read; the maximum page size is 500.
+  all matching incidents have been read.
 - `incident_get(incident_id: UUID) -> dict` reads one exact incident UUID returned by the list:
   error, correlations, sanitized trace, redacted/truncated fields and content hash. With `all`
   administration scope it also includes the grouped pattern's status, count, diagnosis, cause,
@@ -1075,7 +1069,6 @@ or revocation blocks subsequent management calls.
   `file_edit`, `file_append`, `file_move` and `file_delete` to maintain references and assets.
   Pass the package `revision` from a current read for replacements. `SKILL.md` cannot be moved
   or deleted. Personal resources cannot be copied or moved outside their package, even by `all`.
-  Personal budgets are 100 packages and 200 MiB per owner, in addition to per-package limits.
 - `skill_update(skill_id, label, expected_revision)` changes metadata.
   `skill_set_enabled(skill_id, enabled, expected_revision)` controls use by the owner.
   For a generic package, use `administration=true` with `all` scope to enable or disable
@@ -1550,8 +1543,8 @@ to switch back to a work item.
 For a standalone reminder, create a short event at the
 intended reminder time with a clear summary and the useful context in its description.
 
-Use `calendar_events` for a date window of at most one month; its response contains every
-occurrence in the window, `total`, `complete` and stale calendar identifiers. Read full event
+To select a date window in `calendar_events`, pass `start` and `end` with timezone offsets.
+Check the returned occurrences, `total`, `complete` and stale calendar identifiers. Read full event
 content and the current `revision` with `calendar_event_get`. A creation or mutation with
 `sync_state=pending` is stored locally and queued for synchronization, not confirmed remotely.
 Never claim external confirmation until its synchronization state is `synced`.
@@ -1657,7 +1650,7 @@ exchange exists. Supported channel values are `internal`, `nextcloud_talk`, `mat
 - `messenger_room_history(room_id: str, limit: int = 20, cursor: str | None = None) -> dict`
   returns one room-history batch, chronologically ordered inside the page. Start without a cursor,
   then pass `page.next_cursor` to retrieve older batches while `page.has_more` is true.
-  `limit` must be between 1 and 500. Attachments stay nested in the message that carried them,
+  Use a positive `limit`. Attachments stay nested in the message that carried them,
   including file-only messages; each attachment exposes `id`, `uri`, `name`, `mime`, `size`, and
   `kind`.
 - `messenger_search_users(query: str) -> str` queries every active searchable platform connection.
@@ -1749,7 +1742,8 @@ the durable identity.
 - `memory_forget(memory_id: str) -> str` permanently removes an owned or otherwise forgettable
   memory, including all stored revisions. Use the exact UUID returned by `file_search`.
 - `memory_summarize(room_id: str, limit: int = 80, title: str = "Conversation summary") -> str`
-  summarizes up to 200 recent messages and the latest 32,000 characters with the agent’s model.
+  uses the agent's model to summarize a personal direct Chat with that agent.
+  Supply a positive `limit` to select the most recent messages.
   It retains independent atomic facts and decisions with linked attribution,
   then applies normal Memory acquisition and deduplication. It does not replace a room’s memories
   wholesale. A model failure stores nothing; there is no raw-transcript fallback. Use it only
@@ -1797,8 +1791,8 @@ the durable identity.
   `options` contains exact recipient IDs and names with `kind="agent"`, `"user"` or `"team"`;
   teams are the groups shown in the interface. `owner_groups` identifies your own groups.
   Read `grants`, `can_manage` and the current `lock_version` before changing access.
-  Narrow `options` with `kind="team"` and `search` to find a group; use `offset`, `limit`
-  (up to 500), `total` and `has_more` for pagination. Current grants are not filtered.
+  Narrow `options` with `kind="team"` and `search` to find a group. Use `offset`, `limit`,
+  `total` and `has_more` for pagination. Current grants are not filtered.
 - `document_share(document_id: str, agent_id: int | None = None, access: str | None = None,
   team_id: int | None = None, user_id: int | None = None,
   expected_lock_version: int | None = None, recipient: "requester" | None = None) -> str`
@@ -1982,7 +1976,7 @@ For calculations or row selection, use `dataset_query(uri="data://<uuid>", query
 Use RFC 6901 pointers (`""` for root, `/rows` for that array, `~1` for `/`, `~0` for `~`). An array
 at `path` becomes rows; any other value is one row. Filters are ANDed; `fields` projects relative
 pointers. Sort is stable with null/missing values last. `offset` and `limit` page the rows (50 by
-default, up to 500); follow `next_offset` and keep `expected_revision` to detect intervening edits.
+default). Follow `next_offset` and keep `expected_revision` to detect intervening edits.
 All `aggregates` cover every matching row, independently of pagination. Numeric aggregates return
 decimal strings and missing/null counts; non-numeric values are errors, not silently converted.
 Average reports decimal precision. Use `include_rows=false` when only totals are needed.
@@ -2100,8 +2094,8 @@ materializes sources in bounded temporary storage and removes it after processin
   Process input or human reply before launch/submission; never relabel the PDF or ask the human
   to make a screenshot when the tool can supply the required image. The source is unchanged,
   existing destinations are not overwritten, and only the selected page is exported.
-  Limits: 64 MB source, 144 dpi and a 3000-pixel longest side. Rendering is a format conversion,
-  not image generation, and does not synthesize or repair document content.
+  The renderer uses 144 dpi when memory permits. It converts the selected page without
+  synthesizing or repairing document content.
 
 - `image_generate(prompt: str, destination: str, attachments: str | list[str] | None = None, width: int | None = None, height: int | None = None) -> str`
   generates an image without attachments, edits one source image, or composes several source
@@ -2149,17 +2143,17 @@ These tools require an enabled Multimedia connection and a configured specialist
 Use canonical file URIs as inputs; keep media bytes out of the conversation context.
 
 - `audio_listen(uri, prompt=...)` analyzes audible events, ambient sounds, instruments, music and
-  tone of voice. Galaris sends a temporary 96 kbit/s MP3 and preserves stereo when present.
+  tone of voice. Galaris sends a temporary stereo MP3 at 128 kbit/s.
   Use `audio_transcribe(file=...)` for spoken words instead.
 - `video_read(uri, prompt=..., subtitles_uri="", language="")` analyzes video scenes and spoken
-  content (media files up to 32 MB and twenty minutes). Supply an authorized SRT/WebVTT URI when
-  available, including a separate caption attachment from the same meeting. Otherwise it tries
+  content. Supply an authorized SRT/WebVTT URI when available, including a separate caption
+  attachment from the same meeting. Otherwise it tries
   embedded text subtitles, then the agent's configured speech-to-text model. It returns `analysis`
-  and a separate `transcript` with source, timestamps, status and warnings; a bounded excerpt also
-  goes to the video specialist. Check `truncated` and `specialist_context_truncated` before claiming
+  and a separate `transcript` with source, timestamps, status and warnings. The video specialist
+  receives the available text. Check `truncated` and `specialist_context_truncated` before claiming
   complete coverage. Missing speech text leaves visual analysis available with an explicit status.
-  Omit `language` for automatic speech detection. Use `audio_transcribe` for longer recordings or
-  a full saved transcript. A public YouTube page URL still uses `audio_transcribe` for accessible
+  Omit `language` for automatic speech detection. Use `audio_transcribe` for a saved transcript.
+  A public YouTube page URL still uses `audio_transcribe` for accessible
   captions; `video_read` requires an actual video file URI.
 - `sound_generate(prompt, destination, duration=None, loop=False, invocation_key=None)`
   generates effects or ambience.
@@ -2200,14 +2194,13 @@ Do not report the media as available until the generation has successfully produ
   `youtube-<video-id>.txt`; another provider file keeps the existing `<source-stem>.txt` convention.
   Use a BCP-47 language hint such as `fr` or `en-US`, or leave it empty to use the work item language.
   The hint selects the preferred YouTube caption language and the requested synthesis language.
-- Requested portions longer than about 10 minutes are split into bounded segments. Galaris sends one progress
-  message, summarizes each segment, then writes a hierarchical synthesis as
-  `<transcript-stem>.summary.md` while retaining the timestamped complete transcript.
+- Galaris transcribes long recordings in segments of about ten minutes and keeps the full
+  timestamped transcript. A standalone call can also produce `<transcript-stem>.summary.md`
+  when a summary model is available. A Work requests transcription only.
 
 Keep large multimedia files at their source and pass their URI directly to `audio_transcribe`.
-For a short recording, read the resulting transcript. For a
-long recording, the tool result identifies both files: read only `.summary.md` to answer and keep
-the complete `.txt` verbatim out of model context. Deliver either file when explicitly requested.
+Use the summary URI when the result includes one and a summary answers the request.
+Otherwise read the relevant transcript pages. Deliver the requested file when available.
 The runtime can supply images, audio, video and PDFs directly as native model input when the
 selected model and transport support them within the media budget. Use supplied content directly,
 or use `image_read` when mounted for dedicated image analysis. In conversation, `audio_listen`
@@ -2223,7 +2216,7 @@ content and the required tool are both unavailable, report the limitation. Do no
 Example — summarize a recorded meeting:
 
 1. `audio_transcribe("<tool-code>://<room-locator>/<attachment-uuid>")`
-2. If the result reports a long recording, read the returned `.summary.md` URI; otherwise read
+2. If the result includes a `.summary.md` URI, read it. Otherwise read
    the returned transcript URI with `file_read`.
 3. Summarize the discussion, decisions, owners, and action items for the user.
 

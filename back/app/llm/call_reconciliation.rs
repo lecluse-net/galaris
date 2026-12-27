@@ -3,7 +3,7 @@
 use crate::{app::realtime::notify_llm_call, core::params};
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -22,11 +22,10 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
         tokio::select! {
             biased;
             _=shutdown.cancelled()=>return,
-            result=timeout(Duration::from_secs(900),run(&pool))=>match result{
-                Ok(Ok(0))=>{},
-                Ok(Ok(count))=>tracing::warn!(count,"Closed abandoned LLM traces"),
-                Ok(Err(_))=>tracing::warn!("LLM call reconciliation failed"),
-                Err(_)=>tracing::warn!("LLM call reconciliation timed out"),
+            result = run(&pool) => match result {
+                Ok(0) => {},
+                Ok(count) => tracing::warn!(count, "Closed abandoned LLM traces"),
+                Err(_) => tracing::warn!("LLM call reconciliation failed"),
             }
         }
     }
@@ -34,9 +33,6 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
 
 async fn run(pool: &PgPool) -> Result<usize, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL statement_timeout = '900s'")
-        .execute(&mut *tx)
-        .await?;
     let closed = reconcile(&mut tx).await?;
     tx.commit().await?;
     Ok(closed.len())

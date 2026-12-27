@@ -18,7 +18,7 @@ function localCertificate() {
     try {
       await promisify(execFile)('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes',
         '-keyout', join(directory, 'key'), '-out', join(directory, 'cert'),
-        '-days', '2', '-subj', '/CN=browser-filter.invalid'], { timeout: 10000 });
+        '-days', '2', '-subj', '/CN=browser-filter.invalid']);
       return { key: await readFile(join(directory, 'key')), cert: await readFile(join(directory, 'cert')) };
     } finally { await rm(directory, { recursive: true, force: true }); }
   })();
@@ -58,7 +58,7 @@ export async function startNetworkProxy({ owner, token, timeout = 0, authorizati
       decision = await response.json();
       if (typeof decision?.allowed !== 'boolean') throw new Error('Invalid authorization response');
     } catch {
-      if (issues.size < 32) issues.set(`${target.url.origin}:${method}`, {
+      issues.set(`${target.url.origin}:${method}`, {
         code: 'authorization_unavailable', origin: target.url.origin, method, permission_keys: [],
       });
       throw new BrowserRequestError('unavailable', 'Network authorization unavailable', 503);
@@ -66,7 +66,7 @@ export async function startNetworkProxy({ owner, token, timeout = 0, authorizati
     if (decision.allowed !== true) {
       const issue = { code: String(decision.code || 'blocked_url'), origin: target.url.origin,
         method, permission_keys: Array.isArray(decision.permission_keys) ? decision.permission_keys : [] };
-      if (issues.size < 32) issues.set(`${issue.origin}:${method}`, issue);
+      issues.set(`${issue.origin}:${method}`, issue);
       throw new BrowserRequestError('blocked_url', 'Destination blocked by browser policy', 403);
     }
     if (closed) throw new BrowserRequestError('session_not_found', 'Session closed', 404);
@@ -98,14 +98,13 @@ export async function startNetworkProxy({ owner, token, timeout = 0, authorizati
         host: address, port: url.port || (secure ? 443 : 80), servername: serverName(url),
         method: request.method, path: `${url.pathname}${url.search}`,
         headers: { ...stripHopHeaders(request.headers), host: url.host },
-        agent: false, timeout: 30000,
+        agent: false,
       }, remote => {
         response.writeHead(remote.statusCode || 502, stripHopHeaders(remote.headers));
         remote.on('error', () => response.destroy());
         remote.pipe(response);
       });
       upstream.on('socket', track);
-      upstream.on('timeout', () => upstream.destroy());
       upstream.on('error', () => { if (!response.headersSent) response.writeHead(502); response.end(); });
       request.on('error', () => upstream.destroy());
       response.on('close', () => upstream.destroy());
@@ -123,7 +122,7 @@ export async function startNetworkProxy({ owner, token, timeout = 0, authorizati
       const secure = url.protocol === 'https:';
       const upstream = (secure ? https : http).request({
         host: address, port: url.port || (secure ? 443 : 80), servername: serverName(url),
-        path: `${url.pathname}${url.search}`, agent: false, timeout: 30000,
+        path: `${url.pathname}${url.search}`, agent: false,
         headers: { ...stripHopHeaders(request.headers), host: url.host, connection: 'Upgrade' },
       });
       upstream.on('socket', track);
@@ -146,12 +145,11 @@ export async function startNetworkProxy({ owner, token, timeout = 0, authorizati
       });
       upstream.on('response', () => socket.destroy());
       upstream.on('error', () => socket.destroy());
-      upstream.on('timeout', () => upstream.destroy());
       upstream.end();
     } catch { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); }
   }
-  const server = http.createServer((request, response) => { void forward(request, response); });
-  const decrypted = http.createServer((request, response) => { void forward(request, response); });
+  const server = http.createServer({ requestTimeout: 0 }, (request, response) => { void forward(request, response); });
+  const decrypted = http.createServer({ requestTimeout: 0 }, (request, response) => { void forward(request, response); });
   for (const listener of [server, decrypted]) {
     listener.on('connection', track);
     listener.on('upgrade', (request, socket, head) => { void upgrade(request, socket, head); });

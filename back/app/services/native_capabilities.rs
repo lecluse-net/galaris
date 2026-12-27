@@ -138,7 +138,7 @@ impl DocumentRead {
         Self::Compare=>&Tool{name:"document_revision_compare",description:"Compare two saved native text document revisions by content hash. This reports whether the content changed.",default:State::Enabled,conversation:true},
         Self::Sharing=>&Tool{name:"document_sharing",description:"Inspect the current grants, lock_version and paginated recipients of an agent-owned document. Requires ownership or delegated write access.",default:State::Enabled,conversation:false},
         Self::Schemes=>&Tool{name:"file_schemes",description:"Start here when the user gives a filename or describes a resource. Use list_uri for browsing, search_uri for search, and create_path for new files. Check each target before editing.",default:State::Enabled,conversation:true},
-        Self::Search=>&Tool{name:"file_search",description:"Search a returned search_uri, file:// or document://folders/ by name. Search a returned document folder by name or text, including subfolders unless recursive=false. Search galaris:// collections, document:// or data:// by name or text. Use memory:// for private recall only when listed by file_schemes. Search UTF-8 text files (2 MB maximum) by exact file://<uuid> or document://<uuid>/attachments/<uuid> URI. Check retrieval_mode for lexical fallback. Data passages include JSON pointers. Follow next_cursor with the same query.",default:State::Enabled,conversation:true},
+        Self::Search=>&Tool{name:"file_search",description:"Search mounted folders by name or by UTF-8 text with read access. Search file:// or document://folders/ by name. Search a returned document folder by name or text, including subfolders unless recursive=false. Search galaris:// collections, document:// or data:// by name or text. Use memory:// for private recall only when listed by file_schemes. Search UTF-8 text files by exact file://<uuid> or document://<uuid>/attachments/<uuid> URI. Check retrieval_mode for lexical fallback. Data passages include JSON pointers. Follow next_cursor with the same query.",default:State::Enabled,conversation:true},
         Self::Query=>&Tool{name:"dataset_query",description:"Query an accessible data:// UUID using RFC 6901 paths, filters, ordering and projection. Aggregates cover all matching rows. Use expected_revision to reject changes. Numeric totals are decimal strings.",default:State::Enabled,conversation:true},
         Self::Chart=>&Tool{name:"document_chart",description:"Prepare an editable bar, line or pie chart for a Text document or mind map node. Provide 1–20 labelled numeric values. Insert the returned HTML verbatim. This call does not save anything.",default:State::Enabled,conversation:true},
     }}
@@ -182,7 +182,7 @@ pub(crate) async fn screenshot_account(
 
 pub(crate) const REPOSITORY_SHOW: Tool = Tool {
     name: "chat_repository_show",
-    description: "Present an existing galaris://code/<uuid> repository in the current Chat. Both participants need an explicit repository grant. An optional file must be relative to that repository. No editing or grant creation.",
+    description: "Present a galaris://code/<uuid> repository or a console:// Git directory in the current Chat. Only the Console owner can register a new checkout. Both participants need access. An optional file must be relative to that repository. No editing.",
     default: State::Enabled,
     conversation: true,
 };
@@ -235,9 +235,9 @@ pub(crate) async fn document_offer_with_manager(
     Ok((service, connection, scope, owner))
 }
 pub(crate) const AUDIO_LISTEN: Tool = read("audio_listen",
-    "Analyze sounds and music in a private file:// recording, up to 32 MB and 20 minutes.");
+    "Analyze sounds and music in a readable recording.");
 pub(crate) const VIDEO_READ: Tool = read("video_read",
-    "Analyze a private file:// video, up to 32 MB and 20 minutes. Supply an optional file:// SRT or WebVTT subtitles_uri. Check transcript status for unavailable speech.");
+    "Analyze a readable video. Supply an optional readable subtitle file as subtitles_uri. Check transcript status for unavailable speech.");
 
 pub(crate) struct MediaAccess {
     pub(crate) source: (i32, i32, i32),
@@ -301,7 +301,7 @@ impl WorkControl {
         match self {
             Self::Cancel => &Tool {
                 name: "work_cancel",
-                description: "Stop a work item identified by its exact galaris://work/<uuid> URI. In a conversation, use this when the user requests cancellation. During a work item, stop an authorized root or delegated subtree and its unfinished descendants. You cannot stop your own running work or its ancestors. An optional reason is recorded when stopping from a work item. An already terminal target is left intact.",
+                description: "Stop a work item identified by its UUID or galaris://work/<uuid> URI. In a conversation, use this when the user requests cancellation. During a work item, stop an authorized root or delegated subtree and its unfinished descendants. You cannot stop your own running work or its ancestors. An optional reason is recorded when stopping from a work item. An already terminal target is left intact.",
                 default: State::Enabled,
                 conversation: true,
             },
@@ -313,7 +313,7 @@ impl WorkControl {
             },
             Self::Resume => &Tool {
                 name: "work_resume",
-                description: "Continue the work item identified by its exact galaris://work/<uuid> URI. The server releases the caller's manual pause during Work execution. In Chat it can also retry a failed or retryable blocked Work from its recovery context. Other states are left alone. The action in the receipt is resumed, retried, or unchanged.",
+                description: "Continue the work item identified by its UUID or galaris://work/<uuid> URI. The server releases the caller's manual pause during Work execution. In Chat it can also retry a failed or retryable blocked Work from its recovery context. Other states are left alone. The action in the receipt is resumed, retried, or unchanged.",
                 default: State::Enabled,
                 conversation: true,
             },
@@ -492,7 +492,7 @@ pub(crate) async fn process_offer(tx:&mut Transaction<'_,Postgres>,agent:i32,too
 }
 pub(crate) const PROCESS_START: Tool = action(
     "process_start",
-    "Start a business process assigned to the current agent, including a linear REST activity. Provide workflow_id, optional input, start_event_id and idempotency_key. Files, actor overrides and wait_for_completion are unavailable.",
+    "Start an authorized business process with workflow_id and optional input, files, actor_assignments, start_event_id and idempotency_key. Use wait_for_completion to attach a durable wait to the calling Work.",
     false,
 );
 pub(crate) const TEAM_LIST: Tool = read(
@@ -681,11 +681,21 @@ const AGENT_TEAM_LIST: Tool = Tool {
     conversation: true,
 };
 
-pub(crate) const AUDIO_TRANSCRIBE: Tool=Tool{name:"audio_transcribe",description:"Transcribe an owned file:// audio or video to a private text file. Use destination file://. Maximum 32 MB and one 10-minute segment. For longer media, specify the first minutes to transcribe. Returns the transcript URI.",default:State::Enabled,conversation:false};
-pub(crate) const IMAGE_READ: Tool=Tool{name:"image_read",description:"Analyze an owned file:// image with your configured vision model. The private Memory result may be reused for identical bytes, prompt and language.",default:State::Enabled,conversation:false};
+pub(crate) const AUDIO_TRANSCRIBE: Tool = Tool {
+    name: "audio_transcribe",
+    description: "Transcribe a readable audio or video file to a private text file. Use destination file://. Omit minutes for the whole recording or specify a prefix in minutes. Returns the transcript URI.",
+    default: State::Enabled,
+    conversation: false,
+};
+pub(crate) const IMAGE_READ: Tool = Tool {
+    name: "image_read",
+    description: "Analyze a readable image with your configured vision model. The private Memory result may be reused for identical bytes, prompt and language.",
+    default: State::Enabled,
+    conversation: false,
+};
 pub(crate) const FILE_TO_PDF: Tool = Tool {
     name: "file_to_pdf",
-    description: "Convert a single owned PNG, JPEG or WebP image to a private PDF. Use source file://<uuid> and destination file://. Maximum 16 megapixels and 64 MB. Never overwrites the original.",
+    description: "Convert a readable image, office document, text, HTML, Markdown or PDF to a private PDF. Use a managed file, Chat, Document or Process attachment URI as source and file:// as destination. Never overwrites the original.",
     default: State::Enabled,
     conversation: false,
 };
@@ -703,7 +713,7 @@ pub(crate) async fn pdf_access(tx:&mut Transaction<'_,Postgres>,agent:i32)->Resu
 }
 pub(crate) const FILE_CREATE: Tool = Tool {
     name: "file_create",
-    description: "Create a new file using an available create_path from file_schemes. Use a folder's create_path for a new file without overwriting existing files, file:// for immutable UTF-8 text up to 2 MB, document:// for editable HTML fragments or data:// for complete JSON. Supply name separately. Read the returned URI with file_read.",
+    description: "Create a new file using an available create_path from file_schemes. Use a folder's create_path for a new file without overwriting existing files, file:// for immutable UTF-8 text or binary content with encoding=base64, document:// for editable HTML fragments or data:// for complete JSON. Supply name separately. Read the returned URI with file_read.",
     default: State::Ask,
     conversation: false,
 };
@@ -1124,7 +1134,12 @@ impl ServiceChange {
                 default: State::Ask,
                 conversation: false,
             },
-            Self::PdfPage => &Tool { name:"image_from_pdf",description:"Render one physical page of an owned file:// PDF to a private PNG. Use destination file:// and a 1-based page. Maximum 64 MB, 144 dpi and 3000 pixels. Never overwrites the original.",default:State::Ask,conversation:false },
+            Self::PdfPage => &Tool {
+                name: "image_from_pdf",
+                description: "Render one physical page of a readable PDF to a private PNG. Use destination file:// and a 1-based page. Rendered at 144 dpi when memory permits. Never overwrites the original.",
+                default: State::Ask,
+                conversation: false,
+            },
             Self::AnalysisStart => &Tool {
                 name:"document_analyze",
                 description: "Analyze a text document:// (optionally specify a revision), a published chat:// PDF, a plain text or PDF document attachment or your own file:// text or PDF in bounded batches. The final synthesis also consumes one call. Poll document_analysis_get for the answer.",
@@ -1146,7 +1161,7 @@ impl ServiceChange {
             Self::Generation(_) => unreachable!("media analysis is not a generation action"),
             Self::GenerateImage => &Tool {
                 name:"image_generate",
-                description:"Generate or edit a private image with your configured model. Use destination file:// and optional readable file:// image attachments. For 4K UHD pass width=3840 and height=2160. Swap them for portrait or set both to 4096 for a square. Native sizes depend on the model. Report the returned URI and actual dimensions. Never present an upscaled image as native 4K.",
+                description:"Generate or edit a private image with your configured model. Use destination file:// and optional readable image attachments. For 4K UHD pass width=3840 and height=2160. Swap them for portrait or set both to 4096 for a square. Native sizes depend on the model. Report the returned URI and actual dimensions. Never present an upscaled image as native 4K.",
                 default: State::Ask,
                 conversation: false,
             },

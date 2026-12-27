@@ -7,14 +7,12 @@ use axum::{extract::DefaultBodyLimit, routing::post};
 use super::*;
 use crate::app::document::live_acl;
 
-const MAX_DOCUMENTS: usize = 5_000;
 // Match the normal /api/ gateway allowance for the full selection and keywords.
-const BODY_LIMIT: usize = 16 * 1024 * 1024;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/documents/library/owners", post(change_owners))
-        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(DefaultBodyLimit::disable())
 }
 
 #[derive(Deserialize)]
@@ -31,8 +29,8 @@ struct Entry {
 
 impl Batch {
     fn checked(self) -> Result<BTreeMap<Uuid, Update>, ApiError> {
-        if !(1..=MAX_DOCUMENTS).contains(&self.documents.len()) {
-            return Err(invalid("Select between one and 5000 documents."));
+        if self.documents.is_empty() {
+            return Err(invalid("Select at least one document."));
         }
         let mut updates = BTreeMap::new();
         for entry in self.documents {

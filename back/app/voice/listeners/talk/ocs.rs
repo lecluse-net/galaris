@@ -4,6 +4,7 @@ use reqwest::Method;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
+use crate::bridge::nextcloud::talk::segment;
 
 mod transport;
 use transport::Ocs;
@@ -39,10 +40,7 @@ fn number(value: &Value) -> Option<u64> {
 }
 
 pub(super) fn token(room: &str) -> bool {
-    (1..=255).contains(&room.len())
-        && room
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    crate::bridge::nextcloud::talk::valid_token(room)
 }
 
 fn audio(room: &Value) -> bool {
@@ -124,7 +122,6 @@ async fn poll(api: &Ocs) -> Result<Vec<Ring>, ()> {
         .ok_or(())?
         .iter()
         .filter(|room| room["hasCall"] == true && audio(room))
-        .take(16)
     {
         if let Ok(ring) = detect(api, room).await {
             rings.push(ring);
@@ -177,9 +174,9 @@ async fn open_until(
             .filter(|s| !s.is_empty() && *s != "0")
             .ok_or(())?
             .to_owned();
-        let data = api.get(&format!("v4/room/{room}")).await?;
+        let data = api.get(&format!("v4/room/{}", segment(room))).await?;
         if data["token"] != room
-            || data["hasCall"] != (direction == Direction::Incoming)
+            || data["hasCall"].as_bool().is_some_and(|active| active != (direction == Direction::Incoming))
             || !audio(&data)
             || !audio(&participant)
         {
@@ -196,7 +193,7 @@ async fn open_until(
             }
         }
         let settings = api
-            .get(&format!("v3/signaling/settings?token={room}"))
+            .get(&format!("v3/signaling/settings?token={}", segment(room)))
             .await?;
         if !settings.is_object() {
             return Err(());
@@ -272,8 +269,8 @@ fn cleanup(api: Ocs, room: String, entered: bool, timeout: Duration) -> tokio::t
 }
 
 async fn outgoing_room(api: &Ocs, room: &str, remote: &str) -> Result<String, ()> {
-    let data = api.get(&format!("v4/room/{room}")).await?;
-    if data["token"] != room || data["hasCall"] != false || !audio(&data) {
+    let data = api.get(&format!("v4/room/{}", segment(room))).await?;
+    if data["token"] != room || data["hasCall"] == true || !audio(&data) {
         return Err(());
     }
     let local = user(&data, &api.login)?;
@@ -282,7 +279,9 @@ async fn outgoing_room(api: &Ocs, room: &str, remote: &str) -> Result<String, ()
 }
 
 async fn attendee(api: &Ocs, room: &str, local: &str, remote: &str) -> Result<u64, ()> {
-    let members = api.get(&format!("v4/room/{room}/participants")).await?;
+    let members = api
+        .get(&format!("v4/room/{}/participants", segment(room)))
+        .await?;
     let other = peer(&members, local)?;
     if actor(other)? != remote {
         return Err(());

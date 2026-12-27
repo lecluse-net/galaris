@@ -44,7 +44,7 @@ pub(super) fn routes_with_sources(app_host: &str, sources: Sources) -> Router<Ap
             "/api/mcp/{agent_code}",
             post(exchange).get(no_stream).delete(no_stream),
         )
-        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(DefaultBodyLimit::disable())
         .layer(Extension(AllowedOrigin(origin)))
         .layer(Extension(sources))
 }
@@ -129,7 +129,7 @@ async fn handle(
 ) -> Result<Response, ApiError> {
     let id = body
         .get("id")
-        .filter(|id| id.is_string() || id.as_i64().is_some());
+        .filter(|id| id.is_string() || id.as_i64().is_some() || id.as_u64().is_some());
     let Some(method) = body
         .get("method")
         .and_then(Value::as_str)
@@ -207,39 +207,26 @@ async fn handle(
             "Unsupported protocol version",
         ));
     }
-    if !accepts(headers, "application/json") || (!modern && !accepts(headers, "text/event-stream"))
-    {
+    let Some(id) = id else {
+        // Stateless notifications have no response entity or side effect.
+        return Ok(if method.starts_with("notifications/") {
+            StatusCode::ACCEPTED.into_response()
+        } else {
+            rpc_error(StatusCode::BAD_REQUEST, None, -32600, "Missing request id")
+        });
+    };
+    // This server emits one result per request. Legacy peers that support
+    // events retain their existing wire format, JSON-only peers can read it
+    // directly. The new protocol has no SSE framing.
+    let as_json = modern || !accepts(headers, "text/event-stream");
+    if as_json && !accepts(headers, "application/json") {
         return Ok(rpc_error(
             StatusCode::NOT_ACCEPTABLE,
-            id,
+            Some(id),
             -32600,
-            if modern {
-                "Accept must allow application/json"
-            } else {
-                "Accept must allow application/json and text/event-stream"
-            },
+            "No supported response media type",
         ));
     }
-    let Some(id) = id else {
-        return Ok(
-            if !modern
-                && matches!(
-                    method,
-                    "notifications/initialized" | "notifications/cancelled"
-                )
-            {
-                StatusCode::ACCEPTED.into_response()
-            } else {
-                rpc_error(
-                    StatusCode::BAD_REQUEST,
-                    None,
-                    -32600,
-                    "Unsupported notification",
-                )
-            },
-        );
-    };
-
     let server = json!({"name": format!("Galaris — Agent {}", principal.agent_id), "version": env!("CARGO_PKG_VERSION")});
     let remote = state
         .encryption
@@ -282,11 +269,11 @@ async fn handle(
         "ping" => json!({}),
         "resources/templates/list" | "tools/list" | "prompts/list" | "resources/list" => {
             if params.get("cursor").is_some() {
-                return Ok(failure(modern, id, -32602, "Invalid cursor"));
+                return Ok(failure(as_json, id, -32602, "Invalid cursor"));
             }
             if let Some(remote) = remote {
                 let result = remote.list(tx).await?;
-                return Ok(success(id, result, modern.then_some(server)));
+                return Ok(success(id, result, modern.then_some(server), as_json));
             }
             match method {
                 "resources/templates/list" => json!({"resourceTemplates":[]}),
@@ -304,22 +291,22 @@ async fn handle(
                 "uri"
             }]
             .as_str() else {
-                return Ok(failure(modern, id, -32602, "Missing capability name"));
+                return Ok(failure(as_json, id, -32602, "Missing capability name"));
             };
             if let Some(remote) = remote {
                 let result = remote.invoke(tx, name, params).await?;
                 if result["_meta"]["galaris.authorization/v1"].is_object() {
                     return Ok(frame(
-                        modern,
+                        as_json,
                         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,"message":result["content"][0]["text"],"data":result["_meta"]}}),
                     ));
                 }
                 if result["isError"] != true {
-                    return Ok(success(id, result, modern.then_some(server)));
+                    return Ok(success(id, result, modern.then_some(server), as_json));
                 }
             }
             return Ok(failure(
-                modern,
+                as_json,
                 id,
                 -32001,
                 "Capability not available for this agent",
@@ -333,11 +320,12 @@ async fn handle(
                     id,
                     tools::tool_error("Tool not available for this agent"),
                     modern.then_some(server),
+                    as_json,
                 ));
             };
             if let Some(remote) = remote {
                 let result = remote.inventory(tx, params, authority).await?;
-                return Ok(success(id, result, modern.then_some(server)));
+                return Ok(success(id, result, modern.then_some(server), as_json));
             }
             let native = tools::list(&mut tx, &principal, None).await?;
             tools::inventory::present(&mut tx, &principal, params, &native, &[]).await?
@@ -349,7 +337,7 @@ async fn handle(
                     .filter(|name| !tools::reserved(name))
             {
                 let result = remote.invoke(tx, name, params).await?;
-                return Ok(success(id, result, modern.then_some(server)));
+                return Ok(success(id, result, modern.then_some(server), as_json));
             }
             match tools::dispatch(
                 &state.pool,
@@ -391,7 +379,7 @@ async fn handle(
                         ),
                     };
                     read.commit().await?;
-                    return Ok(success(id, outcome, modern.then_some(server)));
+                    return Ok(success(id, outcome, modern.then_some(server), as_json));
                 }
                 tools::Dispatch::Attachment(accounts, plan, args, warning) => {
                     tx.commit().await?;
@@ -408,7 +396,7 @@ async fn handle(
                         _ => tools::tool_error("Attachment unavailable."),
                     };
                     read.commit().await?;
-                    return Ok(success(id, result, modern.then_some(server)));
+                    return Ok(success(id, result, modern.then_some(server), as_json));
                 }
                 tools::Dispatch::SearchWeb(pending) => {
                     tx.commit().await?;
@@ -424,7 +412,7 @@ async fn handle(
                     } else {
                         tools::tool_error("Search authorization changed.")
                     };
-                    return Ok(success(id, result, modern.then_some(server)));
+                    return Ok(success(id, result, modern.then_some(server), as_json));
                 }
                 tools::Dispatch::ConsoleStatus(probe) => {
                     let binding = probe.binding;
@@ -442,7 +430,7 @@ async fn handle(
                     } else {
                         tools::tool_error("Console authorization changed.")
                     };
-                    return Ok(success(id, result, modern.then_some(server)));
+                    return Ok(success(id, result, modern.then_some(server), as_json));
                 }
                 tools::Dispatch::Mail(mut plan) => {
                     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
@@ -454,7 +442,7 @@ async fn handle(
                             return Err(ApiError::unauthenticated(headers));
                         }
                         if !same||!Box::pin(plan.claim_submission(&mut grant,key,verified.agent_id)).await?{
-                            return Ok(success(id,tools::tool_error("Mail source or account is unavailable."),modern.then_some(server)));
+                            return Ok(success(id,tools::tool_error("Mail source or account is unavailable."),modern.then_some(server), as_json));
                         }
                         grant.commit().await?;
                     }
@@ -493,7 +481,7 @@ async fn handle(
                     }
                     let outcome = Box::pin(plan.finish(&mut read, key, fresh.agent_id, result)).await?;
                     read.commit().await?;
-                    return Ok(success(id, outcome, modern.then_some(server)));
+                    return Ok(success(id, outcome, modern.then_some(server), as_json));
                 }
                 #[cfg(target_os = "linux")]
                 tools::Dispatch::FileSearch(plan,admission) => {
@@ -510,7 +498,7 @@ async fn handle(
                     }
                     let outcome=Box::pin(plan.finish(&mut read,&fresh,vectors)).await?;
                     read.commit().await?;
-                    return Ok(success(id,outcome,modern.then_some(server)));
+                    return Ok(success(id, outcome, modern.then_some(server), as_json));
                 }
                 #[cfg(target_os="linux")]
                 tools::Dispatch::MediaAnalysis(mut plan) => {
@@ -520,7 +508,7 @@ async fn handle(
                         && !fresh.managed && fresh.task.is_none() && fresh.french==principal.french;
                     let unavailable=||tools::tool_error("Media unavailable or authorization changed.");
                     if Box::pin(plan.decode(&state.shutdown)).await.is_err(){
-                        return Ok(success(id,unavailable(),modern.then_some(server)));
+                        return Ok(success(id,unavailable(),modern.then_some(server), as_json));
                     }
                     while plan.needs_speech(){
                         let (fresh,segment)=authenticate(state,headers,agent_code,false).await?;
@@ -528,7 +516,7 @@ async fn handle(
                         match Box::pin(plan.transcribe_next(segment,state.pool.clone(),state.encryption.as_deref(),state.shutdown.clone())).await{
                             Ok(())=>(),
                             Err(crate::app::harness::contracts::InferenceError::Storage)=>return Err(ApiError::internal()),
-                            Err(_)=>return Ok(success(id,unavailable(),modern.then_some(server))),
+                            Err(_)=>return Ok(success(id,unavailable(),modern.then_some(server), as_json)),
                         }
                     }
                     let (fresh,admission)=authenticate(state,headers,agent_code,false).await?;
@@ -543,10 +531,10 @@ async fn handle(
                     let payload=match result{
                         Ok(value)=>tools::wrap_result(value,false,None),
                         Err(crate::app::harness::contracts::InferenceError::Storage)=>return Err(ApiError::internal()),
-                        Err(_)=>return Ok(success(id,unavailable(),modern.then_some(server))),
+                        Err(_)=>return Ok(success(id,unavailable(),modern.then_some(server), as_json)),
                     };
                     read.commit().await?;
-                    return Ok(success(id,payload,modern.then_some(server)));
+                    return Ok(success(id, payload, modern.then_some(server), as_json));
                 }
                 tools::Dispatch::Voices(plan) => {
                     tx.commit().await?;
@@ -560,7 +548,7 @@ async fn handle(
                     }
                     let outcome = plan.finish(&mut read, &fresh, voices).await?;
                     read.commit().await?;
-                    return Ok(success(id, outcome, modern.then_some(server)));
+                    return Ok(success(id, outcome, modern.then_some(server), as_json));
                 }
                 tools::Dispatch::Search { plan, warning } => {
                     // Release both authorization locks and the pooled connection
@@ -579,7 +567,7 @@ async fn handle(
                         tools::finish_documentation_search(search, &mut read, &fresh, warning)
                             .await?;
                     read.commit().await?;
-                    return Ok(success(id, outcome, modern.then_some(server)));
+                    return Ok(success(id, outcome, modern.then_some(server), as_json));
                 }
             }
         }
@@ -587,12 +575,12 @@ async fn handle(
             return Ok(if modern {
                 rpc_error(StatusCode::NOT_FOUND, Some(id), -32601, "Method not found")
             } else {
-                failure(false, id, -32601, "Method not found")
+                failure(as_json, id, -32601, "Method not found")
             });
         }
     };
     tx.commit().await?;
-    Ok(success(id, result, modern.then_some(server)))
+    Ok(success(id, result, modern.then_some(server), as_json))
 }
 
 fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -613,26 +601,43 @@ fn decode_name(headers: &HeaderMap) -> Option<String> {
 }
 
 fn accepts(headers: &HeaderMap, content_type: &str) -> bool {
+    if !headers.contains_key(header::ACCEPT) {
+        return true;
+    }
+    let group = content_type.split_once('/').unwrap().0;
     headers
         .get_all(header::ACCEPT)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
-        .any(|media| {
+        .filter_map(|media| {
             let mut fields = media.split(';').map(str::trim);
-            fields
-                .next()
-                .is_some_and(|field| field.eq_ignore_ascii_case(content_type))
-                && fields
-                    .filter_map(|field| field.split_once('='))
-                    .all(|(key, value)| {
-                        !key.trim().eq_ignore_ascii_case("q")
-                            || value
-                                .trim()
-                                .parse::<f32>()
-                                .is_ok_and(|weight| weight > 0.0 && weight <= 1.0)
-                    })
+            let name = fields.next()?;
+            let specificity = if name.eq_ignore_ascii_case(content_type) {
+                2
+            } else if name
+                .strip_suffix("/*")
+                .is_some_and(|kind| kind.eq_ignore_ascii_case(group))
+            {
+                1
+            } else if name == "*/*" {
+                0
+            } else {
+                return None;
+            };
+            let allowed = fields
+                .filter_map(|field| field.split_once('='))
+                .all(|(key, value)| {
+                    !key.trim().eq_ignore_ascii_case("q")
+                        || value
+                            .trim()
+                            .parse::<f32>()
+                            .is_ok_and(|weight| weight > 0.0 && weight <= 1.0)
+                });
+            Some((specificity, allowed))
         })
+        .max()
+        .is_some_and(|(_, allowed)| allowed)
 }
 
 fn supported_versions() -> Vec<&'static str> {
@@ -647,24 +652,23 @@ fn rpc_error(status: StatusCode, id: Option<&Value>, code: i32, message: &'stati
         .into_response()
 }
 
-fn success(id: &Value, mut result: Value, modern_server: Option<Value>) -> Response {
-    let modern = modern_server.is_some();
+fn success(id: &Value, mut result: Value, modern_server: Option<Value>, as_json: bool) -> Response {
     if let Some(server) = modern_server {
         result["resultType"] = json!("complete");
         result["_meta"][SERVER_META] = server;
     }
-    frame(modern, json!({"jsonrpc":"2.0","id":id,"result":result}))
+    frame(as_json, json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
-fn failure(modern: bool, id: &Value, code: i32, message: &str) -> Response {
+fn failure(as_json: bool, id: &Value, code: i32, message: &str) -> Response {
     frame(
-        modern,
+        as_json,
         json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}),
     )
 }
-// The legacy stateless transport emits one SSE message per POST. Keep the
+// The legacy event stream emits one SSE message per POST. Keep the
 // application JSON compact so text embedded in a result cannot add events.
-fn frame(modern: bool, value: Value) -> Response {
-    let mut response = if modern {
+fn frame(as_json: bool, value: Value) -> Response {
+    let mut response = if as_json {
         Json(value).into_response()
     } else {
         (

@@ -2,7 +2,11 @@
 -- provider key names only the existing file at this exact message position.
 WITH incoming AS MATERIALIZED (
     SELECT n, (item->>'message')::uuid AS message, (item->>'position')::integer AS position,
-           nullif(item->>'id','') AS external, item->>'name' AS name, item->>'mime' AS mime,
+           -- Preserve the complete descriptor in messenger_messages.attachments.
+           -- Only the catalogue columns have fixed widths. An opaque provider
+           -- ID cannot be shortened without risking a false match.
+           CASE WHEN char_length(item->>'id') <= 512 THEN nullif(item->>'id','') END AS external,
+           left(item->>'name',512) AS name, left(item->>'mime',255) AS mime,
            (item->>'size')::bigint AS size_bytes, item->>'kind' AS kind, item->>'url' AS url,
            gen_random_uuid() AS proposed
     FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS files(item,n)

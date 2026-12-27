@@ -4,7 +4,7 @@ use std::time::Duration;
 use axum::http::HeaderMap;
 use serde_json::json;
 use sqlx::PgPool;
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -35,10 +35,8 @@ pub(crate) async fn serve_weekly_retrospectives(pool: PgPool, shutdown: Cancella
         }
         tokio::select! {
             _ = shutdown.cancelled() => return,
-            result = timeout(period, reconcile(&pool)) => match result {
-                Ok(Ok(())) => {},
-                Ok(Err(_)) => tracing::warn!("Weekly retrospective scan failed"),
-                Err(_) => tracing::warn!("Weekly retrospective scan timed out"),
+            result = reconcile(&pool) => if result.is_err() {
+                tracing::warn!("Weekly retrospective scan failed");
             }
         }
     }

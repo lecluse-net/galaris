@@ -227,24 +227,8 @@ pub(crate) async fn hydrate_traces(
 ) -> Result<std::collections::HashMap<Uuid, Value>, sqlx::Error> {
     let rows = trace_references(db, calls).await?;
     let mut output = std::collections::HashMap::new();
-    let mut remaining = 128_usize * 1024 * 1024;
     for (id, row) in rows {
         let trace = detail(row, calls.len() == 1).await?;
-        let text = ["prompt", "system_prompt", "response_text"]
-            .iter()
-            .filter_map(|&key| trace[key].as_str())
-            .map(str::len)
-            .sum::<usize>();
-        let history = trace["request_messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|message| message["content"].as_str())
-            .map(str::len)
-            .sum::<usize>();
-        remaining = remaining
-            .checked_sub(text + history)
-            .ok_or_else(|| sqlx::Error::Protocol("Call page exceeds the content limit".into()))?;
         output.insert(id, trace);
     }
     Ok(output)
@@ -271,17 +255,6 @@ impl Trace {
             return Err(unavailable());
         }
         Ok(alternate)
-    }
-
-    pub(crate) async fn prompt_bytes(&self) -> Result<u64, sqlx::Error> {
-        let alternate = self.alternate()?;
-        files::trace_size(
-            self.run,
-            alternate.is_none().then_some(&self.input),
-            &[alternate, self.request.get("system_ref")],
-        )
-        .await
-        .map_err(|_| unavailable())
     }
 
     async fn input(&self) -> Result<Value, sqlx::Error> {
@@ -319,12 +292,6 @@ impl Trace {
             return Err(unavailable());
         }
         Ok(())
-    }
-
-    pub(crate) async fn result_bytes(&self) -> Result<u64, sqlx::Error> {
-        self.verify_result()?;
-        let content = self.terminal.as_ref().and_then(|r| r.get("content_ref"));
-        files::trace_size(self.run, None, &[content]).await.map_err(|_| unavailable())
     }
 
     pub(crate) async fn result(mut self) -> Result<Option<Value>, sqlx::Error> {

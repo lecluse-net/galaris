@@ -3,12 +3,10 @@ use super::super::file_locator::{decode, Entry};
 use reqwest::{Client, Method, StatusCode, redirect::Policy};
 use roxmltree::{Document, Node, ParsingOptions};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
 use url::Url;
 
 mod mutation;
 const BODY: &str = r#"<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getetag/><d:getlastmodified/><d:getcontenttype/></d:prop></d:propfind>"#;
-const LIMIT: usize = 8 * 1024 * 1024;
 
 pub(crate) struct WebDav {
     client: Client,
@@ -30,7 +28,6 @@ fn validate(request: &Url, xml: &[u8]) -> Option<Descriptor> {
     let doc = Document::parse_with_options(
         std::str::from_utf8(xml).ok()?,
         ParsingOptions {
-            nodes_limit: 100_000,
             allow_dtd: false,
             ..Default::default()
         },
@@ -114,8 +111,6 @@ impl WebDav {
         }
         let client = Client::builder()
             .redirect(Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(60))
             .build()
             .ok()?;
         Some(Self {
@@ -133,7 +128,7 @@ impl WebDav {
     }
 
     async fn properties(&self, encoded: &str, depth: &str) -> Result<(Url, Vec<u8>), StatusCode> {
-        if encoded.len() > 4096 || encoded.contains(['?', '#']) {
+        if encoded.contains(['?', '#']) {
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
         let path = decode(encoded).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
@@ -165,9 +160,7 @@ impl WebDav {
         ) {
             return Err(StatusCode::NOT_FOUND);
         }
-        if response.status() != StatusCode::MULTI_STATUS
-            || response.content_length().is_some_and(|n| n > LIMIT as u64)
-        {
+        if response.status() != StatusCode::MULTI_STATUS {
             return Err(StatusCode::BAD_GATEWAY);
         }
         let mut xml = Vec::new();
@@ -176,9 +169,8 @@ impl WebDav {
             .await
             .map_err(|_| StatusCode::BAD_GATEWAY)?
         {
-            if chunk.len() > LIMIT - xml.len() {
-                return Err(StatusCode::BAD_GATEWAY);
-            }
+            xml.try_reserve(chunk.len())
+                .map_err(|_| StatusCode::INSUFFICIENT_STORAGE)?;
             xml.extend_from_slice(&chunk);
         }
         Ok((url, xml))
@@ -222,17 +214,10 @@ impl WebDav {
     }
 
     pub(crate) async fn checksum(&self, encoded: &str) -> Option<String> {
-        // Same ceiling as the historical versioned download. Stream directly
-        // into the digest and discard all bytes on any change of revision.
-        const MAX_BYTES: u64 = 512 * 1024 * 1024;
+        // Hash every byte without holding the resource in memory.
         let mut response = self.open(encoded).await?;
-        if response.content_length().is_some_and(|n| n > MAX_BYTES) {
-            return None;
-        }
-        let mut left = MAX_BYTES;
         let mut hash = Sha256::new();
         while let Some(chunk) = response.chunk().await.ok()? {
-            left = left.checked_sub(chunk.len() as u64)?;
             hash.update(chunk);
         }
         Some(format!("{:x}", hash.finalize()))
@@ -252,7 +237,6 @@ fn entries(root: &Url, url: &Url, xml: &[u8], list: bool) -> Option<Vec<Entry>> 
     let doc = Document::parse_with_options(
         std::str::from_utf8(xml).ok()?,
         ParsingOptions {
-            nodes_limit: 100_000,
             allow_dtd: false,
             ..Default::default()
         },

@@ -608,8 +608,7 @@ impl Recipient {
         metadata["idempotency_key"] = json!(locator);
         sqlx::query("INSERT INTO public.messenger_interactions(id,reference,kind,agent_id,connection_id,service_id,room_id,user_id,
       title,body,options,free_text,metadata,prompt_message_id,expires_at)
-      VALUES($1,$2,$12,$3,$4,$5,$6,$7,$8,$9,$13,$14,$10,$11,CASE WHEN $14 OR $12='process_human_activity' THEN clock_timestamp()+interval '3650 days'
-        WHEN $12='remembered_permission' THEN clock_timestamp()+interval '7 days' ELSE NULL END)")
+      VALUES($1,$2,$12,$3,$4,$5,$6,$7,$8,$9,$13,$14,$10,$11,NULL)")
     .bind(id).bind(reference).bind(self.agent).bind(confirmed.connection).bind(confirmed.service).bind(room.to_string()).bind(confirmed.external)
     .bind(title).bind(body).bind(metadata).bind(message.to_string()).bind(kind).bind(options).bind(!choice).execute(&mut **tx).await.map_err(db)?;
         super::notify_message(tx, room, message, true)

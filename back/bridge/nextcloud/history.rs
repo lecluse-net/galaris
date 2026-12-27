@@ -57,17 +57,16 @@ pub(super) fn message(raw: &Value) -> Option<Message> {
     let sender = field(&raw["actorId"]);
     let mut text = field(&raw["message"]);
     if id.is_empty()
-        || sender == "sample"
         || raw["actorType"] == "bots"
         || raw["messageType"] == "system"
         || !field(&raw["systemMessage"]).is_empty()
         || raw["systemMessage"] == true
-        || text.trim_start().starts_with("## ")
     {
         return None;
     }
     let mut files = Vec::new();
     if let Some(params) = raw["messageParameters"].as_object() {
+        let mut labels = std::collections::BTreeMap::new();
         for (key, param) in params {
             let mut label = field(&param["name"]);
             if label.is_empty() {
@@ -79,31 +78,45 @@ pub(super) fn message(raw: &Value) -> Option<Message> {
             if field(&param["type"]).starts_with("user") || key.contains("mention") {
                 label.insert(0, '@')
             }
-            let token = format!("{{{key}}}");
-            let count = text.matches(&token).count();
-            if text.len() + count.saturating_mul(label.len().saturating_sub(token.len()))
-                > 16 * 1024 * 1024
-            {
-                return None;
-            }
-            if count != 0 {
-                text = text.replace(&token, &label)
-            }
-            if param["type"] == "file" && files.len() < 20 {
-                let mime = field(&param["mimetype"])
-                    .chars()
-                    .take(255)
-                    .collect::<String>();
+            labels.insert(key.as_str(), label);
+            if param["type"] == "file" {
+                let mime = field(&param["mimetype"]);
                 let path = field(&param["path"]);
                 files.push(File {
-                    id: field(&param["id"]).chars().take(512).collect(),
-                    name: field(&param["name"]).chars().take(512).collect(),
+                    // Never bind a long ID to another file by truncating it.
+                    id: field(&param["id"]),
+                    name: field(&param["name"]),
                     kind: kind(&mime),
                     mime,
-                    url: (!path.is_empty()).then(|| path.chars().take(2000).collect()),
+                    url: (!path.is_empty()).then_some(path),
                     size: field(&param["size"]).parse().ok().filter(|n| *n >= 0),
                 });
             }
+        }
+        // Substitute only tokens that occur in the original message. A name
+        // may itself contain braces and must not trigger recursive expansion.
+        static TOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\{([^{}]+)\}").expect("Talk placeholder regex")
+        });
+        let mut cursor = 0;
+        let mut rendered = String::new();
+        for found in TOKEN.captures_iter(&text) {
+            let Some(label) = labels.get(&found[1]) else {
+                continue;
+            };
+            let span = found.get(0)?;
+            let prefix = &text[cursor..span.start()];
+            rendered
+                .try_reserve(prefix.len().checked_add(label.len())?)
+                .ok()?;
+            rendered.push_str(prefix);
+            rendered.push_str(label);
+            cursor = span.end();
+        }
+        if cursor != 0 {
+            rendered.try_reserve(text.len() - cursor).ok()?;
+            rendered.push_str(&text[cursor..]);
+            text = rendered;
         }
     }
     if text.is_empty() && files.is_empty() {
@@ -125,7 +138,7 @@ pub(crate) async fn fetch(
     limit: i64,
     cursor: Option<&str>,
 ) -> Option<(Vec<Message>, Option<String>)> {
-    if !(1..=500).contains(&limit) || token.is_empty() || matches!(token, "." | "..") {
+    if limit <= 0 || token.is_empty() || matches!(token, "." | "..") {
         return None;
     }
     let mut url = url::Url::parse(&format!(
@@ -180,11 +193,8 @@ pub(crate) async fn fetch(
             return None;
         }
         let batch = ocs["data"].as_array()?;
-        if batch.len() > requested {
-            return None;
-        }
         messages.extend(batch.iter().filter_map(message));
-        left -= batch.len();
+        left = left.saturating_sub(batch.len());
         if batch.len() < requested || returned == 0 || returned == next {
             next = 0;
             break;
@@ -207,12 +217,33 @@ fn talk_history_renders_mentions_and_references_without_downloading() {
     assert_eq!(row.files[0].kind, "document");
     assert_eq!(row.files[0].size, Some(40));
     assert_eq!(row.files[0].url.as_deref(), Some("folder/example.pdf"));
+    let heading = json!({"id":5,"actorId":"sample","message":"## {a}","messageParameters":{
+        "a":{"name":"{b}"},"b":{"name":"not substituted"}
+    }});
+    assert_eq!(message(&heading).unwrap().text, "## {b}");
+    let mut params = serde_json::Map::new();
+    for i in 0..21 {
+        params.insert(
+            i.to_string(),
+            json!({"type":"file","name":"x".repeat(513),"id":i,"mimetype":"m".repeat(256),
+            "path":format!("Talk/{}/x", "a".repeat(2001))}),
+        );
+    }
+    params.insert("long".into(), json!({"name":"y".repeat(1024)}));
+    let large = message(
+        &json!({"id":6,"actorId":"person","message":"{long}".repeat(16_385),
+        "messageParameters":params}),
+    )
+    .unwrap();
+    assert_eq!(large.text.len(), 16_385 * 1024);
+    assert_eq!(large.files.len(), 21);
+    assert_eq!(large.files[20].name.len(), 513);
+    assert_eq!(large.files[20].mime.len(), 256);
+    assert!(large.files[20].url.as_ref().unwrap().ends_with("/x"));
     for (field, value) in [
         ("actorType", "bots"),
         ("messageType", "system"),
         ("systemMessage", "joined"),
-        ("actorId", "sample"),
-        ("message", " ## Welcome"),
     ] {
         raw[field] = json!(value);
         assert!(message(&raw).is_none());

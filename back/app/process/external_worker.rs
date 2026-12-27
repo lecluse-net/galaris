@@ -22,7 +22,11 @@ pub(super) const SCOPE: &str = "
     AND (coalesce(r.launch_snapshot->>'goal_cycle','false')='false'
       OR (r.launch_snapshot->'goal_cycle'='true'::jsonb AND r.launch_snapshot->>'goal_dispatch_runtime'='rust'
           AND starts_with(r.idempotency_key,'goal-cycle:')))
-    AND coalesce(r.launch_snapshot->>'calendar_trigger','false')='false'";
+    AND (coalesce(r.launch_snapshot->>'calendar_trigger','false')='false'
+      OR (r.launch_snapshot->'calendar_trigger'='true'::jsonb
+          AND r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
+          AND coalesce(r.launch_snapshot->>'goal_cycle','false')='false'
+          AND r.idempotency_key='calendar-trigger:' || (r.launch_snapshot->>'calendar_trigger_id')))";
 
 // The lease lasts at least 30 seconds, or twice the configured start timeout.
 // Parameter $1 is the engine start timeout, in seconds.

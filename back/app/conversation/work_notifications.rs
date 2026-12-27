@@ -5,7 +5,6 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{Acquire, FromRow, PgPool, Postgres, Transaction};
-use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -26,13 +25,13 @@ type Cursor = (DateTime<Utc>, Uuid);
 
 pub(crate) const ACTION_PREFIX: &str = "direct-submit:";
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
-const PUBLISH_TIMEOUT: Duration = Duration::from_secs(2);
 const PAGE_SIZE: i64 = 16;
 
 #[derive(FromRow)]
 struct Pending {
     id: Uuid,
     created_at: DateTime<Utc>,
+    room_id: Uuid,
 }
 
 /// Recover pending delivery from the Work and Conversation journals after any
@@ -63,7 +62,7 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
                 continue;
             }
         };
-        if !pending.is_empty() { tick.retry(); }
+        if !pending.is_empty() || cursor.is_some() { tick.retry(); }
         // A denied link remains available when its authority returns. Page
         // past it so an inaccessible room never delays unrelated delivery.
         cursor = if pending.len() == PAGE_SIZE as usize {
@@ -75,15 +74,12 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
             let result = tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => return,
-                result = timeout(PUBLISH_TIMEOUT, publish_one(&pool, link.id)) => result,
+                result = publish_one(&pool, &link) => result,
             };
             match result {
-                Ok(Ok(())) | Ok(Err(InferenceError::Forbidden)) => {}
-                Ok(Err(error)) => {
+                Ok(()) | Err(InferenceError::Forbidden) => {}
+                Err(error) => {
                     tracing::warn!(link_id = %link.id, %error, "Chat Work notification awaits reconciliation");
-                }
-                Err(_) => {
-                    tracing::debug!(link_id = %link.id, "Chat Work notification lock did not become available");
                 }
             }
         }
@@ -92,7 +88,8 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
 
 async fn pending_after(pool: &PgPool, cursor: Option<Cursor>) -> Result<Vec<Pending>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT link.id,link.created_at FROM public.conversation_work_links link
+        "SELECT link.id,link.created_at,r.room_id FROM public.conversation_work_links link
+         JOIN public.conversation_rounds r ON r.id=link.round_id AND r.room_id IS NOT NULL
          JOIN public.work work ON work.id=link.work_id
          JOIN public.work_attempts attempt ON attempt.work_id=work.id
               AND attempt.attempt_number=work.attempt_count
@@ -130,9 +127,13 @@ async fn pending_after(pool: &PgPool, cursor: Option<Cursor>) -> Result<Vec<Pend
     .await
 }
 
-async fn publish_one(pool: &PgPool, id: Uuid) -> Result<(), InferenceError> {
+async fn publish_one(pool: &PgPool, link: &Pending) -> Result<(), InferenceError> {
     let mut db = pool.begin().await.map_err(storage)?;
-    publish_terminal_work_in(&mut db, id).await?;
+    if crate::app::messenger::native_reply::try_notification_room(&mut db, link.room_id)
+        .await.map_err(storage)?
+    {
+        publish_terminal_work_in(&mut db, link.id).await?;
+    }
     db.commit().await.map_err(storage)
 }
 

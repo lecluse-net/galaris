@@ -73,9 +73,8 @@ fn output(
         activity["outputs"].as_array().ok_or(DENIED)?
     };
     let variables = graph["variables"].as_array();
-    let partial = !question && meta["partial"] == true && meta["native_human"] == true;
+    let partial = !question && meta["partial"] == true;
     if names.len() != declarations.len()
-        || names.len() > 200
         || (!partial && names.len() != raw.len())
         || raw
             .keys()
@@ -168,7 +167,6 @@ pub(crate) async fn evaluate(
     if args
         .keys()
         .any(|k| !matches!(k.as_str(), "reference" | "output" | "typed_values"))
-        || serde_json::to_vec(args).map_err(|_| INVALID)?.len() > 65536
     {
         return Err(INVALID);
     }
@@ -179,7 +177,7 @@ pub(crate) async fn evaluate(
         .trim()
         .trim_start_matches('#')
         .to_ascii_uppercase();
-    if reference.is_empty() || reference.len() > 12 || reference.contains('\0') {
+    if reference.is_empty() || reference.contains('\0') {
         return Err(INVALID);
     }
     let request = participant.request(tx, &reference, round).await?;
@@ -194,7 +192,8 @@ pub(crate) async fn evaluate(
         // retain their own paths. No assessment may write a result.
         return Ok(Value::Null);
     }
-    if meta["decision"] == true || (meta["partial"] == true && meta["native_human"] != true) {
+    // Binary decisions belong to the authenticated participant's buttons.
+    if meta["decision"] == true {
         return Err(DENIED);
     }
     let parse = |k: &str| {
@@ -215,8 +214,8 @@ pub(crate) async fn evaluate(
             std::borrow::Cow::Borrowed(query)
         }
     };
-    let (graph,previous):(Value,Value)=sqlx::query_as(&state_query("SELECT launch_snapshot#>'{definition,graph}',
- CASE WHEN $3 THEN data ELSE '{}'::jsonb END FROM public.process_runs
+    let (graph,previous,launcher):(Value,Value,i32)=sqlx::query_as(&state_query("SELECT launch_snapshot#>'{definition,graph}',
+ CASE WHEN $3 THEN data ELSE '{}'::jsonb END, launcher_agent_id FROM public.process_runs
  WHERE id=$1 AND engine_code='galaris' AND deleted_at IS NULL AND launch_snapshot#>'{definition,graph}' IS NOT NULL
  AND ($2 OR (status IN ('waiting','running','queued') AND coalesce(engine_metadata#>>'{native,cancel_requested}','false')='false'))"))
  .bind(run).bind(request.status=="RESOLVED").bind(meta["partial"]==true)
@@ -224,14 +223,17 @@ pub(crate) async fn evaluate(
     if !meta["question_id"].is_null() {
         let qid = parse("question_id")?;
         let (work,node,key,current,agent,node_status,attempt_status):(Uuid,Uuid,String,Value,i32,String,String)=sqlx::query_as(
-        &state_query("SELECT a.work_id,n.id,n.node_key,n.context->'activity_question',w.agent_id,n.status,a.status FROM public.process_node_attempts a
+        &state_query("SELECT a.work_id,n.id,n.node_key,
+        CASE WHEN n.context#>'{activity_question,id}'=to_jsonb($4::uuid) THEN n.context->'activity_question'
+             ELSE (SELECT answer FROM jsonb_array_elements(n.context->'activity_questions') answer
+                   WHERE answer->'id'=to_jsonb($4::uuid) AND answer->>'status'='answered') END,w.agent_id,n.status,a.status FROM public.process_node_attempts a
         JOIN public.process_node_runs n ON n.id=a.node_run_id JOIN public.work w ON w.id=a.work_id
         WHERE a.id=$1 AND n.run_id=$2 AND n.context->'human_user_id'=to_jsonb($3::integer)
         AND n.context->'native_work'=to_jsonb(w.id) AND w.data->'native_process_activity'='true' AND w.requester_user_id=$3
-        AND w.data#>'{input_request,key}'=to_jsonb($4::uuid) AND n.context#>'{activity_question,id}'=to_jsonb($4::uuid)
+        AND ($5 OR (w.data#>'{input_request,key}'=to_jsonb($4::uuid) AND n.context#>'{activity_question,id}'=to_jsonb($4::uuid)))
         AND w.data->>'process_run_id'=n.run_id::text AND w.data->>'process_node_run_id'=n.id::text
         AND w.deleted_at IS NULL AND NOT w.cancel_requested"))
-        .bind(id).bind(run).bind(participant.user).bind(qid).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+        .bind(id).bind(run).bind(participant.user).bind(qid).bind(request.status=="RESOLVED").fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         if current["user_id"] != participant.user
             || current["outputs"] != meta["outputs"]
             || super::activity::owner(tx, agent).await? != participant.user
@@ -297,18 +299,34 @@ pub(crate) async fn evaluate(
     } else {
         Ok(Vec::new())
     };
+    if applied || matches!(mode, Mode::VerifyRejection(_)) {
+        let docs = meta["outputs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|field| field["type"] == "Document")
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut selected = data.as_object().cloned().ok_or(INVALID)?;
+        for name in retained.as_ref().into_iter().flatten() {
+            if let Some(value) = previous.get(name) {
+                selected.insert(name.clone(), value.clone());
+            }
+        }
+        if !super::super::run_inputs::verify_resources(tx, run, launcher, &docs, &selected)
+            .await
+            .map_err(storage)?
+        {
+            return Err(INVALID);
+        }
+    }
     if matches!(mode, Mode::VerifyRejection(_)) {
         retained?;
         return Err(DENIED);
     }
     if applied {
         if meta["native_human"] == true {
-            let agent =
-                sqlx::query_scalar("SELECT launcher_agent_id FROM public.process_runs WHERE id=$1")
-                    .bind(run)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(storage)?;
+            let agent = launcher;
             participant.verify_recipient(tx, agent).await?;
             if !super::super::human_requests::current(tx, id, agent, participant.user, false)
                 .await

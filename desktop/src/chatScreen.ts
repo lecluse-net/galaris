@@ -12,6 +12,23 @@ const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const jwt = /^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/
 const idleMs = 5 * 60_000
 
+function registrationDelay(): number {
+  const raw = process.env.REMOTE_CONTROL_TIMEOUT_SECONDS?.trim()
+  const seconds = raw && /^\+?\d+$/.test(raw) ? Number(raw) : NaN
+  return seconds <= 0xffffffff ? seconds * 1000 : 1800
+}
+
+function abortAt(controller: AbortController, deadline: number): () => void {
+  let timer: NodeJS.Timeout | undefined
+  const expire = () => {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) controller.abort()
+    else timer = setTimeout(expire, Math.min(remaining, 0x7fffffff))
+  }
+  expire()
+  return () => clearTimeout(timer)
+}
+
 interface TabLink {
   control?: { room: string; grant: AbortController }
   observation?: Observation
@@ -33,7 +50,7 @@ function readRequest(value: unknown): ScreenRequest | null {
   if (typeof data.id !== 'string' || !uuidPattern.test(data.id) || typeof data.agent !== 'string'
     || typeof data.reason !== 'string' || typeof data.expires_at !== 'string') return null
   const expires = Date.parse(data.expires_at)
-  if (!Number.isFinite(expires) || expires <= Date.now() || expires > Date.now() + 60_000) return null
+  if (!Number.isFinite(expires) || expires <= Date.now()) return null
   return { id: data.id, agent: data.agent.slice(0, 255), reason: data.reason.slice(0, 400), expires_at: data.expires_at }
 }
 
@@ -57,7 +74,7 @@ export class ChatScreenChannel {
         && contents && !contents.isDestroyed() && details.frame === contents.mainFrame
         && sameOrigin(contents.getURL(), origin) && isActive(contents)) {
         const auth = Object.entries(headers).find(([name]) => name.toLowerCase() === 'authorization')?.[1]
-        if (auth && auth.length <= 4096 && jwt.test(auth)) {
+        if (auth && jwt.test(auth)) {
           const live = () => !contents.isDestroyed() && sameOrigin(contents.getURL(), origin) && isActive(contents)
           const control = this.tabs.get(contents.id)?.control
           if (control && !new URL(details.url).pathname.startsWith('/api/chat/rooms/' + control.room + '/')) {
@@ -116,13 +133,16 @@ export class ChatScreenChannel {
         return active() ? image ?? null : null
       })
     } else {
-      link.ready = this.fetch(link, '/poll?initialize=true', 'POST',
-        AbortSignal.any([link.abort.signal, AbortSignal.timeout(1800)])).then(async response => {
+      // Registration delays the outgoing Chat request. A stalled server must
+      // leave it free to continue without attaching a screen key.
+      const delay = registrationDelay()
+      const clearRegistration = delay ? abortAt(link.abort, Date.now() + delay) : undefined
+      link.ready = this.fetch(link, '/poll?initialize=true', 'POST', link.abort.signal).then(async response => {
         await response.body?.cancel()
         if (!response.ok || link.abort.signal.aborted) return false
         void this.poll(id, link)
         return true
-      }).catch(() => false)
+      }).catch(() => false).finally(clearRegistration)
     }
     if (await link.ready) return active() && !link.abort.signal.aborted ? link.key : null
     if (this.tabs.get(id) === link) this.close(id)
@@ -183,8 +203,7 @@ export class ChatScreenChannel {
       while (!signal.aborted && Date.now() < link.expires) {
         const prompt = link.prompt
         const path = prompt ? '/poll?active=' + prompt.id : '/poll'
-        const response = await this.fetch(link, path, 'POST',
-          AbortSignal.any([signal, AbortSignal.timeout(12_000)]))
+        const response = await this.fetch(link, path, 'POST', signal)
         if (response.status === 410 && prompt) {
           await response.body?.cancel()
           prompt.abort.abort()
@@ -208,17 +227,18 @@ export class ChatScreenChannel {
 
   private async answer(link: TabLink, request: ScreenRequest): Promise<void> {
     const cancelled = new AbortController()
-    const signal = AbortSignal.any([link.abort.signal, cancelled.signal,
-      AbortSignal.timeout(Math.max(1, Date.parse(request.expires_at) - Date.now()))])
+    const signal = AbortSignal.any([link.abort.signal, cancelled.signal])
+    const clearExpiry = abortAt(cancelled, Date.parse(request.expires_at))
     const canPrompt = !link.control && link.active() && !link.prompt && !signal.aborted
     if (canPrompt) link.prompt = { id: request.id, abort: cancelled }
     try {
       const image = canPrompt ? await this.show(request, signal) : null
       if (signal.aborted) return
       const response = await this.fetch(link, '/' + request.id + '/complete', 'POST',
-        AbortSignal.any([signal, AbortSignal.timeout(5000)]), link.active() ? image : null)
+        signal, link.active() ? image : null)
       await response.body?.cancel()
     } finally {
+      clearExpiry()
       if (link.prompt?.abort === cancelled) link.prompt = undefined
     }
   }

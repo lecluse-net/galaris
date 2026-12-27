@@ -1222,6 +1222,7 @@
           "back/app/conversation/execution.rs",
           "back/app/conversation/execution/external_text/binding.rs",
           "back/app/conversation/external_text_admission.rs",
+          "back/app/conversation/process_notifications.rs",
           "back/app/conversation/resources.rs",
           "back/app/conversation/work_notifications.rs"
         ],
@@ -2495,6 +2496,13 @@
         ],
         "source": "app.harnesses",
         "target": "core.events"
+      },
+      {
+        "files": [
+          "back/app/harnesses/endpoints.rs"
+        ],
+        "source": "app.harnesses",
+        "target": "core.http"
       },
       {
         "files": [
@@ -5784,7 +5792,8 @@
       {
         "files": [
           "back/app/voice/history/export.rs",
-          "back/app/voice/listeners.rs"
+          "back/app/voice/listeners.rs",
+          "back/app/voice/listeners/talk/ocs/transport.rs"
         ],
         "source": "app.voice",
         "target": "core.http"
@@ -5796,6 +5805,15 @@
         ],
         "source": "app.voice",
         "target": "core.params"
+      },
+      {
+        "files": [
+          "back/app/voice/listeners/session.rs",
+          "back/app/voice/listeners/talk/hpb.rs",
+          "back/app/voice/ownership.rs"
+        ],
+        "source": "app.voice",
+        "target": "core.settings"
       },
       {
         "files": [
@@ -6287,6 +6305,13 @@
       },
       {
         "files": [
+          "back/bridge/elevenlabs/realtime.rs"
+        ],
+        "source": "bridge.elevenlabs",
+        "target": "core.settings"
+      },
+      {
+        "files": [
           "back/bridge/fireworks/native_image.rs"
         ],
         "source": "bridge.fireworks",
@@ -6334,6 +6359,13 @@
         ],
         "source": "bridge.huggingface",
         "target": "app.llm"
+      },
+      {
+        "files": [
+          "back/bridge/huggingface/audio.rs"
+        ],
+        "source": "bridge.huggingface",
+        "target": "core.http"
       },
       {
         "files": [
@@ -6572,6 +6604,13 @@
       },
       {
         "files": [
+          "back/bridge/models_dev/catalog.rs"
+        ],
+        "source": "bridge.models_dev",
+        "target": "core.settings"
+      },
+      {
+        "files": [
           "back/bridge/n8n/configuration.rs"
         ],
         "source": "bridge.n8n",
@@ -6749,6 +6788,13 @@
       },
       {
         "files": [
+          "back/bridge/openai/realtime.rs"
+        ],
+        "source": "bridge.openai",
+        "target": "core.settings"
+      },
+      {
+        "files": [
           "back/bridge/openai/codex/catalog/device.rs",
           "back/bridge/openai/codex/oauth.rs"
         ],
@@ -6783,6 +6829,13 @@
         ],
         "source": "bridge.openrouter",
         "target": "app.multimedia"
+      },
+      {
+        "files": [
+          "back/bridge/openrouter/native_image/capabilities.rs"
+        ],
+        "source": "bridge.openrouter",
+        "target": "core.http"
       },
       {
         "files": [
@@ -19529,7 +19582,7 @@
         "declared_path": "/{*path}",
         "file": "back/app/llm/provider_resources.rs",
         "handler": "catalog",
-        "line": 931,
+        "line": 937,
         "method": "GET",
         "module": "app.llm"
       },
@@ -19537,7 +19590,7 @@
         "declared_path": "/compatibility/v1/models",
         "file": "back/app/llm/provider_resources.rs",
         "handler": "catalog",
-        "line": 999,
+        "line": 1005,
         "method": "GET",
         "module": "app.llm"
       },

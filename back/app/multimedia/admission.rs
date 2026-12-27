@@ -111,12 +111,12 @@ pub(super) async fn admit_in(
         .strip_prefix("multimedia.")
         .ok_or(RunError::InvalidCheckpoint)?;
     if caller.agent_id <= 0
-        || !valid_text(caller.runtime, 50)
-        || !valid_text(&intent.destination, 2048)
+        || !valid_text(caller.runtime)
+        || !valid_text(&intent.destination)
         || intent
             .invocation_key
             .as_deref()
-            .is_some_and(|key| !valid_text(key, 255))
+            .is_some_and(|key| !valid_text(key))
     {
         return Err(RunError::InvalidCheckpoint);
     }
@@ -140,7 +140,7 @@ pub(super) async fn admit_in(
     let key = intent
         .invocation_key
         .as_ref()
-        .map(|key| format!("{operation}:{key}"));
+        .map(|key| invocation_identity(operation, key));
 
     if let Some(key) = key.as_deref()
         && let Some((id, previous)) = store::lock_invocation(tx, caller.agent_id, key).await?
@@ -179,7 +179,7 @@ pub(super) async fn admit_in(
     }
     intent.request.model = selected.binding.model;
     let destination = runtime.prepare_destination(tx, caller, &intent.destination).await?;
-    if !valid_text(&destination, 2048) {
+    if !valid_text(&destination) {
         return Err(RunError::InvalidCheckpoint);
     }
     if destination == "file://" {
@@ -273,10 +273,22 @@ pub(crate) async fn visible_lookup_in(
     }
 }
 
-fn valid_text(value: &str, limit: usize) -> bool {
-    !value.trim().is_empty()
-        && value.chars().count() <= limit
-        && !value.chars().any(char::is_control)
+fn valid_text(value: &str) -> bool {
+    !value.trim().is_empty() && !value.contains('\0')
+}
+
+// Preserve previously issued identities. Keys that cannot fit varchar(320)
+// use a namespace distinct from every operation name.
+fn invocation_identity(operation: &str, key: &str) -> String {
+    let identity = format!("{operation}:{key}");
+    if identity.chars().count() <= 320 {
+        identity
+    } else {
+        format!(
+            "digest/v1:{}",
+            hex::encode(Sha256::digest(identity.as_bytes()))
+        )
+    }
 }
 
 fn legacy_fingerprint(value: &Value) -> String {
@@ -358,9 +370,22 @@ pub(crate) async fn inspect_generation(
         RunError::Unauthorized => Error::Forbidden,
         _ => Error::Storage,
     })?;
-    let result = serde_json::to_string(&view).map_err(|_| Error::Storage)?;
-    if result.len() > 1_000_000 {
-        return Err(Error::Forbidden);
-    }
-    Ok(result)
+    serde_json::to_string(&view).map_err(|_| Error::Storage)
+}
+
+#[test]
+fn invocation_identity_preserves_existing_keys_and_distinguishes_long_unicode_keys() {
+    assert_eq!(
+        invocation_identity("sound_generate", "same"),
+        "sound_generate:same"
+    );
+    let key = "語".repeat(321);
+    let first = invocation_identity("sound_generate", &key);
+    assert!(first.chars().count() <= 320);
+    assert_eq!(first, invocation_identity("sound_generate", &key));
+    assert_ne!(first, invocation_identity("music_generate", &key));
+    assert_ne!(
+        first,
+        invocation_identity("sound_generate", &format!("{key}a"))
+    );
 }

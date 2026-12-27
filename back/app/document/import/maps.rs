@@ -6,7 +6,7 @@ use serde_json::json;
 use std::collections::HashSet;
 
 fn bad() -> ApiError {
-    invalid("Invalid or oversized mind map.")
+    invalid("Invalid mind map.")
 }
 
 #[derive(Default)]
@@ -24,11 +24,7 @@ impl Tree {
         note: &str,
         link: &str,
     ) -> Result<String, ApiError> {
-        if self.nodes.len() >= 2000 {
-            return Err(bad());
-        }
         let id = if key.is_empty()
-            || key.len() > 80
             || !key
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
@@ -48,11 +44,10 @@ impl Tree {
         &mut self,
         node: Node<'_, '_>,
         parent: Option<&str>,
-        depth: usize,
     ) -> Result<(), ApiError> {
-        if depth > 48 {
-            return Err(bad());
-        }
+        let mut pending = vec![(node, parent.map(str::to_owned))];
+        while let Some((node, parent)) = pending.pop() {
+        let parent = parent.as_deref();
         let id = if node.has_tag_name("node") {
             let rich = |kind: &str| -> Result<String, ApiError> {
                 let mut out = String::new();
@@ -60,7 +55,7 @@ impl Tree {
                     .children()
                     .find(|n| n.has_tag_name("richcontent") && n.attribute("TYPE") == Some(kind))
                 {
-                    rich_text(content, &mut out, 0)?;
+                    rich_text(content, &mut out);
                 }
                 Ok(out.trim().to_owned())
             };
@@ -97,56 +92,86 @@ impl Tree {
                 link,
             )?
         };
-        for child in node
-            .children()
-            .filter(|n| n.has_tag_name(node.tag_name().name()))
-        {
-            self.xml(child, Some(&id), depth + 1)?;
+        pending.extend(node.children().rev()
+            .filter(|child| child.has_tag_name(node.tag_name().name()))
+            .map(|child| (child, Some(id.clone()))));
         }
         Ok(())
     }
 
-    fn topic(&mut self, node: &Value, parent: Option<&str>, depth: usize) -> Result<(), ApiError> {
-        if depth > 48 || !node.is_object() {
-            return Err(bad());
-        }
-        let id = self.add(
-            parent,
-            node["id"].as_str().unwrap_or_default(),
-            node["title"].as_str().unwrap_or_default(),
-            node["notes"]["plain"]["content"]
-                .as_str()
-                .unwrap_or_default(),
-            node["href"].as_str().unwrap_or_default(),
-        )?;
-        for key in ["attached", "detached"] {
-            for child in node["children"][key].as_array().into_iter().flatten() {
-                self.topic(child, Some(&id), depth + 1)?;
+    fn topic(&mut self, root: &RawValue, parent: Option<&str>) -> Result<(), ApiError> {
+        let mut pending = vec![(root, parent.map(str::to_owned))];
+        while let Some((source, parent)) = pending.pop() {
+            let topic: Topic<'_> = serde_json::from_str(source.get()).map_err(|_| bad())?;
+            let id = self.add(
+                parent.as_deref(),
+                topic.id.as_deref().unwrap_or_default(),
+                topic.title.as_deref().unwrap_or_default(),
+                topic.notes["plain"]["content"].as_str().unwrap_or_default(),
+                topic.href.as_deref().unwrap_or_default(),
+            )?;
+            if let Some(children) = topic.children {
+                pending.extend(
+                    children
+                        .attached
+                        .into_iter()
+                        .chain(children.detached)
+                        .rev()
+                        .map(|child| (child, Some(id.clone()))),
+                );
             }
         }
         Ok(())
     }
 }
 
-fn rich_text(node: Node<'_, '_>, out: &mut String, depth: usize) -> Result<(), ApiError> {
-    if depth > 48 {
-        return Err(bad());
+use serde_json::value::RawValue;
+
+#[derive(serde::Deserialize)]
+struct Sheet<'a> {
+    #[serde(borrow, rename = "rootTopic")]
+    root: &'a RawValue,
+}
+
+#[derive(serde::Deserialize)]
+struct Topic<'a> {
+    id: Option<String>,
+    title: Option<String>,
+    href: Option<String>,
+    #[serde(default)]
+    notes: Value,
+    #[serde(borrow)]
+    children: Option<Branches<'a>>,
+}
+
+#[derive(serde::Deserialize)]
+struct Branches<'a> {
+    #[serde(borrow, default)]
+    attached: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
+    detached: Vec<&'a RawValue>,
+}
+
+fn rich_text(node: Node<'_, '_>, out: &mut String) {
+    let mut pending = vec![(node, false)];
+    while let Some((node, end)) = pending.pop() {
+        if end {
+            out.push('\n');
+            continue;
+        }
+        if node.is_text() {
+            out.push_str(node.text().unwrap_or_default());
+            continue;
+        }
+        let tag = node.tag_name().name();
+        if matches!(tag, "script" | "style" | "head") {
+            continue;
+        }
+        if matches!(tag, "p" | "div" | "li" | "br") {
+            pending.push((node, true));
+        }
+        pending.extend(node.children().rev().map(|child| (child, false)));
     }
-    if node.is_text() {
-        out.push_str(node.text().unwrap_or_default());
-        return Ok(());
-    }
-    let tag = node.tag_name().name();
-    if matches!(tag, "script" | "style" | "head") {
-        return Ok(());
-    }
-    for child in node.children() {
-        rich_text(child, out, depth + 1)?;
-    }
-    if matches!(tag, "p" | "div" | "li" | "br") {
-        out.push('\n');
-    }
-    Ok(())
 }
 
 pub(super) fn import(file: &Upload, format: &str, limit: usize) -> Result<String, ApiError> {
@@ -157,8 +182,8 @@ pub(super) fn import(file: &Upload, format: &str, limit: usize) -> Result<String
         .unwrap_or_default();
     if format == "xmind" {
         let bytes =
-            super::convert::zip_part(&file.bytes, "content.json", limit.min(16 * 1024 * 1024))?;
-        let sheets: Vec<Value> = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+            super::convert::zip_part(&file.bytes, "content.json", limit)?;
+        let sheets: Vec<Sheet<'_>> = serde_json::from_slice(&bytes).map_err(|_| bad())?;
         if sheets.is_empty() {
             return Err(bad());
         }
@@ -168,11 +193,7 @@ pub(super) fn import(file: &Upload, format: &str, limit: usize) -> Result<String
             None
         };
         for sheet in sheets {
-            tree.topic(
-                &sheet["rootTopic"],
-                root.as_deref(),
-                usize::from(root.is_some()),
-            )?;
+            tree.topic(sheet.root, root.as_deref())?;
         }
     } else {
         let text = std::str::from_utf8(&file.bytes).map_err(|_| bad())?;
@@ -194,7 +215,7 @@ pub(super) fn import(file: &Upload, format: &str, limit: usize) -> Result<String
         let root = doc.root_element();
         if format == "mm" && root.has_tag_name("map") {
             let mut nodes = root.children().filter(|n| n.has_tag_name("node"));
-            tree.xml(nodes.next().ok_or_else(bad)?, None, 0)?;
+            tree.xml(nodes.next().ok_or_else(bad)?, None)?;
             if nodes.next().is_some() {
                 return Err(bad());
             }
@@ -216,7 +237,7 @@ pub(super) fn import(file: &Upload, format: &str, limit: usize) -> Result<String
                 None
             };
             for node in nodes() {
-                tree.xml(node, parent.as_deref(), usize::from(parent.is_some()))?;
+                tree.xml(node, parent.as_deref())?;
             }
         } else {
             return Err(bad());
