@@ -249,10 +249,10 @@ async fn save(tx: Db, pool: &PgPool, engine: &Engine, next: Registry, user: i32)
 async fn confirmation(pool: &PgPool, engine: &Engine, revision: i32) -> Publication {
     let confirm = async {
         engine.refresh(pool).await?;
-        propagation::wait(pool, revision).await
+        propagation::status(pool, revision).await
     };
-    let (code, propagation) = match tokio::time::timeout(std::time::Duration::from_secs(2), confirm).await {
-        Ok(Ok(result)) => {
+    let (code, propagation) = match confirm.await {
+        Ok(result) => {
             let code = if result.state == "active" { StatusCode::OK } else { StatusCode::ACCEPTED };
             (code, json!(result))
         }
@@ -325,7 +325,7 @@ impl Page {
     fn bounds(&self) -> Result<Window, ApiError> {
         let size = self.page_size.unwrap_or(50);
         let number = self.page.unwrap_or(1);
-        if number < 1 || ![10, 20, 50, 100, 500].contains(&size) {
+        if number < 1 || size < 1 {
             return Err(invalid("Invalid page"));
         }
         let offset = (number - 1)
@@ -349,30 +349,6 @@ async fn diagnostics(
     Ok(Json(value))
 }
 
-impl Trace {
-    fn validate(&self) -> Result<(), ApiError> {
-        // A key can be reused for a different event. A diagnostic row also
-        // pins the source, action and original priority across rule revisions.
-        let scope = match (self.receipt_id, self.occurrence_id, &self.rule_key, &self.event_type) {
-            (Some(_), None, None, None) | (None, Some(_), None, None) => true,
-            (None, None, Some(_), Some(_)) => true,
-            (None, None, None, None) => self.errors_only,
-            _ => false,
-        };
-        let branch = match (&self.source, &self.action, self.level) {
-            (None, None, None) => true,
-            (Some(_), Some(_), Some(level)) => self.rule_key.is_some() && level.priority().is_some(),
-            _ => false,
-        };
-        let valid_names = [&self.rule_key, &self.event_type, &self.source, &self.action]
-            .into_iter().flatten().all(|field| !field.is_empty() && field.len() <= 80);
-        if !scope || !branch || !valid_names {
-            return Err(invalid("Invalid delivery scope"));
-        }
-        Ok(())
-    }
-}
-
 async fn trace(
     State(state): State<AppState>,
     actor: Actor,
@@ -380,7 +356,6 @@ async fn trace(
     Query(input): Query<Trace>,
 ) -> Response {
     let mut tx = authorize_admin(&state, &actor, &headers, false).await?;
-    input.validate()?;
     let page = Page { page: input.page, page_size: input.page_size };
     let value = View::Trace(&input).read(&mut tx, page.bounds()?).await?;
     tx.commit().await?;

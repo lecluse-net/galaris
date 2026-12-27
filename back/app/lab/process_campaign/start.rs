@@ -147,15 +147,6 @@ async fn admit<const SCHEDULED: bool>(
                 "Lab scheduler unavailable",
             ));
         }
-        if input.mode == Mode::Live
-            && snapshot["cases"]
-                .as_array()
-                .is_some_and(|cases| cases.iter().any(|case| case["files"] != json!([])))
-        {
-            return Err(invalid(
-                "Live campaign file inputs are unavailable on this server",
-            ));
-        }
         Box::pin(crate::app::process::lab_definition(
             tx,
             actor,

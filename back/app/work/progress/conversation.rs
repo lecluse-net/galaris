@@ -90,7 +90,6 @@ pub(crate) async fn verify(
     let entries = if list {
         snapshot
             .as_array()
-            .filter(|v| v.len() <= 20)
             .ok_or(denied)?
             .as_slice()
     } else {
@@ -120,9 +119,7 @@ pub(crate) async fn verify(
         .bind(room)
         .bind(exact)
         .bind(false)
-        .bind(20_i64)
-        .bind(0_i32)
-        .bind(0_i64)
+        .bind(ids.len() as i64)
         .bind(&ids)
         .fetch_all(&mut **tx)
         .await
@@ -142,7 +139,7 @@ pub(crate) async fn read(
     let (id, active, limit) = if list {
         let filters =
             Filters::deserialize(Value::Object(arguments.clone())).map_err(|_| invalid)?;
-        (None, filters.active_only, filters.limit.clamp(1, 20))
+        (None, filters.active_only, filters.limit.max(1))
     } else {
         let id = arguments
             .get("work_id")
@@ -159,8 +156,6 @@ pub(crate) async fn read(
         .bind(id)
         .bind(active)
         .bind(limit)
-        .bind(if list { 500 } else { 2000 })
-        .bind(if list { 10_i64 } else { 25 })
         .bind(None::<Vec<Uuid>>)
         .fetch_all(&mut **tx)
         .await

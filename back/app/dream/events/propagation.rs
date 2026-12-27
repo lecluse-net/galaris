@@ -1,14 +1,14 @@
 //! Registry coordination runs on the control plane, never during dispatch.
 use super::*;
 use std::time::{Duration, Instant};
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
 const REFRESH: Duration = Duration::from_secs(10);
 const LEASE_SECONDS: i32 = 30;
-// Start the local timer before the query and stop serving early. A process
-// returning from a long pause cannot use the gap after its row expires.
-const LOCAL_LEASE: Duration = Duration::from_secs(LEASE_SECONDS as u64 - 5);
+// Measure from before the registration query, so the local lease ends
+// no later than its matching server-side registration.
+const LOCAL_LEASE: Duration = Duration::from_secs(LEASE_SECONDS as u64);
 
 pub(super) struct Instance {
     id: Uuid,
@@ -137,7 +137,7 @@ impl Engine {
             }
             tokio::select! {
                 _ = shutdown.cancelled() => break,
-                result = timeout(REFRESH, self.refresh(&pool)) => if !matches!(result, Ok(Ok(()))) {
+                result = self.refresh(&pool) => if result.is_err() {
                     tracing::warn!("Dream event configuration refresh failed");
                 },
             }
@@ -147,7 +147,7 @@ impl Engine {
             let remove = sqlx::query("DELETE FROM dream_event_instances WHERE id=$1")
                 .bind(instance.id)
                 .execute(&pool);
-            if !matches!(timeout(Duration::from_secs(1), remove).await, Ok(Ok(_))) {
+            if remove.await.is_err() {
                 tracing::warn!("Dream event instance will expire after shutdown");
             }
         }
@@ -178,17 +178,4 @@ pub(super) async fn status(pool: &PgPool, revision: i32) -> Result<Propagation, 
         "active"
     };
     Ok(Propagation { state, instances, pending })
-}
-
-pub(super) async fn wait(pool: &PgPool, revision: i32) -> Result<Propagation, sqlx::Error> {
-    let deadline = Instant::now() + Duration::from_secs(1);
-    let mut pause = Duration::from_millis(40);
-    loop {
-        let result = status(pool, revision).await?;
-        if result.state != "pending" || Instant::now() >= deadline {
-            return Ok(result);
-        }
-        sleep(pause.min(deadline.saturating_duration_since(Instant::now()))).await;
-        pause = (pause * 2).min(Duration::from_millis(250));
-    }
 }

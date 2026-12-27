@@ -32,7 +32,7 @@ pub(super) async fn read(
         .transpose()
         .map_err(|_| invalid())?;
     let cursor: Option<&str> = params.get("history_cursor").map(|value| value.as_ref());
-    if page < 1 || !(1..=500).contains(&size) || cursor.is_some_and(|s| s.chars().count() > 512) {
+    if page < 1 || size < 1 {
         return Err(invalid());
     }
 

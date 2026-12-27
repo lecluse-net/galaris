@@ -56,7 +56,7 @@ async fn settings(tx: &mut Tx<'_>) -> Result<Settings, sqlx::Error> {
         enabled: read("DREAM_ENABLED") == "true",
         attempts: read("DREAM_MAX_ATTEMPTS").parse().unwrap_or(5),
         lease,
-        timeout: Duration::from_secs_f64(limit.min(f64::from((lease - 60).max(5)))),
+        timeout: Duration::from_secs_f64(limit),
         poll: Duration::from_secs_f64(read("DREAM_POLL_SECONDS").parse().unwrap_or(1.)),
     })
 }
@@ -310,7 +310,7 @@ async fn apply(
         "UPDATE public.dream_receipts SET status='success',result_count=$3,
      prepared_payload=$4,lease_token=NULL,lease_owner=NULL,lease_expires_at=NULL,
      updated_at=clock_timestamp(),last_error=NULL
-     WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp()",
+     WHERE id=$1 AND lease_token=$2 AND status='running'",
     )
     .bind(row.id)
     .bind(row.lease_token)
@@ -412,6 +412,45 @@ fn next_wait(
     next.map_or(fallback, |at| fallback.min((at - now).to_std().unwrap_or_default()))
 }
 
+async fn extend_claim(
+    db: impl sqlx::PgExecutor<'_>,
+    id: Uuid,
+    token: Uuid,
+    delivery: bool,
+    seconds: i32,
+) -> Result<bool, sqlx::Error> {
+    let statement = if delivery {
+        "UPDATE public.dream_event_deliveries SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer)
+         WHERE id=(SELECT id FROM public.dream_event_deliveries WHERE id=$1 AND lease_token=$2
+                   AND status='running' AND lease_expires_at>clock_timestamp() FOR UPDATE SKIP LOCKED)"
+    } else {
+        "UPDATE public.dream_receipts SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer)
+         WHERE id=(SELECT id FROM public.dream_receipts WHERE id=$1 AND lease_token=$2
+                   AND status='running' AND lease_expires_at>clock_timestamp() FOR UPDATE SKIP LOCKED)"
+    };
+    Ok(sqlx::query(statement)
+        .bind(id)
+        .bind(token)
+        .bind(seconds)
+        .execute(db)
+        .await?
+        .rows_affected()
+        == 1)
+}
+
+/// Preparation can involve live catalogue reads before acquiring the
+/// exclusive effect lock. Keep the existing lease alive independently
+/// of the user-configured operation deadline. Never reclaim a lost lease.
+async fn renew_claim(pool: &PgPool, id: Uuid, token: Uuid, delivery: bool, seconds: i32) {
+    loop {
+        sleep(Duration::from_secs(seconds as u64) / 2).await;
+        if let Err(error) = extend_claim(pool, id, token, delivery, seconds).await {
+            tracing::warn!(sqlstate = ?error.as_database_error().and_then(|e| e.code()),
+                "Could not renew Dream claim");
+        }
+    }
+}
+
 async fn cycle(
     pool: &PgPool,
     shutdown: &CancellationToken,
@@ -421,9 +460,6 @@ async fn cycle(
     key: Option<&Encryption>,
 ) -> Result<(Duration, Outcome), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL statement_timeout = '10s'")
-        .execute(&mut *tx)
-        .await?;
     let config = settings(&mut tx).await?;
     let batch = || Batch::new(Some(axum::Extension(events.clone())));
     let mut admission = batch();
@@ -451,6 +487,13 @@ async fn cycle(
             events.retry_due();
         }
         runtime.send_modify(|s| s.applying(&row));
+        let renew = renew_claim(
+            pool,
+            row.id,
+            row.lease_token,
+            row.delivery.is_some(),
+            config.lease,
+        );
         let operation = async {
             if let Some(delivery) = &mut row.delivery {
                 delivery.prepare(pool).await?;
@@ -475,6 +518,7 @@ async fn cycle(
         let failure = tokio::select! {
           biased;
           _=shutdown.cancelled()=>None,
+          _=renew=>None,
           result=timeout(config.timeout,operation)=> match result {
             Ok(Ok(true))=>return Ok((config.poll,Outcome::Complete)),
             Ok(Ok(false))=>None,
@@ -483,9 +527,6 @@ async fn cycle(
           }
         };
         let mut tx = pool.begin().await?;
-        sqlx::query("SET LOCAL statement_timeout = '5s'")
-            .execute(&mut *tx)
-            .await?;
         let mut retry = batch();
         settle(
             &mut tx,

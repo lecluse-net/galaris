@@ -157,7 +157,7 @@ pub(super) struct ParameterSources<'a> {
 
 type BridgeModes = BTreeMap<String, Vec<String>>;
 
-pub(super) fn file_indexing_modes(
+pub(crate) fn file_indexing_modes(
     code: &str,
     file_config: &Value,
     has_mail: bool,

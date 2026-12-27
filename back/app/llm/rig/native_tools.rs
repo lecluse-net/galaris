@@ -231,7 +231,7 @@ pub(super) fn responses_proposals(
         .iter()
         .filter(|v| v["type"] == "function_call")
     {
-        if messages.len() >= 128 || item.get("status").is_some_and(|s| s != "completed") {
+        if item.get("status").is_some_and(|s| s != "completed") {
             return None;
         }
         let arguments: Value = serde_json::from_str(item["arguments"].as_str()?).ok()?;

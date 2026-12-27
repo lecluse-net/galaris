@@ -18,11 +18,11 @@ pattern!(EMAIL,r"[\w.!#$%&'*+/=?^\x60{|}~-]+@(?:[\w-]+\.)+[\w-]+");
 pattern!(URL,r#"(?i)(?:https?://|\b(?:t\.me|telegram\.me|wa\.me|signal\.me|matrix\.to|discord\.com)/)[^\s<>"']+"#);
 pattern!(MATRIX,r"@[\w.=/\-]+:[\w.\-]+(?::\d{1,5})?");
 pattern!(LABEL,r"(?i)\b(?P<platform>telegram|signal|discord|matrix|whatsapp|one_?bot|nextcloud(?:[ \t]+talk)?)[ \t]*(?::|=|est\b|is\b)[ \t]*(?P<identity>\+?\d[\d ().\-]*\d|@?[\w.+#:/=\-]+)");
-pattern!(HANDLE,r"(?i)\b(?:pseudo|identifiant|username|handle)[ \t]*(?::|=|est\b|is\b)?[ \t]*(?P<identity>@[\w.\-]{2,64})");
+pattern!(HANDLE,r"(?i)\b(?:pseudo|identifiant|username|handle)[ \t]*(?::|=|est\b|is\b)?[ \t]*(?P<identity>@[\w.\-]+)");
 pattern!(PHONE,r"(?i)(?:[+＋]|\()?\d[\d \t\u{202f}\u{2009}\u{a0}().\-]*\d(?:[ \t]*(?:ext\.?|x|;ext=)[ \t]*\d+)?");
-pattern!(REFERENCE,r"(?i)(?:facture|invoice|commande|order|siret|siren|iban|référence|reference|ref\.?|ticket)[ \t]*(?:n[°ºo.]?|number|numéro|numero)?[ \t]*[:#=\-]?[ \t]*$");
-pattern!(FR,r"(?i)\b\d{1,5}(?:[ \t]*(?:bis|ter|[A-Z]))?[ \t]+(?:rue|avenue|av\.|boulevard|bd\.|chemin|route|impasse|allée|allee|place|quai|passage|voie|cours)[ \t]+\pL");
-pattern!(EN,r"(?i)\b\d{1,5}[ \t]+(?:\pL[\w'’\-]*[ \t]+){1,6}(?:street\b|road\b|lane\b|avenue\b|boulevard\b|drive\b|way\b|st\.|rd\.)");
+pattern!(REFERENCE,r"(?i)(?:facture|invoice|commande|order|siret|siren|iban|référence|reference|ref\.?|ticket)[ \t]*(?:n[°ºo.]?|number|numéro|numero)?[ \t]*[:#=\-]?[ \t]*");
+pattern!(FR,r"(?i)\b\d+(?:[ \t]*(?:bis|ter|[A-Z]))?[ \t]+(?:rue|avenue|av\.|boulevard|bd\.|chemin|route|impasse|allée|allee|place|quai|passage|voie|cours)[ \t]+\pL");
+pattern!(EN,r"(?i)\b\d+[ \t]+(?:\pL[\w'’\-]*[ \t]+)+(?:street\b|road\b|lane\b|avenue\b|boulevard\b|drive\b|way\b|st\.|rd\.)");
 pattern!(ADDRESS,r"(?i)\b(?:adresse(?:[ \t]+postale)?|postal[ \t]+address|address)[ \t]*:[ \t]*");
 pattern!(CITY,r"\b\d{4,6}[ \t]+\pL[\w'’\-]*");
 pattern!(NEXT,r"(?i)(?:,[ \t]*|[ \t]+et[ \t]+)(?:e-?mail|tél(?:éphone)?|telephone|phone|mobile|telegram|signal|discord|whatsapp|contact)\b");
@@ -38,15 +38,11 @@ static LINKS:LazyLock<Vec<(&str,Regex)>> = LazyLock::new(|| [
 ].into_iter().map(|(platform,pattern)| (platform,Regex::new(&format!(r"(?i)\A(?:https?://)?{pattern}\z")).unwrap())).collect());
 
 pub(super) fn visible(text:&str) -> String {
-    if HTML.is_match(text) && let Ok(raw) = parse_fragment(text,Profile::Document,true)
+    if HTML.is_match(text) && let Ok(raw) = parse_fragment(text,Profile::Document)
         && let Ok(visible) = raw.visible_text() {
         return visible;
     }
     text.to_owned()
-}
-
-fn prefix(text:&str, limit:usize) -> &str {
-    &text[..text.char_indices().nth(limit).map_or(text.len(),|(i,_)|i)]
 }
 
 fn addresses(text:&str) -> Vec<(usize,usize)> {
@@ -57,7 +53,7 @@ fn addresses(text:&str) -> Vec<(usize,usize)> {
     let mut covered = 0;
     while let Some(start)=starts.next() {
         if start<covered {continue;}
-        let candidate = prefix(&text[start..starts.peek().copied().unwrap_or(text.len())],500);
+        let candidate = &text[start..starts.peek().copied().unwrap_or(text.len())];
         let boundary = candidate.char_indices().find(|&(i,c)| matches!(c,';'|'!'|'?'|'\n') ||
             (c=='.' && candidate[i+1..].chars().next().is_none_or(char::is_whitespace)
                 && !ABBREVIATION.is_match(&candidate[..i])));
@@ -65,9 +61,8 @@ fn addresses(text:&str) -> Vec<(usize,usize)> {
         let candidate = &candidate[..NEXT.find(candidate).map_or(candidate.len(),|m|m.start())];
         if !(FR.is_match(candidate) || EN.is_match(candidate) || CITY.is_match(candidate)) {continue;}
         let mut end = start+candidate.len();
-        for _ in 0..3 {
-            let Some(after) = text[end..].strip_prefix('\n') else {break;};
-            let line = prefix(after.split('\n').next().unwrap_or_default(),200);
+        while let Some(after) = text[end..].strip_prefix('\n') {
+            let line = after.split('\n').next().unwrap_or_default();
             if !CONTINUE.is_match(line.trim()) || FR.is_match(line) {break;}
             end+=1+line.len();
         }
@@ -136,10 +131,9 @@ pub(super) fn detect(text:&str, country:Option<&str>) -> Vec<Value> {
         let raw=&text[start..end];
         add(Kind::PostalAddress,start,raw,clean_space(&raw.nfkc().collect::<String>()),None,country);
     }
+    let references: BTreeSet<_> = REFERENCE.find_iter(text).map(|m| m.end()).collect();
     for m in PHONE.find_iter(text) {
-        let before=&text[..m.start()];
-        let start=before.char_indices().rev().nth(49).map_or(0,|(i,_)|i);
-        if overlap(&urls,m.start(),m.end()) || REFERENCE.is_match(&before[start..]) {continue;}
+        if overlap(&urls,m.start(),m.end()) || references.contains(&m.start()) {continue;}
         let raw=m.as_str();
         let normal=raw.replace(['\u{202f}','\u{2009}','\u{a0}']," ");
         if let Some(number)=phone_key::normalize(&normal,country) {

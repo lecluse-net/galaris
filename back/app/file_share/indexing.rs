@@ -78,12 +78,12 @@ pub(crate) async fn serve_index_maintenance(
         let mut clock = crate::app::signals::FILE_REPAIR.clock(Duration::from_secs(2));
         loop {
             clock.tick().await;
-            match tokio::time::timeout(Duration::from_secs(90), repair::tick(&state, &engine, None)).await {
-                Ok(Ok(true)) => {
+            match repair::tick(&state, &engine, None).await {
+                Ok(true) => {
                     crate::app::signals::FILE_CHECK.wake();
                     clock.retry();
                 }
-                Ok(Ok(false)) => clock.deadline(sqlx::query_scalar(
+                Ok(false) => clock.deadline(sqlx::query_scalar(
                     "SELECT min(next_attempt_at) FROM public.file_observation_repairs WHERE status='pending'"
                 ).fetch_one(&state.pool).await),
                 _ => {
@@ -97,9 +97,9 @@ pub(crate) async fn serve_index_maintenance(
         let mut clock = crate::app::signals::FILE_CHECK.clock(Duration::from_secs(2));
         loop {
             clock.tick().await;
-            match tokio::time::timeout(Duration::from_secs(90), known::refresh(&state, &engine, None)).await {
-                Ok(Ok(false)) => clock.after(Duration::from_secs(30)),
-                Ok(Ok(true)) => clock.retry(),
+            match known::refresh(&state, &engine, None).await {
+                Ok(false) => clock.after(Duration::from_secs(30)),
+                Ok(true) => clock.retry(),
                 _ => {
                     tracing::warn!("File catalogue refresh awaits retry");
                     clock.retry();
@@ -112,10 +112,7 @@ pub(crate) async fn serve_index_maintenance(
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             timer.tick().await;
-            if !matches!(
-                tokio::time::timeout(Duration::from_secs(90), history::tick(&state.pool)).await,
-                Ok(Ok(()))
-            ) {
+            if history::tick(&state.pool).await.is_err() {
                 tracing::warn!("File catalogue history maintenance awaits retry");
             }
         }
@@ -174,7 +171,7 @@ async fn progress(
     let Query(query) = query.map_err(|_| invalid_query(&headers))?;
     let size = query.page_size.unwrap_or(50);
     let page = query.page.unwrap_or(1);
-    if page < 1 || !(1..=500).contains(&size) {
+    if page < 1 || size < 1 {
         return Err(invalid_query(&headers));
     }
     let offset = (page - 1)

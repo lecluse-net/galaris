@@ -47,7 +47,6 @@ impl Search {
             JOIN agents a ON a.id=$2
             JOIN file_derivatives d ON d.file_id=f.id AND d.fingerprint=f.sha256 AND d.namespace=$3
             WHERE f.id=$1 AND a.id=$2 AND a.deleted_at IS NULL AND f.deleted_at IS NULL
-            AND f.size_bytes<=100000 AND f.media_type='text/plain'
             AND jsonb_typeof(d.payload->'passages')='array'
             FOR SHARE OF f,a",
         )

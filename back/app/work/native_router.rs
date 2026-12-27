@@ -242,7 +242,7 @@ async fn work_list(
 ) -> Result<Json<Value>, ApiError> {
     let mut transaction = state.pool.begin().await?;
     let scope = lock_scope(&mut transaction, actor, &[ACCESS, EDIT], headers).await?;
-    if !filters.valid() || (matches!(listing, Listing::Active) && filters.limit > 50) {
+    if !filters.valid() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             localized(
@@ -285,15 +285,15 @@ async fn activity(
 ) -> Result<Json<Vec<Value>>, ApiError> {
     let mut transaction = state.pool.begin().await?;
     let scope = lock_scope(&mut transaction, &actor, &[ACCESS, EDIT], &headers).await?;
-    if !(1..=50).contains(&query.work_ids.len()) {
+    if query.work_ids.is_empty() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             localized(
                 &headers,
                 [
-                    "Select between 1 and 50 work items.",
-                    "Sélectionnez entre 1 et 50 travaux.",
-                    "请选择 1 到 50 个工作事项。",
+                    "Select at least one work item.",
+                    "Sélectionnez au moins un travail.",
+                    "请至少选择一个工作事项。",
                 ],
             ),
         ));

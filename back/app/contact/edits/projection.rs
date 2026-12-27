@@ -112,9 +112,8 @@ pub(super) fn render(
     html.push_str("</ul>");
     let mut seen = std::collections::BTreeSet::new();
     let keywords = words.iter()
-        .map(|word| word.trim().chars().take(100).collect::<String>())
+        .map(|word| word.trim().to_owned())
         .filter(|word| !word.is_empty() && seen.insert(word.chars().default_case_fold().collect::<String>()))
-        .take(50)
         .collect();
     Ok((html, keywords))
 }

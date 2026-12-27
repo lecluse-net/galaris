@@ -2,16 +2,16 @@ use super::*;
 use std::sync::LazyLock;
 
 pub(super) static SCHEMA: LazyLock<Value> = LazyLock::new(|| {
-    let list = |limit| json!({"type":"array","maxItems":limit,"items":{"type":"string"}});
-    let text = |limit| json!({"type":"string","minLength":1,"maxLength":limit});
+    let list = json!({"type":"array","items":{"type":"string"}});
+    let text = json!({"type":"string","minLength":1});
     json!({"type":"object","required":["summary","case_analyses","conclusion"],"properties":{
-        "summary":text(8000),"conclusion":text(8000),
-        "strengths":list(30),"weaknesses":list(30),"improvements":list(30),
-        "case_analyses":{"type":"array","maxItems":500,"items":{"type":"object",
+        "summary":text,"conclusion":text,
+        "strengths":list,"weaknesses":list,"improvements":list,
+        "case_analyses":{"type":"array","items":{"type":"object",
         "required":["case_name","assessment"],"properties":{
-            "case_name":text(400),"assessment":text(4000),
+            "case_name":text,"assessment":text,
             "score_percent":{"anyOf":[{"type":"number","minimum":0,"maximum":100},{"type":"null"}]},
-            "strengths":list(10),"weaknesses":list(10),"improvements":list(10)
+            "strengths":list,"weaknesses":list,"improvements":list
         }}}
     }})
 });
@@ -148,17 +148,14 @@ pub(super) fn markdown(
 mod tests {
     use super::*;
     #[test]
-    fn benchmark_analysis_requires_every_case_and_bounds_unicode_evidence() {
+    fn benchmark_analysis_requires_every_case_without_truncating_the_report() {
         let result = json!({"summary":"Summary","conclusion":"Conclusion","case_analyses":[{"case_name":"Case","assessment":"Complete"}]});
         assert!(validate(result.clone(), 1).is_ok());
         assert!(validate(result, 2).is_err());
-        let evidence = json!("é水📚abcdefghijkl");
-        let preview = bounded(&evidence, 8);
-        assert_eq!(preview["original_characters"], 17);
-        assert_eq!(
-            preview["preview"],
-            "\"é水📚ab\n…[deterministic truncation]…\nl\""
-        );
-        assert_eq!(bounded(&evidence, 17), evidence);
+        let evidence = "é水📚".repeat(4_001);
+        let case = json!({"case_name":"Case","assessment":"Complete"});
+        let report =
+            json!({"summary":evidence,"conclusion":"Conclusion","case_analyses":vec![case;501]});
+        assert_eq!(validate(report, 501).unwrap()["summary"], evidence);
     }
 }

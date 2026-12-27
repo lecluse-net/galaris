@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::{
     Tx,
     preparation::{
-        OUTPUT_RETRIES, PREPARATION_WORKER, PURPOSE, REQUEST_LIMIT, WorkObjectiveSeal,
+        OUTPUT_RETRIES, PREPARATION_WORKER, PURPOSE, WorkObjectiveSeal,
         output_schema, source_digest, valid_reasoning_effort,
     },
 };
@@ -28,7 +28,7 @@ use crate::{
     core::params::crypto::Encryption,
 };
 
-const LEASE_SECONDS: i32 = 45;
+pub(super) const LEASE_SECONDS: i32 = 45;
 
 pub(crate) struct Command<'a> {
     pub message_id: Uuid,
@@ -64,15 +64,10 @@ pub(crate) async fn admit(
     command: Command<'_>,
     encryption: Option<&Encryption>,
 ) -> Result<(), TextRejection> {
-    if !matches!(command.language, "en" | "fr")
+    if !matches!(command.language, "en" | "fr" | "zh")
         || !valid_reasoning_effort(command.reasoning_effort_override)
     {
         return Err(TextRejection::Unsupported);
-    }
-    if text_admission::deep_pending(db, target.room_id).await?
-        || text_admission::ordinary_round_pending(db, target.room_id).await?
-    {
-        return Err(TextRejection::Busy);
     }
     let route = crate::app::dispatch::requested_route(command.raw);
     let plan = route == Some("PLAN");
@@ -130,7 +125,7 @@ pub(crate) async fn admit(
             .reasoning_effort_override
             .map(str::to_owned)
             .or(model.reasoning_effort),
-        request_limit: Some(REQUEST_LIMIT),
+        request_limit: Some(crate::app::llm::embedded_limit::limits(db, false).await?.0),
     };
     let request = InferenceRequest {
         run_id: claim.round_id,
@@ -159,10 +154,12 @@ pub(crate) async fn admit(
     let contact = sqlx::query_scalar::<_,Option<Uuid>>(
         "SELECT contact_memory_item_id FROM public.messenger_messages WHERE id=$1 AND messenger_room_id=$2 FOR SHARE")
         .bind(command.message_id).bind(target.room_id).fetch_one(&mut **db).await?;
+    // PREPARING has an independent lease. It must not consume the one
+    // CLAIMED/RUNNING slot PostgreSQL reserves for the ordinary room reply.
     sqlx::query(
         "INSERT INTO public.conversation_rounds (id,room_id,requester_user_id,language,
              driver_code,status,lease_owner,lease_token,lease_expires_at,attempt_count,topic_id,contact_memory_item_id)
-         VALUES($1,$2,$3,$4,'internal','RUNNING',$5,$6,
+         VALUES($1,$2,$3,$4,'internal','PREPARING',$5,$6,
                 clock_timestamp()+make_interval(secs=>$7),1,$8,$9)",
     )
     .bind(claim.round_id)
@@ -195,13 +192,14 @@ pub(crate) async fn admit(
     .bind(claim.lease_token)
     .bind(
         json!({"model_id":claim.model_id,"model_code":claim.model_code,
-                 "reasoning_effort":claim.reasoning_effort,"request_limit":REQUEST_LIMIT}),
+                 "reasoning_effort":claim.reasoning_effort,"request_limit":claim.request_limit}),
     )
     .execute(&mut **db)
     .await?;
     let mut payload = serde_json::to_value(&request).map_err(|_| storage())?;
     payload["agent_id"] = json!(target.agent_id);
-    payload["api_request"] = json!({"request_limit":REQUEST_LIMIT,"output_retries":OUTPUT_RETRIES});
+    payload["api_request"] =
+        json!({"request_limit":claim.request_limit,"output_retries":OUTPUT_RETRIES});
     let id = claim.attempt_id;
     let authority = InferenceAuthority {
         requester_user_id: Some(target.requester),

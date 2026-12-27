@@ -156,7 +156,7 @@ async fn together_chat_preserves_the_reference_controls_and_effort_mapping() {
         );
         for (field, value) in [
             ("max_tokens", json!(64)),
-            ("temperature", json!(2.0)),
+            ("temperature", json!(3.0)),
             ("top_p", json!(0.7)),
             ("seed", json!(17)),
             ("logit_bias", json!({"1":2})),

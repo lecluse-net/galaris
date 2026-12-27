@@ -70,6 +70,12 @@ async fn postgres_lab_process_generate_checks_scope_graph_count_and_publication(
                         .await
                         .unwrap();
                 }
+                if messages.contains("many-fruits") {
+                    let cases: Vec<_> = (1..=21)
+                        .map(|i| json!({"input":{"fruit":format!("apple-{i}")}}))
+                        .collect();
+                    return chunks(&body, json!({"cases":cases}));
+                }
                 chunks(&body, json!({"cases":[{"input":{"fruit":"apple"}}]}))
             }
         }),
@@ -105,7 +111,7 @@ async fn postgres_lab_process_generate_checks_scope_graph_count_and_publication(
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        call(&editor, agent, 21, "invalid").await?.status(),
+        call(&editor, agent, 0, "invalid").await?.status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert!(requests.lock().unwrap().is_empty());
@@ -155,6 +161,18 @@ async fn postgres_lab_process_generate_checks_scope_graph_count_and_publication(
             .fetch_one(&pool)
             .await?,
         1
+    );
+    let many = call(&editor, agent, 21, "many-fruits").await?;
+    assert_eq!(many.status(), StatusCode::CREATED);
+    let dataset = many.json::<Value>().await?["dataset_id"].clone();
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>(
+            "SELECT jsonb_array_length(content::jsonb->'cases') FROM documents WHERE id=$1"
+        )
+        .bind(serde_json::from_value::<Uuid>(dataset)?)
+        .fetch_one(&pool)
+        .await?,
+        21
     );
     shutdown.cancel();
     server.await?;

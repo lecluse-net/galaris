@@ -61,6 +61,17 @@ pub(super) async fn previous(tx: &mut Tx<'_>, work: Uuid) -> Result<Option<Uuid>
     .await
 }
 
+async fn capacity(tx: &mut Tx<'_>, work: Uuid, agent: i32, owner: i32) -> Result<(), LaunchError> {
+    use crate::app::harnesses::configuration::{self, ReadError};
+    let policy = configuration::load_for_execution(tx, DRIVER)
+        .await
+        .map_err(|error| match error {
+            ReadError::InvalidStoredPolicy => LaunchError::Unsupported,
+            ReadError::Database(error) => error.into(),
+        })?;
+    check_capacity(tx, work, agent, owner, policy.max_parallel_work_items).await
+}
+
 pub(super) async fn launch(
     tx: &mut Tx<'_>,
     store: &InferenceStore,
@@ -138,7 +149,7 @@ pub(super) async fn launch(
     let language = super::runtime::language_code(decision.language);
     let system =
         format!("{system}\nWork language: {language}");
-    check_capacity(tx, work, context.agent, context.owner, Some(1)).await?;
+    capacity(tx, work, context.agent, context.owner).await?;
     let actor = context.actor;
     let reservation = Reservation {
         contributions: Vec::new(),

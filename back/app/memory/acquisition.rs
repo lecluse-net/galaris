@@ -48,7 +48,7 @@ pub(crate) fn schema() -> Value {
             "weekday":{"type":["integer","null"]},"hour":{"type":["integer","null"]},"minute":{"type":["integer","null"]}}},
         "fact":{"type":"object","additionalProperties":false,"required":["predicate","value"],"properties":{
             "subject_ref":{"type":"string","description":"A Contact memory:// UUID, an accessible document:// UUID or this agent. Omit for this agent."},
-            "predicate":{"type":"string","minLength":1,"maxLength":80},
+            "predicate":{"type":"string","minLength":1},
             "value":{"anyOf":[{"type":["string","number","boolean"]},{"type":"object","required":["ref"],"additionalProperties":false,"properties":{"ref":{"type":"string"}}}]},"unit":{"type":["string","null"]},"negated":{"type":"boolean"}
         }}
     }})
@@ -188,6 +188,34 @@ async fn validate_contacts(
         }
     }
     Ok(())
+}
+
+// A summary can contain independent facts. A reference grants no access.
+// Keep the original errors for storage failures and cancellation.
+async fn rejected_fact(
+    db: &mut Tx<'_>,
+    requester: i32,
+    agent: i32,
+    work: Uuid,
+    draft: &Draft,
+) -> Result<Option<&'static str>, InferenceError> {
+    if contact::acquisition::contains_coordinates(db, &draft.fields())
+        .await
+        .map_err(|_| InferenceError::Storage)?
+    {
+        return Ok(Some("contact_coordinates"));
+    }
+    let references = match validate_contacts(db, agent, draft).await {
+        Ok(()) => validate_documents(db, requester, agent, work, draft, true).await,
+        Err(error) => Err(error),
+    };
+    match references {
+        Ok(()) => Ok(None),
+        Err(InferenceError::Forbidden | InferenceError::InvalidRequest(_)) => {
+            Ok(Some("unavailable_reference"))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) async fn verify(
@@ -349,7 +377,8 @@ async fn store_scoped(
         Some(room) => ("messenger_room", format!("room:{}", room.room)),
         None => ("work", format!("work:{work}")),
     };
-    let title = &draft.fact.predicate;
+    // The title is a varchar(500) projection. The fact and HTML retain the full predicate.
+    let title: String = draft.fact.predicate.chars().take(500).collect();
     let hash = digest(&draft.html);
     let mut key = format!(
         "{agent}\x1fcreate\x1f\x1f{kind}\x1f{source}\x1f{}",
@@ -458,7 +487,7 @@ async fn store_scoped(
         metadata["deduplication_decision"] = json!("merge");
         metadata["deduplication_kind"] = json!("exact_atomic_fact");
     } else {
-        let semantic = fingerprint(&hash, title, &draft.keywords, "text", "text/html", "");
+        let semantic = fingerprint(&hash, &title, &draft.keywords, "text", "text/html", "");
         sqlx::query(
             "INSERT INTO public.memory_items
             (id,owner_agent_id,resource_id,content,title,content_type,media_type,
@@ -470,7 +499,7 @@ async fn store_scoped(
         .bind(agent)
         .bind(Uuid::new_v4().to_string())
         .bind(&draft.html)
-        .bind(title)
+        .bind(&title)
         .bind(&hash)
         .bind(&semantic)
         .bind(&draft.visible)
@@ -486,7 +515,7 @@ async fn store_scoped(
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO public.memory_candidates(id,agent_id,target_item_id,title,content,keywords,source_kind,source_ref,
         status,idempotency_key,metadata,action,reviewed_at) VALUES($1,$2,$3,$4,$5,$6,$11,$7,$8,$9,$10,$12,statement_timestamp())")
-        .bind(id).bind(agent).bind(contradiction.unwrap_or(item)).bind(title).bind(&draft.html).bind(&keywords).bind(&source)
+        .bind(id).bind(agent).bind(contradiction.unwrap_or(item)).bind(&title).bind(&draft.html).bind(&keywords).bind(&source)
         .bind(status).bind(&key).bind(&metadata).bind(kind).bind(if contradiction.is_some(){"contradict"}else{"create"}).execute(&mut *db).await?;
     if let Some(contact) = contact {
         sqlx::query("INSERT INTO public.memory_contact_items(id,owner_agent_id,contact_item_id,item_id,source_kind,source_ref)
@@ -502,7 +531,7 @@ async fn store_scoped(
         metadata["projection_deferred_until_topic"] = json!(true);
     }
     sqlx::query("INSERT INTO public.memory_sources(id,item_id,work_id,source_kind,source_ref,excerpt,metadata)
-        VALUES(gen_random_uuid(),$1,$2,$6,$3,left($4,1000),$5)
+        VALUES(gen_random_uuid(),$1,$2,$6,$3,$4,$5)
         ON CONFLICT(item_id,source_kind,source_ref) DO NOTHING")
         .bind(item).bind(room.is_none().then_some(work)).bind(&source).bind(&draft.html).bind(metadata).bind(kind).execute(&mut *db).await?;
     let (roles, targets): (Vec<_>, Vec<_>) = draft.contacts.into_iter().chain(draft.documents).unzip();

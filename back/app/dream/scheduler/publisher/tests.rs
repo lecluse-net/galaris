@@ -59,15 +59,17 @@ async fn postgres_dream_publisher_fences_replacements_and_counts_replayable_work
     sqlx::query("UPDATE public.dream_monitoring SET pending_requested=true WHERE id=1")
         .execute(&mut *tx)
         .await?;
-    assert!(!complete(&mut tx, first, Some(baseline.clone())).await?);
-    let current: (bool, bool, bool) = sqlx::query_as(
-        "SELECT pending_requested,pending IS NULL,pending_at IS NULL
+    // A displaced publisher must neither overwrite nor erase the last
+    // successful counts while a fresh reading is in progress.
+    assert!(!complete(&mut tx, first, Some(json!([]))).await?);
+    let current: (bool, Value, bool) = sqlx::query_as(
+        "SELECT pending_requested,pending,pending_at IS NOT NULL
  FROM public.dream_monitoring WHERE publisher=$1 AND runtime->>'status'='paused_work_items'",
     )
     .bind(successor)
     .fetch_one(&mut *tx)
     .await?;
-    assert_eq!(current, (true, true, true));
+    assert_eq!(current, (true, baseline.clone(), true));
     let standby = Uuid::new_v4();
     let running = Snapshot::starting();
     assert_eq!(

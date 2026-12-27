@@ -1,23 +1,23 @@
 WITH candidates AS (
     SELECT 'work'::text AS item_type,id AS item_id,label AS title,
-           left(coalesce(objective,''),4000) AS preview,created_at,
+           coalesce(objective,'') AS preview,created_at,
            jsonb_build_object('status',status,'agent_id',agent_id,'revision',revision) AS metadata
     FROM public.work WHERE agent_id=$5 AND topic_id=$1 AND deleted_at IS NULL AND ($2 IS NULL OR $2='work')
     UNION ALL
-    SELECT 'message',id,direction||' message',left(text,4000),created_at,
+    SELECT 'message',id,direction||' message',text,created_at,
            jsonb_build_object('direction',direction,'platform',platform,'status',status,'connection_id',connection_id)
     FROM public.messenger_messages WHERE connection_id IN (SELECT id FROM public.connections WHERE agent_id=$5 AND active) AND topic_id=$1 AND deleted_at IS NULL AND ($2 IS NULL OR $2='message')
     UNION ALL
     SELECT CASE WHEN voice_session_id IS NULL THEN 'conversation_round' ELSE 'voice_turn' END,
            id,CASE WHEN voice_session_id IS NULL THEN 'Conversation round' ELSE 'Voice turn '||coalesce(sequence,0)::text END,
-           left(coalesce(effective_objective,''),4000),created_at,
+           coalesce(effective_objective,''),created_at,
            jsonb_build_object('status',status,'room_id',room_id,'voice_session_id',voice_session_id)
     FROM public.conversation_rounds WHERE room_id IN (SELECT r.id FROM public.messenger_rooms r JOIN public.connections c ON c.id=r.connection_id WHERE r.deleted_at IS NULL AND c.active AND c.agent_id=$5) AND topic_id=$1
       AND ($2 IS NULL OR ($2='voice_turn' AND voice_session_id IS NOT NULL)
                       OR ($2='conversation_round' AND voice_session_id IS NULL))
     UNION ALL
     SELECT CASE WHEN m.node_kind='document' THEN 'document' ELSE 'memory' END,
-           m.id,coalesce(d.title,m.title),left(coalesce(d.search_text,m.search_text),800),m.created_at,
+           m.id,coalesce(d.title,m.title),coalesce(d.search_text,m.search_text),m.created_at,
            jsonb_build_object('owner_agent_id',coalesce(d.owner_agent_id,m.owner_agent_id),
                'visibility',coalesce(d.visibility,CASE WHEN m.owner_agent_id IS NULL AND m.source_managed THEN 'public' ELSE 'private' END),
                'filename',coalesce(d.filename,m.metadata->>'memory_filename'))

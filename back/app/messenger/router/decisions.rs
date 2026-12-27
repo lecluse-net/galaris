@@ -99,7 +99,7 @@ async fn answer(
 ) -> Result<Json<Value>, ApiError> {
     let (mut db, _) = begin(&state, &actor, &headers, "PERMISSION_DECIDE").await?;
     let option = payload.map_err(|_| invalid())?.0.option_id;
-    if !(1..=100).contains(&option.chars().count()) {
+    if option.trim().is_empty() || option.contains('\0') {
         return Err(invalid());
     }
     service::resolve(&mut db, id, actor.user.id, option.trim(), None).await?;

@@ -20,22 +20,20 @@ pub(crate) async fn lab_recall(
     topic_item: Option<Uuid>,
     query: &str,
 ) -> Result<Vec<Value>, ApiError> {
-    const LIMIT: u16 = 10;
     const SETTING: &str = "MEMORY_RECALL_CANDIDATE_LIMIT";
+    let stored = params::stored_value(&state.pool, SETTING).await?;
+    let candidates = params::normalized_runtime_value(SETTING, stored.as_deref())
+        .and_then(|value| value.parse::<i64>().ok())
+        .ok_or_else(ApiError::internal)?;
     let input = browse::recall_input(json!({
         "agent_id":agent,
-        "query":query.chars().take(4000).collect::<String>(),
-        "limit":LIMIT,
+        "query":query,
+        "limit":candidates,
         "memory_role":"ordinary",
         "contact_item_id":contact,
         "topic_item_id":topic_item,
     }))
     .ok_or_else(ApiError::internal)?;
-    let stored = params::stored_value(&state.pool, SETTING).await?;
-    let candidates = params::normalized_runtime_value(SETTING, stored.as_deref())
-        .and_then(|value| value.parse::<u16>().ok())
-        .ok_or_else(ApiError::internal)?
-        .clamp(LIMIT, 500);
     let options = RecallOptions {
         semantic: None,
         candidates,

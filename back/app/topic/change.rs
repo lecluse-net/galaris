@@ -19,8 +19,8 @@ fn error(e: edit::EditError) -> InferenceError {
     }
 }
 pub(super) fn draft_schema() -> Value {
-    json!({"title":{"type":"string","maxLength":500},"description":{"type":"string","maxLength":4000},
-            "keywords":{"type":["array","null"],"maxItems":20,"items":{"type":"string"}}})
+    json!({"title":{"type":"string"},"description":{"type":"string"},
+            "keywords":{"type":["array","null"],"items":{"type":"string"}}})
 }
 pub(super) async fn create(
     tx: &mut Tx<'_>,
@@ -45,7 +45,15 @@ pub(crate) async fn verify_created(tx: &mut Tx<'_>, result: &Value) -> Result<()
         .await
         .map_err(storage)?
         .ok_or(InferenceError::Forbidden)?;
-    (json!(current) == *result)
+    // A subsequent edit does not negate an already committed creation.
+    // The creation identity and live resource must still match.
+    let live = json!(current);
+    let same_creation = live["created_at"] == result["created_at"]
+        && live["memory_item_id"] == result["memory_item_id"];
+    let earlier = result["revision"]
+        .as_i64()
+        .is_some_and(|revision| revision > 0 && revision < i64::from(current.revision));
+    (live == *result || (same_creation && earlier))
         .then_some(())
         .ok_or(InferenceError::Forbidden)
 }
@@ -65,7 +73,7 @@ pub(crate) fn schema(op: Op) -> Value {
         Op::Split => {
             let mut props = draft_schema();
             props["source_topic_id"] = id;
-            props["items"] = json!({"type":"array","minItems":1,"maxItems":500,"items":selector});
+            props["items"] = json!({"type":"array","minItems":1,"items":selector});
             (props, json!(["source_topic_id", "items", "title"]))
         }
         Op::Update => {
@@ -92,7 +100,7 @@ fn draft(args: &Value) -> Result<edit::Draft, InferenceError> {
             .map_err(|_| INVALID)?
             .unwrap_or_default(),
     }
-    .validate()
+    .managed()
     .map_err(error)
 }
 
@@ -219,7 +227,8 @@ async fn selection(
     let kind = keys.first().zip(keys.last())
         .filter(|(first, last)| first.0 == last.0)
         .map(|(first, _)| first.0.to_owned());
-    let mut page = super::content::items(tx, agent, user, source, kind, 0, 500, Some(&ids)).await?;
+    let mut page =
+        super::content::items(tx, agent, user, source, kind, 0, i64::MAX, Some(&ids)).await?;
     let rows = page["items"]
         .as_array_mut()
         .ok_or(InferenceError::Storage)?;

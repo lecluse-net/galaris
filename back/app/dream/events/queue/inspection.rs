@@ -74,11 +74,6 @@ impl View<'_> {
             Self::Diagnostics => &DIAGNOSTICS,
             Self::Trace(_) => &TRACE,
         };
-        if !matches!(self, Self::History) {
-            sqlx::query("SET LOCAL statement_timeout = '10s'")
-                .execute(&mut *db)
-                .await?;
-        }
         let mut query = sqlx::query_scalar(statement)
             .bind(page.size)
             .bind(page.offset)
@@ -91,7 +86,7 @@ impl View<'_> {
                 .bind(scope.event_type.as_deref())
                 .bind(scope.source.as_deref())
                 .bind(scope.action.as_deref())
-                .bind(scope.level.and_then(Level::priority))
+                .bind(scope.level.map(|level| level.priority().unwrap_or(0)))
                 .bind(scope.errors_only);
         }
         query.fetch_one(db).await

@@ -21,29 +21,24 @@ pub(super) struct Month {
 impl Month {
     pub(super) fn select(selected: Option<&str>, now: DateTime<Utc>, zone: Tz) -> Option<Self> {
         let current = now.with_timezone(&zone).format("%Y-%m").to_string();
-        let selected = selected.unwrap_or(&current);
-        if selected.len() != 7 {
-            return None;
-        }
-        let (year, month) = selected.split_once('-')?;
-        if year.len() != 4
-            || month.len() != 2
-            || !year
-                .bytes()
-                .chain(month.bytes())
-                .all(|b| b.is_ascii_digit())
+        let (year, month) = selected.unwrap_or(&current).trim().split_once('-')?;
+        if !year
+            .bytes()
+            .chain(month.bytes())
+            .all(|b| b.is_ascii_digit())
         {
             return None;
         }
         let year = year.parse().ok()?;
-        if !(1..=9999).contains(&year) {
+        let month = month.parse().ok()?;
+        if year < 1 {
             return None;
         }
-        let start = NaiveDate::from_ymd_opt(year, month.parse().ok()?, 1)?;
+        let start = NaiveDate::from_ymd_opt(year, month, 1)?;
         let end = start.checked_add_months(Months::new(1))?;
         Some(Self {
-            current: current.clone(),
-            selected: selected.to_owned(),
+            current,
+            selected: format!("{year:04}-{month:02}"),
             start,
             end,
             zone,
@@ -225,7 +220,15 @@ mod tests {
         assert_eq!(month.selected, "2026-04");
         assert_eq!(month.start.to_string(), "2026-04-01");
         assert_eq!(month.end.to_string(), "2026-05-01");
-        for invalid in ["2026-2", "0000-01", "2026-13", "-001-03", "2026- 3"] {
+        assert_eq!(
+            Month::select(Some("2026-2"), now, zone).unwrap().selected,
+            "2026-02"
+        );
+        assert_eq!(
+            Month::select(Some("10000-3"), now, zone).unwrap().selected,
+            "10000-03"
+        );
+        for invalid in ["2026-0", "0000-01", "2026-13", "-001-03", "2026- 3"] {
             assert!(Month::select(Some(invalid), now, zone).is_none());
         }
     }

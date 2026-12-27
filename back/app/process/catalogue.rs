@@ -50,8 +50,8 @@ async fn list(
     let requested = filters.page.unwrap_or(1);
     let limit = filters.page_size.unwrap_or(50);
     if requested < 1
-        || !(1..=500).contains(&limit)
-        || filters.search.chars().count() > 200
+        || limit < 1
+        || filters.search.contains('\0')
         || filters.agent_id.is_some_and(|id| id <= 0)
     {
         return Err(invalid());
@@ -145,7 +145,7 @@ fn catalogue_sql(sort: &'static str, direction: &'static str) -> String {
                 OR strpos(lower(tool),lower($1))>0 OR strpos(lower(agent),lower($1))>0
          ), bounds AS (
              SELECT count(*) AS total,
-                    least($10::bigint,greatest(1,(count(*)+$9::bigint-1)/$9)) AS page
+                    least($10::bigint,greatest(1,(count(*)-1)/$9::bigint+1)) AS page
              FROM filtered
          ), selected AS (
              SELECT * FROM filtered ORDER BY {sort} {direction} NULLS LAST,id
@@ -297,7 +297,7 @@ pub(super) async fn verify(
     );
     for invalid in [
         "page=0",
-        "page_size=501",
+        "page_size=0",
         "agent_id=0",
         "sort_by=input",
         "kind=unknown",

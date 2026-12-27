@@ -168,8 +168,7 @@ pub(crate) async fn request_permission(
             sqlx::query(
                 "INSERT INTO public.messenger_interactions
                  (id,reference,kind,status,agent_id,title,body,options,metadata,expires_at)
-                 VALUES ($1,$2,'remembered_permission','QUEUED',$3,$4,$5,$6,$7,
-                         clock_timestamp()+interval '7 days')",
+                 VALUES ($1,$2,'remembered_permission','QUEUED',$3,$4,$5,$6,$7,NULL)",
             )
             .bind(interaction)
             .bind(reference)

@@ -227,7 +227,6 @@ async fn admit<D>(
     ) -> Result<AdmittedAudio<D>, AdmissionError>,
 ) -> Result<(Transaction<'static, Postgres>, AdmittedAudio<D>), ApiError> {
     let mut pending = None;
-    let deadline = tokio::time::Instant::now() + AUDIO_DEADLINE;
     loop {
         let mut tx = state.pool.begin().await?;
         actor.lock_identity(&mut tx, headers).await?;
@@ -247,7 +246,7 @@ async fn admit<D>(
             error,
             AdmissionError::ProviderCapacity | AdmissionError::BudgetBusy
         ) && let Some(waiting) = &pending
-            && waiting.wait_for_turn(&state.shutdown, deadline, || async {
+            && waiting.wait_for_turn(&state.shutdown, || async {
                 let mut check = state.pool.begin().await?;
                 actor.lock_identity(&mut check, headers).await?;
                 check.rollback().await?;

@@ -29,9 +29,8 @@ pub(in crate::app::lab) async fn prepare(
     let mut args = args.clone();
     args["agent_id"] = json!(agent);
     let input: Input = serde_json::from_value(args).map_err(|_| DENY)?;
-    if !(1..=20).contains(&input.count)
+    if input.count == 0
         || input.title.trim().is_empty()
-        || input.instructions.chars().count() > 6000
     {
         return Err(DENY);
     }

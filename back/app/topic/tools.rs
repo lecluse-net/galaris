@@ -47,7 +47,7 @@ impl Operation {
     pub(crate) fn definition(self) -> Value {
         let mut properties = json!({
             "offset":{"type":"integer","minimum":0,"default":0},
-            "limit":{"type":"integer","minimum":1,"maximum":500,"default":50}
+            "limit":{"type":"integer","minimum":1,"default":50}
         });
         let required = match self {
             Self::Create => {
@@ -55,7 +55,7 @@ impl Operation {
                 json!(["title"])
             }
             Self::List => {
-                properties["search"] = json!({"type":["string","null"],"maxLength":500});
+                properties["search"] = json!({"type":["string","null"]});
                 json!([])
             }
             Self::Items => {
@@ -227,9 +227,9 @@ pub(crate) async fn execute(
             if args
                 .search
                 .as_deref()
-                .is_some_and(|q| q.chars().count() > 500 || q.contains('\0'))
+                .is_some_and(|q| q.contains('\0'))
                 || args.offset < 0
-                || !(1..=500).contains(&args.limit)
+                || args.limit < 1
             {
                 return Err(invalid());
             }
@@ -281,7 +281,7 @@ pub(crate) async fn execute(
                         | "document"
                 )
             }) || args.offset < 0
-                || !(1..=500).contains(&args.limit)
+                || args.limit < 1
             {
                 return Err(invalid());
             }

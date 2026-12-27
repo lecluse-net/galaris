@@ -75,7 +75,7 @@ async fn history(
     let Query(page) = query.map_err(|_| invalid())?;
     let number = page.page.unwrap_or(1);
     let limit = page.page_size.unwrap_or(50);
-    if number < 1 || !(1..=500).contains(&limit) {
+    if number < 1 || limit < 1 {
         return Err(invalid());
     }
     let offset = (number - 1).checked_mul(limit).ok_or_else(invalid)?;
@@ -342,7 +342,7 @@ mod tests {
         );
         assert_eq!(
             get("?page_size=501").await.unwrap().status(),
-            StatusCode::UNPROCESSABLE_ENTITY
+            StatusCode::OK
         );
         assert_eq!(get("/4").await.unwrap().status(), StatusCode::NOT_FOUND);
         let entry: Value = get("/2")

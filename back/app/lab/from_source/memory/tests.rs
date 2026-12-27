@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn memory_extraction_numbers_only_retained_hits_and_caps_the_original_window() {
+fn memory_extraction_numbers_all_distinct_nonempty_hits() {
     let ids: Vec<_> = (0..11).map(|_| Uuid::new_v4()).collect();
     let hits: Vec<_> = ids
         .iter()
@@ -13,7 +13,8 @@ fn memory_extraction_numbers_only_retained_hits_and_caps_the_original_window() {
         })
         .collect();
     let (memories, identities) = corpus(hits.clone()).unwrap();
-    assert_eq!(memories.len(), 10);
+    assert_eq!(memories.len(), 11);
+    assert_eq!(memories[10]["id"], "memory-011");
     assert_eq!(memories[9]["id"], "memory-010");
     assert_eq!(memories[9]["content"], "line one next");
     assert_eq!(memories[9]["can_enrich"], false);
@@ -25,7 +26,7 @@ fn memory_extraction_numbers_only_retained_hits_and_caps_the_original_window() {
     duplicates[1] = duplicates[0].clone();
     duplicates[2]["excerpt"] = json!("\n ");
     let (memories, identities) = corpus(duplicates).unwrap();
-    assert_eq!(memories.len(), 8);
+    assert_eq!(memories.len(), 9);
     assert_eq!(identities[1]["production_memory_id"], json!(ids[3]));
     assert_eq!(memories[1]["id"], "memory-002");
 }

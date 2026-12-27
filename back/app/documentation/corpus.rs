@@ -18,11 +18,8 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
-const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_CORPUS_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_PASSAGES: usize = 20_000;
-// In addition to the shipped source byte limit, bound the retained manifest
-// (including dev stamps, empty files and repeated hierarchical headings).
+// Only retained snapshots share this memory budget. Loading, searching and
+// reading a larger corpus still work without keeping it resident.
 const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 const PASSAGE_CHARS: usize = 6000;
 const PACKAGED_ROOT: &str = "/opt/galaris-documentation";
@@ -173,7 +170,7 @@ impl Page {
     pub fn read(&self, offset: usize, max_chars: usize) -> &str {
         let first = byte_at(&self.content, offset);
         let tail = &self.content[first..];
-        &tail[..byte_at(tail, max_chars.clamp(1, 100_000))]
+        &tail[..byte_at(tail, max_chars.max(1))]
     }
 }
 
@@ -209,18 +206,16 @@ pub(crate) struct Corpus {
 
 impl Corpus {
     pub(super) fn retainable(&self) -> bool {
-        if self.pages.len() > MAX_PASSAGES || self.passages.len() > MAX_PASSAGES {
-            return false;
-        }
         let mut bytes = self.build_version.capacity()
             .saturating_add(self.revision.capacity())
             .saturating_add(self.pages.capacity().saturating_mul(size_of::<Page>()))
             .saturating_add(self.passages.capacity().saturating_mul(size_of::<Passage>()));
         for page in &self.pages {
             // Count paths twice and allow for Arc and development stamp map
-            // allocations. Original file bytes have a separate 64 MiB bound.
+            // allocations. Include the resident source text in the same budget.
             bytes = bytes.saturating_add(256)
                 .saturating_add(page.path.capacity().saturating_mul(2))
+                .saturating_add(page.content.len())
                 .saturating_add(page.title.capacity())
                 .saturating_add(page.language.capacity())
                 .saturating_add(page.domain.capacity())
@@ -359,7 +354,6 @@ fn files_at(
         return Err(SourceError::Missing);
     };
     let mut files = Vec::new();
-    let mut size = 0;
     'allowed: for parts in ALLOWED_ROOTS {
         let mut directory = root.try_clone()?;
         let mut relative = PathBuf::new();
@@ -370,7 +364,7 @@ fn files_at(
             relative.push(part.to_str().unwrap());
             directory = child;
         }
-        collect_sources(&directory, &relative, previous, &mut size, &mut files)?;
+        collect_sources(&directory, &relative, previous, &mut files)?;
     }
     files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     if files.windows(2).any(|pair| pair[0].path == pair[1].path) {
@@ -410,7 +404,6 @@ fn collect_sources(
     directory: &File,
     relative: &Path,
     previous: Option<&HashMap<String, Stamp>>,
-    size: &mut u64,
     output: &mut Vec<FileContent>,
 ) -> Result<(), SourceError> {
     for entry in fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))? {
@@ -421,7 +414,7 @@ fn collect_sources(
         let name = std::ffi::CString::new(name.as_bytes()).expect("entry name cannot contain NUL");
         if kind.is_dir() {
             if let Some(child) = open_at(directory.as_raw_fd(), &name, libc::O_DIRECTORY)? {
-                collect_sources(&child, &path, previous, size, output)?;
+                collect_sources(&child, &path, previous, output)?;
             }
         } else if kind.is_file()
             && path
@@ -444,28 +437,12 @@ fn collect_sources(
             if !metadata.is_file() {
                 continue;
             }
-            if metadata.len() > MAX_FILE_BYTES {
-                return Err(SourceError::Invalid(
-                    "A documentation source exceeds the file size limit.".to_owned(),
-                ));
-            }
             let stamp = Stamp::from(&metadata);
-            *size += stamp.size;
-            if *size > MAX_CORPUS_BYTES {
-                return Err(SourceError::Invalid(
-                    "The documentation corpus exceeds the size limit.".to_owned(),
-                ));
-            }
             let text = if previous.and_then(|files| files.get(&path)) == Some(&stamp) {
                 None
             } else {
                 let mut text = String::new();
-                (&file).take(MAX_FILE_BYTES + 1).read_to_string(&mut text)?;
-                if text.len() as u64 > MAX_FILE_BYTES {
-                    return Err(SourceError::Invalid(
-                        "A documentation source exceeds the file size limit.".to_owned(),
-                    ));
-                }
+                (&file).read_to_string(&mut text)?;
                 if Stamp::from(&file.metadata()?) != stamp {
                     return Err(SourceError::Invalid(
                         "A documentation source changed during loading; read it again.".to_owned(),
@@ -537,7 +514,7 @@ fn build(files: Vec<(String, Arc<str>)>, version: String) -> Result<Corpus, Sour
             content,
             checksum,
         };
-        sections(&page, pages.len(), &mut passages)?;
+        sections(&page, pages.len(), &mut passages);
         pages.push(page);
     }
     Ok(Corpus {
@@ -548,7 +525,7 @@ fn build(files: Vec<(String, Arc<str>)>, version: String) -> Result<Corpus, Sour
     })
 }
 
-fn sections(page: &Page, index: usize, passages: &mut Vec<Passage>) -> Result<(), SourceError> {
+fn sections(page: &Page, index: usize, passages: &mut Vec<Passage>) {
     // Frontmatter is metadata, not a Markdown heading or a search passage.
     // Keep offsets relative to the complete document returned by read().
     let mut body = page.content.as_ref();
@@ -631,11 +608,6 @@ fn sections(page: &Page, index: usize, passages: &mut Vec<Passage>) -> Result<()
             let bytes = offsets[start]..offsets[end];
             let text = &page.content[bytes.clone()];
             if !text.trim().is_empty() {
-                if passages.len() >= MAX_PASSAGES {
-                    return Err(SourceError::Invalid(
-                        "The documentation corpus exceeds the passage count limit.".to_owned(),
-                    ));
-                }
                 let fingerprint = hex::encode(Sha256::digest(
                     format!(
                         "v1\0{}\0{}\0{}\0{}\0{}",
@@ -655,5 +627,4 @@ fn sections(page: &Page, index: usize, passages: &mut Vec<Passage>) -> Result<()
             start = end;
         }
     }
-    Ok(())
 }

@@ -161,7 +161,7 @@ pub(in crate::app::work) async fn verified_plan_objective_in(
          JOIN public.messenger_messages m ON m.id=input.message_id AND t.messenger_message_id=m.id
          JOIN public.conversation_round_attempts prepared
               ON prepared.round_id=r.id AND prepared.attempt_number=r.attempt_count
-              AND (prepared.status='SUCCESS' OR (t.forced_route='PLAN' AND prepared.status='CLAIMED' AND r.status='RUNNING'))
+              AND (prepared.status='SUCCESS' OR (t.forced_route='PLAN' AND prepared.status='CLAIMED' AND r.status IN ('PREPARING','RUNNING')))
          JOIN public.llm_inferences i ON i.id=prepared.id AND i.status='completed'
          JOIN public.llm_inference_attempts receipt
               ON receipt.inference_id=i.id AND receipt.number=i.generation AND receipt.status='completed'
@@ -279,7 +279,10 @@ pub(crate) async fn validate_high_in(
         .await?
         .is_none()
     {
-        return Err(LaunchError::Unsupported);
+        // With no decision model, reserve_dispatch_in can execute directly
+        // using the requested high tier. A missing planner is irrelevant.
+        catalog::resolve_execution(db, agent_id, requester, Effort::High, reasoning, encryption)
+            .await?;
     }
     Ok(())
 }
@@ -374,12 +377,11 @@ async fn insert_in(
          JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          WHERE m.id=$1 AND r.id=$2 AND m.requester_user_id=$3 AND m.text=$5
            AND m.platform='internal' AND m.direction='inbound' AND m.status='admitted'
-           AND m.deleted_at IS NULL AND m.reply_to IS NULL
+           AND m.deleted_at IS NULL
            AND r.topic_id IS NOT DISTINCT FROM $6
            AND EXISTS(SELECT FROM public.conversation_rounds origin WHERE origin.id=$7
               AND origin.room_id=r.id AND origin.topic_id IS NOT DISTINCT FROM r.topic_id
               AND origin.contact_memory_item_id IS NOT DISTINCT FROM m.contact_memory_item_id FOR SHARE)
-           AND COALESCE(m.metadata->'resource_uris','[]')='[]'::jsonb
          FOR SHARE OF m,c,a",
     )
     .bind(draft.input_id)
@@ -849,6 +851,7 @@ fn compose(
     let (source_heading, context_heading) = match language {
         "en" => ("Original request", "Execution context"),
         "fr" => ("Demande originale", "Contexte d’exécution"),
+        "zh" => ("原始请求", "执行上下文"),
         _ => return Err(LaunchError::Unsupported),
     };
     let original = original_html(source_text).ok_or(LaunchError::Unsupported)?;
@@ -857,9 +860,6 @@ fn compose(
     let html = format!(
         "<h2>{source_heading}</h2><blockquote>{original}</blockquote><h2>{context_heading}</h2>{context}"
     );
-    if html.chars().count() > 100_000 {
-        return Err(LaunchError::Unsupported);
-    }
     let prompt = format!("{source_heading}\n{source_text}\n\n{context_heading}\n{context_text}");
     Ok((html, original, prompt))
 }

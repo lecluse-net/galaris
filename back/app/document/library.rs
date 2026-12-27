@@ -149,19 +149,14 @@ impl Filters {
                 .updated_from
                 .zip(self.updated_until)
                 .is_some_and(|(lo, hi)| lo >= hi);
-        if !(1..=500).contains(&self.limit)
+        if self.limit < 1
             || self.offset < 0
-            || self.tree_range_size.is_some_and(|size| size < 100)
-            || self
-                .document_ids
-                .as_ref()
-                .is_some_and(|ids| ids.len() > 500)
-            || self.query.chars().count() > 4_000
+            || self.tree_range_size.is_some_and(|size| size < 1)
             || self.query.contains('\0')
             || self
                 .keyword
                 .as_ref()
-                .is_some_and(|word| word.chars().count() > 100 || word.contains('\0'))
+                .is_some_and(|word| word.contains('\0'))
             || self
                 .document_format
                 .as_ref()

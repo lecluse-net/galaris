@@ -34,12 +34,7 @@ pub(super) async fn list(
     actor: i32,
     query: &str,
 ) -> Result<Vec<ReferrerOption>, sqlx::Error> {
-    let text = query
-        .trim()
-        .chars()
-        .take(500)
-        .collect::<String>()
-        .to_lowercase();
+    let text = query.trim().to_lowercase();
     let terms: Vec<_> = text.split_whitespace().collect();
     let exact = text.split_once(':').is_some_and(|(kind, id)| {
         matches!(kind, "user" | "agent") && !id.is_empty() && id.bytes().all(|v| v.is_ascii_digit())

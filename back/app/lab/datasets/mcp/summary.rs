@@ -151,18 +151,20 @@ async fn postgres_lab_summary_pages_keep_public_values_and_skip_large_evidence()
     .bind(dataset)
     .execute(&mut *tx)
     .await?;
-    assert!(
-        super::query(
-            &mut tx,
-            &key,
-            CaseList,
-            Some(dataset),
-            Some(&json!({})),
-            0,
-            None
-        )
-        .await
-        .is_err()
+    let full = super::query(
+        &mut tx,
+        &key,
+        CaseList,
+        Some(dataset),
+        Some(&json!({})),
+        0,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        full["items"][0]["source_capture"].as_str().unwrap().len(),
+        1_000_001
     );
     let page = super::query(
         &mut tx,

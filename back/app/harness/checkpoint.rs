@@ -14,7 +14,6 @@ mod rig;
 pub(crate) use rig::{RigCheckpoint, RigProgress, RigRecovery};
 
 const CLAUDE_FORMAT: &str = "galaris.claude-effects/v1";
-const MAX_RECORDS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CheckpointFormat {
@@ -87,7 +86,7 @@ impl Checkpoint {
         Ok(Self { format, payload })
     }
 
-    /// Round checkpoints may be a single legacy snapshot or a bounded chain.
+    /// Round checkpoints may be a single legacy snapshot or a chain.
     /// A delta authenticates the previous ciphertext and may retain only prefixes
     /// of the two arrays the Python checkpoint writer tracks.
     pub(crate) fn read_encrypted(
@@ -96,17 +95,14 @@ impl Checkpoint {
         expected_driver: &str,
         expected_run: &str,
     ) -> Result<Self, CheckpointError> {
-        let mut records = stored.splitn(MAX_RECORDS + 1, '\n');
+        let mut records = stored.split('\n');
         let mut previous = records.next().ok_or(CheckpointError::InvalidChain)?;
         let mut checkpoint = Self::read(
             decrypt(encryption, previous)?,
             expected_driver,
             expected_run,
         )?;
-        for (index, record) in records.enumerate() {
-            if index >= MAX_RECORDS - 1 {
-                return Err(CheckpointError::InvalidChain);
-            }
+        for record in records {
             let mut delta = decrypt(encryption, record)?;
             let parent = format!("{:x}", Sha256::digest(previous.as_bytes()));
             if delta["parent"].as_str() != Some(&parent) {

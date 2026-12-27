@@ -153,11 +153,14 @@ async fn postgres_contact_directory_rechecks_owner_service_and_receipts()
             managed_source_kind,managed_source_ref)
          SELECT gen_random_uuid(),$1,gen_random_uuid()::text,'Duplicate title',repeat('0',64),
                 true,true,'messenger_contact',gen_random_uuid()::text
-         FROM generate_series(1,501)",
+         FROM generate_series(1,502)",
     ).bind(agent).execute(&mut *tx).await?;
-    let full = matching(&mut tx, agent, "Duplicate title", 0, 501).await?;
-    assert_eq!(full.len(), 501);
-    assert_eq!(matching(&mut tx, agent, "Duplicate title", 500, 1).await?, full[500..]);
+    let full = matching(&mut tx, agent, "Duplicate title", 0, 502).await?;
+    assert_eq!(full.len(), 502);
+    assert_eq!(
+        matching(&mut tx, agent, "Duplicate title", 500, 2).await?,
+        full[500..]
+    );
     let mut scan = crate::app::contact::directory::scan(agent);
     let mut seen = std::collections::BTreeSet::new();
     while let Some(cards) = scan.next(&mut tx).await? {
@@ -165,7 +168,7 @@ async fn postgres_contact_directory_rechecks_owner_service_and_receipts()
             assert!(seen.insert(card.memory_item_id));
         }
     }
-    assert_eq!(seen.len(), 502);
+    assert_eq!(seen.len(), 503);
     assert!(seen.contains(&remaining));
     assert!(!seen.contains(&ids[0]) && !seen.contains(&ids[2]));
 

@@ -78,7 +78,7 @@ pub(crate) async fn sync_contact_projection(
         html,
         keywords,
     } = projection;
-    let search_text = parse_fragment(&html, Profile::RichText, true)
+    let search_text = parse_fragment(&html, Profile::RichText)
         .and_then(|document| document.visible_text())
         .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
     let content_hash = digest(&html);

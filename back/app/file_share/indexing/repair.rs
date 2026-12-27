@@ -2,7 +2,6 @@
 //! only read-only verification of the resulting resource is permitted here.
 use super::{AppState, Facts, Scope, Uuid, Value, events, json, known, projection::invalid};
 use sqlx::{Acquire, PgConnection};
-use std::time::Duration;
 
 #[cfg(test)]
 mod tests;
@@ -192,14 +191,7 @@ pub(super) async fn tick(
     // No DB transaction spans metadata requests. Recheck both the journal
     // and binding after I/O. Concurrent probes can publish at most once.
     let action = if let Some(scope) = scope.as_ref() {
-        Some(
-            match tokio::time::timeout(Duration::from_secs(60), prepare(state, scope, &row.payload))
-                .await
-            {
-                Ok(result) => result,
-                Err(_) => Err(sqlx::Error::PoolTimedOut),
-            },
-        )
+        Some(prepare(state, scope, &row.payload).await)
     } else {
         None
     };

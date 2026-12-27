@@ -64,3 +64,33 @@ fn review_period_uses_the_occurrence_timezone_and_interval() {
         assert_eq!(plan.period_start(end), Some(time(expected)));
     }
 }
+
+#[test]
+fn goal_recurrence_accepts_long_periods_and_skipped_local_dates() {
+    let mut plan: Cadence = serde_json::from_value(json!({
+        "start_at":"2026-01-01T10:00:00Z","timezone":"UTC","frequency":"DAILY",
+        "interval":100_001,"max_lateness_minutes":100_002
+    }))
+    .unwrap();
+    let at = time("2026-01-01T10:00:00Z");
+    let next = at + chrono::TimeDelta::days(100_001);
+    assert_eq!(plan.next(at, false), Some(next));
+    assert_eq!(plan.period_start(next), Some(at));
+    assert_eq!(
+        super::super::calendar::expires(&plan, at),
+        at + chrono::TimeDelta::minutes(100_002)
+    );
+    plan.interval = u64::MAX;
+    plan.max_lateness_minutes = u64::MAX;
+    assert!(plan.next(at, false).is_none());
+    assert_eq!(
+        super::super::calendar::expires(&plan, at),
+        DateTime::<Utc>::MAX_UTC
+    );
+    plan.timezone = "Pacific/Apia".to_owned();
+    plan.interval = 1;
+    assert_eq!(
+        plan.period_start(time("2011-12-30T22:00:00Z")),
+        Some(time("2011-12-30T10:00:00Z"))
+    );
+}

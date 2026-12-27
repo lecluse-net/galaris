@@ -400,7 +400,7 @@ async fn permanent(
 ) -> Result<Json<Value>, ApiError> {
     actor.require_web_session(&headers)?;
     let (mut tx, global) = read_scope(&state, &actor, &headers, READ).await?;
-    if filter.offset < 0 || !(1..=500).contains(&filter.limit) {
+    if filter.offset < 0 || filter.limit < 1 {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid pagination",

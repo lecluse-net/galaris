@@ -204,15 +204,14 @@ pub(crate) async fn source(
         WHERE r.id=$1 AND r.requester_user_id=$2 AND r.driver_code='internal'
         AND m.contact_memory_item_id IS NOT DISTINCT FROM r.contact_memory_item_id
         AND m.requester_user_id=$2 AND m.deleted_at IS NULL AND m.status='admitted'
-        AND m.platform='internal' AND m.direction='inbound' AND m.text IS NOT NULL AND m.reply_to IS NULL
-        AND m.attachments='[]'::jsonb AND COALESCE(m.metadata->'resource_uris','[]')='[]'::jsonb
+        AND m.platform='internal' AND m.direction='inbound' AND m.text IS NOT NULL
         AND NOT EXISTS(SELECT FROM public.conversation_round_messages more
           WHERE more.round_id=r.id AND more.role='input' AND more.message_id<>m.id)
         FOR SHARE OF i,m"
     ).bind(claim.round_id).bind(requester).fetch_optional(&mut **db).await.map_err(storage)?
     .ok_or(InferenceError::Forbidden)?;
     if !chat_admission::valid_source_text(&input.text)
-        || !matches!(input.language.as_str(), "en" | "fr")
+        || !matches!(input.language.as_str(), "en" | "fr" | "zh")
     {
         return Err(InferenceError::Forbidden);
     }

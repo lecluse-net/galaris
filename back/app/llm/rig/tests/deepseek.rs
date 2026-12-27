@@ -134,25 +134,62 @@ async fn deepseek_responses_replays_tool_corrections_without_private_reasoning_i
 }
 
 #[tokio::test]
-async fn deepseek_v4_forced_output_requires_disabled_thinking() {
+async fn deepseek_v4_forced_output_and_thinking_follow_the_selected_endpoint() {
     let mut provider = mock_provider(StatusCode::BAD_REQUEST, HeaderMap::new(), "{}".into()).await;
     let protocol = RigProtocol::for_provider("openai_compatible", Some("deepseek")).unwrap();
     let client = driver(&provider, protocol, "deepseek-v4-pro");
+    let chat = driver(
+        &provider,
+        RigProtocol::Compatible {
+            dialect: &wire::DEEPSEEK,
+            responses: false,
+        },
+        "deepseek-v4-pro",
+    );
     let mut input = request();
     input.output = Output::ToolJson {
         name: "final_result".into(),
         schema: json!({"type":"object","properties":{"decision":{"type":"boolean"}},"required":["decision"]}),
     };
     assert!(matches!(
-        client.validate_request(&input),
+        chat.validate_request(&input),
         Err(InferenceError::InvalidRequest(_))
     ));
-    assert!(!InferenceFacade::run(&client, input.clone()).await.success);
+    assert!(!InferenceFacade::run(&chat, input.clone()).await.success);
     assert!(provider.requests.try_recv().is_err());
+    client.validate_request(&input).unwrap();
+    let _ = client.stream(input.clone()).collect::<Vec<_>>().await;
+    let sent = provider.requests.try_recv().unwrap();
+    assert_eq!(sent.path, "/v1/responses");
+    assert_eq!(sent.body["tools"][0]["name"], "final_result");
+    assert_eq!(sent.body["tool_choice"], "required");
     input
         .parameters
         .additional
         .insert("thinking".into(), json!({"type":"disabled"}));
+    let mut automatic = chat.completion_request(input.clone(), None, None).unwrap();
+    assert!(!automatic.tools.is_empty());
+    automatic.tool_choice = Some(ToolChoice::Auto);
+    crate::bridge::deepseek::adapt(
+        Some("deepseek-v4-pro"),
+        false,
+        &mut automatic,
+        &mut serde_json::Map::new(),
+    )
+    .unwrap();
+    assert!(matches!(automatic.tool_choice, Some(ToolChoice::Auto)));
+    automatic.tool_choice = Some(ToolChoice::Specific {
+        function_names: vec![ToolName::new("final_result".to_owned()).unwrap()],
+    });
+    assert!(
+        crate::bridge::deepseek::adapt(
+            Some("deepseek-v4-pro"),
+            false,
+            &mut automatic,
+            &mut serde_json::Map::new(),
+        )
+        .is_err()
+    );
     client.validate_request(&input).unwrap();
     let _ = client.stream(input).collect::<Vec<_>>().await;
     let sent = provider.requests.try_recv().unwrap();

@@ -37,6 +37,18 @@ pub(super) async fn prepare(
 ) -> Result<(Value, InferenceAuthority, Option<DateTime<Utc>>), &'static str> {
     let mut native = translate(id, request)?;
     let mut limits = request["limits"].clone();
+    for name in [
+        "model_calls",
+        "tool_calls",
+        "duration_ms",
+        "idle_ms",
+        "output_bytes",
+        "parallel_tools",
+    ] {
+        if let Some(value) = limits.get_mut(name) {
+            *value = json!(counter(value).ok_or(INVALID)?);
+        }
+    }
     if let Some(target) = request.get("target_ref") {
         let mut tx = pool.begin().await.map_err(|_| "storage")?;
         let policy = target_policy(&mut tx, target, request.get("required_capabilities")).await?;
@@ -176,15 +188,8 @@ async fn target_policy(
 }
 
 fn constrain_limits(limits: &mut Value, policy: &ExecutionPolicy) -> Result<(), &'static str> {
-    // Fail closed on non-default constraints the single-call driver cannot
-    // enforce independently of the caller's result and time limits.
-    let defaults = ExecutionPolicy::default();
-    if policy.max_stream_bytes < defaults.max_stream_bytes
-        || policy.max_message_bytes < defaults.max_message_bytes
-        || policy.stream_close_timeout_seconds < defaults.stream_close_timeout_seconds
-    {
-        return Err(UNSUPPORTED);
-    }
+    // The single-call adapter has no independent bridge message stream.
+    // Result and time budgets still apply to the actual call.
     let mut cap = |key: &str, value: u64| {
         limits[key] = json!(limits[key].as_u64().unwrap_or(value).min(value));
     };
@@ -194,14 +199,21 @@ fn constrain_limits(limits: &mut Value, policy: &ExecutionPolicy) -> Result<(), 
         ("idle_ms", policy.idle_timeout_seconds),
     ] {
         if let Some(seconds) = timeout {
-            let ms = (seconds * 1000.0) as u64;
-            if ms == 0 {
-                return Err(UNSUPPORTED);
-            }
+            let ms = (seconds * 1000.0).ceil() as u64;
             cap(field, ms);
         }
     }
     Ok(())
+}
+
+// JSON Schema integers include integral values in exponential notation.
+fn counter(number: &Value) -> Option<u64> {
+    number.as_u64().or_else(|| {
+        number
+            .as_f64()
+            .filter(|value| value.is_finite() && *value >= 0.0 && value.fract() == 0.0)
+            .map(|value| value as u64)
+    })
 }
 
 fn translate(id: Uuid, request: &Value) -> Result<InferenceRequest, &'static str> {
@@ -217,10 +229,10 @@ fn translate(id: Uuid, request: &Value) -> Result<InferenceRequest, &'static str
         "idle_ms",
     ]
     .iter()
-    .any(|key| limits.get(key).is_some_and(|number| !number.is_u64()))
+    .any(|key| limits.get(key).is_some_and(|number| counter(number).is_none()))
         || content["llm"]
             .get("max_output_tokens")
-            .is_some_and(|number| !number.is_u64())
+            .is_some_and(|number| counter(number).is_none())
     {
         return Err(INVALID);
     }
@@ -232,8 +244,6 @@ fn translate(id: Uuid, request: &Value) -> Result<InferenceRequest, &'static str
         .any(|key| !content[key].as_array().is_some_and(Vec::is_empty))
         || request.get("context_ref").is_some()
         || request.get("fallback").is_some()
-        || limits["tool_calls"] != 0
-        || limits.get("parallel_tools").is_some()
         || limits.get("context_tokens").is_some()
         || limits.get("cost_usd").is_some()
     {
@@ -271,7 +281,7 @@ fn translate(id: Uuid, request: &Value) -> Result<InferenceRequest, &'static str
         history: Vec::new(),
         parameters: ModelParameters {
             temperature: llm["temperature"].as_f64(),
-            max_output_tokens: llm["max_output_tokens"].as_u64(),
+            max_output_tokens: counter(&llm["max_output_tokens"]),
             top_p: llm["top_p"].as_f64(),
             additional: llm
                 .get("reasoning_effort")
@@ -393,7 +403,11 @@ mod tests {
                 UNSUPPORTED
             );
         }
-        for field in ["parallel_tools", "context_tokens", "cost_usd"] {
+        frame["limits"]["tool_calls"] = json!(12);
+        frame["limits"]["parallel_tools"] = json!(2);
+        // A nonzero allowance does not require the use of any tools.
+        assert!(translate(Uuid::new_v4(), &frame).is_ok());
+        for field in ["context_tokens", "cost_usd"] {
             let mut unsupported = frame.clone();
             unsupported["limits"][field] = if field == "cost_usd" {
                 json!("0")
@@ -447,6 +461,9 @@ mod tests {
             "duration_ms": 12000, "idle_ms": 2000, "output_bytes": 1000
         });
         let policy = ExecutionPolicy {
+            max_stream_bytes: 4096,
+            max_message_bytes: 2048,
+            stream_close_timeout_seconds: 0.5,
             execution_timeout_seconds: Some(5.0),
             idle_timeout_seconds: Some(3.0),
             ..Default::default()

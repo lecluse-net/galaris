@@ -1,7 +1,5 @@
 //! The paragraph-only subset shared by Work and Memory editorial writes.
 
-const MAX_INPUT_CHARS: usize = 100_000;
-
 pub(crate) struct Paragraph {
     pub html: String,
     pub visible: String,
@@ -12,7 +10,7 @@ pub(crate) fn editorial_html(value: &str) -> Option<String> {
 }
 
 pub(crate) fn paragraph(value: &str) -> Option<Paragraph> {
-    if value.contains('\0') || value.chars().count() > MAX_INPUT_CHARS {
+    if value.contains('\0') {
         return None;
     }
     let value = value.replace("\r\n", "\n").replace('\r', "\n");
@@ -41,7 +39,7 @@ pub(crate) fn paragraph(value: &str) -> Option<Paragraph> {
     }
     fragment.finish_paragraph();
     let text = fragment.visible.trim();
-    if text.is_empty() || text.contains("![") || has_reference(text) {
+    if text.is_empty() {
         return None;
     }
     Some(Paragraph {
@@ -145,26 +143,6 @@ fn entity(value: &str) -> Option<(char, usize)> {
     Some(('&', 1))
 }
 
-fn has_reference(text: &str) -> bool {
-    // Work execution scope resolves scheme://target references in the decoded
-    // demand. This tool-free path does not admit a source that would add grants.
-    text.match_indices("://").any(|(position, _)| {
-        let scheme = text[..position]
-            .rsplit(|character: char| {
-                !(character.is_ascii_alphanumeric() || matches!(character, '+' | '.' | '-'))
-            })
-            .next()
-            .unwrap_or_default();
-        scheme.bytes().any(|byte| byte.is_ascii_alphabetic())
-            && text[position + 3..]
-                .chars()
-                .next()
-                .is_some_and(|character| {
-                    !character.is_whitespace() && !matches!(character, '<' | '>' | '\'' | '"')
-                })
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,13 +181,27 @@ mod tests {
             "Texte &copy;",
             "Texte &lt",
             "Texte &#58;",
-            "Consulter document://demo",
-            "<p>Consulter galaris://work/demo?x=1&amp;y=2</p>",
-            "![image](local)",
         ] {
             assert_eq!(editorial_html(input), None, "{input:?}");
         }
-        assert!(editorial_html(&"é".repeat(MAX_INPUT_CHARS)).is_some());
-        assert!(editorial_html(&"é".repeat(MAX_INPUT_CHARS + 1)).is_none());
+    }
+
+    #[test]
+    fn text_references_are_data_and_can_round_trip() {
+        for input in [
+            "Read document://demo",
+            "<p>Read galaris://work/demo?x=1&amp;y=2</p>",
+            "![image](local)",
+        ] {
+            let item = paragraph(input).unwrap();
+            assert_eq!(paragraph(&item.html).unwrap().visible, item.visible);
+        }
+    }
+
+    #[test]
+    fn large_paragraphs_preserve_the_entire_text() {
+        let text = "é".repeat(100_001);
+        assert_eq!(paragraph(&text).unwrap().visible, text);
+        assert_eq!(editorial_html(&text), Some(format!("<p>{text}</p>")));
     }
 }

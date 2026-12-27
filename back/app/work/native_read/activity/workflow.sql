@@ -2,7 +2,7 @@
 SELECT w.id,
        jsonb_build_object(
            'status', w.status, 'agent_id', w.agent_id,
-           'last_error', left(nullif(w.last_error, ''), 1000),
+           'last_error', nullif(w.last_error, ''),
            'lease_expires_at', w.lease_expires_at, 'next_attempt_at', w.next_attempt_at,
            'updated_at', coalesce(w.updated_at, w.created_at)
        ),

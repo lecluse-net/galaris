@@ -1,5 +1,5 @@
 //! A deferred native batch is one paid assistant turn. Save either its
-//! prepared calls or their committed receipts, never a partially applied batch.
+//! committed receipts together with the remaining prepared calls.
 use super::*;
 use crate::app::{
     harness::{checkpoint::effects::Recovery, contracts::PromptMessage},
@@ -25,6 +25,8 @@ struct Saved {
     sensitive: Vec<Binding>,
     bytes: usize,
     batch: Batch,
+    #[serde(default)]
+    remaining: Queue,
 }
 
 fn pending(context: &Context, batch: &Batch) -> Vec<Uuid> {
@@ -82,19 +84,16 @@ impl Turn {
         let waits = pending(&self.context, batch);
         // The configured ceiling applies to all tools together, including
         // approval waits. Only these UUIDs belong in the SQL marker.
-        if waits.len() > self.allowance || waits.len() > 5_000 {
+        if waits.len() > self.allowance {
             return Err(InferenceError::BudgetExhausted);
         }
         let data = json!({
             "version":1,"inference":inference,"attempt":attempt,"turn":turn,"settled":settled,
             "history":self.history,"allowance":self.allowance,"wire":self.chain.wire.checkpoint()?,
             "journal":chain.journal,"reads":chain.reads,"sensitive":chain.sensitive,
-            "bytes":chain.bytes,"batch":batch
+            "bytes":chain.bytes,"batch":batch,"remaining":chain.remaining
         });
         let text = serde_json::to_string(&data).map_err(|_| STORAGE)?;
-        if text.len() > MAX_TRANSCRIPT_BYTES {
-            return Err(InferenceError::BudgetExhausted);
-        }
         let blob = files::write_blob(inference, &json!(key.encrypt(&text)))
             .await
             .map_err(|_| STORAGE)?;
@@ -168,7 +167,6 @@ impl Saved {
             || marker["turn"] != json!(self.turn)
             || marker["settled"] != self.settled
             || self.history != request.history
-            || self.bytes > MAX_TRANSCRIPT_BYTES
             || journal.calls().len() > self.allowance
             || self.settled != self.batch.queued.is_empty()
             || marker["waits"] != json!(pending(&context, &self.batch))
@@ -176,8 +174,8 @@ impl Saved {
                 .reads
                 .iter()
                 .map(|r| &r.call)
-                .chain(self.batch.queued.iter().map(|(call, _)| call)))
-            || self.batch.queued.iter().any(|(call, _)| {
+                .chain(self.batch.queued.iter().chain(&self.remaining).map(|(call, _)| call)))
+            || self.batch.queued.iter().chain(&self.remaining).any(|(call, _)| {
                 call.turn_id != self.turn
                     || !matches!(
                         journal.recovery(call),
@@ -209,7 +207,14 @@ impl Saved {
             if receipts.iter().any(|r| r.call.turn_id != self.turn) {
                 return Err(DENIED);
             }
-            wire = advance_wire(&wire, receipts)?;
+            if self.remaining.is_empty() {
+                let first = self
+                    .reads
+                    .iter()
+                    .rposition(|r| r.call.turn_id != self.turn)
+                    .map_or(0, |i| i + 1);
+                wire = advance_wire(&wire, &self.reads[first..])?;
+            }
         } else if self.batch.first != self.reads.len() || pending(&context, &self.batch).is_empty()
         {
             return Err(DENIED);
@@ -220,6 +225,7 @@ impl Saved {
             reads: self.reads,
             sensitive: self.sensitive,
             bytes: self.bytes,
+            remaining: self.remaining,
         };
         Ok(PendingBatch {
             turn: Turn {

@@ -168,7 +168,7 @@ pub(super) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let mut parts = value.split_ascii_whitespace();
     let scheme = parts.next()?;
     let token = parts.next()?;
-    (scheme.eq_ignore_ascii_case("bearer") && token.len() <= 512 && parts.next().is_none())
+    (scheme.eq_ignore_ascii_case("bearer") && parts.next().is_none())
         .then_some(token)
 }
 

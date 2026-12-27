@@ -57,21 +57,16 @@ pub(super) async fn read(
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.is_empty() => None,
         Some(Value::String(s)) if !s.contains('\0') => {
-            Some(format!("%{}%", s.chars().take(300).collect::<String>()))
+            Some(format!("%{}%", s))
         }
         _ => return Err(INVALID),
     };
     let mut items = Vec::new();
     let mut next = None;
-    let mut bytes = 0;
     let mut push = |item: Value| -> Result<bool, InferenceError> {
         if items.len() == page.limit as usize {
             next = Some(page.offset + page.limit);
             return Ok(false);
-        }
-        bytes += item.to_string().len();
-        if bytes > 1_000_000 {
-            return Err(InferenceError::InvalidRequest("Use a smaller Lab page"));
         }
         items.push(item);
         Ok(true)
@@ -90,7 +85,7 @@ pub(super) async fn read(
             .bind(None::<i32>)
             .bind(op == WorkList)
             .bind(search)
-            .bind(page.limit + 1)
+            .bind(page.limit.saturating_add(1))
             .bind(page.offset)
             .fetch(&mut **tx);
             while let Some(row) = rows.try_next().await.map_err(|_| InferenceError::Storage)? {
@@ -118,7 +113,7 @@ pub(super) async fn read(
                     FROM public.messenger_messages m JOIN public.connections c ON c.id=m.connection_id
                     WHERE m.deleted_at IS NULL AND c.agent_id=$3 AND m.direction='inbound' AND m.user_id IS NOT NULL AND length(trim(m.text))>0
                     GROUP BY m.connection_id,m.user_id,m.platform ORDER BY m.connection_id,m.user_id,m.platform LIMIT $1 OFFSET $2")
-                    .bind(page.limit+1).bind(page.offset).bind(agent)
+                    .bind(page.limit.saturating_add(1)).bind(page.offset).bind(agent)
             } else {
                 if args.len() != 1 {
                     return Err(INVALID);
@@ -126,7 +121,7 @@ pub(super) async fn read(
                 sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('agent_id',a.id,'label',a.first_name||' '||a.last_name,'message_count',count(*))
                     FROM public.agents a JOIN public.connections c ON c.agent_id=a.id JOIN public.messenger_messages m ON m.connection_id=c.id
                     WHERE a.deleted_at IS NULL AND m.deleted_at IS NULL AND length(trim(m.text))>0 GROUP BY a.id ORDER BY a.id LIMIT $1 OFFSET $2")
-                    .bind(page.limit+1).bind(page.offset)
+                    .bind(page.limit.saturating_add(1)).bind(page.offset)
             };
             for value in query
                 .fetch_all(&mut **tx)
@@ -151,14 +146,18 @@ pub(super) async fn read(
                     WHERE ($1::text IS NULL OR label ILIKE $1) ORDER BY created_at,id LIMIT $2 OFFSET $3",projection(key)?);
                 sqlx::query_as::<_, Source>(&sql)
                     .bind(search)
-                    .bind(page.limit + 1)
+                    .bind(page.limit.saturating_add(1))
                     .bind(page.offset)
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(|_| InferenceError::Storage)?
             } else {
                 crate::app::lab::sources::calls::sources(
-                    tx, key, search.as_deref(), page.limit + 1, page.offset,
+                    tx,
+                    key,
+                    search.as_deref(),
+                    page.limit.saturating_add(1),
+                    page.offset,
                 )
                 .await?
                 .into_iter()

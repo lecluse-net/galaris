@@ -156,6 +156,19 @@ fn local_batches_reject_bad_inputs_before_persistence_and_redact_legacy_secrets(
         )
         .is_err()
     );
+    let unicode = prepare(
+        LocalParams::from([("interval".into(), Some("٨_٧٦٠".into()))]),
+        false,
+    )
+    .unwrap();
+    assert_eq!(unicode["interval"].as_deref(), Some("8760"));
+    assert!(
+        prepare(
+            LocalParams::from([("interval".into(), Some("٨_٧٦١".into()))]),
+            false,
+        )
+        .is_err()
+    );
     let mut updates = prepare(
         LocalParams::from([
             ("label".into(), None),

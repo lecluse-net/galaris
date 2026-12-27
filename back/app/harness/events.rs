@@ -134,9 +134,7 @@ impl AgentAttempt {
                             Ok(Some(_)) => result.fail(InferenceError::Protocol(
                                 "Harness emitted an event after its terminal result.",
                             )),
-                            Err(_) => result.fail(InferenceError::Protocol(
-                                "Harness did not close after its terminal result.",
-                            )),
+                            Err(_) => tracing::warn!("Harness did not close after completion"),
                         }
                         result
                     }
@@ -272,11 +270,15 @@ mod tests {
                 terminal["producer"]["attempt_id"],
                 json!(attempt.attempt_id)
             );
-            assert_eq!(terminal["result"]["success"], case == "closed", "{case}");
+            assert_eq!(
+                terminal["result"]["success"],
+                matches!(case, "closed" | "stalled"),
+                "{case}"
+            );
             if case != "missing" {
                 assert_eq!(terminal["result"]["cost"], 0.125);
             }
-            if case != "closed" {
+            if !matches!(case, "closed" | "stalled") {
                 assert_eq!(terminal["result"]["result"], "");
             }
             assert_eq!(

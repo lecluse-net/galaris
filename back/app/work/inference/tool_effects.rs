@@ -327,13 +327,6 @@ pub(crate) async fn record_file(
     } else {
         resources.push(json!({"resource_type":"artifact","role":format!("file:{uri}"),"reference":uri,"label":title,"revision":revision,"state":"active","producer_work_id":work,"metadata":{"runtime":"internal","last_operation":name,"operation_id":operation,"produced":true},"updated_at":chrono::Utc::now()}));
     }
-    while resources.len() > 100 {
-        let index = resources
-            .iter()
-            .position(|v| v["state"].as_str().is_some_and(|s| s != "active"))
-            .unwrap_or(0);
-        resources.remove(index);
-    }
     ledger["version"] = json!(version);
     sqlx::query("UPDATE public.work SET data=jsonb_set(coalesce(data,'{}'::jsonb),'{working_set}',$2) WHERE id=$1").bind(root).bind(ledger).execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
     Ok(())

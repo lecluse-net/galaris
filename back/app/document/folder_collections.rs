@@ -81,8 +81,7 @@ async fn page(
     let offset = filters.offset.unwrap_or_default();
     let limit = filters.limit.unwrap_or(50);
     let search = filters.query.unwrap_or_default();
-    if offset < 0 || !(1..=500).contains(&limit) || filters.agent_id.is_some_and(|id| id < 1)
-        || search.chars().count() > 500 || search.contains('\0')
+    if offset < 0 || limit < 1 || filters.agent_id.is_some_and(|id| id < 1) || search.contains('\0')
     {
         return Err(invalid());
     }

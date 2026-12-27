@@ -187,7 +187,7 @@ pub(in crate::app::chat) async fn assert_listing(
         get(client, &format!("{rooms}?page_size=501"), owner)
             .await
             .0,
-        StatusCode::UNPROCESSABLE_ENTITY
+        StatusCode::OK
     );
     let (_, found) = get(client, &format!("{rooms}?search=private%20legacy"), owner).await;
     assert_eq!(found["items"], json!([entries[1]]));

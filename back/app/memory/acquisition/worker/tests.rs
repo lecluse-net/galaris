@@ -227,9 +227,21 @@ async fn postgres_memory_work_capture_replays_checkpoint_and_isolates_correction
     tx.commit().await?;
     let expired = claim(&pool, 5, Some(job)).await?.unwrap();
     assert!(claim(&pool, 5, Some(job)).await?.is_none());
-    sqlx::query("UPDATE public.memory_automation_jobs SET locked_at=now()-interval '26 minutes' WHERE id=$1")
+    // A long-running claim still owns the job while fresh heartbeats arrive.
+    let token: DateTime<Utc> = sqlx::query_scalar(
+        "UPDATE public.memory_automation_jobs SET locked_at=now()-interval '1 day',
+         updated_at=now()-interval '26 minutes' WHERE id=$1 RETURNING locked_at",
+    )
+    .bind(job)
+    .fetch_one(&pool)
+    .await?;
+    assert!(!renew(&pool, job, expired.locked_at.unwrap()).await?);
+    assert!(renew(&pool, job, token).await?);
+    assert!(claim(&pool, 5, Some(job)).await?.is_none());
+    sqlx::query("UPDATE public.memory_automation_jobs SET updated_at=now()-interval '26 minutes' WHERE id=$1")
         .bind(job).execute(&pool).await?;
     process(&pool, job).await?;
+    assert!(!renew(&pool, job, token).await?);
     let mut tx = pool.begin().await?;
     assert!(!expired.locked(&mut tx).await?);
     tx.rollback().await?;

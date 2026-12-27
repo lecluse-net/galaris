@@ -106,13 +106,14 @@ impl Clock {
         if !online() {
             self.retry();
         }
-        tokio::time::sleep_until(self.earliest).await;
+        if self.earliest > Instant::now() {
+            tokio::time::sleep_until(self.earliest).await;
+        }
         tokio::select! {
             _ = self.changes.changed() => {}
             _ = tokio::time::sleep_until(self.due) => {}
         }
         self.changes.borrow_and_update();
-        self.earliest = Instant::now() + Duration::from_millis(100);
         // Safety net for historical writers that do not emit invalidations.
         self.due = Instant::now() + Duration::from_secs(300);
     }
@@ -276,6 +277,30 @@ mod tests {
     use crate::{app::realtime::POLICIES, core::{http::AppState, websocket}};
     use tokio::time::timeout;
     use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn clock_coalesces_bursts_without_delaying_the_next_notice() {
+        let signal = Signal::new();
+        let mut clock = signal.clock(Duration::from_secs(30));
+        for _ in 0..2 {
+            signal.wake();
+            signal.wake();
+            tokio::select! {
+                biased;
+                _ = clock.tick() => {}
+                _ = std::future::ready(()) => panic!("a pending notice must wake the consumer"),
+            }
+            assert!(!clock.changes.has_changed().unwrap());
+        }
+        clock.not_before(Instant::now() + Duration::from_secs(30));
+        signal.wake();
+        tokio::select! {
+            biased;
+            _ = clock.tick() => panic!("honor the consumer's explicit deadline"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(clock.changes.has_changed().unwrap());
+    }
 
     #[tokio::test]
     #[ignore = "requires synchronized disposable PostgreSQL"]

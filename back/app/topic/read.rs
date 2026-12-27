@@ -45,21 +45,19 @@ pub(super) async fn refs(
     .await
 }
 
-/// Bound the catalogue visible to a live, closed-choice topic decision.
-/// The request embeds descriptions, so the caller rechecks the shortlist
-/// before both transport and publication.
+/// The model can choose any live topic. Read a single snapshot, locking
+/// rows in the same order used by edit operations.
 pub(crate) async fn shortlist(
     db: &mut Transaction<'_, Postgres>,
-    activity: &str,
+    _activity: &str,
 ) -> Result<std::collections::BTreeMap<String, String>, sqlx::Error> {
-    let rows=sqlx::query_as::<_,(String,String)>(
-        "WITH terms AS(SELECT plainto_tsquery('simple',left($1,4000)) AS q)
-         SELECT t.id::text,jsonb_build_object('title',t.title,'description',left(t.description,1000),
-               'keywords',left(t.keywords::text,500))::text
-         FROM topics t CROSS JOIN terms WHERE t.deleted_at IS NULL
-         ORDER BY ts_rank(to_tsvector('simple',concat_ws(' ',t.title,left(t.description,4000),left(t.keywords::text,1000))),terms.q) DESC,
-            t.updated_at DESC NULLS LAST,t.id LIMIT 100 FOR SHARE OF t")
-        .bind(activity).fetch_all(&mut **db).await?;
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT t.id::text, jsonb_build_object('title',t.title,'description',t.description,
+                'keywords',t.keywords::text)::text
+         FROM topics t WHERE t.deleted_at IS NULL ORDER BY t.id FOR SHARE OF t",
+    )
+    .fetch_all(&mut **db)
+    .await?;
     Ok(rows.into_iter().collect())
 }
 

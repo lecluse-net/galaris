@@ -242,7 +242,7 @@ async fn resources(
     headers: HeaderMap,
     Query(search): Query<Search>,
 ) -> Result<Json<Vec<super::resources::Resource>>, ApiError> {
-    if search.query.chars().count() > 200 || search.skip < 0 || !(1..=500).contains(&search.limit) {
+    if search.query.contains('\0') || search.skip < 0 || search.limit < 1 {
         return Err(invalid("Invalid Calendar resource search"));
     }
     let (mut tx, global) = begin(&state, &actor, &headers, false).await?;

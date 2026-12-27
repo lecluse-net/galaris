@@ -81,8 +81,7 @@ impl Preferences {
             return None;
         }
         let p: Self = serde_json::from_value(value).ok()?;
-        let valid = p.hidden_entity_kinds.len() <= 9
-            && p.hidden_entity_kinds.iter().all(|kind| {
+        let valid = p.hidden_entity_kinds.iter().all(|kind| {
                 matches!(
                     kind.as_str(),
                     "memory"
@@ -96,17 +95,15 @@ impl Preferences {
                         | "conversation"
                 )
             })
-            && p.expanded_branches.len() <= 10_000
-            && p.resource_branches.len() <= 10_000
             && p.resource_branches
                 .values()
-                .all(|pages| (1..=10_000).contains(pages))
+                .all(|pages| *pages > 0)
             && p.camera
                 .as_ref()
-                .is_none_or(|c| (0.2..=1_000_000.0).contains(&c.zoom))
+                .is_none_or(|c| c.zoom.is_finite() && c.zoom > 0.)
             && p.camera_3d.as_ref().is_none_or(|c| {
                 (1..=2).contains(&c.layout_version)
-                    && c.position.iter().chain(&c.target).all(|n| n.abs() <= 1e15)
+                    && c.position.iter().chain(&c.target).all(|n| n.is_finite())
             });
         valid.then_some(p)
     }
@@ -149,11 +146,10 @@ impl Write {
                 )
         });
         self.expected_revision >= 0
-            && self.positions.len() <= 500
             && self
                 .positions
                 .values()
-                .all(|p| p.x.abs() <= 1e15 && p.y.abs() <= 1e15)
+                .all(|p| p.x.is_finite() && p.y.is_finite())
             && Preferences::parse(Value::Object(self.preferences.clone())).is_some()
     }
 }

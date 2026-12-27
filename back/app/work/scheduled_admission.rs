@@ -69,6 +69,15 @@ pub(crate) async fn admit_goal(
     }
 }
 
+pub(super) fn scheduled_label(raw: &str) -> String {
+    // A public label can be redacted without cancelling the private request.
+    crate::core::editorial::redact_secrets(raw.trim())
+        .unwrap_or_else(|| "[redacted]".to_owned())
+        .chars()
+        .take(400)
+        .collect()
+}
+
 async fn admit_goal_in(
     pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
@@ -82,20 +91,14 @@ async fn admit_goal_in(
         .requester
         .filter(|id| *id > 0)
         .ok_or(LaunchError::Unsupported)?;
-    let label: String = draft.label.trim().chars().take(400).collect();
+    let label = scheduled_label(draft.label);
     let original = draft.original_demand.trim();
-    if label.is_empty()
-        || !crate::core::editorial::safe_text(&label)
-        || original.is_empty()
-        || original.chars().count() > 100_000
-        || !crate::core::editorial::safe_text(original)
-        || draft.objective.chars().count() > 100_000
-    {
+    if label.contains('\0') || original.contains('\0') {
         return Err(LaunchError::InvalidInput);
     }
     let objective = editorial_html(draft.objective)
         .filter(|html| {
-            html.chars().count() <= 100_000 && plain_objective(html, "text/html").is_some()
+            plain_objective(html, "text/html").is_some()
         })
         .ok_or(LaunchError::InvalidInput)?;
     let id = goal_work_id(draft.cycle);
@@ -253,9 +256,6 @@ pub(crate) async fn admit_calendar(
         escaped(draft.instructions),
         escaped(&draft.context.to_string())
     );
-    if objective.chars().count() > 100_000 {
-        return Err(LaunchError::InvalidInput);
-    }
     let label: String = draft.label.chars().take(400).collect();
     let data = json!({"language":language,"_original_demand":objective,"execution_scope":draft_scope(id,&objective,1),
         "calendar_trigger_id":draft.trigger});
@@ -290,12 +290,8 @@ pub(crate) async fn stage_process(
     tx: &mut Transaction<'_, Postgres>,
     draft: &ProcessDraft<'_>,
 ) -> Result<Uuid, LaunchError> {
-    let label: String = draft.label.trim().chars().take(400).collect();
-    if label.is_empty()
-        || !crate::core::editorial::safe_text(&label)
-        || draft.objective.chars().count() > 100_000
-        || draft.objective.contains('\0')
-    {
+    let label = scheduled_label(draft.label);
+    if label.contains('\0') || draft.objective.contains('\0') {
         return Err(LaunchError::InvalidInput);
     }
     let id = Uuid::new_v5(&draft.node, b"process-agent-work");

@@ -163,7 +163,6 @@ pub(super) fn frozen_text(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ChatInput {
     #[serde(default)]
     model: Value,
@@ -175,7 +174,7 @@ struct ChatInput {
     n: Option<u32>,
     temperature: Option<f64>,
     top_p: Option<f64>,
-    seed: Option<u64>,
+    seed: Option<serde_json::Number>,
     stop: Option<Stop>,
     presence_penalty: Option<f64>,
     frequency_penalty: Option<f64>,
@@ -203,14 +202,12 @@ enum Stop {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct StreamOptions {
     include_usage: Option<bool>,
     include_obfuscation: Option<bool>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ChatMessage {
     role: ChatRole,
     content: TextContent,
@@ -233,7 +230,7 @@ enum TextContent {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 enum TextPart {
     Text { text: String },
 }
@@ -275,7 +272,7 @@ impl ChatInput {
             .as_str()
             .map(|value| value.trim().to_owned())
             .or_else(|| self.model.as_i64().map(|id| id.to_string()))
-            .filter(|value| !value.is_empty() && value.len() <= 512)
+            .filter(|value| !value.is_empty())
             .ok_or_else(|| invalid("A configured model is required"))?;
         Ok(code)
     }
@@ -291,8 +288,11 @@ impl ChatInput {
     ) -> Result<InferenceRequest, ApiError> {
         if self.store == Some(true)
             || self.n.is_some_and(|count| count != 1)
-            || self.stream_options.is_some() && self.stream != Some(true)
-            || self.stream_options.as_ref().is_some_and(|options| options.include_obfuscation == Some(true))
+            || self.stream == Some(true)
+                && self
+                    .stream_options
+                    .as_ref()
+                    .is_some_and(|options| options.include_obfuscation == Some(true))
         {
             return Err(invalid("Unsupported Chat Completions options"));
         }
@@ -301,12 +301,7 @@ impl ChatInput {
         for ChatMessage { role, content } in self.messages {
             let content = content.into_text();
             match role {
-                ChatRole::System | ChatRole::Developer if history.is_empty() => {
-                    system.push(content)
-                }
-                ChatRole::System | ChatRole::Developer => {
-                    return Err(invalid("Text instructions must precede the dialogue"));
-                }
+                ChatRole::System | ChatRole::Developer => system.push(content),
                 ChatRole::User => history.push(PromptMessage {
                     role: PromptRole::User,
                     content,
@@ -317,18 +312,9 @@ impl ChatInput {
                 }),
             }
         }
-        let prompt = history
-            .pop()
-            .filter(|message| message.role == PromptRole::User)
-            .ok_or_else(|| invalid("A final user text message is required"))?
-            .content;
+        let prompt = split_prompt(&mut history);
         let mut additional = Map::new();
-        if matches!(
-            self.response_format,
-            Some(format::ResponseFormat::JsonObject)
-        ) {
-            additional.insert("response_format".into(), json!({"type":"json_object"}));
-        }
+        let output = format::output(self.response_format, &mut additional)?;
         if let Some(seed) = self.seed {
             additional.insert("seed".into(), json!(seed));
         }
@@ -407,11 +393,7 @@ impl ChatInput {
                 .min(),
                 additional,
             },
-            output: self
-                .response_format
-                .map(format::ResponseFormat::output)
-                .transpose()?
-                .unwrap_or(Output::Text),
+            output,
             purpose: PURPOSE.into(),
             deadline_seconds: timeout.into(),
         };
@@ -599,14 +581,7 @@ async fn submit(
         .requester_user_id
         .ok_or_else(|| runtime_required(headers))?;
     let inline = image::take(&mut raw).map_err(admission_error)?;
-    let functions = client_tools::parse(&raw).map_err(admission_error)?;
-    if inline.is_some()
-        && functions
-            .as_ref()
-            .is_some_and(|turn| !turn.history.is_empty())
-    {
-        return Err(invalid("Cannot attach an image to a function history"));
-    }
+    client_tools::parse(&raw).map_err(admission_error)?;
     let input = text_input(raw.clone())?;
     let (selection, profile_selector) = match surface {
         ChatSurface::Concrete => {
@@ -750,8 +725,28 @@ pub(super) fn gateway_status(error: InferenceError) -> StatusCode {
     }
 }
 
+fn split_prompt(history: &mut Vec<PromptMessage>) -> String {
+    if let Some(last) = history.last_mut() {
+        if last.role == PromptRole::User {
+            return history.pop().expect("last message exists").content;
+        }
+        last.role = PromptRole::AssistantPrefill;
+    }
+    String::new()
+}
+
 fn text_input(mut raw: Value) -> Result<ChatInput, ApiError> {
     if let Some(fields) = raw.as_object_mut() {
+        // These legacy fields request a different tool protocol. An ignored
+        // extension must not turn a function transcript into a text request.
+        if ["functions", "function_call"]
+            .iter()
+            .any(|key| fields.get(*key).is_some_and(|v| !v.is_null()))
+        {
+            return Err(invalid(
+                "Expected the tools and tool_choice function protocol",
+            ));
+        }
         fields.remove("tools");
         fields.remove("tool_choice");
         if let Some(messages) = fields.get_mut("messages").and_then(Value::as_array_mut)

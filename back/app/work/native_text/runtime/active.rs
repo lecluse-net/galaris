@@ -4,7 +4,7 @@
 use super::{DateTime, FromRow, Instant, LEASE_SECONDS, NATIVE_OWNER, PgPool, TICK, Utc, Uuid};
 use crate::app::{llm::store::Changes, signals, work::Control};
 use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
-use std::{collections::HashMap, time::Duration};
+use std::{collections::{HashMap, HashSet}, time::Duration};
 
 const RECHECK: Duration = Duration::from_secs(10);
 
@@ -105,7 +105,7 @@ pub(super) async fn owned_work_items(pool: &PgPool) -> Result<Vec<Candidate>, sq
              AND (NOT (a.data ? 'external_sent') OR a.data ? 'native_resume_pending'
                  OR t.cancel_requested OR t.lease_expires_at<=clock_timestamp())))
          ORDER BY (t.lease_expires_at>statement_timestamp()) DESC NULLS LAST,
-                  t.lease_expires_at NULLS FIRST,t.id LIMIT 100",
+                  t.lease_expires_at NULLS FIRST,t.id",
     )
     .bind(NATIVE_OWNER)
     .fetch_all(pool)
@@ -169,8 +169,8 @@ pub(super) struct Active(HashMap<Uuid, Watch>);
 
 impl Active {
     pub(super) fn retain(&mut self, candidates: &[Candidate]) {
-        self.0
-            .retain(|id, _| candidates.iter().any(|candidate| candidate.id == *id));
+        let current: HashSet<_> = candidates.iter().map(|candidate| candidate.id).collect();
+        self.0.retain(|id, _| current.contains(id));
     }
 
     pub(super) fn remove(&mut self, id: Uuid) {

@@ -50,7 +50,6 @@
             ],
             "type": "string"
           },
-          "maxItems": 8,
           "minItems": 1,
           "title": "Categories",
           "type": "array"
@@ -69,7 +68,6 @@
   "additionalProperties": false,
   "properties": {
     "description": {
-      "maxLength": 10000,
       "minLength": 1,
       "title": "Description",
       "type": "string"
@@ -85,7 +83,6 @@
       "items": {
         "$ref": "#/$defs/SyntheticCase"
       },
-      "maxItems": 20,
       "minItems": 1,
       "title": "Cases",
       "type": "array"

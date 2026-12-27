@@ -2,7 +2,7 @@ use super::*;
 use uuid::Uuid;
 
 #[test]
-fn agent_list_preserves_bounded_directory_pages_and_nullable_arguments() {
+fn agent_list_preserves_full_directory_pages_and_nullable_arguments() {
     let defaults = serde_json::from_value::<AgentList>(json!({})).unwrap();
     defaults.validate().unwrap();
     assert_eq!(defaults.limit, 50);
@@ -14,11 +14,9 @@ fn agent_list_preserves_bounded_directory_pages_and_nullable_arguments() {
     for rejected in [
         json!({"offset": -1}),
         json!({"limit": 0}),
-        json!({"limit": 501}),
         json!({"team_id": 0}),
         json!({"team_name": ""}),
         json!({"team_name": " \t\u{1c}"}),
-        json!({"team_name": "🧭".repeat(256)}),
         json!({"agent_id": 5}),
     ] {
         assert!(
@@ -29,9 +27,11 @@ fn agent_list_preserves_bounded_directory_pages_and_nullable_arguments() {
     }
 
     let mut args = AgentList {
-        limit: 500,
+        limit: 501,
+        team_name: Some("🧭".repeat(256)),
         ..defaults
     };
+    args.validate().unwrap();
     let mut seen = Vec::new();
     loop {
         let rows = (args.offset as i32 + 1..=16)
@@ -39,17 +39,21 @@ fn agent_list_preserves_bounded_directory_pages_and_nullable_arguments() {
                 id,
                 code: "fixture".into(),
                 name: "🧭\"".repeat(101),
-                job_title: "\0".repeat(100),
+                job_title: format!("Synthetic\nrole{}", "\0".repeat(100)),
                 has_avatar: true,
             })
             .collect();
         let payload = render_page(rows, &args).unwrap();
-        assert!(payload.chars().count() <= MAX_PAGE_CHARS);
+        assert!(payload.chars().count() > 4000);
         let page: AgentPage = serde_json::from_str(&payload).unwrap();
         assert!(!page.items.is_empty());
-        assert!(page.count < 16);
+        assert_eq!(page.count, 16);
         assert!(valid_cursor(&page));
-        assert_eq!(page.items[0].name, format!("{}🧭...", "🧭\"".repeat(98)));
+        assert_eq!(
+            page.items[0].job_title,
+            format!("Synthetic role{}", "\0".repeat(100))
+        );
+        assert_eq!(page.items[0].name, "🧭\"".repeat(101));
         seen.extend(page.items.into_iter().map(|item| item.id));
         let Some(next_offset) = page.next_offset else {
             break;
@@ -57,7 +61,6 @@ fn agent_list_preserves_bounded_directory_pages_and_nullable_arguments() {
         args.offset = next_offset;
     }
     assert_eq!(seen, (1..=16).collect::<Vec<_>>());
-    assert_eq!(preview("Réponse\nsynthétique", 100), "Réponse synthétique");
 }
 
 #[tokio::test]

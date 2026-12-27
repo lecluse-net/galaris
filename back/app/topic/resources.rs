@@ -92,7 +92,7 @@ async fn rows(
     .bind(id)
     .bind(query)
     .bind(offset.max(0))
-    .bind(limit.clamp(0, 501))
+    .bind(limit.max(0))
     .fetch_all(&mut **tx)
     .await
     .map_err(|_| InferenceError::Storage)?;

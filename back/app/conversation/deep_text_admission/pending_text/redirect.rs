@@ -40,7 +40,7 @@ const SOURCE_FROM: &str = "
          AND input.connection_id=c.id AND input.service_id=c.service_id AND input.platform='internal'
          AND input.requester_user_id=s.requester_user_id AND input.created_by=s.requester_user_id
          AND input.direction='inbound' AND input.status='admitted' AND input.deleted_at IS NULL
-         AND input.reply_to IS NULL AND octet_length(input.text)<=100000
+         AND input.reply_to IS NULL
          AND NOT (input.metadata ? 'rust_native_image')
     JOIN public.messenger_users sender ON sender.id=input.sender_messenger_user_id AND sender.id=input.messenger_user_id
          AND sender.service_id=c.service_id AND sender.galaris_user_id=s.requester_user_id
@@ -162,7 +162,6 @@ async fn queued_replacement(
               AND newer.direction='inbound' AND newer.status='admitted' AND newer.deleted_at IS NULL
               AND newer.sender_messenger_user_id=sender.id AND newer.messenger_user_id=sender.id
               AND newer.user_id=sender.external_id
-              AND newer.reply_to IS NULL AND octet_length(newer.text)<=100000
               AND newer.journal_position>input.journal_position
          WHERE s.id=$1 AND active.id=$2 AND active.lease_token=$3 AND s.agent_id=$4
            AND {REDIRECTABLE} AND active.lease_until>coalesce($6,clock_timestamp())
@@ -255,7 +254,7 @@ pub(super) async fn confirmed_prompt(
               AND input.connection_id=c.id AND input.service_id=c.service_id
               AND input.requester_user_id=s.requester_user_id AND input.created_by=s.requester_user_id
               AND input.platform='internal' AND input.direction='inbound' AND input.status='admitted'
-              AND input.deleted_at IS NULL AND input.reply_to IS NULL AND octet_length(input.text)<=100000
+              AND input.deleted_at IS NULL AND input.reply_to IS NULL
          JOIN public.messenger_users sender ON sender.id=input.sender_messenger_user_id AND sender.id=input.messenger_user_id
               AND sender.service_id=c.service_id AND sender.galaris_user_id=s.requester_user_id
               AND sender.external_id='user:' || s.requester_user_id::text AND sender.external_id=input.user_id

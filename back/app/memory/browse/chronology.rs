@@ -294,8 +294,10 @@ pub(super) async fn recall(
         .bind(json!([]))
         .fetch(&mut *db);
 
-    // Time evidence must precede the 500-item recall cap. The SQL stream is
-    // already ordered by lexical relevance and UUID for same-day ties.
+    // Date evidence is ranked before the configured recall window and pagination.
+    let budget = criteria["candidate_limit"]
+        .as_u64()
+        .map(|limit| limit as usize);
     let mut best = BTreeMap::new();
     let mut count = 0usize;
     while let Some(row) = rows.try_next().await? {
@@ -304,7 +306,7 @@ pub(super) async fn recall(
         };
         count += 1;
         best.insert((date, Reverse(count)), row);
-        if best.len() > 500 {
+        if budget.is_some_and(|limit| best.len() > limit) {
             best.pop_first();
         }
     }
@@ -335,7 +337,7 @@ pub(super) async fn recall(
         // Check the entire recall window, independently of the visible page.
         // Reader releases the snapshot during I/O and checks rights again.
         let mut search = input.clone();
-        search.limit = 500;
+        search.limit = i64::try_from(snapshots.len()).unwrap_or(i64::MAX);
         search.offset = 0;
         search.sort_by = None;
         search.query.clear();
@@ -354,7 +356,7 @@ pub(super) async fn recall(
     }
     criteria["ranked"] = Value::Array(snapshots);
     Ok((db, mail, Recall {
-        truncated: count > 500,
+        truncated: budget.is_some_and(|limit| count > limit),
         degradation: None,
         passages: BTreeMap::new(),
     }))

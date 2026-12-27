@@ -5,7 +5,6 @@ use uuid::Uuid;
 
 use super::{FailureEvent, observe, record};
 
-const DIAGNOSTIC_LIMIT: usize = 8 * 1024;
 const FALLBACK: &str = "Agent run failed";
 const MASK: &str = "[REDACTED]";
 
@@ -48,29 +47,35 @@ fn lease_proofs(lease: Uuid) -> [String; 4] {
     ]
 }
 
-fn masked_preview<'a>(error: &str, private: impl Iterator<Item = &'a str>) -> (String, bool) {
-    // Keep only complete lines when capped, so the cutoff cannot expose
-    // a partial quoted credential. Mask known origin-private strings too.
-    let truncated = error.len() > DIAGNOSTIC_LIMIT;
-    let preview = if !truncated {
-        error
-    } else {
-        error.as_bytes()[..DIAGNOSTIC_LIMIT]
-            .iter()
-            .rposition(|&byte| byte == b'\n')
-            .and_then(|end| error.get(..end))
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or("Agent run failed (diagnostic exceeded capture limit)")
-    };
-    let mut preview = preview.to_owned();
-    for value in private {
-        if value.len() < MASK.len() && preview.contains(value) {
-            preview = MASK.into();
-            break;
-        }
-        preview = preview.replace(value, MASK);
+fn masked_diagnostic<'a>(error: &str, private: impl Iterator<Item = &'a str>) -> String {
+    // Redact credentials before a short private value can break up a key.
+    // Compute the union of the matches in the original diagnostic. Replacing
+    // one private value must not reveal the tail of an overlapping one.
+    let clean = super::sanitizer::clean_text(error);
+    let mut secrets: Vec<_> = private
+        .map(super::sanitizer::clean_text)
+        .filter(|value| !value.is_empty() && clean.contains(value))
+        .collect();
+    if secrets.is_empty() {
+        return clean;
     }
-    (preview, truncated)
+    secrets.sort_unstable();
+    secrets.dedup();
+    let mut result = String::new();
+    let mut end = 0;
+    for (start, _) in clean.char_indices() {
+        for secret in &secrets {
+            if clean[start..].starts_with(secret) {
+                if start >= end {
+                    result.push_str(&clean[end..start]);
+                    result.push_str(MASK);
+                }
+                end = end.max(start + secret.len());
+            }
+        }
+    }
+    result.push_str(&clean[end..]);
+    result
 }
 
 impl AgentRunFailure<'_> {
@@ -83,8 +88,7 @@ impl AgentRunFailure<'_> {
             .map(String::as_str)
             .chain(private_inputs.iter().copied())
             .filter(|value| !value.trim().is_empty());
-        let (preview, _) = masked_preview(error, private);
-        super::sanitizer::clean_text(&preview)
+        masked_diagnostic(error, private)
     }
 
     pub(crate) async fn capture(self, db: &mut PgConnection) {
@@ -119,12 +123,12 @@ impl AgentRunFailure<'_> {
             .error_type
             .filter(|name| {
                 !name.is_empty()
-                    && name.len() <= 80
-                    && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    && !name.contains(['\n', '\r', '\0'])
+                    && super::sanitizer::clean_text(name) == *name
                     && !private.clone().any(|value| name.contains(value))
             })
             .unwrap_or("AgentRunError");
-        let (preview, truncated) = masked_preview(error, private);
+        let preview = masked_diagnostic(error, private);
         let mut request = json!({
             "run_id": run,
             "attempt_id": attempt_id,
@@ -148,7 +152,7 @@ impl AgentRunFailure<'_> {
                     "success": false,
                     "error_type": error_type,
                     "error": preview,
-                    "error_truncated": truncated,
+                    "error_truncated": false,
                 }),
             ),
         ]

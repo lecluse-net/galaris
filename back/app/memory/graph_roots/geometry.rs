@@ -98,7 +98,7 @@ async fn resolve(
     };
     let keys: Vec<_> = graph.nodes.iter().map(|n| id(&n["id"])).collect();
     let rows: Vec<(Uuid, f64, f64, Option<f64>)> = sqlx::query_as(
-        "SELECT node_key,x,y,CASE WHEN layout_version=$3 AND abs(z)<=1e15 THEN z END
+        "SELECT node_key,x,y,CASE WHEN layout_version=$3 AND abs(z)< 'Infinity'::float8 THEN z END
         FROM public.memory_graph_positions WHERE view_id=$1 AND node_key=ANY($2)",
     )
     .bind(view)
@@ -110,7 +110,7 @@ async fn resolve(
     let mut ready = Points::new();
     let mut corrupt = Vec::new();
     for (node, x, y, z) in rows {
-        if !(x.abs() <= 1e15 && y.abs() <= 1e15) {
+        if !(x.is_finite() && y.is_finite()) {
             corrupt.push(node);
             continue;
         }
@@ -153,7 +153,7 @@ async fn resolve(
                 WHEN m.node_kind IN ('folder','directory') THEN 1 WHEN m.node_kind='document' THEN 2 ELSE 3 END
             FROM public.memory_graph_positions p LEFT JOIN public.memory_items m ON m.id=p.node_key
             WHERE p.view_id=$1 AND p.node_key=ANY($2) AND p.layout_version=$3
-              AND abs(p.x)<=1e15 AND abs(p.y)<=1e15 AND abs(p.z)<=1e15")
+              AND abs(p.x)< 'Infinity'::float8 AND abs(p.y)< 'Infinity'::float8 AND abs(p.z)< 'Infinity'::float8")
             .bind(view).bind(adjacent.into_iter().collect::<Vec<_>>()).bind(VERSION).fetch_all(&mut *db).await?;
         for (k, x, y, z, level) in rows {
             anchors.insert(k, [x, y]);
@@ -181,7 +181,7 @@ async fn resolve(
     let mut z = Vec::new();
     for key in &missing {
         let point = points[key];
-        if !point.iter().all(|n| n.abs() <= 1e15) {
+        if !point.iter().all(|n| n.is_finite()) {
             return Err(ApiError::internal());
         }
         x.push(point[0]);

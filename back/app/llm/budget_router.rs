@@ -20,6 +20,8 @@ use crate::core::{
 };
 
 mod credit;
+#[cfg(test)]
+mod tests;
 use credit::{Grant, Policy, Request, Review, money};
 
 pub(crate) fn routes() -> Router<AppState> {
@@ -64,6 +66,18 @@ struct Page {
     configure: Option<String>,
 }
 
+impl Page {
+    fn bounds(&self) -> Result<(i64, i64), ApiError> {
+        let limit = self.page_size.unwrap_or(50);
+        let page = self.page.unwrap_or(1);
+        if page < 1 || limit < 1 {
+            return Err(invalid());
+        }
+        let offset = (page - 1).checked_mul(limit).ok_or_else(invalid)?;
+        Ok((limit, offset))
+    }
+}
+
 async fn mine(State(state): State<AppState>, account: Account) -> Result<Json<Value>, ApiError> {
     directory(state, account, None).await
 }
@@ -82,16 +96,7 @@ async fn directory(
 ) -> Result<Json<Value>, ApiError> {
     let own = page.is_none();
     let page = page.unwrap_or_default();
-    let limit = page.page_size.unwrap_or(50);
-    let offset = page
-        .page
-        .unwrap_or(1)
-        .checked_sub(1)
-        .and_then(|n| n.checked_mul(limit))
-        .ok_or_else(invalid)?;
-    if offset < 0 || !matches!(limit, 10 | 20 | 50 | 100 | 500) {
-        return Err(invalid());
-    }
+    let (limit, offset) = page.bounds()?;
     let configure = query_flag(page.configure.as_deref())?;
     let mut tx = state.pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")

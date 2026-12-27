@@ -1,6 +1,6 @@
 //! Embeddings for the installed shared index, identified by the historical model key.
 
-use std::{fmt::Write, time::Duration};
+use std::fmt::Write;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -103,10 +103,6 @@ async fn selected(
 }
 
 impl ConfiguredEmbedding {
-    pub(crate) fn has_api_key(&self) -> bool {
-        self.api_key.as_deref().is_some_and(|key| !key.is_empty())
-    }
-
     pub(crate) fn code(&self) -> &str {
         &self.model_code
     }
@@ -167,7 +163,6 @@ impl ConfiguredEmbedding {
         &self,
         encryption: Option<&Encryption>,
         texts: Vec<String>,
-        timeout: Duration,
     ) -> Result<Vec<Vec<f32>>, InferenceError> {
         let base = self.endpoint();
         let huggingface = self.service_code() == "huggingface"
@@ -185,11 +180,7 @@ impl ConfiguredEmbedding {
             EmbeddingDriver::new(&base, self.model_name.clone(), key, ollama, None)?
         };
         let batch = EmbeddingBatch::new(texts, None)?;
-        let output = tokio::time::timeout(timeout, driver.run(batch))
-            .await
-            .map_err(|_| {
-                InferenceError::Unavailable("The configured embedding provider timed out.")
-            })??;
+        let output = driver.run(batch).await?;
         output
             .vectors
             .into_iter()

@@ -69,7 +69,10 @@ mod private {
     use crate::{app::file_share::managed, core::storage};
     use sha2::{Digest, Sha256};
 
-    const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid private text file.");
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    const INVALID: InferenceError =
+        InferenceError::InvalidRequest("Invalid private file name, content or encoding.");
     const DENIED: InferenceError = InferenceError::Forbidden;
 
     fn identity(agent: i32, origin: Origin, operation: Uuid) -> Uuid {
@@ -83,32 +86,62 @@ mod private {
         )
     }
 
-    pub(super) async fn input<'a>(
+    pub(super) struct Input {
+        name: String,
+        bytes: Vec<u8>,
+        media: &'static str,
+    }
+
+    fn decode(args: &Value) -> Result<Input, InferenceError> {
+        let name = args["name"]
+            .as_str()
+            .and_then(storage::display_name)
+            .ok_or(INVALID)?;
+        let content = match args.get("content") {
+            Some(value) => value.as_str().ok_or(INVALID)?,
+            None => "",
+        };
+        let (bytes, media) = match args.get("encoding").map(Value::as_str) {
+            None | Some(Some("utf-8")) => (content.as_bytes().to_vec(), "text/plain"),
+            Some(Some("base64")) => (
+                STANDARD.decode(content).map_err(|_| INVALID)?,
+                mime_guess::from_path(&name)
+                    .first_raw()
+                    .unwrap_or("application/octet-stream"),
+            ),
+            _ => return Err(INVALID),
+        };
+        Ok(Input { name, bytes, media })
+    }
+
+    #[test]
+    fn private_file_payloads_accept_binary_empty_and_long_content() {
+        use serde_json::json;
+        let file = |value| decode(&value).unwrap();
+        let data = file(
+            json!({"name":" raw.bin ", "encoding":"base64", "content":"AP8=", "document_format":"text"}),
+        );
+        assert_eq!(data.name, "raw.bin");
+        assert_eq!(data.bytes, [0, 255]);
+        for value in ["".into(), "  ".into(), "a\0b".into(), "é".repeat(1_000_001)] {
+            assert_eq!(
+                file(json!({"name":"sample.txt","content":value})).bytes,
+                value.as_bytes()
+            );
+        }
+        assert!(decode(&json!({"name":"raw.bin","encoding":"base64","content":"?"})).is_err());
+    }
+
+    pub(super) async fn input(
         tx: &mut Tx<'_>,
         agent: i32,
         requester: Option<i32>,
-        args: &'a Value,
-    ) -> Result<(&'a str, &'a str), InferenceError> {
+        args: &Value,
+    ) -> Result<Input, InferenceError> {
         if !managed::allowed(tx, agent, requester.ok_or(DENIED)?, true).await? {
             return Err(DENIED);
         }
-        let name = args["name"].as_str().ok_or(INVALID)?;
-        let text = args["content"].as_str().ok_or(INVALID)?;
-        if args.get("document_format").is_some()
-            || args.get("encoding").is_some_and(|v| v != "utf-8")
-            || name.trim().is_empty()
-            || name.trim() != name
-            || name.chars().count() > 512
-            || name.contains(['/', '\\'])
-            || matches!(name, "." | "..")
-            || name.chars().any(char::is_control)
-            || text.trim().is_empty()
-            || text.contains('\0')
-            || text.len() > 2_000_000
-        {
-            return Err(INVALID);
-        }
-        Ok((name, text))
+        decode(args)
     }
 
     fn failure(error: managed::ManagedError) -> InferenceError {
@@ -127,7 +160,8 @@ mod private {
         operation: Uuid,
         args: &Value,
     ) -> Result<(Value, String), InferenceError> {
-        let (name, text) = input(tx, agent, requester, args).await?;
+        let Input { name, bytes, media } = input(tx, agent, requester, args).await?;
+        let size = bytes.len();
         let root = storage::configured_file_root().ok_or(DENIED)?;
         let uri = managed::create(
             tx,
@@ -135,17 +169,17 @@ mod private {
             managed::Create {
                 id: identity(agent, origin, operation),
                 agent_id: agent,
-                name,
-                media_type: "text/plain",
-                content: text.as_bytes().to_vec(),
+                name: &name,
+                media_type: media,
+                content: bytes,
             },
         )
         .await
         .map_err(failure)?;
         Ok((
             serde_json::json!({"uri":uri,"operation":"create","state":"created","name":name,
-            "size":text.len(),"revision":null,"media_type":"text/plain","immutable":true}),
-            name.into(),
+            "size":size,"revision":null,"media_type":media,"immutable":true}),
+            name,
         ))
     }
 
@@ -154,7 +188,7 @@ mod private {
         agent: i32,
         origin: Origin,
         operation: Uuid,
-        (name, text): (&str, &str),
+        input: Input,
         uri: &str,
     ) -> Result<(), InferenceError> {
         let id = identity(agent, origin, operation);
@@ -162,21 +196,18 @@ mod private {
             return Err(DENIED);
         }
         let root = storage::configured_file_root().ok_or(DENIED)?;
-        let file = managed::open_owned(tx, &root, agent, id)
-            .await
-            .map_err(failure)?;
-        if file.name != name
-            || !managed::prove_owned(
-                tx,
-                &root,
-                agent,
-                id,
-                text.len(),
-                Sha256::digest(text).into(),
-                "text/plain",
-            )
-            .await
-            .map_err(failure)?
+        // Renaming the file later does not invalidate its creation receipt.
+        if !managed::prove_owned(
+            tx,
+            &root,
+            agent,
+            id,
+            input.bytes.len(),
+            Sha256::digest(&input.bytes).into(),
+            input.media,
+        )
+        .await
+        .map_err(failure)?
         {
             return Err(DENIED);
         }

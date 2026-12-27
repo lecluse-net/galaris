@@ -73,9 +73,13 @@ fn rich_text_preserves_formatting_and_checks_visible_content() {
     );
     assert_eq!(draft.keywords, Some(vec!["Plan".into()]));
     for html in [
+        "<p>Open <strong><a href=\"https://example.invalid\">source</a></strong></p>",
+    ] {
+        assert!(prepare(&build(html.into()), Some("text/html"), None, None).is_ok());
+    }
+    for html in [
         "<p><strong>Token</strong>: Synthetic Only</p>",
         "<script>alert(1)</script>",
-        "<p>Open <strong><a href=\"https://example.invalid\">source</a></strong></p>",
         "<p>Token: Synthetic Only</p>",
     ] {
         assert!(prepare(&build(html.into()), Some("text/html"), None, None).is_err());
@@ -412,7 +416,7 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
         ),
         (
             format!("{scoped}&limit=501"),
-            StatusCode::UNPROCESSABLE_ENTITY,
+            StatusCode::OK,
         ),
     ] {
         assert_eq!(read(&url).send().await?.status(), status);

@@ -100,8 +100,9 @@ pub(crate) async fn remaining(
             claim.lease_token,
         ),
         Context::Conversation { claim, .. } => (
-            "SELECT inference_admission FROM public.conversation_round_attempts
-             WHERE id=$1 AND round_id=$2 AND lease_token=$3 AND status='CLAIMED'",
+            "SELECT CASE WHEN r.response_only THEN '{}'::jsonb ELSE a.inference_admission END
+             FROM public.conversation_round_attempts a JOIN public.conversation_rounds r ON r.id=a.round_id
+             WHERE a.id=$1 AND a.round_id=$2 AND a.lease_token=$3 AND a.status='CLAIMED'",
             claim.attempt_id,
             claim.round_id,
             claim.lease_token,
@@ -157,9 +158,6 @@ pub(crate) async fn record(
     }
     let sealed = serde_json::to_string(&(claim, requester, reads, sensitive))
         .map_err(|_| InferenceError::Storage)?;
-    if sealed.len() > 4_000_000 {
-        return Err(InferenceError::BudgetExhausted);
-    }
     let added = i32::try_from(added).map_err(|_| InferenceError::BudgetExhausted)?;
     let (query, id, owner, lease) = match context {
         Context::Deep { claim, .. } => (

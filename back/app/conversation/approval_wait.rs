@@ -51,8 +51,6 @@ type Tx<'a> = Transaction<'a, Postgres>;
 const WAITING: &str = "waiting_for_authorization";
 const CLAUDE_CHECKPOINT: &str = "galaris.claude-effects/v1";
 // The retained CLI graph is bounded at 4 MiB before JSON string escaping.
-const MAX_WAIT_BYTES: usize = 9 * 1024 * 1024;
-const MAX_SEALED_WAIT_BYTES: usize = 2 * MAX_WAIT_BYTES;
 
 mod directory_read {
     use super::{Deserialize, DirectoryRead};
@@ -156,7 +154,6 @@ impl ListPrefix {
         let Self::V1 { checkpoint, calls } = self;
         read != DirectoryRead::List
             && !checkpoint.is_empty()
-            && checkpoint.len() <= MAX_SEALED_WAIT_BYTES
             && *calls > 0
             && calls.checked_add(1) == Some(total)
     }
@@ -289,9 +286,6 @@ impl Pending {
             },
         });
         let plaintext = serde_json::to_string(&snapshot).map_err(|_| InferenceError::Storage)?;
-        if plaintext.len() > MAX_WAIT_BYTES {
-            return Err(InferenceError::Storage);
-        }
         Ok(encryption.encrypt(&plaintext))
     }
 
@@ -311,9 +305,6 @@ impl Pending {
         submission_id: Uuid,
         lease: Option<Uuid>,
     ) -> Result<Self, InferenceError> {
-        if stored.len() > MAX_SEALED_WAIT_BYTES {
-            return Err(InferenceError::Forbidden);
-        }
         let checkpoint = Checkpoint::read_encrypted(
             stored,
             encryption,

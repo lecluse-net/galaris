@@ -168,15 +168,13 @@ async fn prepare(
     let (run, version) = locked(db, mechanism, id, expected).await?;
     let results = sqlx::query_as::<_, ResultRow>(
         "SELECT * FROM public.lab_evaluation_run_cases WHERE run_id=$1 AND deleted_at IS NULL
-         ORDER BY created_at,id LIMIT 501 FOR SHARE",
+         ORDER BY created_at,id FOR SHARE",
     )
     .bind(id)
     .fetch_all(&mut *db)
     .await?;
-    if results.is_empty() || results.len() > 500 {
-        return Err(invalid(
-            "Analysis requires between one and 500 case results",
-        ));
+    if results.is_empty() {
+        return Err(invalid("Analysis requires at least one case result"));
     }
     let dataset: String =
         sqlx::query_scalar("SELECT name FROM public.lab_evaluation_datasets WHERE id=$1")
@@ -321,22 +319,6 @@ fn dispatcher_payload(run: &Run, dataset: &str, results: &[ResultRow]) -> (Strin
     ("You are the quality analyst for the Galaris Dispatcher. Assess aggregate metrics and each case. Explain score patterns and errors. Identify concrete strengths, weaknesses and actionable improvements to inputs, expected outputs, model choice, Dispatcher policy or evaluation design. Use empty lists for absent findings. Separate evidence from inference. Never invent missing facts or reveal hidden reasoning.".into(),payload)
 }
 
-fn bounded(value: &Value, limit: usize) -> Value {
-    let rendered = spaced_json(value, false);
-    let length = rendered.chars().count();
-    if length <= limit {
-        return value.clone();
-    }
-    let head = limit * 3 / 4;
-    let tail = limit - head;
-    let preview = format!(
-        "{}\n…[deterministic truncation]…\n{}",
-        rendered.chars().take(head).collect::<String>(),
-        rendered.chars().skip(length - tail).collect::<String>()
-    );
-    json!({"truncated_for_benchmark_analysis":true,"original_characters":length,"preview":preview})
-}
-
 fn semantic_payload(
     mechanism: &str,
     run: &Run,
@@ -345,11 +327,10 @@ fn semantic_payload(
     semantic: bool,
     rubric: &Value,
 ) -> (String, Value) {
-    let budget = (120_000 / results.len()).clamp(6_000, 40_000);
     let cases:Vec<_>=results.iter().map(|r|json!({
-        "case_name":r.case_snapshot["name"],"input":bounded(&r.case_snapshot["input_data"],budget/2),
-        "reference_example":bounded(&r.case_snapshot["expected_output"],budget/4),
-        "candidate_output":bounded(r.actual_output.as_ref().unwrap_or(&Value::Null),budget/4),
+        "case_name":r.case_snapshot["name"],"input":r.case_snapshot["input_data"],
+        "reference_example":r.case_snapshot["expected_output"],
+        "candidate_output":r.actual_output,
         "semantic_relevance_percent":semantic.then_some(r.score_percent),
         "legacy_reference_similarity_percent":(!semantic).then_some(r.score_percent),
         "score_details":r.score_details,"judge_output":r.judge_output,"error":r.error

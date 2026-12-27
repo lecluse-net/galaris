@@ -1,4 +1,4 @@
-//! Bounded projection of the shared agent directory.
+//! Paginated projection of the shared agent directory.
 
 pub(crate) mod management;
 pub(crate) mod profile;
@@ -9,7 +9,6 @@ use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
 use crate::app::harness::contracts::InferenceError;
 
-const MAX_PAGE_CHARS: usize = 4000;
 // Match Python's str.strip(), including the four additional separators it treats as whitespace.
 const WHITESPACE: &str = "\t\n\u{b}\u{c}\r\u{1c}\u{1d}\u{1e}\u{1f} \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
 const MATCHING_MEMBERSHIP: &str = "SELECT FROM public.agent_teams membership
@@ -42,10 +41,10 @@ pub(crate) fn schema() -> Value {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-            "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
+            "limit": {"type": "integer", "minimum": 1, "default": 50},
             "offset": {"type": "integer", "minimum": 0, "default": 0},
             "team_id": {"anyOf": [{"type": "integer", "exclusiveMinimum": 0}, {"type": "null"}], "default": null},
-            "team_name": {"anyOf": [{"type": "string", "minLength": 1, "maxLength": 255}, {"type": "null"}], "default": null}
+            "team_name": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}], "default": null}
         }
     })
 }
@@ -72,11 +71,11 @@ impl Default for AgentList {
 
 impl AgentList {
     pub(crate) fn validate(&self) -> Result<(), InferenceError> {
-        if !(1..=500).contains(&self.limit)
+        if self.limit < 1
             || self.offset < 0
             || self.team_id.is_some_and(|id| id < 1)
             || self.team_name.as_deref().is_some_and(|name| {
-                name.trim_matches(is_whitespace).is_empty() || name.chars().count() > 255
+                name.trim_matches(is_whitespace).is_empty()
             })
         {
             return Err(InferenceError::InvalidRequest(
@@ -124,9 +123,9 @@ impl From<AgentRow> for AgentEntry {
             id: row.id,
             agent_id: row.id,
             resource_uri: format!("galaris://agent/{}", row.id),
-            code: preview(&row.code, 100),
-            name: preview(&row.name, 200),
-            job_title: preview(&row.job_title, 100),
+            code: row.code.replace('\n', " "),
+            name: row.name.replace('\n', " "),
+            job_title: row.job_title.replace('\n', " "),
             avatar_uri: row
                 .has_avatar
                 .then(|| format!("galaris://agent/{}/avatar", row.id)),
@@ -152,9 +151,9 @@ pub(crate) async fn list(
 ) -> Result<String, InferenceError> {
     arguments.validate()?;
     let rows = sqlx::query_as::<_, AgentRow>(&format!(
-        r#"SELECT agent.id, left(agent.code, 101) AS code,
-                  left(btrim(agent.first_name || ' ' || agent.last_name, $5), 201) AS name,
-                  coalesce(left(agent.job_title, 101), '') AS job_title, agent.avatar IS NOT NULL AS has_avatar
+        r#"SELECT agent.id, agent.code,
+                  btrim(agent.first_name || ' ' || agent.last_name, $5) AS name,
+                  coalesce(agent.job_title, '') AS job_title, agent.avatar IS NOT NULL AS has_avatar
            FROM public.agents agent
            WHERE agent.deleted_at IS NULL
              AND (($1::bigint IS NULL AND $2::text IS NULL) OR EXISTS ({MATCHING_MEMBERSHIP}))
@@ -165,7 +164,7 @@ pub(crate) async fn list(
     .bind(arguments.team_id)
     .bind(arguments.team_name_key())
     .bind(arguments.offset)
-    .bind(arguments.limit + 1)
+    .bind(arguments.limit.saturating_add(1))
     .bind(WHITESPACE)
     .fetch_all(&mut **db)
     .await
@@ -173,41 +172,19 @@ pub(crate) async fn list(
     render_page(rows, &arguments)
 }
 
-fn preview(value: &str, limit: usize) -> String {
-    let single_line = value.replace('\n', " ");
-    if single_line.chars().count() <= limit {
-        return single_line;
-    }
-    let end = single_line
-        .char_indices()
-        .nth(limit - 3)
-        .map_or(single_line.len(), |(end, _)| end);
-    format!("{}...", single_line[..end].trim_end_matches(is_whitespace))
-}
-
 fn render_page(rows: Vec<AgentRow>, arguments: &AgentList) -> Result<String, InferenceError> {
-    let available = rows.len();
-    let mut page = AgentPage {
-        items: Vec::new(),
-        count: 0,
+    let limit = usize::try_from(arguments.limit).unwrap_or(usize::MAX);
+    let has_more = rows.len() > limit;
+    let count = rows.len().min(limit);
+    let page = AgentPage {
+        items: rows.into_iter().take(count).map(AgentEntry::from).collect(),
+        count,
         offset: arguments.offset,
         limit: arguments.limit,
-        has_more: false,
-        next_offset: None,
+        has_more,
+        next_offset: has_more.then(|| arguments.offset.saturating_add(count as i64)),
     };
-    let mut result = serde_json::to_string(&page).map_err(|_| InferenceError::Storage)?;
-    for row in rows.into_iter().take(arguments.limit as usize) {
-        page.items.push(row.into());
-        page.count = page.items.len();
-        page.has_more = available > page.count;
-        page.next_offset = page.has_more.then(|| page.offset + page.count as i64);
-        let candidate = serde_json::to_string(&page).map_err(|_| InferenceError::Storage)?;
-        if candidate.chars().count() > MAX_PAGE_CHARS {
-            break;
-        }
-        result = candidate;
-    }
-    Ok(result)
+    serde_json::to_string(&page).map_err(|_| InferenceError::Storage)
 }
 
 /// Recheck the identities and requested team scope of an authenticated prior receipt.
@@ -216,9 +193,6 @@ pub(crate) async fn receipt_visible(
     args: &Map<String, Value>,
     content: &str,
 ) -> Result<bool, InferenceError> {
-    if content.len() > MAX_PAGE_CHARS * 4 || content.chars().count() > MAX_PAGE_CHARS {
-        return Ok(false);
-    }
     let (Ok(arguments), Ok(page)) = (
         AgentList::deserialize(Value::Object(args.clone())),
         serde_json::from_str::<AgentPage>(content),
@@ -239,9 +213,6 @@ pub(crate) async fn receipt_visible(
                     .avatar_uri
                     .as_ref()
                     .is_some_and(|uri| uri != &format!("galaris://agent/{}/avatar", entry.id))
-                || entry.code.chars().count() > 100
-                || entry.name.chars().count() > 200
-                || entry.job_title.chars().count() > 100
         })
     {
         return Ok(false);

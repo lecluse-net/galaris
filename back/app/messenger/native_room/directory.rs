@@ -31,7 +31,7 @@ pub(crate) async fn search(
         Some(Value::String(query)) if !query.contains('\0') => query,
         _ => return Err(INVALID),
     };
-    let entries = identities(tx, agent, service, query, record_access, Some(500)).await?;
+    let entries = identities(tx, agent, service, query, record_access).await?;
     let text = if entries.is_empty() {
         if french {
             "Aucun utilisateur trouvé."
@@ -63,7 +63,12 @@ pub(crate) async fn authorize_observation(
         let (id, rest) = suffix.split_once("; external_id: ").ok_or(denied)?;
         let (external, _) = rest.split_once("; service_code: chat; channel: internal; type: ").ok_or(denied)?;
         let id = Uuid::parse_str(id).map_err(|_| denied)?;
-        if addresses.insert(id, external).is_some() { return Err(denied); }
+        if addresses
+            .insert(id, external)
+            .is_some_and(|previous| previous != external)
+        {
+            return Err(denied);
+        }
     }
     let ids = addresses.keys().copied().collect::<Vec<_>>();
     let rows = sqlx::query_as::<_, (Uuid, String)>(
@@ -88,21 +93,14 @@ pub(in crate::app::messenger) struct Identity {
     pub agent_id: Option<i32>,
 }
 
-// The MCP tool bounds its output. The administrative directory returns all matches.
 pub(in crate::app::messenger) async fn identities(
     tx: &mut Tx<'_>,
     agent: i32,
     service: i32,
     query: &str,
     record_access: bool,
-    limit: Option<i64>,
 ) -> Result<Vec<Identity>, InferenceError> {
-    let value = query
-        .trim()
-        .chars()
-        .take(500)
-        .collect::<String>()
-        .to_lowercase();
+    let value = query.trim().to_lowercase();
     let exact = value.split_once(':').is_some_and(|(key, id)| {
         matches!(key, "user" | "agent") && !id.is_empty() && id.bytes().all(|n| n.is_ascii_digit())
     });
@@ -116,28 +114,23 @@ pub(in crate::app::messenger) async fn identities(
         FROM public.users u WHERE u.is_active AND ($2::text IS NULL OR 'user:'||u.id=$2)
           AND NOT EXISTS(SELECT FROM unnest($3::text[]) t(term)
             WHERE strpos(lower(concat_ws(' ',u.display_name,u.email,'user:'||u.id)),t.term)=0)
-        ORDER BY u.id LIMIT $5 FOR SHARE OF u
+        ORDER BY u.id FOR SHARE OF u
       ), colleagues AS (
         SELECT a.id AS source,true AS agent,'agent:'||a.id AS external,
             coalesce(nullif(btrim(concat_ws(' ',a.first_name,a.last_name)),''),a.code) AS name
         FROM public.agents a WHERE a.deleted_at IS NULL AND a.id<>$1 AND ($2::text IS NULL OR 'agent:'||a.id=$2)
           AND NOT EXISTS(SELECT FROM unnest($3::text[]) t(term)
             WHERE strpos(lower(concat_ws(' ',a.first_name,a.last_name,a.code,a.job_title,'agent:'||a.id)),t.term)=0)
-        ORDER BY a.id LIMIT $5 FOR SHARE OF a
+        ORDER BY a.id FOR SHARE OF a
       ), directory AS (SELECT * FROM humans UNION ALL SELECT * FROM colleagues)
       SELECT d.*,m.id AS identity FROM directory d LEFT JOIN public.messenger_users m
         ON m.service_id=$4 AND m.external_id=d.external
       WHERE m.id IS NULL OR (m.deleted_at IS NULL AND m.is_ai=d.agent
         AND m.galaris_user_id IS NOT DISTINCT FROM CASE WHEN NOT d.agent THEN d.source END
         AND m.agent_id IS NOT DISTINCT FROM CASE WHEN d.agent THEN d.source END)
-      ORDER BY d.external LIMIT $5")
-        .bind(agent).bind(exact.then_some(&value)).bind(terms).bind(service).bind(limit.map(|n| n+1))
+      ORDER BY d.external")
+        .bind(agent).bind(exact.then_some(&value)).bind(terms).bind(service)
         .fetch_all(&mut **tx).await.map_err(|_|STORAGE)?;
-    if limit.is_some_and(|n| people.len() as i64 > n) {
-        return Err(InferenceError::InvalidRequest(
-            "Narrow the search to at most 500 results.",
-        ));
-    }
     let mut missing = Vec::new();
     let mut entries = Vec::new();
     for person in people {

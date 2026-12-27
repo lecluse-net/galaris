@@ -200,13 +200,10 @@ fn prepare(
     if media_type != Some("text/html") || !strip(text).starts_with('<') || text.contains('\r') {
         return Err(unsupported());
     }
-    let html = normalize_fragment(strip(text), Profile::RichText, true)
+    let html = normalize_fragment(strip(text), Profile::RichText)
         .map_err(|_| invalid("Invalid Memory HTML."))?;
-    let fragment = parse_fragment(&html, Profile::RichText, true)
+    let fragment = parse_fragment(&html, Profile::RichText)
         .map_err(|_| invalid("Invalid Memory HTML."))?;
-    if fragment.has_resource_markup() {
-        return Err(unsupported());
-    }
     let visible = fragment
         .visible_text()
         .map_err(|_| invalid("Invalid Memory text."))?;
@@ -302,51 +299,48 @@ async fn create(
             .embed(
                 state.encryption.as_deref(),
                 vec![draft.visible.trim().to_owned()],
-                std::time::Duration::from_secs(5),
             )
             .await;
         tx = state.pool.begin().await?;
         let access = authorize_agent(&mut tx, &actor, Some(input.owner_agent_id), EDIT, true).await?;
-        if let Some(active) = items::duplicate_probe(&mut tx, input.owner_agent_id).await? {
-            if active.key() != model.key() {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "The embedding model changed. Retry.",
-                ));
-            }
-            if let Ok(vectors) = vectors
-                && let [vector] = vectors.as_slice()
-            {
-                let (candidates, threshold) = items::similar_notes(
-                    &mut tx,
+        if let Some(active) = items::duplicate_probe(&mut tx, input.owner_agent_id).await?
+            && active.key() == model.key()
+            && let Ok(vectors) = vectors
+            && let [vector] = vectors.as_slice()
+        {
+            let (candidates, threshold) = items::similar_notes(
+                &mut tx,
+                input.owner_agent_id,
+                access.mail,
+                &active.key(),
+                vector,
+            )
+            .await?;
+            let candidates =
+                super::deduplication::supported(&mut tx, input.owner_agent_id, candidates).await?;
+            if !candidates.is_empty() {
+                tx.rollback().await?;
+                let result = super::deduplication::Decision::resolve(
+                    &state,
+                    &actor,
+                    &headers,
                     input.owner_agent_id,
-                    access.mail,
-                    &active.key(),
-                    vector,
+                    &draft.html,
+                    candidates,
+                    threshold,
                 )
-                .await?;
-                if !candidates.is_empty() {
-                    if !super::deduplication::supported(&mut tx, input.owner_agent_id, &candidates)
-                        .await?
-                    {
-                        return Err(unsupported());
+                .await;
+                tx = state.pool.begin().await?;
+                authorize_agent(&mut tx, &actor, Some(input.owner_agent_id), EDIT, true).await?;
+                match result {
+                    Ok(result) => {
+                        semantic_target = result.target(&mut tx, input.owner_agent_id).await?;
+                        decision = Some(result);
                     }
-                    tx.rollback().await?;
-                    let result = super::deduplication::Decision::resolve(
-                        &state,
-                        &actor,
-                        &headers,
-                        input.owner_agent_id,
-                        &draft.html,
-                        candidates,
-                        threshold,
-                    )
-                    .await?;
-                    tx = state.pool.begin().await?;
-                    authorize_agent(&mut tx, &actor, Some(input.owner_agent_id), EDIT, true)
-                        .await?;
-                    semantic_target = result.target(&mut tx, input.owner_agent_id).await?;
-                    decision = Some(result);
+                    Err(error) if state.shutdown.is_cancelled() => return Err(error),
+                    Err(error) => {
+                        tracing::warn!(status = %error.status(), "Optional Memory comparison unavailable");
+                    }
                 }
             }
         }
@@ -576,7 +570,7 @@ async fn history(
     let Query(query) = query.map_err(|_| invalid("Invalid Memory revision query."))?;
     let limit = query.limit.unwrap_or(50);
     let offset = query.offset.unwrap_or_default();
-    if !(1..=500).contains(&limit) || offset < 0 {
+    if limit < 1 || offset < 0 {
         return Err(invalid("Invalid Memory revision pagination."));
     }
     let (mut tx, scope, _) = read_scope(

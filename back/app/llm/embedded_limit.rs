@@ -72,7 +72,7 @@ pub(crate) async fn enforce(
         InferenceOrigin::Conversation { round_id }
             if run_id == round_id
                 && purpose == "conversation.work_objective"
-                && request_limit == Some(3) =>
+                && request_limit.is_some() =>
         {
             (None, Some(round_id), None)
         }

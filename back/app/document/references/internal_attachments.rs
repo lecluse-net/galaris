@@ -67,9 +67,8 @@ async fn change(
     let Path(id) = path.map_err(|_| invalid())?;
     let Query(query) = query.map_err(|_| invalid())?;
     let Json(update) = body.map_err(|_| invalid())?;
-    if !(1..=150).contains(&update.uris.len())
+    if update.uris.is_empty()
         || update.expected_lock_version < 1
-        || update.uris.iter().any(|uri| uri.chars().count() > 4096)
     {
         return Err(invalid());
     }
@@ -95,9 +94,6 @@ fn manifest(document: &Carrier) -> Result<Vec<String>, ApiError> {
     let mut uris = Vec::new();
     for key in KEYS {
         for uri in document.manifest(key).map_err(|_| malformed())? {
-            if uri.chars().count() > 4096 {
-                return Err(malformed());
-            }
             if !uris.iter().any(|item| item == uri) {
                 uris.push(uri.to_owned());
             }
@@ -144,8 +140,7 @@ fn apply(document: &mut Carrier, update: &Update) -> Result<Vec<Fact>, ApiError>
     if document.lock_version != update.expected_lock_version {
         return Err(conflict());
     }
-    // Display deduplicates legacy entries across families. Preserve unrelated
-    // stored entries and count every slot when enforcing the per-family cap.
+    // Display deduplicates legacy entries across families. Preserve unrelated stored entries.
     if update.remove {
         for key in KEYS {
             let entries = members(document, key)?;
@@ -155,12 +150,6 @@ fn apply(document: &mut Carrier, update: &Update) -> Result<Vec<Fact>, ApiError>
         for uri in &delta {
             let key = family(uri);
             let entries = members(document, key)?;
-            if entries.len() >= 50 {
-                return Err(ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "A Document supports at most 50 attachments of each resource family",
-                ));
-            }
             entries.push(json!(uri));
         }
     }
@@ -182,18 +171,29 @@ async fn describe(
     uri: &str,
     local: &mut HashMap<String, Option<Value>>,
 ) -> Result<Value, ApiError> {
-    let mut entry = match local.remove(uri) {
+    let entry = match local.remove(uri) {
         Some(entry) => entry.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Internal attachment unavailable"))?,
         None => file_share::internal_attachment(state, actor, headers, agent, uri).await?,
     };
-    if !entry["uri"]
-        .as_str()
-        .is_some_and(|u| !u.is_empty() && u.chars().count() <= 4096)
-    {
+    available_descriptor(entry)
+}
+
+fn available_descriptor(mut entry: Value) -> Result<Value, ApiError> {
+    if !entry["uri"].as_str().is_some_and(|uri| !uri.is_empty()) {
         return Err(invalid());
     }
     entry["available"] = json!(true);
     Ok(entry)
+}
+
+#[test]
+fn attachment_preserves_long_provider_uris_and_requires_a_descriptor() {
+    let uri = format!("synthetic://resources/{}", "a".repeat(4097));
+    let entry = available_descriptor(json!({"uri":uri})).unwrap();
+    assert_eq!(entry, json!({"uri":uri,"available":true}));
+    for malformed in [json!({}), json!({"uri":""}), json!({"uri":123})] {
+        assert!(available_descriptor(malformed).is_err());
+    }
 }
 
 async fn references(

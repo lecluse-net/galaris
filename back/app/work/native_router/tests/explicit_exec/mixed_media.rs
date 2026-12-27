@@ -74,27 +74,15 @@ pub(super) async fn serve(Json(input): Json<Value>) -> axum::response::Response 
         match results.len() {
             1 => json!({"role":"assistant","tool_calls":[
                 call(0,"inspect","image_read",read),
-                call(1,"draw-again","image_generate",json!({"prompt":"Another square.","destination":"file://"})),
+                call(1,"inspect-file","file_info",json!({"uri":uri,"include_checksum":true})),
             ]}),
             3 => {
-                for (result, id) in results[1..].iter().zip(["inspect", "draw-again"]) {
-                    assert_eq!(result["tool_call_id"], id);
-                    assert!(
-                        result["content"].to_string().contains("separate"),
-                        "{result}"
-                    );
-                }
-                json!({"role":"assistant","tool_calls":[call(0,"retry","image_read",read)]})
-            }
-            4 => {
-                assert_eq!(results[3]["tool_call_id"], "retry");
-                assert!(results[3]["content"].to_string().contains("A blue tile."));
-                json!({"role":"assistant","tool_calls":[call(0,"inspect-file","file_info",
-                    json!({"uri":uri,"include_checksum":true}))]})
-            }
-            5 => {
-                assert_eq!(results[4]["tool_call_id"], "inspect-file");
-                let info = &results[4]["content"];
+                // Both tools must complete under the same paid turn. In
+                // particular there must be no second image generation or retry.
+                assert_eq!(results[1]["tool_call_id"], "inspect");
+                assert!(results[1]["content"].to_string().contains("A blue tile."));
+                assert_eq!(results[2]["tool_call_id"], "inspect-file");
+                let info = &results[2]["content"];
                 let info: Value = serde_json::from_str(info.as_str().unwrap())
                     .unwrap_or_else(|_| panic!("missing image metadata: {info}"));
                 assert_eq!(info["uri"], uri);
@@ -112,8 +100,8 @@ pub(super) async fn serve(Json(input): Json<Value>) -> axum::response::Response 
                         json!({"source":uri,"destination":"file://"}))]})
                 }
             }
-            6 if results[5]["tool_call_id"] == "browse" => {
-                let listing = &results[5]["content"];
+            4 if results[3]["tool_call_id"] == "browse" => {
+                let listing = &results[3]["content"];
                 let listing: Value = serde_json::from_str(listing.as_str().unwrap())
                     .unwrap_or_else(|_| panic!("missing private files: {listing}"));
                 assert!(
@@ -126,25 +114,25 @@ pub(super) async fn serve(Json(input): Json<Value>) -> axum::response::Response 
                 json!({"role":"assistant","tool_calls":[call(0,"bad-target","file_to_pdf",
                     json!({"source":uri,"destination":uri}))]})
             }
-            7 => {
-                assert_eq!(results[6]["tool_call_id"], "bad-target");
+            5 => {
+                assert_eq!(results[4]["tool_call_id"], "bad-target");
                 assert!(
-                    results[6]["content"]
+                    results[4]["content"]
                         .to_string()
                         .contains("Invalid tool arguments")
                 );
                 json!({"role":"assistant","tool_calls":[call(0,"export","file_to_pdf",
                     json!({"source":uri,"destination":"file://"}))]})
             }
-            6 | 8 => {
+            4 | 6 => {
                 let last = results.last().unwrap();
                 assert_eq!(last["tool_call_id"], "export");
                 let export: Value =
                     serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
-                if results.len() == 8 {
+                if results.len() == 6 {
                     // The new PDF must not rewrite the preceding observation.
                     assert!(
-                        !results[5]["content"]
+                        !results[3]["content"]
                             .as_str()
                             .unwrap()
                             .contains(export["uri"].as_str().unwrap())
@@ -395,9 +383,7 @@ pub(super) async fn journey(
         let expected = if allow {
             let mut steps = vec![
                 json!([["image_generate", "completed"]]),
-                json!([["image_read", "rejected"], ["image_generate", "rejected"]]),
-                json!([["image_read", "completed"]]),
-                json!([["file_info", "completed"]]),
+                json!([["image_read", "completed"], ["file_info", "completed"]]),
             ];
             if !needs_decision {
                 steps.push(json!([["file_list", "completed"]]));

@@ -41,7 +41,6 @@ pub(crate) async fn publish(
 ) -> Result<(), ProjectionError> {
     let title = title.trim().chars().take(500).collect::<String>();
     if text.trim().is_empty()
-        || text.len() > 400_000
         || !safe_text(&title)
         || !safe_text(text)
         || !safe_text(&metadata.to_string())
@@ -60,8 +59,8 @@ pub(crate) async fn publish(
         })
         .collect::<String>();
     let html =
-        normalize_fragment(&raw, Profile::RichText, true).map_err(|_| ProjectionError::Conflict)?;
-    let search = parse_fragment(&html, Profile::RichText, true)
+        normalize_fragment(&raw, Profile::RichText).map_err(|_| ProjectionError::Conflict)?;
+    let search = parse_fragment(&html, Profile::RichText)
         .and_then(|v| v.visible_text())
         .map_err(|_| ProjectionError::Conflict)?;
     persist_html(

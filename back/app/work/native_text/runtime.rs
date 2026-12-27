@@ -169,10 +169,18 @@ pub(crate) async fn serve(
     let mut approval_cursor = None;
     let mut approval_recheck: Option<Instant> = None;
     let mut collaboration_cursor = None;
+    let mut recoveries = JoinSet::new();
     loop {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => break,
+            joined = recoveries.join_next(), if !recoveries.is_empty() => {
+                match joined {
+                    Some(Ok(cursor)) => collaboration_cursor = cursor,
+                    Some(Err(_)) => tracing::warn!("Work collaboration recovery task stopped"),
+                    None => {}
+                }
+            }
             joined = active.join_next_with_id(), if !active.is_empty() => {
                 watched.slot_available();
                 clock.after(Duration::ZERO);
@@ -199,12 +207,16 @@ pub(crate) async fn serve(
                         clock.retry();
                         tracing::warn!(%error, "Could not stop queued Claude turns of closed WorkItems");
                     }
-                    // Bound reconciliation separately from the active lease renewals.
-                    match tokio::time::timeout(Duration::from_millis(500),
-                        super::super::collaboration::recover(&pool, &mut collaboration_cursor)).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => tracing::warn!(sqlstate=?error.as_database_error().and_then(|e|e.code()), "Work collaboration recovery failed"),
-                        Err(_) => tracing::warn!("Work collaboration recovery deferred"),
+                    // Never let slow reconciliation hold up active lease renewals.
+                    if recoveries.is_empty() {
+                        let pool = pool.clone();
+                        let mut cursor = collaboration_cursor;
+                        recoveries.spawn(async move {
+                            if let Err(error) = super::super::collaboration::recover(&pool, &mut cursor).await {
+                                tracing::warn!(sqlstate=?error.as_database_error().and_then(|e|e.code()), "Work collaboration recovery failed");
+                            }
+                            cursor
+                        });
                     }
                     next_sweep = Instant::now() + CLOSED_ATTEMPT_SWEEP;
                 } else {
@@ -901,13 +913,9 @@ async fn settle_dispatch(
         match clarification::park(&mut savepoint, work, projection, attempt_cost, total_cost).await {
             Ok(()) => return savepoint.commit().await.map_err(storage),
             Err(InferenceError::Storage) => return Err(InferenceError::Storage),
-            Err(cause) => {
+            Err(_) => {
                 savepoint.rollback().await.map_err(storage)?;
-                error = Some(match cause {
-                    InferenceError::InvalidRequest(clarification::NO_NEW_QUESTION) =>
-                        clarification::NO_NEW_QUESTION,
-                    _ => "The clarification could not be delivered.",
-                }.into());
+                error = Some("The clarification could not be delivered.".into());
             }
         }
     }

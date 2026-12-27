@@ -122,7 +122,7 @@ pub(crate) async fn lock_plan(
 }
 
 /// The review window is half-open and cannot include the review's own
-/// objective. Return one extra candidate so the caller can detect truncation.
+/// objective. Include every eligible source in the selected window.
 pub(crate) async fn review_sources(
     db: &mut PgConnection,
     agent: i32,
@@ -137,7 +137,7 @@ pub(crate) async fn review_sources(
              FROM public.work_attempts t WHERE t.work_id=w.id) f
          WHERE w.agent_id=$1 AND w.deleted_at IS NULL AND w.goal_id IS DISTINCT FROM $2
            AND w.status IN ('SUCCESS','ERROR') AND w.lease_token IS NULL AND ($5::uuid[] IS NULL OR w.id=ANY($5))
-           AND f.finished>=$3 AND f.finished<$4 ORDER BY f.finished DESC,w.id LIMIT 13 FOR SHARE OF w",
+           AND f.finished>=$3 AND f.finished<$4 ORDER BY f.finished DESC,w.id FOR SHARE OF w",
     )
     .bind(agent)
     .bind(goal)
@@ -185,7 +185,7 @@ pub(crate) async fn requested_mail_operations(
             'status',CASE WHEN w.paused THEN 'paused' ELSE lower(w.status::text) END,'created_at',w.created_at)
          FROM public.work w JOIN public.agents a ON w.agent_id=a.id
          WHERE w.id=ANY($1) AND w.requester_user_id=$2 AND (a.user_id=$2 OR $3)
-         AND w.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY w.created_at DESC LIMIT 500")
+         AND w.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY w.created_at DESC,w.id")
         .bind(roots).bind(user).bind(global).fetch_all(db).await
 }
 
@@ -230,7 +230,7 @@ pub(crate) async fn mail_operations(
              AND a.deleted_at IS NULL AND ($3::integer IS NULL OR a.user_id=$3))
          SELECT w.id,jsonb_build_object('kind','work','id',w.id,'label',w.label,
             'status',CASE WHEN w.paused THEN 'paused' ELSE lower(w.status::text) END,'created_at',w.created_at)
-         FROM linked JOIN public.work w USING(id) ORDER BY w.created_at,w.id LIMIT 500",
+         FROM linked JOIN public.work w USING(id) ORDER BY w.created_at,w.id",
     )
     .bind(roots)
     .bind(agent)

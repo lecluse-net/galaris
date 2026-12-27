@@ -336,7 +336,7 @@ async fn finish(
         "UPDATE dream_event_deliveries SET
         status=CASE WHEN $3::text IS NULL THEN 'success' ELSE 'skipped' END,
         reason=$3,lease_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
-        WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp()",
+        WHERE id=$1 AND lease_token=$2 AND status='running'",
     )
     .bind(id)
     .bind(token)

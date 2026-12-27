@@ -18,7 +18,6 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
-    time::Duration,
 };
 
 use async_stream::try_stream;
@@ -27,7 +26,6 @@ use tokio::{
     io::{AsyncReadExt, BufReader},
     process::{Child, ChildStderr, ChildStdin, Command},
     task::JoinHandle,
-    time::timeout,
 };
 use url::{Host, Url};
 use uuid::Uuid;
@@ -51,8 +49,6 @@ use self::wire::{ClaudeTrace, FrameReader, send_frame, user_prompt};
 // Keep this version aligned with the pinned CLI in the server image.
 const SDK_VERSION: &str = "0.2.200";
 const INITIALIZE_ID: &str = "galaris-initialize";
-const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
-const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Opaque gateway authority created after the runtime owner admits this run.
 pub(crate) struct ClaudeGrant {
@@ -139,11 +135,8 @@ impl ClaudeConfig {
         }
         if !binary.is_absolute()
             || !workspace_root.is_absolute()
-            || wire_model.is_empty()
-            || wire_model.starts_with('-')
-            || !wire_model
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+            || wire_model.trim().is_empty()
+            || wire_model.contains('\0')
             || grant.llm_id <= 0
             || grant.credential.is_empty()
             || !grant.credential.bytes().all(|byte| byte.is_ascii_graphic())
@@ -260,7 +253,10 @@ impl InferenceDriver for ClaudeDriver {
             let directory = config.mounted_tools.as_ref();
             if config.chat_image.is_some()
                 && (!matches!(request.origin, InferenceOrigin::Deep { .. })
-                    || config.steering.is_some() || config.session.is_some() || directory.is_some())
+                    || config.session.as_ref().is_some_and(|session| {
+                        session.resume.is_some() || session.receipt.is_some()
+                    })
+                    || directory.is_some())
             {
                 Err(InferenceError::Forbidden)?;
             }
@@ -309,13 +305,14 @@ impl InferenceDriver for ClaudeDriver {
             let historical = config.session.as_ref().and_then(|session| session.resume.as_ref())
                 .map(SessionResume::tool_ids).transpose()?.unwrap_or_default();
             let mut callbacks = tools::ToolCallbacks::with_history(historical.into_iter());
-            timeout(INITIALIZE_TIMEOUT, initialize(&mut input, &mut output, directory, &mut callbacks))
-                .await
-                .map_err(|_| InferenceError::Unavailable("Claude Agent initialization timed out."))??;
+            initialize(&mut input, &mut output, directory, &mut callbacks).await?;
             send_frame(&mut input, &prompt).await?;
 
             let allowed_tools = directory.map_or(DirectoryReads::NONE.into(), tools::MountedTools::allowed);
-            let mut trace = ClaudeTrace::new(request.run_id, allowed_tools.clone(), config.session.is_some());
+            let guarded = directory.is_some();
+            let mut trace = ClaudeTrace::new(
+                request.run_id, allowed_tools.clone(), config.session.is_some(), guarded,
+            );
             let transcript = config.session.as_ref().map(|session| (workspace.0.as_path(), session.id));
             let mut interrupt = steering::Interrupt::new(config.steering.clone());
             loop {
@@ -332,7 +329,8 @@ impl InferenceDriver for ClaudeDriver {
                     }
                     Some("control_request") => {
                         if let Some(directory) = directory {
-                            match callbacks.respond(&mut input, &frame, directory, true, transcript).await? {
+                            let live = transcript.map(|(workspace, id)| (workspace, id, &mut process));
+                            match callbacks.respond(&mut input, &frame, directory, true, live).await? {
                                 tools::CallbackOutcome::Continue(Some(message)) => yield DriverEvent::Message(message),
                                 tools::CallbackOutcome::Continue(None) => {}
                                 tools::CallbackOutcome::Failed(error) => Err(error)?,
@@ -352,7 +350,7 @@ impl InferenceDriver for ClaudeDriver {
                             yield DriverEvent::Message(message);
                         }
                     }
-                    Some("assistant") if wire::requests_unadmitted_tools(&frame, allowed_tools.clone()) => {
+                    Some("assistant") if wire::requests_unadmitted_tools(&frame, &allowed_tools, guarded) => {
                         Err(InferenceError::Protocol("Claude Agent attempted an unadmitted tool call."))?;
                     }
                     Some("result") => {
@@ -376,7 +374,7 @@ impl InferenceDriver for ClaudeDriver {
                                 && returned == Some(session.id)
                                 && result.as_ref().is_ok_and(|completion| !completion.text.trim().is_empty())
                             {
-                                process.wait_for_transcript().await;
+                                process.wait_for_transcript(&mut output).await;
                                 if let Ok(tape) = TextSession::capture(&workspace.0, session.id) {
                                     receipt.record(tape);
                                 }
@@ -445,7 +443,7 @@ async fn initialize<R: tokio::io::AsyncBufRead + Unpin>(
 async fn refuse_callback(input: &mut ChildStdin, frame: &Value) -> Result<(), InferenceError> {
     let id = frame["request_id"]
         .as_str()
-        .filter(|id| !id.is_empty() && id.len() <= 500)
+        .filter(|id| !id.is_empty())
         .ok_or(InferenceError::Protocol(
             "Claude Agent returned an invalid callback identifier.",
         ))?;
@@ -466,6 +464,11 @@ async fn refuse_callback(input: &mut ChildStdin, frame: &Value) -> Result<(), In
 struct Workspace(PathBuf);
 
 pub(super) fn usable_workspace_root(root: &Path) -> bool {
+    if std::fs::symlink_metadata(root).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+        // A deployment may recreate its ephemeral filesystem at startup.
+        // Check the final owner and mode even when another worker won creation.
+        let _ = DirBuilder::new().mode(0o700).recursive(true).create(root);
+    }
     std::fs::symlink_metadata(root).is_ok_and(|metadata| {
         // SAFETY: geteuid has no preconditions and returns this process's UID.
         metadata.is_dir()
@@ -648,15 +651,17 @@ impl RunningClaude {
     }
 
     async fn report_exit(&mut self, run_id: Uuid) {
-        let status = timeout(EXIT_TIMEOUT, self.child.wait()).await;
-        let status = status.ok().and_then(Result::ok);
+        // Stdout has closed without a terminal frame. Collect only available
+        // diagnostics and let Drop retire a child that is still running.
+        let status = self.child.try_wait().ok().flatten();
         if status.is_some() {
             self.process_group = None;
         }
-        let stderr_lines = timeout(Duration::from_millis(100), &mut self.stderr_task)
-            .await
-            .ok()
-            .and_then(Result::ok);
+        let stderr_lines = if self.stderr_task.is_finished() {
+            (&mut self.stderr_task).await.ok()
+        } else {
+            None
+        };
         tracing::warn!(
             %run_id,
             exit_code = status.as_ref().and_then(std::process::ExitStatus::code),
@@ -673,11 +678,17 @@ impl RunningClaude {
         }
     }
 
-    async fn wait_for_transcript(&mut self) {
-        if timeout(EXIT_TIMEOUT, self.child.wait())
-            .await
-            .is_ok_and(|status| status.is_ok())
-        {
+    async fn wait_for_transcript(
+        &mut self,
+        output: &mut FrameReader<impl tokio::io::AsyncBufRead + Unpin>,
+    ) {
+        // The SDK flushes the transcript on shutdown. Keep draining its pipe
+        // while waiting so trailing diagnostics cannot prevent that flush.
+        let status = tokio::select! {
+            result = self.child.wait() => result,
+            _ = output.drain() => self.child.wait().await,
+        };
+        if status.is_ok() {
             self.process_group = None;
         }
     }

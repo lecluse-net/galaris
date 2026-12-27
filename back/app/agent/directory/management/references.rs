@@ -44,7 +44,8 @@ pub(crate) fn reference_target(
         positive_id(configuration, "title_id")?;
         if configuration
             .get("agent_driver")
-            .is_some_and(|v| !matches!(v.as_str(), Some("internal" | "claude_embedded" | "")))
+            .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s|
+                !matches!(s.trim().to_ascii_lowercase().as_str(), "internal" | "claude_embedded" | "")))
         {
             return Err(INVALID);
         }
@@ -151,18 +152,15 @@ impl Permit {
         }
         let Some(id) = id else { return Ok(Value::Null) };
         if op == Reference::Archive {
-            if !crate::app::skill::try_lock_agent_assignment_catalogue(tx)
+            crate::app::skill::lock_agent_assignment_catalogue(tx)
                 .await
-                .map_err(|_| InferenceError::Storage)?
-            {
-                return Err(InferenceError::Forbidden);
-            }
+                .map_err(|_| InferenceError::Storage)?;
             self.target_status(tx, id, true).await?;
             // Only a completed receipt can refer to an archived row. Both a new
             // request and a pending approval require a live pre-image.
             return sqlx::query_scalar("SELECT CASE WHEN deleted_at IS NULL THEN jsonb_build_object(
                 'manager',user_id,'revision',updated_at,'code',code,'authorization_version',authorization_version)
-                ELSE 'null'::jsonb END FROM public.agents WHERE id=$1 FOR UPDATE SKIP LOCKED")
+                ELSE 'null'::jsonb END FROM public.agents WHERE id=$1 FOR UPDATE")
                 .bind(id).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden);
         }
         if op == Reference::ProfileUpdate {
@@ -184,7 +182,7 @@ impl Permit {
             self.target(tx, id).await?;
             let mut row:Value = sqlx::query_scalar(
                 "SELECT jsonb_build_object('manager',user_id,'revision',updated_at,'digest',encode(sha256(avatar),'hex'))
-                 FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE SKIP LOCKED")
+                 FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE")
                 .bind(id).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
             if op == Reference::AvatarSet {
                 row["source"] = json!(
@@ -197,12 +195,12 @@ impl Permit {
         }
         let (sql, check) = if op.group() {
             (
-                r#"SELECT jsonb_build_object('id',id,'agent_id',null,'name',name,'order',"order") FROM public.agent_groups WHERE id=$1 AND deleted_at IS NULL FOR UPDATE SKIP LOCKED"#,
+                r#"SELECT jsonb_build_object('id',id,'agent_id',null,'name',name,'order',"order") FROM public.agent_groups WHERE id=$1 AND deleted_at IS NULL FOR UPDATE"#,
                 "SELECT EXISTS(SELECT FROM public.agent_teams WHERE team_id=$1 AND agent_id=$2)",
             )
         } else {
             (
-                "SELECT jsonb_build_object('id',id,'agent_id',null,'label',label,'gender',gender) FROM public.titles WHERE id=$1 FOR UPDATE SKIP LOCKED",
+                "SELECT jsonb_build_object('id',id,'agent_id',null,'label',label,'gender',gender) FROM public.titles WHERE id=$1 FOR UPDATE",
                 "SELECT EXISTS(SELECT FROM public.agents WHERE title_id=$1 AND (id=$2 OR $3))",
             )
         };
@@ -259,7 +257,7 @@ impl Permit {
                 FROM public.agent_groups t JOIN public.agents a ON a.id=$1
                 WHERE t.id=$2 AND t.deleted_at IS NULL AND a.deleted_at IS NULL AND
                 ($3 OR EXISTS(SELECT FROM public.agent_teams WHERE team_id=t.id AND agent_id=$4))
-                FOR UPDATE OF t,a SKIP LOCKED"#,
+                FOR UPDATE OF t,a"#,
         )
         .bind(agent)
         .bind(team)

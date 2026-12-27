@@ -107,24 +107,15 @@ pub(crate) async fn list(
 ) -> Result<Value, ApiError> {
     let mut tx = transaction(state, actor, headers, false).await?;
     let offset = checked_page(input.page, input.page_size)?;
-    if input.q.chars().count() > 500
-        || input.q.contains('\0')
+    if input.q.contains('\0')
         || input
             .keyword
             .as_ref()
-            .is_some_and(|word| word.chars().count() > 200 || word.contains('\0'))
+            .is_some_and(|word| word.contains('\0'))
         || input.owner_agent_id.is_some_and(|id| id < 1)
         || input.owner.is_some_and(|id| id < 1)
     {
         return Err(invalid("Invalid Dataset library filter"));
-    }
-    for (from, until) in [
-        (input.created_from, input.created_until),
-        (input.updated_from, input.updated_until),
-    ] {
-        if from.zip(until).is_some_and(|(from, until)| from >= until) {
-            return Err(invalid("Date interval is empty"));
-        }
     }
     if let Some(tag) = input.tag_id {
         let own_tag: bool = sqlx::query_scalar(

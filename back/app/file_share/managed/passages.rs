@@ -87,15 +87,15 @@ pub(crate) async fn search(
         return Err(DENIED);
     }
     let manifest = text_source(tx, agent, user, uri).await?;
-    if manifest.media_type != "text/plain" || !(1..=2_000_000).contains(&manifest.size) {
-        return Err(INVALID);
-    }
     let raw = storage::read_immutable_file(tx, &root, id)
         .await
         .map_err(|_| DENIED)?;
     let text = String::from_utf8(raw).map_err(|_| INVALID)?;
-    if text.contains('\0') || text.trim().is_empty() {
+    if text.contains('\0') {
         return Err(INVALID);
+    }
+    if text.trim().is_empty() {
+        return Ok(render(input, &manifest, Vec::new(), false));
     }
     let cache: Option<Value> = if input["refresh"] == true {
         None

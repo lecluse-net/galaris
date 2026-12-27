@@ -5,7 +5,6 @@ use sqlx::{Acquire, FromRow, PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 
 type Tx<'a> = Transaction<'a, Postgres>;
-const FAILURE_LIMIT: usize = 100;
 
 #[derive(Default)]
 struct Report {
@@ -24,14 +23,12 @@ struct Report {
 impl Report {
     fn failed(&mut self, account: i32, protocol: &str, status: u16) {
         self.failures += 1;
-        if self.reasons.len() < FAILURE_LIMIT {
-            self.reasons.push(format!(
-                "connection_id={account} messaging_id={protocol} status={status}"
-            ));
-        }
+        self.reasons.push(format!(
+            "connection_id={account} messaging_id={protocol} status={status}"
+        ));
     }
 
-    fn finish(mut self) -> Result<(), String> {
+    fn finish(self) -> Result<(), String> {
         println!(
             "Messenger-contact rebuild: rows={} contacts={} ai_senders={} invalid_senders={} journal_rows_linked={} conversation_rounds_linked={} output_messages_linked={} work_items_linked={} failures={}",
             self.rows_scanned,
@@ -46,13 +43,6 @@ impl Report {
         );
         if self.failures == 0 {
             return Ok(());
-        }
-        if self.failures > FAILURE_LIMIT {
-            self.reasons.truncate(FAILURE_LIMIT - 1);
-            self.reasons.push(format!(
-                "additional_failures={}",
-                self.failures - self.reasons.len()
-            ));
         }
         Err(format!(
             "Messenger-contact rebuild failed for: {}",

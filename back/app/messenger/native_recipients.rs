@@ -43,7 +43,7 @@ fn serialize_preview<S: serde::Serializer>(
     let Some(html) = personality.as_deref().filter(|html| !html.is_empty()) else {
         return serializer.serialize_str("");
     };
-    let visible = parse_fragment(html, fragment::Profile::Document, false)
+    let visible = parse_fragment(html, fragment::Profile::Document)
         .and_then(|fragment| fragment.visible_text())
         .unwrap_or_default();
     let text = visible.split_whitespace().collect::<Vec<_>>().join(" ");

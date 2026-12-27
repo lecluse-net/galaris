@@ -20,7 +20,6 @@ pub(super) fn linked_files(payload: &Value) -> Vec<Uuid> {
         .as_array()
         .into_iter()
         .flatten()
-        .take(100)
         .chain(std::iter::once(&payload["resource_uri"]))
         .filter_map(|v| v.as_str().and_then(crate::app::file_share::managed::file_id))
         .collect()

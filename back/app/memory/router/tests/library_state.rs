@@ -184,7 +184,8 @@ async fn postgres_memory_library_state_http_enforces_live_policy_and_scope() -> 
     assert_eq!(duplicates(&owner_token, "").send().await?.status(), StatusCode::FORBIDDEN);
     assert_eq!(duplicates(&denied_token, "").send().await?.status(), StatusCode::FORBIDDEN);
     assert_eq!(duplicates(&foreign_token, &format!("?agent_id={agent}")).send().await?.status(), StatusCode::NOT_FOUND);
-    for query in ["?limit=501", "?limit=0", "?agent_id=-1"] {
+    duplicates(&global_token, "?limit=501").send().await?.error_for_status()?;
+    for query in ["?limit=0", "?agent_id=-1"] {
         assert_eq!(duplicates(&global_token, query).send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
     let empty: Value = duplicates(&owner_token, &format!("?agent_id={agent}"))
@@ -200,7 +201,16 @@ async fn postgres_memory_library_state_http_enforces_live_policy_and_scope() -> 
     for token in [&owner_token, &denied_token] {
         assert_eq!(retention(token, "").send().await?.status(), StatusCode::FORBIDDEN);
     }
-    for query in ["?days=-1", "?days=36501", "?days=invalid"] {
+    for days in [36501, i32::MAX] {
+        let long: Value = retention(&global_token, &format!("?days={days}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(long["days"], days);
+    }
+    for query in ["?days=-1", "?days=invalid"] {
         assert_eq!(retention(&global_token, query).send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
     let before: Value = retention(&global_token, "").send().await?.error_for_status()?.json().await?;
@@ -295,7 +305,8 @@ async fn postgres_memory_library_state_http_enforces_live_policy_and_scope() -> 
 
     assert_eq!(findings(&denied_token, "").send().await?.status(), StatusCode::FORBIDDEN);
     assert_eq!(findings(&foreign_token, "").send().await?.status(), StatusCode::NOT_FOUND);
-    for query in ["&limit=501", "&item_id=invalid", "&finding_status=wrong"] {
+    findings(&owner_token, "&limit=501").send().await?.error_for_status()?;
+    for query in ["&limit=0", "&item_id=invalid", "&finding_status=wrong"] {
         assert_eq!(findings(&owner_token, query).send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
     let pending: Vec<Value> = findings(&owner_token, "").send().await?.error_for_status()?.json().await?;

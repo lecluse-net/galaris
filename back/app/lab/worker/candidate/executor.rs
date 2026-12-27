@@ -305,12 +305,10 @@ impl Simulation {
             let schema = &spec["parameters"];
             if schema["type"] != "object"
                 || name.is_empty()
-                || name.len() > 64
                 || !name
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
                 || schemas.contains_key(name)
-                || tools.len() >= 128
             {
                 return Err(INVENTORY);
             }
@@ -385,10 +383,7 @@ impl Simulation {
             let detail = format!(
                 "Validation failed: {error} (path: {})",
                 error.instance_path()
-            )
-            .chars()
-            .take(500)
-            .collect::<String>();
+            );
             return Ok(json!({"success":false,"error":"invalid_tool_arguments","detail":detail}));
         }
         if !self.catalog {

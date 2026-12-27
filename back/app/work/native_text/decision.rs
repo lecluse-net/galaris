@@ -12,19 +12,23 @@ use crate::app::harness::{
 
 pub(super) fn questions(
     choices: &[DispatchChoice],
+    can_clarify: bool,
 ) -> Result<DecisionQuestions, InferenceError> {
     let mut routes = BTreeMap::new();
     for choice in choices {
         let name = choice.work_code().ok_or(InferenceError::Forbidden)?;
         routes.insert(name, name);
     }
-    // A closed choice cannot supply a question for the requester.
+    let mut organization = json!({"direct":"direct","tracked":"tracked"});
+    if can_clarify {
+        organization["clarify"] = json!("Ask the requester about scope or depth");
+    }
     serde_json::from_value(json!({
         "dispatch":{"instructions":"Work route and effort","criteria":routes},
         "language":{"instructions":"Request language",
                     "criteria":{"en":"English","fr":"French","zh":"Chinese"}},
         "organization":{"instructions":"Work organization",
-                        "criteria":{"direct":"direct","tracked":"tracked"}}
+                        "criteria":organization}
     })).map_err(|_| InferenceError::Storage)
 }
 
@@ -49,6 +53,7 @@ pub(super) fn decode(
     let organization = match result.answers.get("organization")?.choice.as_str() {
         "direct" => Organization::Direct,
         "tracked" => Organization::Tracked,
+        "clarify" => Organization::Clarify,
         _ => return None,
     };
     Some(DispatchDecision {

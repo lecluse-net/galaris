@@ -22,7 +22,7 @@ fn contact(record: &Value) -> String {
     if !name.is_empty() {
         contact.push_str(&format!("\ndisplay_name: {}", clean(&name)));
     }
-    clip(&contact, 1000)
+    contact
 }
 
 pub(super) fn context(record: &Value, at: &str) -> Value {
@@ -62,12 +62,12 @@ pub(super) fn context(record: &Value, at: &str) -> Value {
     };
     let mut messages = vec![json!({"speaker_name":speaker,
         "speaker_kind":if generated {"AI"} else {"human"},"occurred_at":at,
-        "text":clip(&clean(&prompt),8000),"evidence":[]})];
+        "text":clean(&prompt),"evidence":[]})];
     let outcome = clean(result["result"].as_str().unwrap_or_default());
     if !outcome.is_empty() {
         messages.push(
             json!({"speaker_name":format!("Agent {}",record["agent_id"]),
-            "speaker_kind":"AI","occurred_at":null,"text":clip(&outcome,8000),"evidence":[]}),
+            "speaker_kind":"AI","occurred_at":null,"text":outcome,"evidence":[]}),
         );
     }
     let evidence: Vec<_> = result["messages"]
@@ -99,9 +99,8 @@ pub(super) fn context(record: &Value, at: &str) -> Value {
             }
             Some(json!({"event_index":index,"name":name,
                 "success":message["success"].as_bool().unwrap_or(true),
-                "result":clip(&clean(message["content"].as_str().unwrap_or_default()),1200)}))
+                "result":clean(message["content"].as_str().unwrap_or_default())}))
         })
-        .take(20)
         .collect();
     let text = |key: &str| clean(record[key].as_str().unwrap_or_default());
     let locator = |key: &str, domain: &str| {
@@ -115,5 +114,5 @@ pub(super) fn context(record: &Value, at: &str) -> Value {
             "work_uri":locator("id","work"),"parent_work_uri":locator("parent_id","work"),
             "goal_uri":locator("goal_id","goal"),"instruction_is_generated":generated,
             "tool_evidence":evidence,"contact":contact(record),
-            "following_objective":clip(&text("following_objective"),4000)}})
+            "following_objective":text("following_objective")}})
 }

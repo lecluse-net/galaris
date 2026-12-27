@@ -13,10 +13,10 @@ const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid native f
 
 pub(super) fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["uri","query"],"properties":{
-        "uri":{"type":"string","maxLength":4224},"query":{"type":"string","minLength":1,"maxLength":256},
+        "uri":{"type":"string"},"query":{"type":"string","minLength":1},
         "mode":{"enum":["name","text","semantic",null]},"recursive":{"type":"boolean","default":true},
-        "max_results":{"type":["integer","null"],"minimum":1,"maximum":100},
-        "cursor":{"type":"string","maxLength":8192},"refresh":{"type":"boolean"}
+        "max_results":{"type":["integer","null"],"minimum":1},
+        "cursor":{"type":"string"},"refresh":{"type":"boolean"}
     }})
 }
 
@@ -367,9 +367,7 @@ pub(super) async fn search(
     if uri.starts_with("data://") {
         return data::search(tx, permit, input).await;
     }
-    if input["mode"] == "semantic" {
-        return Err(INVALID);
-    }
+    let semantic = input["mode"] == "semantic";
     let path = uri.strip_prefix("document://").ok_or(INVALID)?;
     let query = input["query"]
         .as_str()
@@ -380,9 +378,9 @@ pub(super) async fn search(
         "" => 0,
         raw => raw.parse::<u32>().map_err(|_| INVALID)?,
     };
-    let limit = input["max_results"].as_i64().unwrap_or(20);
+    let limit = input["max_results"].as_i64().unwrap_or(20).max(1);
     if path.starts_with("folders/") {
-        return work_files::search_folder(tx, permit, input, query, offset, limit as u32).await;
+        return work_files::search_folder(tx, permit, input, query, offset, limit).await;
     }
     let id = if path.is_empty() {
         None
@@ -392,7 +390,8 @@ pub(super) async fn search(
     let text = input["mode"]
         .as_str()
         .unwrap_or(if id.is_some() { "text" } else { "name" })
-        == "text";
+        == "text"
+        || semantic;
     let mut caps = capabilities(tx, permit).await?;
     caps.retain(|name| *name != "list");
     let sql = include_str!("file_search.sql")
@@ -403,7 +402,7 @@ pub(super) async fn search(
         .bind(permit.agent)
         .bind(query)
         .bind(text)
-        .bind(limit + 1)
+        .bind(limit.saturating_add(1))
         .bind(i64::from(offset))
         .bind(
             permit
@@ -414,7 +413,6 @@ pub(super) async fn search(
         .await
         .map_err(storage)?;
     let count = rows.len();
-    let mut bytes = 0;
     let hits = rows
         .into_iter()
         .take(limit as usize)
@@ -424,20 +422,14 @@ pub(super) async fn search(
             json!({"resource":resource,"excerpt":excerpt,"conflicts":[],"score":null,
                "retrieval_sources":["lexical"],"source_refs":[],"passages":[]})
         })
-        .take_while(|hit| {
-            bytes += hit.to_string().len() + 1;
-            bytes <= 40_000
-        })
         .collect::<Vec<_>>();
-    if count > 0 && hits.is_empty() {
-        return Err(INVALID);
-    }
     let truncated = count > hits.len();
     Ok(
-        json!({"uri":uri,"query":query,"mode":if text{"text"}else{"name"},
+        json!({"uri":uri,"query":query,"mode":if semantic{"semantic"}else if text{"text"}else{"name"},
         "indexing_status":"excluded","hits":hits,"truncated":truncated,
         "next_cursor":truncated.then(||(i64::from(offset)+hits.len() as i64).to_string()),
-        "retrieval_mode":"lexical","degraded":false,"candidate_window_exhausted":false})
+        "retrieval_mode":"lexical","degraded":semantic,"candidate_window_exhausted":false,
+            "degradation_reason":semantic.then_some("document_embedding_unavailable")})
         .to_string(),
     )
 }

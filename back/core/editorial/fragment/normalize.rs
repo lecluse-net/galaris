@@ -4,65 +4,60 @@ use regex::Regex;
 use uuid::Uuid;
 
 use super::{
-    Child, FragmentError, Node, Profile,
+    Child, Event, FragmentError, Node, Profile,
     attributes::{
-        DOCUMENT_TAGS, REFERENCE_ATTRIBUTES, TAGS, decimal_digit, inert_class,
+        DOCUMENT_TAGS, REFERENCE_ATTRIBUTES, TAGS, inert_class,
         inert_tag_attributes, style,
     },
     parse_fragment,
 };
 
-const MAX_TEXT_CHARS: usize = 500_000;
 // Display metadata must be resolved again under the reader's current grants.
-fn neutralize_project_links(node: &mut Node) -> Option<String> {
-    if node.tag == "a" {
-        let href = node.attributes.get("href")?;
-        let number = href.strip_prefix("galaris://task/")
-            .or_else(|| href.strip_prefix("galaris://project_task/"))
-            .or_else(|| href.strip_prefix("galaris://project/"))?;
-        let id = number.parse::<i32>().ok()?;
-        if id <= 0 || id.to_string() != number {
-            return None;
-        }
-        let href = href.clone();
+fn project_link(node: &Node) -> Option<(&str, i32)> {
+    if node.tag != "a" {
+        return None;
+    }
+    let href = node.attributes.get("href")?;
+    let number = href
+        .strip_prefix("galaris://task/")
+        .or_else(|| href.strip_prefix("galaris://project_task/"))
+        .or_else(|| href.strip_prefix("galaris://project/"))?;
+    let id = number.parse::<i32>().ok()?;
+    (id > 0 && id.to_string() == number).then_some((href, id))
+}
+
+fn neutralize_project_links(node: &mut Node) {
+    if let Some((_, id)) = project_link(node) {
         node.attributes.remove("title");
         node.attributes.remove("data-resource-card");
         node.children = vec![Child::Text(format!("#{id}"))];
-        return Some(href);
-    }
-    let mut reference = None;
-    for child in &mut node.children {
-        if let Child::Element(child) = child {
-            let item = neutralize_project_links(child);
-            reference = reference.or(item);
-        }
-    }
-    if node.tag == "blockquote"
+    } else if node.tag == "blockquote"
         && node
             .attributes
             .get("class")
             .is_some_and(|classes| classes.split_whitespace().any(|c| c == "galaris-link-card"))
-        && let Some(href) = &reference
     {
-        node.attributes.remove("title");
-        node.attributes.remove("data-resource-card");
-        let mut link = Node {
-            tag: "a".into(),
-            ..Default::default()
-        };
-        link.attributes.insert("href".into(), href.clone());
-        link.children.push(Child::Text(format!(
-            "#{}",
-            href.rsplit('/').next().unwrap()
-        )));
-        node.children = vec![Child::Element(Node {
-            tag: "p".into(),
-            children: vec![Child::Element(link)],
-            ..Default::default()
-        })];
+        let reference = node
+            .nodes()
+            .find_map(project_link)
+            .map(|(href, id)| (href.to_owned(), id));
+        if let Some((href, id)) = reference {
+            node.attributes.remove("title");
+            node.attributes.remove("data-resource-card");
+            let link = Node {
+                tag: "a".into(),
+                attributes: [("href".into(), href)].into(),
+                children: vec![Child::Text(format!("#{id}"))],
+            };
+            node.children = vec![Child::Element(Node {
+                tag: "p".into(),
+                attributes: Default::default(),
+                children: vec![Child::Element(link)],
+            })];
+        }
     }
-    reference
 }
+
 const BLOCKS: &[&str] = &[
     "p",
     "h1",
@@ -108,31 +103,29 @@ static WHITESPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\x1c-\x1f]
 pub(crate) fn normalize_fragment(
     content: &str,
     profile: Profile,
-    limit_length: bool,
 ) -> Result<String, FragmentError> {
-    let mut parsed = parse_fragment(content, profile, limit_length)?;
-    neutralize_project_links(&mut parsed.0);
-    if profile == Profile::Document && interactive(&parsed.0) {
+    let mut parsed = parse_fragment(content, profile)?;
+    parsed.0.visit_mut(neutralize_project_links);
+    if profile == Profile::Document && parsed.0.nodes().any(interactive) {
         return Ok(parsed.serialize_source());
     }
-    compact(&mut parsed.0);
+    parsed.0.visit_mut(compact);
     group_root_inline(&mut parsed.0);
     let prefix = format!("https://galaris.invalid/{}/", Uuid::new_v4());
     let mut resource_links = HashMap::new();
-    protect_links(&mut parsed.0, &prefix, &mut resource_links);
+    parsed
+        .0
+        .visit_mut(|node| protect_links(node, &prefix, &mut resource_links));
     let cleaned = sanitize(&parsed.serialize_source(), profile);
-    let mut cleaned = parse_fragment(&cleaned, profile, limit_length)?;
-    restore_links(&mut cleaned.0, &resource_links);
+    let mut cleaned = parse_fragment(&cleaned, profile)?;
+    cleaned
+        .0
+        .visit_mut(|node| restore_links(node, &resource_links));
 
     // See the same character stream as the Python post-sanitizer contract.
     let mut visible = String::new();
-    visible_text(&cleaned.0, false, profile, &mut visible)?;
+    visible_text(&cleaned.0, profile, &mut visible)?;
     let visible = visible.trim();
-    if limit_length && profile == Profile::RichText && visible.chars().count() > MAX_TEXT_CHARS {
-        return Err(FragmentError::new(
-            "Visible text exceeds its character limit.",
-        ));
-    }
     if visible.is_empty()
         && !parsed.0.children.iter().any(|child| {
             matches!(child,
@@ -160,10 +153,6 @@ fn interactive(node: &Node) -> bool {
             .attributes
             .get("style")
             .is_some_and(|value| style(value).is_err())
-        || node
-            .children
-            .iter()
-            .any(|child| matches!(child, Child::Element(node) if interactive(node)))
 }
 
 fn compact(node: &mut Node) {
@@ -174,7 +163,6 @@ fn compact(node: &mut Node) {
         node.children
             .retain(|child| !matches!(child, Child::Text(text) if text.trim().is_empty()));
     }
-    each_child_mut(node, compact);
 }
 
 fn group_root_inline(root: &mut Node) {
@@ -184,7 +172,7 @@ fn group_root_inline(root: &mut Node) {
         Child::Element(Node {
             tag: "p".to_owned(),
             children,
-            ..Node::default()
+            attributes: Default::default(),
         })
     };
     for child in std::mem::take(&mut root.children) {
@@ -249,14 +237,6 @@ fn sanitize(content: &str, profile: Profile) -> String {
         .to_string()
 }
 
-fn each_child_mut(node: &mut Node, mut action: impl FnMut(&mut Node)) {
-    for child in &mut node.children {
-        if let Child::Element(child) = child {
-            action(child);
-        }
-    }
-}
-
 fn protect_links(node: &mut Node, prefix: &str, links: &mut HashMap<String, String>) {
     if node.tag == "a"
         && let Some(href) = node.attributes.get_mut("href")
@@ -270,7 +250,6 @@ fn protect_links(node: &mut Node, prefix: &str, links: &mut HashMap<String, Stri
         let placeholder = format!("{prefix}{}", links.len());
         links.insert(placeholder.clone(), std::mem::replace(href, placeholder));
     }
-    each_child_mut(node, |child| protect_links(child, prefix, links));
 }
 
 fn restore_links(node: &mut Node, links: &HashMap<String, String>) {
@@ -280,83 +259,108 @@ fn restore_links(node: &mut Node, links: &HashMap<String, String>) {
     {
         href.clone_from(original);
     }
-    each_child_mut(node, |child| restore_links(child, links));
 }
 
 pub(super) fn extract_visible_text(node: &Node) -> Result<String, FragmentError> {
     let mut text = String::new();
-    visible_text(node, false, Profile::Document, &mut text)?;
+    visible_text(node, Profile::Document, &mut text)?;
     Ok(text.trim().to_owned())
 }
 
 fn visible_text(
     node: &Node,
-    pre: bool,
     profile: Profile,
     out: &mut String,
 ) -> Result<(), FragmentError> {
-    let pre = pre || node.tag == "pre";
-    match node.tag.as_str() {
-        "script" | "style" => return Ok(()),
-        "img" => {
-            if let Some(alt) = node.attributes.get("alt") {
-                out.push_str(alt);
-            }
-            return Ok(());
-        }
-        "br" => {
-            out.push('\n');
-            return Ok(());
-        }
-        "ol" => {
-            let start = node.attributes.get("start").map_or("1", String::as_str);
-            let number = ordinal(start, profile)?;
-            for (index, child) in node
-                .children
-                .iter()
-                .filter_map(|child| {
-                    if let Child::Element(child) = child {
-                        Some(child)
-                    } else {
-                        None
+    struct Frame {
+        pre: bool,
+        start: usize,
+        next: Option<i64>,
+        numbered: bool,
+        hidden: bool,
+    }
+
+    use std::fmt::Write as _;
+    let mut frames = Vec::<Frame>::new();
+    for event in node.events() {
+        match event {
+            Event::Start(node) => {
+                let tag = node.tag.as_str();
+                let parent = frames.last_mut();
+                let hidden =
+                    parent.as_ref().is_some_and(|p| p.hidden) || matches!(tag, "script" | "style");
+                let pre = tag == "pre" || parent.as_ref().is_some_and(|p| p.pre);
+                let mut numbered = false;
+                if let Some(number) = parent.and_then(|p| p.next.as_mut()) {
+                    if !hidden {
+                        let _ = write!(out, "{number}. ");
                     }
-                })
-                .enumerate()
-            {
-                let mut row = String::new();
-                visible_text(child, pre, profile, &mut row)?;
-                use std::fmt::Write as _;
-                let _ = write!(
-                    out,
-                    "{}. {}",
-                    number.saturating_add(index as i64),
-                    row.strip_prefix("• ").unwrap_or(&row)
-                );
+                    *number = number.saturating_add(1);
+                    numbered = true;
+                }
+                let next = if tag == "ol" && !hidden {
+                    Some(ordinal(
+                        node.attributes.get("start").map_or("1", String::as_str),
+                        profile,
+                    )?)
+                } else {
+                    None
+                };
+                frames.push(Frame {
+                    pre,
+                    start: out.len(),
+                    next,
+                    numbered,
+                    hidden,
+                });
+                if !hidden {
+                    match tag {
+                        "img" => {
+                            if let Some(alt) = node.attributes.get("alt") {
+                                out.push_str(alt);
+                            }
+                        }
+                        "br" => out.push('\n'),
+                        _ => {}
+                    }
+                }
             }
-            return Ok(());
+            Event::Text(text, _) => {
+                let frame = frames.last().expect("text inside a fragment");
+                if !frame.hidden && frame.next.is_none() {
+                    if frame.pre {
+                        out.push_str(text);
+                    } else {
+                        out.push_str(&WHITESPACE.replace_all(text, " "));
+                    }
+                }
+            }
+            Event::End(node) => {
+                let frame = frames.pop().expect("balanced fragment traversal");
+                if frame.hidden {
+                    continue;
+                }
+                let start = frame.start;
+                match node.tag.as_str() {
+                    "li" => {
+                        let row = out[start..].trim().to_owned();
+                        out.truncate(start);
+                        if !frame.numbered {
+                            out.push_str("• ");
+                        }
+                        out.push_str(&row);
+                        out.push('\n');
+                    }
+                    "td" | "th" => out.push('\t'),
+                    "p" | "pre" | "blockquote" | "figure" | "figcaption" | "caption" | "tr"
+                    | "ul" | "hr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => out.push('\n'),
+                    _ => {}
+                }
+                if frame.numbered && node.tag != "li" && out[start..].starts_with("• ") {
+                    out.replace_range(start..start + "• ".len(), "");
+                }
+            }
         }
-        _ => {}
-    }
-    let start = out.len();
-    for child in &node.children {
-        match child {
-            Child::Element(child) => visible_text(child, pre, profile, out)?,
-            Child::Text(text) if pre => out.push_str(text),
-            Child::Text(text) => out.push_str(&WHITESPACE.replace_all(text, " ")),
-        }
-    }
-    match node.tag.as_str() {
-        "li" => {
-            let row = out[start..].trim().to_owned();
-            out.truncate(start);
-            out.push_str("• ");
-            out.push_str(&row);
-            out.push('\n');
-        }
-        "td" | "th" => out.push('\t'),
-        "p" | "pre" | "blockquote" | "figure" | "figcaption" | "caption" | "tr" | "ul" | "hr"
-        | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => out.push('\n'),
-        _ => {}
     }
     Ok(())
 }
@@ -371,7 +375,7 @@ fn ordinal(value: &str, profile: Profile) -> Result<i64, FragmentError> {
             previous_digit = false;
             continue;
         }
-        let Some(digit) = decimal_digit(ch) else {
+        let Some(digit) = crate::core::decimal_digit(ch) else {
             previous_digit = false;
             break;
         };

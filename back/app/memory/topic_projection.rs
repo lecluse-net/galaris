@@ -28,8 +28,8 @@ impl From<sqlx::Error> for MemoriesError {
     }
 }
 
-/// Dossiers show a page and a bounded total. A full links view uses the same
-/// visibility check and historical ceiling of 5,000 linked items.
+/// The dossier requests one page. The full links view requests all
+/// authorized entries. Both counts cover the complete visible set.
 pub(crate) async fn linked_memories(
     db: &mut PgConnection,
     topic: Uuid,
@@ -37,7 +37,7 @@ pub(crate) async fn linked_memories(
     user: i32,
     global: bool,
     visible_documents: &[Uuid],
-    limit: i64,
+    limit: Option<i64>,
 ) -> Result<(Vec<LinkedMemory>, i64), MemoriesError> {
     let Some(projection) = projection else {
         return Ok((Vec::new(), 0));
@@ -62,11 +62,10 @@ pub(crate) async fn linked_memories(
                 SELECT FROM public.agents g WHERE g.id=m.owner_agent_id AND g.user_id=$2 AND g.deleted_at IS NULL
            ))
            AND (m.node_kind<>'document' OR d.id=ANY($4))
-         ORDER BY coalesce(d.title,m.title),m.id LIMIT 5000
          ), page AS (
             SELECT v.*,count(*) OVER() AS total FROM visible v ORDER BY title,id LIMIT $5
          )
-         SELECT p.*,left(m.search_text,800) AS excerpt FROM page p
+         SELECT p.*,m.search_text AS excerpt FROM page p
          JOIN public.memory_items m ON m.id=p.id ORDER BY p.title,p.id",
     )
     .bind(projection)
@@ -354,9 +353,8 @@ fn normalized_memory_keywords(keywords: &[String]) -> Json<Vec<String>> {
             .iter()
             .map(|value| strip(value))
             .filter(|value| !value.is_empty())
-            .map(|value| value.chars().take(100).collect::<String>())
+            .map(str::to_owned)
             .filter(|value| seen.insert(value.chars().default_case_fold().collect::<String>()))
-            .take(50)
             .collect(),
     )
 }

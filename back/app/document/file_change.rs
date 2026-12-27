@@ -149,7 +149,7 @@ fn replacement(row: &Current, op: Op, args: &Value) -> Result<String, InferenceE
     let content = match op {
         Op::Edit if row.editorial => {
             use crate::core::editorial::fragment::{Profile, parse_fragment};
-            let blocks = parse_fragment(&row.content, Profile::Document, true)
+            let blocks = parse_fragment(&row.content, Profile::Document)
                 .map_err(|_| INVALID)?
                 .blocks()
                 .collect::<Vec<_>>();
@@ -158,7 +158,7 @@ fn replacement(row: &Current, op: Op, args: &Value) -> Result<String, InferenceE
             if first == 0 || first > last || last > blocks.len() {
                 return Err(INVALID);
             }
-            parse_fragment(text, Profile::Document, true).map_err(|_| INVALID)?;
+            parse_fragment(text, Profile::Document).map_err(|_| INVALID)?;
             format!(
                 "{}{text}{}",
                 blocks[..first - 1].concat(),
@@ -239,7 +239,6 @@ pub(crate) async fn snapshot(
             crate::core::editorial::fragment::parse_fragment(
                 &change,
                 crate::core::editorial::fragment::Profile::Document,
-                true,
             )
             .map_err(|_| INVALID)?;
         } else if op != Op::Rename {

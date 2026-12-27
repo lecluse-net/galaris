@@ -248,7 +248,7 @@ pub(crate) async fn search_agent_users(
         let identities = if let Some((own, _, users)) = observation {
             persist(&mut tx, service, kind, &own, users).await?
         } else {
-            native_room::directory::identities(&mut tx, agent, service, query, true, None)
+            native_room::directory::identities(&mut tx, agent, service, query, true)
                 .await
                 .map_err(|_| ApiError::internal())?
         };

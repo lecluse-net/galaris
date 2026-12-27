@@ -28,10 +28,10 @@ WITH visible AS (SELECT w.id, w.revision, w.status, w.paused,
           '_resources',w.data#>'{working_set,resources}',
           '_preflights',coalesce(latest.data->'scope_preflights',w.data->'scope_preflights'),
           'execution_scope',CASE WHEN jsonb_typeof(w.data->'execution_scope')='object' THEN
-             jsonb_build_object('schema_version',left(w.data#>>'{execution_scope,schema_version}',100),
+             jsonb_build_object('schema_version',w.data#>'{execution_scope,schema_version}',
               'revision',w.data#>'{execution_scope,revision}',
-              'source_work_id',left(w.data#>>'{execution_scope,source_work_id}',100),
-              'delivery_owner_work_id',left(w.data#>>'{execution_scope,delivery_owner_work_id}',100),
+              'source_work_id',w.data#>'{execution_scope,source_work_id}',
+              'delivery_owner_work_id',w.data#>'{execution_scope,delivery_owner_work_id}',
               'requirement_count',CASE WHEN jsonb_typeof(w.data#>'{execution_scope,requirements}')='array'
                   THEN jsonb_array_length(w.data#>'{execution_scope,requirements}') ELSE 0 END,
               'grant_count',CASE WHEN jsonb_typeof(w.data#>'{execution_scope,grants}')='array'

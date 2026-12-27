@@ -1,7 +1,7 @@
 expand_request AS (
     SELECT ($2::jsonb->>'item_id')::uuid AS focus,
            ($2::jsonb->>'children_only')::boolean AS children,
-           ($2::jsonb->>'limit')::int AS page_size,
+           ($2::jsonb->>'limit')::bigint AS page_size,
            ($2::jsonb#>>'{cursor,id}')::uuid AS after_edge,
            ($2::jsonb#>>'{cursor,activity_at}')::timestamptz AS after_activity,
            ($2::jsonb#>>'{cursor,role_rank}')::int AS after_rank,

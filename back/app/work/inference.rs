@@ -178,9 +178,9 @@ impl WorkClaim {
                 WorkStep::Dispatch => {
                     request.purpose == "agent.dispatch"
                         && self.driver == WorkDriver::Internal
-                        && self.request_limit == Some(DISPATCH_REQUEST_LIMIT)
+                        && self.request_limit.is_some_and(|n| n > 0)
                         && request.parameters.temperature == Some(0.0)
-                        && request.parameters.max_output_tokens == Some(256)
+                        && matches!(request.parameters.max_output_tokens, None | Some(256))
                         && (matches!(&request.output, Output::Registered { spec }
                             if spec.contract == "galaris.dispatcher.active/v5"
                                 && spec.mode == StructuredMode::Tool && spec.resolve().is_ok())

@@ -1350,6 +1350,10 @@ async fn a_request_cannot_override_the_resolved_model() {
 async fn temperature_follows_the_selected_model_and_its_reasoning_mode() {
     let deepseek = RigProtocol::for_provider("openai_compatible", Some("deepseek")).unwrap();
     let grok = RigProtocol::for_provider("openai_compatible", Some("xai")).unwrap();
+    let groq = RigProtocol::for_provider("openai_compatible", Some("groq")).unwrap();
+    let fireworks = RigProtocol::for_provider("openai_compatible", Some("fireworks")).unwrap();
+    let nvidia = RigProtocol::for_provider("openai_compatible", Some("nvidia")).unwrap();
+    let together = RigProtocol::for_provider("openai_compatible", Some("together")).unwrap();
     let cases = [
         (
             RigProtocol::OpenAiResponses,
@@ -1430,9 +1434,25 @@ async fn temperature_follows_the_selected_model_and_its_reasoning_mode() {
             None,
         ),
         (deepseek, "deepseek-chat", None, Some(0.0), Some(0.0)),
+        (deepseek, "deepseek-chat", None, Some(2.5), Some(2.0)),
         (deepseek, "deepseek-reasoner", None, Some(0.0), None),
         (deepseek, "deepseek-v4-pro", None, Some(0.0), None),
         (grok, "grok-4-6", Some("high"), Some(0.0), Some(0.0)),
+        (grok, "grok-4-6", Some("high"), Some(1.5), Some(1.5)),
+        (grok, "grok-4-6", Some("high"), Some(2.5), Some(2.0)),
+        (groq, "openai/gpt-oss-20b", None, Some(2.5), Some(2.0)),
+        (
+            fireworks,
+            "accounts/fireworks/models/gpt-oss-120b",
+            None,
+            Some(2.5),
+            Some(2.0),
+        ),
+        (nvidia, "nvidia/fixture", None, Some(-0.5), Some(0.0)),
+        (together, "openai/gpt-oss-120b", None, Some(-0.5), Some(0.0)),
+        (RigProtocol::Ollama, "qwen3", None, Some(-0.5), Some(-0.5)),
+        (RigProtocol::Ollama, "qwen3", None, Some(2.5), Some(2.5)),
+        (RigProtocol::Ollama, "qwen3", None, None, None),
         (
             RigProtocol::Anthropic,
             "claude-sonnet-4-6",

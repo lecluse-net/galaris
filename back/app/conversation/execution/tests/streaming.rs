@@ -14,7 +14,7 @@ async fn postgres_agent_deep_preview_keeps_one_anchor_for_ten_or_ten_thousand_de
     const ANCHOR: &str = "SELECT d.xmin::text,e.xmin::text,e.payload FROM public.deep_events e
          JOIN public.deep_submissions d ON d.id=e.submission_id
          WHERE d.id=$1 AND e.kind='text' ORDER BY e.sequence";
-    for parts in [10_i32, 10_000] {
+    for parts in [10_i32, 10_000, 65_537] {
         let room = Room::create(&pool, "https://synthetic.example.invalid/v1").await;
         let (deep, _) = room.deep(&pool, DeepDriver::ClaudeEmbedded).await;
         let request = room.request(deep.origin(), deep.submission_id, "conversation.deep");
@@ -22,11 +22,15 @@ async fn postgres_agent_deep_preview_keeps_one_anchor_for_ten_or_ten_thousand_de
         let claim = store.claim(deep.lease_token).await.unwrap().unwrap();
         let submission = deep.submission_id;
         let (mut preview, publisher) = deep_stream::channel();
-        let text = "🍃".repeat(10_000 / parts as usize);
+        let text = "🍃".repeat(if parts > 10_000 {
+            17
+        } else {
+            10_000 / parts as usize
+        });
         let delta = AIMessage::text(text.clone(), "synthetic-provider-id");
         let reader = &pool;
         let send = async move {
-            preview.observe(&delta);
+            preview.observe(&delta).await;
             let first = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     if let Some(row) = sqlx::query_as::<_, (String, String, Value)>(ANCHOR)
@@ -43,7 +47,7 @@ async fn postgres_agent_deep_preview_keeps_one_anchor_for_ten_or_ten_thousand_de
             .await
             .unwrap();
             for _ in 1..parts {
-                preview.observe(&delta);
+                preview.observe(&delta).await;
             }
             first
         };
@@ -76,7 +80,7 @@ async fn postgres_agent_deep_preview_keeps_one_anchor_for_ten_or_ten_thousand_de
                 replayed.push_str(item["content"].as_str().unwrap());
             }
         }
-        assert_eq!(replayed, "🍃".repeat(10_000));
+        assert_eq!(replayed, text.repeat(parts as usize));
         let (mut preview, publisher) = deep_stream::channel();
         preview.observe(&AIMessage {
             message_type: MessageType::Tool,
@@ -85,8 +89,8 @@ async fn postgres_agent_deep_preview_keeps_one_anchor_for_ten_or_ten_thousand_de
             tool_call_external_id: Some("private_external_id".into()),
             tool_name: Some("team_members".into()),
             ..AIMessage::text("private tool body".into(), "provider-tool")
-        });
-        preview.observe(&AIMessage::text("last".into(), "provider"));
+        }).await;
+        preview.observe(&AIMessage::text("last".into(), "provider")).await;
         drop(preview);
         publisher
             .publish(&pool, &encryption, &deep, &claim.authority)
@@ -110,7 +114,7 @@ async fn postgres_agent_deep_preview_keeps_one_anchor_for_ten_or_ten_thousand_de
             for text in ["Synthetic ", "progress"] {
                 let mut delta = AIMessage::thinking(text.into(), "private-stream");
                 delta.stream_complete = Some(false);
-                preview.observe(&delta);
+                preview.observe(&delta).await;
             }
             drop(preview);
             publisher.publish(&pool, &encryption, &deep, &claim.authority).await;
@@ -296,7 +300,9 @@ async fn publish(
     text: &str,
 ) {
     let (mut preview, publisher) = deep_stream::channel();
-    preview.observe(&AIMessage::text(text.into(), "synthetic-preview"));
+    preview
+        .observe(&AIMessage::text(text.into(), "synthetic-preview"))
+        .await;
     drop(preview);
     publisher.publish(pool, encryption, deep, authority).await;
 }

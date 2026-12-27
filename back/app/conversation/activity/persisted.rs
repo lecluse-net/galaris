@@ -22,7 +22,7 @@ pub(super) async fn rounds(
            WHEN r.voice_session_id IS NOT NULL OR r.delivery_state IN ('SENDING','UNKNOWN','DELIVERED')
                OR r.control_action='stop' THEN ARRAY[]::text[]
            WHEN r.control_action IN ('pause','respond') THEN ARRAY['stop']
-           WHEN r.status IN ('FROZEN','CLAIMED','RUNNING','WAITING_APPROVAL')
+           WHEN r.status IN ('FROZEN','CLAIMED','RUNNING','PREPARING','WAITING_APPROVAL')
                THEN CASE WHEN r.response_only THEN ARRAY['pause','stop'] ELSE ARRAY['pause','stop','respond'] END
            WHEN r.status='PAUSED' THEN ARRAY['resume','stop','respond']
            WHEN r.status='CANCELLED' AND r.resolved_by_round_id IS NULL THEN ARRAY['restart']
@@ -33,7 +33,7 @@ pub(super) async fn rounds(
 
 fn mapping(value: &Value) -> Value {
     if value.is_object() {
-        projected(value, 0)
+        projected(value)
     } else {
         json!({})
     }
@@ -71,24 +71,23 @@ pub(super) async fn detail(
     super::super::execution::projection::hydrate(db, id, &mut execution).await?;
     let result = text(
         execution["result"].as_str().unwrap_or_default(),
-        DETAIL_LIMIT as usize,
     );
     let success = execution["success"] != false;
     let mut interactions = Vec::new();
     if let Some(messages) = execution["messages"].as_array() {
-        for (sequence, message) in messages.iter().take(500).enumerate() {
+        for (sequence, message) in messages.iter().enumerate() {
             if message["type"] != "tool" {
                 continue;
             }
             let tool_name = message["tool_name"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .map(|s| text(s, 200));
+                .map(text);
             let thinking = tool_name.as_deref() == Some("thinking");
             interactions.push(Interaction {
                 sequence,
                 kind: if thinking { "thinking" } else { "tool_call" },
-                content: text(message["content"].as_str().unwrap_or_default(), 40_000),
+                content: text(message["content"].as_str().unwrap_or_default()),
                 tool_name,
                 tool_call_external_id: None,
                 arguments: if thinking {
@@ -110,7 +109,7 @@ pub(super) async fn detail(
     if !result.trim().is_empty() {
         let mut answer = interaction(
             "ai_message",
-            result.trim().chars().take(40_000).collect(),
+            result.trim().to_owned(),
             success,
         );
         answer.sequence = interactions.len();
@@ -123,7 +122,7 @@ pub(super) async fn detail(
         .or(trace.last_error.as_deref())
         .filter(|s| !s.is_empty());
     if let Some(error) = error {
-        let mut failure = interaction("error", text(error, 10_000), false);
+        let mut failure = interaction("error", text(error), false);
         failure.sequence = interactions.len();
         interactions.push(failure);
     }

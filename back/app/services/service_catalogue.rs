@@ -94,7 +94,6 @@ pub(super) async fn authorize_scope(
 }
 
 const DEFAULT_LIMIT: i64 = 50;
-const MAX_LIMIT: i64 = 500;
 const KINDS: &[&str] = &["", "integrated", "custom", "system"];
 const CAPABILITIES: &[&str] = &[
     "",
@@ -117,7 +116,7 @@ pub(crate) fn schema() -> Value {
             "kind":{"type":"string","enum":KINDS,"default":""},
             "capability":{"type":"string","enum":CAPABILITIES,"default":""},
             "offset":{"type":"integer","minimum":0,"default":0},
-            "limit":{"type":"integer","minimum":1,"maximum":MAX_LIMIT,"default":DEFAULT_LIMIT},
+            "limit":{"type":"integer","minimum":1,"default":DEFAULT_LIMIT},
         },
     })
 }
@@ -158,7 +157,7 @@ impl Permit {
         let request: Request = serde_json::from_value(Value::Object(arguments))
             .map_err(|_| ReadError::InvalidArguments)?;
         if request.offset < 0
-            || !(1..=MAX_LIMIT).contains(&request.limit)
+            || request.limit < 1
             || request.search.contains('\0')
             || !KINDS.contains(&request.kind.as_str())
             || !CAPABILITIES.contains(&request.capability.as_str())

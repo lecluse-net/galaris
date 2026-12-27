@@ -23,7 +23,7 @@ impl Preview {
         let html = format!(
             r#"<blockquote class="galaris-link-card galaris-web-card"><p><a href="{url}"><strong>{title}</strong></a></p>{description}<p><a href="{url}">{site}</a></p></blockquote>"#
         );
-        normalize_fragment(&html, Profile::Document, true).map_err(|_| invalid())
+        normalize_fragment(&html, Profile::Document).map_err(|_| invalid())
     }
 }
 

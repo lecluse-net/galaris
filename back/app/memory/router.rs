@@ -36,7 +36,7 @@ struct SearchRequest {
     agent_id: i32,
     #[serde(default)]
     query: String,
-    limit: Option<u16>,
+    limit: Option<i64>,
     #[serde(default)]
     node_kinds: Vec<String>,
     #[serde(default)]
@@ -116,7 +116,7 @@ async fn search(
         | "exclude_temporal"
         | "strict_contact_scope" => false,
         "semantic_query" => {
-            !value.is_null() && value.as_str().is_none_or(|s| s.chars().count() > 4000)
+            !value.is_null() && value.as_str().is_none_or(|s| s.contains('\0'))
         }
         "require_personal_subject" | "contextual_resources" | "exclude_agent_projections" => {
             !value.is_boolean()
@@ -137,8 +137,7 @@ async fn search(
     let stored = params::stored_values_in(&mut *db, &names).await?;
     let setting = |name| {
         params::normalized_runtime_value(name, stored.get(name).and_then(Option::as_deref))
-            .and_then(|v| v.parse::<u16>().ok())
-            .map(|n| n.clamp(1, 500))
+            .and_then(|v| v.parse::<i64>().ok())
             .ok_or_else(ApiError::internal)
     };
     let limit = request.limit.unwrap_or(setting(names[0])?);

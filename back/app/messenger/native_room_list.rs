@@ -136,7 +136,7 @@ pub(crate) async fn list_participants(
          ), participants AS ({PARTICIPANTS})
          SELECT value, min(label) AS label FROM participants
          WHERE label <> '' AND strpos(lower(label), lower($2)) > 0
-         GROUP BY value ORDER BY lower(min(label)), value LIMIT 50"
+         GROUP BY value ORDER BY lower(min(label)), value"
     ))
     .bind(viewer)
     .bind(search.trim())
@@ -167,7 +167,7 @@ pub(crate) async fn list(
            WHERE scope.label ILIKE $5
              AND ($10::integer[] IS NULL OR scope.agent_id=ANY($10))
              AND (($6 AND NOT $8) OR NOT scope.archived)
-             AND ($7 IS NULL OR recent.created_at >= CURRENT_TIMESTAMP - make_interval(days => $7))
+             AND ($7 IS NULL OR CURRENT_TIMESTAMP - recent.created_at <= make_interval(days => $7))
              AND ($9::text IS NULL OR EXISTS (
                SELECT FROM participants WHERE room_id = scope.room_id AND value = $9
              ))

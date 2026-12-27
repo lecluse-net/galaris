@@ -186,9 +186,11 @@ async fn postgres_memory_browse_counts_calendar_ranges_before_offset_and_keeps_c
     let mut hybrid = request;
     hybrid["hybrid"] = json!(true);
     hybrid["temporal"]["lookahead_hours"] = json!(2);
-    assert_eq!(
-        send(hybrid).await?.status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+    let range: Value = send(hybrid).await?.error_for_status()?.json().await?;
+    assert!(range["hits"].is_array());
+    assert_ne!(
+        range["temporal_window"]["start"],
+        range["temporal_window"]["end"]
     );
     sqlx::query("UPDATE public.params SET value=$1 WHERE name='MEMORY_TEMPORAL_LOOKAHEAD_HOURS'")
         .bind(initial_hours)
@@ -231,9 +233,17 @@ async fn postgres_memory_upcoming_filters_before_paging_and_rechecks_distinct_co
     let first = seed_memory(&mut tx, agent).await?;
     let second = seed_memory(&mut tx, agent).await?;
     let third = seed_memory(&mut tx, agent).await?;
-    // The first conflict has both directions. Neither that duplicate nor an
-    // ineligible reference should consume any of the three slots.
-    let mut edges = [(); 6].map(|_| Uuid::new_v4());
+    let fourth = seed_memory(&mut tx, agent).await?;
+    sqlx::query(
+        "INSERT INTO public.memory_sources(id,item_id,source_kind,source_ref,created_at)
+         SELECT gen_random_uuid(),$1,'synthetic','source-'||n,now()+n*interval '1 second'
+         FROM generate_series(1,4) AS n",
+    )
+    .bind(fourth)
+    .execute(&mut *tx)
+    .await?;
+    // Both directions describe the same conflict. Only visible memories count.
+    let mut edges = [(); 7].map(|_| Uuid::new_v4());
     edges.sort();
     for (edge, (source, target)) in edges.into_iter().zip([
         (anchor, topic),
@@ -242,6 +252,7 @@ async fn postgres_memory_upcoming_filters_before_paging_and_rechecks_distinct_co
         (first, anchor),
         (anchor, second),
         (third, anchor),
+        (anchor, fourth),
     ]) {
         sqlx::query(
             "INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type)
@@ -273,7 +284,11 @@ async fn postgres_memory_upcoming_filters_before_paging_and_rechecks_distinct_co
             .collect::<Vec<_>>()
     };
     let uri = |id| Value::String(format!("memory://{id}"));
-    assert_eq!(conflicts(&page), [uri(first), uri(second), uri(third)]);
+    assert_eq!(conflicts(&page), [uri(first), uri(second), uri(third), uri(fourth)]);
+    assert_eq!(
+        page["items"][0]["conflicts"][3]["source_refs"],
+        json!(["source-1", "source-2", "source-3", "source-4"])
+    );
     use crate::app::memory::upcoming::authorize_observation;
     sqlx::query("UPDATE public.memory_items SET title='Updated' WHERE id=$1")
         .bind(anchor).execute(&mut *tx).await?;
@@ -292,11 +307,11 @@ async fn postgres_memory_upcoming_filters_before_paging_and_rechecks_distinct_co
         .unwrap();
     let refreshed: Value = serde_json::from_str(replay.as_str().unwrap())?;
     assert_eq!(refreshed["calculated_at"], page["calculated_at"]);
-    assert_eq!(conflicts(&refreshed), [uri(first), uri(third)]);
+    assert_eq!(conflicts(&refreshed), [uri(first), uri(third), uri(fourth)]);
 
     let contact = seed_memory(&mut tx, agent).await?;
     let other = seed_memory(&mut tx, agent).await?;
-    for (owner, item) in [(contact, anchor), (other, first)] {
+    for (owner, item) in [(contact, anchor), (other, first), (other, fourth)] {
         sqlx::query("INSERT INTO public.memory_contact_items(id,owner_agent_id,contact_item_id,item_id,source_kind,source_ref)
             VALUES(gen_random_uuid(),$1,$2,$3,'synthetic',$3::uuid::text)")
             .bind(agent).bind(owner).bind(item).execute(&mut *tx).await?;

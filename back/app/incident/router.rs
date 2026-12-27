@@ -98,12 +98,12 @@ const fn default_recent_page_size() -> i64 {
 }
 
 fn valid_page(page: i64, size: i64) -> bool {
-    page > 0 && (1..=500).contains(&size)
+    page > 0 && size > 0
 }
 
-fn bounded(text: &Option<String>, size: usize) -> bool {
+fn valid_text(text: &Option<String>) -> bool {
     text.as_ref()
-        .is_none_or(|value| !value.contains('\0') && value.chars().take(size + 1).count() <= size)
+        .is_none_or(|value| !value.contains('\0'))
 }
 
 fn not_empty(text: &Option<String>) -> Option<&str> {
@@ -128,9 +128,9 @@ async fn incidents(
     let mut tx = read_transaction(&state.pool, &actor, &headers).await?;
     let Query(query) = query.map_err(|_| invalid(&headers))?;
     if !valid_page(query.page, query.page_size)
-        || !bounded(&query.kind, 20)
-        || !bounded(&query.category, 60)
-        || !bounded(&query.search, 300)
+        || !valid_text(&query.kind)
+        || !valid_text(&query.category)
+        || !valid_text(&query.search)
     {
         return Err(invalid(&headers));
     }
@@ -154,7 +154,7 @@ async fn recent(
 ) -> Result<Json<Page<Summary>>, ApiError> {
     let mut tx = read_transaction(&state.pool, &actor, &headers).await?;
     let Query(query) = query.map_err(|_| invalid(&headers))?;
-    if !(1..=50).contains(&query.page_size) {
+    if query.page_size < 1 {
         return Err(invalid(&headers));
     }
     let page = read::recent(&mut tx, query.page_size).await?;
@@ -196,9 +196,9 @@ async fn patterns(
     let mut tx = read_transaction(&state.pool, &actor, &headers).await?;
     let Query(query) = query.map_err(|_| invalid(&headers))?;
     if !valid_page(query.page, query.page_size)
-        || !bounded(&query.kind, 20)
-        || !bounded(&query.status, 30)
-        || !bounded(&query.search, 300)
+        || !valid_text(&query.kind)
+        || !valid_text(&query.status)
+        || !valid_text(&query.search)
     {
         return Err(invalid(&headers));
     }

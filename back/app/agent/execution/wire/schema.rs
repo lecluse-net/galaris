@@ -1,86 +1,107 @@
-//! Validate caller-supplied schemas before admission. Only JSON Pointer
-//! references within this schema are supported. Bound the expanded tree as
-//! well as the original input so a reference chain cannot amplify the work.
-
+//! Validate each schema node without expanding shared definitions. Only
+//! references within this request can be resolved by the execution worker.
 use super::{Check, INVALID};
 use serde_json::Value;
-
-const MAX_DEPTH: usize = 32;
-const MAX_EXPANDED_NODES: usize = 4096;
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn local(schema: &Value) -> Check {
-    let mut budget = MAX_EXPANDED_NODES;
-    visit(schema, schema, MAX_DEPTH, &mut budget, &mut vec![], 0)?;
-    jsonschema::validator_for(schema)
-        .map(|_| ())
-        .map_err(|_| INVALID)
-}
-
-fn visit<'a>(
-    root: &'a Value,
-    node: &'a Value,
-    depth: usize,
-    budget: &mut usize,
-    active: &mut Vec<(&'a str, usize)>,
-    descent: usize,
-) -> Check {
-    if depth == 0 || *budget == 0 {
-        return Err("unsupported");
-    }
-    *budget -= 1;
-    match node {
-        Value::Array(values) => {
-            for value in values {
-                visit(root, value, depth - 1, budget, active, descent)?;
-            }
-        }
-        Value::Object(object) => {
-            for (key, value) in object {
-                match key.as_str() {
-                    "$recursiveRef" | "$dynamicRef" => return Err("unsupported"),
-                    "$ref" => {
-                        let pointer = value
-                            .as_str()
-                            .and_then(|s| s.strip_prefix('#'))
-                            .filter(|s| s.starts_with('/'))
-                            .ok_or(INVALID)?;
-                        // Work's PlanStep has nested steps. Recursion through
-                        // an array item consumes a child of the finite JSON
-                        // instance. A cycle at the same instance is invalid.
-                        if let Some((_, previous)) =
-                            active.iter().find(|(path, _)| *path == pointer)
-                        {
-                            if descent == *previous {
-                                return Err(INVALID);
-                            }
-                            continue;
+    let mut anchors = HashMap::new();
+    let mut nodes = vec![schema];
+    let mut index = 0;
+    while let Some(node) = nodes.get(index).copied() {
+        index += 1;
+        if let Some(fields) = node.as_object() {
+            for (name, value) in fields {
+                match name.as_str() {
+                    "$anchor" | "$dynamicAnchor" => {
+                        if let Some(anchor) = value.as_str() {
+                            anchors.insert(anchor, node);
                         }
-                        active.push((pointer, descent));
-                        visit(
-                            root,
-                            root.pointer(pointer).ok_or(INVALID)?,
-                            depth - 1,
-                            budget,
-                            active,
-                            descent,
-                        )?;
-                        active.pop();
                     }
-                    _ => {
-                        let child = key == "items" && node["type"] == "array";
-                        visit(
-                            root,
-                            value,
-                            depth - 1,
-                            budget,
-                            active,
-                            descent + usize::from(child),
-                        )?;
+                    "properties" | "patternProperties" | "definitions" | "$defs"
+                    | "dependencies" | "dependentSchemas" => {
+                        if let Some(map) = value.as_object() {
+                            nodes.extend(map.values());
+                        }
                     }
+                    "allOf" | "anyOf" | "oneOf" | "prefixItems" | "items" if value.is_array() => {
+                        nodes.extend(value.as_array().unwrap());
+                    }
+                    "not"
+                    | "if"
+                    | "then"
+                    | "else"
+                    | "items"
+                    | "additionalItems"
+                    | "additionalProperties"
+                    | "contains"
+                    | "unevaluatedItems"
+                    | "unevaluatedProperties"
+                    | "propertyNames"
+                    | "contentSchema" => {
+                        nodes.push(value);
+                    }
+                    _ => {}
                 }
             }
         }
-        _ => {}
     }
-    Ok(())
+
+    // Only edges evaluated on the *same* instance can form a non-progressing
+    // cycle. A recursive property or array item consumes a child of finite JSON.
+    let mut finished = HashSet::new();
+    let mut active = HashSet::new();
+    let mut stack = Vec::new();
+    for start in nodes {
+        stack.push((start, false));
+        while let Some((node, exiting)) = stack.pop() {
+            let id = std::ptr::from_ref(node);
+            if exiting {
+                active.remove(&id);
+                finished.insert(id);
+                continue;
+            }
+            if finished.contains(&id) {
+                continue;
+            }
+            if !active.insert(id) {
+                return Err(INVALID);
+            }
+            stack.push((node, true));
+            let Some(object) = node.as_object() else {
+                continue;
+            };
+            for (name, value) in object {
+                match name.as_str() {
+                    "$ref" | "$recursiveRef" | "$dynamicRef" => {
+                        let reference = value
+                            .as_str()
+                            .and_then(|s| s.strip_prefix('#'))
+                            .ok_or(INVALID)?;
+                        let target = if reference.is_empty() || reference.starts_with('/') {
+                            schema.pointer(reference)
+                        } else {
+                            anchors.get(reference).copied()
+                        };
+                        stack.push((target.ok_or(INVALID)?, false));
+                    }
+                    "not" | "if" | "then" | "else" => stack.push((value, false)),
+                    "allOf" | "anyOf" | "oneOf" => {
+                        if let Some(values) = value.as_array() {
+                            stack.extend(values.iter().map(|value| (value, false)));
+                        }
+                    }
+                    "dependencies" | "dependentSchemas" => {
+                        if let Some(values) = value.as_object() {
+                            stack.extend(values.values().map(|value| (value, false)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    jsonschema::validator_for(schema)
+        .map(|_| ())
+        .map_err(|_| INVALID)
 }

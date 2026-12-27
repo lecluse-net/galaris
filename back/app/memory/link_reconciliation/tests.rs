@@ -57,7 +57,7 @@ async fn postgres_memory_link_reconciliation_http_preserves_manual_edges_and_con
     ).bind(topic).bind(contact).bind(item).bind(old).execute(&mut *tx).await?;
     tx.commit().await?;
     let mut tx = f.pool.begin().await?;
-    let result = scoped(&mut tx, None, None, Some(old), false).await?;
+    let result = scoped(&mut tx, None, Some(old), false).await?;
     assert_eq!(result.scope_item_id, Some(old));
     assert!(!result.suggestions_available);
     assert_eq!(result.sources_scanned, 0);
@@ -69,7 +69,6 @@ async fn postgres_memory_link_reconciliation_http_preserves_manual_edges_and_con
     tx.rollback().await?;
     let missing = crate::app::memory::rebuild(
         &f.pool,
-        None,
         &[
             "rebuild-memory-links".to_owned(),
             format!("--item-id={}", Uuid::new_v4()),

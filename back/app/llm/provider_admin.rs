@@ -625,7 +625,7 @@ pub(super) fn clean_url(input: &str) -> Result<String, ApiError> {
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
-        || text.len() > 500
+        || text.chars().count() > 500
     {
         return Err(invalid("Invalid provider URL"));
     }

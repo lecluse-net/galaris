@@ -90,7 +90,7 @@ impl Inspection {
             },
             Self::Incidents => &Tool {
                 name: "incidents_list",
-                description: "List persisted LLM and tool failure incidents, newest first, within your live personal/team/all Galaris administration scope. Returns items, total, page and page_size without traces; use incident_get with a returned ID for full diagnostics. Optional occurred_from/occurred_until are inclusive ISO datetimes with timezone offsets. Pages default to 50, maximum 500. Global pattern status/counts require all scope.",
+                description: "List persisted LLM and tool failure incidents, newest first, within your live personal/team/all Galaris administration scope. Returns items, total, page and page_size without traces; use incident_get with a returned ID for full diagnostics. Optional occurred_from/occurred_until are inclusive ISO datetimes with timezone offsets. Pages default to 50. Global pattern status/counts require all scope.",
                 default: State::Disabled,
                 conversation: false,
             },
@@ -117,7 +117,7 @@ impl Inspection {
                 serde_json::json!({"additionalProperties":false,"properties":{"incident_id":{"format":"uuid","type":"string"}},"required":["incident_id"],"type":"object"})
             }
             Self::Incidents => {
-                serde_json::json!({"additionalProperties":false,"properties":{"page":{"default":1,"minimum":1,"type":"integer"},"page_size":{"default":50,"maximum":500,"minimum":1,"type":"integer"},"occurred_from":{"anyOf":[{"format":"date-time","type":"string"},{"type":"null"}],"default":null},"occurred_until":{"anyOf":[{"format":"date-time","type":"string"},{"type":"null"}],"default":null},"kind":{"anyOf":[{"maxLength":20,"type":"string"},{"type":"null"}],"default":null},"category":{"anyOf":[{"maxLength":60,"type":"string"},{"type":"null"}],"default":null},"recovered":{"anyOf":[{"type":"boolean"},{"type":"null"}],"default":null},"search":{"anyOf":[{"maxLength":300,"type":"string"},{"type":"null"}],"default":null}},"type":"object"})
+                serde_json::json!({"additionalProperties":false,"properties":{"page":{"default":1,"minimum":1,"type":"integer"},"page_size":{"default":50,"minimum":1,"type":"integer"},"occurred_from":{"anyOf":[{"format":"date-time","type":"string"},{"type":"null"}],"default":null},"occurred_until":{"anyOf":[{"format":"date-time","type":"string"},{"type":"null"}],"default":null},"kind":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"category":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"recovered":{"anyOf":[{"type":"boolean"},{"type":"null"}],"default":null},"search":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null}},"type":"object"})
             }
             Self::Call => {
                 serde_json::json!({"additionalProperties":false,"properties":{"llm_call_id":{"type":"string"}},"required":["llm_call_id"],"type":"object"})
@@ -361,7 +361,7 @@ pub(crate) const ROOMS: Tool = Tool {
 };
 pub(crate) const CHAT_DIRECTORY: Tool = Tool {
     name: "messenger_search_users",
-    description: "Search the internal Chat directory by name, address, agent code or role. Empty query lists up to 500 people. Discovery grants no permission to contact them.",
+    description: "Search the internal Chat directory by name, address, agent code or role. An empty query lists the visible directory. Discovery grants no permission to contact them.",
     default: State::Enabled,
     conversation: false,
 };
@@ -429,7 +429,7 @@ pub(crate) async fn dialogue_account(
 }
 pub(crate) const WORK_GET: Tool = Tool {
     name: "work_get",
-    description: "Read a visible Work's operational state, progress and bounded diagnostics. Tracked leaves may inspect their own Work only. Pass the exact galaris://work/<uuid> URI.",
+    description: "Read a visible Work's operational state, progress and diagnostics. Tracked leaves may inspect their own Work only. Pass a UUID or galaris://work/<uuid> URI.",
     default: State::Enabled,
     conversation: true,
 };
@@ -1364,7 +1364,7 @@ pub(crate) fn multimedia_get_run_schema() -> serde_json::Value {
 
 pub(crate) const MEMORY_SUMMARIZE: Tool = Tool {
     name: "memory_summarize",
-    description: "In a separate turn, extract up to 12 durable facts from a personal direct Chat with this agent. Use only for explicit retention. At most 200 messages and 32000 characters. No raw transcript fallback.",
+    description: "In a separate turn, extract durable facts from a personal direct Chat with this agent. Use only for explicit retention. No raw transcript fallback.",
     default: State::Enabled,
     conversation: true,
 };

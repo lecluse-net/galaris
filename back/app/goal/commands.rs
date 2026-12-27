@@ -71,7 +71,18 @@ fn active() -> bool {
 
 pub(super) fn goal_description(value: &str) -> Option<String> {
     let (html, visible) = editorial::text_instruction(value)?;
-    (editorial::safe_text(&html) && editorial::safe_text(&visible)).then_some(html)
+    if editorial::safe_text(&html) && editorial::safe_text(&visible) {
+        return Some(html);
+    }
+    let sanitized = editorial::redact_secrets(&html)?;
+    let (clean, text) = editorial::text_instruction(&sanitized)?;
+    if editorial::safe_text(&clean) && editorial::safe_text(&text) {
+        return Some(clean);
+    }
+    // A value split across inline HTML nodes must be removed as a whole.
+    let text = editorial::redact_secrets(&visible)?;
+    let escaped = editorial::fragment::escape_text(&text);
+    editorial::text_instruction(&format!("<p>{escaped}</p>")).map(|p| p.0)
 }
 
 fn invalid(message: &'static str) -> ApiError {
@@ -157,7 +168,9 @@ async fn insert(
     goal: Uuid,
     actor: Option<&Actor>,
 ) -> Result<Uuid, ApiError> {
-    let title = input.title.trim();
+    let masked = editorial::redact_secrets(input.title.trim())
+        .ok_or_else(|| invalid("Remove private key material from the Goal title."))?;
+    let title = masked.as_str();
     let referrer_name = input.referrer.display_name.trim();
     if title.is_empty()
         || title.chars().count() > 400
@@ -261,6 +274,7 @@ pub(super) struct LockedGoal {
     pub(super) referrer_type: Option<String>,
     pub(super) referrer_agent_id: Option<i32>,
     referrer_connection_id: Option<i32>,
+    referrer_max_reminders: i32,
     referrer_user_id: Option<String>,
     referrer_platform: Option<String>,
     pub(super) cycle_delay_seconds: Option<i32>,
@@ -306,6 +320,14 @@ pub(super) async fn lock_target(
     lock_goal(tx, Some(actor), global, goal, false).await
 }
 
+pub(super) async fn lock_decision_target(
+    tx: &mut Transaction<'_, Postgres>,
+    goal: Uuid,
+) -> Result<Option<LockedGoal>, sqlx::Error> {
+    // A worker already owns the decision. Contention is not a revoked grant.
+    lock_goal(tx, None, false, goal, false).await
+}
+
 pub(super) async fn lock_scheduled_target(
     tx: &mut Transaction<'_, Postgres>,
     goal: Uuid,
@@ -328,7 +350,7 @@ async fn lock_goal(
     };
     sqlx::query_as(
         &format!("SELECT g.agent_id,a.user_id AS manager_user_id,g.revision,g.status::text,g.title,g.description,g.tracking_document_id,
-                g.is_weekly_retrospective,g.requester_user_id,g.referrer_type::text,g.referrer_connection_id,g.referrer_user_id,
+                g.is_weekly_retrospective,g.requester_user_id,g.referrer_type::text,g.referrer_connection_id,g.referrer_user_id,g.referrer_max_reminders,
                 g.referrer_platform,g.referrer_agent_id,g.created_by,g.next_cycle_at,g.cycle_delay_seconds,g.process_definition_id,
                 g.recurrence,g.parent_goal_id,g.schedule_enabled,g.schedule,g.manual_run_requested_at
          FROM public.goals g

@@ -52,6 +52,8 @@ struct Trigger {
     recurrence_key: String,
     action_key: String,
     action_revision: Option<i32>,
+    launch_number: i32,
+    created_at: DateTime<Utc>,
     occurrence_at: DateTime<Utc>,
     max_lateness_minutes: i32,
     dispatch_encrypted: String,
@@ -60,7 +62,7 @@ struct Trigger {
     process_run_id: Option<Uuid>,
 }
 
-const TRIGGER:&str="SELECT id,event_revision,recurrence_key,action_key,action_revision,occurrence_at,
+const TRIGGER:&str="SELECT id,event_revision,recurrence_key,action_key,action_revision,launch_number,created_at,occurrence_at,
     max_lateness_minutes,dispatch_encrypted,status,work_id,process_run_id FROM public.calendar_triggers";
 
 fn local_snapshot(trigger: &Trigger, key: &Encryption) -> Result<Snapshot, ApiError> {
@@ -208,7 +210,7 @@ async fn refresh_horizon(
         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
         WHERE e.deleted_at IS NULL AND (NOT e.has_actions OR
            e.recurring AND (e.actions_planned_until IS NULL OR e.actions_planned_until<$1))
-        ORDER BY e.actions_planned_until NULLS FIRST,e.id LIMIT 200"
+        ORDER BY e.actions_planned_until NULLS FIRST,e.id"
     ).bind(threshold).fetch_all(pool).await?;
     for (calendar, event, user) in rows {
         if shutdown.is_cancelled() {
@@ -348,26 +350,28 @@ pub(super) async fn admit(
         return Ok(());
     }
     let now = Utc::now();
-    let grace = TimeDelta::minutes(i64::from(row.max_lateness_minutes));
+    // A historical import is not a request to execute past appointments.
+    // Once scheduled, an alarm survives a worker outage without an
+    // implicit expiration. Only explicit actions carry a lateness policy.
+    if row.action_revision.is_none()
+        && row.launch_number == 0
+        && row.created_at > row.occurrence_at
+        && row.created_at > observed.end
+    {
+        status(&mut tx, trigger, "skipped", "historical_event").await?;
+        Fact::CalendarActionSkipped.commit(tx).await?;
+        return Ok(());
+    }
     let mut scheduled = row.occurrence_at;
-    if now > row.occurrence_at + grace {
-        if row.occurrence_at >= observed.start || now > observed.start + grace {
+    let grace = TimeDelta::minutes(i64::from(row.max_lateness_minutes));
+    if row.action_revision.is_some() && row.launch_number == 0 && now - row.occurrence_at > grace {
+        if row.occurrence_at >= observed.start || now - observed.start > grace {
             status(&mut tx, trigger, "skipped", "deadline_missed").await?;
             Fact::CalendarActionSkipped.commit(tx).await?;
             return Ok(());
         }
         snapshot.payload["missed_notification_at"] = json!(row.occurrence_at);
-        // A personal alarm is still useful before the deadline. Keep the
-        // original trigger and the start-time fallback for explicit actions,
-        // subscribed calendars and Processes with their own lateness policy.
-        scheduled = if feed.source_kind == "internal"
-            && row.action_key.starts_with("ical:")
-            && event.process_definition_id.is_none()
-        {
-            now.min(observed.start)
-        } else {
-            observed.start
-        };
+        scheduled = observed.start;
         snapshot.payload["fallback_at"] = json!(scheduled);
         if scheduled > now {
             let encrypted =

@@ -130,7 +130,7 @@ pub(in crate::app::work) async fn retry_external(
     }
     held.context.actor = scope.user;
     held.context.role = role;
-    check_capacity(tx, work, held.context.agent, held.context.owner, Some(1)).await?;
+    capacity(tx, work, held.context.agent, held.context.owner).await?;
     let attempt = Uuid::new_v4();
     let lease = Uuid::new_v4();
     let number = old.number.checked_add(1).ok_or(LaunchError::Conflict)?;

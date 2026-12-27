@@ -271,7 +271,7 @@ pub(crate) fn page(
 ) -> Result<Value, InferenceError> {
     let mut result = json!({"indexing_status":"excluded","encoding":"utf-8","etag":null,"selector":null,"media_type":media});
     let (start, end, total, content) = if media == "text/html" {
-        let parsed = parse_fragment(body, Profile::Document, true).map_err(|_| INVALID)?;
+        let parsed = parse_fragment(body, Profile::Document).map_err(|_| INVALID)?;
         let mut total = 0;
         let mut content = String::new();
         let mut blocks = Vec::new();
@@ -304,7 +304,7 @@ pub(crate) fn page(
         let start = offset.min(total);
         (
             start,
-            (start + limit).min(total),
+            start.saturating_add(limit).min(total),
             total,
             body.chars().skip(start).take(limit).collect(),
         )
@@ -368,8 +368,18 @@ async fn listing(
     } else {
         input.cursor.parse::<u32>().map_err(|_| INVALID)?
     };
-    let limit = input.max_entries.unwrap_or(100).clamp(1, 500);
-    folder_page(tx, requester, agent, name, id, start, limit, None).await
+    let limit = input.max_entries.unwrap_or(100).max(1);
+    folder_page(
+        tx,
+        requester,
+        agent,
+        name,
+        id,
+        start,
+        i64::from(limit),
+        None,
+    )
+    .await
 }
 
 pub(super) async fn search_folder(
@@ -378,7 +388,7 @@ pub(super) async fn search_folder(
     input: &Value,
     query: &str,
     offset: u32,
-    limit: u32,
+    limit: i64,
 ) -> Result<String, InferenceError> {
     let path = input["uri"].as_str().and_then(|u| u.strip_prefix("document://folders/")).ok_or(INVALID)?;
     let id = if path.is_empty() { None } else { Some(uuid(path.strip_suffix('/').unwrap_or(path))?) };
@@ -396,7 +406,7 @@ async fn folder_page(
     name: &str,
     id: Option<Uuid>,
     start: u32,
-    limit: u32,
+    limit: i64,
     search: Option<(&str, bool, bool)>,
 ) -> Result<Value, InferenceError> {
     let sql = observation::folder_scope(include_str!("work_files.sql"));
@@ -405,7 +415,7 @@ async fn folder_page(
         .bind(requester)
         .bind(agent)
         .bind(i64::from(start))
-        .bind(i64::from(limit) + 1)
+        .bind(limit.saturating_add(1))
         .bind(search.map(|s| s.0))
         .bind(search.is_some_and(|s| s.1))
         .bind(search.is_some_and(|s| s.2))
@@ -418,18 +428,12 @@ async fn folder_page(
     }
     let entries = entries.as_array().ok_or(InferenceError::Storage)?;
     let mut page = Vec::new();
-    let mut bytes = 0;
     for row in entries.iter().take(limit as usize) {
         let item = if search.is_some() {
             json!({"resource":descriptor(row["resource"].clone()),"excerpt":row["excerpt"]})
         } else {
             descriptor(row.clone())
         };
-        bytes += item.to_string().len() + 1;
-        if bytes > 36_000 {
-            if page.is_empty() { return Err(INVALID); }
-            break;
-        }
         page.push(item);
     }
     let truncated = entries.len() > page.len();

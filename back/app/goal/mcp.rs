@@ -334,9 +334,6 @@ pub(crate) async fn apply(
     if let Some(fields) = detail.as_object_mut() {
         fields.remove("manual_run_requested_at");
     }
-    if detail.to_string().len() > 900_000 {
-        return Err(DENIED);
-    }
     crate::core::websocket::notify(tx, "goal.update", None, json!({"id":id}))
         .await
         .map_err(storage)?;

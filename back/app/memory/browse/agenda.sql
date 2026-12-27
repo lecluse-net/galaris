@@ -13,4 +13,4 @@ WHERE media.decision = 1
   ))
   AND NOT EXISTS (SELECT FROM public.memory_contact_items d WHERE d.item_id=p.id)
   AND NOT EXISTS (SELECT FROM public.memory_topic_contact_items d WHERE d.item_id=p.id)
-ORDER BY m.id LIMIT 10001
+ORDER BY m.id

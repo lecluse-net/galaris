@@ -32,15 +32,16 @@ WITH RECURSIVE ancestors AS (
 ), stats AS (
     SELECT count(*) FILTER (WHERE NOT grouped AND status='SUCCESS' AND NOT blocked) AS done,
         coalesce(sum(CASE WHEN grouped AND plan->'collection' IS NOT NULL
-            AND plan#>>'{inventory,item_count}' ~ '^[0-9]{1,9}$'
-            THEN (plan#>>'{inventory,item_count}')::int ELSE 0 END),0) AS extra,
+            AND plan#>>'{inventory,item_count}' ~ '^[0-9]+$'
+            AND pg_input_is_valid(plan#>>'{inventory,item_count}','bigint')
+            THEN (plan#>>'{inventory,item_count}')::bigint ELSE 0 END),0) AS extra,
         (array_agg(label ORDER BY current_path DESC NULLS LAST, created_at DESC,id)
             FILTER (WHERE NOT grouped AND status IN ('CREATE','DISPATCH','EXEC')
                 AND (NOT paused OR current_path)))[1] AS running,
         (array_agg(label ORDER BY step DESC,created_at DESC,id)
             FILTER (WHERE NOT grouped AND status='ERROR' AND NOT skipped))[1] AS failed
     FROM (
-        SELECT t.id,t.plan,t.current_path,c.status,c.paused,c.created_at,left(c.label,500) AS label,
+        SELECT t.id,t.plan,t.current_path,c.status,c.paused,c.created_at,c.label,
             coalesce(jsonb_typeof(t.plan->'steps')='array',false) AND t.plan->'steps'<>'[]'::jsonb AS grouped,
             c.data->'plan_step' AS step,c.data->'plan_skipped' IS NOT DISTINCT FROM 'true'::jsonb AS skipped,
             jsonb_typeof(c.data->'objective_blocker')='string'
@@ -49,7 +50,8 @@ WITH RECURSIVE ancestors AS (
     ) nodes
 )
 SELECT jsonb_build_object('root_id',r.id,'status',r.status,
-    'objective',nullif(left(btrim(r.plan#>>'{brief,objective}'),4000),''),
+    'objective',CASE WHEN jsonb_typeof(r.plan#>'{brief,objective}')='string'
+        THEN nullif(btrim(r.plan#>>'{brief,objective}'),'') END,
     'done',s.done,'total',s.extra+(SELECT count(*) FROM steps
         WHERE jsonb_typeof(item->'steps') IS DISTINCT FROM 'array' OR item->'steps'='[]'::jsonb),
     'current',CASE

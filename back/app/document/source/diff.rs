@@ -50,10 +50,6 @@ async fn compare(
         let new = String::from_utf8(new).map_err(|_| invalid())?;
         let left = visible(&old, old_html)?;
         let right = visible(&new, new_html)?;
-        if left.chars().count() + right.chars().count() > 2_000_000 {
-            return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY,
-                "The selected document versions are too large to compare."));
-        }
         let mut result = compare_lines(&left, &right);
         result.revision = revision;
         result.current_revision = current_revision;
@@ -74,7 +70,7 @@ fn visible(text: &str, html: bool) -> Result<std::borrow::Cow<'_,str>, ApiError>
     }
     let legacy = text.strip_prefix(r#"<pre data-html-page="true"><code class="language-html">"#)
         .map(|code| format!(r#"<pre><code class="language-html">{code}"#));
-    parse_fragment(legacy.as_deref().unwrap_or(text), Profile::Document, false)
+    parse_fragment(legacy.as_deref().unwrap_or(text), Profile::Document)
         .and_then(|root| root.visible_text())
         .map(Into::into).map_err(|_| invalid())
 }

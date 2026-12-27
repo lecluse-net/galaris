@@ -196,7 +196,7 @@ async fn topic_content(
     query: Result<Query<TopicContentQuery>, QueryRejection>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let Query(query) = query.map_err(invalid_query)?;
-    if !(1..=500).contains(&query.limit) {
+    if query.limit < 1 {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid Topic content limit.",
@@ -295,7 +295,7 @@ async fn topic_memories(
         actor.user.id,
         global,
         &documents,
-        5_000,
+        None,
     )
     .await
     .map_err(memory_error)?;
@@ -331,11 +331,11 @@ async fn topic_page(
         )
     };
     if query.skip < 0
-        || !(1..=500).contains(&query.limit)
+        || query.limit < 1
         || query
             .q
             .as_ref()
-            .is_some_and(|q| q.chars().count() > 500 || q.contains('\0'))
+            .is_some_and(|q| q.contains('\0'))
     {
         return Err(invalid());
     }
@@ -599,9 +599,6 @@ fn reference_ids(query: &str) -> Option<Vec<Uuid>> {
         if name != "ids" {
             continue;
         }
-        if ids.len() == 500 {
-            return None;
-        }
         ids.push(value.parse().ok()?);
     }
     Some(ids)
@@ -617,7 +614,7 @@ async fn topic_refs(
     let ids = reference_ids(uri.query().unwrap_or_default()).ok_or_else(|| {
         ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Supply at most 500 valid Topic identifiers.",
+            "Supply valid Topic identifiers.",
         )
     })?;
     let result = if ids.is_empty() {
@@ -646,7 +643,6 @@ async fn conversation_topics(
         transaction(&state, &actor, &headers, READ, true, &[MANAGE_ALL]).await?;
     if query.connection_id <= 0
         || query.room_id.is_empty()
-        || query.room_id.chars().count() > 512
         || query.room_id.contains('\0')
     {
         return Err(ApiError::new(

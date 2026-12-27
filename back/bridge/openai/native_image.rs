@@ -83,11 +83,11 @@ pub(crate) fn prepare(base: Url, input: Input) -> Result<(Body, Option<Selection
         "image[]"
     };
     for (index, source) in input.sources.into_iter().enumerate() {
-        let media = source.media_type();
+        let media = source.media_type().to_owned();
         let name = format!("source-{index}.{}", source.extension());
         let part = Part::bytes(source.into_bytes())
             .file_name(name)
-            .mime_str(media)
+            .mime_str(&media)
             .map_err(|_| Error::InvalidInput)?;
         form = form.part(field, part);
     }

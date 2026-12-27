@@ -14,7 +14,7 @@ use crate::{
             sync_topic_projection,
         },
     },
-    core::editorial::safe_text,
+    core::editorial::{redact_secrets, safe_text},
 };
 
 #[derive(Deserialize)]
@@ -50,37 +50,36 @@ impl From<ProjectionError> for EditError {
 }
 
 impl Draft {
-    pub(super) fn validate(mut self) -> Result<Self, EditError> {
-        if self.title.chars().count() > 500
-            || self.description.chars().count() > 4_000
-            || self.keywords.len() > 20
+    // Tool proposals and generated projections can omit credentials. A
+    // direct edit must never silently rewrite the user's submitted text.
+    pub(super) fn managed(mut self) -> Result<Self, EditError> {
+        for field in [&mut self.title, &mut self.description]
+            .into_iter()
+            .chain(self.keywords.iter_mut())
         {
+            *field = redact_secrets(field).ok_or(EditError::InvalidDraft)?;
+        }
+        self.validate()
+    }
+
+    fn validate(mut self) -> Result<Self, EditError> {
+        for field in [&mut self.title, &mut self.description]
+            .into_iter()
+            .chain(self.keywords.iter_mut())
+        {
+            if field.contains('\0') || !safe_text(field) {
+                return Err(EditError::InvalidDraft);
+            }
+            *field = field.trim().to_owned();
+        }
+        if self.title.is_empty() || self.title.chars().count() > 500 {
             return Err(EditError::InvalidDraft);
         }
-        self.title = self.title.trim().to_owned();
-        self.description = self.description.trim().to_owned();
-        if self.title.is_empty()
-            || [&self.title, &self.description]
-                .into_iter()
-                .chain(self.keywords.iter())
-                .any(|value| value.contains('\0') || !safe_text(value))
-        {
-            return Err(EditError::InvalidDraft);
-        }
-        self.keywords = normalize_keywords(&self.keywords);
+        let mut seen = HashSet::new();
+        self.keywords
+            .retain(|word| !word.is_empty() && seen.insert(word.clone()));
         Ok(self)
     }
-}
-
-fn normalize_keywords(values: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    values
-        .iter()
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .map(|value| value.chars().take(80).collect::<String>())
-        .filter(|value| seen.insert(value.clone()))
-        .collect()
 }
 
 fn language(value: Option<&str>) -> &'static str {
@@ -134,9 +133,9 @@ fn projection_body(draft: &Draft, locale: &str) -> Result<(String, String), Edit
     });
     let mut rendered = String::new();
     html::push_html(&mut rendered, events);
-    let html = normalize_fragment(&rendered, Profile::RichText, true)
+    let html = normalize_fragment(&rendered, Profile::RichText)
         .map_err(|_| EditError::InvalidDraft)?;
-    let search_text = parse_fragment(&html, Profile::RichText, true)
+    let search_text = parse_fragment(&html, Profile::RichText)
         .and_then(|fragment| fragment.visible_text())
         .map_err(|_| EditError::InvalidDraft)?;
     Ok((html, search_text))
@@ -248,7 +247,7 @@ async fn ensure_projection(
         description: record.description,
         keywords: record.keywords.0,
     }
-    .validate()?;
+    .managed()?;
     let item = project(
         db,
         author,
@@ -333,7 +332,7 @@ pub(super) async fn split(
     author: i32,
     locale: Option<&str>,
 ) -> Result<MutationResult, EditError> {
-    if !(1..=5_000).contains(&selected.len()) {
+    if selected.is_empty() {
         return Err(EditError::InvalidDraft);
     }
     selected.sort_unstable();
@@ -506,6 +505,54 @@ pub(super) async fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_topic_metadata_preserves_text_but_never_plain_credentials() {
+        let words = (0..21)
+            .map(|i| format!("{}-{i}", "w".repeat(101)))
+            .collect::<Vec<_>>();
+        let mut keywords = words.clone();
+        keywords.push("password=synthetic-secret".to_owned());
+        let draft = Draft {
+            title: " title ".into(),
+            description: format!("{} password=synthetic-secret end", "d".repeat(4_001)),
+            keywords,
+        }
+        .managed()
+        .ok()
+        .unwrap();
+        assert_eq!(draft.title, "title");
+        assert!(draft.description.ends_with("password=[redacted] end"));
+        assert_eq!(&draft.keywords[..21], words.as_slice());
+        assert_eq!(draft.keywords[21], "password=[redacted]");
+        let (html, text) = projection_body(&draft, "en").ok().unwrap();
+        assert!(
+            Draft {
+                title: "Test".into(),
+                description: "-----BEGIN PRIVATE KEY-----".into(),
+                keywords: Vec::new(),
+            }
+            .managed()
+            .is_err()
+        );
+        assert!(!html.contains("synthetic-secret") && !text.contains("synthetic-secret"));
+        for title in [
+            "a".repeat(501),
+            "invalid\0text".to_owned(),
+            " ".to_owned(),
+            "password=synthetic-secret".to_owned(),
+        ] {
+            assert!(
+                Draft {
+                    title,
+                    description: String::new(),
+                    keywords: Vec::new()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+    }
 
     #[test]
     fn normalized_metadata_produces_an_inert_public_projection() {

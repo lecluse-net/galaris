@@ -81,9 +81,6 @@ async fn source(tx: &mut Tx<'_>, args: &Value, capture: bool) -> Result<Source, 
             .ok_or(INVALID)?
     };
     let bytes = operation::serialized(&journal);
-    if bytes.len() > 1_000_000 {
-        return Err(INVALID);
-    }
     Ok(Source {
         dataset,
         journal,
@@ -105,24 +102,66 @@ pub(super) async fn snapshot(
     args: &Value,
     prior: Option<&Value>,
 ) -> Result<Value, InferenceError> {
-    let Source { dataset, proof, .. } = source(tx, args, false).await?;
-    if let Some(result) = prior {
-        if result["code"] == "dataset_parameters_mismatch" {
-            if result["source_digest"] != proof["source"]
-                || result["dataset_revision"] != proof["revision"]
-            {
-                return Err(InferenceError::Forbidden);
-            }
-            return Ok(proof);
+    let Some(result) = prior else {
+        return source(tx, args, false).await.map(|s| s.proof);
+    };
+    // receipt() has matched this invocation and its arguments. The Lab
+    // service and source-inspection grants are checked on each replay.
+    // Recheck the identity and visibility, not today's journal contents.
+    let mechanism = args["mechanism"].as_str().ok_or(INVALID)?;
+    let dataset = serde_json::from_value(args["dataset_id"].clone()).map_err(|_| INVALID)?;
+    let (_, revision) = store::lock_dataset(tx, mechanism, dataset, false)
+        .await
+        .map_err(storage)?
+        .ok_or(InferenceError::Forbidden)?;
+    let target: Uuid =
+        serde_json::from_value(args["data"]["source_id"].clone()).map_err(|_| INVALID)?;
+    let check = match args["data"]["source_kind"].as_str() {
+        Some("work") => Some("SELECT w.id FROM work w JOIN agents a ON a.id=w.agent_id
+            WHERE w.id=$1 AND w.deleted_at IS NULL AND a.deleted_at IS NULL FOR SHARE OF w,a"),
+        Some("messenger_message") => Some("SELECT m.id FROM messenger_messages m
+            JOIN connections c ON c.id=m.connection_id JOIN agents a ON a.id=c.agent_id
+            WHERE m.id=$1 AND c.active AND a.deleted_at IS NULL AND m.deleted_at IS NULL FOR SHARE OF m,c,a"),
+        Some("llm_call") => Some("SELECT c.id FROM llm_calls c WHERE c.id=$1 AND c.deleted_at IS NULL
+            AND (c.work_id IS NULL OR EXISTS (SELECT FROM work w WHERE w.id=c.work_id AND w.deleted_at IS NULL
+                FOR SHARE)) FOR SHARE OF c"),
+        Some("voice_turn") => {
+            Box::pin(crate::app::voice::inspect_turn(tx, None, None, target)).await?;
+            None
         }
-        let id: Uuid = serde_json::from_value(result["id"].clone()).map_err(|_| INVALID)?;
-        let saved:String=sqlx::query_scalar("SELECT source_capture->>'source_digest' FROM lab_evaluation_cases WHERE id=$1 AND dataset_id=$2 AND revision=$3 AND deleted_at IS NULL FOR SHARE")
-            .bind(id).bind(dataset).bind(result["revision"].as_i64().ok_or(INVALID)?).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(InferenceError::Forbidden)?;
-        if proof["source"] != saved {
-            return Err(InferenceError::Forbidden);
+        Some("conversation_round") => {
+            Box::pin(crate::app::conversation::inspect_round(tx, None, None, target)).await?;
+            None
         }
+        _ => return Err(INVALID),
+    };
+    if let Some(sql) = check {
+        sqlx::query(sql)
+            .bind(target)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(storage)?
+            .ok_or(InferenceError::Forbidden)?;
     }
-    Ok(proof)
+    if result["code"] == "dataset_parameters_mismatch" {
+        return Ok(
+            json!({"eligible":true,"revision":result["dataset_revision"],"source":result["source_digest"]}),
+        );
+    }
+    let id: Uuid = serde_json::from_value(result["id"].clone()).map_err(|_| INVALID)?;
+    let (source, revision): (String, i32) = sqlx::query_as(
+        "SELECT source_capture->>'source_digest',
+                coalesce((source_capture->>'import_dataset_revision')::integer,$3)
+         FROM lab_evaluation_cases WHERE id=$1 AND dataset_id=$2 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(id)
+    .bind(dataset)
+    .bind(revision)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(storage)?
+    .ok_or(InferenceError::Forbidden)?;
+    Ok(json!({"eligible":true,"revision":revision,"source":source}))
 }
 
 pub(super) async fn capture(
@@ -143,6 +182,7 @@ pub(super) async fn capture(
         args["data"]["name"].as_str(),
     )?;
     draft.captured["source_digest"] = proof["source"].clone();
+    draft.captured["import_dataset_revision"] = proof["revision"].clone();
     let row = draft.insert(tx, dataset, "topic_classification", None)
         .await
         .map_err(storage)?
@@ -188,8 +228,11 @@ pub(in crate::app::lab) fn topic_case(
         .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect::<Vec<_>>()
         .join(" · ");
-        if label.chars().count() > 96 {
-            format!("{}…", label.chars().take(95).collect::<String>().trim_end())
+        if label.chars().count() > 400 {
+            format!(
+                "{}…",
+                label.chars().take(399).collect::<String>().trim_end()
+            )
         } else {
             label
         }

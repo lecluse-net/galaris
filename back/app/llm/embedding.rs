@@ -22,9 +22,6 @@ use crate::{
     bridge::huggingface::{EmbeddingError, EmbeddingProtocol as HfProtocol, HuggingFaceEmbeddings},
 };
 
-pub(super) const MAX_BATCH: usize = 2048;
-const MAX_DIMENSIONS: usize = 16_000;
-
 #[cfg(test)]
 mod tests;
 
@@ -35,8 +32,7 @@ pub(super) struct EmbeddingBatch {
 
 impl EmbeddingBatch {
     pub fn new(mut texts: Vec<String>, dimensions: Option<usize>) -> Result<Self, InferenceError> {
-        if !(1..=MAX_BATCH).contains(&texts.len())
-            || dimensions.is_some_and(|width| !(1..=MAX_DIMENSIONS).contains(&width))
+        if texts.is_empty() || dimensions == Some(0)
         {
             return Err(InferenceError::InvalidRequest(
                 "Invalid embedding batch size or dimensions.",
@@ -285,7 +281,7 @@ impl Wire for EmbeddingsWire {
         })
         .model(self.model.as_str())
         .capabilities(
-            Capabilities::embedding(MAX_BATCH, self.dimensions.unwrap_or(0))
+            Capabilities::embedding(usize::MAX, self.dimensions.unwrap_or(0))
                 .declaring(self.dimensions),
         )
     }
@@ -408,7 +404,7 @@ impl<'id> Decoder<'id, Operation> for EmbeddingsDecoder {
             (None, None) => Vec::new(),
         };
         let width = vectors.first().map_or(0, Vec::len);
-        if !(1..=MAX_DIMENSIONS).contains(&width)
+        if width == 0
             || vectors.iter().any(|vector| {
                 vector.len() != width || vector.iter().any(|value| !value.is_finite())
             })

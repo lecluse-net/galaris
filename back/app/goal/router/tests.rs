@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 
 #[test]
-fn cycle_pagination_accepts_five_hundred_and_rejects_overflow() {
+fn cycle_pagination_accepts_large_pages_and_rejects_overflow() {
     let query = CycleQuery {
         page: 2,
         page_size: 500,
@@ -24,7 +24,7 @@ fn cycle_pagination_accepts_five_hundred_and_rejects_overflow() {
             page_size: 501
         }
         .offset()
-        .is_err()
+        .is_ok()
     );
 }
 
@@ -215,7 +215,7 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
         .unwrap();
     assert_eq!(found["connection_id"], connection);
     let body = json!({
-        "title":"Synthetic validated goal", "description":"<p>Verify the synthetic inventory.</p>",
+        "title":"Synthetic validated goal token=synthetic-secret", "description":"<p>Verify the synthetic inventory. Pass<strong>word</strong>: synthetic-secret</p>",
         "agent_id":agent, "active":false, "cycle_delay_seconds":600,
         "referrer":{"type":"MESSENGER","connection_id":connection,
                     "user_id":found["user_id"],"display_name":found["display_name"]}
@@ -235,6 +235,22 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
     let (status, initial) = call(&client, Method::POST, &uri, Some(&editor), Some(body)).await;
     assert_eq!(status, StatusCode::CREATED, "{initial}");
     assert_eq!(initial["status"], "PAUSED");
+    assert_eq!(
+        initial["title"],
+        "Synthetic validated goal token=[redacted]"
+    );
+    assert!(
+        !initial["description"]
+            .as_str()
+            .unwrap()
+            .contains("synthetic-secret")
+    );
+    assert!(
+        initial["description"]
+            .as_str()
+            .unwrap()
+            .contains("[redacted]")
+    );
     assert_eq!(initial["tracking_content"], "");
     assert_eq!(initial["revision"], 1);
     assert_eq!(initial["requester_user_id"], owner);
@@ -263,7 +279,7 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
     assert!(authorized);
 
     let detail = format!("{uri}/{goal}");
-    let listing = format!("{uri}?agent_id={agent}&q=synthetic%20inventory&sort_by=agent&limit=500");
+    let listing = format!("{uri}?agent_id={agent}&q=synthetic%20inventory&sort_by=agent&limit=501");
     let (status, page) = call(&client, Method::GET, &listing, Some(&editor), None).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["total"], 1);
@@ -339,7 +355,7 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
         (&outsider, edit.clone(), StatusCode::NOT_FOUND),
         (
             &editor,
-            json!({"expected_revision":active["revision"],"description":"<p>Pass<strong>word</strong>: synthetic</p>"}),
+            json!({"expected_revision":active["revision"],"description":"<p>-----BEGIN PRIVATE KEY-----</p>"}),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (

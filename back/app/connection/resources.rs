@@ -261,7 +261,7 @@ async fn shared(
     };
     let (read, edit) = target.rights()?;
     let limit = query.limit.unwrap_or(50);
-    if query.skip < 0 || !(1..=500).contains(&limit) {
+    if query.skip < 0 || limit < 1 {
         return Err(invalid("Invalid page"));
     }
     let grants = authorize::granted_codes_in(&state.pool, &actor, &[read, edit]).await?;

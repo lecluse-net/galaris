@@ -11,7 +11,6 @@
         ORDER BY distance, c.chunk_index LIMIT 3
     ) c
     WHERE c.distance < 'Infinity'::double precision
-    ORDER BY c.distance, p.id, c.chunk_index LIMIT 1500
 )
 SELECT id, title, revision, lock_version, fingerprint, content_hash, min(distance) AS distance,
        -- Coverage concerns all eligible records, including lexical-only
@@ -29,4 +28,4 @@ SELECT id, title, revision, lock_version, fingerprint, content_hash, min(distanc
                  ORDER BY distance, chunk_index) AS passages
 FROM nearest
 GROUP BY id, title, revision, lock_version, fingerprint, content_hash
-ORDER BY distance, id LIMIT coalesce(($2::jsonb->>'candidate_limit')::integer,500)
+ORDER BY distance, id LIMIT ($2::jsonb->>'candidate_limit')::bigint

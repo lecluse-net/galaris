@@ -19,15 +19,20 @@ pub(super) struct Schema {
     strict: Option<bool>,
 }
 
-impl ResponseFormat {
-    pub(super) fn output(self) -> Result<Output, ApiError> {
-        if matches!(self, Self::JsonObject) {
-            return Ok(Output::Json {
+pub(super) fn output(
+    format: Option<ResponseFormat>,
+    additional: &mut Map<String, Value>,
+) -> Result<Output, ApiError> {
+    match format {
+        None | Some(ResponseFormat::Text) => Ok(Output::Text),
+        Some(ResponseFormat::JsonObject) => {
+            additional.insert("response_format".into(), json!({"type":"json_object"}));
+            Ok(Output::Json {
                 name: "json_object".to_owned(),
                 schema: json!({"type":"object"}),
-            });
+            })
         }
-        let Self::JsonSchema {
+        Some(ResponseFormat::JsonSchema {
             json_schema:
                 Schema {
                     name,
@@ -35,21 +40,28 @@ impl ResponseFormat {
                     description,
                     strict,
                 },
-        } = self
-        else {
-            return Ok(Output::Text);
-        };
-        if schema["type"] != "object" || strict == Some(false) || !local(&schema) {
-            return Err(invalid("Expected a self-contained strict object schema"));
+        }) => {
+            if !schema.is_object() || !local(&schema) {
+                return Err(invalid("Expected a self-contained JSON schema"));
+            }
+            if let Some(description) = description {
+                schema["description"] = Value::String(description);
+            }
+            if strict == Some(false) {
+                // A preference is not an output contract. Preserve it on the wire
+                // without rejecting usable provider output against that schema.
+                additional.insert("response_format".into(), json!({
+                    "type":"json_schema","json_schema":{"name":name,"schema":schema,"strict":false}
+                }));
+                Ok(Output::Text)
+            } else {
+                Ok(Output::Json { name, schema })
+            }
         }
-        if let Some(description) = description {
-            schema["description"] = Value::String(description);
-        }
-        Ok(Output::Json { name, schema })
     }
 }
 
-pub(super) fn local(value: &Value) -> bool {
+pub(in crate::app::llm) fn local(value: &Value) -> bool {
     match value {
         Value::Object(object) => object.iter().all(|(key, value)| match key.as_str() {
             "$ref" | "$recursiveRef" | "$dynamicRef" => {

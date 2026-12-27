@@ -46,13 +46,15 @@ pub(crate) use lifecycle::{
 
 /// A display name is mutable metadata, never a storage key or a relative path.
 pub(crate) fn display_name(input: &str) -> Option<String> {
+    // public.files.name is varchar(512).
+    display_component(input).filter(|name| name.chars().count() <= 512)
+}
+
+/// A remote name is a single component. Its provider owns the size rules.
+pub(crate) fn display_component(input: &str) -> Option<String> {
     use unicode_normalization::UnicodeNormalization;
-    if input.chars().count() > 500 {
-        return None;
-    }
     let name: String = input.trim().nfc().collect();
     if name.is_empty()
-        || name.chars().count() > 500
         || matches!(name.as_str(), "." | "..")
         || name.contains(['/', '\\'])
         || name.chars().any(char::is_control)
@@ -67,9 +69,15 @@ fn file_display_names_preserve_unicode_without_path_components() {
     assert_eq!(display_name("  Cafe\u{301}.png  ").as_deref(), Some("Café.png"));
     for invalid in ["", " . ", "..", "a/b", "a\\b", "a\u{7f}b", "a\nb"] {
         assert!(display_name(invalid).is_none());
+        assert!(display_component(invalid).is_none());
     }
-    assert!(display_name(&"é".repeat(500)).is_some());
-    assert!(display_name(&"é".repeat(501)).is_none());
+    assert_eq!(display_name(&"e\u{301}".repeat(500)), Some("é".repeat(500)));
+    assert_eq!(display_name(&"e\u{301}".repeat(512)), Some("é".repeat(512)));
+    assert!(display_name(&"é".repeat(513)).is_none());
+    assert_eq!(
+        display_component(&"e\u{301}".repeat(513)),
+        Some("é".repeat(513))
+    );
 }
 
 pub(crate) fn configured_image_root() -> Option<std::path::PathBuf> {

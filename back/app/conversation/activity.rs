@@ -19,10 +19,6 @@ use crate::app::llm::store::stream;
 mod persisted;
 pub(super) mod receipts;
 
-const RUNTIME_LIMIT: i32 = 8_000;
-const DETAIL_LIMIT: i32 = 100_000;
-const FRAGMENT_LIMIT: i64 = 512;
-const BLOCK_LIMIT: usize = 32;
 use crate::app::mcp::native::trace::INLINE_SECRET;
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -175,15 +171,16 @@ struct Round {
     can_restart: bool,
 }
 
-const ROUND_COLUMNS: &str = "r.id, r.topic_id, r.status, r.control_action, r.attempt_count,
+const ROUND_COLUMNS: &str = "r.id, r.topic_id, CASE WHEN r.status='PREPARING' THEN 'RUNNING' ELSE r.status END AS status,
+    r.control_action, r.attempt_count,
     r.response_only, r.effect_started,
     r.execution_result->'execution_time' AS execution_time, r.execution_result->'cost' AS cost,
     ARRAY(
-        SELECT left(regexp_replace(left(name#>>'{}', 400), redaction.pattern, '\\1\\2[redacted]', 'gi'), 200)
+        SELECT regexp_replace(name#>>'{}', redaction.pattern, '\\1\\2[redacted]', 'gi')
         FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.execution_result->'tools_used')='array'
             THEN r.execution_result->'tools_used' ELSE '[]'::jsonb END)
             WITH ORDINALITY AS tool(name, ordinal)
-        WHERE jsonb_typeof(name)='string' ORDER BY ordinal LIMIT 100
+        WHERE jsonb_typeof(name)='string' ORDER BY ordinal
     ) AS tools_used,
     EXISTS(SELECT FROM public.conversation_process_links p WHERE p.round_id=r.id) AS process_started,
     r.created_at, r.finished_at";
@@ -192,15 +189,15 @@ const JOURNAL_LINK: &str = "JOIN public.messenger_messages m ON m.id=l.message_i
     AND m.messenger_room_id=$1 AND m.platform='internal' AND m.deleted_at IS NULL
     AND m.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb";
 
-const CAN_CONTINUE: &str = "CASE WHEN a.inference_admission->>'request_limit' ~ '^[0-9]{1,3}$'
+const CAN_CONTINUE: &str = "CASE WHEN pg_input_is_valid(a.inference_admission->>'request_limit','bigint')
     THEN (SELECT count(*) FROM public.llm_calls c
-           WHERE c.agent_run_id=r.id AND c.conversation_round_id=r.id AND c.purpose='conversation.text'
-             AND c.agent_id::text=i.authority#>>'{origin_claim,agent_id}'
+           WHERE c.agent_run_id=r.id AND c.conversation_round_id=r.id AND c.purpose=i.request->>'purpose'
+           AND c.agent_id::text=coalesce(i.authority#>>'{origin_claim,agent_id}',i.authority#>>'{origin_claim,round,agent_id}')
              AND c.work_id IS NULL AND c.deep_session_id IS NULL
              AND NOT EXISTS (SELECT FROM public.llm_call_events event
                  WHERE event.call_id=c.id AND event.sequence=1 AND event.payload->>'runtime'='rust'
                    AND event.payload#>>'{request,profile_fallback_from_call}' IS NOT NULL))
-         < (a.inference_admission->>'request_limit')::integer ELSE false END";
+         < (a.inference_admission->>'request_limit')::bigint ELSE false END";
 
 #[derive(Default)]
 struct Links {
@@ -241,24 +238,31 @@ async fn native_rounds(
 ) -> Result<Vec<Round>, sqlx::Error> {
     sqlx::query_as::<_, Round>(&format!(
         "SELECT {ROUND_COLUMNS},
-             (({STOPPABLE}) AND native.bound IS TRUE AND (r.control_action IS NULL OR r.control_action='pause')
+             (({STOPPABLE}) AND native.bound IS TRUE AND (r.control_action IS NULL OR r.control_action IN ('pause','respond'))
                  AND (r.status IN ('FROZEN','PAUSED') AND r.lease_token IS NULL
-                      OR r.status IN ('CLAIMED','RUNNING') AND r.lease_token IS NOT NULL)) AS can_stop,
+                      OR r.status IN ('CLAIMED','RUNNING','PREPARING') AND r.lease_token IS NOT NULL)) AS can_stop,
              (({STOPPABLE}) AND r.control_action IS NULL AND native.can_continue IS TRUE
                  AND (r.status='FROZEN' AND r.lease_token IS NULL
-                      OR r.status IN ('CLAIMED','RUNNING') AND r.lease_token IS NOT NULL)) IS TRUE AS can_pause,
+                      OR r.status IN ('CLAIMED','RUNNING','PREPARING') AND r.lease_token IS NOT NULL)) IS TRUE AS can_pause,
              (({STOPPABLE}) AND r.control_action IS NULL AND native.can_continue IS TRUE
                  AND r.status='PAUSED' AND r.lease_token IS NULL
+                 AND (native.preparation OR NOT EXISTS (SELECT FROM public.conversation_rounds other WHERE other.room_id=r.room_id
+                     AND other.id<>r.id AND other.status IN ('FROZEN','CLAIMED','RUNNING','PAUSED','WAITING_APPROVAL'))))
+                 AS can_resume,
+             (({STOPPABLE}) AND NOT r.response_only AND r.control_action IS NULL
+                 AND native.can_continue IS TRUE AND native.preparation IS FALSE
+                 AND r.status IN ('PAUSED','CLAIMED','RUNNING')) AS can_respond,
+             (({STOPPABLE}) AND r.control_action IS NULL AND native.preparation IS FALSE
+                 AND r.status='CANCELLED' AND r.resolved_by_round_id IS NULL
                  AND NOT EXISTS (SELECT FROM public.conversation_rounds other WHERE other.room_id=r.room_id
-                     AND other.id<>r.id AND other.status IN ('FROZEN','CLAIMED','RUNNING','PAUSED','WAITING_APPROVAL')))
-                 AS can_resume
+                    AND other.id<>r.id AND other.status IN ('FROZEN','CLAIMED','RUNNING','WAITING_APPROVAL')))
+                 AS can_restart
          FROM public.conversation_rounds r
          CROSS JOIN (SELECT $6::text AS pattern) redaction
          LEFT JOIN LATERAL (
-             SELECT true AS bound, (a.worker_id=$3 AND NOT (i.authority ? 'conversation_image')
-                 AND ({CAN_CONTINUE})) AS can_continue
+             SELECT true AS bound, ({CAN_CONTINUE}) AS can_continue, a.worker_id=$4 AS preparation
              {NATIVE_ATTEMPT_FROM} {NATIVE_INPUT_LINKS} WHERE {NATIVE_ATTEMPT_WHERE}
-         ) native ON r.status IN ('FROZEN','CLAIMED','RUNNING','PAUSED')
+         ) native ON r.status IN ('FROZEN','CLAIMED','RUNNING','PAUSED','PREPARING','CANCELLED')
          WHERE r.room_id=$1
          ORDER BY r.created_at DESC, r.id DESC OFFSET $2 LIMIT $5",
     ))
@@ -397,16 +401,15 @@ pub(crate) async fn detail(
     }
     let Some(detail) = sqlx::query_as::<_, NativeDetail>(&format!(
         "SELECT {ROUND_COLUMNS}, false AS can_stop, false AS can_pause, false AS can_resume,
-                (SELECT left(regexp_replace(left(m.text, $3+8000), redaction.pattern, '\\1\\2[redacted]', 'gi'), $3)
+                (SELECT regexp_replace(m.text, redaction.pattern, '\\1\\2[redacted]', 'gi')
                  FROM public.conversation_round_messages l {JOURNAL_LINK}
                  WHERE l.round_id=r.id AND l.role='output' AND m.direction='outbound' AND m.status IN ('accepted','sent')
                  ORDER BY l.response_sequence DESC NULLS FIRST, l.sequence DESC LIMIT 1) AS reply
-         FROM public.conversation_rounds r CROSS JOIN (SELECT $4::text AS pattern) redaction
+         FROM public.conversation_rounds r CROSS JOIN (SELECT $3::text AS pattern) redaction
          WHERE r.room_id=$1 AND r.id=$2",
     ))
     .bind(room)
     .bind(id)
-    .bind(DETAIL_LIMIT)
     .bind(INLINE_SECRET)
     .fetch_optional(&mut **db)
     .await?
@@ -419,7 +422,7 @@ pub(crate) async fn detail(
         row.status.as_str(),
         "FAILED" | "ERROR_RESOLVED" | "CANCELLED"
     );
-    let tools = receipts::read(db, id, 1000).await?;
+    let tools = receipts::read(db, id).await?;
     receipts::include_names(&mut row.tools_used, &tools);
     let mut interactions = Vec::with_capacity(tools.len() + 1);
     for tool in tools {
@@ -530,7 +533,7 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
               AND source.requester_user_id=r.requester_user_id AND source.direction='inbound'
               AND source.platform='internal' AND source.status='admitted' AND source.deleted_at IS NULL
          LEFT JOIN LATERAL (
-             SELECT left(m.text, $3+8000) AS reply FROM public.conversation_round_messages l
+             SELECT m.text AS reply FROM public.conversation_round_messages l
              JOIN public.messenger_messages m ON m.id=l.message_id AND m.messenger_room_id=r.room_id
                   AND m.connection_id=source.connection_id AND m.platform='internal' AND m.direction='outbound'
                   AND m.status IN ('accepted','sent') AND m.deleted_at IS NULL
@@ -553,7 +556,7 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
                          AND newer.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
                 )))
          ORDER BY (r.status IN ('FROZEN','CLAIMED','RUNNING')) DESC, r.created_at DESC, r.id DESC LIMIT 1",
-    )).bind(room).bind(NATIVE_TEXT_WORKER).bind(RUNTIME_LIMIT).fetch_optional(&mut **db).await?;
+    )).bind(room).bind(NATIVE_TEXT_WORKER).fetch_optional(&mut **db).await?;
     let Some(row) = row else {
         return Ok(None);
     };
@@ -578,9 +581,9 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
             Some(call) => partial(db, call, row.inference_id).await?,
         },
     };
-    let text = public_text(db, draft, RUNTIME_LIMIT).await?;
+    let text = public_text(db, draft).await?;
     let mut messages = if row.has_tools {
-        receipts::read(db, row.id, 100).await?
+        receipts::read(db, row.id).await?
     } else {
         Vec::new()
     };
@@ -638,9 +641,8 @@ async fn stream_snapshot(
         .await
         .map_err(unavailable)?;
     let mut after = 0;
-    let mut fragments = Vec::new();
-    let mut bytes = 0;
-    while after < through.min(FRAGMENT_LIMIT as u64) && bytes < 1024 * 1024 {
+    let mut draft = Draft::default();
+    while after < through {
         let page = stream::read(inference, attempt, after)
             .await
             .map_err(unavailable)?;
@@ -648,13 +650,12 @@ async fn stream_snapshot(
             break;
         }
         for frame in page {
-            if frame.sequence > through.min(FRAGMENT_LIMIT as u64) {
+            if frame.sequence > through {
                 break;
             }
             after = frame.sequence;
-            bytes += frame.message.content.len();
             if frame.call == call {
-                fragments.push(Fragment {
+                draft.push(Fragment {
                     stream_id: frame.message.stream_id,
                     snapshot: frame.message.stream_mode == StreamMode::Snapshot,
                     text: frame.message.content,
@@ -662,55 +663,56 @@ async fn stream_snapshot(
             }
         }
     }
-    Ok((through.try_into().unwrap_or(i32::MAX), assemble(fragments)))
+    Ok((through.try_into().unwrap_or(i32::MAX), draft.finish()))
 }
 
 async fn partial(db: &mut Tx<'_>, call: Uuid, inference: Uuid) -> Result<String, sqlx::Error> {
-    let fragments = sqlx::query_as::<_, Fragment>(
-        "SELECT left(e.payload#>>'{message,stream_id}', 256) AS stream_id,
+    use futures_util::TryStreamExt;
+    let mut fragments = sqlx::query_as::<_, Fragment>(
+        "SELECT e.payload#>>'{message,stream_id}' AS stream_id,
                 COALESCE(e.payload#>>'{message,stream_mode}'='snapshot',false) AS snapshot,
-                left(e.payload#>>'{message,content}', $4+8000) AS text
+                e.payload#>>'{message,content}' AS text
          FROM public.llm_call_events e
          WHERE e.call_id=$1 AND e.inference_id=$2 AND e.inference_sequence IS NOT NULL
            AND e.payload->>'kind'='message' AND e.payload#>>'{message,type}'='text'
            AND jsonb_typeof(e.payload#>'{message,content}')='string'
-         ORDER BY e.inference_sequence LIMIT $3",
+         ORDER BY e.inference_sequence",
     )
     .bind(call)
     .bind(inference)
-    .bind(FRAGMENT_LIMIT)
-    .bind(RUNTIME_LIMIT)
-    .fetch_all(&mut **db)
-    .await?;
-    Ok(assemble(fragments))
+    .fetch(&mut **db);
+    let mut draft = Draft::default();
+    while let Some(fragment) = fragments.try_next().await? {
+        draft.push(fragment);
+    }
+    Ok(draft.finish())
 }
 
-fn assemble(fragments: Vec<Fragment>) -> String {
-    let mut blocks = Vec::<String>::new();
-    let mut positions = HashMap::<Option<String>, usize>::new();
-    for fragment in fragments {
-        let position = if let Some(position) = positions.get(&fragment.stream_id) {
-            *position
-        } else if blocks.len() < BLOCK_LIMIT {
-            let position = blocks.len();
-            positions.insert(fragment.stream_id, position);
-            blocks.push(String::new());
-            position
-        } else {
-            continue;
-        };
-        let block = &mut blocks[position];
+// Keep one current value per stream. Repeated snapshots replace their
+// predecessor, even when the update arrives on a later page.
+#[derive(Default)]
+struct Draft {
+    blocks: Vec<String>,
+    positions: HashMap<Option<String>, usize>,
+}
+
+impl Draft {
+    fn push(&mut self, fragment: Fragment) {
+        let position = self.positions.entry(fragment.stream_id).or_insert_with(|| {
+            self.blocks.push(String::new());
+            self.blocks.len() - 1
+        });
+        let block = &mut self.blocks[*position];
         if fragment.snapshot {
-            block.clear();
+            *block = fragment.text;
+        } else {
+            block.push_str(&fragment.text);
         }
-        let remaining = (2 * RUNTIME_LIMIT as usize).saturating_sub(block.chars().count());
-        block.extend(fragment.text.chars().take(remaining));
     }
-    blocks
-        .iter()
-        .flat_map(|text| text.chars())
-        .take(2 * RUNTIME_LIMIT as usize)
-        .collect()
+
+    fn finish(self) -> String {
+        self.blocks.concat()
+    }
 }
 
 fn number(value: Option<&Value>) -> f64 {
@@ -720,16 +722,41 @@ fn number(value: Option<&Value>) -> f64 {
         .unwrap_or_default()
 }
 
-async fn public_text(db: &mut Tx<'_>, value: String, limit: i32) -> Result<String, sqlx::Error> {
+async fn public_text(db: &mut Tx<'_>, value: String) -> Result<String, sqlx::Error> {
     if value.is_empty() {
         return Ok(value);
     }
-    sqlx::query_scalar("SELECT left(regexp_replace($1, $2, '\\1\\2[redacted]', 'gi'), $3)")
+    sqlx::query_scalar("SELECT regexp_replace($1, $2, '\\1\\2[redacted]', 'gi')")
         .bind(value)
         .bind(INLINE_SECRET)
-        .bind(limit)
         .fetch_one(&mut **db)
         .await
+}
+
+#[test]
+fn runtime_replays_late_snapshots_and_all_delta_blocks() {
+    let mut draft = Draft::default();
+    for index in 0..513 {
+        draft.push(Fragment {
+            stream_id: Some(index.to_string()),
+            snapshot: false,
+            text: "é".repeat(1024),
+        });
+    }
+    draft.push(Fragment {
+        stream_id: Some("0".into()),
+        snapshot: true,
+        text: "Updated".into(),
+    });
+    draft.push(Fragment {
+        stream_id: Some("512".into()),
+        snapshot: false,
+        text: "終".into(),
+    });
+    assert_eq!(
+        draft.finish(),
+        format!("Updated{}終", "é".repeat(512 * 1024))
+    );
 }
 
 /// Publish only a change hint for a committed round. The HTTP activity reader

@@ -124,29 +124,8 @@ pub(super) async fn compact(
     // projected for a stopped round (handled separately by round_control).
     fields.remove("prompt");
     fields.remove("system_prompt");
-    // Keep the same bounded tool window used by activity lists. Details can
-    // resolve the complete list from the attempt or a merged retry outcome.
-    let tools = fields
-        .get_mut("tools_used")
-        .and_then(Value::as_array_mut)
-        .ok_or(InferenceError::Storage)?;
-    if tools.len() > 100
-        || tools
-            .iter()
-            .any(|name| name.as_str().is_none_or(|s| s.chars().count() > 200))
-    {
-        let full = std::mem::take(tools);
-        tools.extend(
-            full.iter()
-                .filter_map(Value::as_str)
-                .take(100)
-                .map(|s| Value::String(s.chars().take(200).collect())),
-        );
-        reference["tool_preview"] = json!(true);
-        if full != result.tools_used {
-            changes.insert("tools_used".into(), Value::Array(full));
-        }
-    }
+    // Activity and document lookup also use the committed names. A legacy
+    // tool_preview remains readable via hydrate below.
     for (name, unchanged) in [
         ("result", fields["result"] == result.result),
         (

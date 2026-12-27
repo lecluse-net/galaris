@@ -24,8 +24,8 @@ pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
 
 pub(crate) const MODULE: Module = Module::new("bridge.xai");
 
-// Pydantic AI 2.61.0's Grok profile uses exact retirement aliases. Similar
-// looking releases can expose no effort control (grok-4-6 vs grok-4.6).
+// Preserve the exact legacy aliases. The native API supports xhigh on
+// Grok 4.6 and 4.7 even though it was absent in the old Python profile.
 fn efforts(model: &str) -> &'static [&'static str] {
     match model {
         "grok-3"
@@ -38,7 +38,8 @@ fn efforts(model: &str) -> &'static [&'static str] {
         | "grok-4-1-fast-reasoning"
         | "grok-4-1-fast-non-reasoning" => &["none", "low", "medium", "high"],
         "grok-3-mini" | "grok-3-mini-fast" => &["none", "low", "high"],
-        "grok-4.5" | "grok-4.5-latest" | "grok-4.6" | "grok-4.7" | "grok-build-latest" => {
+        "grok-4.6" | "grok-4.7" => &["low", "medium", "high", "xhigh"],
+        "grok-4.5" | "grok-4.5-latest" | "grok-build-latest" => {
             &["low", "medium", "high"]
         }
         name if name.starts_with("grok-3-mini") => &["low", "high"],
@@ -61,6 +62,7 @@ fn map_effort(
         Some("none") if supported.contains(&"none") => "none",
         Some("none" | "minimal" | "low") => "low",
         Some("medium") if supported.contains(&"medium") => "medium",
+        Some("xhigh" | "max") if supported.contains(&"xhigh") => "xhigh",
         Some("medium" | "high" | "xhigh" | "max") => "high",
         _ => return Err("Unsupported reasoning effort"),
     }))

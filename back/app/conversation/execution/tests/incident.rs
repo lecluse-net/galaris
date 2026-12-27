@@ -68,8 +68,9 @@ async fn postgres_deep_journals_one_redacted_agent_failure_without_changing_the_
         tx.commit().await.unwrap();
 
         let full_error = format!(
-            "Synthetic provider timeout token='synthetic-credential'\npassword=\"{}\"",
-            "large-diagnostic-tail".repeat(4_000)
+            "Synthetic provider timeout token='synthetic-credential'\npassword=\"{}\"\n{}public-diagnostic-end",
+            "large-diagnostic-tail".repeat(4_000),
+            "s".repeat(200_001)
         );
         let mut failure = AIResult::new(&request);
         failure.fail(InferenceError::Provider("Synthetic provider timeout"));
@@ -170,7 +171,7 @@ async fn postgres_deep_journals_one_redacted_agent_failure_without_changing_the_
                 trace["request"]["attempt_id"],
                 json!(owned.lease.attempt_id)
             );
-            assert_eq!(trace["result"]["error_truncated"], true);
+            assert_eq!(trace["result"]["error_truncated"], false);
             assert!(
                 trace["result"]["error"]
                     .as_str()
@@ -178,7 +179,8 @@ async fn postgres_deep_journals_one_redacted_agent_failure_without_changing_the_
                     .contains("[REDACTED]")
             );
             let payload = trace.to_string();
-            assert!(payload.len() < 8 * 1024);
+            assert!(payload.len() > 200_000);
+            assert!(message.ends_with("public-diagnostic-end"));
             assert!(!payload.contains("synthetic-credential"));
             assert!(!payload.contains("large-diagnostic-tail"));
             assert!(!payload.contains("synthetic-prompt-never-copied"));

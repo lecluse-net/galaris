@@ -26,7 +26,6 @@ pub(crate) fn adapt_chat(
         };
         fields.insert("reasoning_effort".into(), json!(mapped));
     }
-    request.temperature = request.temperature.map(|v| v.clamp(0.0, 2.0));
     if let Some(top_p) = request.options.top_p.take() {
         fields.insert("top_p".into(), json!(top_p));
     }

@@ -3,7 +3,7 @@ SELECT jsonb_build_object(
   'uri','document://'||candidate.id,'name',candidate.title,'is_collection',false,
   'media_type',candidate.media_type,'size',candidate.size_bytes,'revision',candidate.revision,
   'checksum',candidate.content_hash,'modified_at',candidate.updated_at,
-  'metadata',jsonb_build_object('document_format','text','temporal',candidate.temporal)
+  'metadata',jsonb_build_object('document_format',candidate.document_format,'temporal',candidate.temporal)
 ), CASE WHEN $5 AND pos.body>0
         THEN substring(candidate.search_text FROM greatest(1,pos.body-100) FOR 400)
         ELSE '' END
@@ -12,7 +12,7 @@ FROM (
   FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
   WHERE s.deleted_at IS NULL AND s.resource_kind='document'
     AND ($1::uuid IS NULL OR d.id=$1) AND d.deleted_at IS NULL
-    AND d.document_format='text' AND d.provider_code='native' AND d.storage_kind='text'
+    AND (d.document_format IN ('text','mindmap') OR position('.' in d.document_format)>0) AND d.provider_code='native' AND d.storage_kind IN ('text','file')
 ) candidate
 CROSS JOIN LATERAL (/* live access */) acl
 CROSS JOIN LATERAL (

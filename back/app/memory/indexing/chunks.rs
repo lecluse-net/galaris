@@ -1,8 +1,9 @@
+use std::sync::Arc;
 use crate::core::editorial::fragment::{Element, Profile, parse_fragment};
 
 const WORDS: usize = 360;
 const OVERLAP: usize = 60;
-const MAX_CHUNKS: usize = 4096;
+
 
 #[derive(Default, Debug, Clone, Copy)]
 pub(super) enum Kind {
@@ -18,7 +19,7 @@ pub(super) struct Chunk {
     pub text: String,
     pub start: usize,
     pub end: usize,
-    pub path: Vec<String>,
+    pub path: Vec<Arc<str>>,
 }
 
 fn windows(words: &[&str]) -> Vec<String> {
@@ -51,7 +52,7 @@ pub(super) fn plain(search: &str, title: &str) -> Vec<Chunk> {
 }
 
 fn has_header(block: &Element<'_>) -> bool {
-    block.tag() == "th" || block.elements().any(|e| has_header(&e))
+    block.subtree().any(|element| element.tag() == "th")
 }
 
 fn table_rows(text: &str, header: bool) -> Vec<String> {
@@ -100,11 +101,11 @@ fn split_profile(html: &str, profile: Profile) -> Option<Vec<Chunk>> {
     if html.trim().is_empty() {
         return Some(vec![]);
     }
-    let document = parse_fragment(html, profile, true).ok()?;
+    let document = parse_fragment(html, profile).ok()?;
     let mut result = Vec::new();
     let mut pending = Chunk::default();
     let mut count = 0;
-    let mut headings = Vec::<(u8, String)>::new();
+    let mut headings = Vec::<(u8, Arc<str>)>::new();
     for (index, block) in document.elements().enumerate() {
         let text = block.visible_text().ok()?;
         if text.is_empty() {
@@ -121,11 +122,7 @@ fn split_profile(html: &str, profile: Profile) -> Option<Vec<Chunk>> {
         }
         if let Some(level) = heading {
             headings.retain(|(depth, _)| *depth < level);
-            headings.push((level, text.clone()));
-            // Repeated paths are copied into every passage and provider input.
-            if headings.iter().map(|(_, value)| value.len()).sum::<usize>() > 8192 {
-                return None;
-            }
+            headings.push((level, Arc::from(text.as_str())));
         }
         let path = || headings.iter().map(|(_, value)| value.clone()).collect();
         if words.len() > WORDS {
@@ -155,14 +152,21 @@ fn split_profile(html: &str, profile: Profile) -> Option<Vec<Chunk>> {
             pending.end = index + 1;
             count += words.len();
         }
-        if result.len() > MAX_CHUNKS {
-            return None;
-        }
     }
     if count > 0 {
         result.push(pending)
     }
-    (result.len() <= MAX_CHUNKS).then_some(result)
+    Some(result)
+}
+
+#[test]
+fn all_passages_share_even_long_heading_paths() {
+    let title = "h".repeat(8193);
+    let html = format!("<h1>{title}</h1>{}", "<h2>Next</h2>".repeat(4097));
+    let chunks = split(&html).unwrap();
+    assert_eq!(chunks.len(), 4098);
+    assert_eq!(chunks[4097].path[0].as_ref(), title);
+    assert!(Arc::ptr_eq(&chunks[0].path[0], &chunks[4097].path[0]));
 }
 
 #[test]
@@ -187,8 +191,8 @@ fn rich_projection_keeps_headings_and_table_rows() {
         split("<h1>A &amp; B</h1><p>Texte <strong>visible</strong></p><h2>Suite</h2><p>Fin</p><h1>C</h1>")
             .unwrap();
     assert_eq!(chunks[0].text, "A & B\nTexte visible");
-    assert_eq!(chunks[1].path, ["A & B", "Suite"]);
-    assert_eq!(chunks[2].path, ["C"]);
+    assert_eq!(chunks[1].path.iter().map(AsRef::as_ref).collect::<Vec<&str>>(), ["A & B", "Suite"]);
+    assert_eq!(chunks[2].path.iter().map(AsRef::as_ref).collect::<Vec<&str>>(), ["C"]);
     let table = format!("Rubrique\n{}\n{}", "word ".repeat(201), "other ".repeat(201));
     let rows = table_rows(&table, true);
     assert_eq!(rows.len(), 2);
@@ -208,8 +212,20 @@ pub(super) fn build(job: &super::Job) -> Option<Vec<Chunk>> {
     if job.document_revision.is_none() {
         return split(html).filter(|parts| !parts.is_empty());
     }
-    let mut body = split_profile(html, Profile::Document)?;
-    let summary = split(job.summary_content.as_deref()?)?;
+    let mut body = match job.document_media_type.as_deref()? {
+        "text/html" => split_profile(html, Profile::Document)
+            .unwrap_or_else(|| plain(&job.search_text, &job.title)),
+        "application/vnd.galaris.mindmap+json" => plain(&job.search_text, &job.title),
+        _ => plain(html, &job.title),
+    };
+    let summary = match (
+        job.summary_content.as_deref()?,
+        job.document_summary_media_type.as_deref(),
+    ) {
+        ("", _) => Vec::new(),
+        (value, Some("text/html")) => split(value)?,
+        (value, _) => plain(value, &job.title),
+    };
     body.extend(summary.into_iter().map(|part| Chunk {
         kind: Kind::Summary,
         text: part.text,
@@ -218,5 +234,5 @@ pub(super) fn build(job: &super::Job) -> Option<Vec<Chunk>> {
     if body.is_empty() {
         body = plain(&job.search_text, &job.title);
     }
-    (body.len() <= MAX_CHUNKS).then_some(body)
+    Some(body)
 }

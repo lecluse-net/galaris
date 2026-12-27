@@ -259,6 +259,21 @@ async fn postgres_project_tasks() {
     assert_eq!(before["topics"].as_array().unwrap().len(), 2);
     manager.reject(task, "topic", json!({"topic_id":topic})).await;
     assert_eq!(manager.get(task).await["topics"], before["topics"]);
+    let third = Uuid::new_v4();
+    sqlx::query("INSERT INTO topics(id,title,description) VALUES($1,'Review','A fixture')")
+        .bind(third)
+        .execute(&pool)
+        .await
+        .unwrap();
+    manager
+        .apply(task, "topic", json!({"topic_id":third}))
+        .await;
+    let multiple = manager.get(task).await;
+    assert_eq!(multiple["topics"].as_array().unwrap().len(), 3);
+    manager
+        .apply(task, "untopic", json!({"topic_id":third}))
+        .await;
+    assert_eq!(manager.get(task).await["topics"], before["topics"]);
     manager.apply(task, "untopic", json!({"topic_id":historical})).await;
     assert_eq!(
         manager.get(task).await["topics"],
@@ -965,6 +980,62 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
         "SELECT deleted_at IS NOT NULL AND NOT EXISTS(SELECT FROM file_user_access WHERE file_id=$1)
          AND NOT EXISTS(SELECT FROM file_agent_access WHERE file_id=$1) FROM files WHERE id=$1",
     ).bind(uuid).fetch_one(pool).await.unwrap());
+
+    let bulk = owner.create("Bulk attachment example", None).await;
+    let command = owner.command(bulk, json!({})).await;
+    let upload = format!("{}/{bulk}/uploads/attach", owner.base);
+    for _ in 0..2 {
+        let mut batch = reqwest::multipart::Form::new()
+            .text("command", format!("{}{command}", " ".repeat(2_097_153)));
+        for i in 0..21 {
+            batch = batch.part(
+                "file",
+                reqwest::multipart::Part::bytes(vec![i]).file_name(format!("part-{i}.txt")),
+            );
+        }
+        let response = owner
+            .client
+            .post(&upload)
+            .bearer_auth(&owner.token)
+            .multipart(batch)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    assert_eq!(
+        owner.get(bulk).await["attachments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        21
+    );
+    let links: Vec<_> = (0..101)
+        .map(|i| format!("https://example.invalid/{i}/{}", "x".repeat(4_097)))
+        .collect();
+    owner
+        .apply(
+            bulk,
+            "comment",
+            json!({"content":"See all links", "resource_uris":links}),
+        )
+        .await;
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM project_task_attachments WHERE task_id=$1 AND resource_uri=ANY($2)",
+    )
+    .bind(bulk as i32)
+    .bind(&links)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, 101);
+    let page = owner
+        .ok(
+            "list",
+            json!({"search":"Bulk attachment example","page_size":501}),
+        )
+        .await;
+    assert_eq!(page["items"][0]["id"], bulk);
 }
 
 async fn agent_project_access(state: &AppState, user: i32) {

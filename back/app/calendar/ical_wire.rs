@@ -2,9 +2,6 @@
 
 use std::ops::Range;
 
-const MAX_RESOURCE_BYTES: usize = 5 * 1024 * 1024;
-const MAX_COMPONENT_DEPTH: usize = 12;
-
 #[derive(Debug)]
 pub(super) struct InvalidResource;
 
@@ -16,9 +13,6 @@ struct Document {
 /// Wire-level scan, not an event parser. Recognize component boundaries only
 /// at physical line starts, never inside a folded text or parameter value.
 fn scan(content: &str) -> Result<Document, InvalidResource> {
-    if content.len() > MAX_RESOURCE_BYTES {
-        return Err(InvalidResource);
-    }
     let mut stack: Vec<&str> = Vec::new();
     let mut events = Vec::new();
     let mut event = None;
@@ -38,7 +32,7 @@ fn scan(content: &str) -> Result<Document, InvalidResource> {
             return Err(InvalidResource);
         };
         if name.eq_ignore_ascii_case("BEGIN") {
-            if end.is_some() || stack.len() >= MAX_COMPONENT_DEPTH {
+            if end.is_some() {
                 return Err(InvalidResource);
             }
             if stack.is_empty() && !value.eq_ignore_ascii_case("VCALENDAR") {
@@ -79,7 +73,6 @@ pub(super) fn join(master: String, exceptions: Vec<String>) -> Result<String, In
     if document.events.len() != 1 {
         return Err(InvalidResource);
     }
-    let mut size = master.len();
     let mut output = master[..document.end].to_owned();
     for exception in exceptions {
         let document = scan(&exception)?;
@@ -87,10 +80,9 @@ pub(super) fn join(master: String, exceptions: Vec<String>) -> Result<String, In
             return Err(InvalidResource);
         }
         for event in document.events {
-            size = size.checked_add(event.len()).ok_or(InvalidResource)?;
-            if size > MAX_RESOURCE_BYTES {
-                return Err(InvalidResource);
-            }
+            output
+                .try_reserve(event.len())
+                .map_err(|_| InvalidResource)?;
             output.push_str(&exception[event]);
         }
     }

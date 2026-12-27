@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::{
     sync::watch,
     task::JoinSet,
-    time::{Instant, sleep, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until},
 };
 use uuid::Uuid;
 
@@ -221,13 +221,12 @@ async fn publish(
         .bind(json!(snapshot))
     } else {
         // A newly started server takes over immediately. Older servers only
-        // compete after a stop or ten seconds of silence, before the HTTP reader's
-        // 15-second freshness limit. Keep any outstanding count request.
+        // compete after a stop or ten seconds of silence. Preserve both the
+        // outstanding request and the timestamp of the last successful scan.
         sqlx::query_scalar(
             "INSERT INTO public.dream_monitoring AS m(id,publisher,runtime,published_at)
              VALUES(1,$1,$2,clock_timestamp()) ON CONFLICT(id) DO UPDATE SET
-             publisher=excluded.publisher,runtime=excluded.runtime,published_at=clock_timestamp(),
-             pending=NULL,pending_at=NULL
+             publisher=excluded.publisher,runtime=excluded.runtime,published_at=clock_timestamp()
              WHERE $3 OR m.publisher=excluded.publisher
                 OR m.runtime->>'worker_running'='false'
                 OR m.published_at < clock_timestamp() - interval '10 seconds'
@@ -256,8 +255,8 @@ async fn complete(
     counts: Option<Value>,
 ) -> Result<bool, sqlx::Error> {
     let changed = sqlx::query(
-        "UPDATE public.dream_monitoring SET pending=$2,
-       pending_at=CASE WHEN $2::jsonb IS NULL THEN NULL ELSE clock_timestamp() END,
+        "UPDATE public.dream_monitoring SET pending=coalesce($2::jsonb,pending),
+       pending_at=CASE WHEN $2::jsonb IS NULL THEN pending_at ELSE clock_timestamp() END,
        pending_requested=false WHERE id=1 AND publisher=$1 AND pending_requested",
     )
     .bind(id)
@@ -274,15 +273,12 @@ async fn complete(
 async fn refresh(pool: PgPool, id: Uuid) {
     let scan = async {
         let mut tx = pool.begin().await?;
-        sqlx::query("SET LOCAL statement_timeout='20s'")
-            .execute(&mut *tx)
-            .await?;
         let results = counts(&mut tx).await?;
         let changed = complete(&mut tx, id, Some(results)).await?;
         tx.commit().await?;
         Ok::<_, sqlx::Error>(changed)
     };
-    let changed = if let Ok(Ok(changed)) = timeout(Duration::from_secs(20), scan).await {
+    let changed = if let Ok(changed) = scan.await {
         changed
     } else {
         tracing::warn!("Dream pending counts unavailable");
@@ -292,7 +288,7 @@ async fn refresh(pool: PgPool, id: Uuid) {
             tx.commit().await?;
             Ok::<_, sqlx::Error>(changed)
         };
-        let Ok(Ok(changed)) = timeout(Duration::from_secs(2), clear).await else {
+        let Ok(changed) = clear.await else {
             tracing::warn!("Could not release Dream pending request");
             sleep(Duration::from_secs(5)).await;
             return;
@@ -356,12 +352,12 @@ pub(super) async fn run(pool: &PgPool, mut rx: watch::Receiver<Snapshot>) {
             tx.commit().await?;
             Ok::<_, sqlx::Error>(requested)
         };
-        let result = timeout(Duration::from_secs(2), heartbeat).await;
+        let result = heartbeat.await;
         if stopping {
             return;
         }
         match result {
-            Ok(Ok(None)) => {
+            Ok(None) => {
                 if mode != Publication::Standby {
                     // A scan started before replacement must never be able to
                     // complete against a later tenure of the same process.
@@ -373,7 +369,7 @@ pub(super) async fn run(pool: &PgPool, mut rx: watch::Receiver<Snapshot>) {
                 sleep(Duration::from_secs(2)).await;
                 continue;
             }
-            Ok(Ok(Some(requested))) => {
+            Ok(Some(requested)) => {
                 if due {
                     heartbeat_at = Instant::now() + HEARTBEAT;
                 }

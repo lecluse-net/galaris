@@ -13,7 +13,6 @@ use crate::app::services::management_read::{
 use super::parameters::{GlobalParam, definition, effective, is_password};
 
 pub(crate) const DEFAULT_LIMIT: i64 = 50;
-pub(crate) const MAX_LIMIT: i64 = 500;
 
 pub(crate) struct Filters<'a> {
     pub(crate) service_code: Option<&'a str>,
@@ -201,7 +200,6 @@ fn valid_email(value: &str) -> bool {
     !local.is_empty()
         && !domain.is_empty()
         && !domain.contains('@')
-        && value.len() <= 254
         && !value
             .chars()
             .any(|ch| ch.is_control() || ch.is_whitespace())

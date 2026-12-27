@@ -11,19 +11,10 @@ use crate::app::{
     llm::embedded_anthropic::ClaudeInputImage,
 };
 
-const CLI_FRAME_LIMIT: usize = 1024 * 1024;
-const PROMPT_LIMIT: usize = 2 * CLI_FRAME_LIMIT;
-const THINKING_LIMIT: usize = CLI_FRAME_LIMIT;
-
 pub(super) fn user_prompt(
     request: &InferenceRequest,
     image: Option<&ClaudeInputImage>,
 ) -> Result<Value, InferenceError> {
-    if request.system_prompt.len() > PROMPT_LIMIT {
-        return Err(InferenceError::InvalidRequest(
-            "Claude Agent system prompt exceeds its size limit.",
-        ));
-    }
     let content = if request.history.is_empty() {
         request.prompt.clone()
     } else {
@@ -35,11 +26,6 @@ pub(super) fn user_prompt(
             request.prompt
         )
     };
-    if content.len() > PROMPT_LIMIT {
-        return Err(InferenceError::InvalidRequest(
-            "Claude Agent prompt exceeds its size limit.",
-        ));
-    }
     let content = match image {
         Some(image) => json!([{"type":"text","text":content}, image.content_block()]),
         None => Value::String(content),
@@ -88,11 +74,9 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
             }
             let newline = available.iter().position(|&byte| byte == b'\n');
             let count = newline.map_or(available.len(), |index| index + 1);
-            if self.pending.len() + count > CLI_FRAME_LIMIT {
-                return Err(InferenceError::Protocol(
-                    "Claude Agent output exceeded its frame limit.",
-                ));
-            }
+            self.pending.try_reserve(count).map_err(|_| {
+                InferenceError::Unavailable("Insufficient memory for the Claude Agent frame.")
+            })?;
             self.pending.extend_from_slice(&available[..count]);
             self.reader.consume(count);
             if newline.is_some()
@@ -101,6 +85,10 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
                 return Ok(Some(frame));
             }
         }
+    }
+
+    pub(super) async fn drain(&mut self) {
+        let _ = tokio::io::copy(&mut self.reader, &mut tokio::io::sink()).await;
     }
 }
 
@@ -117,22 +105,29 @@ fn parse_frame(bytes: &[u8]) -> Result<Option<Value>, InferenceError> {
 
 use super::tools::Allowed;
 
-pub(super) fn requests_unadmitted_tools(frame: &Value, allowed_tools: Allowed) -> bool {
+pub(super) fn requests_unadmitted_tools(
+    frame: &Value,
+    allowed_tools: &Allowed,
+    guarded: bool,
+) -> bool {
     frame["message"]["content"]
         .as_array()
         .is_some_and(|blocks| {
             blocks
                 .iter()
-                .any(|block| unadmitted_tool(block, &allowed_tools))
+                .any(|block| unadmitted_tool(block, allowed_tools, guarded))
         })
 }
 
-fn unadmitted_tool(block: &Value, allowed_tools: &Allowed) -> bool {
+fn unadmitted_tool(block: &Value, allowed_tools: &Allowed, guarded: bool) -> bool {
     match block["type"].as_str() {
         Some("server_tool_use") => true,
-        Some("tool_use") => block["name"]
-            .as_str()
-            .is_none_or(|read| !allowed_tools.contains(read)),
+        // A guarded local proposal still has to pass PreToolUse and the
+        // exact MCP correlation. Denial there must not abort the conversation.
+        Some("tool_use") => block["name"].as_str().is_none_or(|name| {
+            !allowed_tools.contains(name)
+                && !(guarded && block["id"].as_str().is_some_and(|id| !id.is_empty()))
+        }),
         _ => false,
     }
 }
@@ -141,23 +136,28 @@ pub(super) struct ClaudeTrace {
     run_id: Uuid,
     message_number: u64,
     thinking: BTreeMap<(u64, u64), String>,
-    thinking_bytes: usize,
     stream_thinking: bool,
     stop_reason: Option<String>,
     allowed_tools: Allowed,
+    guarded: bool,
     tool_blocks: BTreeSet<u64>,
 }
 
 impl ClaudeTrace {
-    pub(super) fn new(run_id: Uuid, allowed_tools: Allowed, stream_thinking: bool) -> Self {
+    pub(super) fn new(
+        run_id: Uuid,
+        allowed_tools: Allowed,
+        stream_thinking: bool,
+        guarded: bool,
+    ) -> Self {
         Self {
             run_id,
             message_number: 0,
             thinking: BTreeMap::new(),
-            thinking_bytes: 0,
             stream_thinking,
             stop_reason: None,
             allowed_tools,
+            guarded,
             tool_blocks: BTreeSet::new(),
         }
     }
@@ -174,7 +174,7 @@ impl ClaudeTrace {
                 self.stop_reason = reason(&event["delta"]["stop_reason"]);
             }
             Some("content_block_start")
-                if unadmitted_tool(&event["content_block"], &self.allowed_tools) =>
+                if unadmitted_tool(&event["content_block"], &self.allowed_tools, self.guarded) =>
             {
                 return Err(InferenceError::Protocol(
                     "Claude Agent attempted an unadmitted tool call.",
@@ -201,7 +201,6 @@ impl ClaudeTrace {
         if event["type"] == "content_block_stop" {
             self.tool_blocks.remove(&index);
             return Ok(self.thinking.remove(&key).and_then(|block| {
-                self.thinking_bytes -= block.len();
                 thinking(self.run_id, key, block, self.stream_thinking)
             }));
         }
@@ -213,18 +212,19 @@ impl ClaudeTrace {
                 .map(|text| AIMessage::text(text.to_owned(), stream_id(self.run_id, key)))),
             Some("thinking_delta") => {
                 if let Some(value) = delta["thinking"].as_str().filter(|value| !value.is_empty()) {
-                    if self.thinking_bytes + value.len() > THINKING_LIMIT {
-                        return Err(InferenceError::Protocol(
-                            "Claude Agent thinking exceeded its stream limit.",
-                        ));
-                    }
-                    self.thinking_bytes += value.len();
-                    self.thinking.entry(key).or_default().push_str(value);
+                    let block = self.thinking.entry(key).or_default();
                     if self.stream_thinking {
+                        // Only the open block marker is needed for streamed deltas.
                         let mut message = AIMessage::thinking(value.into(), stream_id(self.run_id, key));
                         message.stream_complete = Some(false);
                         return Ok(Some(message));
                     }
+                    block.try_reserve(value.len()).map_err(|_| {
+                        InferenceError::Unavailable(
+                            "Insufficient memory for the Claude Agent block.",
+                        )
+                    })?;
+                    block.push_str(value);
                 }
                 Ok(None)
             }
@@ -246,11 +246,10 @@ impl ClaudeTrace {
 
     pub(super) fn terminal(&self, frame: &Value) -> Result<Completion, InferenceError> {
         let terminal_reason = frame["terminal_reason"].as_str();
-        let stop_reason = reason(&frame["stop_reason"]).or_else(|| self.stop_reason.clone());
-        if terminal_reason == Some("max_turns")
-            || frame["subtype"] == "error_max_turns"
-            || stop_reason.as_deref() == Some("max_tokens")
-        {
+        let stop_reason = reason(&frame["stop_reason"])
+            .or_else(|| self.stop_reason.clone())
+            .or_else(|| (terminal_reason == Some("max_turns")).then(|| "max_turns".into()));
+        if frame["subtype"] == "error_max_turns" {
             return Err(InferenceError::Provider(
                 "Claude Agent reached its output limit.",
             ));
@@ -258,11 +257,8 @@ impl ClaudeTrace {
         if matches!(terminal_reason, Some("aborted_tools" | "aborted_streaming")) {
             return Err(InferenceError::Cancelled);
         }
-        if matches!(stop_reason.as_deref(), Some("tool_use" | "pause_turn")) {
-            return Err(InferenceError::Protocol(
-                "Claude Agent attempted an unadmitted tool call.",
-            ));
-        }
+        // A stop reason describes the model step. The SDK's terminal status
+        // and returned text determine whether a reply can be published.
         match frame["is_error"].as_bool() {
             Some(false) if frame["subtype"] == "success" => {}
             Some(true) => {

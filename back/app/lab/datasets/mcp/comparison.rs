@@ -53,7 +53,9 @@ pub(in crate::app::lab) async fn http(
         limit: filters.limit.unwrap_or(50),
         ..Page::default()
     };
-    if !(1..=500).contains(&page.limit) || page.offset < 0 || page.offset > i64::MAX - page.limit
+    if page.limit < 1
+        || page.offset < 0
+        || page.offset > i64::MAX - page.limit
         || filters.dimension.as_deref().is_some_and(|code| {
             !(2..=80).contains(&code.len()) || !code.as_bytes()[0].is_ascii_lowercase()
                 || !code.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')

@@ -37,7 +37,7 @@ pub(in crate::app::work) async fn ask(
     {
         return Err(InferenceError::Forbidden);
     }
-    let questions = cleaned(output, &[]).ok_or(InferenceError::Forbidden)?;
+    let questions = questions_for(output, &[], &language);
     let id = clarification::ask(
         tx,
         Question {

@@ -12,7 +12,7 @@ eligible AS (
     SELECT s.*,jsonb_build_object(
         'kind','work','id',w.id,'label',w.label,'status',w.status,
         'resource_uri','galaris://work/'||w.id::text,'engine_code',null,'workflow_id',null,
-        'revision',w.revision,'objective',left(coalesce(w.objective,''),250),
+        'revision',w.revision,'objective',coalesce(w.objective,''),
         'created_at',w.created_at,'state_since',coalesce(w.updated_at,w.created_at),
         'pause_reasons',coalesce(w.data->'pause_reasons','[]'),
         'operational_state',CASE WHEN w.paused OR waits.items IS NOT NULL THEN 'WAITING'
@@ -68,13 +68,13 @@ eligible AS (
             max(w.updated_at) AS updated,
             jsonb_agg(jsonb_build_object('kind',kind,'node_key',n.node_key,'since',coalesce(n.started_at,a.created_at))
              || CASE WHEN kind='human_reply' THEN jsonb_build_object('question',
-                    left(coalesce(nullif(n.context#>>'{activity_question,question}',''),a.prompt,''),2000))
+                    coalesce(nullif(n.context#>>'{activity_question,question}',''),a.prompt,''))
                  WHEN kind='child_process' AND a.child_run_id IN (SELECT id FROM runs) THEN jsonb_build_object('run_id',a.child_run_id)
                  WHEN w.id IS NOT NULL AND kind IN ('work_queue','agent_work','work_wait','work_paused','authorization')
                     THEN jsonb_build_object('work_uri','galaris://work/'||w.id::text)
                  ELSE '{}'::jsonb END ORDER BY n.admission_order,n.id) AS items
         FROM (SELECT * FROM public.process_node_runs WHERE run_id=r.id AND status IN ('ready','waiting')
-              AND r.engine_code='galaris' ORDER BY admission_order,id LIMIT 100) n
+              AND r.engine_code='galaris') n
         LEFT JOIN LATERAL (SELECT * FROM public.process_node_attempts WHERE node_run_id=n.id ORDER BY number DESC,id DESC LIMIT 1) a ON true
         LEFT JOIN public.work w ON w.id=a.work_id AND w.deleted_at IS NULL
         CROSS JOIN LATERAL (SELECT CASE

@@ -12,7 +12,7 @@ pub(crate) enum Prepare {
 const MESSAGE: &str = "
     SELECT true AS chat,r.room_id AS room,room.connection_id AS connection,
            coalesce(m.topic_id,room.topic_id) AS topic,NULL::uuid AS current_work,
-           CASE WHEN m.metadata->>'project_task_id' ~ '^[1-9][0-9]{0,8}$'
+           CASE WHEN pg_input_is_valid(m.metadata->>'project_task_id','integer')
                 THEN (m.metadata->>'project_task_id')::integer END AS task
     FROM conversation_rounds r JOIN messenger_rooms room ON room.id=r.room_id
     JOIN conversation_round_messages i ON i.round_id=r.id AND i.role='input'
@@ -34,7 +34,7 @@ const WORK: &str = "
       AND NOT coalesce(w.data ?| ARRAY['native_service_skill','native_process_activity'],false)";
 
 const WORKS: &str = "
-    SELECT 'work','galaris://work/'||w.id,left(w.label,48),
+    SELECT 'work','galaris://work/'||w.id,w.label,
            CASE WHEN w.paused THEN 'paused' ELSE w.status::text END,false
     FROM src JOIN work w ON w.agent_id=$1 AND w.requester_user_id=$2
     WHERE w.id IS DISTINCT FROM src.current_work AND w.parent_id IS NULL AND w.deleted_at IS NULL
@@ -42,14 +42,13 @@ const WORKS: &str = "
       AND w.message_group_id IS NOT DISTINCT FROM src.room::text
       AND w.messenger_connection_id IS NOT DISTINCT FROM src.connection
       AND w.topic_id IS NOT DISTINCT FROM src.topic
-    ORDER BY w.created_at DESC,w.id DESC LIMIT 4";
+    ORDER BY w.created_at DESC,w.id DESC";
 
 const TOPIC: &str = "
-    SELECT 'topic','galaris://topic/'||t.id,left(t.title,48),'',true
+    SELECT 'topic','galaris://topic/'||t.id,t.title,'',true
     FROM src JOIN topics t ON t.id=src.topic AND t.deleted_at IS NULL";
 
 const KINDS: [&str; 5] = ["topic", "task", "work", "run", "workflow"];
-const LIMIT: usize = 512;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Hints(Vec<Hint>);
@@ -113,8 +112,9 @@ impl Hints {
             let mut candidates = self.0.iter().filter(|h| h.kind == kind);
             let mut ids = Vec::new();
             if let Some(q) = questions.and_then(|qs| qs.get(kind)) {
-                if let Some(key @ ("0" | "1")) = output["answers"][kind]["choice"].as_str()
-                    && let Some(h) = candidates.nth(usize::from(key == "1"))
+                if let Some(key) = output["answers"][kind]["choice"].as_str()
+                    && let Ok(index) = key.parse::<usize>()
+                    && let Some(h) = candidates.nth(index)
                     && q.criteria.get(key) == Some(&h.summary)
                 {
                     ids.push(&h.id);
@@ -171,14 +171,13 @@ pub(in crate::app::work) fn valid(questions: &DecisionQuestions) -> bool {
 type Row = (String, String, String, String, bool);
 
 fn rank(rows: Vec<Row>, input: &str) -> Hints {
-    let input = &input[..input.floor_char_boundary(input.len().min(4096))];
+    use std::collections::HashSet;
     let lower = input.to_lowercase();
-    let words: Vec<_> = lower
+    let words: HashSet<_> = lower
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() >= 4)
-        .take(48)
+        .filter(|w| !w.is_empty())
         .collect();
-    let tokens: Vec<_> = input
+    let tokens: HashSet<_> = input
         .split(|c: char| c.is_whitespace() || "\"'<>(),".contains(c))
         .collect();
     let mut ranked = Vec::with_capacity(rows.len());
@@ -188,7 +187,7 @@ fn rank(rows: Vec<Row>, input: &str) -> Hints {
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| words.contains(w))
             .count();
-        let exact = linked || tokens.iter().any(|word| *word == id);
+        let exact = linked || tokens.contains(id.as_str());
         if !exact && hits == 0 && !matches!(kind.as_str(), "work" | "run") {
             continue;
         }
@@ -210,18 +209,17 @@ fn rank(rows: Vec<Row>, input: &str) -> Hints {
         ));
     }
     ranked.sort_by_key(|(exact, hits, _)| std::cmp::Reverse((*exact, *hits)));
-    let mut hints = Hints::default();
-    let mut remaining = LIMIT;
-    for (_, _, item) in ranked {
-        let size = item.summary.len() + json!(item.id).to_string().len();
-        let same = || hints.0.iter().filter(|h| h.kind == item.kind);
-        if size > remaining || same().count() >= 2 || same().any(|h| h.linked) {
-            continue;
+    // An explicit link takes precedence over suggestions of the same kind.
+    // Keep every explicit link, including several references in one message.
+    let mut linked_kinds = HashSet::new();
+    Hints(ranked.into_iter().filter_map(|(_, _, item)| {
+        if item.linked {
+            linked_kinds.insert(item.kind.clone());
+        } else if linked_kinds.contains(&item.kind) {
+            return None;
         }
-        remaining -= size;
-        hints.0.push(item);
-    }
-    hints
+        Some(item)
+    }).collect())
 }
 
 pub(crate) async fn immediate(
@@ -303,19 +301,19 @@ mod tests {
     use crate::app::harness::decision::DecisionResult;
 
     #[test]
-    fn dispatch_context_bounds_choices_and_keeps_route_independent() {
+    fn dispatch_context_keeps_all_candidates_and_route_independent() {
         let choices = [DispatchChoice {
             route: Route::Exec,
             effort: Effort::Standard,
         }];
-        let mut questions = decision::questions(&choices).unwrap();
+        let mut questions = decision::questions(&choices, false).unwrap();
         let base = serde_json::to_vec(&questions).unwrap().len();
         Hints::default().questions(&mut questions);
         assert_eq!(base, serde_json::to_vec(&questions).unwrap().len());
         let rows = KINDS
             .into_iter()
             .flat_map(|k| {
-                (0..5).map(move |i| {
+                (0..12).map(move |i| {
                     (
                         k.to_string(),
                         format!("item-{i}"),
@@ -329,8 +327,8 @@ mod tests {
         let hints = rank(rows, "Continue synthetic proposal");
         hints.questions(&mut questions);
         assert!(valid(&questions));
-        let extra = serde_json::to_vec(&questions).unwrap().len() - base;
-        assert!(extra <= 1280, "{extra}");
+        assert_eq!(questions["work"].criteria.len(), 13);
+        assert!(questions["task"].criteria["11"].contains("Synthetic proposal 11"));
         assert_eq!(questions.len(), 8);
         let answers = questions
             .keys()
@@ -341,7 +339,7 @@ mod tests {
                         "dispatch" => "EXEC:standard",
                         "language" => "fr",
                         "organization" => "direct",
-                        "work" => "0",
+                        "work" => "11",
                         _ => "none",
                     }
                     .to_owned(),
@@ -357,10 +355,33 @@ mod tests {
         assert_eq!(route.choice, choices[0]);
         let links = hints.selected(Some(&questions), &output);
         assert_eq!(links.as_object().unwrap().len(), 1);
-        assert_eq!(links["work"], json!(["item-0"]));
+        assert_eq!(links["work"], json!(["item-11"]));
         assert!(!json!(questions).to_string().contains("item-0"));
         questions.insert("unexpected".into(), questions["work"].clone());
         assert!(!valid(&questions));
+    }
+
+    #[test]
+    fn exact_links_after_long_input_preserve_all_references() {
+        let rows = (0..5)
+            .map(|i| {
+                (
+                    "task".into(),
+                    format!("task-{i}"),
+                    "Go".into(),
+                    "active".into(),
+                    false,
+                )
+            })
+            .collect();
+        let hints = rank(
+            rows,
+            &format!("{} Go task-2 task-3 task-4", "padding ".repeat(600)),
+        );
+        assert_eq!(
+            hints.selected(None, &json!({})),
+            json!({"task":["task-2", "task-3", "task-4"]})
+        );
     }
 
     #[tokio::test]

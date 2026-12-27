@@ -1,4 +1,4 @@
-//! Bounded Data reads. Only the identity and the callers enter SQL.
+//! Data reads. Only the identity and the callers enter SQL.
 //! Paths always apply to the authorized JSON snapshot in memory.
 use super::mcp_reads::{DENIED, Permit, Tx, storage};
 use crate::app::harness::contracts::InferenceError;
@@ -8,25 +8,24 @@ use std::cmp::Ordering;
 use uuid::Uuid;
 mod decimal;
 const INVALID: InferenceError =
-    InferenceError::InvalidRequest("Invalid Data query, revision or result size.");
+    InferenceError::InvalidRequest("Invalid Data query or revision.");
 type Result<T> = std::result::Result<T, InferenceError>;
-const BUDGET: usize = 64000;
 
 pub(super) fn schema() -> Value {
-    let path = json!({"type":"string","maxLength":1000,"pattern":"^(?:/(?:[^~]|~[01])*)?$"});
-    let scalar = json!({"type":["null","string","boolean","number"],"maxLength":4000});
+    let path = json!({"type":"string","pattern":"^(?:/(?:[^~]|~[01])*)?$"});
+    let scalar = json!({"type":["null","string","boolean","number"]});
     json!({"type":"object","additionalProperties":false,"required":["uri","query"],"properties":{
       "uri":{"type":"string","pattern":"^data://[a-fA-F0-9-]{36}$"},
       "query":{"type":"object","additionalProperties":false,"properties":{
-        "path":path,"fields":{"type":"array","maxItems":30,"items":path},
-        "filters":{"type":"array","maxItems":20,"items":{"type":"object","additionalProperties":false,"required":["path"],
+        "path":path,"fields":{"type":"array","items":path},
+        "filters":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["path"],
           "properties":{"path":path,"op":{"enum":["eq","ne","lt","lte","gt","gte","contains","in","exists"]},
-          "value":{"anyOf":[scalar,{"type":"array","maxItems":500,"items":scalar}]}}}},
-        "sort":{"type":"array","maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["path"],
+          "value":{"anyOf":[scalar,{"type":"array","items":scalar}]}}}},
+        "sort":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["path"],
           "properties":{"path":path,"descending":{"type":"boolean"}}}},
-        "aggregates":{"type":"array","maxItems":20,"items":{"type":"object","additionalProperties":false,"required":["name","op"],
-          "properties":{"name":{"type":"string","minLength":1,"maxLength":100},"op":{"enum":["count","sum","min","max","avg"]},"path":{"anyOf":[path,{"type":"null"}]}}}},
-        "offset":{"type":"integer","minimum":0,"maximum":20000},"limit":{"type":"integer","minimum":1,"maximum":500},
+        "aggregates":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","op"],
+          "properties":{"name":{"type":"string","minLength":1},"op":{"enum":["count","sum","min","max","avg"]},"path":{"anyOf":[path,{"type":"null"}]}}}},
+        "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},
         "include_rows":{"type":"boolean"},"expected_revision":{"type":["integer","null"],"minimum":1}
       }}
     }})
@@ -76,7 +75,7 @@ async fn resource(
       SELECT d.*,s.global_access,s.group_access,false AS orphan_process FROM public.documents d
       JOIN public.share_configs s ON s.id=d.share_id WHERE d.id=$1 AND d.document_format='data'
       AND d.deleted_at IS NULL AND s.deleted_at IS NULL AND s.resource_kind='document'
-      AND d.provider_code='native' AND (NOT $5 OR octet_length(d.content)<=8000000) FOR SHARE OF d,s
+      AND d.provider_code='native' FOR SHARE OF d,s
     ) candidate CROSS JOIN LATERAL ({}) acl WHERE acl.allowed
       OR (candidate.owner_agent_id=$3 AND $4::text IS NOT NULL AND starts_with(candidate.creation_key,$4))",
       super::live_acl::work_read_subquery());
@@ -146,10 +145,36 @@ fn matches(row: &Value, f: &Value) -> Result<bool> {
         _ => return Err(INVALID),
     })
 }
+fn selection<'a>(content: &'a str, path: &str) -> Result<&'a str> {
+    use serde_json::value::RawValue;
+    let mut current: &'a RawValue = serde_json::from_str(content).map_err(|_| INVALID)?;
+    for segment in path.split('/').skip(1) {
+        let raw = current.get();
+        current = match raw.as_bytes().first() {
+            Some(b'{') => {
+                let key = segment.replace("~1", "/").replace("~0", "~");
+                let fields: std::collections::BTreeMap<String, &RawValue> =
+                    serde_json::from_str(raw).map_err(|_| INVALID)?;
+                *fields.get(&key).ok_or(INVALID)?
+            }
+            Some(b'[') => {
+                let index = segment.parse::<usize>().map_err(|_| INVALID)?;
+                if index.to_string() != segment {
+                    return Err(INVALID);
+                }
+                let items: Vec<&RawValue> = serde_json::from_str(raw).map_err(|_| INVALID)?;
+                *items.get(index).ok_or(INVALID)?
+            }
+            _ => return Err(INVALID),
+        };
+    }
+    Ok(current.get())
+}
+
 fn execute(content: &str, q: &Value) -> Result<Value> {
-    let root: Value = serde_json::from_str(content).map_err(|_| INVALID)?;
     let path = q["path"].as_str().unwrap_or("");
-    let selected = root.pointer(path).ok_or(INVALID)?;
+    let selected: Value = serde_json::from_str(selection(content, path)?).map_err(|_| INVALID)?;
+    let selected = &selected;
     let rows = selected
         .as_array()
         .map(Vec::as_slice)
@@ -224,12 +249,7 @@ fn execute(content: &str, q: &Value) -> Result<Value> {
         }
         totals.insert(name.to_owned(), out);
     }
-    let mut size = serde_json::to_vec(&totals).map_err(|_| INVALID)?.len();
-    if size > BUDGET {
-        return Err(INVALID);
-    }
     let mut items = Vec::new();
-    let mut limited = false;
     let offset = q["offset"].as_u64().unwrap_or(0) as usize;
     let limit = q["limit"].as_u64().unwrap_or(50) as usize;
     let include = q["include_rows"] != false;
@@ -242,30 +262,15 @@ fn execute(content: &str, q: &Value) -> Result<Value> {
             };
             let fields = array(&q["fields"]);
             let mut projection = Map::new();
-            let mut remaining = BUDGET - size;
             for field in fields {
                 let key = field.as_str().ok_or(INVALID)?;
                 if let Some(v) = row.pointer(key) {
-                    let len = v.to_string().len();
-                    if len > remaining {
-                        limited = true;
-                        break;
-                    }
-                    remaining -= len;
                     projection.insert(key.to_owned(), v.clone());
                 }
             }
             let projected = Value::Object(projection);
             let value = if fields.is_empty() { *row } else { &projected };
             let item = json!({"json_pointer":pointer,"value":value});
-            size += item.to_string().len();
-            if limited || size > BUDGET {
-                if items.is_empty() {
-                    return Err(INVALID);
-                }
-                limited = true;
-                break;
-            }
             items.push(item);
         }
     }
@@ -273,7 +278,7 @@ fn execute(content: &str, q: &Value) -> Result<Value> {
     let more = include && next < matched.len();
     Ok(
         json!({"items":items,"scanned_rows":rows.len(),"matched_rows":matched.len(),"aggregates":totals,
-        "has_more":more,"byte_limited":limited,"next_offset":more.then_some(next)}),
+        "has_more":more,"byte_limited":false,"next_offset":more.then_some(next)}),
     )
 }
 #[cfg(test)]
@@ -304,14 +309,25 @@ mod tests {
     }
     #[test]
     fn byte_pages_and_decimal_rounding() {
+        let source = format!("{}[42]{}", "[".repeat(150), "]".repeat(150));
+        let leaf = execute(&source, &json!({"path":"/0".repeat(150)})).unwrap();
+        assert_eq!(leaf["items"][0]["value"], 42);
         let q = json!({"aggregates":[{"op":"avg","path":"","name":"a"}]});
         assert_eq!(
             execute("[1,1,0]", &q).unwrap()["aggregates"]["a"]["value"],
             "0.6666666666666666666666666666666667"
         );
-        let s = "x".repeat(40000);
-        let page = execute(&json!([s, s]).to_string(), &json!({})).unwrap();
-        assert_eq!(page["byte_limited"], true);
-        assert_eq!(page["next_offset"], 1);
+        let s = "x".repeat(80_001);
+        let source = json!([s, s]).to_string();
+        let page = execute(&source, &json!({})).unwrap();
+        assert_eq!(page["byte_limited"], false);
+        assert!(page["next_offset"].is_null());
+        assert_eq!(page["items"][1]["value"], s);
+        let first = execute(&source, &json!({"limit":1})).unwrap();
+        assert_eq!(first["next_offset"], 1);
+        assert_eq!(
+            execute(&source, &json!({"offset":1})).unwrap()["items"][0]["value"],
+            s
+        );
     }
 }

@@ -27,6 +27,33 @@
       }
     }
   },
+  "galaris.memory.summary/v2": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["facts"],
+    "properties": {
+      "facts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["predicate", "value"],
+          "properties": {
+            "subject_ref": {"type": "string"},
+            "predicate": {"type": "string", "minLength": 1},
+            "value": {
+              "anyOf": [
+                {"type": ["boolean", "number", "string"]},
+                {"type": "object", "additionalProperties": false, "required": ["ref"], "properties": {"ref": {"type": "string"}}}
+              ]
+            },
+            "negated": {"type": "boolean"},
+            "unit": {"type": ["string", "null"]}
+          }
+        }
+      }
+    }
+  },
   "galaris.contact.owner/v1": {
     "additionalProperties": false,
     "properties": {
@@ -50,6 +77,58 @@
           "type": "string"
         },
         "maxItems": 6,
+        "title": "Evidence Quotes",
+        "type": "array"
+      },
+      "messaging_platform": {
+        "anyOf": [
+          {
+            "enum": [
+              "telegram",
+              "signal",
+              "discord",
+              "matrix",
+              "whatsapp",
+              "one_bot",
+              "nextcloud_talk"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Messaging Platform"
+      }
+    },
+    "required": [
+      "status"
+    ],
+    "title": "ContactOwnerEvidence",
+    "type": "object"
+  },
+  "galaris.contact.owner/v2": {
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "enum": [
+          "identified",
+          "ignore",
+          "unresolved"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "display_name": {
+        "default": "",
+        "title": "Display Name",
+        "type": "string"
+      },
+      "evidence_quotes": {
+        "items": {
+          "type": "string"
+        },
         "title": "Evidence Quotes",
         "type": "array"
       },
@@ -123,6 +202,64 @@
           "type": "string"
         },
         "maxItems": 20,
+        "title": "Searches",
+        "type": "array"
+      },
+      "null_evidence": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Null Evidence",
+        "type": "object"
+      }
+    },
+    "required": [
+      "action",
+      "launch_requested"
+    ],
+    "title": "ProcessInputAssessment",
+    "type": "object"
+  },
+  "galaris.conversation.process-inputs/v2": {
+    "$defs": {
+      "JsonValue": {}
+    },
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "enum": [
+          "collect",
+          "cancel",
+          "unrelated"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "launch_requested": {
+        "title": "Launch Requested",
+        "type": "boolean"
+      },
+      "single_launch": {
+        "default": false,
+        "title": "Single Launch",
+        "type": "boolean"
+      },
+      "values": {
+        "additionalProperties": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "title": "Values",
+        "type": "object"
+      },
+      "question": {
+        "default": "",
+        "title": "Question",
+        "type": "string"
+      },
+      "searches": {
+        "items": {
+          "type": "string"
+        },
         "title": "Searches",
         "type": "array"
       },
@@ -371,7 +508,6 @@
         "items": {
           "type": "string"
         },
-        "maxItems": 3,
         "title": "Clarification Questions",
         "type": "array"
       }
@@ -451,6 +587,20 @@
     "properties": {
       "description": {
         "maxLength": 1200,
+        "minLength": 1,
+        "title": "Description",
+        "type": "string"
+      }
+    },
+    "required": [
+      "description"
+    ],
+    "title": "GeneratedSummary",
+    "type": "object"
+  },
+  "galaris.document.generated-summary/v2": {
+    "properties": {
+      "description": {
         "minLength": 1,
         "title": "Description",
         "type": "string"

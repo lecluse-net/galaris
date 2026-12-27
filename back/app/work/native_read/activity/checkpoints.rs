@@ -46,57 +46,14 @@ pub(super) fn blocker(ops: &Value, leased: bool) -> Option<&'static str> {
     (!can_rebase).then_some(UNSAFE)
 }
 
-fn bound(value: Value, depth: usize) -> Value {
-    if depth >= 8 {
-        return "[truncated]".into();
-    }
-    match value {
-        Value::Array(values) => {
-            let more = values.len() > 64;
-            let mut selected: Vec<_> = values
-                .into_iter()
-                .take(64)
-                .map(|v| bound(v, depth + 1))
-                .collect();
-            if more {
-                selected.push("[truncated]".into());
-            }
-            Value::Array(selected)
-        }
-        Value::Object(object) => {
-            let more = object.len() > 64;
-            let mut selected: serde_json::Map<_, _> = object
-                .into_iter()
-                .take(64)
-                .map(|(key, value)| (key.chars().take(256).collect(), bound(value, depth + 1)))
-                .collect();
-            if more {
-                selected.insert("_truncated".into(), true.into());
-            }
-            Value::Object(selected)
-        }
-        Value::String(s) => s.chars().take(8000).collect::<String>().into(),
-        other => other,
-    }
-}
-
-pub(super) fn preview(mut payload: Value, limit: usize) -> Value {
+pub(super) fn preview(mut payload: Value) -> Value {
     if !payload.is_object() {
         return Value::Null;
     }
-    // Redact before applying any presentation limits. In particular a preview
-    // must not show the first bytes of a long token.
+    // Keep the entire public payload, including distinct keys with long
+    // common prefixes. Do not copy the private checkpoint envelope.
     redact(&mut payload);
-    let value = bound(payload, 0);
-    let encoded = value.to_string();
-    if encoded.len() <= limit {
-        return value;
-    }
-    let mut end = (limit - 128) / 2;
-    while !encoded.is_char_boundary(end) {
-        end -= 1;
-    }
-    json!({"truncated":true,"preview":&encoded[..end]})
+    payload
 }
 
 pub(super) fn tool_name(mut value: &str) -> &str {
@@ -134,20 +91,15 @@ impl Receipt {
         if !result.is_object() {
             result = json!({"result":result});
         }
-        let arguments = preview(effect["arguments"].take(), 1000);
-        let result = preview(result, 1000);
+        let arguments = preview(effect["arguments"].take());
+        let result = preview(result);
         let effect_id = effect["id"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| self.effect_index.to_string());
-        let stream = format!("{}:{effect_id}", self.runtime)
-            .chars()
-            .take(500)
-            .collect::<String>();
-        let external = effect["tool_call_id"]
-            .as_str()
-            .map(|s| s.chars().take(500).collect::<String>());
+        let stream = format!("{}:{effect_id}", self.runtime);
+        let external = effect["tool_call_id"].as_str();
         let name = tool_name(effect["tool_name"].as_str().unwrap_or_default());
         json!({"attempt_id":self.attempt_id,"message":{
             "type":"tool","content":"","activity_ref":null,"parent_activity_ref":null,"activity_state":null,
@@ -178,9 +130,6 @@ pub(super) async fn history(
             .entry(receipt.work_id)
             .or_default()
             .push(receipt.message());
-    }
-    for messages in result.values_mut() {
-        messages.drain(..messages.len().saturating_sub(40));
     }
     Ok(result)
 }

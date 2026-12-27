@@ -111,6 +111,7 @@ pub(super) async fn delete(
     .bind(id)
     .fetch_all(&mut *db)
     .await?;
+    super::manual_run::preserve_manual_request(db, &goals).await?;
     crate::app::memory::stage_goal_projections(db, &goals).await?;
     super::commands::notify_updates(db, &goals).await?;
     Ok(true)

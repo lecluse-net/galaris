@@ -11,10 +11,10 @@ pub(crate) fn schema(op: LabRead) -> Value {
         return topic_range::schema();
     }
     if op == LabRead::ProcessCampaignGet {
-        return json!({"type":"object","additionalProperties":false,"properties":{"campaign_id":{"type":"string","format":"uuid"},"page":{"type":"integer","minimum":1,"default":1},"page_size":{"type":"integer","default":50,"enum":[10,20,50,100,500]}},"required":["campaign_id"]});
+        return json!({"type":"object","additionalProperties":false,"properties":{"campaign_id":{"type":"string","format":"uuid"},"page":{"type":"integer","minimum":1,"default":1},"page_size":{"type":"integer","default":50,"minimum":1}},"required":["campaign_id"]});
     }
     if op == LabRead::OperationGet {
-        return json!({"type":"object","additionalProperties":false,"properties":{"operation_id":{"type":"string","format":"uuid"},"offset":{"type":"integer","minimum":0,"default":0},"length":{"type":"integer","minimum":1,"maximum":100000,"default":50000}},"required":["operation_id"]});
+        return json!({"type":"object","additionalProperties":false,"properties":{"operation_id":{"type":"string","format":"uuid"},"offset":{"type":"integer","minimum":0,"default":0},"length":{"type":"integer","minimum":1,"default":50000}},"required":["operation_id"]});
     }
     let mut schema = json!({"type":"object","properties":{},"additionalProperties":false});
     if op.requires_sources() && op != LabRead::SourceList {
@@ -62,7 +62,7 @@ pub(crate) fn schema(op: LabRead) -> Value {
     }
     if op.paged() {
         schema["properties"]["pagination"] = json!({"type":"object","additionalProperties":false,
-          "properties":{"limit":{"type":"integer","default":50,"enum":[10,20,50,100,500]},
+          "properties":{"limit":{"type":"integer","default":50,"minimum":1},
              "offset":{"type":"integer","minimum":0,"default":0},"summary_only":{"type":"boolean","default":false}}});
         schema["required"]
             .as_array_mut()
@@ -112,21 +112,6 @@ mod observations;
 pub(crate) use observations::authorize_observation;
 
 pub(crate) async fn read(
-    tx: &mut Transaction<'_, Postgres>,
-    agent: i32,
-    op: LabRead,
-    args: &Map<String, Value>,
-) -> Result<Value, InferenceError> {
-    let value = read_inner(tx, agent, op, args).await?;
-    if operation::serialized(&value).len() > 1_000_000 {
-        return Err(InferenceError::InvalidRequest(
-            "Use summary_only or a smaller Lab page",
-        ));
-    }
-    Ok(value)
-}
-
-async fn read_inner(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
     op: LabRead,

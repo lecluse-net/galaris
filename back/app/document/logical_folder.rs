@@ -32,7 +32,7 @@ struct Move {
 }
 
 pub(super) fn normalize(value: &str) -> Result<String, ApiError> {
-    if value.chars().count() > 500 || value.contains('\0') {
+    if value.contains('\0') {
         return Err(invalid("Invalid document folder"));
     }
     let value = value.replace('\\', "/");

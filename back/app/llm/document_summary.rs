@@ -76,7 +76,6 @@ impl DocumentSummaryModel {
             history: Vec::new(),
             parameters: ModelParameters {
                 temperature: Some(0.0),
-                max_output_tokens: Some(1200),
                 additional: self
                     .selection
                     .reasoning_effort
@@ -133,7 +132,7 @@ impl DocumentSummaryModel {
             "output_retries": 0,
             "output": spec,
             "model_field": "text_ultra_low_llm_id",
-            "parameters": {"temperature": 0.0, "max_tokens": 1200},
+            "parameters": {"temperature": 0.0},
             "profile_fallback_resolved": true,
             "allow_profile_fallback": true,
         });

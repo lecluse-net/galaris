@@ -60,10 +60,8 @@ WITH reference AS (
               CROSS JOIN LATERAL generate_series(0, octet_length(locator.bytes) - 1) pos
               CROSS JOIN LATERAL (SELECT get_byte(locator.bytes, pos) AS byte) b
           ) END
-), recent AS (
-    -- MessengerFileTransport falls back to the last 30 messages for a
-    -- historical name. Apply the limit before joining files or filtering
-    -- pending messages so an older attachment cannot re-enter the window.
+), published AS (
+    -- Resolve legacy names across the same authorized room as stable UUIDs.
     SELECT room.connection_id, room.service_id, room.id AS expected_room, message.*
     FROM reference CROSS JOIN rooms room
     CROSS JOIN LATERAL (
@@ -72,8 +70,6 @@ WITH reference AS (
         FROM public.messenger_messages m
         WHERE m.connection_id = room.connection_id AND m.room_id = room.external_id
             AND m.deleted_at IS NULL
-        ORDER BY m.created_at DESC, m.id DESC
-        LIMIT 30
     ) message
     WHERE reference.legacy IS NOT NULL
 )
@@ -95,7 +91,7 @@ WHERE EXISTS (
 UNION ALL
 (
     SELECT file.id, file.size_bytes
-    FROM recent message
+    FROM published message
     JOIN public.messenger_message_files attachment ON attachment.message_id = message.id
     JOIN public.messenger_files file ON file.id = attachment.file_id
         AND file.connection_id = message.connection_id AND file.deleted_at IS NULL

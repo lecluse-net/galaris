@@ -95,6 +95,15 @@ fn ids(rows: &Value) -> Vec<Uuid> {
         .collect()
 }
 
+fn many_ids(name: &str, last: Uuid) -> String {
+    (0..50)
+        .map(|_| Uuid::new_v4())
+        .chain([last])
+        .map(|id| format!("{name}={id}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after Rust DbAdmin synchronization"]
 async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces() {
@@ -376,11 +385,9 @@ async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
     let scoped = format!("{url}?{filters}");
     let read = |params: &str, token: &str| client.get(params).bearer_auth(token).send();
     let base = url.strip_suffix("/running").unwrap();
-    let work_filter = format!(
-        "{base}?work_ids={}&work_ids={work}&limit=500",
-        Uuid::new_v4()
-    );
+    let work_filter = format!("{base}?{}&limit=501", many_ids("work_ids", work));
     let filtered = read(&work_filter, &owner_token).await.unwrap();
+    assert_eq!(filtered.status(), StatusCode::OK);
     let filtered: Value = serde_json::from_slice(&filtered.bytes().await.unwrap()).unwrap();
     assert_eq!(ids(&filtered), [by_work]);
     for id in [outside, private_call, archived] {
@@ -538,7 +545,7 @@ async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
     );
     for query in [
         "limit=0",
-        "limit=51",
+        "limit=-1",
         "date_from=2028-13-14",
         "deep_room_id=bad",
     ] {
@@ -548,6 +555,19 @@ async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
                 .unwrap()
                 .status(),
             StatusCode::UNPROCESSABLE_ENTITY,
+        );
+    }
+    for suffix in [
+        "?limit=0",
+        "?work_ids=bad",
+        "?agent_run_ids=bad",
+        "/history?page=0",
+        "/history?page_size=0",
+        "/history?page=9223372036854775807&page_size=2",
+    ] {
+        assert_eq!(
+            read(&format!("{base}{suffix}"), &owner_token).await.unwrap().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
         );
     }
 
@@ -849,6 +869,44 @@ async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
         "SELECT status='stopping' AND (SELECT count(*) FROM llm_inference_commands
          WHERE inference_id=$1 AND attempt_id=$2 AND action='stop')=1 FROM llm_inferences WHERE id=$1"
     ).bind(legacy).bind(attempt).fetch_one(&pool).await.unwrap());
+
+    // Reuse archived synthetic charges after the accounting checks. The
+    // last identifier in a long filter must still select the authorized run.
+    sqlx::query(
+        "WITH selected AS (
+            SELECT id, row_number() OVER (ORDER BY started_at, id) AS n
+            FROM public.llm_calls WHERE agent_run_id=$1 AND agent_id=$2
+         )
+         UPDATE public.llm_calls c SET deleted_at=NULL,
+            started_at=timestamptz '2090-05-04 00:00:00+00' + s.n * interval '1 second',
+            status=CASE WHEN s.n<=52 THEN 'running' ELSE 'completed' END,
+            completed_at=CASE WHEN s.n>52 THEN timestamptz '2090-05-04 01:00:00+00' END
+         FROM selected s WHERE c.id=s.id AND s.n<=554",
+    )
+    .bind(long_run)
+    .bind(owned)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let page = async |suffix: &str| {
+        let response = read(&format!("{base}{suffix}"), &owner_token).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap()
+    };
+    let runs = many_ids("agent_run_ids", long_run);
+    let selected = page(&format!("?{runs}&limit=501")).await;
+    assert_eq!(ids(&selected).len(), 501);
+    let day = "date_from=2090-05-04&date_to=2090-05-04";
+    assert_eq!(ids(&page(&format!("/running?{day}&limit=51")).await).len(), 51);
+    let first = page(&format!("/history?{day}&page_size=501")).await;
+    let last = page(&format!("/history?{day}&page_size=501&page=2")).await;
+    assert_eq!(first["total"], 502);
+    assert_eq!(first["page_size"], 501);
+    let first = ids(&first["items"]);
+    let last = ids(&last["items"]);
+    assert_eq!(first.len(), 501);
+    assert_eq!(last.len(), 1);
+    assert!(!first.contains(&last[0]));
 
     sqlx::query(
         "UPDATE public.assignments SET deleted_at=now() WHERE user_id=$1

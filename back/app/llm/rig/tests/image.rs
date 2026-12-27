@@ -208,13 +208,16 @@ async fn unsupported_and_invalid_image_inputs_are_rejected_before_provider_http(
         ("image/webp", png.clone()),
         ("image/jpeg", png.clone()),
         ("image/png", Vec::new()),
-        ("image/png", vec![0; MAX_RIG_IMAGE_BYTES + 1]),
     ] {
         assert!(matches!(
             RigMedia::new(media_type, bytes),
             Err(InferenceError::InvalidRequest(_))
         ));
     }
+
+    let mut large = png.clone();
+    large.resize(20_000_001, 0);
+    assert!(RigMedia::new("image/png", large).is_ok());
 
     let image = RigMedia::new("image/png", png).unwrap();
     let call = driver.physical_image_call_for(Uuid::new_v4(), image);
@@ -223,9 +226,25 @@ async fn unsupported_and_invalid_image_inputs_are_rejected_before_provider_http(
         name: "synthetic".into(),
         schema: json!({"type":"object"}),
     };
-    assert!(matches!(
-        call.stream(input).next().await,
-        Some(Err(InferenceError::InvalidRequest(_)))
-    ));
+    // The provider decides whether it can combine a schema and an image.
+    assert!(provider.requests.try_recv().is_err());
+    let response = call.stream(input).collect::<Vec<_>>().await;
+    assert!(matches!(response.last(), Some(Err(_))));
+    assert!(
+        !response
+            .iter()
+            .any(|event| matches!(event, Ok(DriverEvent::Completed(_))))
+    );
+    let sent = provider.requests.try_recv().unwrap();
+    assert_eq!(sent.body["text"]["format"]["name"], "synthetic");
+    assert_eq!(sent.body["text"]["format"]["schema"]["type"], "object");
+    let part = sent.body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message["content"].as_array().unwrap())
+        .find(|part| part["type"] == "input_image")
+        .unwrap();
+    assert_eq!(part["image_url"], format!("data:image/png;base64,{PNG}"));
     assert!(provider.requests.try_recv().is_err());
 }

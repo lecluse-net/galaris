@@ -8,9 +8,8 @@ fn target(call: &EffectCall) -> Result<Uuid, InferenceError> {
         .arguments
         .get("work_id")
         .and_then(Value::as_str)
-        .and_then(|s| s.strip_prefix("galaris://work/"))
-        .and_then(|s| Uuid::parse_str(s).ok())
-        .filter(|id| call.arguments["work_id"] == format!("galaris://work/{id}"));
+        .map(str::trim)
+        .and_then(|s| Uuid::parse_str(s.strip_prefix("galaris://work/").unwrap_or(s)).ok());
     if call.arguments.keys().any(|name| {
         name != "work_id"
             && (name != "reason"

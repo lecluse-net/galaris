@@ -297,7 +297,13 @@ async fn postgres_mcp_service_connection_list_enforces_live_scope_and_masks_cred
         )
         .await,
     );
-    assert_denied(&response(call(json!({"limit":501})), StatusCode::OK).await);
+    let large_page = page(&response(call(json!({"limit":501})), StatusCode::OK).await);
+    assert_eq!(large_page["limit"], 501);
+    assert_eq!(
+        large_page["items"].as_array().unwrap().len(),
+        large_page["total"].as_u64().unwrap() as usize
+    );
+    assert_denied(&response(call(json!({"limit":0})), StatusCode::OK).await);
 
     for state in ["ask", "disabled"] {
         sqlx::query("INSERT INTO public.connection_function_state (connection_id,function_name,enabled,state)

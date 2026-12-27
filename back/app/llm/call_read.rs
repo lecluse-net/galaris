@@ -479,7 +479,6 @@ pub(crate) async fn dream_receipt_calls(
                    AND started_at BETWEEN $4 AND $5 AND agent_run_id IS NULL
                    AND conversation_round_id IS NULL AND process_run_id IS NULL
                    AND work_id IS NOT DISTINCT FROM $6::uuid)
-            ORDER BY started_at DESC, id DESC LIMIT 50
         ) ",
         include_str!("physical_call_projection.sql"),
         "ORDER BY c.started_at DESC, c.id DESC"

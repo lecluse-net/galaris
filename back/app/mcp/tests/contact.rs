@@ -314,7 +314,9 @@ async fn postgres_mcp_contact_lists_and_reads_only_with_live_service_and_address
     assert_no_data(&denied);
     assert_eq!(denied, result(get(Uuid::new_v4())).await);
     assert_no_data(&result(list(json!({"owner_agent_id":peer}))).await);
-    assert_no_data(&result(list(json!({"limit":501}))).await);
+    let wide = result(list(json!({"limit":501,"query":tag}))).await;
+    assert_eq!(wide["structuredContent"]["limit"], 501);
+    assert_eq!(wide["structuredContent"]["items"], own_page["items"]);
 
     set_scope(&pool, connection, "team").await?;
     for (offset, id, has_more) in [(0, own_contact, true), (1, peer_contact, false)] {

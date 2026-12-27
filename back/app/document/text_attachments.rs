@@ -55,16 +55,17 @@ async fn read(
     let mut name = entry.name;
     let mut media_type = entry.media_type;
     let mut file = tokio::fs::File::from_std(descriptor);
-    if preview && size <= 16_384 && name.contains('.') {
+    if preview && name.contains('.') {
         if crate::app::plugin::preview_matches(&state.pool, &name).await.unwrap_or_else(|error| {
             tracing::warn!(?error, "Preview plugins unavailable");
             false
         }) {
-            use tokio::io::{AsyncReadExt,AsyncSeekExt};
-            let mut bytes = Vec::new();
-            (&mut file).take(16_385).read_to_end(&mut bytes).await.map_err(|_| ApiError::internal())?;
+            use tokio::io::AsyncSeekExt;
+            let utf8 = utf8_contents(&mut file)
+                .await
+                .map_err(|_| ApiError::internal())?;
             file.rewind().await.map_err(|_| ApiError::internal())?;
-            if bytes.len() <= 16_384 && std::str::from_utf8(&bytes).is_ok() {
+            if utf8 {
                 name = "preview.txt".into();
                 media_type = "text/plain".into();
             }
@@ -92,4 +93,45 @@ async fn read(
         &headers,
     )
     .await
+}
+
+/// Carry an incomplete UTF-8 code point to the next read. The buffer only
+/// controls I/O granularity. An invalid attachment keeps its original type.
+async fn utf8_contents(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> std::io::Result<bool> {
+    use tokio::io::AsyncReadExt;
+    let mut buffer = vec![0; 64 * 1024];
+    let mut pending = 0;
+    loop {
+        let count = reader.read(&mut buffer[pending..]).await?;
+        if count == 0 {
+            return Ok(pending == 0);
+        }
+        let end = pending + count;
+        match std::str::from_utf8(&buffer[..end]) {
+            Ok(_) => pending = 0,
+            Err(error) if error.error_len().is_none() => {
+                let start = error.valid_up_to();
+                buffer.copy_within(start..end, 0);
+                pending = end - start;
+            }
+            Err(_) => return Ok(false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn preview_validates_utf8_across_buffers_and_checks_the_final_byte() {
+        let mut bytes = vec![b'a'; 65_535];
+        bytes.extend("🧪".as_bytes());
+        assert!(super::utf8_contents(&mut &bytes[..]).await.unwrap());
+        assert!(
+            !super::utf8_contents(&mut &bytes[..bytes.len() - 1])
+                .await
+                .unwrap()
+        );
+        bytes.push(0xFF);
+        assert!(!super::utf8_contents(&mut &bytes[..]).await.unwrap());
+    }
 }

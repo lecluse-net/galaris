@@ -35,7 +35,6 @@ pub(super) const ACTIVE_OWNER: &str = "rust-goal-decision";
 pub(super) const OBSERVED_OWNER: &str = "rust-goal-observed";
 pub(super) const NO_CALL_OWNER: &str = "rust-goal-no-call";
 const SCHEMA: &str = "galaris.goal-decision-proof/v1";
-const DECISION_DEADLINE: f64 = 120.0;
 
 static QUESTIONS: LazyLock<DecisionQuestions> = LazyLock::new(|| {
     serde_json::from_value(json!({
@@ -170,7 +169,7 @@ pub(crate) async fn authorize_tracking_call_in(
     {
         return Err(InferenceError::Forbidden);
     }
-    let Some(goal) = commands::lock_scheduled_target(tx, proof.goal)
+    let Some(goal) = commands::lock_decision_target(tx, proof.goal)
         .await
         .map_err(|_| InferenceError::Storage)?
     else {
@@ -179,7 +178,7 @@ pub(crate) async fn authorize_tracking_call_in(
     let active = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM public.goal_cycles WHERE id=$1 AND goal_id=$2 AND work_id=$3
           AND status='JUDGING' AND verdict IS NULL AND lease_token=$4 AND lease_owner=$5
-          AND lease_expires_at>clock_timestamp() FOR NO KEY UPDATE",
+          FOR NO KEY UPDATE",
     )
     .bind(proof.cycle)
     .bind(proof.goal)
@@ -198,6 +197,13 @@ pub(crate) async fn authorize_tracking_call_in(
     if !matches_current(tx, &proof, &goal, outcome.as_ref())
         .await
         .map_err(|_| InferenceError::Storage)?
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    if goal_decision_model_id(tx, proof.agent)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        != Some(proof.model)
     {
         return Err(InferenceError::Forbidden);
     }
@@ -239,23 +245,9 @@ async fn matches_current(
     }
     let tracking =
         load_goal_tracking_for_judgement(tx, proof.goal, proof.agent, proof.document).await?;
-    if !tracking.is_some_and(|tracking| {
-        tracking.revision == proof.document_revision
-            && tracking.lock_version == proof.document_lock_version
-    }) {
-        return Ok(false);
-    }
-    let mut profile = tx.begin().await?;
-    match goal_decision_model_id(&mut profile, proof.agent).await {
-        Ok(model) => {
-            profile.commit().await?;
-            Ok(model == Some(proof.model))
-        }
-        Err(_) => {
-            profile.rollback().await?;
-            Ok(false)
-        }
-    }
+    // The content revision represents the evidence. Metadata alone may
+    // change the lock version, and model selection only governs new calls.
+    Ok(tracking.is_some_and(|tracking| tracking.revision == proof.document_revision))
 }
 
 pub(super) struct Runtime<'a> {
@@ -366,19 +358,20 @@ pub(super) async fn reserve(
         ..Default::default()
     };
     let store = InferenceStore::new(runtime.pool.clone());
+    // The durable inference owns the running lease and heartbeat. The Goal
+    // stores its identity until that exact operation has a terminal receipt.
     submit_owned_in(&store, tx, id, &request, &authority, false)
         .await
         .map_err(storage)?;
     sqlx::query(
         "UPDATE public.goal_cycles SET status='JUDGING',judge_attempt_count=judge_attempt_count+1,
           judge_started_at=clock_timestamp(),lease_token=$2,lease_owner=$3,
-          lease_expires_at=clock_timestamp()+make_interval(secs=>$4),error=NULL,
+          lease_expires_at=NULL,error=NULL,
           updated_at=clock_timestamp() WHERE id=$1",
     )
     .bind(source.cycle)
     .bind(id)
     .bind(ACTIVE_OWNER)
-    .bind(DECISION_DEADLINE)
     .execute(&mut **tx)
     .await?;
     Ok(true)
@@ -413,7 +406,7 @@ async fn response_request(
             questions: QUESTIONS.clone(),
         },
         purpose: PURPOSE.into(),
-        deadline_seconds: Some(DECISION_DEADLINE),
+        deadline_seconds: None,
     })
 }
 
@@ -452,6 +445,22 @@ pub(super) async fn poll(
             (proof, Some((state, result)))
         }
         Err(StoreError::Admission(AdmissionError::Inference(InferenceError::Storage))) => {
+            // The SQL receipt is terminal. Record the first storage outage
+            // and let a later reconciliation recover the file without ever
+            // issuing the paid call again. Honor legacy recovery timestamps.
+            let marked = sqlx::query(
+                "UPDATE public.goal_cycles SET lease_expires_at=statement_timestamp()
+                 WHERE id=$1 AND lease_token=$2 AND lease_owner=$3 AND lease_expires_at IS NULL",
+            )
+            .bind(source.cycle)
+            .bind(id)
+            .bind(ACTIVE_OWNER)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected();
+            if marked != 0 {
+                return Ok(Poll::Observed);
+            }
             if !lease_expired {
                 return Ok(Poll::Waiting);
             }
@@ -553,7 +562,7 @@ pub(super) async fn poll(
         "Decision model selected CONTINUE."
     };
     let diagnostic = failure.then_some(if receipt.is_none() {
-        "Goal Decision receipt unavailable after lease expiry. No verdict was recovered."
+        "Goal Decision receipt unavailable. No verdict was recovered."
     } else {
         "The admitted native Decision call ended without an accepted result."
     });

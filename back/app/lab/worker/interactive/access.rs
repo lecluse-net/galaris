@@ -123,7 +123,10 @@ pub(in crate::app::lab::worker) struct Request {
     pub(in crate::app::lab::worker) subject: Subject,
     identity: Identity,
     role: Option<i32>,
-    expires: chrono::DateTime<chrono::Utc>,
+    // Previously issued grants retain their signed expiry. New requests
+    // rely on the live session, delegated authority or renewable lease.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl Request {
@@ -132,8 +135,7 @@ impl Request {
             subject: Subject::Process(source),
             identity: Identity::CampaignDataset(id),
             role: None,
-            expires: chrono::Utc::now()
-                + chrono::TimeDelta::seconds(super::super::LEASE_SECONDS.into()),
+            expires: None,
         }
     }
 
@@ -142,8 +144,7 @@ impl Request {
             subject,
             identity: Identity::Operation { id, lease },
             role: None,
-            expires: chrono::Utc::now()
-                + chrono::TimeDelta::seconds(super::super::LEASE_SECONDS.into()),
+            expires: None,
         }
     }
 
@@ -161,8 +162,7 @@ impl Request {
             subject,
             identity,
             role: actor.role_id,
-            expires: chrono::Utc::now()
-                + chrono::TimeDelta::seconds(super::super::LEASE_SECONDS.into()),
+            expires: None,
         })
     }
 
@@ -178,7 +178,7 @@ impl Request {
         // lease. Its admission must not inherit any HTTP session or role.
         if let Identity::Operation { id, lease } = self.identity {
             let mut tx = db.begin().await?;
-            if self.expires <= chrono::Utc::now()
+            if self.expires.is_some_and(|at| at <= chrono::Utc::now())
                 || matches!(self.subject, Subject::Process(_))
                 || !crate::app::lab::operations::authorized(
                     &mut tx, id, lease, user, model, mechanism,
@@ -205,7 +205,7 @@ impl Request {
         // Admission already owns a transaction. The savepoint lets us reuse
         // the same role lock as the HTTP editor and retain it until commit.
         let mut tx = db.begin().await?;
-        if self.expires <= chrono::Utc::now() {
+        if self.expires.is_some_and(|at| at <= chrono::Utc::now()) {
             return Ok(false);
         }
         let codes: &[&str] = match self.subject {

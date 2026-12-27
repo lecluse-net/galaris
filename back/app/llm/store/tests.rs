@@ -371,6 +371,17 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
     );
     assert_eq!(expired.state, InferenceState::Interrupted);
     assert_eq!(expired.events.len(), 2);
+    for (after, limit) in [(-1, 501), (0, 0), (0, -1)] {
+        assert!(matches!(
+            store.read_events(id, lease.attempt_id, after, limit).await,
+            Err(StoreError::InvalidRequest(_))
+        ));
+    }
+    let wide = store.read_events(id, lease.attempt_id, 0, i64::MAX).await.unwrap();
+    assert_eq!(wide.events.len(), 3);
+    assert!(matches!(&wide.events[2].data, EventData::Result { .. }));
+    assert!(store.read_events(id, lease.attempt_id, i32::MAX, 501)
+        .await.unwrap().events.is_empty());
     let cursor = expired.events.last().unwrap().sequence;
     let terminal = store
         .read_events(id, lease.attempt_id, cursor, 2)

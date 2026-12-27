@@ -17,10 +17,7 @@ pub(super) struct Window {
 }
 
 fn clock(value: &str) -> Option<NaiveTime> {
-    if value.len() != 5 {
-        return None;
-    }
-    NaiveTime::parse_from_str(value, "%H:%M").ok()
+    NaiveTime::parse_from_str(value.trim(), "%H:%M").ok()
 }
 
 impl Window {
@@ -28,7 +25,7 @@ impl Window {
         let Some((start, end)) = clock(&self.start_time).zip(clock(&self.end_time)) else {
             return false;
         };
-        (1..=7).contains(&self.weekdays.len())
+        !self.weekdays.is_empty()
             && self.weekdays.iter().all(|day| *day < 7)
             && start != end
     }
@@ -74,7 +71,7 @@ fn at_wall(zone: Tz, wall: NaiveDateTime) -> Option<DateTime<Utc>> {
 }
 
 pub(super) fn valid(enabled: bool, windows: &[Window]) -> bool {
-    windows.len() <= 50 && (!enabled || !windows.is_empty()) && windows.iter().all(Window::valid)
+    (!enabled || !windows.is_empty()) && windows.iter().all(Window::valid)
 }
 
 fn open(enabled: bool, windows: &[Window], now: DateTime<Utc>, zone: Tz) -> bool {
@@ -358,6 +355,27 @@ pub(super) async fn update(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn many_windows_and_duplicate_days_keep_the_last_opening() {
+        assert_eq!(clock("9:30"), clock("09:30"));
+        assert!(clock("24:61").is_none());
+        let mut schedules = vec![
+            Window {
+                weekdays: vec![0; 8],
+                start_time: "01:00".to_owned(),
+                end_time: "02:00".to_owned()
+            };
+            50
+        ];
+        schedules.push(Window {
+            weekdays: vec![1],
+            start_time: "13:00".to_owned(),
+            end_time: "14:00".to_owned(),
+        });
+        let at = "2026-03-03T13:30:00Z".parse().unwrap();
+        assert!(open(true, &schedules, at, chrono_tz::UTC));
+    }
 
     #[test]
     fn tree_intersects_overnight_windows_and_honours_independent_pauses() {

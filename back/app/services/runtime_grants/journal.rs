@@ -13,7 +13,7 @@ pub(in crate::app::services) async fn validate(
     agent: i32,
     token: i32,
 ) -> Result<Option<(Grant, Value)>, sqlx::Error> {
-    if credential.is_empty() || credential.len() > 4096 {
+    if credential.is_empty() {
         return Ok(None);
     }
     let Some(g) = live_assignment(tx, key, agent, token, Some(credential), None).await? else {

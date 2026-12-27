@@ -60,6 +60,13 @@ fn chat_conversion_preserves_text_order_and_the_stricter_token_limit() {
     assert_eq!(request.parameters.max_output_tokens, Some(17));
     assert_eq!(request.parameters.additional["reasoning_effort"], "low");
 
+    let mut continuation = text.clone();
+    continuation["messages"].as_array_mut().unwrap().pop();
+    let continuation = into(continuation).unwrap();
+    assert!(continuation.prompt.is_empty());
+    assert_eq!(continuation.history[1].role, PromptRole::AssistantPrefill);
+    assert_eq!(continuation.history[1].content, "Réponse");
+
     let mut stricter = text.clone();
     stricter["max_completion_tokens"] = json!(18);
     stricter["max_output_tokens"] = json!(12);
@@ -67,12 +74,16 @@ fn chat_conversion_preserves_text_order_and_the_stricter_token_limit() {
         into(stricter).unwrap().parameters.max_output_tokens,
         Some(12)
     );
-    let mut invalid = text;
-    invalid["messages"]
+    let mut extended = text;
+    extended["metadata_extension"] = json!("ignored");
+    extended["stream_options"] = json!({"include_usage":true,"other":true});
+    extended["messages"]
         .as_array_mut()
         .unwrap()
         .push(json!({"role":"system","content":"late"}));
-    assert!(into(invalid).is_err());
+    let extended = into(extended).unwrap();
+    assert_eq!(extended.system_prompt, "first\n\nsecond\n\nlate");
+    assert_eq!(extended.prompt, " Ensuite bien sûr");
 }
 
 #[test]

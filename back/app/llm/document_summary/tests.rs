@@ -25,7 +25,7 @@ async fn summarize(
         request
             .get("max_completion_tokens")
             .or_else(|| request.get("max_tokens")),
-        Some(&json!(1200)),
+        None,
     );
     let messages = request["messages"].as_array().unwrap();
     assert!(messages.iter().any(|message| {
@@ -44,9 +44,10 @@ async fn summarize(
         panic!("Only the structured output tool is expected");
     };
     assert_eq!(tool["function"]["name"], "final_result");
-    assert_eq!(
-        tool["function"]["parameters"]["properties"]["description"]["maxLength"],
-        1200
+    assert!(
+        tool["function"]["parameters"]["properties"]["description"]
+            .get("maxLength")
+            .is_none()
     );
     let invalid = messages
         .iter()

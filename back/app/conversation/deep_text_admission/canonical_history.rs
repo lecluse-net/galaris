@@ -8,7 +8,8 @@ use crate::app::harness::contracts::{InferenceError, PromptMessage, PromptRole};
 
 pub(in crate::app::conversation) const DIGEST_FIELD: &str = "canonical_history_digest";
 pub(in crate::app::conversation) const SOURCE_FIELD: &str = "canonical_history_source";
-const FORMAT: &str = "galaris.deep-canonical-history/v1";
+const FORMAT: &str = "galaris.deep-canonical-history/v2";
+const LEGACY_FORMAT: &str = "galaris.deep-canonical-history/v1";
 
 pub(in crate::app::conversation) fn successor_target(agent: i32, source: Uuid) -> Value {
     with_source(super::native_target(agent, "claude_embedded"), source)
@@ -130,6 +131,7 @@ pub(super) async fn source_target(
 pub(in crate::app::conversation) async fn snapshot(
     db: &mut Tx<'_>,
     scope: &Scope,
+    previous: Option<&str>,
 ) -> Result<Snapshot, InferenceError> {
     if let Some(archive) = scope.archive {
         let archived = source_target(
@@ -155,7 +157,7 @@ pub(in crate::app::conversation) async fn snapshot(
         "SELECT s.id AS session_id, d.id AS submission_id, input.id AS input_id, reply.id AS reply_id,
                 human.id AS human_id, agent.id AS agent_id, c.id AS connection_id, c.service_id,
                 input.journal_position AS position, d.redirects_submission_id IS NOT NULL AS redirected,
-                left(input.text, 100000) AS input, left(reply.text, 3000) AS reply
+                input.text AS input, reply.text AS reply
          FROM public.messenger_rooms r
          JOIN public.connections c ON c.id = r.connection_id AND c.active AND c.agent_id = $2
          JOIN public.services service ON service.id = c.service_id AND service.code = 'chat'
@@ -189,7 +191,6 @@ pub(in crate::app::conversation) async fn snapshot(
          WHERE r.id = $1 AND r.deleted_at IS NULL AND r.kind = 'direct' AND r.conversation_type = 'text'
            AND s.id IN ($4, $5)
          ORDER BY CASE WHEN $4::uuid IS NULL THEN reply.journal_position ELSE input.journal_position END DESC
-         LIMIT 50
          FOR SHARE OF d, input, reply, human, agent, human_member, agent_member",
     )
     .bind(scope.room)
@@ -203,16 +204,51 @@ pub(in crate::app::conversation) async fn snapshot(
     .await
     .map_err(|_| InferenceError::Storage)?;
     pairs.reverse();
-    for pair in &mut pairs {
-        let directive = if scope.archive.is_none() && pair.redirected {
+    // The full journal is authoritative for new admissions. A v1 proof
+    // must still reconstruct exactly its previously admitted prompt.
+    let mut legacy = previous.map(|_| {
+        pairs
+            .iter()
+            .rev()
+            .take(50)
+            .map(|p| {
+                (
+                    p.input.chars().take(100_000).collect::<String>(),
+                    p.reply.chars().take(3000).collect::<String>(),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    let directive = |pair: &Pair| {
+        if scope.archive.is_none() && pair.redirected {
             "@steer"
         } else {
             "@deep"
-        };
-        let input = command_argument(&pair.input, directive).unwrap_or(&pair.input);
-        pair.input = input.chars().take(3000).collect();
+        }
+    };
+    for pair in &mut pairs {
+        if let Some(input) = command_argument(&pair.input, directive(pair)) {
+            pair.input = input.to_owned();
+        }
     }
-    let digest = hex::encode(hash(&(FORMAT, scope, &pairs))?);
+    let mut digest = hex::encode(hash(&(FORMAT, scope, &pairs))?);
+    if previous.is_some_and(|proof| proof != digest)
+        && let Some(legacy) = legacy.take()
+    {
+        pairs.drain(..pairs.len() - legacy.len());
+        for (pair, (input, reply)) in pairs.iter_mut().zip(legacy.into_iter().rev()) {
+            pair.input = command_argument(&input, directive(pair))
+                .unwrap_or(&input)
+                .chars()
+                .take(3000)
+                .collect();
+            pair.reply = reply;
+        }
+        digest = hex::encode(hash(&(LEGACY_FORMAT, scope, &pairs))?);
+        if previous != Some(digest.as_str()) {
+            return Err(InferenceError::Forbidden);
+        }
+    }
     let mut messages = Vec::with_capacity(pairs.len().saturating_mul(2));
     for pair in pairs {
         messages.push(PromptMessage {

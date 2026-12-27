@@ -51,6 +51,7 @@ mod models;
 mod naming_migration;
 pub(crate) mod native_capabilities;
 mod parameter_schema;
+pub(crate) use parameter_schema::file_indexing_modes;
 pub(crate) mod persisted_tool_call;
 mod privileges;
 mod protocol_catalogue;

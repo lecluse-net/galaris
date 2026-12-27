@@ -647,7 +647,7 @@ pub(crate) async fn command(
                 "resume" => Action::Resume,
                 _ => return Err("unsupported"),
             };
-            match round_control::request(tx, store, room, round, actor.user.id, number, action)
+            match round_control::request(tx, store, room, round, actor.user.id, actor.role_id, number, action)
                 .await
                 .map_err(InferenceError::code)?
             {

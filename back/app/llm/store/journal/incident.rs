@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::{json, value::RawValue};
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
@@ -24,36 +24,31 @@ struct Context {
     provider_code: Option<String>,
     effective_model: String,
     error: Option<String>,
-    trace: Value,
+    trace: sqlx::types::Json<Box<RawValue>>,
 }
 
 async fn snapshot(db: &mut PgConnection, call_id: Uuid) -> Result<(), sqlx::Error> {
     let context: Option<Context> = sqlx::query_as(
         "SELECT completed_at,work_id,work_attempt_id,conversation_round_id,process_run_id,
-            agent_id,agent_run_id,provider_code,effective_model,left(error,200000) AS error,
+            agent_id,agent_run_id,provider_code,effective_model,error,
             jsonb_build_object(
                 'id', id, 'purpose', purpose, 'status', status, 'stream', stream,
                 'provider_name', provider_name, 'provider_code', provider_code,
                 'requested_model', requested_model, 'effective_model', effective_model,
                 'reasoning_effort', reasoning_effort,
-                'request_messages', CASE WHEN octet_length(request_messages::text)>1000000
-                    THEN jsonb_build_object('trace_truncated',true) ELSE request_messages END,
-                'prompt', left(prompt,200000), 'system_prompt', left(system_prompt,200000),
-                'response_text', left(response_text,200000), 'reasoning', left(reasoning,200000),
-                'tool_calls', CASE WHEN octet_length(tool_calls::text)>1000000
-                    THEN jsonb_build_object('trace_truncated',true) ELSE tool_calls END,
-                'raw_response', left(raw_response,200000), 'finish_reason', finish_reason,
+                'request_messages', request_messages,
+                'prompt', prompt, 'system_prompt', system_prompt,
+                'response_text', response_text, 'reasoning', reasoning,
+                'tool_calls', tool_calls,
+                'raw_response', raw_response, 'finish_reason', finish_reason,
                 'usage', usage, 'input_tokens', input_tokens, 'output_tokens', output_tokens,
                 'total_tokens', total_tokens, 'cache_read_tokens', cache_read_tokens,
                 'cache_write_tokens', cache_write_tokens, 'reasoning_tokens', reasoning_tokens,
                 'cost', cost, 'inference_cost', inference_cost,
                 'upstream_request_external_id', upstream_request_id,
-                'error', left(error,200000), 'started_at', started_at,
+                'error', error, 'started_at', started_at,
                 'first_token_at', first_token_at, 'completed_at', completed_at, 'duration', duration,
-                'payload_truncated', (length(prompt)>200000 OR length(system_prompt)>200000
-                     OR length(response_text)>200000 OR length(reasoning)>200000
-                     OR length(raw_response)>200000 OR length(COALESCE(error,''))>200000
-                     OR octet_length(request_messages::text)>1000000 OR octet_length(tool_calls::text)>1000000)
+                'payload_truncated', false
             ) AS trace
          FROM public.llm_calls WHERE id=$1 AND status='failed'",
     ).bind(call_id).fetch_optional(&mut *db).await?;
@@ -64,14 +59,13 @@ async fn snapshot(db: &mut PgConnection, call_id: Uuid) -> Result<(), sqlx::Erro
             .unwrap_or("LLM call ended with status failed");
         let error_type = error.split_once(':').map_or(error, |(left, _)| left).trim();
         let error_type =
-            if error_type.is_empty() || error_type.len() > 300 || error_type.contains(' ') {
+            if error_type.is_empty() || error_type.contains(' ') {
                 "LLMCallError"
             } else {
                 error_type
             };
         let trace = [
             ("source".into(), json!("llm_call")),
-            ("llm_call".into(), context.trace),
         ]
         .into_iter()
         .collect();
@@ -95,6 +89,7 @@ async fn snapshot(db: &mut PgConnection, call_id: Uuid) -> Result<(), sqlx::Erro
                 provider_code: context.provider_code.as_deref(),
                 model_code: Some(&context.effective_model),
                 trace,
+                raw_trace: [("llm_call".into(), context.trace.0)].into_iter().collect(),
                 ..Default::default()
             },
         )

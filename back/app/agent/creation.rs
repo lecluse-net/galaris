@@ -115,8 +115,17 @@ impl AgentCreate {
     }
 
     fn driver(&self, headers: &HeaderMap) -> Result<&'static str, ApiError> {
-        match self.agent_driver.as_deref() {
-            None | Some("" | "internal" | "claude_embedded") => Ok(DEFAULT_CREATION_DRIVER),
+        match self
+            .agent_driver
+            .as_ref()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            None | Some("" | "internal") => Ok(DEFAULT_CREATION_DRIVER),
+            Some("claude_embedded") => Ok("claude_embedded"),
+            Some("openai_messages") if self.work_harness_id.is_some() => {
+                Ok(DEFAULT_CREATION_DRIVER)
+            }
             Some(_) => Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
                 localized(

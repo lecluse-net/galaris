@@ -79,23 +79,17 @@ impl Registry {
         compatible: impl Fn(&Rule, &str) -> bool,
     ) -> Result<(), &'static str> {
         let mut keys = BTreeSet::new();
-        if self.rules.len() > 128 {
-            return Err("Too many event rules");
-        }
         for rule in &self.rules {
             if rule.key.is_empty()
-                || rule.key.len() > 80
-                || !rule
-                    .key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                || rule.key.contains('\0')
+                // Each delivery stores its key in varchar(80).
+                || rule.key.chars().count() > 80
                 || !keys.insert(&rule.key)
             {
                 return Err("Invalid or duplicate event rule key");
             }
             let mut actions = BTreeSet::new();
             if rule.actions.is_empty()
-                || rule.actions.len() > 16
                 || rule
                     .actions
                     .iter()
@@ -151,6 +145,34 @@ impl<T: Ord + Copy> Direct<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_registries_preserve_order_and_count_storage_characters() {
+        let mut rules = Vec::new();
+        for index in 0..129 {
+            rules.push(Rule {
+                key: format!("rule {index}"),
+                event: "file.created".to_owned(),
+                enabled: true,
+                level: Level::High,
+                actions: (0..17).map(|id| format!("action {id}")).collect(),
+                source: None,
+                connection_id: None,
+                observe_only: false,
+            });
+        }
+        rules[128].key = "é".repeat(80);
+        let registry = Registry::compile(1, rules.clone(), |_, _| true).unwrap();
+        let routes: Vec<_> = registry.routes("file.created", "project").collect();
+        assert_eq!(routes.len(), 129 * 17);
+        let (index, last, action) = routes.last().unwrap();
+        assert_eq!(
+            (*index, last.key.as_str(), *action),
+            (128, "é".repeat(80).as_str(), "action 16")
+        );
+        rules[128].key.push('x');
+        assert!(Registry::compile(2, rules, |_, _| true).is_err());
+    }
 
     #[test]
     fn event_launch_requires_an_explicit_level_and_isolates_direct_errors() {

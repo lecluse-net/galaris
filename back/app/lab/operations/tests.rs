@@ -37,9 +37,34 @@ async fn postgres_lab_operations_recover_receipts_cancellation_and_uncertain_exe
     .fetch_one(&mut *tx)
     .await?;
     assert!(claim(&mut tx, Some(restricted)).await?.is_none());
+    let lease = Uuid::new_v4();
+    sqlx::query(
+        "UPDATE public.lab_operations SET status='running',lease_token=$2,
+                 lease_expires_at=clock_timestamp()+interval '1 minute' WHERE id=$1",
+    )
+    .bind(restricted)
+    .bind(lease)
+    .execute(&mut *tx)
+    .await?;
+    assert!(!renew(&mut tx, restricted, Uuid::new_v4()).await?);
+    assert!(renew(&mut tx, restricted, lease).await?);
+    let extended: bool = sqlx::query_scalar(
+        "SELECT lease_expires_at>clock_timestamp()+interval '20 minutes'
+         FROM public.lab_operations WHERE id=$1",
+    )
+    .bind(restricted)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert!(extended);
+    sqlx::query("UPDATE public.lab_operations SET status='cancelling' WHERE id=$1")
+        .bind(restricted)
+        .execute(&mut *tx)
+        .await?;
+    assert!(!renew(&mut tx, restricted, lease).await?);
     let future = Utc::now() + chrono::TimeDelta::minutes(5);
     for (checkpoint, expected) in [
         (json!({"execution":"started","deadline":future}), "running"),
+        (json!({"execution":"started"}), "unknown"),
         (
             json!({"execution":"started","deadline":"2000-01-01T00:00:00+00:00"}),
             "unknown",

@@ -16,22 +16,19 @@ impl Message {
     pub(super) fn extract(&self) -> Option<Value> {
         let written = clean(&self.text);
         let files = self.files.as_array()?;
-        let limit = if files.is_empty() { 8000 } else { 4000 };
         let mut sections = Vec::new();
         let mut evidence = Vec::new();
-        let mut remaining = 8000;
         if !written.is_empty() {
-            let text = clip(&written, limit);
-            remaining -= text.chars().count();
+            let text = written;
             evidence.push(json!({"ref":format!("{}:written",self.id),"kind":"written",
                 "message_id":self.id,"uri":null,"text":text,"locator":null,
-                "coverage":{"complete":written.chars().count()<=limit},
+                "coverage":{"complete":true},
                 "version":{"text_sha256":hex::encode(Sha256::digest(self.text.as_bytes()))}}));
             sections.push(text);
         }
         let scheme = first(&self.context, &["service"]);
         let room = first(&self.context, &["room"]);
-        for file in files.iter().take(20) {
+        for file in files {
             if room.is_empty()
                 || !scheme.starts_with(|c: char| c.is_ascii_lowercase())
                 || !scheme
@@ -56,16 +53,15 @@ impl Message {
             } else {
                 String::new()
             };
-            let text = clip(&transcript, remaining);
-            let acquired = !transcript.is_empty();
+            let text = transcript;
+            let acquired = !text.is_empty();
             evidence.push(json!({"ref":format!("{}:{id}",self.id),
                 "kind":if acquired{"transcription"}else{"attachment"},"message_id":self.id,
                 "uri":uri,"text":text,"locator":null,
                 "coverage":{"status":if acquired{"acquired"}else{"not_analyzed"},
-                   "complete":acquired && transcript.chars().count()<=remaining},
+                   "complete":acquired},
                 "version":{"attestation":"unknown","text_sha256":hex::encode(Sha256::digest(raw.as_bytes()))}}));
             if acquired {
-                remaining -= text.chars().count();
                 sections.push(format!(
                     "[Audio transcript: {}]\n{text}",
                     file["name"].as_str().unwrap_or_default()
@@ -97,7 +93,7 @@ impl Message {
         }
         Some(
             json!({"speaker_kind":if self.ai {"AI"} else {"human"},"speaker_name":name,
-            "occurred_at":timestamp(self.created_at),"text":clip(&sections.join("\n\n"),8000),
+            "occurred_at":timestamp(self.created_at),"text":sections.join("\n\n"),
             "evidence":evidence}),
         )
     }
@@ -119,7 +115,6 @@ pub(super) async fn context(tx: &mut Tx, id: Uuid, agent: i32) -> Result<Value, 
             }
         }
     }
-    history.drain(..history.len().saturating_sub(5));
     let uris: Vec<_> = current
         .iter()
         .flat_map(|m| m["evidence"].as_array().into_iter().flatten())
@@ -128,16 +123,26 @@ pub(super) async fn context(tx: &mut Tx, id: Uuid, agent: i32) -> Result<Value, 
     if !uris.is_empty() {
         // An acquired analysis is separate evidence. Never claim an exact
         // capture when its provider version cannot be checked here.
-        let analyzed:bool = sqlx::query_scalar(
+        let analyzed: Vec<String> = sqlx::query_scalar(
             "WITH RECURSIVE tree AS (
                SELECT work_id AS id FROM conversation_work_links WHERE round_id=$1
                UNION SELECT w.id FROM work w JOIN tree t ON w.parent_id=t.id OR w.source_work_id=t.id
                WHERE w.deleted_at IS NULL)
-             SELECT EXISTS(SELECT FROM llm_document_analyses a JOIN tree t ON t.id=a.work_id
-                WHERE a.agent_id=$2 AND a.status='success' AND a.input->>'uri'=ANY($3))")
-            .bind(id).bind(agent).bind(&uris).fetch_one(&mut **tx).await?;
-        if analyzed {
-            return Err(invalid());
+             SELECT DISTINCT a.input->>'uri' FROM llm_document_analyses a JOIN tree t ON t.id=a.work_id
+                WHERE a.agent_id=$2 AND a.status='success' AND a.input->>'uri'=ANY($3)")
+            .bind(id).bind(agent).bind(&uris).fetch_all(&mut **tx).await?;
+        if !analyzed.is_empty() {
+            for message in &mut current {
+                for item in message["evidence"].as_array_mut().into_iter().flatten() {
+                    if item["uri"]
+                        .as_str()
+                        .is_some_and(|uri| analyzed.iter().any(|a| a == uri))
+                    {
+                        item["coverage"]["document_analysis"] = json!("version_unverified");
+                        item["coverage"]["complete"] = json!(false);
+                    }
+                }
+            }
         }
     }
     Ok(

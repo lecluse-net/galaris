@@ -126,9 +126,9 @@ async fn postgres_agent_management_http_separates_owner_dialogue_and_live_role_s
     assert_eq!(client.get(&base).send().await?.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(read("", &other_token).send().await?.status(), StatusCode::FORBIDDEN);
     assert_eq!(read(&format!("/{peer}"), &other_token).send().await?.status(), StatusCode::FORBIDDEN);
-    assert_eq!(read("?limit=501", &owner_token).send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(read("?limit=0", &owner_token).send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(read("?skip=-1", &owner_token).send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(ids(&payload(read("?limit=500", &owner_token)).await?), [peer, own_first, own]);
+    assert_eq!(ids(&payload(read("?limit=501", &owner_token)).await?), [peer, own_first, own]);
     let first = payload(read("?limit=1", &owner_token)).await?;
     assert_eq!(ids(&first), [peer]);
     assert_eq!(ids(&payload(read("?skip=1&limit=1", &owner_token)).await?), [own_first]);

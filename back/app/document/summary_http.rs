@@ -30,7 +30,7 @@ use super::{
     summary_source::{canonical_data, collapse, editorial_text},
 };
 
-mod manual;
+pub(super) mod manual;
 #[cfg(test)]
 mod tests;
 
@@ -224,7 +224,11 @@ async fn project_source(
 ) -> Result<(String, String), ApiError> {
     // A disabled file format may still have a readable synthesis. Never try to
     // interpret its binary source as UTF-8 or reconstruct it from search_text.
-    if !matches!(observed.document_format.as_str(), "text" | "data" | "mindmap") {
+    if !matches!(
+        observed.document_format.as_str(),
+        "text" | "data" | "mindmap"
+    ) && !(observed.file_id.is_none() && observed.media_type.starts_with("text/"))
+    {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!("Document format unavailable: {}", observed.document_format),
@@ -244,7 +248,7 @@ async fn project_source(
     let raw =
         std::str::from_utf8(&bytes).map_err(|_| invalid("The document source is not UTF-8"))?;
     let projected = match observed.document_format.as_str() {
-        "text" => {
+        "text" if observed.media_type == "text/html" => {
             let visible = editorial_text(raw).map_err(invalid)?;
             (
                 collapse(&visible),
@@ -260,10 +264,10 @@ async fn project_source(
             let visible = super::mindmap_summary::extract(raw).map_err(invalid)?;
             (collapse(&visible), visible)
         }
-        _ => unreachable!("checked native format before reading bytes"),
+        _ => (collapse(raw), raw.to_owned()),
     };
     let (baseline, source) = projected;
-    Ok((baseline, source.chars().take(2_000_000).collect()))
+    Ok((baseline, source))
 }
 
 async fn publish(

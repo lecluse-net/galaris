@@ -70,7 +70,7 @@ async fn visible(db: &mut PgConnection, id: Uuid) -> Result<bool, sqlx::Error> {
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
-async fn postgres_dream_process_projection_is_private_sanitized_bounded_and_archivable()
+async fn postgres_dream_process_projection_keeps_private_sanitized_history_until_archived()
 -> Result<(), Box<dyn std::error::Error>> {
     let env = Settings::from_env()?;
     assert_eq!(env.app_env, "test");
@@ -143,15 +143,16 @@ async fn postgres_dream_process_projection_is_private_sanitized_bounded_and_arch
         assert_eq!(linked, launcher == owner);
     }
 
-    // The failed run finishes later than all successes. It must not consume
-    // a slot, and eviction for the owner must not touch the other launcher.
-    let mut recent = Vec::new();
+    // Keep all 21 successful results, with no eviction of the first launch.
+    // The more recent failure stays excluded and each owner remains isolated.
+    let mut recent = vec![first];
     for sequence in 1..=20 {
         let id = run(&mut tx, process, owner, sequence, "success").await?;
         assert_eq!(project_process(&mut tx, "run", &id.to_string()).await?, 1);
         recent.push(id);
     }
     recent.sort_unstable();
+    assert!(!live_runs(&mut tx, owner).await?.contains(&failed));
     assert_eq!(live_runs(&mut tx, owner).await?, recent);
     assert_eq!(live_runs(&mut tx, peer).await?, vec![separate]);
 
@@ -189,6 +190,7 @@ async fn postgres_dream_process_projection_is_private_sanitized_bounded_and_arch
         0
     );
     assert!(live_runs(&mut tx, peer).await?.is_empty());
+    assert_eq!(live_runs(&mut tx, owner).await?, recent);
     sqlx::query("UPDATE public.process_definitions SET deleted_at=now() WHERE id=$1")
         .bind(process)
         .execute(&mut *tx)

@@ -44,8 +44,8 @@ pub(crate) fn schema(tool: Tool) -> Value {
         Tool::List => json!({
             "type": "object", "additionalProperties": false,
             "properties": {
-                "query": {"type": "string", "maxLength": 500, "default": ""},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
+                "query": {"type": "string", "default": ""},
+                "limit": {"type": "integer", "minimum": 1, "default": 50},
                 "offset": {"type": "integer", "minimum": 0, "default": 0},
                 "owner_agent_id": {
                     "anyOf": [{"type": "integer", "exclusiveMinimum": 0}, {"type": "null"}],
@@ -65,7 +65,7 @@ pub(crate) fn schema(tool: Tool) -> Value {
     if matches!(tool, Tool::Update) {
         schema["properties"]["expected_revision"] = json!({"type":"integer","minimum":1,
             "description":"Required for a shared native address book. Copy revision from contact_get. For CardDAV use etag instead."});
-        schema["properties"]["email"] = json!({"type":["string","null"],"maxLength":320,
+        schema["properties"]["email"] = json!({"type":["string","null"],
             "description":"Shared native address books only. Omit to keep the current value."});
     }
     schema["properties"]["service_code"] = json!({"type":"string","description":"Exact service code for a CardDAV connection. Supply address_book_connection_id and the provider locator as contact_id."});
@@ -108,32 +108,32 @@ pub(crate) fn schema(tool: Tool) -> Value {
 }
 
 fn write_schema(tool: Tool) -> Value {
-    let optional = |max| json!({"type":"string","maxLength":max,"default":""});
+    let optional = || json!({"type":"string","default":""});
     let coordinates = json!({
         "type":"object","additionalProperties":false,
         "properties":{
-            "phone_numbers":{"type":"array","maxItems":50,"items":{
+            "phone_numbers":{"type":"array","items":{
                 "type":"object","additionalProperties":false,"required":["number"],
-                "properties":{"number":{"type":"string","minLength":3,"maxLength":80},
-                    "label":optional(80),"country":optional(100)}
+                "properties":{"number":{"type":"string","minLength":1},
+                    "label":optional(),"country":optional()}
             }},
-            "postal_addresses":{"type":"array","maxItems":50,"items":{
+            "postal_addresses":{"type":"array","items":{
                 "type":"object","additionalProperties":false,
-                "properties":{"label":optional(80),"street":optional(1000),"postal_code":optional(50),
-                    "city":optional(200),"region":optional(200),"country":optional(100)}
+                "properties":{"label":optional(),"street":optional(),"postal_code":optional(),
+                    "city":optional(),"region":optional(),"country":optional()}
             }}
         }
     });
     let mut schema = json!({
         "type":"object","additionalProperties":false,"required":["display_name"],
         "properties":{
-            "display_name":{"type":"string","minLength":1,"maxLength":500},
+            "display_name":{"type":"string","minLength":1},
             "coordinates":{"anyOf":[coordinates,{"type":"null"}],"default":null}
         }
     });
     if matches!(tool, Tool::Create) {
         schema["properties"]["email"] =
-            json!({"anyOf":[{"type":"string","maxLength":320},{"type":"null"}],"default":null});
+            json!({"anyOf":[{"type":"string"},{"type":"null"}],"default":null});
         schema["properties"]["owner_agent_id"] = json!({"anyOf":[{"type":"integer","exclusiveMinimum":0},{"type":"null"}],"default":null});
     } else {
         schema["required"] = json!(["contact_id", "display_name"]);
@@ -164,9 +164,8 @@ impl Default for List {
 
 impl List {
     fn validate(&self) -> Result<(), ReadError> {
-        if self.query.chars().count() > 500
-            || self.query.contains('\0')
-            || !(1..=500).contains(&self.limit)
+        if self.query.contains('\0')
+            || self.limit < 1
             || self.offset < 0
             || self.owner_agent_id.is_some_and(|id| id < 1)
         {
@@ -359,11 +358,7 @@ impl Permit {
         if arguments
             .get("display_name")
             .and_then(Value::as_str)
-            .is_none_or(|name| name.is_empty() || name.chars().count() > 500)
-            || arguments
-                .get("email")
-                .and_then(Value::as_str)
-                .is_some_and(|email| email.chars().count() > 320)
+            .is_none_or(str::is_empty)
             || arguments.contains_key("split_identity_ids")
             || arguments.contains_key("expected_identity_ids")
         {

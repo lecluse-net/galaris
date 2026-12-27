@@ -91,7 +91,7 @@ async fn nvidia_wire_matches_chat_and_responses_controls_without_fallback() {
             assert_eq!(sent.headers["authorization"], "Bearer synthetic-key");
             let body = sent.body;
             assert_eq!(body["model"], MODEL);
-            assert_eq!(body["temperature"], 2.0);
+            assert_eq!(body["temperature"], 2.5);
             assert_eq!(body["top_p"], 0.6);
             assert_eq!(body["top_logprobs"], 2);
             for field in [

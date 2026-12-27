@@ -48,7 +48,7 @@ SELECT (SELECT count(*) FROM eligible),
            'requests', CASE WHEN $2 OR p.manages THEN coalesce((
                SELECT jsonb_agg(r) FROM (
                    SELECT id,period,amount::text,status FROM llm_credit_requests
-                   WHERE user_id=p.id ORDER BY created_at DESC,id LIMIT 25
+                   WHERE user_id=p.id ORDER BY created_at DESC,id
                ) r
            ), '[]'::jsonb) ELSE '[]'::jsonb END
        ) || CASE WHEN $2 THEN '{}'::jsonb ELSE jsonb_build_object(

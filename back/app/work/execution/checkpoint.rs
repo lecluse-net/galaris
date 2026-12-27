@@ -11,8 +11,6 @@ pub(crate) use recovery::{
     clear_wait, pending_input, recovery_proof, resume_markers, save_context, save_restored_tools,
 };
 
-pub(crate) const MAX_TRANSCRIPT_BYTES: usize = 4_000_000;
-
 /// Save one sealed chain for both native execution drivers. Only a driver
 /// with a replayable transcript supplies an additional recovery record.
 pub(crate) async fn save_tools(
@@ -25,9 +23,6 @@ pub(crate) async fn save_tools(
 ) -> Result<(), InferenceError> {
     let text = serde_json::to_string(&(claim.work_id, claim.attempt_id, claim.run_id, receipts))
         .map_err(|_| InferenceError::Storage)?;
-    if text.len() > MAX_TRANSCRIPT_BYTES {
-        return Err(InferenceError::BudgetExhausted);
-    }
     let effects = receipts.iter().map(|read| json!({
         "operation_id":read.call.operation_id,"turn_id":read.call.turn_id,
         "tool_name":read.call.tool_name,"rejected":read.rejected,
@@ -281,9 +276,6 @@ pub(crate) async fn save_wait(
     key: &Encryption,
 ) -> Result<(), InferenceError> {
     let text = serde_json::to_string(held).map_err(|_| InferenceError::Storage)?;
-    if text.len() > 4_000_000 {
-        return Err(InferenceError::BudgetExhausted);
-    }
     // Include the bounded review metadata in the immutable proof so a
     // substituted operation or target cannot pass checkpoint verification.
     let target = crate::app::mcp::native::conversation_approval::work_target(&held.call);

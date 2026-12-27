@@ -40,6 +40,10 @@ pub(in crate::app::messenger) fn routes(pool: PgPool) -> Router {
                         .execute(&pool).await.unwrap();
                     ("79",json!([{"id":79,"actorId":"viewer","message":"Historical","timestamp":79}]))
                 }
+                Some("1001")=>{
+                    assert_eq!(params["limit"],"200");
+                    ("500",Value::Array((501..=1001).map(|id|json!({"id":id,"messageType":"system"})).collect()))
+                }
                 Some("500")=>{
                     assert_eq!(params["limit"],"200");
                     ("300",Value::Array((301..=500).map(|id|json!({"id":id,"messageType":"system"})).collect()))
@@ -159,6 +163,9 @@ pub(in crate::app::messenger) async fn verify(
     );
     assert_eq!(older["history_has_more"], false);
     assert_eq!(get("page=2").await["provider_history"], false);
+    let generous = get("page_size=501&history_cursor=1001").await;
+    assert_eq!(generous["provider_history"], true, "{generous}");
+    assert_eq!(generous["history_next_cursor"], "500");
     let hidden = get("page_size=201&history_cursor=500").await;
     assert_eq!(hidden["history_next_cursor"], "299", "{hidden}");
     assert_eq!(hidden["items"], json!([]));

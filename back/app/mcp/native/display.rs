@@ -3,15 +3,12 @@ use super::*;
 use serde_json::json;
 
 pub(super) fn schema() -> Value {
-    json!({"type":"object","properties":{"document":{"type":"string","maxLength":4096}},
+    json!({"type":"object","properties":{"document":{"type":"string"}},
        "required":["document"],"additionalProperties":false})
 }
 
 fn identifier(input: &str) -> Option<Uuid> {
     let value = input.trim();
-    if value.len() > 4096 {
-        return None;
-    }
     if !value.starts_with('/') && !value.starts_with("https://") && !value.starts_with("http://") {
         return Uuid::parse_str(value.strip_prefix("document://").unwrap_or(value)).ok();
     }

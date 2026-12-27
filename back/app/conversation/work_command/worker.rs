@@ -23,7 +23,7 @@ use crate::{
 use super::{
     Tx,
     preparation::{
-        PREPARATION_WORKER, PURPOSE, REQUEST_LIMIT, WorkObjectiveSeal, authorize_source_in,
+        PREPARATION_WORKER, PURPOSE, WorkObjectiveSeal, authorize_source_in,
         decode_frozen, validate_candidate,
     },
     settle_prepared_in,
@@ -90,7 +90,7 @@ pub(crate) async fn authorize_call_in(
         seal.round.agent_id,
         request.origin,
         PURPOSE,
-        Some(REQUEST_LIMIT),
+        seal.round.request_limit,
     )
     .await
     .map_err(|error| match error {
@@ -181,6 +181,93 @@ pub(crate) async fn check_in_flight(
     })
 }
 
+/// Resume the same authorized objective, under a fresh physical attempt.
+/// The round ID and the original profile budget still cover all paid calls.
+pub(in crate::app::conversation) async fn resume_in(
+    db: &mut Tx<'_>,
+    store: &InferenceStore,
+    previous: Uuid,
+    role_id: Option<i32>,
+) -> Result<bool, InferenceError> {
+    let Some((mut frozen, mut authority, _, _)) = store
+        .terminal_in(db, previous)
+        .await
+        .map_err(super::super::execution::store_error)?
+    else {
+        return Ok(false);
+    };
+    let (mut seal, _) = decode_frozen(previous, &frozen, &authority)?;
+    if seal.role_id != role_id {
+        return Ok(false);
+    }
+    let target = lock_target_in(db, &seal, &authority).await?;
+    let round = &mut seal.round;
+    match embedded_limit::enforce(
+        db,
+        round.round_id,
+        round.agent_id,
+        round.origin(),
+        PURPOSE,
+        round.request_limit,
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(LimitError::InvalidClaim | LimitError::Exhausted) => return Ok(false),
+        Err(LimitError::Storage) => return Err(InferenceError::Storage),
+    }
+    let next = Uuid::new_v4();
+    let lease = Uuid::new_v4();
+    let number: Option<i32> = sqlx::query_scalar(
+        "UPDATE public.conversation_rounds r SET status='PREPARING',
+         attempt_count=attempt_count+1,lease_token=$2,lease_owner=$3,
+         lease_expires_at=clock_timestamp()+make_interval(secs=>$4),finished_at=NULL
+         WHERE id=$1 AND status='PAUSED' AND control_action IS NULL AND NOT effect_started
+           AND r.room_id=$5 AND r.lease_token IS NULL AND r.delivery_state='PENDING'
+           AND EXISTS(SELECT FROM public.conversation_round_attempts a WHERE a.id=$6
+             AND a.round_id=r.id AND a.attempt_number=r.attempt_count AND a.status='USER_PAUSED')
+         RETURNING attempt_count",
+    )
+    .bind(round.round_id)
+    .bind(lease)
+    .bind(PREPARATION_WORKER)
+    .bind(super::admission::LEASE_SECONDS)
+    .bind(target.room_id)
+    .bind(previous)
+    .fetch_optional(&mut **db)
+    .await
+    .map_err(storage)?;
+    let Some(number) = number else {
+        return Ok(false);
+    };
+    sqlx::query(
+        "INSERT INTO public.conversation_round_attempts
+         (id,round_id,attempt_number,worker_id,lease_token,status,inference_admission)
+         SELECT $2,round_id,$3,worker_id,$4,'CLAIMED',inference_admission
+         FROM public.conversation_round_attempts WHERE id=$1",
+    )
+    .bind(previous)
+    .bind(next)
+    .bind(number)
+    .bind(lease)
+    .execute(&mut **db)
+    .await
+    .map_err(storage)?;
+    round.attempt_id = next;
+    round.lease_token = lease;
+    authority.source_id = Some(format!("round:{}:attempt:{next}", round.round_id));
+    authority.origin_claim = Some(json!(seal));
+    authorize_source_in(db, &target, &seal, &authority, None).await?;
+    // The verified payload is reusable. Its storage pointer belongs only
+    // to the previous attempt. Submission writes a fresh immutable payload.
+    frozen
+        .as_object_mut()
+        .ok_or(InferenceError::Storage)?
+        .remove("run_file");
+    super::super::execution::submit_profile(db, store, next, &frozen, &authority, None).await?;
+    Ok(true)
+}
+
 pub(crate) async fn project_terminal_in(
     db: &mut Tx<'_>,
     store: &InferenceStore,
@@ -191,6 +278,33 @@ pub(crate) async fn project_terminal_in(
     encryption: Option<&Encryption>,
 ) -> Result<(), InferenceError> {
     let (seal, _) = decode_frozen(inference_id, frozen, authority)?;
+    let control_room: Option<Uuid> = sqlx::query_scalar(
+        "SELECT room_id FROM public.conversation_rounds WHERE id=$1 AND lease_token=$2
+         AND control_action IN ('pause','stop')",
+    )
+    .bind(seal.round.round_id)
+    .bind(seal.round.lease_token)
+    .fetch_optional(&mut **db)
+    .await
+    .map_err(storage)?;
+    if let Some(room) = control_room
+        && super::super::round_control::lock_control_room(db, room, seal.round.round_id).await?
+        && let Some((_, _, _, result)) = store
+            .terminal_in(db, inference_id)
+            .await
+            .map_err(super::super::execution::store_error)?
+        && super::super::round_control::finish_requested_control(
+            db,
+            store,
+            room,
+            &seal.round,
+            authority,
+            &result,
+        )
+        .await?
+    {
+        return Ok(());
+    }
     if success {
         let settled = match lock_target_in(db, &seal, authority).await {
             Ok(target) => settle_prepared_in(db, store, &target, inference_id, encryption)
@@ -261,7 +375,7 @@ async fn finish_without_work_in(
              last_error=CASE WHEN r.control_action='stop' THEN NULL ELSE 'The Work could not be prepared.' END,
              control_action=NULL,lease_token=NULL,lease_owner=NULL,lease_expires_at=NULL
          WHERE r.id=$1 AND r.room_id=$2 AND r.lease_token=$3 AND r.lease_owner=$4
-           AND r.status='RUNNING' AND NOT r.effect_started AND r.delivery_state='PENDING'
+           AND r.status IN ('PREPARING','RUNNING') AND NOT r.effect_started AND r.delivery_state='PENDING'
            AND EXISTS (SELECT FROM public.conversation_round_attempts a
                        WHERE a.round_id=r.id AND a.id=$5 AND a.worker_id=$4 AND a.lease_token=$3
                          AND a.status='CLAIMED' AND a.finished_at IS NULL AND a.attempt_number=r.attempt_count)

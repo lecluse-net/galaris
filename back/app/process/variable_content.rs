@@ -96,7 +96,7 @@ async fn read<const CONTENT: bool>(
 ) -> Result<Response, ApiError> {
     let Path(run) = path.map_err(|_| invalid())?;
     let Query(filters) = query.map_err(|_| invalid())?;
-    if filters.name.chars().count() > 1024 || filters.name.contains('\0') {
+    if filters.name.contains('\0') {
         return Err(invalid());
     }
     let preview = if CONTENT {
@@ -161,7 +161,7 @@ async fn thumbnail(
 ) -> Result<Response, ApiError> {
     let Path(run) = path.map_err(|_| invalid())?;
     let Query(filters) = query.map_err(|_| invalid())?;
-    if filters.name.chars().count() > 1024 || filters.name.contains('\0') {
+    if filters.name.contains('\0') {
         return Err(invalid());
     }
     let selected = std::sync::OnceLock::new();

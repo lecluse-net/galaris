@@ -22,7 +22,6 @@ mod tests;
 pub(crate) use reference::{ReferenceQuestion, reference_question};
 
 const WINDOW: usize = 16;
-const MAX_CANDIDATES: usize = 500;
 const KINDS: [&[&str]; 3] = [
     &["facture", "factures", "invoice", "invoices"],
     &["devis", "quotation", "quotations", "quote", "quotes"],
@@ -220,12 +219,9 @@ pub(crate) fn rank(input: &Value, memory: Vec<Value>, indexed: Vec<Value>) -> Ve
         period,
         prefer_contact: !personal_subject(&fold(text)),
     };
-    let limit = input["limit"]
-        .as_u64()
-        .unwrap_or(MAX_CANDIDATES as u64)
-        .min(MAX_CANDIDATES as u64) as usize;
-    let mut memory = memory.into_iter().take(MAX_CANDIDATES);
-    let mut indexed = indexed.into_iter().take(MAX_CANDIDATES);
+    let limit = input["limit"].as_u64().map_or(usize::MAX, |n| n as usize);
+    let mut memory = memory.into_iter();
+    let mut indexed = indexed.into_iter();
     let mut seen = HashSet::new();
     let mut ranked = Vec::new();
     // Complete windows preserve the prefix when the caller expands its search.

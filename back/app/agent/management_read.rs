@@ -118,7 +118,7 @@ async fn list(
     let mut db = snapshot(&state.pool).await?;
     let global = require_read(&mut db, &actor, &headers).await?;
     let Query(page) = query.map_err(|_| invalid_query(&headers))?;
-    if page.skip < 0 || !(1..=500).contains(&page.limit) {
+    if page.skip < 0 || page.limit < 1 {
         return Err(invalid_query(&headers));
     }
     let rows = profiles(&mut db, actor.user.id, global, Profiles::Page(page)).await?;

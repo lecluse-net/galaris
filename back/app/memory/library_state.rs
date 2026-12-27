@@ -58,7 +58,7 @@ async fn duplicate_preview(
         .ok()
         .filter(|query| {
             query.agent_id.is_none_or(|agent| agent > 0)
-                && (1..=500).contains(&query.limit.unwrap_or(100))
+                && query.limit.unwrap_or(100) > 0
         })
         .ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid duplicate filter."))?;
     let mut db = state.pool.begin().await?;
@@ -88,7 +88,7 @@ async fn retention_preview(
     let days = query
         .ok()
         .map(|query| query.days.unwrap_or(365))
-        .filter(|days| (0..=36_500).contains(days))
+        .filter(|days| *days >= 0)
         .ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid retention days."))?;
     let report = super::forgetting::retention_preview(&mut db, days).await?;
     db.commit().await?;
@@ -202,7 +202,7 @@ async fn findings(
     let status = query.finding_status.as_deref().unwrap_or("pending");
     let limit = query.limit.unwrap_or(500);
     if query.agent_id <= 0
-        || !(1..=500).contains(&limit)
+        || limit <= 0
         || !matches!(status, "pending" | "applied" | "dismissed" | "obsolete" | "error")
     {
         return Err(invalid());

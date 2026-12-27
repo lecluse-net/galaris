@@ -65,6 +65,18 @@ impl Drop for Sources {
 }
 
 #[test]
+fn large_documentation_remains_readable_past_file_and_page_limits() {
+    let sources = Sources::new();
+    let content = format!("# Large guide\n{}\nFinish", "a".repeat(4 * 1024 * 1024));
+    let path = "docs/en/large.md";
+    sources.write(path, &content);
+    let corpus = load_root(&sources.0, "synthetic-version".to_owned()).unwrap();
+    let read = read_page(&corpus, path, 0, content.len()).unwrap();
+    assert_eq!(read.content, content);
+    assert_eq!(read.next_offset, None);
+}
+
+#[test]
 fn manifest_confines_sources_and_preserves_character_offsets_and_heading_identity() {
     let sources = Sources::new();
     let content = "# Équipe\r\n\r\n## **Petite** station `x`\r\n🪐 Une station.\r\n\r\n```sh\r\n# Ignorer ce commentaire\r\n```\r\n\r\nOrbite\r\n------\r\nDernières notes.\r\n";
@@ -413,7 +425,7 @@ async fn postgres_documentation_search_rebuild_and_reopen_translated_source()
     );
 
     let key = "a".repeat(64);
-    let count = index_embeddings(&corpus, &key, 200, &mut db, |texts| async move {
+    let count = index_embeddings(&corpus, &key, 201, &mut db, |texts| async move {
         Ok(texts
             .iter()
             .map(|text| {

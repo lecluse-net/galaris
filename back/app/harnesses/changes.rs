@@ -75,10 +75,11 @@ pub(super) async fn select(
     require_idle(db, agent).await?;
     let (driver, target) = match choice {
         Choice::Embedded { driver_code } => {
+            let driver_code = driver_code.trim().to_ascii_lowercase();
             if !matches!(driver_code.as_str(), "internal" | "claude_embedded") {
                 return Err(Error::InvalidDriver);
             }
-            ("internal".to_owned(), None)
+            (driver_code, None)
         }
         Choice::Endpoint { harness_id } => {
             let (enabled, revision) = endpoint.ok_or(Error::HarnessMissing)?;

@@ -44,7 +44,7 @@ use super::{
         admit_direct_model, admit_model, admit_native_codex_model, admit_native_codex_retry, admit_work_model,
         openai_chat_model, openai_responses_model,
     },
-    rig::{MAX_RIG_IMAGE_BYTES, PhysicalRigCall, RigMedia},
+    rig::{PhysicalRigCall, RigMedia},
     store::{
         CallAccounting, CallAdmission, Claim, ExecutionControl, InferenceStore,
         NativeCodexFollowup, OutputRetryDecision, OutputRetryTicket, PendingInference, StoreError,
@@ -58,7 +58,7 @@ pub(crate) use arbitration::capacity_wakeup;
 mod tools;
 pub(super) use tools::process::{authorize_reply_decision, owns_reply_decision};
 pub(crate) use tools::embedded::execute as execute_work_tool;
-pub(crate) use tools::summary::memory_summary_request;
+pub(crate) use tools::summary::{matches_memory_summary_input, memory_summary_request};
 use crate::app::memory::acquisition::extraction as memory_capture;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -103,6 +103,7 @@ enum NextCall {
     Tools(Uuid, Box<tools::Chain>),
     RecoverWork(Uuid),
     RestoreInterrupted(Uuid),
+    Restored(Box<tools::Chain>),
     Chat(Uuid),
     Profile(Uuid, Option<Box<tools::Chain>>),
     ConnectionFallback,
@@ -353,6 +354,66 @@ fn background_waiters_leave_capacity_for_a_conversation() {
     assert!(!can_schedule(saturated.chain(children),child));
 }
 
+/// Every proposal in a physical turn is billed together, even when some
+/// need to release their database transaction before the next can start.
+async fn commit_progress(
+    store: &InferenceStore,
+    pool: &PgPool,
+    claim: &Claim,
+    mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    progress: tools::Progress,
+) -> Result<PhysicalOutcome, StoreError> {
+    use tools::Progress;
+    let outcome = match progress {
+        Progress::Desktop(pending) => PhysicalOutcome::Desktop(pending),
+        #[cfg(target_os = "linux")]
+        Progress::Screenshot(pending) => PhysicalOutcome::Screenshot(pending),
+        Progress::Process(pending) => PhysicalOutcome::Process(pending),
+        #[cfg(target_os = "linux")]
+        Progress::Media(pending) => PhysicalOutcome::Media(pending),
+        Progress::Deferred(pending) => PhysicalOutcome::Deferred(pending),
+        Progress::Probe(pending) => PhysicalOutcome::Probe(pending),
+        Progress::Mail(pending) => PhysicalOutcome::Mail(pending),
+        Progress::Summary(pending) => PhysicalOutcome::Summary(pending),
+        Progress::Children(child) => {
+            store.park_children_in(&mut tx, &claim.lease, child).await?;
+            PhysicalOutcome::Settled
+        }
+        Progress::Input(input) => {
+            store.park_input_in(&mut tx, &claim.lease, input).await?;
+            PhysicalOutcome::Settled
+        }
+        Progress::Waiting(request) => {
+            store.park_tool_in(&mut tx, &claim.lease, request).await?;
+            PhysicalOutcome::Settled
+        }
+        Progress::ServiceSkill(chain, pending) => {
+            let pool = pool.clone();
+            tokio::spawn(async move { pending.commit(tx, &pool).await })
+                .await
+                .map_err(|_| StoreError::Conflict("Interrupted Service skill commit"))?
+                .map_err(|e| StoreError::Admission(AdmissionError::Inference(e)))?;
+            return Ok(PhysicalOutcome::Tools(Box::new(chain)));
+        }
+        #[cfg(target_os = "linux")]
+        Progress::File(chain, pending) => {
+            tokio::spawn(async move {
+                pending
+                    .publish()
+                    .await
+                    .map_err(|e| StoreError::Admission(AdmissionError::Inference(e)))?;
+                tx.commit().await.map_err(StoreError::from)
+            })
+            .await
+            .map_err(|_| StoreError::Conflict("Interrupted Chat file commit"))??;
+            return Ok(PhysicalOutcome::Tools(Box::new(chain)));
+        }
+        Progress::Continue(chain) => PhysicalOutcome::Tools(Box::new(chain)),
+    };
+    tx.commit().await?;
+    Ok(outcome)
+}
+
 pub(crate) async fn execute(
     id: Uuid,
     store: &InferenceStore,
@@ -412,6 +473,7 @@ pub(crate) async fn execute(
         Err(error)=>return end_without_call(store,pool,encryption,&claim,&request,error,false).await,
     };
     let mut use_perplexity_chat = false;
+    let mut restoring_batch = false;
     if let Some(NextCall::Tools(turn, _)) = &next_call
         && let Some(fallback) = &claim.authority.profile_fallback
         && store.tool_turn_used_fallback(&claim.lease, *turn, fallback.llm_id).await?
@@ -422,6 +484,51 @@ pub(crate) async fn execute(
         next_call.get_or_insert(NextCall::ConnectionFallback);
     }
     loop {
+        // A replacement attempt must finish the unstarted proposals before
+        // opening its first physical call. The earlier attempt paid for them.
+        if restoring_batch && matches!(&next_call, Some(NextCall::Tools(_, chain)) if !chain.more())
+        {
+            if let Some(NextCall::Tools(_, chain)) = next_call.take() {
+                next_call = Some(NextCall::Restored(chain));
+            }
+            restoring_batch = false;
+        }
+        let (call_id, outcome) = if let Some(NextCall::Tools(id, chain)) = &next_call
+            && chain.more()
+        {
+            let source = original_source_request(&claim, &request)
+                .map_err(|e| StoreError::Admission(AdmissionError::Inference(e)))?;
+            let mut tx = pool.begin().await?;
+            let progress = Box::pin(chain.continue_turn(
+                store,
+                &mut tx,
+                &claim,
+                *id,
+                source.as_ref().unwrap_or(&request),
+                encryption,
+                shutdown,
+            ))
+            .await;
+            match progress {
+                Ok(progress) => (
+                    *id,
+                    Box::pin(commit_progress(store, pool, &claim, tx, progress)).await?,
+                ),
+                Err(error) => {
+                    tx.rollback().await?;
+                    return end_without_call(
+                        store,
+                        pool,
+                        encryption,
+                        &claim,
+                        &request,
+                        error,
+                        shutdown.is_cancelled(),
+                    )
+                    .await;
+                }
+            }
+        } else {
         if matches!(next_call, Some(NextCall::Codex(..))) {
             let control = store.heartbeat(&claim.lease).await?;
             if control != ExecutionControl::Running || shutdown.is_cancelled() {
@@ -498,7 +605,12 @@ pub(crate) async fn execute(
         ))
         .await;
         let (call_id, mut scope) = match admission {
-            Ok(Some(admission)) => admission,
+            Ok(Some(Admission::Call(id, scope))) => (id, *scope),
+            Ok(Some(Admission::Remainder(id, chain))) => {
+                restoring_batch = true;
+                next_call = Some(NextCall::Tools(id, chain));
+                continue;
+            }
             Ok(None) => return Ok(()),
             Err(StoreError::Admission(AdmissionError::Inference(
                 InferenceError::ConnectionDenied,
@@ -550,6 +662,8 @@ pub(crate) async fn execute(
             shutdown,
         ))
         .await?;
+        (call_id, outcome)
+        };
         // Deferred tools are authorized against the original source and model
         // binding even when a secondary provider generated the proposal.
         let original = original_source_request(&claim, &request)
@@ -640,7 +754,6 @@ async fn prepare_conversation_image(
 ) -> Result<Option<RigMedia>, InferenceError> {
     if let Some(sealed)=&claim.authority.sealed_proxy_image {
         if !matches!(external_protocol(claim,request), Some(ExternalProtocol::Chat | ExternalProtocol::Responses))
-            || !matches!(request.output,Output::Text)
         {
             return Err(InferenceError::Forbidden);
         }
@@ -667,7 +780,7 @@ async fn prepare_conversation_image(
         "The Chat file store is unavailable",
     ))?;
     check_origin(pool, encryption, claim, request).await?;
-    let max_bytes = conversation::image_input::input_budget(pool, MAX_RIG_IMAGE_BYTES).await?;
+    let max_bytes = conversation::image_input::input_budget(pool).await?;
     let mut db = pool.acquire().await.map_err(|_| InferenceError::Storage)?;
     let bytes = storage::read_immutable_image(&mut db, &root, image.binding.file_id, max_bytes)
         .await
@@ -828,6 +941,11 @@ fn apply_fallback(claim: &Claim, request: &mut InferenceRequest) -> Result<(), S
     Ok(())
 }
 
+enum Admission {
+    Call(Uuid, Box<CallScope>),
+    Remainder(Uuid, Box<tools::Chain>),
+}
+
 async fn wait_for_call(
     store: &InferenceStore,
     pool: &PgPool,
@@ -837,7 +955,7 @@ async fn wait_for_call(
     model: &AdmittedModel,
     next_call: Option<&NextCall>,
     shutdown: &CancellationToken,
-) -> Result<Option<(Uuid, CallScope)>, StoreError> {
+) -> Result<Option<Admission>, StoreError> {
     if external_protocol(claim, request) != Some(ExternalProtocol::Compact)
         && let Err(error) = model.driver.validate_request(request)
     {
@@ -872,10 +990,11 @@ async fn wait_for_call(
             None
         };
         match candidate {
-            Some(Ok((id, mut scope))) => {
+            Some(Ok(restored @ Admission::Remainder(..))) => return Ok(Some(restored)),
+            Some(Ok(Admission::Call(id, mut scope))) => {
                 ticket.admitted();
                 scope.provider_turn = Some(ticket);
-                return Ok(Some((id, scope)));
+                return Ok(Some(Admission::Call(id, scope)));
             }
             None => {}
             Some(Err(StoreError::Admission(AdmissionError::ProviderCapacity))) => ticket.defer(true),
@@ -974,7 +1093,7 @@ async fn admit_call(
     request: &InferenceRequest,
     model: &AdmittedModel,
     next_call: Option<&NextCall>,
-) -> Result<(Uuid, CallScope), StoreError> {
+) -> Result<Admission, StoreError> {
     let mut transaction = pool.begin().await?;
     let catalogue = if native_skills::applies(request) {
         // Agent changes acquire the catalogue fence before locking the agent.
@@ -1215,7 +1334,11 @@ async fn admit_call(
         (Some(_), Some(NextCall::Output(_))) => None,
         (Some(context), _) => {
             let previous = match next_call {
-                Some(NextCall::Tools(_, chain) | NextCall::Profile(_, Some(chain))) => Some(chain.as_ref()),
+                Some(
+                    NextCall::Tools(_, chain)
+                    | NextCall::Restored(chain)
+                    | NextCall::Profile(_, Some(chain)),
+                ) => Some(chain.as_ref()),
                 _ => None,
             };
             Box::pin(tools::Turn::admit(
@@ -1230,18 +1353,26 @@ async fn admit_call(
             .await
             .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?
         }
-        (_, Some(NextCall::Tools(..) | NextCall::Profile(_, Some(_)))) => {
+        (_, Some(NextCall::Tools(..) | NextCall::Restored(_) | NextCall::Profile(_, Some(_)))) => {
             return Err(StoreError::Admission(AdmissionError::Inference(
                 InferenceError::Forbidden,
             )));
         }
         _ => None,
     };
+    if matches!(next_call, Some(NextCall::RestoreInterrupted(_)))
+        && let Some((id, pending)) = scope.tools.as_ref().and_then(tools::Turn::remainder)
+    {
+        tools::verify_lease(&mut transaction, claim)
+            .await
+            .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
+        transaction.commit().await?;
+        return Ok(Admission::Remainder(id, pending));
+    }
     if claim.authority.conversation_image.is_some() || claim.authority.sealed_proxy_image.is_some() {
         let supported = sqlx::query_scalar::<_, bool>(
             "SELECT (NOT $2 OR input_file) AND (NOT $3 OR input_image)
-                AND ($4::bigint IS NULL OR (input_text AND
-                  (CASE WHEN context_length>0 THEN context_length ELSE 32000 END) >= $4))
+                AND ($4::bigint IS NULL OR input_text)
              FROM public.llms WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
         )
         .bind(request.llm_id)
@@ -1337,7 +1468,7 @@ async fn admit_call(
                 .start_output_retry_in(&mut transaction, &claim.lease, ticket, &admission)
                 .await?
         }
-        (false, None | Some(NextCall::RestoreInterrupted(_))) => {
+        (false, None | Some(NextCall::RestoreInterrupted(_) | NextCall::Restored(_))) => {
             store
                 .start_call_in(&mut transaction, &claim.lease, &admission)
                 .await?
@@ -1388,7 +1519,7 @@ async fn admit_call(
         }
     }
     transaction.commit().await?;
-    Ok((call_id, scope))
+    Ok(Admission::Call(call_id, Box::new(scope)))
 }
 
 async fn drive(
@@ -1763,90 +1894,11 @@ async fn drive(
                                     result.fail(InferenceError::Cancelled);
                                 } else {
                                     match Box::pin(turn.invoke(store,&mut tx,call_id,&result,claim.lease.inference_id,encryption)).await {
-                                        Ok(tools::Progress::Input(input))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            store.park_input_in(&mut tx,&claim.lease,input).await?;
-                                            tx.commit().await?;
-                                            return Ok(PhysicalOutcome::Settled);
-                                        }
-                                        Ok(tools::Progress::Desktop(pending))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            tx.commit().await?;
-                                            return Ok(PhysicalOutcome::Desktop(pending));
-                                        }
-                                        #[cfg(target_os="linux")]
-                                        Ok(tools::Progress::Screenshot(pending))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            tx.commit().await?;
-                                            return Ok(PhysicalOutcome::Screenshot(pending));
-                                        }
-                                        Ok(tools::Progress::Process(pending))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            tx.commit().await?;
-                                            return Ok(PhysicalOutcome::Process(pending));
-                                        }
-                                        #[cfg(target_os="linux")]
-                                        Ok(tools::Progress::Media(pending))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            tx.commit().await?;
-                                            return Ok(PhysicalOutcome::Media(pending));
-                                        }
-                                        Ok(tools::Progress::Deferred(pending))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            tx.commit().await?;
-                                            return Ok(PhysicalOutcome::Deferred(pending));
-                                        }
-                                        Ok(tools::Progress::Probe(pending))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            tx.commit().await?;
-                                            return Ok(PhysicalOutcome::Probe(pending));
-                                        }
-                                        Ok(tools::Progress::Mail(pending))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            tx.commit().await?;
-                                            return Ok(PhysicalOutcome::Mail(pending));
-                                        }
-                                        Ok(tools::Progress::Summary(pending))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            tx.commit().await?;
-                                            return Ok(PhysicalOutcome::Summary(pending));
-                                        }
-                                        Ok(tools::Progress::Children(child))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            store.park_children_in(&mut tx,&claim.lease,child).await?;
-                                            tx.commit().await?;
-                                            return Ok(PhysicalOutcome::Settled);
-                                        }
-                                        Ok(tools::Progress::Waiting(request_id))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            store.park_tool_in(&mut tx,&claim.lease,request_id).await?;
-                                            tx.commit().await?;
-                                            return Ok(PhysicalOutcome::Settled);
-                                        }
-                                        Ok(tools::Progress::ServiceSkill(chain,pending))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            let pool = pool.clone();
-                                            tokio::spawn(async move {
-                                                pending.commit(tx, &pool).await
-                                            }).await.map_err(|_|StoreError::Conflict("Interrupted Service skill commit"))?
-                                                .map_err(|e|StoreError::Admission(AdmissionError::Inference(e)))?;
-                                            return Ok(PhysicalOutcome::Tools(Box::new(chain)));
-                                        }
-                                        #[cfg(target_os="linux")]
-                                        Ok(tools::Progress::File(chain,pending))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            tokio::spawn(async move{
-                                                pending.publish().await.map_err(|e|StoreError::Admission(AdmissionError::Inference(e)))?;
-                                                tx.commit().await.map_err(StoreError::from)
-                                            }).await.map_err(|_|StoreError::Conflict("Interrupted Chat file commit"))??;
-                                            return Ok(PhysicalOutcome::Tools(Box::new(chain)));
-                                        }
-                                        Ok(tools::Progress::Continue(chain))=>{
-                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
-                                            tx.commit().await?;
-                                            return Ok(PhysicalOutcome::Tools(Box::new(chain)));
-                                        }
-                                        Err(error)=>{
+                                        Ok(progress) => {
+                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
+                            return Box::pin(commit_progress(store, pool, claim, tx, progress)).await;
+                        }
+                        Err(error)=>{
                                             tx.rollback().await?;
                                             tx=pool.begin().await?;
                                             result.fail(error);

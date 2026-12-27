@@ -124,11 +124,18 @@ async fn postgres_memory_graph_roots_http() -> Result<(), Box<dyn std::error::Er
             .status(),
         StatusCode::NOT_FOUND
     );
-    for invalid in [
-        json!({"agent_id":f.agent,"limit":501}),
+    for values in [
+        json!({"agent_id":f.agent,"limit":501,"edge_limit":10001}),
         json!({"agent_id":f.agent,"geometry_limit":4000}),
-        json!({"agent_id":f.agent,"geometry_3d":true,"geometry_limit":4001}),
-        json!({"agent_id":f.agent,"edge_limit":10001}),
+        json!({"agent_id":f.agent,"geometry_3d":true,"geometry_limit":4001,"query":"a".repeat(4001)}),
+        json!({"agent_id":f.agent,"include_saved_positions":true,"query":"z".repeat(2001)}),
+    ] {
+        read(values).await?;
+    }
+    for invalid in [
+        json!({"agent_id":f.agent,"limit":0}),
+        json!({"agent_id":f.agent,"edge_limit":0}),
+        json!({"agent_id":f.agent,"geometry_3d":true,"geometry_limit":0}),
         json!({"agent_id":f.agent,"order_by":"hierarchy","cursor":{"id":first,"activity_at":Utc::now()}}),
     ] {
         assert_eq!(

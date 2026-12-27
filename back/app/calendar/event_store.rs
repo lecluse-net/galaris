@@ -400,15 +400,18 @@ fn assemble(
     let mut root = ical::parse(&content).map_err(invalid)?;
     for value in exceptions {
         let value = decrypt(value, Some(key))?;
-        let exception = ical::parse(&value).map_err(invalid)?;
+        let mut exception = ical::parse(&value).map_err(invalid)?;
         root.children.extend(
-            exception.children.into_iter().filter(|part| part.name == "VEVENT"),
+            exception
+                .children
+                .drain(..)
+                .filter(|part| part.name == "VEVENT"),
         );
     }
     Ok(root)
 }
 
-// Calendar documents can reach 5 MiB. Keep only a small page of encrypted
+// Keep only a small page of encrypted
 // documents and decode one at a time, including its ordered exceptions.
 pub(super) const SERIES_PAGE: i64 = 16;
 const SERIES_FIELDS: &str =
@@ -483,11 +486,6 @@ pub(super) async fn save(
     let event = ical::occurrence(&root.children[main], zone).map_err(invalid)?;
     let recurring = ical::recurring(root, main);
     let content = root.encode();
-    if content.len() > ical::MAX_BYTES {
-        return Err(invalid(
-            "An individual calendar event resource exceeds 5 MiB",
-        ));
-    }
     let hash = ical::content_hash(root);
     let mut primary = root.clone();
     primary
@@ -534,7 +532,7 @@ pub(super) async fn save(
         for part in page.iter().filter(|c| c.name == "VEVENT") {
             let Some(prop) = part.get("RECURRENCE-ID") else { continue; };
             let recurrence = Temporal::from_property(prop, zone).map_err(invalid)?.key();
-            if event.uid != part.text("UID", 255) || !identities.insert(recurrence.clone()) {
+            if event.uid != part.text("UID") || !identities.insert(recurrence.clone()) {
                 return Err(invalid("Conflicting Calendar recurrence exception"));
             }
             primary.children.push(part.clone());
@@ -775,45 +773,69 @@ pub(super) async fn project(
     window: (DateTime<Utc>, DateTime<Utc>),
     schedule: bool,
 ) -> Result<(), ApiError> {
-    let (from, to) = window;
     let zone = feed.zone()?;
-    let occurrences = if event.recurring {
-        static EXPANSION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-        let permit = EXPANSION
-            .acquire()
-            .await
-            .map_err(|_| ApiError::internal())?;
-        // A series can live far outside the planning horizon. Check its
-        // initial expansion as well, so invalid rules cannot persist silently.
-        let root = root.clone();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            ical::expand(&root, zone, from, to)
-        })
-        .await
-        .map_err(|_| ApiError::internal())?
-        .map_err(invalid)?
+    let schedule_actions =
+        projection::Schedule::load(db, event, schedule && feed.actions_enabled).await?;
+    let windows = if event.recurring {
+        schedule_actions.windows(root, zone, window)?
     } else {
-        let main = ical::master(root).map_err(invalid)?;
-        vec![(
-            root.children[main].clone(),
-            ical::occurrence(&root.children[main], zone).map_err(invalid)?,
-        )]
+        vec![window]
     };
-    let wake = projection::write(
-        db, feed, event, key, &occurrences, schedule && feed.actions_enabled,
-    ).await?;
-    if event.recurring {
-        sqlx::query("INSERT INTO public.calendar_projection_windows(id,event_id,event_revision,start_at,end_at) VALUES($1,$2,$3,$4,$5)
-              ON CONFLICT(event_id,event_revision,start_at,end_at) DO UPDATE SET built_at=clock_timestamp()")
-            .bind(Uuid::new_v4()).bind(event.id).bind(event.revision).bind(from).bind(to).execute(&mut *db).await?;
+    let mut wake = false;
+    for (from, to) in windows {
+        if event.recurring {
+            static EXPANSION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+            let permit = EXPANSION
+                .acquire()
+                .await
+                .map_err(|_| ApiError::internal())?;
+            let root = root.clone();
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+            // Keep only the next database batch in flight. A dropped transaction
+            // disconnects the producer without acknowledging partial coverage.
+            let producer = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let mut batch = Vec::new();
+                ical::visit(&root, zone, from, to, |_, mut occurrence| {
+                    if sender.is_closed() {
+                        return false;
+                    }
+                    // The projection reads descriptions from the encrypted event.
+                    occurrence.description = String::new();
+                    batch.push(occurrence);
+                    batch.len() < projection::BATCH
+                        || sender.blocking_send(std::mem::take(&mut batch)).is_ok()
+                })?;
+                if !batch.is_empty() {
+                    let _ = sender.blocking_send(batch);
+                }
+                Ok::<_, &'static str>(())
+            });
+            while let Some(batch) = receiver.recv().await {
+                wake |= projection::write(db, feed, event, key, &batch, &schedule_actions).await?;
+            }
+            producer
+                .await
+                .map_err(|_| ApiError::internal())?
+                .map_err(invalid)?;
+        } else {
+            let main = ical::master(root).map_err(invalid)?;
+            let occurrence = ical::occurrence(&root.children[main], zone).map_err(invalid)?;
+            wake =
+                projection::write(db, feed, event, key, &[occurrence], &schedule_actions).await?;
+        }
+        if event.recurring {
+            sqlx::query("INSERT INTO public.calendar_projection_windows(id,event_id,event_revision,start_at,end_at) VALUES($1,$2,$3,$4,$5)
+                  ON CONFLICT(event_id,event_revision,start_at,end_at) DO UPDATE SET built_at=clock_timestamp()")
+                .bind(Uuid::new_v4()).bind(event.id).bind(event.revision).bind(from).bind(to).execute(&mut *db).await?;
+        }
     }
     if wake {
         super::dispatch::wake(db).await?;
     }
     if schedule {
         sqlx::query("UPDATE public.calendar_events SET has_actions=true,actions_planned_until=$2 WHERE id=$1")
-            .bind(event.id).bind(to).execute(db).await?;
+            .bind(event.id).bind(window.1).execute(db).await?;
     }
     Ok(())
 }

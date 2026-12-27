@@ -1,4 +1,4 @@
-//! Read a bounded informational agenda in the current internal owner's scope.
+//! Read the informational agenda in the current internal owner's scope.
 //! The caller rechecks both tool permissions and the visibility of previously returned sources.
 use super::{calendar_match, request::timezone_name, selection_with_catalogue};
 use crate::{
@@ -13,8 +13,6 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::LazyLock;
 use uuid::Uuid;
-
-const LIMIT: usize = 10_000;
 
 #[derive(sqlx::FromRow)]
 struct Source {
@@ -155,7 +153,7 @@ pub(crate) async fn agenda(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Result<(Vec<Value>, bool), sqlx::Error> {
-    if end <= start || end - start > TimeDelta::days(32) {
+    if end <= start {
         return Ok((vec![], false));
     }
     let zone = timezone_name().parse::<Tz>().unwrap_or(chrono_tz::UTC);
@@ -187,10 +185,7 @@ pub(crate) async fn agenda(
         }
     }
     let mut items = vec![];
-    while items.len() < LIMIT {
-        let Some(Reverse((lower, id, index, upper))) = queue.pop() else {
-            break;
-        };
+    while let Some(Reverse((lower, id, index, upper))) = queue.pop() {
         let row = &rows[index];
         let anchor = &row.temporal;
         let all_day = anchor["hour"].is_null() && anchor["minute"].is_null();
@@ -212,7 +207,7 @@ pub(crate) async fn agenda(
             tokio::task::yield_now().await;
         }
     }
-    Ok((items, rows.len() <= LIMIT && queue.is_empty()))
+    Ok((items, true))
 }
 
 mod http;

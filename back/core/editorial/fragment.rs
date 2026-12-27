@@ -24,10 +24,6 @@ pub(crate) use normalize::normalize_fragment;
 use attributes::{DOCUMENT_TAGS, TAGS, attributes};
 use lexer::{Token, Tokens, escape};
 
-const MAX_HTML_BYTES: usize = 2_000_000;
-const MAX_NODES: usize = 50_000;
-const MAX_DEPTH: usize = 64;
-const MAX_EQUATION_CHARS: usize = 10_000;
 const VOID: &[&str] = &["br", "hr", "img", "col", "input", "source", "wbr"];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -107,16 +103,18 @@ impl Fragment {
         Element(&self.0).elements()
     }
 
-    /// Text-only consumers must also inspect links nested inside blocks.
-    pub(crate) fn has_resource_markup(&self) -> bool {
-        fn references(element: Element<'_>) -> bool {
-            matches!(element.tag(), "a" | "img")
-                || element.attributes().iter().any(|(name, value)| {
-                    name.starts_with("data-resource-") || value.contains("://")
-                })
-                || element.elements().any(references)
-        }
-        self.elements().any(references)
+    /// Keep the destination of a link as inert text in the prompt.
+    pub(super) fn project_links(&mut self) {
+        self.0.visit_mut(|node| {
+            if node.tag == "a"
+                && let Some(href) = node
+                    .attributes
+                    .get("href")
+                    .filter(|value| !value.is_empty())
+            {
+                node.children.push(Child::Text(format!(" ({href})")));
+            }
+        });
     }
 
     pub(crate) fn visible_text(&self) -> Result<String, FragmentError> {
@@ -137,7 +135,11 @@ impl<'a> Element<'a> {
         &self.0.attributes
     }
 
-    pub(crate) fn elements(&self) -> impl Iterator<Item = Element<'a>> + use<'a> {
+    pub(crate) fn subtree(&self) -> impl Iterator<Item = Element<'a>> + use<'a> {
+        self.0.nodes().map(Element)
+    }
+
+    pub(crate) fn elements(&self) -> impl DoubleEndedIterator<Item = Element<'a>> + use<'a> {
         self.0.children.iter().filter_map(|child| match child {
             Child::Element(node) => Some(Element(node)),
             Child::Text(_) => None,
@@ -156,57 +158,111 @@ impl<'a> Element<'a> {
     }
 }
 
-impl Node {
-    fn collect_images(&self, images: &mut BTreeSet<String>) -> Result<(), FragmentError> {
-        if self.tag == "img"
-            && let Some(src) = self.attributes.get("src")
-        {
-            images.insert(src.clone());
-        }
-        for key in ["data-resource-image", "data-resource-card"] {
-            if let Some(source) = self.attributes.get(key) {
-                parse_fragment(source, Profile::Document, true)?
-                    .0
-                    .collect_images(images)?;
+// Traversal and destruction use heap-backed stacks. The size of an author's
+// nested document never determines the amount of Rust call stack required.
+impl Drop for Node {
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.children);
+        while let Some(child) = pending.pop() {
+            if let Child::Element(mut node) = child {
+                pending.append(&mut node.children);
             }
         }
-        for child in &self.children {
-            if let Child::Element(node) = child {
-                node.collect_images(images)?;
+    }
+}
+
+enum Event<'a> {
+    Start(&'a Node),
+    Text(&'a str, &'a str),
+    End(&'a Node),
+}
+
+impl Node {
+    fn events(&self) -> impl Iterator<Item = Event<'_>> {
+        let mut stack = vec![(self, self.children.iter())];
+        let mut first = true;
+        std::iter::from_fn(move || {
+            if std::mem::take(&mut first) {
+                return Some(Event::Start(self));
+            }
+            let (node, children) = stack.last_mut()?;
+            Some(match children.next() {
+                Some(Child::Element(child)) => {
+                    stack.push((child, child.children.iter()));
+                    Event::Start(child)
+                }
+                Some(Child::Text(text)) => Event::Text(text, &node.tag),
+                None => Event::End(stack.pop()?.0),
+            })
+        })
+    }
+
+    fn nodes(&self) -> impl Iterator<Item = &Node> {
+        self.events().filter_map(|event| match event {
+            Event::Start(node) => Some(node),
+            _ => None,
+        })
+    }
+
+    fn visit_mut(&mut self, mut visit: impl FnMut(&mut Node)) {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            visit(node);
+            pending.extend(
+                node.children
+                    .iter_mut()
+                    .rev()
+                    .filter_map(|child| match child {
+                        Child::Element(node) => Some(node),
+                        Child::Text(_) => None,
+                    }),
+            );
+        }
+    }
+
+    fn collect_images(&self, images: &mut BTreeSet<String>) -> Result<(), FragmentError> {
+        for node in self.nodes() {
+            if node.tag == "img"
+                && let Some(src) = node.attributes.get("src")
+            {
+                images.insert(src.clone());
+            }
+            // The attribute validator forbids recursive cards and images.
+            for key in ["data-resource-image", "data-resource-card"] {
+                if let Some(source) = node.attributes.get(key) {
+                    parse_fragment(source, Profile::Document)?
+                        .0
+                        .collect_images(images)?;
+                }
             }
         }
         Ok(())
     }
 
     fn serialize(&self, out: &mut String) {
-        if !self.tag.is_empty() {
-            out.push('<');
-            out.push_str(&self.tag);
-            for (name, value) in &self.attributes {
-                out.push(' ');
-                out.push_str(name);
-                out.push_str("=\"");
-                escape(value, out, true);
-                out.push('"');
-            }
-            out.push('>');
-        }
-        if VOID.contains(&self.tag.as_str()) {
-            return;
-        }
-        for child in &self.children {
-            match child {
-                Child::Element(node) => node.serialize(out),
-                Child::Text(text) if matches!(self.tag.as_str(), "script" | "style") => {
-                    out.push_str(text);
+        for event in self.events() {
+            match event {
+                Event::Start(node) if !node.tag.is_empty() => {
+                    out.push('<');
+                    out.push_str(&node.tag);
+                    for (name, value) in &node.attributes {
+                        out.push(' ');
+                        out.push_str(name);
+                        out.push_str("=\"");
+                        escape(value, out, true);
+                        out.push('"');
+                    }
+                    out.push('>');
                 }
-                Child::Text(text) => escape(text, out, false),
+                Event::Text(text, "script" | "style") => out.push_str(text),
+                Event::Text(text, _) => escape(text, out, false),
+                Event::End(node) if !node.tag.is_empty() && !VOID.contains(&node.tag.as_str()) => {
+                    out.push_str("</");
+                    out.push_str(&node.tag);
+                    out.push('>');
+                }
+                _ => {}
             }
-        }
-        if !self.tag.is_empty() {
-            out.push_str("</");
-            out.push_str(&self.tag);
-            out.push('>');
         }
     }
 }
@@ -224,22 +280,32 @@ fn canonical_tag(tag: &str) -> &str {
 pub(crate) fn parse_fragment(
     input: &str,
     profile: Profile,
-    limit_length: bool,
 ) -> Result<Fragment, FragmentError> {
-    if limit_length && profile == Profile::RichText && input.len() > MAX_HTML_BYTES {
-        return Err(FragmentError::new(
-            "Serialized HTML exceeds its byte limit.",
-        ));
-    }
+    parse(input, profile, false)
+}
+
+pub(super) fn parse_instruction(input: &str) -> Result<Fragment, FragmentError> {
+    parse(input, Profile::RichText, true)
+}
+
+fn parse(input: &str, profile: Profile, inert_images: bool) -> Result<Fragment, FragmentError> {
     let mut stack = vec![Node::default()];
-    let mut count = 0;
     for token in Tokens::new(input) {
         match token {
             Token::Start { tag, attrs, ended } => {
                 let tag = canonical_tag(&tag);
-                count += 1;
-                if count > MAX_NODES || stack.len() > MAX_DEPTH {
-                    return Err(FragmentError::new("Editorial structure exceeds its limit."));
+                if inert_images && tag == "img" {
+                    // This is a label, never a fetch. Drop every active attribute
+                    // before validating or serializing the surrounding RichText.
+                    let field = |key| {
+                        attrs
+                            .iter()
+                            .find(|(k, _)| k == key)
+                            .map_or("", |(_, value)| value.as_str())
+                    };
+                    let label = format!("![{}]({})", field("alt"), field("src"));
+                    stack.last_mut().unwrap().children.push(Child::Text(label));
+                    continue;
                 }
                 match profile {
                     Profile::Document if TAGS.contains(&tag) || DOCUMENT_TAGS.contains(&tag) => {}
@@ -277,23 +343,15 @@ pub(crate) fn parse_fragment(
                     ));
                 }
                 let node = stack.pop().unwrap();
-                if node.attributes.contains_key("data-math") {
-                    let mut count = 0;
-                    for child in &node.children {
-                        match child {
-                            Child::Element(_) => {
-                                return Err(FragmentError::new(
-                                    "An equation must contain only LaTeX text.",
-                                ));
-                            }
-                            Child::Text(text) => count += text.chars().count(),
-                        }
-                    }
-                    if count > MAX_EQUATION_CHARS {
-                        return Err(FragmentError::new(
-                            "An equation exceeds its character limit.",
-                        ));
-                    }
+                if node.attributes.contains_key("data-math")
+                    && node
+                        .children
+                        .iter()
+                        .any(|child| matches!(child, Child::Element(_)))
+                {
+                    return Err(FragmentError::new(
+                        "An equation must contain only LaTeX text.",
+                    ));
                 }
                 stack
                     .last_mut()

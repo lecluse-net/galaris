@@ -15,8 +15,6 @@ static ORIGIN: LazyLock<Option<Url>> = LazyLock::new(|| {
     Url::parse(&url.origin().ascii_serialization()).ok()
 });
 
-// The file browser accepts up to 4096 characters, possibly percent-encoded.
-const MAX_URL_BYTES: usize = 16 * 1024;
 const DELIMITERS: &str = "<>\"'`()[]{}|*«»“”’";
 
 pub(super) fn recognize(input: &str, previous: Option<char>, complete: bool) -> Option<Edit> {
@@ -48,14 +46,10 @@ pub(super) fn recognize(input: &str, previous: Option<char>, complete: bool) -> 
     if input.len() < prefix.len() {
         return (!complete).then_some(Edit::Pending);
     }
-    let limit = input.floor_char_boundary(input.len().min(MAX_URL_BYTES + 1));
     let end = input
-        .get(prefix.len()..limit)?
+        .get(prefix.len()..)?
         .find(|c: char| c.is_whitespace() || DELIMITERS.contains(c))
         .map_or(input.len(), |i| prefix.len() + i);
-    if end > MAX_URL_BYTES {
-        return None;
-    }
     if end == input.len() && !complete {
         return Some(Edit::Pending);
     }
@@ -80,7 +74,7 @@ fn resource_uri(url: &Url) -> Option<String> {
         let mut uris = params.filter(|(key, _)| key == "uri" || key == "amp;uri");
         let uri = uris.next()?.1;
         // Decode the wrapper once. Escapes in the opaque locator belong to the service.
-        return (uris.next().is_none() && uri.len() <= 4096 && valid_resource_uri(&uri))
+        return (uris.next().is_none() && valid_resource_uri(&uri))
             .then(|| uri.into_owned());
     }
     if matches!(path, "/documents" | "/memory/documents") {

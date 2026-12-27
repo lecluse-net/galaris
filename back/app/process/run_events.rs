@@ -43,8 +43,7 @@ pub(super) struct Signal {
 }
 
 pub(super) fn identifier(text: &str, message: bool) -> bool {
-    text.len() <= if message { 255 } else { 100 }
-        && text
+    text
             .as_bytes()
             .first()
             .is_some_and(|c| c.is_ascii_alphabetic() || (message && *c == b'_'))
@@ -67,7 +66,6 @@ impl Signal {
         if let Some(raw) = self.correlation {
             let correlation = raw.trim();
             if correlation.is_empty()
-                || correlation.chars().count() > 500
                 || correlation.contains('\0')
             {
                 return Err(invalid("Invalid event correlation"));
@@ -82,7 +80,7 @@ impl Signal {
             }
             if !reference.as_object().is_some_and(|o| o.len() == 2)
                 || !reference["namespace"].as_str().is_some_and(|ns| {
-                    !ns.is_empty() && ns.chars().count() <= 2048 && !ns.contains('\0')
+                    !ns.is_empty() && !ns.contains('\0')
                 })
                 || !reference["id"]
                     .as_str()
@@ -177,13 +175,8 @@ pub(super) async fn persist(
     native: &Value,
     key: &str,
     event: &Value,
-    (oid, context, wait): (Uuid, Value, Value),
+    (oid, mut context, wait): (Uuid, Value, Value),
 ) -> Result<Value, sqlx::Error> {
-    sqlx::query("UPDATE public.process_node_runs SET context=$2 WHERE id=$1")
-        .bind(oid)
-        .bind(context)
-        .execute(&mut *db)
-        .await?;
     if !native["wait_refresh_at"].is_null() {
         sqlx::query("UPDATE public.process_runs
             SET engine_metadata=jsonb_set(engine_metadata #- '{native,wait_refresh_at}' #- '{native,decision_poll_after}','{next_refresh_at}','null'::jsonb)
@@ -191,15 +184,31 @@ pub(super) async fn persist(
     }
     crate::core::websocket::notify(db, "process.wake", None, json!({"id":id})).await?;
     let receipt = json!({"run_id":id,"occurrence_id":oid,"node_key":wait["node_key"]});
-    sqlx::query(
+    let mut payload = json!({"event":event,"receipt":receipt});
+    let repeating = wait["repeating"] == true && wait["signal_ref"].is_object();
+    if repeating {
+        payload["received_at"] = context["wake_receipt"]["at"].clone();
+    }
+    let sequence: i64 = sqlx::query_scalar(
         "INSERT INTO public.process_run_events(run_id,event_id,source,event_type,payload)
-        VALUES($1,$2,'native','run.signal.received',$3)",
+         VALUES($1,$2,'native','run.signal.received',$3) RETURNING id::bigint",
     )
     .bind(id)
     .bind(key)
-    .bind(json!({"event":event,"receipt":receipt}))
-    .execute(db)
+    .bind(payload)
+    .fetch_one(&mut *db)
     .await?;
+    if repeating {
+        if let Some(fields) = context.as_object_mut() {
+            fields.remove("wake_receipt");
+            fields.insert("signal_tail".to_owned(), json!(sequence));
+        }
+    }
+    sqlx::query("UPDATE public.process_node_runs SET context=$2 WHERE id=$1")
+        .bind(oid)
+        .bind(context)
+        .execute(&mut *db)
+        .await?;
     Ok(receipt)
 }
 

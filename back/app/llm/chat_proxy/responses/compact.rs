@@ -148,7 +148,7 @@ pub(super) fn reasoning_item(item: &Value) -> bool {
         && (item["id"].is_null()
             || item["id"]
                 .as_str()
-                .is_some_and(|id| !id.is_empty() && id.len() <= 300))
+                .is_some_and(|id| !id.is_empty()))
         && (item["encrypted_content"].is_null() || item["encrypted_content"].is_string())
         && item["summary"].as_array().is_some_and(|summary| {
             summary.iter().all(|part| {

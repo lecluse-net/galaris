@@ -8,7 +8,7 @@ WITH readable AS (
     WHERE acl.allowed OR (candidate.owner_agent_id=$3 AND $4::text IS NOT NULL AND starts_with(candidate.creation_key,$4))
 ), ranked AS (
     SELECT d.*,websearch_to_tsquery('simple',$5) AS query,
-           to_tsvector('simple',concat_ws(' ',d.title,coalesce(d.summary_content,''),d.keywords::text,d.content)) AS vector
+           d.search_vector AS vector
     FROM readable d
 )
 SELECT jsonb_build_object('uri','data://'||id,'name',title,'media_type','application/json','size',size_bytes,
@@ -16,4 +16,5 @@ SELECT jsonb_build_object('uri','data://'||id,'name',title,'media_type','applica
            'is_collection',false,'metadata',jsonb_build_object('resource_type','dataset','document_format','data','format_version',format_version)),
        content
 FROM ranked WHERE vector @@ query OR strpos(lower(title),lower($5))>0 OR strpos(lower(content),lower($5))>0
+   OR strpos(lower(coalesce(summary_content,'')),lower($5))>0
 ORDER BY ts_rank_cd(vector,query) DESC,id LIMIT $6 OFFSET $7

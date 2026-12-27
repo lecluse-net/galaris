@@ -47,6 +47,7 @@ struct DispatcherFixture {
     held: bool,
     high_quota: bool,
     truncated_decision: bool,
+    missing_answer: bool,
     peer: Mutex<Option<(i32, Uuid, bool)>>,
     started: Semaphore,
     release: Semaphore,
@@ -156,6 +157,10 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         interrupt: matches!(journey, Journey::Codex(codex::Scenario::Interrupted)),
         held: matches!(journey, Journey::Held),
         high_quota: matches!(journey, Journey::Codex(codex::Scenario::HighQuota)),
+        missing_answer: matches!(
+            journey,
+            Journey::Codex(codex::Scenario::TruncatedDecision { missing: true, .. })
+        ),
         truncated_decision: matches!(
             journey,
             Journey::Codex(codex::Scenario::TruncatedDecision { .. })
@@ -826,7 +831,7 @@ async fn submit_work(
         } else {
             None
         };
-        if let codex::Scenario::TruncatedDecision { revoke } = scenario {
+        if let codex::Scenario::TruncatedDecision { revoke, .. } = scenario {
             tokio::time::timeout(Duration::from_secs(20), fixture.started.acquire())
                 .await
                 .expect("Work reached the decision provider")

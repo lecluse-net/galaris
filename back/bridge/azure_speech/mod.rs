@@ -39,11 +39,17 @@ pub(crate) fn public_voices(page: &str) -> std::collections::BTreeSet<&str> {
 }
 
 pub(crate) fn endpoint(base: &str, configuration: &serde_json::Value) -> Option<String> {
+    if !base.contains("{region}") {
+        return Some(base.trim_end_matches('/').to_owned());
+    }
     let region = configuration["region"]
         .as_str()?
         .trim()
         .to_ascii_lowercase();
-    if region.is_empty() || region.len() > 40 || !region.bytes().all(|c| c.is_ascii_alphanumeric())
+    if region.is_empty()
+        || !region
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
     {
         return None;
     }
@@ -81,7 +87,7 @@ pub(crate) fn ssml(
     input: &str,
     options: SpeechOptions<'_>,
 ) -> Option<String> {
-    if !(0.25..=4.0).contains(&options.speed) || !(-20.0..=20.0).contains(&options.pitch) {
+    if !options.speed.is_finite() || !options.pitch.is_finite() {
         return None;
     }
     let override_voice = options
@@ -147,6 +153,27 @@ mod tests {
         .unwrap();
         assert!(xml.contains(r#"xml:lang="en-US""#) && xml.contains(r#"rate="-75%" pitch="+2st""#));
         assert!(ssml("", "empty voice", Default::default()).is_none());
+        let region = format!("west-{}", "a".repeat(45));
+        assert!(
+            endpoint(
+                PROVIDER_PROFILE.base_url,
+                &serde_json::json!({"region":region})
+            )
+            .unwrap()
+            .contains(&region)
+        );
+        assert!(
+            ssml(
+                "Voice",
+                text,
+                SpeechOptions {
+                    speed: 4.1,
+                    pitch: 21.0,
+                    ..Default::default()
+                }
+            )
+            .is_some()
+        );
         for region in ["", "west.example", "evil/path", "other:user@host"] {
             assert!(
                 endpoint(

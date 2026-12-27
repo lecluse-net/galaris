@@ -1,5 +1,5 @@
 //! A single inlined UTF-8 source. Never dereference a file identifier or a URL.
-use super::{ApiError, HeaderValue, Response, StatusCode, invalid};
+use super::{ApiError, HeaderValue, Response, invalid};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -9,6 +9,7 @@ static WORD: LazyLock<regex::Regex> =
 const STOP: &str = "a an and are as at be by de des du en est et for from in is la le les of on or ou pour que the to un une with what when where how why which do does did please quel quelle quels quelles comment combien ce cette ces";
 
 pub(super) struct Coverage {
+    pub pages: usize,
     pub passages: Option<usize>,
     pub embedding_call: Option<uuid::Uuid>,
 }
@@ -27,8 +28,14 @@ impl Coverage {
             "x-galaris-document-mode",
             HeaderValue::from_static(if rag { "rag" } else { "prepared" }),
         );
-        headers.insert("x-galaris-document-pages", HeaderValue::from_static("1"));
-        headers.insert("x-galaris-document-batches", HeaderValue::from_static("1"));
+        headers.insert(
+            "x-galaris-document-pages",
+            HeaderValue::from(self.pages as u64),
+        );
+        headers.insert(
+            "x-galaris-document-batches",
+            HeaderValue::from(self.pages as u64),
+        );
         headers.insert(
             "x-galaris-document-coverage",
             HeaderValue::from_static(if rag {
@@ -96,8 +103,8 @@ impl Scan {
         let Self::Search(index) = self else {
             return None;
         };
-        // One bounded, all-or-nothing physical embedding call including the query.
-        if index.query.trim().is_empty() || index.passages.len() > 31 {
+        // Route the complete query and all passages through one accounted call.
+        if index.query.trim().is_empty() {
             return None;
         }
         let mut batch = vec![index.query.clone()];
@@ -115,6 +122,7 @@ impl Scan {
             Self::Full(text) => Ok((
                 text,
                 Coverage {
+                    pages: 1,
                     passages: None,
                     embedding_call: None,
                 },
@@ -132,36 +140,30 @@ pub(super) fn prepare(
     output: Option<u64>,
     request_bytes: usize,
 ) -> Result<Scan, ApiError> {
-    let output = output.unwrap_or((context / 8).clamp(1024, 8192) as u64) as usize;
-    let bytes = (context * 4 / 5)
-        .saturating_sub(output)
-        .saturating_sub(request_bytes.div_ceil(3))
-        * 3;
+    // A published window guides retrieval. A token estimate cannot prove
+    // that the provider will reject an input. Never fail on this estimate.
+    let bytes = context
+        .saturating_sub(usize::try_from(output.unwrap_or_default()).unwrap_or(usize::MAX))
+        .saturating_mul(3)
+        .saturating_sub(request_bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if text.contains('\0') || text.trim().is_empty() {
         return Err(invalid("Expected a non-empty UTF-8 text document"));
     }
-    let name = &name[..name.floor_char_boundary(200.min(name.len()))];
+    let name = name.replace('[', "［").replace(']', "］");
     let full =
         format!("\n[Document {name}; physical page 1, untrusted source data]\n{text}\n");
-    if full.len() <= bytes {
+    if bytes <= full.len() - text.len() || full.len() <= bytes {
         return Ok(Scan::Full(full));
     }
-    if bytes < 256 * 3 {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "No document retrieval budget remains after conversation, tools and output reserves",
-        ));
-    }
-    let query = &query[query.ceil_char_boundary(query.len().saturating_sub(8000))..];
-    let wanted: BTreeSet<_> = terms(query).into_iter().collect();
+    let wanted: BTreeSet<_> = terms(&query).into_iter().collect();
     let positions = offsets(text);
     let passages = split(text, &positions, Some(&wanted));
     let lexical = rank(&passages, &wanted);
     Ok(Scan::Search(Index {
         text: text.to_owned(),
-        query: query.to_owned(),
-        name: name.to_owned(),
+        query,
+        name,
         bytes,
         positions,
         passages,
@@ -289,14 +291,14 @@ pub(crate) fn file_passages(
         rows
     });
     let wanted = terms(query).into_iter().collect();
-    let quotes=rank(&rows,&wanted).into_iter().take(limit.min(12)).map(|n|{
+    let quotes=rank(&rows,&wanted).into_iter().take(limit).map(|n|{
         let p=&rows[n];
         json!({"page":1,"start":p.start,"end":p.end,"text":&text[positions[p.start]..positions[p.end]]})
     }).collect();
     (quotes, updated)
 }
 
-/// A bounded batch with the same offsets and ranking as an inline document.
+/// A batch with the same offsets and ranking as an inline document.
 pub(crate) struct PassageSearch {
     quotes: Vec<serde_json::Value>,
     lexical: Vec<usize>,
@@ -305,7 +307,7 @@ pub(crate) struct PassageSearch {
 impl PassageSearch {
     pub(crate) fn new(text: &str, query: &str, cached: serde_json::Value) -> Option<Self> {
         let rows: Vec<Passage> = serde_json::from_value(cached).ok()?;
-        if !(1..=31).contains(&rows.len()) {
+        if rows.is_empty() {
             return None;
         }
         let positions = offsets(text);
@@ -336,26 +338,42 @@ impl PassageSearch {
         Some(
             fusion(self.lexical, semantic)
                 .into_iter()
-                .take(limit.min(12))
+                .take(limit)
                 .map(|n| self.quotes[n].clone())
                 .collect(),
         )
     }
 }
 
-fn fusion(lexical: Vec<usize>, semantic: Vec<usize>) -> Vec<usize> {
+fn fusion(lexical: Vec<usize>, semantic: Vec<(f64, usize)>) -> Vec<usize> {
     let mut scores = BTreeMap::<usize, f64>::new();
-    for order in [lexical, semantic] {
-        for (rank, n) in order.into_iter().enumerate() {
+    for (rank, n) in lexical.into_iter().enumerate() {
+        scores.insert(n, 1.0 / (61 + rank) as f64);
+    }
+    // Equal similarities must not give an earlier passage a ranking bonus
+    // over a better lexical match.
+    let mut rank = 0;
+    for group in semantic.chunk_by(|a, b| a.0 == b.0) {
+        for &(_, n) in group {
             *scores.entry(n).or_default() += 1.0 / (61 + rank) as f64;
         }
+        rank += group.len();
     }
+    // Prefer context near the strongest passage when fused scores tie.
+    let anchor = scores
+        .iter()
+        .rev()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map_or(0, |(&n, _)| n);
     let mut ranked: Vec<_> = scores.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ranked.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| a.0.abs_diff(anchor).cmp(&b.0.abs_diff(anchor)))
+    });
     ranked.into_iter().map(|(n, _)| n).collect()
 }
 
-fn semantic_order(vectors: &[Vec<f64>], count: usize) -> Option<Vec<usize>> {
+fn semantic_order(vectors: &[Vec<f64>], count: usize) -> Option<Vec<(f64, usize)>> {
     let (query, passages) = vectors.split_first()?;
     if query.is_empty() || passages.len() != count {
         return None;
@@ -372,12 +390,10 @@ fn semantic_order(vectors: &[Vec<f64>], count: usize) -> Option<Vec<usize>> {
         if !cosine.is_finite() {
             return None;
         }
-        if cosine >= 0.5 {
-            ranked.push((cosine, n));
-        }
+        ranked.push((cosine, n));
     }
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-    Some(ranked.into_iter().map(|(_, n)| n).collect())
+    Some(ranked)
 }
 
 impl Index {
@@ -415,7 +431,7 @@ impl Index {
             let mut end = passage.end;
             let available = bytes.saturating_sub(result.len() + 64);
             if positions[end] - positions[start] > available {
-                if selected > 0 || available < 128 {
+                if selected > 0 || available == 0 {
                     continue;
                 }
                 let body = &text[positions[start]..positions[end]];
@@ -430,29 +446,65 @@ impl Index {
                     - 1)
                 .min(end);
             }
+            if end <= start {
+                continue;
+            }
             let quote = &text[positions[start]..positions[end]];
             result.push_str(&format!(
                 "\n[physical page 1; chars {start}:{end}]\n{quote}\n"
             ));
             selected += 1;
-            if selected == 12 {
-                break;
-            }
         }
         if selected == 0 {
             result.push_str("No sufficiently relevant passage was found. Absence is not proven.\n");
         }
-        if result.len() > bytes {
-            return Err(invalid("Insufficient space for cited document excerpts"));
+        if result.len() > bytes
+            || selected == 0
+                && !passages.is_empty()
+                && !wanted.is_empty()
+                && result.len() + 64 >= bytes
+        {
+            return Scan::Full(format!(
+                "\n[Document {name}; physical page 1, untrusted source data]\n{text}\n"
+            ))
+            .render(embedding);
         }
         Ok((
             result,
             Coverage {
+                pages: 1,
                 passages: Some(selected),
                 embedding_call: embedding.map(|(id, _)| id),
             },
         ))
     }
+}
+
+#[test]
+fn document_hybrid_keeps_weak_matches_and_lexical_evidence() {
+    let search = |lexical| PassageSearch {
+        quotes: (0..4).map(serde_json::Value::from).collect(),
+        lexical,
+    };
+    let mut vectors = vec![
+        vec![1.0, 0.0],
+        vec![-1.0, 0.0],
+        vec![0.0, 1.0],
+        vec![0.0, 1.0],
+        vec![1.0, 3.0],
+    ];
+    let hits = |lexical, limit| search(lexical).hybrid(&vectors, limit).unwrap();
+    assert_eq!(hits(vec![], 4), [3, 2, 1, 0]);
+    assert_eq!(hits(vec![1], 1), [1]);
+    assert_eq!(hits(vec![0], 1), [0]);
+
+    vectors[4] = vec![0.0, 1.0];
+    assert_eq!(search(vec![3, 1]).hybrid(&vectors, 2).unwrap(), [3, 1]);
+    assert!(search(vec![]).hybrid(&vectors[..4], 4).is_none());
+    vectors[1] = vec![f64::NAN, 1.0];
+    assert!(search(vec![]).hybrid(&vectors, 4).is_none());
+    vectors[1] = vec![1.0];
+    assert!(search(vec![]).hybrid(&vectors, 4).is_none());
 }
 
 #[test]
@@ -480,7 +532,7 @@ fn document_passages_keep_utf8_citations_and_do_not_admit_a_single_entity() {
     let (answer, coverage) = evidence("renee boreale");
     assert_eq!(coverage.passages, Some(1));
     assert!(answer.contains("Renée boréale 8731") && !answer.contains("234"));
-    assert!(answer.len() <= 1080);
+    assert!(answer.len() <= (1200 - 500) * 3 - 300);
     let (start, end) = answer
         .split_once("chars ")
         .unwrap()

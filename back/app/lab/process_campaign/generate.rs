@@ -99,10 +99,9 @@ pub(in crate::app::lab) async fn generate(
     let malformed = || invalid("Invalid synthetic Dataset request");
     let Json(input) = body.map_err(|_| malformed())?;
     if input.agent_id <= 0
-        || !(1..=20).contains(&input.count)
+        || input.count == 0
         || !(1..=300).contains(&input.title.chars().count())
         || !(1..=200).contains(&input.invocation_key.chars().count())
-        || input.instructions.chars().count() > 6000
         || input.invocation_key.contains('\0')
         || input.title.contains('\0')
         || input.code.contains('\0')

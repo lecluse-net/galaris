@@ -55,9 +55,8 @@ async fn expand(
     let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid graph expansion.");
     let Json(input) = input.map_err(|_| invalid())?;
     if input.agent_id <= 0
-        || !(1..=500).contains(&input.limit)
-        || input.query.chars().count() > 4000
-        || input.known_item_ids.len() > 3000
+        || input.limit < 1
+        || input.query.contains('\0')
         || input
             .cursor
             .as_ref()

@@ -70,9 +70,9 @@ async fn history(
     let Path(id) = path.map_err(|_| invalid())?;
     let Query(filters) = filters.map_err(|_| invalid())?;
     let limit = filters.page_size.unwrap_or(50);
-    if !(1..=500).contains(&limit)
+    if limit < 1
         || filters.before.is_some_and(|v| v < 1)
-        || !(1..=200).contains(&filters.name.chars().count())
+        || filters.name.is_empty()
         || filters.name.contains('\0')
     {
         return Err(invalid());
@@ -106,7 +106,7 @@ async fn history(
     .bind(id)
     .bind(filters.name)
     .bind(filters.before)
-    .bind(limit + 1)
+    .bind(limit.saturating_add(1))
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -206,7 +206,7 @@ pub(super) async fn verify(
         get(&reader, &acting).await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
-    for invalid in ["name=", "name=total&before=0", "name=total&page_size=501"] {
+    for invalid in ["name=", "name=total&before=0", "name=total&page_size=0"] {
         assert_eq!(
             get(&owner, invalid).await.unwrap().status(),
             StatusCode::UNPROCESSABLE_ENTITY

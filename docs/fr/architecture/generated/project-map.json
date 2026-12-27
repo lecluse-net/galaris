@@ -338,6 +338,13 @@
       },
       {
         "files": [
+          "back/app/calendar/ical.rs"
+        ],
+        "source": "app.calendar",
+        "target": "core.allocation_capacity"
+      },
+      {
+        "files": [
           "back/app/calendar/dbadmin.rs",
           "back/app/calendar/legacy_task_admissions.rs",
           "back/app/calendar/mod.rs",
@@ -783,6 +790,13 @@
         ],
         "source": "app.connection",
         "target": "core.dbadmin"
+      },
+      {
+        "files": [
+          "back/app/connection/parameters.rs"
+        ],
+        "source": "app.connection",
+        "target": "core.decimal_digit"
       },
       {
         "files": [
@@ -1488,6 +1502,13 @@
       },
       {
         "files": [
+          "back/app/document/data_query/decimal.rs"
+        ],
+        "source": "app.document",
+        "target": "core.allocation_capacity"
+      },
+      {
+        "files": [
           "back/app/document/file_search.rs",
           "back/app/document/mcp_reads.rs",
           "back/app/document/references/internal_attachments.rs"
@@ -1944,6 +1965,7 @@
         "files": [
           "back/app/file_share/discovery.rs",
           "back/app/file_share/documentation_navigation.rs",
+          "back/app/file_share/indexing/start.rs",
           "back/app/file_share/managed/directory.rs"
         ],
         "source": "app.file_share",
@@ -2539,6 +2561,7 @@
       },
       {
         "files": [
+          "back/app/lab/mcp/source_import.rs",
           "back/app/lab/mcp/source_import/executor.rs"
         ],
         "source": "app.lab",
@@ -2657,6 +2680,7 @@
       },
       {
         "files": [
+          "back/app/lab/mcp/source_import.rs",
           "back/app/lab/mcp/source_import/executor.rs"
         ],
         "source": "app.lab",
@@ -2825,6 +2849,7 @@
         "files": [
           "back/app/llm/embedded_anthropic.rs",
           "back/app/llm/embedded_anthropic/gateway.rs",
+          "back/app/llm/embedded_anthropic/wire.rs",
           "back/app/llm/store/journal/codex_retry.rs",
           "back/app/llm/store/journal/profile_fallback.rs",
           "back/app/llm/store/profile_controls.rs"
@@ -3326,7 +3351,6 @@
         "files": [
           "back/app/llm/analysis_read.rs",
           "back/app/llm/analysis_read/analyze/preparation.rs",
-          "back/app/llm/chat_proxy/image.rs",
           "back/app/llm/embedded_anthropic/image.rs",
           "back/app/llm/store/files/disk.rs"
         ],
@@ -3874,6 +3898,7 @@
           "back/app/memory/acquisition/capture.rs",
           "back/app/memory/acquisition/consolidation.rs",
           "back/app/memory/acquisition/fact.rs",
+          "back/app/memory/acquisition/summary.rs",
           "back/app/memory/catalogue_projection.rs",
           "back/app/memory/contact_projection.rs",
           "back/app/memory/deduplication.rs",
@@ -3915,9 +3940,7 @@
           "back/app/memory/indexing.rs",
           "back/app/memory/items.rs",
           "back/app/memory/lab_recall.rs",
-          "back/app/memory/link_reconciliation/topic_maintenance.rs",
-          "back/app/memory/projection/sources.rs",
-          "back/app/memory/rebuild.rs"
+          "back/app/memory/projection/sources.rs"
         ],
         "source": "app.memory",
         "target": "core.params"
@@ -5107,6 +5130,13 @@
       },
       {
         "files": [
+          "back/app/services/team_directory.rs"
+        ],
+        "source": "app.services",
+        "target": "core.editorial"
+      },
+      {
+        "files": [
           "back/app/services/administration.rs",
           "back/app/services/administration/deletion.rs",
           "back/app/services/administration/exchange.rs"
@@ -5952,6 +5982,7 @@
       {
         "files": [
           "back/bridge/claude_agent/execution.rs",
+          "back/bridge/claude_agent/session.rs",
           "back/bridge/claude_agent/tools.rs"
         ],
         "source": "bridge.claude_agent",
@@ -6619,6 +6650,14 @@
         ],
         "source": "core.dbadmin",
         "target": "core.store"
+      },
+      {
+        "files": [
+          "back/core/editorial/fragment/attributes.rs",
+          "back/core/editorial/fragment/normalize.rs"
+        ],
+        "source": "core.editorial",
+        "target": "core.decimal_digit"
       },
       {
         "files": [
@@ -16053,7 +16092,7 @@
         "declared_path": "/api/chat/recipients",
         "file": "back/app/chat/recipients_router.rs",
         "handler": "recipients",
-        "line": 47,
+        "line": 46,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16061,7 +16100,7 @@
         "declared_path": "/api/chat/status",
         "file": "back/app/chat/recipients_router.rs",
         "handler": "status",
-        "line": 48,
+        "line": 47,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16069,7 +16108,7 @@
         "declared_path": "/api/chat/viewer-agents",
         "file": "back/app/chat/recipients_router.rs",
         "handler": "presentation::viewers",
-        "line": 49,
+        "line": 48,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16077,7 +16116,7 @@
         "declared_path": "/api/chat/agents/{agent_id}/avatar",
         "file": "back/app/chat/recipients_router.rs",
         "handler": "presentation::avatar",
-        "line": 50,
+        "line": 49,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16085,7 +16124,7 @@
         "declared_path": "/api/chat/agents/{agent_id}/profile",
         "file": "back/app/chat/recipients_router.rs",
         "handler": "presentation::profile",
-        "line": 51,
+        "line": 50,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16093,7 +16132,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/commands",
         "file": "back/app/chat/recipients_router.rs",
         "handler": "presentation::commands",
-        "line": 57,
+        "line": 56,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16101,7 +16140,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/commands",
         "file": "back/app/chat/recipients_router.rs",
         "handler": "commands",
-        "line": 63,
+        "line": 62,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17381,7 +17420,7 @@
         "declared_path": "/api/documents/library/keywords",
         "file": "back/app/document/library_keywords.rs",
         "handler": "replace_keywords",
-        "line": 30,
+        "line": 27,
         "method": "POST",
         "module": "app.document"
       },
@@ -17917,7 +17956,7 @@
         "declared_path": "/api/file-share/indexing",
         "file": "back/app/file_share/indexing.rs",
         "handler": "progress",
-        "line": 134,
+        "line": 131,
         "method": "GET",
         "module": "app.file_share"
       },
@@ -17925,7 +17964,7 @@
         "declared_path": "/api/file-share/indexing",
         "file": "back/app/file_share/indexing.rs",
         "handler": "start::create",
-        "line": 134,
+        "line": 131,
         "method": "POST",
         "module": "app.file_share"
       },
@@ -17933,7 +17972,7 @@
         "declared_path": "/api/file-share/indexing/{run_id}/cancel",
         "file": "back/app/file_share/indexing.rs",
         "handler": "cancel",
-        "line": 138,
+        "line": 135,
         "method": "POST",
         "module": "app.file_share"
       },
@@ -17941,7 +17980,7 @@
         "declared_path": "/api/file-share/indexing/repairs/retry",
         "file": "back/app/file_share/indexing.rs",
         "handler": "retry",
-        "line": 139,
+        "line": 136,
         "method": "POST",
         "module": "app.file_share"
       },
@@ -18445,7 +18484,7 @@
         "declared_path": "/api/evaluation/{mechanism}/datasets/synthetic",
         "file": "back/app/lab/datasets/synthetic.rs",
         "handler": "generate",
-        "line": 35,
+        "line": 34,
         "method": "POST",
         "module": "app.lab"
       },
@@ -18701,7 +18740,7 @@
         "declared_path": "/api/llm-budget/me",
         "file": "back/app/llm/budget_router.rs",
         "handler": "mine",
-        "line": 27,
+        "line": 29,
         "method": "GET",
         "module": "app.llm"
       },
@@ -18709,7 +18748,7 @@
         "declared_path": "/api/llm-budget/managed",
         "file": "back/app/llm/budget_router.rs",
         "handler": "managed",
-        "line": 28,
+        "line": 30,
         "method": "GET",
         "module": "app.llm"
       },
@@ -18717,7 +18756,7 @@
         "declared_path": "/api/llm-budget/policies/{user}",
         "file": "back/app/llm/budget_router.rs",
         "handler": "set_policy",
-        "line": 29,
+        "line": 31,
         "method": "PUT",
         "module": "app.llm"
       },
@@ -18725,7 +18764,7 @@
         "declared_path": "/api/llm-budget/requests",
         "file": "back/app/llm/budget_router.rs",
         "handler": "request_credit",
-        "line": 30,
+        "line": 32,
         "method": "POST",
         "module": "app.llm"
       },
@@ -18733,7 +18772,7 @@
         "declared_path": "/api/llm-budget/grants/{user}",
         "file": "back/app/llm/budget_router.rs",
         "handler": "grant",
-        "line": 31,
+        "line": 33,
         "method": "POST",
         "module": "app.llm"
       },
@@ -18741,7 +18780,7 @@
         "declared_path": "/api/llm-budget/requests/{id}/review",
         "file": "back/app/llm/budget_router.rs",
         "handler": "review",
-        "line": 32,
+        "line": 34,
         "method": "POST",
         "module": "app.llm"
       },
@@ -18861,7 +18900,7 @@
         "declared_path": "/api/profile/decisions",
         "file": "back/app/llm/decision_router.rs",
         "handler": "decide",
-        "line": 38,
+        "line": 37,
         "method": "POST",
         "module": "app.llm"
       },
@@ -18909,7 +18948,7 @@
         "declared_path": "/api/profile/openai/embeddings",
         "file": "back/app/llm/embedding_router.rs",
         "handler": "embeddings",
-        "line": 40,
+        "line": 39,
         "method": "POST",
         "module": "app.llm"
       },
@@ -19397,7 +19436,7 @@
         "declared_path": "/api/memory/agenda",
         "file": "back/app/memory/browse/agenda/http.rs",
         "handler": "read",
-        "line": 30,
+        "line": 31,
         "method": "GET",
         "module": "app.memory"
       },
@@ -19565,7 +19604,7 @@
         "declared_path": "/api/memory/link-reconciliation",
         "file": "back/app/memory/link_reconciliation.rs",
         "handler": "launch",
-        "line": 22,
+        "line": 21,
         "method": "POST",
         "module": "app.memory"
       },

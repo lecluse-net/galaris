@@ -13,7 +13,6 @@ use rig_core::{
 
 use super::*;
 
-const MAX_COMPACT_DOC: usize = 2 * 1024 * 1024;
 const INVALID_COMPACT: InferenceError = InferenceError::Protocol("Invalid provider Compact result");
 
 pub(in crate::app::llm) type CompactFailure = (InferenceError, Option<u16>);
@@ -184,27 +183,26 @@ fn valid_document(document: &Value) -> bool {
         && document["error"].is_null()
         && document["id"]
             .as_str()
-            .is_some_and(|id| !id.is_empty() && !id.contains('\0') && id.chars().count() <= 300)
+            .is_some_and(|id| !id.is_empty() && !id.contains('\0'))
         && document["output"].as_array().is_some_and(|output| {
             output.iter().any(valid_compaction_item)
                 && output
                     .iter()
                     .all(|item| valid_compaction_item(item) || item["type"] == "message")
         })
-        && serde_json::to_vec(document).is_ok_and(|bytes| bytes.len() <= MAX_COMPACT_DOC)
 }
 
 pub(in crate::app::llm) fn valid_compaction_item(item: &Value) -> bool {
     item["type"] == "compaction"
         && item["encrypted_content"]
             .as_str()
-            .is_some_and(|value| !value.is_empty() && value.len() <= MAX_COMPACT_DOC)
+            .is_some_and(|value| !value.is_empty())
         && item.as_object().is_some_and(|item| {
             item.keys()
                 .all(|key| matches!(key.as_str(), "type" | "id" | "encrypted_content"))
                 && item.get("id").is_none_or(|id| {
                     id.as_str()
-                        .is_some_and(|id| !id.contains('\0') && id.len() <= 300)
+                        .is_some_and(|id| !id.contains('\0'))
                 })
         })
 }

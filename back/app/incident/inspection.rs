@@ -40,14 +40,30 @@ pub(crate) async fn authorize_observation(
     db: &mut PgConnection, members: Option<&[i32]>, list: bool, args: &Value, result: &Value,
 ) -> Result<(), InferenceError> {
     let denied = InferenceError::Forbidden;
-    let page: Value = serde_json::from_str(result.as_str().ok_or(denied)?).map_err(|_| denied)?;
-    let rows = if list {
-        page["items"].as_array().ok_or(denied)?.as_slice()
+    // Ignore diagnostic contents here. Only the returned identities determine access.
+    #[derive(Deserialize)]
+    struct Identity {
+        id: Uuid,
+    }
+    #[derive(Deserialize)]
+    struct Identities {
+        items: Vec<Identity>,
+    }
+    let wire = result.as_str().ok_or(denied)?;
+    let ids = if list {
+        serde_json::from_str::<Identities>(wire)
+            .map_err(|_| denied)?
+            .items
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
     } else {
-        std::slice::from_ref(&page)
+        vec![
+            serde_json::from_str::<Identity>(wire)
+                .map_err(|_| denied)?
+                .id,
+        ]
     };
-    let ids = rows.iter().map(|row| serde_json::from_value::<Uuid>(row["id"].clone()).map_err(|_| denied))
-        .collect::<Result<Vec<_>, _>>()?;
     if !list && serde_json::from_value::<Uuid>(args["incident_id"].clone()).map_err(|_| denied)? != ids[0] {
         return Err(denied);
     }
@@ -70,16 +86,14 @@ pub(crate) async fn inspect(
     let output = if list {
         let q: List = serde_json::from_value(args).map_err(|_| invalid())?;
         if q.page < 1
-            || !(1..=500).contains(&q.page_size)
+            || q.page_size < 1
             || q.occurred_from
                 .zip(q.occurred_until)
                 .is_some_and(|(a, b)| a > b)
-            || [(&q.kind, 20), (&q.category, 60), (&q.search, 300)]
+            || [&q.kind, &q.category, &q.search]
                 .into_iter()
-                .any(|(s, n)| {
-                    s.as_ref()
-                        .is_some_and(|v| v.chars().count() > n || v.contains('\0'))
-                })
+                .flatten()
+                .any(|value| value.contains('\0'))
         {
             return Err(invalid());
         }
@@ -109,8 +123,5 @@ pub(crate) async fn inspect(
         serde_json::to_string(&detail)
     }
     .map_err(|_| InferenceError::Storage)?;
-    if output.len() > 1_048_576 {
-        return Err(InferenceError::Forbidden);
-    }
     Ok(output)
 }

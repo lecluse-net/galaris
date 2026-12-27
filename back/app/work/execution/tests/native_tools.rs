@@ -253,6 +253,15 @@ async fn postgres_work_tools_fence_mutations_across_attempts()
         assert_eq!(result["progress"]["current"], "Échec : Check");
         assert_eq!(result["progress"]["total"], 4);
         assert_eq!(result["progress"]["percent"], 25);
+        let objective = "é".repeat(4_001);
+        sqlx::query("UPDATE public.work SET plan=jsonb_set(plan,'{brief,objective}',to_jsonb($2::text)) WHERE id=$1")
+            .bind(root).bind(format!("{objective} Bearer never-return-this")).execute(&mut *tree).await?;
+        sqlx::query("UPDATE public.work SET plan=jsonb_set(plan,'{inventory,item_count}','1000000000') WHERE id=$1")
+            .bind(group).execute(&mut *tree).await?;
+        let Outcome::Completed(value) = invoke(&mut tree, &ctx, reader, &inspect(current)).await? else { panic!() };
+        let result: Value = serde_json::from_str(value.as_str().unwrap())?;
+        assert_eq!(result["progress"]["objective"], format!("{objective} Bearer [redacted]"));
+        assert_eq!(result["progress"]["total"], 1_000_000_003_u64);
         tree.rollback().await?;
     }
     assert!(invoke(&mut tx, &ctx, progress, &update).await.is_err());
@@ -315,6 +324,26 @@ async fn postgres_work_tools_fence_mutations_across_attempts()
     let updated: Value = serde_json::from_str(updated.as_str().unwrap())?;
     assert_eq!(updated["failure_source"],"attempt");
     assert_eq!(updated["failure_reason"],"Deadline exceeded");
+    // Preserve first-use order beyond 128 distinct tools. Redact even when
+    // the credential appears after a long, otherwise legitimate diagnostic.
+    let mut names: Vec<_> = (0..129).map(|i| format!("tool_{i}")).collect();
+    names.push("long_tool_".repeat(30));
+    let mut recorded = names.clone();
+    recorded.push(names[0].clone());
+    let detail = "é".repeat(1_001);
+    sqlx::query("UPDATE public.work SET execution_result=$2 WHERE id=$1")
+        .bind(stranger.work_id)
+        .bind(json!({"success":false,"tools_used":recorded,"metadata":{
+            "model_name":detail,"failure_reason":format!("{detail} Bearer never-return-this"),
+            "prompt":"never-return-this"}}))
+        .execute(&mut *foreign).await?;
+    let Outcome::Completed(full) = invoke(&mut foreign, &ctx, reader, &hidden).await? else { panic!() };
+    assert!(!full.as_str().unwrap().contains("never-return-this"));
+    let full: Value = serde_json::from_str(full.as_str().unwrap())?;
+    assert_eq!(full["execution_context"]["tools_used"], json!(names));
+    assert_eq!(full["execution_context"]["model_name"], detail);
+    assert_eq!(full["failure_source"], "execution_metadata");
+    assert_eq!(full["failure_reason"], format!("{detail} Bearer [redacted]"));
     let reason = format!("{} missing final input", "é".repeat(3800));
     sqlx::query("UPDATE public.work SET status='SUCCESS',data=data || $2 WHERE id=$1")
         .bind(stranger.work_id).bind(json!({"objective_blocker":format!("  {reason}  ")}))

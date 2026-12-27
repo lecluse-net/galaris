@@ -29,14 +29,19 @@ const TEXT: &str = "Le lilas est en fleurs.";
 const AUDIO: &[u8] = b"ID3synthetic-private-audio";
 
 async fn synthesize(State(seen): State<Arc<AtomicUsize>>, Json(body): Json<Value>) -> Response {
-    seen.fetch_add(1, Ordering::SeqCst);
+    let index = seen.fetch_add(1, Ordering::SeqCst);
     assert_eq!(body["model"], "gpt-4o-mini-tts");
     assert_eq!(body["voice"], "echo");
     assert_eq!(body["response_format"], "mp3");
-    if body["input"] == "Un service indisponible." {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    match index {
+        0 => assert_eq!(body["input"], "a".repeat(10_001)),
+        1 => assert_eq!(body["input"], TEXT),
+        2 => {
+            assert_eq!(body["input"], "Un service indisponible.");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        _ => panic!("Unexpected synthesis request"),
     }
-    assert_eq!(body["input"], TEXT);
     (
         [
             ("content-type", "audio/mpeg"),
@@ -179,13 +184,16 @@ async fn postgres_chat_playback_uses_message_author_and_rechecks_dialogue_before
             StatusCode::NOT_FOUND
         );
     }
-    for id in [human, blank, oversized] {
+    for id in [human, blank] {
         assert_eq!(
             play(room.room, id, "").await.unwrap().status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }
     assert_eq!(seen.load(Ordering::SeqCst), 0);
+    let long = play(room.room, oversized, "").await.unwrap();
+    assert_eq!(long.status(), StatusCode::OK);
+    assert_eq!(long.bytes().await.unwrap().as_ref(), AUDIO);
     let reply = play(room.room, message, "").await.unwrap();
     assert_eq!(reply.status(), StatusCode::OK);
     assert_eq!(reply.headers()["content-type"], "audio/mpeg");
@@ -204,7 +212,7 @@ async fn postgres_chat_playback_uses_message_author_and_rechecks_dialogue_before
         StatusCode::FORBIDDEN
     );
     room.grant("CHAT_ACCESS", true).await;
-    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
     room.grant("CHAT_IMPERSONATE", true).await;
     assert_eq!(
         play(room.room, failure, &delegated).await.unwrap().status(),
@@ -222,14 +230,14 @@ async fn postgres_chat_playback_uses_message_author_and_rechecks_dialogue_before
         play(room.room, message, "").await.unwrap().status(),
         StatusCode::TOO_MANY_REQUESTS
     );
-    assert_eq!(seen.load(Ordering::SeqCst), 2);
+    assert_eq!(seen.load(Ordering::SeqCst), 3);
 
     let totals:(i64,i64,i64)=sqlx::query_as(
         "SELECT count(*), count(*) FILTER(WHERE status='completed' AND cost=0 AND cost_estimated
            AND upstream_request_id='synthetic-speech-receipt'),count(*) FILTER(WHERE status='failed')
          FROM llm_calls WHERE requester_user_id=$1 AND agent_id=$2 AND llm_id=$3 AND purpose='audio.speech'")
         .bind(room.viewer).bind(agent).bind(model).fetch_one(&pool).await.unwrap();
-    assert_eq!(totals, (2, 1, 1));
+    assert_eq!(totals, (3, 2, 1));
     let receipts: Vec<String> = sqlx::query_scalar(
         "SELECT row_to_json(c)::text||coalesce(e.payload::text,'')
          FROM llm_calls c LEFT JOIN llm_call_events e ON c.id=e.call_id WHERE c.llm_id=$1",
@@ -241,6 +249,7 @@ async fn postgres_chat_playback_uses_message_author_and_rechecks_dialogue_before
     for row in receipts {
         for private in [
             TEXT,
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "Un service indisponible.",
             "ID3synthetic-private-audio",
         ] {

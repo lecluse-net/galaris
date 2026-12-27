@@ -229,7 +229,15 @@ async fn postgres_voice_history_http_replays_filtered_transcripts_and_rechecks_s
         2
     );
     body(
-        list(&owner_token, "?page_size=501"),
+        list(
+            &owner_token,
+            &format!("?page_size=501&search={}", "x".repeat(201)),
+        ),
+        StatusCode::OK,
+    )
+    .await;
+    body(
+        list(&owner_token, "?page_size=0"),
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;

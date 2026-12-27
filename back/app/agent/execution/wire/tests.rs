@@ -236,7 +236,7 @@ fn admission_requires_one_current_prompt_unique_catalogues_and_ordered_tool_hist
 }
 
 #[test]
-fn refuses_unresolved_external_and_unbounded_schemas_before_admission() {
+fn validates_local_schema_graphs_without_expanding_or_limiting_their_size() {
     let mut frame = DIALOGUES["standalone"][0].clone();
     frame["output"]["schema"] = json!({
         "definitions":{"name":{"type":"string"}},
@@ -250,7 +250,22 @@ fn refuses_unresolved_external_and_unbounded_schemas_before_admission() {
         "$ref":"#/$defs/step"
     });
     round_trip::<Submit>(&frame);
+    frame["output"]["schema"] = json!({
+        "type":"object","properties":{"child":{"$ref":"#"},"$ref":{"type":"string"}}
+    });
+    frame["limits"]["deadline_at"] = json!("2032-01-03T08:30:00+02:00");
+    round_trip::<Submit>(&frame);
+    let mut nested = json!({"type":"integer"});
+    for _ in 0..40 {
+        nested = json!({"type":"array","items":nested});
+    }
+    let properties = (0..4100)
+        .map(|i| (format!("p{i}"), json!({"$ref":"#/$defs/shared"})))
+        .collect::<serde_json::Map<String, Value>>();
+    frame["output"]["schema"] = json!({"$defs":{"shared":nested},"properties":properties});
+    round_trip::<Submit>(&frame);
     for bad in [
+        json!({"allOf":[{"$ref":"#"}]}),
         json!({"type":"not_a_type"}),
         json!({"$ref":"#/definitions/missing"}),
         json!({"items":{"$ref":"https://example.invalid/schema"}}),

@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::app::services::team_directory::{DirectoryRead, TEAM_NOT_FOUND_MESSAGE};
 
 use super::{
-    INVALID, InferenceError, MAX_TRANSCRIPT, Projected, ToolExchange, project_with_proposal,
+    INVALID, InferenceError, Projected, ToolExchange, project_with_proposal,
     read_transcript, write_transcript,
 };
 #[cfg(test)]
@@ -114,6 +114,7 @@ impl PendingToolSession {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn capture(
         workspace: &Path,
         id: Uuid,
@@ -139,6 +140,51 @@ impl PendingToolSession {
         )
     }
 
+    /// The hook can arrive before the SDK has flushed its assistant row.
+    /// Only incomplete writes are pending. Once the call appears, enforce
+    /// exactly the same identity and argument checks as for a stored tape.
+    pub(in crate::bridge::claude_agent) fn capture_ready(
+        workspace: &Path,
+        id: Uuid,
+        read: DirectoryRead,
+        provider_id: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<Option<Self>, InferenceError> {
+        let Some(raw) = super::current_transcript(workspace, id)? else {
+            return Ok(None);
+        };
+        let mut found = false;
+        let mut lines = raw
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .peekable();
+        while let Some(line) = lines.next() {
+            let row = match serde_json::from_str::<Value>(line) {
+                Ok(row) => row,
+                Err(error) if error.is_eof() && lines.peek().is_none() && !raw.ends_with('\n') => {
+                    return Ok(None);
+                }
+                Err(_) => return Err(INVALID),
+            };
+            if row["isSidechain"] == true
+                || !matches!(row["type"].as_str(), Some("assistant" | "user"))
+            {
+                continue;
+            }
+            if row["sessionId"] != json!(id) || row["type"] != row["message"]["role"] {
+                return Err(INVALID);
+            }
+            found |= row["message"]["content"].as_array().is_some_and(|blocks| {
+                blocks
+                    .iter()
+                    .any(|block| block["type"] == "tool_use" && block["id"] == provider_id)
+            });
+        }
+        found
+            .then(|| Self::from_raw_for(&raw, id, read, provider_id, arguments))
+            .transpose()
+    }
+
     #[cfg(test)]
     fn from_raw(
         raw: &str,
@@ -156,15 +202,14 @@ impl PendingToolSession {
         provider_id: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Self, InferenceError> {
-        if raw.len() as u64 > MAX_TRANSCRIPT {
-            return Err(INVALID);
-        }
         let mut rows = Vec::new();
-        for line in raw.lines() {
+        for line in raw.lines().filter(|line| !line.trim().is_empty()) {
             let row: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
+            if row["isSidechain"] == true {
+                continue;
+            }
             match row["type"].as_str() {
                 Some("user" | "assistant") => rows.push(row),
-                Some("summary" | "compact_boundary") => return Err(INVALID),
                 _ => {}
             }
         }
@@ -240,11 +285,7 @@ impl PendingToolSession {
     ) -> Result<ToolContinuation, InferenceError> {
         let projection = self.inspect(provider_id, arguments)?;
         let (content, is_error) = match decision {
-            ToolDecision::Approved(content)
-                if !content.is_empty() && content.chars().count() <= 4_000 =>
-            {
-                (content, false)
-            }
+            ToolDecision::Approved(content) if !content.is_empty() => (content, false),
             ToolDecision::Approved(_) => return Err(INVALID),
             ToolDecision::TeamNotFound if self.read() == DirectoryRead::Members => {
                 (TEAM_NOT_FOUND_MESSAGE, true)
@@ -253,9 +294,6 @@ impl PendingToolSession {
             ToolDecision::Denied => (DENIED, true),
         };
         let transcript = replace_result(&projection.transcript, provider_id, content, is_error)?;
-        if transcript.len() as u64 > MAX_TRANSCRIPT {
-            return Err(INVALID);
-        }
         let historical_tool_ids = projection
             .tools
             .iter()
@@ -289,10 +327,7 @@ impl PendingToolSession {
         provider_id: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Projected, InferenceError> {
-        if self.provider_id != provider_id
-            || self.arguments != *arguments
-            || self.transcript.len() as u64 > MAX_TRANSCRIPT
-        {
+        if self.provider_id != provider_id || self.arguments != *arguments {
             return Err(INVALID);
         }
         let (_, row) = last_row(&self.transcript)?;

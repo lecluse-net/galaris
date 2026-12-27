@@ -72,7 +72,7 @@ pub(crate) async fn render(
            AND ev.deleted_at IS NULL AND EXISTS (SELECT FROM calendar_feeds f WHERE f.id=ev.calendar_id
              AND f.connection_id=c.id AND f.active AND f.deleted_at IS NULL)
          WHERE e.agent_id=$1 AND (r.resource_kind<>'calendar_event' OR ev.id IS NOT NULL)
-         ORDER BY c.id,r.resource_kind,r.locator LIMIT 500")
+         ORDER BY c.id,r.resource_kind,r.locator")
         .bind(agent).fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
     // Resolve only the admitted account IDs, including shared mailboxes.
     mail.extend(grants.iter().filter(|r| r.2.starts_with("mail_")).map(|r| r.0));
@@ -104,9 +104,6 @@ pub(crate) async fn render(
         for (name, description) in tools {
             let single = description.split_whitespace().collect::<Vec<_>>().join(" ");
             output.push_str(&format!("• **{name}** [{active}] — {single}\n"));
-            if output.len() > 512 * 1024 {
-                return Err(InferenceError::Unavailable("Service catalogue too large."));
-            }
         }
         output.push('\n');
     }
@@ -152,9 +149,6 @@ pub(crate) async fn render(
             }
         }
         output.push_str(&format!("{item}\n"));
-        if output.len() > 512 * 1024 {
-            return Err(InferenceError::Unavailable("Service catalogue too large."));
-        }
     }
     output.push_str(hint);
     Ok(output)

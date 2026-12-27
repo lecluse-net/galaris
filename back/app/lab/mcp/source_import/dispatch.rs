@@ -12,7 +12,7 @@ fn scalar(value: &Value) -> String {
 
 fn message(item: &Value) -> Value {
     let sender = &item["sender"];
-    json!({"id":scalar(&item["id"]),"text":item["text"].as_str().unwrap_or("").chars().take(10000).collect::<String>(),
+    json!({"id":scalar(&item["id"]),"text":item["text"].as_str().unwrap_or(""),
       "time":item["time"].as_i64().unwrap_or_default(),"sender":{"id":scalar(&sender["id"]),
       "display_name":scalar(&sender["display_name"]),"agent_id":sender["agent_id"]}})
 }
@@ -102,12 +102,7 @@ async fn capture(tx: &mut Tx<'_>, id: Uuid, managed: bool) -> Result<Value, Infe
         "execution_efforts":policy.get("execution_efforts").cloned().unwrap_or(json!(["standard","high"]))});
     let messages = row["messages"].take();
     let messages = messages.as_array().map(Vec::as_slice).unwrap_or_default();
-    input["messages"] = json!(
-        messages[messages.len().saturating_sub(20)..]
-            .iter()
-            .map(message)
-            .collect::<Vec<_>>()
-    );
+    input["messages"] = Value::Array(messages.iter().map(message).collect());
     let prompt = result["prompt"].as_str().unwrap_or_default();
     let system = result["system_prompt"].as_str().unwrap_or_default();
     let mut model:Value=sqlx::query_scalar("SELECT jsonb_build_object('model',llm_id,'reference',

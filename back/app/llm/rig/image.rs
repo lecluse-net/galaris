@@ -1,12 +1,11 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::stream;
-use rig_core::message::{DocumentMediaType, ImageMediaType, Message, UserContent};
+use rig_core::message::{
+    DocumentMediaType, ImageDetail, ImageMediaType, Message, ToolResultContent, UserContent,
+};
 use tracing::{Dispatch, dispatcher};
 
 use crate::app::harness::contracts::{DriverStream, InferenceError};
-
-// Bound each physical call at the established embedded runtime's default.
-pub(crate) const MAX_RIG_IMAGE_BYTES: usize = 20_000_000;
 
 enum MediaType {
     Image(ImageMediaType),
@@ -17,6 +16,9 @@ struct Part {
     media_type: MediaType,
     bytes: Vec<u8>,
     offset: Option<usize>,
+    user_turn: Option<usize>,
+    tool_call: Option<String>,
+    detail: Option<ImageDetail>,
 }
 pub(crate) struct RigMedia {
     parts: Vec<Part>,
@@ -40,6 +42,9 @@ impl RigMedia {
                 media_type: MediaType::QuotedText,
                 bytes: text.into_bytes(),
                 offset: None,
+                user_turn: None,
+                tool_call: None,
+                detail: None,
             }],
             from_client: false,
         }
@@ -54,17 +59,14 @@ impl RigMedia {
         let media_type = match media_type {
             "image/png" => ImageMediaType::PNG,
             "image/jpeg" => ImageMediaType::JPEG,
+            "image/gif" => ImageMediaType::GIF,
+            "image/webp" => ImageMediaType::WEBP,
             _ => {
                 return Err(InferenceError::InvalidRequest(
-                    "The provider image must be PNG or JPEG",
+                    "Unsupported provider image format",
                 ));
             }
         };
-        if bytes.len() > MAX_RIG_IMAGE_BYTES {
-            return Err(InferenceError::InvalidRequest(
-                "The provider image exceeds the input size limit",
-            ));
-        }
         if ImageMediaType::sniff(&bytes) != Some(media_type.clone()) {
             return Err(InferenceError::InvalidRequest(
                 "The provider image does not match its media type",
@@ -75,13 +77,16 @@ impl RigMedia {
                 media_type: MediaType::Image(media_type),
                 bytes,
                 offset: None,
+                user_turn: None,
+                tool_call: None,
+                detail: None,
             }],
             from_client: false,
         })
     }
 
     pub(in crate::app::llm) fn pdf(bytes: Vec<u8>) -> Result<Self, InferenceError> {
-        if bytes.len() > MAX_RIG_IMAGE_BYTES || !bytes.starts_with(b"%PDF-") {
+        if !bytes.starts_with(b"%PDF-") {
             return Err(InferenceError::InvalidRequest("Invalid inline PDF"));
         }
         Ok(Self {
@@ -89,6 +94,9 @@ impl RigMedia {
                 media_type: MediaType::Pdf,
                 bytes,
                 offset: None,
+                user_turn: None,
+                tool_call: None,
+                detail: None,
             }],
             from_client: false,
         })
@@ -120,6 +128,99 @@ impl RigMedia {
         self
     }
 
+    pub(in crate::app::llm) fn for_turn(
+        mut self,
+        turn: Option<usize>,
+        tool_call: Option<String>,
+        detail: Option<ImageDetail>,
+    ) -> Self {
+        self.parts[0].user_turn = turn;
+        self.parts[0].tool_call = tool_call;
+        self.parts[0].detail = detail;
+        self
+    }
+
+    /// Apply media after the client tool history has been assembled. Tool
+    /// results are also User messages in Rig, but have no text turn index.
+    pub(super) fn attach(
+        self,
+        messages: &mut [std::sync::Arc<Message>],
+    ) -> Result<(), InferenceError> {
+        let indices: Vec<_> = messages.iter().enumerate().filter_map(|(i, message)| {
+            matches!(message.as_ref(), Message::User { content } if matches!(content.as_slice(), [UserContent::Text(_)])).then_some(i)
+        }).collect();
+        let mut groups = std::collections::BTreeMap::<usize, Vec<Part>>::new();
+        let mut tools = std::collections::BTreeMap::<String, Vec<Part>>::new();
+        for part in self.parts {
+            if let Some(call) = &part.tool_call {
+                tools.entry(call.clone()).or_default().push(part);
+                continue;
+            }
+            let position = match part.user_turn {
+                Some(index) => indices.get(index),
+                None => indices.last(),
+            }
+            .ok_or(InferenceError::InvalidRequest("Missing media text turn"))?;
+            groups.entry(*position).or_default().push(part);
+        }
+        if !tools.is_empty() {
+            for message in messages.iter_mut() {
+                if !matches!(message.as_ref(), Message::User { content } if content.iter().any(|c| matches!(c, UserContent::ToolResult(_))))
+                {
+                    continue;
+                }
+                let Message::User { content } = std::sync::Arc::make_mut(message) else {
+                    continue;
+                };
+                for block in content {
+                    let UserContent::ToolResult(result) = block else {
+                        continue;
+                    };
+                    let Some(parts) = tools.remove(result.call.wire().as_ref()) else {
+                        continue;
+                    };
+                    let [ToolResultContent::Text(text)] = result.content.as_slice() else {
+                        return Err(InferenceError::Forbidden);
+                    };
+                    let media = Self {
+                        parts,
+                        from_client: self.from_client,
+                    };
+                    let Message::User { content } = media.user_prompt(text.text.clone())? else {
+                        return Err(InferenceError::Forbidden);
+                    };
+                    result.content = content
+                        .into_iter()
+                        .map(|part| match part {
+                            UserContent::Text(text) => Ok(ToolResultContent::Text(text)),
+                            UserContent::Image(image) => Ok(ToolResultContent::Image(image)),
+                            _ => Err(InferenceError::Forbidden),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                }
+            }
+            if !tools.is_empty() {
+                return Err(InferenceError::InvalidRequest(
+                    "Missing tool result for inline media",
+                ));
+            }
+        }
+        for (index, parts) in groups {
+            let Message::User { content } = messages[index].as_ref() else {
+                return Err(InferenceError::Forbidden);
+            };
+            let [UserContent::Text(text)] = content.as_slice() else {
+                return Err(InferenceError::Forbidden);
+            };
+            let media = Self {
+                parts,
+                from_client: self.from_client,
+            };
+            messages[index] = std::sync::Arc::new(media.user_prompt(text.text.clone())?);
+        }
+        Ok(())
+    }
+
     pub(super) fn user_prompt(self, prompt: String) -> Result<Message, InferenceError> {
         let mut start = 0;
         let mut content = Vec::new();
@@ -136,7 +237,7 @@ impl RigMedia {
             }
             content.push(match part.media_type {
                 MediaType::Image(media_type) => {
-                    UserContent::image_base64(STANDARD.encode(part.bytes), Some(media_type), None)
+                    UserContent::image_base64(STANDARD.encode(part.bytes), Some(media_type), part.detail)
                 }
                 MediaType::Pdf => UserContent::document_base64(
                     STANDARD.encode(part.bytes),

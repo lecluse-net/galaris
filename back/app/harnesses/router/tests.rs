@@ -488,11 +488,12 @@ async fn postgres_harness_discovery_keeps_saved_credentials_on_their_endpoint() 
             let db = revoke.clone();
             async move {
                 assert_eq!(headers["authorization"], "Bearer synthetic-private");
-                if count == 3 {
+                if count == 1 {
                     sqlx::query("UPDATE public.assignments SET deleted_at=now() WHERE user_id=$1")
                         .bind(editor_id).execute(&db).await.unwrap();
                 }
-                Json(json!({"data":[{"id":" first "},{"id":"first"},{"id":"second"},null]}))
+                Json(json!({"data":[{"id":" first "},{"id":"first"},{"id":"synthetic-private"},
+                    {"id":"second"},{"id":"m".repeat(501)},null],"extra":"x".repeat(4*1024*1024)}))
             }
         }))
         .route("/redirect/models", get(|| async { axum::response::Redirect::temporary("/v1/models") }));
@@ -510,7 +511,7 @@ async fn postgres_harness_discovery_keeps_saved_credentials_on_their_endpoint() 
     let address = format!("{upstream}/v1");
     let name = format!("Synthetic {}", Uuid::new_v4());
     let create = json!({"provider_code":"openai_messages","name":name,"token":"synthetic-private",
-        "base_url":format!("{address}/"),"model":"first","enabled":true});
+        "base_url":format!("{address}/"),"model":"private-deployment","enabled":true});
     assert_eq!(client.post(&base).bearer_auth(&viewer).json(&create).send().await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let response = client.post(&base).bearer_auth(&editor).json(&create).send().await.unwrap();
@@ -523,18 +524,18 @@ async fn postgres_harness_discovery_keeps_saved_credentials_on_their_endpoint() 
         .bind(id).fetch_one(&pool).await.unwrap();
     assert_eq!(encryption.decrypt(&secret).unwrap(), "synthetic-private");
     assert_eq!(client.post(&base).bearer_auth(&editor).json(&create).send().await.unwrap().status(), StatusCode::CONFLICT);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     let probe = |body: Value| client.post(format!("{base}/probe")).bearer_auth(&editor).json(&body);
     let request = json!({"base_url":address,"harness_id":id});
     let models: Value = probe(request.clone()).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    assert_eq!(models, json!({"ok":true,"base_url":address,"models":["first","second"]}));
+    assert_eq!(models, json!({"ok":true,"base_url":address,"models":["first","second","m".repeat(501)]}));
     let redirect = format!("{upstream}/redirect");
     let swapped = probe(json!({"base_url":redirect,"harness_id":id})).send().await.unwrap();
     assert_eq!(swapped.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let redirected = probe(json!({"base_url":redirect,"token":"synthetic-private"})).send().await.unwrap();
     assert_eq!(redirected.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let change = json!({"name":name,"enabled":true,"base_url":address,"model":"second"});
     let update = |token: &str| client.put(format!("{base}/{id}")).bearer_auth(token).json(&change);
@@ -542,9 +543,9 @@ async fn postgres_harness_discovery_keeps_saved_credentials_on_their_endpoint() 
     let changed: Value = update(&operator).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(changed["revision"], 2);
     assert_eq!(changed["token_configured"], true);
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(probe(request).send().await.unwrap().status(), StatusCode::FORBIDDEN);
-    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     server.abort();
     fake.abort();
     sqlx::query("DELETE FROM public.harnesses WHERE id=$1").bind(id).execute(&pool).await.unwrap();

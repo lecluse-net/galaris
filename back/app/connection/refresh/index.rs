@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::llm::configured_embeddings;
 use sha2::{Digest, Sha256};
-use std::{fmt::Write, time::Duration};
+use std::fmt::Write;
 use tokio::sync::Mutex;
 
 // Two simultaneous scoped refreshes can see the same cold catalogue. Keep
@@ -30,15 +30,8 @@ pub(super) struct Document {
     search_text: String,
 }
 
-fn normalized(text: &str, limit: usize) -> String {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() <= limit {
-        return text;
-    }
-    format!(
-        "{}…",
-        text.chars().take(limit - 1).collect::<String>().trim_end()
-    )
+fn normalized(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn schema(raw: &Value) -> (Value, String) {
@@ -55,11 +48,10 @@ fn schema(raw: &Value) -> (Value, String) {
         .flatten()
         .filter_map(Value::as_str)
         .filter(|s| names.keys().any(|k| k.as_str() == *s))
-        .take(100)
-        .map(|s| s.chars().take(200).collect::<String>())
+        .map(str::to_owned)
         .collect::<Vec<_>>();
-    for (name, property) in names.into_iter().take(100) {
-        let key = name.chars().take(200).collect::<String>();
+    for (name, property) in names {
+        let key = name.to_owned();
         let mut item = json!({});
         let kind = match &property["type"] {
             Value::String(t) => {
@@ -76,7 +68,7 @@ fn schema(raw: &Value) -> (Value, String) {
             }
             _ => "any".into(),
         };
-        let description = normalized(property["description"].as_str().unwrap_or_default(), 500);
+        let description = normalized(property["description"].as_str().unwrap_or_default());
         let marker = if required.contains(&key) {
             " required"
         } else {
@@ -86,13 +78,12 @@ fn schema(raw: &Value) -> (Value, String) {
         if !description.is_empty() {
             item["description"] = json!(description);
             field.push_str(": ");
-            field.push_str(&normalized(&description, 160));
+            field.push_str(&description);
         }
         if let Some(values) = property["enum"].as_array().filter(|v| !v.is_empty()) {
             item["enum"] = Value::Array(
                 values
                     .iter()
-                    .take(20)
                     .map(|v| {
                         let s = match v {
                             Value::String(s) => s.clone(),
@@ -101,7 +92,7 @@ fn schema(raw: &Value) -> (Value, String) {
                             Value::Bool(false) => "False".into(),
                             _ => v.to_string(),
                         };
-                        Value::String(s.chars().take(100).collect())
+                        Value::String(s)
                     })
                     .collect(),
             );
@@ -132,7 +123,7 @@ impl Document {
             name = next;
         }
         let name = name.trim().to_owned();
-        let description = normalized(description, 4000);
+        let description = normalized(description);
         let (parameters_json_schema, search_text) = schema(raw);
         let mut identity = json!({"contract":1,"runtime":runtime,"name":name,"description":description,"parameters":parameters_json_schema});
         if let Some(effect) = effect {
@@ -255,7 +246,6 @@ async fn embed(
             .embed(
                 state.encryption.as_deref(),
                 vec![entries[0].text()],
-                Duration::from_secs(5),
             )
             .await
             .map_err(|_| ProjectionFailure::Provider)?;
@@ -279,7 +269,6 @@ async fn embed(
             .embed(
                 state.encryption.as_deref(),
                 batch.iter().map(|d| d.text()).collect(),
-                Duration::from_secs(30),
             )
             .await
             .map_err(|_| ProjectionFailure::Provider)?;

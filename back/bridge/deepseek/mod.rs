@@ -21,7 +21,7 @@ pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
 
 pub(crate) const MODULE: Module = Module::new("bridge.deepseek");
 
-use rig_core::completion::CompletionRequest;
+use rig_core::{completion::CompletionRequest, message::ToolChoice};
 use serde_json::{Map, Value, json};
 
 pub(crate) fn adjustable(model: Option<&str>) -> bool {
@@ -63,8 +63,16 @@ pub(crate) fn adapt(
     let active = model
         .is_some_and(|id| id == "deepseek-reasoner" || id == "r1" || id.starts_with("deepseek-r1"))
         || (adjustable(model) && effort != Some("none"));
-    if active && adjustable(model) && !request.tools.is_empty() {
-        // The only tools admitted here are forced, structured-result tools.
+    // Chat Completions rejects a forced choice while thinking. Merely
+    // declaring tools is valid. Responses has its own tool-choice contract.
+    if active
+        && adjustable(model)
+        && !responses
+        && matches!(
+            request.tool_choice.as_ref(),
+            Some(ToolChoice::Required | ToolChoice::Specific { .. })
+        )
+    {
         return Err("DeepSeek does not support forced tool choice while reasoning");
     }
     let mut fields = Map::new();

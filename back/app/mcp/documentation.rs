@@ -4,7 +4,7 @@
 
 #[cfg(test)]
 use std::path::PathBuf;
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -155,12 +155,12 @@ impl Operation {
             Self::Search => json!({
                 "type": "object", "required": ["query"], "additionalProperties": false,
                 "properties": {
-                    "query": {"type": "string", "minLength": 1, "maxLength": 1000},
+                    "query": {"type": "string", "minLength": 1},
                     "language": {"type": "string", "enum": ["", "fr", "en", "und"], "default": ""},
                     "domain": {"type": "string", "default": ""},
                     "kind": {"type": "string", "enum": ["", "documentation", "decision", "plan"], "default": ""},
                     "path_prefix": {"type": "string", "default": ""},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": default_limit()}
+                    "limit": {"type": "integer", "minimum": 1, "default": default_limit()}
                 }
             }),
             Self::ReadSource => documentation_read::schema(),
@@ -302,7 +302,6 @@ impl PendingSearch {
             .embed(
                 encryption,
                 vec![self.query.query.clone()],
-                Duration::from_secs(5),
             )
             .await
             .ok()

@@ -131,7 +131,7 @@ pub(super) fn stated(body: &str) -> Option<NaiveDate> {
             r"^(?:le|on) +({ISO}|[0-9]{{1,2}}\s+(?:{month})\s+{YEAR}|(?:{month}) +[0-9]{{1,2}},? +{YEAR}),\s+\S"
         )).unwrap()
     });
-    if body.chars().count() > 800 || year_token(body, true).is_none() {
+    if year_token(body, true).is_none() {
         return None;
     }
     date(&EVENT.captures(&fold(body))?[1])

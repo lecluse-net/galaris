@@ -23,7 +23,6 @@ const SLOTS: usize = 128;
 const FRAMES: usize = 256;
 const PAGE: usize = 256 * 1024;
 const BATCH: usize = 64 * 1024;
-const MAX_BLOCKS: usize = 256;
 const LEASE_MARGIN: Duration = Duration::from_secs(25);
 
 #[derive(Clone, Debug)]
@@ -371,6 +370,10 @@ impl Writer {
         }
     }
 
+    pub(crate) fn expired(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
     pub(crate) fn pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -461,9 +464,6 @@ impl Writer {
             .is_some_and(|part| part.block != id)
         {
             self.flush().await?;
-        }
-        if self.blocks.len() >= MAX_BLOCKS && !self.blocks.contains_key(&id) {
-            return Err(StoreError::storage());
         }
         let block = self.blocks.entry(id).or_default();
         if block.closed {

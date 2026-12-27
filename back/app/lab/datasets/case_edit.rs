@@ -275,8 +275,7 @@ pub(super) async fn update(
         return Err(invalid());
     }
     if let Some(items) = &mut data.categories {
-        if items.len() > 8
-            || items.iter().any(|key| {
+        if items.iter().any(|key| {
                 !matches!(
                     key.as_str(),
                     "nominal"
@@ -358,7 +357,6 @@ mod topic_files;
 pub(super) fn valid_topic(variable: &Value, context: &Value) -> Result<(), ApiError> {
     let texts = variable.as_array().ok_or_else(invalid)?;
     if texts.is_empty()
-        || texts.len() > 500
         || texts
             .iter()
             .any(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
@@ -414,13 +412,13 @@ pub(super) fn valid_topic(variable: &Value, context: &Value) -> Result<(), ApiEr
             || topic
                 .get("title")
                 .and_then(Value::as_str)
-                .is_none_or(|s| !(1..=500).contains(&s.chars().count()))
+                .is_none_or(str::is_empty)
             || topic
                 .get("description")
-                .is_some_and(|v| v.as_str().is_none_or(|s| s.chars().count() > 4000))
+                .is_some_and(|v| !v.is_string())
             || topic.get("keywords").is_some_and(|v| {
                 v.as_array()
-                    .is_none_or(|items| items.len() > 20 || !items.iter().all(Value::is_string))
+                    .is_none_or(|items| !items.iter().all(Value::is_string))
             })
         {
             return Err(invalid());

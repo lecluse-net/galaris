@@ -187,7 +187,6 @@ async fn probe(
         return Ok(Unavailable);
     };
     if scheme != scope.scheme
-        || reference.len() > 4096
         || path.contains('\\')
         || uri::relative_path(path).is_none()
     {

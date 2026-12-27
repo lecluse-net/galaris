@@ -99,9 +99,6 @@ async fn attempt(pool: &PgPool, key: &Encryption, id: Uuid) -> Result<(), sqlx::
     tx.commit().await?;
     let Some(lease) = claimed else { return Ok(()) };
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL lock_timeout='3s'")
-        .execute(&mut *tx)
-        .await?;
     match Box::pin(deliver(&mut tx, key, &lease)).await {
         Ok(true) => tx.commit().await?,
         Ok(false) => tx.rollback().await?,

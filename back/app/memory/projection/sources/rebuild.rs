@@ -1,5 +1,5 @@
 //! Rebuild from canonical sources, independently of the automation queue.
-//! A source and its recent cycles either all commit or all roll back.
+//! A source and its cycles either all commit or all roll back.
 use super::*;
 
 pub(in crate::app::memory) async fn prune(
@@ -10,10 +10,7 @@ pub(in crate::app::memory) async fn prune(
            SELECT 'agent' AS kind,'agent:'||a.id AS ref FROM public.agents a WHERE a.deleted_at IS NULL
            UNION ALL SELECT 'goal','goal:'||g.id FROM public.goals g WHERE g.deleted_at IS NULL
            UNION ALL SELECT 'goal_cycle','goal-cycle:'||c.id FROM public.goals g
-           CROSS JOIN LATERAL (
-                SELECT id FROM public.goal_cycles WHERE goal_id=g.id
-                ORDER BY sequence DESC,id DESC LIMIT 100
-           ) c WHERE g.deleted_at IS NULL
+           JOIN public.goal_cycles c ON c.goal_id=g.id WHERE g.deleted_at IS NULL
          )
          SELECT m.id,m.managed_source_kind,m.managed_source_ref,m.owner_agent_id,
            (m.managed_source_kind='goal_cycle' AND EXISTS (
@@ -121,8 +118,7 @@ pub(in crate::app::memory) async fn targets(
             SELECT g.id,g.created_at FROM public.goals g WHERE g.deleted_at IS NULL AND
                 ($1 OR g.memory_item_id IS NULL OR g.memory_item_id IN (SELECT id FROM stale)
                  OR EXISTS (
-                    SELECT FROM (SELECT memory_item_id FROM public.goal_cycles WHERE goal_id=g.id
-                               ORDER BY sequence DESC,id DESC LIMIT 100) c WHERE c.memory_item_id IS NULL
+                    SELECT FROM public.goal_cycles c WHERE c.goal_id=g.id AND c.memory_item_id IS NULL
                  ))
          )
          SELECT kind,reference FROM (

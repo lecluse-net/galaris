@@ -548,11 +548,11 @@ async fn list(
     let include_access = query_flag(query.include_access.as_deref())?.unwrap_or_default();
     let is_active = query_flag(query.is_active.as_deref())?;
     if query.skip < 0
-        || !(1..=500).contains(&query.limit)
+        || query.limit < 1
         || query
             .search
             .as_ref()
-            .is_some_and(|s| s.contains('\0') || s.chars().count() > 200)
+            .is_some_and(|s| s.contains('\0'))
         || query.role_id.is_some_and(|id| id < 1)
         || query.team_id.is_some_and(|id| id < 1)
     {

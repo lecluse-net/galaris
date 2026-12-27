@@ -70,6 +70,7 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
     .bind(key.encrypt("https://calendar.example.invalid/private?token=synthetic"))
     .fetch_one(&pool)
     .await?;
+    check_scheduled_engine(&pool, agent, feed).await?;
     let state = AppState {
         pool: pool.clone(),
         encryption: Some(key.clone()),
@@ -484,6 +485,72 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
         .await?;
         assert_eq!(outcome, expected);
     }
+    // A worker returning after a long outage can still submit a scheduled
+    // alarm, and a second dispatcher must recover the same receipt.
+    let missed = write(
+        Method::POST,
+        &events,
+        json!({"summary":"Scheduled before outage","uid":"already-scheduled","timezone":"UTC",
+            "start":past, "end":past + chrono::TimeDelta::hours(1)}),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let missed_event: Uuid = serde_json::from_value(missed["event_id"].clone())?;
+    let scheduled: Uuid = sqlx::query_scalar(
+        "UPDATE public.calendar_triggers SET created_at=occurrence_at-interval '1 day'
+         WHERE event_id=$1 RETURNING id",
+    )
+    .bind(missed_event)
+    .fetch_one(&pool)
+    .await?;
+    let known = Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!("galaris:work:{agent}:calendar:{scheduled}").as_bytes(),
+    );
+    sqlx::query(
+        "INSERT INTO work(id,agent_id,label,status,ai,cost,data)
+                 VALUES($1,$2,'Synthetic prior admission','ERROR',true,0,$3)",
+    )
+    .bind(known)
+    .bind(agent)
+    .bind(json!({"calendar_trigger_id":scheduled}))
+    .execute(&pool)
+    .await?;
+    for _ in 0..2 {
+        dispatch::admit(&pool, &key, feed, missed_event, scheduled, user)
+            .await
+            .unwrap();
+        let recovered: (String, Option<Uuid>) =
+            sqlx::query_as("SELECT status,work_id FROM calendar_triggers WHERE id=$1")
+                .bind(scheduled)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(recovered, ("submitted".into(), Some(known)));
+    }
+
+    // A two-year reminder is due before its occurrence enters the regular
+    // index window. Both occurrences must be discoverable from the queue.
+    let far = Utc::now() + chrono::TimeDelta::days(732);
+    let far_entry = write(
+        Method::POST, &events,
+        json!({"summary":"L".repeat(501),"description":"D".repeat(20001),"location":"R".repeat(1001),
+               "uid":"far","timezone":"UTC","start":far,"end":far + chrono::TimeDelta::hours(1),
+               "rrule":"FREQ=DAILY;COUNT=2","reminder_minutes_before":730*1440}),
+        StatusCode::CREATED,
+    ).await?;
+    let far_event: Uuid = serde_json::from_value(far_entry["event_id"].clone())?;
+    let due: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM calendar_triggers WHERE event_id=$1
+           AND status='scheduled' AND occurrence_at BETWEEN now() AND now()+interval '4 days'",
+    )
+    .bind(far_event)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(due, 2);
+    let details = read(&format!("{events}/{far_event}")).await?;
+    assert_eq!(details["description"], "D".repeat(20001));
+    assert_eq!(details["summary"], "L".repeat(501));
+    assert_eq!(details["location"], "R".repeat(1001));
     let feed_path = format!("/{feed}");
     let start = Utc::now() + chrono::TimeDelta::days(5);
     let series = write(
@@ -676,4 +743,57 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
     assert_eq!(get(&format!("/{own}/sync-runs")).send().await?.status(), StatusCode::NOT_FOUND);
     server.abort();
     Ok(())
+}
+
+async fn check_scheduled_engine(
+    pool: &sqlx::PgPool,
+    agent: i32,
+    feed: i32,
+) -> Result<(), sqlx::Error> {
+    use crate::app::process::scheduled_admission::{admit_calendar, check_scheduled_delivery};
+    let mut tx = pool.begin().await?;
+    let trigger = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO services(code,label,description,connection_schema)
+        VALUES('n8n','n8n','','{}') ON CONFLICT(code) DO NOTHING",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE calendar_feeds SET actions_enabled=true,active=true WHERE id=$1")
+        .bind(feed)
+        .execute(&mut *tx)
+        .await?;
+    let definition:i32=sqlx::query_scalar(
+        "WITH share AS (INSERT INTO share_configs(id,resource_kind)
+            VALUES(gen_random_uuid(),'process') RETURNING id)
+         INSERT INTO process_definitions(agent_id,service_id,engine_process_id,label,share_id,share_kind)
+         SELECT $1,s.id,$2,'Synthetic Calendar external',share.id,'process'
+         FROM services s CROSS JOIN share WHERE s.code='n8n' RETURNING id")
+        .bind(agent).bind(trigger.simple().to_string()).fetch_one(&mut *tx).await?;
+    let run = admit_calendar(&mut tx, agent, definition, trigger, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        admit_calendar(&mut tx, agent, definition, trigger, false)
+            .await
+            .unwrap(),
+        run
+    );
+    assert!(!check_scheduled_delivery(&mut tx, run).await.unwrap());
+    sqlx::query(
+        "WITH e AS (INSERT INTO calendar_events
+             (id,calendar_id,uid,process_definition_id,content_encrypted,content_hash,start_at,end_at)
+         VALUES(gen_random_uuid(),$1,'synthetic',$2,'synthetic','test',now(),now()+interval '1 hour')
+         RETURNING id)
+         INSERT INTO calendar_triggers (id,calendar_id,event_id,recurrence_key,action_key,event_revision,
+             fingerprint,event_uid,occurrence_at,process_run_id,status,dispatch_encrypted)
+         SELECT $3,$1,e.id,'once','process',1,'synthetic','synthetic',now(),$4,'submitted','synthetic' FROM e")
+        .bind(feed).bind(definition).bind(trigger).bind(run).execute(&mut *tx).await?;
+    assert!(check_scheduled_delivery(&mut tx, run).await.unwrap());
+    sqlx::query("UPDATE process_definitions SET archived=true WHERE id=$1")
+        .bind(definition)
+        .execute(&mut *tx)
+        .await?;
+    assert!(!check_scheduled_delivery(&mut tx, run).await.unwrap());
+    tx.rollback().await
 }

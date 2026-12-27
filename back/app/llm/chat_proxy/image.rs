@@ -9,13 +9,19 @@ pub(super) struct Inline {
     url: String,
     offset: usize,
     pdf: bool,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     text_name: Option<String>,
+    #[serde(default)]
+    user_turn: Option<usize>,
+    #[serde(default)]
+    tool_call: Option<String>,
+    #[serde(default)]
+    detail: Option<rig_core::message::ImageDetail>,
 }
 
 fn invalid_image() -> InferenceError {
     InferenceError::InvalidRequest(
-        "Expected inline PNG, JPEG, PDF or UTF-8 text with the final user text",
+        "Expected inline image, PDF or UTF-8 text in user content",
     )
 }
 
@@ -57,9 +63,13 @@ fn take_parts(
         "file"
     };
     let mut images = Vec::new();
-    let count = messages.len();
-    for (index, message) in messages.iter_mut().enumerate() {
-        let last_user = message["role"] == "user" && index + 1 == count;
+    let mut users = 0;
+    for message in messages {
+        let user = message["role"] == "user" || message.is_string();
+        users += usize::from(user);
+        let tool_call = (message["role"] == "tool")
+            .then(|| message["tool_call_id"].as_str().map(str::to_owned))
+            .flatten();
         let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) else {
             continue;
         };
@@ -69,64 +79,40 @@ fn take_parts(
                 offset += part["text"].as_str().map_or(0, str::len);
                 continue;
             }
-            if !last_user {
+            if !user && (tool_call.is_none() || part["type"] == file) {
                 return Err(invalid_image());
             }
             let pdf = part["type"] == file;
             let source = if field == "messages" {
-                if part.as_object().is_none_or(|fields| fields.len() != 2) {
-                    return Err(invalid_image());
-                }
                 &part[if pdf { "file" } else { "image_url" }]
             } else {
                 part
             };
             let fields = source.as_object().ok_or_else(invalid_image)?;
-            let url = if pdf {
-                if fields
-                    .keys()
-                    .any(|key| !matches!(key.as_str(), "type" | "file_data" | "filename"))
-                {
-                    return Err(invalid_image());
-                }
-                &source["file_data"]
+            let key = if pdf {
+                "file_data"
+            } else if field == "messages" {
+                "url"
             } else {
-                let key = if field == "messages" {
-                    "url"
-                } else {
-                    "image_url"
-                };
-                if fields
-                    .keys()
-                    .any(|k| k != key && !matches!(k.as_str(), "type" | "detail"))
-                    || !source["detail"].is_null() && source["detail"] != "auto"
-                {
-                    return Err(invalid_image());
-                }
-                &source[key]
+                "image_url"
             };
-            let url = url.as_str().ok_or_else(invalid_image)?;
+            let url = source[key].as_str().ok_or_else(invalid_image)?;
+            let detail = if pdf {
+                None
+            } else {
+                serde_json::from_value(source["detail"].clone()).map_err(|_| invalid_image())?
+            };
             let text_name = if pdf && url.starts_with("data:text/plain;base64,") {
                 let name = match fields.get("filename") {
                     Some(value) => value.as_str().ok_or_else(invalid_image)?,
                     None => "document.txt",
                 };
-                let name = crate::core::storage::display_name(name).ok_or_else(invalid_image)?;
-                if !name.to_ascii_lowercase().ends_with(".txt") || name.contains(['[', ']']) {
-                    return Err(invalid_image());
-                }
-                Some(name)
+                // A label in the quoted source, never a path or a storage key.
+                Some(name.replace(['\n', '\r', '\0'], " "))
             } else {
                 None
             };
-            if text_name.is_none()
-                && (decode(url)?.has_pdf() != pdf
-                    || pdf
-                        && fields.get("filename").is_some_and(|name| {
-                            name.as_str()
-                                .is_none_or(|v| !v.to_ascii_lowercase().ends_with(".pdf"))
-                        }))
-            {
+            if text_name.is_none() && decode(url)?.has_pdf() != pdf {
                 return Err(invalid_image());
             }
             images.push(Inline {
@@ -134,6 +120,9 @@ fn take_parts(
                 offset,
                 pdf,
                 text_name,
+                user_turn: users.checked_sub(1),
+                tool_call: tool_call.clone(),
+                detail,
             });
         }
         parts.retain(|part| part["type"] != kind && part["type"] != file);
@@ -151,30 +140,43 @@ pub(super) async fn admit(
     stored: &mut Value,
     inline: Option<Vec<Inline>>,
 ) -> Result<(Option<String>, Option<document::Coverage>), ApiError> {
-    let Some(images) = inline else {
+    let Some(mut images) = inline else {
         return Ok((None, None));
     };
+    let pdf = images
+        .iter()
+        .any(|part| part.pdf && part.text_name.is_none());
+    let image = images.iter().any(|part| !part.pdf);
+    let model = request.llm_id;
+    if pdf && !driver.supports_client_pdf()
+        || image && !driver.supports_client_image()
+        || (pdf || image) && !sqlx::query_scalar::<_, bool>(
+            "SELECT (NOT $2 OR input_file) AND (NOT $3 OR input_image) FROM public.llms WHERE id=$1 AND deleted_at IS NULL"
+        ).bind(model).bind(pdf).bind(image).fetch_optional(&state.pool).await?.unwrap_or(false)
+    {
+        return Err(invalid("The selected model does not support this media input"));
+    }
+    let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
+    let mut coverage: Option<document::Coverage> = None;
     if images.iter().any(|part| part.text_name.is_some()) {
-        if images.len() != 1 || !matches!(request.output, Output::Text) {
-            return Err(invalid("Expected one text document with a plain response"));
-        }
-        let part = images.into_iter().next().ok_or_else(ApiError::internal)?;
-        let name = part.text_name.ok_or_else(ApiError::internal)?;
-        let model = request.llm_id;
         let context: i32 = sqlx::query_scalar(
-            "SELECT CASE WHEN context_length>0 THEN context_length ELSE 32000 END
+            "SELECT coalesce(context_length, 0)
              FROM public.llms WHERE id=$1 AND input_text AND deleted_at IS NULL",
         )
         .bind(model)
         .fetch_optional(&state.pool)
         .await?
         .ok_or_else(|| invalid("This model does not accept text"))?;
-        let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
-        let prompt = request.prompt.clone();
-        let output = request.parameters.max_output_tokens;
+        stored["api_request"]["inline_text_context"] = json!(context);
         let envelope = stored["api_request"]["body"].to_string().len();
-        let offset = part.offset;
-        let data = part.url;
+        let mut calls = Vec::new();
+        for part in &mut images {
+            let Some(name) = part.text_name.clone() else {
+                continue;
+            };
+            let prompt = request.prompt.clone();
+            let output = request.parameters.max_output_tokens;
+            let data = std::mem::take(&mut part.url);
         static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         let slot = SLOTS.acquire().await.map_err(|_| ApiError::internal())?;
         let scan = tokio::task::spawn_blocking(move || {
@@ -186,7 +188,7 @@ pub(super) async fn admit(
                 .decode(body)
                 .map_err(|_| invalid("Invalid document base64"))?;
             let text = String::from_utf8(bytes).map_err(|_| invalid("Expected UTF-8 text"))?;
-            document::prepare(text, prompt, name, context as usize, output, envelope)
+            document::prepare(text, prompt, name, context.max(0) as usize, output, envelope)
         })
         .await
         .map_err(|_| ApiError::internal())??;
@@ -220,41 +222,38 @@ pub(super) async fn admit(
         } else {
             None
         };
-        let (text, coverage) = scan.render(vectors)?;
-        if let Some(call) = coverage.embedding_call {
+            let (text, info) = scan.render(vectors)?;
+            part.url = text;
+            part.pdf = false;
+            if let Some(call) = info.embedding_call {
+                calls.push(call);
+            }
+            if let Some(total) = coverage.as_mut() {
+                total.pages += info.pages;
+                if let Some(n) = info.passages {
+                    *total.passages.get_or_insert(0) += n;
+                }
+                total.embedding_call = total.embedding_call.or(info.embedding_call);
+            } else {
+                coverage = Some(info);
+            }
+        }
+        if let Some(call) = calls.first() {
             stored["api_request"]["document_embedding_call"] = json!(call);
         }
-        stored["api_request"]["inline_text_context"] = json!(context);
-        let sealed = key.encrypt(&format!("chat-text-v1:{requester}:{model}:{offset}:{text}"));
-        return Ok((Some(sealed), Some(coverage)));
+        if calls.len() > 1 {
+            stored["api_request"]["document_embedding_calls"] = json!(calls);
+        }
     }
-    let pdf = images.iter().any(|part| part.pdf);
-    let image = images.iter().any(|part| !part.pdf);
-    if !matches!(request.output,Output::Text)
-        || pdf && !driver.supports_client_pdf()
-        || image && !driver.supports_client_image()
-        || !sqlx::query_scalar::<_,bool>("SELECT (NOT $2 OR input_file) AND (NOT $3 OR input_image) FROM public.llms WHERE id=$1 AND deleted_at IS NULL")
-            .bind(request.llm_id).bind(pdf).bind(image).fetch_optional(&state.pool).await?.unwrap_or(false) {
-        return Err(invalid("The selected model does not support this media input"));
-    }
-    let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
     if image {
         stored["api_request"]["inline_image"] = json!(true);
     }
     if pdf {
         stored["api_request"]["inline_pdf"] = json!(true);
     }
-    let model = request.llm_id;
-    let payload = if let [single] = images.as_slice() {
-        format!(
-            "chat-image-v2:{requester}:{model}:{}:{}",
-            single.offset, single.url
-        )
-    } else {
-        let data = serde_json::to_string(&images).map_err(|_| ApiError::internal())?;
-        format!("chat-image-v3:{requester}:{model}:{data}")
-    };
-    Ok((Some(key.encrypt(&payload)), None))
+    let data = serde_json::to_string(&images).map_err(|_| ApiError::internal())?;
+    let payload = format!("chat-image-v3:{requester}:{model}:{data}");
+    Ok((Some(key.encrypt(&payload)), coverage))
 }
 
 pub(crate) fn open(
@@ -278,7 +277,13 @@ pub(crate) fn open(
             serde_json::from_str(data).map_err(|_| InferenceError::Forbidden)?;
         let mut result: Option<RigMedia> = None;
         for part in parts {
-            let media = decode(&part.url)?.at_offset(part.offset);
+            let media = if part.text_name.is_some() {
+                RigMedia::quoted(part.url)
+            } else {
+                decode(&part.url)?
+            }
+            .at_offset(part.offset)
+            .for_turn(part.user_turn, part.tool_call, part.detail);
             if media.has_pdf() != part.pdf {
                 return Err(InferenceError::Forbidden);
             }

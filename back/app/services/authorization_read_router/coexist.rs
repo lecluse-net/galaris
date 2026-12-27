@@ -162,8 +162,7 @@ async fn list(
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let (mut db, scope) = authorize_reader(&state, &actor, &headers).await?;
-    if !(1..=500).contains(&query.limit)
-        || query.q.chars().count() > 500
+    if query.limit < 1
         || query.q.contains('\0')
         || query.status.as_ref().is_some_and(|s| s.contains('\0'))
         || query.offset > i64::MAX as usize
@@ -209,7 +208,7 @@ async fn list(
         .bind(query.status)
         .bind(needle)
         .bind(names)
-        .bind(query.limit as i64)
+        .bind(i64::try_from(query.limit).unwrap_or(i64::MAX))
         .bind(query.offset as i64)
         .bind(channels)
         .fetch_all(&mut *db)

@@ -156,13 +156,13 @@ pub(in crate::app::conversation) async fn admit(
         }
     }
     let system = instructions(tx, target.agent_id).await?;
-    let history = deep::history(tx, target.room_id, session).await?;
+    let history = deep::history(tx, target.room_id, session, false).await?;
     let submission = Uuid::new_v4();
     let lease = Uuid::new_v4();
     let prompt = text_admission::reply_prompt(turn.text, turn.reply);
     let admission = json!({"native_external":true,"call_id":Uuid::new_v4(),"claim":lease,"role_id":role,
         "reply_id":turn.reply.map(native_input::Anchor::id),
-        "digest":digest(&system,&history,&prompt)});
+        "history_format":2,"digest":digest(&system,&history,&prompt)});
     sqlx::query("INSERT INTO public.deep_submissions(id,session_id,message_id,state,last_sequence,lease_until,lease_token,inference_admission)
         VALUES($1,$2,$3,CASE WHEN $7 THEN 'queued' ELSE 'running' END,0,
             CASE WHEN NOT $7 THEN clock_timestamp()+make_interval(secs=>$4) END,
@@ -283,7 +283,8 @@ async fn validate(
     let text = deep::command_argument(&text, "@deep").unwrap_or(&text);
     let prompt = text_admission::reply_prompt(text, reply.as_ref());
     let system = instructions(tx, row.agent).await?;
-    let history = deep::history(tx, job.room, row.session).await?;
+    let legacy = admission.get("history_format").is_none();
+    let history = deep::history(tx, job.room, row.session, legacy).await?;
     if admission["digest"] != digest(&system, &history, &prompt) {
         return Ok(None);
     }
@@ -604,16 +605,29 @@ pub(crate) async fn serve_external_deep(
     shutdown: CancellationToken,
 ) {
     let mut active = JoinSet::new();
+    let mut scheduled = std::collections::HashMap::new();
     let mut tick = crate::app::signals::DEEP.clock(Duration::from_millis(500));
     loop {
         tokio::select! {
             biased;
             _=shutdown.cancelled()=>break,
-            result=active.join_next(),if !active.is_empty()=>{
+            result=active.join_next_with_id(),if !active.is_empty()=>{
                 tick.retry();
-                if !matches!(result,Some(Ok(Ok(())))){tracing::warn!("External Deep submission awaits reconciliation");}
+                match result {
+                    Some(Ok((id, outcome))) => {
+                        scheduled.remove(&id);
+                        if !matches!(outcome, Ok(())) {
+                            tracing::warn!("External Deep submission awaits reconciliation");
+                        }
+                    }
+                    Some(Err(error)) => {
+                        scheduled.remove(&error.id());
+                        tracing::warn!("External Deep worker stopped unexpectedly");
+                    }
+                    None => {}
+                }
             }
-            _=tick.tick(),if active.len()<4=>{
+            _=tick.tick()=>{
                 let jobs=sqlx::query_as::<_,Job>("SELECT d.id,d.state='queued' AS queued,
                     COALESCE(d.lease_token,(d.inference_admission->>'claim')::uuid) AS lease,
                     s.room_id AS room,s.requester_user_id AS user_id
@@ -626,7 +640,9 @@ pub(crate) async fn serve_external_deep(
                                  AND pg_input_is_valid(d.inference_admission->>'claim','uuid')
                                  AND NOT EXISTS (SELECT FROM public.deep_submissions p
                                      WHERE p.session_id=d.session_id AND p.state='running')))
-                    ORDER BY d.lease_until,d.id LIMIT $2").bind(DRIVER).bind((4-active.len()) as i64).fetch_all(&pool).await;
+                    AND NOT d.id = ANY($2::uuid[])
+                    ORDER BY d.lease_until,d.id").bind(DRIVER)
+                    .bind(scheduled.values().copied().collect::<Vec<Uuid>>()).fetch_all(&pool).await;
                 tick.deadline(sqlx::query_scalar("SELECT min(lease_until) FROM public.deep_submissions
                     WHERE state='running' AND inference_admission @> '{\"native_external\":true}'")
                     .fetch_one(&pool).await);
@@ -635,10 +651,11 @@ pub(crate) async fn serve_external_deep(
                         tick.after(Duration::from_secs(10));
                         let Some(permit) = crate::core::health::rollout::enter() else { break };
                         let task = run(pool.clone(),job,key.clone(),shutdown.child_token());
-                        active.spawn(async move {
+                        let worker = active.spawn(async move {
                             let _permit = permit;
                             task.await
                         });
+                        scheduled.insert(worker.id(), job.id);
                     },
                     Err(error)=>{tick.retry();tracing::warn!(%error,"Could not read the external Deep queue")},
                 }

@@ -56,7 +56,11 @@ pub(super) async fn exercise(
     assert_eq!(
         read(client, &format!("{url}?page_size=501"), &actor)
             .await
-            .0,
+            .1["page_size"],
+        501
+    );
+    assert_eq!(
+        read(client, &format!("{url}?page_size=0"), &actor).await.0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(

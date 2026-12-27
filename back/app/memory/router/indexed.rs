@@ -29,10 +29,9 @@ fn distributed(query: &str) -> Vec<String> {
         .find_iter(query)
         .map(|t| t.as_str())
         .filter(|w| seen.insert(*w))
-        .take(7)
         .map(str::to_owned)
         .collect();
-    if (2..=6).contains(&words.len()) {
+    if words.len() >= 2 {
         words
     } else {
         vec![]
@@ -49,7 +48,7 @@ fn zone() -> chrono_tz::Tz {
 fn public_item(hit: index_search::Hit, terms: &[String]) -> Value {
     use crate::core::editorial::fragment::{Profile, parse_fragment};
     let body = if hit.html {
-        parse_fragment(&hit.excerpt, Profile::RichText, true)
+        parse_fragment(&hit.excerpt, Profile::RichText)
             .and_then(|f| f.visible_text())
             .unwrap_or_else(|_| hit.title.clone())
     } else {
@@ -169,7 +168,7 @@ pub(super) async fn search(
         chronology::Dimension::Covered => "covered",
         _ => "written",
     });
-    let criteria = json!({"kinds":kinds,"bound":(limit*9).clamp(24,1500),
+    let criteria = json!({"kinds":kinds,
         "dimension":dimension,"from_date":period.as_ref().and_then(|p|p.start),
         "until_date":period.as_ref().map(|p|p.end),"zone":zone().to_string(),
         "topic_item":filter("filter_topic_item_id","topic_item_id"),

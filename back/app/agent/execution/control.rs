@@ -75,8 +75,9 @@ pub(super) async fn chain(
         .await
         .map_err(|_| "forbidden")?;
     let mut run = root;
-    let mut base = 0;
+    let mut base = 0_i64;
     let mut runs = Vec::new();
+    let mut visited = std::collections::HashSet::from([root]);
     loop {
         let (domain, owner) = observation::owner(tx, run)
             .await
@@ -134,10 +135,10 @@ pub(super) async fn chain(
             view,
         });
         let Some(next) = successor else { break };
-        if runs.len() >= 256 || runs.iter().any(|r| r.id == next) {
+        if !visited.insert(next) {
             return Err("storage");
         }
-        base += i64::from(revision);
+        base = base.checked_add(i64::from(revision)).ok_or("storage")?;
         run = next;
     }
     Ok(runs)

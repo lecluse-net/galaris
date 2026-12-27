@@ -67,7 +67,6 @@ fn text_references(text: &str, outbound: bool) -> impl Iterator<Item = String> +
                 )
         })
         .filter(move |uri| seen.insert(uri.clone()))
-        .take(8)
 }
 
 /// The caller checks the selected room membership in the same snapshot.
@@ -128,9 +127,6 @@ fn reference(raw: &str) -> Option<String> {
             raw = &raw[..raw.len() - suffix.min(extra)];
         }
     }
-    if raw.chars().count() > 2048 {
-        return None;
-    }
     let (scheme, locator) = raw.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
     // Count distinct previews in display order, including other providers.
@@ -187,7 +183,7 @@ fn repository_preview_skips_web_dependencies_but_keeps_shared_links() {
 }
 
 #[test]
-fn repository_preview_is_exact_and_bounded_after_deduplication() {
+fn repository_preview_matches_all_distinct_exact_references() {
     let uri = "console://team/alpha/";
     assert!(in_preview("See [repo](Console://team/%61lpha/).", uri));
     assert!(!in_preview("See console://team/alpha/sub/", uri));
@@ -198,7 +194,11 @@ fn repository_preview_is_exact_and_bounded_after_deduplication() {
     let before = (1..=8)
         .map(|id| format!("console://other/{id} "))
         .collect::<String>();
-    assert!(!in_preview(&format!("{before}{uri}"), uri));
+    assert!(in_preview(&format!("{before}{uri}"), uri));
+    assert_eq!(
+        preview_references(true, &format!("{before}{uri} {uri}"), None).len(),
+        9
+    );
     assert!(in_preview(
         &format!("{}{uri}", "console://other/ ".repeat(9)),
         uri

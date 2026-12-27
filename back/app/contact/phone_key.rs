@@ -321,9 +321,6 @@ fn parse_without_plus<'a>(
 }
 
 pub(super) fn normalize(raw: &str, region: Option<&str>) -> Option<String> {
-    if raw.chars().count() > 250 {
-        return None;
-    }
     let value = initial_number(raw)?;
     if !VIABLE.is_match(&value) {
         return None;

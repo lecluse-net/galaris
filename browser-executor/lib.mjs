@@ -30,7 +30,7 @@ export function parseOptionalBoundedInt(value, minimum, maximum, code) {
 }
 
 export function parseUrl(raw) {
-  if (typeof raw !== "string" || raw.length === 0 || raw.length > 4096) {
+  if (typeof raw !== "string" || raw.length === 0) {
     throw new BrowserRequestError("invalid_url", "A valid URL is required.");
   }
   let url;

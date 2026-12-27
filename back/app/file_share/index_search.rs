@@ -13,7 +13,6 @@ use sqlx::{Postgres, Transaction};
 use std::{
     collections::{HashMap, HashSet},
     sync::LazyLock,
-    time::Duration,
 };
 use uuid::Uuid;
 
@@ -146,7 +145,6 @@ pub(crate) async fn search(
                 .embed(
                     state.encryption.as_deref(),
                     vec![query.to_owned()],
-                    Duration::from_secs(5),
                 )
                 .await
                 && let [v] = rows.as_slice()
@@ -219,13 +217,10 @@ async fn probe(
         })
         .buffer_unordered(4);
     let mut proofs = HashMap::new();
-    let _ = tokio::time::timeout(Duration::from_secs(20), async {
-        while let Some(result) = tasks.next().await {
-            if let Some((id, item)) = result {
-                proofs.insert(id, item);
-            }
+    while let Some(result) = tasks.next().await {
+        if let Some((id, item)) = result {
+            proofs.insert(id, item);
         }
-    })
-    .await;
+    }
     proofs
 }

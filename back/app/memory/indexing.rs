@@ -44,6 +44,8 @@ struct Job {
     owner_agent_id: Option<i32>,
     owner_user_id: Option<i32>,
     document_revision: Option<i32>,
+    document_media_type: Option<String>,
+    document_summary_media_type: Option<String>,
     summary_content: Option<String>,
     summary_hash: String,
     managed_source_ref: Option<String>,
@@ -63,7 +65,36 @@ struct Passage {
     position: usize,
     text: String,
     embedding: Vec<f32>,
-    locator: Value,
+    #[serde(serialize_with = "serialize_locator")]
+    locator: Locator,
+}
+
+// Keep the shared heading references until the current batch reaches SQLx.
+// A long heading can otherwise multiply by the number of passages in memory.
+enum Locator {
+    Body {
+        start: usize,
+        end: usize,
+        path: Vec<Arc<str>>,
+    },
+    Summary,
+    Plain,
+}
+
+fn serialize_locator<S: serde::Serializer>(
+    locator: &Locator,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::Serialize;
+    match locator {
+        Locator::Body { start, end, path } => json!({
+            "block_start":start,"block_end":end,"section_path":path.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
+            "content_source":"document","source_revision":null
+        }),
+        Locator::Summary => json!({"block_start":null,"block_end":null,"section_path":[],
+            "content_source":"memory","source_revision":null}),
+        Locator::Plain => json!({}),
+    }.serialize(serializer)
 }
 
 enum Outcome {
@@ -172,7 +203,7 @@ impl Job {
                     chunks::Kind::Plain => format!("{prefix}\n\n{}", chunk.text),
                 })
                 .collect();
-            let Ok(vectors) = active.embed(encryption, inputs, Duration::from_secs(60)).await else {
+            let Ok(vectors) = active.embed(encryption, inputs).await else {
                 return Outcome::ProviderUnavailable;
             };
             if vectors.len() != batch.len() {
@@ -188,13 +219,13 @@ impl Job {
                     return Outcome::Invalid;
                 }
                 let locator = match chunk.kind {
-                    chunks::Kind::Body => {
-                        json!({"block_start":chunk.start,"block_end":chunk.end,"section_path":chunk.path,
-                        "content_source":"document","source_revision":null})
-                    }
-                    chunks::Kind::Summary => json!({"block_start":null,"block_end":null,"section_path":[],
-                        "content_source":"memory","source_revision":null}),
-                    chunks::Kind::Plain => json!({}),
+                    chunks::Kind::Body => Locator::Body {
+                        start: chunk.start,
+                        end: chunk.end,
+                        path: chunk.path.clone(),
+                    },
+                    chunks::Kind::Summary => Locator::Summary,
+                    chunks::Kind::Plain => Locator::Plain,
                 };
                 rows.push(Passage {
                     position: rows.len(),
@@ -351,7 +382,7 @@ pub(super) async fn tick(
         .bind(target)
         .fetch_optional(&mut *db)
         .await?;
-    let Some(job) = job else {
+    let Some(mut job) = job else {
         db.commit().await?;
         return Ok(Some(idle));
     };
@@ -362,12 +393,35 @@ pub(super) async fn tick(
         return Ok(Some(Duration::ZERO));
     }
     db.commit().await?;
-    let outcome = tokio::select! {
-        biased;
-        _ = shutdown.cancelled() => Outcome::Retry,
-        result = tokio::time::timeout(Duration::from_secs(120), job.build(pool, &model, encryption)) =>
-            result.unwrap_or(Outcome::ProviderUnavailable),
+    // The existing five-minute recovery lease measures lost workers, not
+    // provider latency. Extend only the exact claim this worker still owns.
+    let mut stamp = job.locked_at;
+    let outcome = {
+        let work = job.build(pool, &model, encryption);
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => break Outcome::Retry,
+                result = &mut work => break result,
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {
+                    let renewed = sqlx::query_scalar(
+                        "UPDATE public.memory_automation_jobs
+                            SET locked_at=clock_timestamp(),updated_at=clock_timestamp()
+                          WHERE id=$1 AND kind='semantic_index' AND status='running' AND locked_at=$2
+                          RETURNING locked_at",
+                    )
+                    .bind(job.id)
+                    .bind(stamp)
+                    .fetch_optional(pool)
+                    .await?;
+                    let Some(current) = renewed else { return Ok(Some(idle)) };
+                    stamp = current;
+                }
+            }
+        }
     };
+    job.locked_at = stamp;
     let backoff = matches!(outcome, Outcome::ProviderUnavailable);
     job.finish(pool, &model, outcome).await?;
     Ok((!backoff).then_some(Duration::ZERO))
@@ -395,7 +449,7 @@ pub(super) async fn wait_for_jobs(
     }
     let next = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
         "SELECT min(CASE WHEN status='pending' THEN available_at
-                     WHEN kind IN ('work_capture','consolidate') THEN locked_at+interval '25 minutes'
+                     WHEN kind IN ('work_capture','consolidate') THEN updated_at+interval '25 minutes'
                      ELSE locked_at+interval '5 minutes' END)
          FROM public.memory_automation_jobs WHERE kind=ANY($1)
            AND (status='pending' AND available_at>now() OR status='running')",

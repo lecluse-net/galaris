@@ -67,7 +67,7 @@ pub(crate) async fn matching(
         None,
         query.trim(),
         offset.max(0),
-        limit.clamp(1, 1001),
+        limit.max(1),
     )
     .await
 }

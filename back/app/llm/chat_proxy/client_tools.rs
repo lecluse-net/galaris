@@ -12,17 +12,15 @@ pub(crate) use responses::parse_responses;
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 64
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 fn valid_id(id: &str) -> bool {
-    !id.trim().is_empty() && id.len() <= 300 && !id.chars().any(char::is_control)
+    !id.trim().is_empty() && !id.chars().any(char::is_control)
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Tool {
     #[serde(rename = "type")]
     kind: String,
@@ -30,7 +28,6 @@ struct Tool {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Function {
     name: String,
     description: Option<String>,
@@ -72,7 +69,6 @@ pub(crate) fn parse(body: &Value) -> Result<Option<ToolTurn>, InferenceError> {
     }
     let tools = body["tools"]
         .as_array()
-        .filter(|items| items.len() <= 128)
         .ok_or_else(invalid)?;
     if !matches!(choice, "auto" | "none" | "required") || (choice == "required" && tools.is_empty())
     {
@@ -151,7 +147,6 @@ pub(crate) fn validate(turn: &ToolTurn, result: &AIResult) -> Result<(), Inferen
             .is_some_and(|name| message.tool_name.as_ref() != Some(name))
             || !ids.insert(id)
             || turn.client_parallel == Some(false) && ids.len() > 1
-            || ids.len() > 128
             || !turn
                 .definitions
                 .iter()

@@ -52,7 +52,7 @@ pub(crate) async fn catalogue_locations(
         "WITH args AS (SELECT $2::uuid AS item,$3::integer,$4::integer,$7::jsonb)
          SELECT current_entry.*,e.descriptor,e.id AS location_id,e.source_version,e.file_sha256
          FROM ({}) current_entry JOIN public.file_catalog_entries e ON e.id=current_entry.id
-         CROSS JOIN args WHERE current_entry.node_id=args.item ORDER BY current_entry.id LIMIT 500",
+         CROSS JOIN args WHERE current_entry.node_id=args.item ORDER BY current_entry.id",
         crate::app::messenger::with_archive_accounts(catalogue_entries_sql(), "$7::jsonb")
     ));
     sqlx::query_as(&FILES)

@@ -76,7 +76,7 @@ async fn read<const COEXIST: bool>(
 ) -> Result<Json<Page>, ApiError> {
     let Path(room) = path.map_err(|_| invalid(&headers))?;
     let Query(query) = query.map_err(|_| invalid(&headers))?;
-    if query.page < 1 || !(1..=500).contains(&query.page_size) {
+    if query.page < 1 || query.page_size < 1 {
         return Err(invalid(&headers));
     }
     read_room_snapshot(

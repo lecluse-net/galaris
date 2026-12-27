@@ -27,5 +27,5 @@ LEFT JOIN LATERAL (
 WHERE w.deleted_at IS NULL AND ($1::integer IS NULL OR a.user_id=$1)
   AND NOT w.id=ANY($3)
   AND (($4 AND w.id=ANY($5)) OR (NOT $4 AND (w.parent_id=ANY($5) OR w.source_work_id=ANY($5))))
-ORDER BY w.created_at,w.id LIMIT $6
+ORDER BY w.created_at,w.id
 FOR SHARE OF w

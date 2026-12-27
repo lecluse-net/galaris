@@ -1,4 +1,4 @@
-//! Apply an observed revision to a queued or manually held, unclaimed Chat Work. The linked
+//! Apply a revision checked under lock to a queued or manually held, unclaimed Chat Work. The linked
 //! source remains immutable. Admission replays the ordered amendments.
 use super::*;
 use crate::app::{
@@ -27,7 +27,6 @@ impl Change {
             Self::deserialize(Value::Object(call.arguments.clone())).map_err(|_| INVALID)?;
         change.objective = change.objective.trim().to_owned();
         if change.objective.is_empty()
-            || change.objective.chars().count() > 8000
             || change.objective.contains('\0')
             || change.reason.as_deref().is_some_and(|s| s.contains('\0'))
             || change.agent_id.is_some()
@@ -83,18 +82,17 @@ impl Amendment {
     ) -> Result<(), InferenceError> {
         let n = data["amendment_count"].as_u64().unwrap_or_default();
         let scope = data.get_mut("execution_scope").ok_or(INVALID)?;
-        if n >= 99
-            || scope["revision"] != n + 1
-            || scope["grants"] != json!([])
+        let revision = n.checked_add(2).ok_or(INVALID)?;
+        if scope["revision"] != n + 1
+            || super::super::native_create::inherited(scope).is_err()
             || scope["source_work_id"] != json!(work)
         {
             return Err(INVALID);
         }
         let requirements = scope["requirements"]
             .as_array_mut()
-            .filter(|v| v.len() == n as usize + 1)
+            .filter(|v| v.len() as u64 == n + 1)
             .ok_or(INVALID)?;
-        let revision = n + 2;
         requirements.push(
             json!({"key":format!("amendment-{revision}"),"instruction":self.instruction,
             "source_reference":format!("galaris://work/{work}/amendment/{}",self.idempotency_key)}),
@@ -113,9 +111,6 @@ impl Amendment {
             .replace('>', "&gt;");
         objective.push_str(&format!("<p>- {escaped}</p>"));
         prompt.push_str(&format!("\n- {}", self.instruction));
-        if objective.chars().count() > 100_000 {
-            return Err(INVALID);
-        }
         Ok(())
     }
 }
@@ -129,7 +124,7 @@ pub(in crate::app::work) async fn replay(
 ) -> Result<(), InferenceError> {
     let rows=sqlx::query_as::<_,Amendment>("SELECT instruction,idempotency_key,to_jsonb(applied_at)#>>'{}' AS at
         FROM public.work_amendments WHERE work_id=$1 AND source_kind='conversation_round' AND disposition IN ('AMEND_QUEUED','AMEND_CURRENT')
-        AND applied_at IS NOT NULL ORDER BY applied_at,id LIMIT 100 FOR SHARE")
+        AND applied_at IS NOT NULL ORDER BY applied_at,id FOR SHARE")
         .bind(work).fetch_all(&mut **db).await.map_err(|_|InferenceError::Storage)?;
     for change in rows {
         change.append(work, objective, data, prompt)?;
@@ -222,8 +217,7 @@ impl Actor {
         reads: &[ToolReceipt],
     ) -> Result<Value, InferenceError> {
         let req = Change::from_call(call)?;
-        let (Some(id), Some(revision)) = (req.target(), req.expected_revision.filter(|n| *n > 0))
-        else {
+        let Some(id) = req.target() else {
             return Ok(req.conflict("incomplete_amendment_target"));
         };
         let Some(mut work) = target(tx, id, self.agent, self.user, self.room, self.round).await? else {
@@ -237,9 +231,15 @@ impl Actor {
         let (amendment, at, disposition) = if let Some(row) = existing {
             row
         } else {
-            if conversation::observed_revision(reads, id) != Some(revision)
-                || work.revision != revision
-            {
+            // The caller may already hold a revision from the current conversation.
+            // Never replace an explicitly stale one with a more recent read.
+            let expected = req
+                .expected_revision
+                .or_else(|| conversation::observed_revision(reads, id));
+            let Some(revision) = expected.filter(|n| *n > 0) else {
+                return Ok(req.conflict("incomplete_amendment_target"));
+            };
+            if work.revision != revision {
                 return Ok(req.conflict("amendment_revision_changed"));
             }
             if !work.eligible {
@@ -250,7 +250,7 @@ impl Actor {
                 .as_deref()
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
-                .map(|v| v.chars().take(1000).collect::<String>());
+                .map(str::to_owned);
             let disposition = if work.paused {
                 "AMEND_CURRENT"
             } else {

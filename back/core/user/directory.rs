@@ -248,7 +248,7 @@ pub(crate) async fn active_email_options(
 ) -> Result<Vec<EmailOption>, sqlx::Error> {
     sqlx::query_as(
         "SELECT id,email,coalesce(nullif(display_name,''),email) AS label
-         FROM public.users WHERE is_active ORDER BY display_name,email LIMIT 500",
+         FROM public.users WHERE is_active ORDER BY display_name,email",
     )
     .fetch_all(db)
     .await
@@ -264,7 +264,7 @@ pub(crate) async fn manager_options(
     sqlx::query_as(
         "SELECT id,email,display_name,id=$1 AS is_current_user FROM (
             SELECT id,email,display_name,is_active FROM public.users
-            WHERE $2 OR id=$1 ORDER BY id LIMIT 500
+            WHERE $2 OR id=$1 ORDER BY id
          ) candidates WHERE is_active ORDER BY id",
     )
     .bind(user)
@@ -309,7 +309,7 @@ pub(crate) async fn assignment_options(
 ) -> Result<Vec<UserOption>, sqlx::Error> {
     sqlx::query_as(
         "SELECT id,email,display_name FROM public.users WHERE strpos(lower(email),lower($1))>0
-         OR strpos(lower(display_name),lower($1))>0 ORDER BY email,id LIMIT 50",
+         OR strpos(lower(display_name),lower($1))>0 ORDER BY email,id",
     )
     .bind(query)
     .fetch_all(db)

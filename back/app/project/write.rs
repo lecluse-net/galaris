@@ -5,7 +5,7 @@ use crate::{
 };
 
 fn html(input: &Value) -> Result<String> {
-    normalize_fragment(input.as_str().ok_or_else(invalid)?, Profile::RichText, true)
+    normalize_fragment(input.as_str().ok_or_else(invalid)?, Profile::RichText)
         .map_err(|_| invalid())
 }
 
@@ -457,7 +457,7 @@ pub(super) async fn mutate(
                     VALUES($1,$2,$3,$4,$3) RETURNING id")
                 .bind(id).bind(content).bind(a.user).bind(a.agent).fetch_one(&mut **db).await?;
                 if let Some(uris) = p.get("resource_uris") {
-                    let uris = uris.as_array().filter(|uris| uris.len() <= 100).ok_or_else(invalid)?;
+                    let uris = uris.as_array().ok_or_else(invalid)?;
                     let uris = uris.iter().map(|uri| uri.as_str().ok_or_else(invalid))
                         .collect::<Result<Vec<_>>>()?;
                     attachments::link(db, a, id, Some(comment), &uris, batch).await?;
@@ -488,18 +488,19 @@ pub(super) async fn mutate(
                     return Err(denied());
                 }
                 let sql = if action == "topic" {
-                    // A legacy task can have several visible links. Roll back an
-                    // ambiguous replacement until the user unlinks them individually.
-                    let removed = sqlx::query(
-                        "DELETE FROM project_task_topics l USING topics o
-                         WHERE l.task_id=$1 AND o.id=l.topic_id AND o.deleted_at IS NULL",
+                    // Replace the single selection displayed by the editor.
+                    // Multiple links have no implicit target for removal.
+                    sqlx::query(
+                        "WITH linked AS (
+                             SELECT l.id FROM project_task_topics l JOIN topics o ON o.id=l.topic_id
+                             WHERE l.task_id=$1 AND o.deleted_at IS NULL
+                         )
+                         DELETE FROM project_task_topics l USING linked
+                         WHERE l.id=linked.id AND (SELECT count(*) FROM linked)=1",
                     )
                     .bind(id)
                     .execute(&mut **db)
                     .await?;
-                    if removed.rows_affected() > 1 {
-                        return Err(conflict());
-                    }
                     "INSERT INTO project_task_topics(task_id,topic_id) VALUES($1,$2)"
                 } else {
                     "DELETE FROM project_task_topics WHERE task_id=$1 AND topic_id=$2"
@@ -609,9 +610,6 @@ pub(super) async fn configure(db: &mut PgConnection, p: &Value, batch: &mut even
     let label = p["label"].as_str().ok_or_else(invalid)?.trim();
     let archived = p["archived"].as_bool().unwrap_or(false);
     let icon: Option<String> = required(&p["icon"])?;
-    if icon.as_ref().is_some_and(|s| s.len() > 262144) {
-        return Err(invalid());
-    }
     // The project write lock serializes both browser and service upserts.
     let edit_icon = table == "project_categories" && p.get("icon").is_some();
     let icon_column = if edit_icon { "icon" } else { "NULL::text" };

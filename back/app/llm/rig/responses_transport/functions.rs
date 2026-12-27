@@ -1,6 +1,6 @@
 //! Provider function fragments stay private until their declared name,
 //! call identity, complete JSON arguments and final event agree.
-use super::{ProviderError, Value, bounded_id, invalid};
+use super::{ProviderError, Value, invalid, wire_id};
 use crate::app::llm::rig::ToolTurn;
 use std::collections::HashSet;
 
@@ -52,7 +52,7 @@ impl Function {
             .filter(|turn| turn.preserve_client_history)
             .ok_or_else(denied)?;
         let name = item["name"].as_str().ok_or_else(denied)?;
-        let call = bounded_id(&item["call_id"])
+        let call = wire_id(&item["call_id"])
             .filter(|id| !id.trim().is_empty() && !id.chars().any(char::is_control))
             .ok_or_else(denied)?;
         if !turn
@@ -63,7 +63,6 @@ impl Function {
                 .selected
                 .as_ref()
                 .is_some_and(|selected| selected != name)
-            || seen.len() >= 128
             || turn.client_parallel == Some(false) && !seen.is_empty()
             || !seen.insert(call.to_owned())
         {

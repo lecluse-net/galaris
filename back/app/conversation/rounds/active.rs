@@ -33,7 +33,7 @@ pub(super) async fn list(
     let Query(q) = query.map_err(|_| invalid(&headers))?;
     let page = q.page.unwrap_or(1);
     let size = q.page_size.unwrap_or(50);
-    if page < 1 || !(1..=500).contains(&size) {
+    if page < 1 || size < 1 {
         return Err(invalid(&headers));
     }
     let global = grants.contains("AGENT_MANAGE_ALL");

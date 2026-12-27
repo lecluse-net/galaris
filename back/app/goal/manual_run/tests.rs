@@ -228,6 +228,68 @@ async fn manual_admission(external: bool) -> Result<(), Box<dyn std::error::Erro
         (operator, Some(role), owner)
     );
     assert!(receipt.global_scope);
+    let original_receipt = receipt;
+    let (status, category) = call(
+        &client,
+        Method::POST,
+        &format!("{uri}/categories"),
+        Some(&bearer),
+        Some(json!({"label":"Pending review"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{category}");
+    let (status, tagged) = call(
+        &client,
+        Method::PUT,
+        &detail,
+        Some(&bearer),
+        Some(
+            json!({"expected_revision":queued["revision"],"category_id":category["id"],
+                    "title":queued["title"],"description":queued["description"],
+                    "tracking_content":queued["tracking_content"]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tagged}");
+    assert_eq!(tagged["category_id"], category["id"]);
+    assert_eq!(
+        tagged["manual_run_requested_at"],
+        queued["manual_run_requested_at"]
+    );
+    let pending = candidates(&pool)
+        .await?
+        .into_iter()
+        .find(|r| r.goal_id == goal_id)
+        .unwrap();
+    assert_eq!(pending.id, original_receipt.id);
+    assert_eq!(pending.goal_revision, original_receipt.goal_revision + 1);
+    let status = call(
+        &client, Method::PUT, &detail, Some(&bearer),
+        Some(json!({"expected_revision":tagged["revision"],"tracking_content":"<p>New instruction</p>"})),
+    ).await.0;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let category_uri = format!("{uri}/categories/{}", category["id"]);
+    let status = call(&client, Method::DELETE, &category_uri, Some(&bearer), None)
+        .await
+        .0;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, queued) = call(&client, Method::GET, &detail, Some(&bearer), None).await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    assert!(queued["category_id"].is_null());
+    let receipt = candidates(&pool)
+        .await?
+        .into_iter()
+        .find(|r| r.goal_id == goal_id)
+        .unwrap();
+    assert_eq!(receipt.id, original_receipt.id);
+    assert_eq!(receipt.requested_at, original_receipt.requested_at);
+    assert_eq!(receipt.operator_user_id, original_receipt.operator_user_id);
+    assert_eq!(receipt.operator_role_id, original_receipt.operator_role_id);
+    assert_eq!(
+        receipt.operator_auth_version,
+        original_receipt.operator_auth_version
+    );
+    assert_eq!(receipt.goal_revision, original_receipt.goal_revision + 2);
     let (status, repeated) = call(
         &client,
         Method::POST,

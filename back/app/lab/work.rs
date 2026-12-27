@@ -126,7 +126,7 @@ pub(super) fn candidate_filters(
     let Query(query) = query.map_err(|_| invalid())?;
     let limit = query.limit.unwrap_or(50);
     let search = query.search.unwrap_or_default();
-    if !(1..=500).contains(&limit) || search.chars().count() > 300 || search.contains('\0') {
+    if limit < 1 || search.contains('\0') {
         return Err(invalid());
     }
     Ok((limit, format!("%{}%", search.trim())))
@@ -367,7 +367,7 @@ async fn diagnoses(
     let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid diagnosis limit");
     let Query(query) = query.map_err(|_| invalid())?;
     let limit = query.limit.unwrap_or(50);
-    if !(1..=500).contains(&limit) {
+    if limit < 1 {
         return Err(invalid());
     }
     let (mut tx, owner) = read_scope(&state, &actor, &headers, READ).await?;
@@ -429,7 +429,7 @@ pub(super) async fn agent_source(
         return Ok(json!({"work_id":id,"work_uri":format!("galaris://work/{id}"),"work":work}));
     };
     let page = super::datasets::mcp::Page::parse(page)?;
-    let rows = references::diagnoses(tx, id, page.limit + 1, Some(page.offset))
+    let rows = references::diagnoses(tx, id, page.limit.saturating_add(1), Some(page.offset))
         .await
         .map_err(storage)?;
     let next = (rows.len() > page.limit as usize).then_some(page.offset + page.limit);

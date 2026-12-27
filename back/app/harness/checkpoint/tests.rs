@@ -157,6 +157,20 @@ fn python_delta_keeps_the_prefix_and_only_updates_known_arrays() {
         Some(CheckpointError::InvalidChain),
     );
 
+    let mut records = vec![first.clone(), last.clone()];
+    for _ in 0..35 {
+        let parent = format!("{:x}", Sha256::digest(records.last().unwrap().as_bytes()));
+        records.push(
+            cipher.encrypt(
+                &json!({
+                    "checkpoint":internal(&run, 5), "prefixes": {}, "parent":parent
+                })
+                .to_string(),
+            ),
+        );
+    }
+    assert!(Checkpoint::read_encrypted(&records.join("\n"), &cipher, "internal", &run).is_ok());
+
     let mut running = internal(&run, 5);
     running["status"] = json!("running");
     let tail = cipher.encrypt(

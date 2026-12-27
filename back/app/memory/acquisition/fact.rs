@@ -80,19 +80,13 @@ impl Draft {
             .filter(|v| !v.is_empty())
             .collect::<Vec<_>>()
             .join("_");
-        if !fact.predicate.starts_with(|c: char| c.is_ascii_lowercase())
-            || fact.predicate.len() > 80
-            || !fact
-                .predicate
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-        {
+        if fact.predicate.is_empty() {
             return Err(INVALID);
         }
         let value = match &mut fact.value {
             Value::String(v) => {
                 *v = v.trim().to_owned();
-                if v.is_empty() || v.chars().count() > 500 || v.contains(['\n', '\r', '<', '>']) {
+                if v.is_empty() {
                     return Err(INVALID);
                 }
                 escape_text(v)
@@ -116,22 +110,21 @@ impl Draft {
         };
         let mut html = format!(
             "<table><tbody><tr><th>subject</th><td><a href=\"{}\">{label}</a></td></tr><tr><th>predicate</th><td>{}</td></tr><tr><th>value</th><td>{}</td></tr>",
-            fact.subject_ref, fact.predicate, value
+            fact.subject_ref,
+            escape_text(&fact.predicate),
+            value
         );
         if fact.negated {
             html.push_str("<tr><th>negated</th><td>true</td></tr>");
         }
         if let Some(unit) = fact.unit.as_deref().filter(|v| !v.is_empty()) {
-            if unit.chars().count() > 32 {
-                return Err(INVALID);
-            }
             html.push_str(&format!(
                 "<tr><th>unit</th><td>{}</td></tr>",
                 escape_text(unit)
             ));
         }
         html.push_str("</tbody></table>");
-        let visible = parse_fragment(&html, Profile::RichText, true)
+        let visible = parse_fragment(&html, Profile::RichText)
             .and_then(|v| v.visible_text())
             .map_err(|_| INVALID)?;
         let mut keywords: Vec<String> = match &args["keywords"] {
@@ -143,9 +136,6 @@ impl Draft {
             *word = word.trim().to_owned();
         }
         keywords.retain(|v| !v.is_empty());
-        if keywords.len() > 50 || keywords.iter().any(|v| v.chars().count() > 100) {
-            return Err(INVALID);
-        }
         let temporal = (!args["temporal"].is_null())
             .then(|| {
                 super::super::browse::calendar_match::canonical_anchor(&args["temporal"])

@@ -404,7 +404,7 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
         get(&client, &format!("{catalogue}?page_size=501"), &authorized)
             .await
             .0,
-        StatusCode::UNPROCESSABLE_ENTITY
+        StatusCode::OK
     );
     documents::exercise(&pool, &client, &endpoint, &authorized, read, room, personal).await;
     sqlx::query("DELETE FROM team_users WHERE team_id = $1 AND user_id = $2")
@@ -803,10 +803,12 @@ async fn assert_commands(
         .unwrap();
     assert_eq!(
         get(client, endpoint, owner).await,
-        (StatusCode::OK, json!({"commands": ["deep"]}))
+        (
+            StatusCode::OK,
+            json!({"commands": ["work", "exec", "plan", "standard", "high", "effort", "deep"]})
+        )
     );
-    // The conflict occurs after the direct room and dialogue checks.
-    // Reopen the snapshot so the newly available Work command is visible.
+    // A concurrent mode change cannot hide explicit Work commands.
     let mut disable = pool.begin().await.unwrap();
     sqlx::query("UPDATE deep_room_modes SET enabled=false WHERE room_id=$1")
         .bind(room)

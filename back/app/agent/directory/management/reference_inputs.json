@@ -197,7 +197,7 @@
     "additionalProperties": false,
     "properties": {
       "agent_id": { "type": "integer" },
-      "instructions": { "type": "string", "maxLength": 4000, "default": "" }
+      "instructions": { "type": "string", "default": "" }
     },
     "required": ["agent_id"],
     "type": "object"

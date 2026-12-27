@@ -19,11 +19,11 @@ WITH selected AS (
     WHERE (r.voice_session_id IS NULL OR r.sequence IS NULL) AND m.deleted_at IS NULL
       AND (m.created_at,m.id)<(anchor.created_at,anchor.id)
       AND (length(trim(m.text))>0 OR m.metadata->'conversation_audio_transcripts' IS NOT NULL)
-    ORDER BY m.created_at DESC,m.id DESC LIMIT 5
+    ORDER BY m.created_at DESC,m.id DESC
 ), prior_voice AS (
     SELECT p.id,r.room_id FROM selected r JOIN conversation_rounds p
       ON p.voice_session_id=r.voice_session_id AND p.sequence<r.sequence AND p.status='COMPLETED'
-    ORDER BY p.sequence DESC LIMIT 3 FOR SHARE OF p
+    ORDER BY p.sequence DESC FOR SHARE OF p
 ), wanted AS (
     SELECT id,true AS current_message,role='output' AS ai,position FROM current_messages
     UNION ALL SELECT id,false,ai,0 FROM prior_text

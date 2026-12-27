@@ -1,10 +1,9 @@
 {
   "$defs": {
     "MemoryExtractionEvidence": {
-      "description": "A bounded source passage, distinct from the extractor's interpretation.",
+      "description": "A source passage, distinct from the extractor's interpretation.",
       "properties": {
         "ref": {
-          "maxLength": 200,
           "minLength": 1,
           "title": "Ref",
           "type": "string"
@@ -28,7 +27,6 @@
         "uri": {
           "anyOf": [
             {
-              "maxLength": 8192,
               "type": "string"
             },
             {
@@ -40,7 +38,6 @@
         },
         "text": {
           "default": "",
-          "maxLength": 8000,
           "title": "Text",
           "type": "string"
         },
@@ -57,7 +54,6 @@
         "locator": {
           "anyOf": [
             {
-              "maxLength": 200,
               "type": "string"
             },
             {
@@ -80,30 +76,25 @@
       "description": "One self-contained existing-memory candidate shown to the extractor.",
       "properties": {
         "id": {
-          "maxLength": 100,
           "minLength": 1,
           "title": "Id",
           "type": "string"
         },
         "title": {
-          "maxLength": 500,
           "minLength": 1,
           "title": "Title",
           "type": "string"
         },
         "content": {
-          "maxLength": 8000,
           "minLength": 1,
           "title": "Content",
           "type": "string"
         },
         "keywords": {
           "items": {
-            "maxLength": 80,
             "minLength": 1,
             "type": "string"
           },
-          "maxItems": 20,
           "title": "Keywords",
           "type": "array"
         },
@@ -166,7 +157,6 @@
           "title": "Occurred At"
         },
         "speaker_name": {
-          "maxLength": 500,
           "minLength": 1,
           "title": "Speaker Name",
           "type": "string"
@@ -180,7 +170,6 @@
           "type": "string"
         },
         "text": {
-          "maxLength": 8000,
           "minLength": 1,
           "title": "Text",
           "type": "string"
@@ -189,7 +178,6 @@
           "items": {
             "$ref": "#/$defs/MemoryExtractionEvidence"
           },
-          "maxItems": 64,
           "title": "Evidence",
           "type": "array"
         }
@@ -331,7 +319,6 @@
       "items": {
         "$ref": "#/$defs/MemoryExtractionMessage"
       },
-      "maxItems": 5,
       "title": "History",
       "type": "array"
     },
@@ -339,7 +326,6 @@
       "items": {
         "$ref": "#/$defs/MemoryExtractionMessage"
       },
-      "maxItems": 20,
       "minItems": 1,
       "title": "Current",
       "type": "array"
@@ -361,7 +347,6 @@
       "items": {
         "$ref": "#/$defs/MemoryExtractionExistingMemory"
       },
-      "maxItems": 10,
       "title": "Existing Memories",
       "type": "array"
     }

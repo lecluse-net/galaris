@@ -1,4 +1,5 @@
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+use tokio::time::timeout;
 
 use futures_util::StreamExt;
 
@@ -13,7 +14,12 @@ use model::{MockModel, Reply};
 
 #[test]
 fn session_thinking_arrives_before_block_stop_without_replay() {
-    let mut trace = ClaudeTrace::new(Uuid::new_v4(), tools::Allowed::Work(Default::default()), true);
+    let mut trace = ClaudeTrace::new(
+        Uuid::new_v4(),
+        tools::Allowed::Work(Default::default()),
+        true,
+        true,
+    );
     for text in ["First ", "step"] {
         let frame = serde_json::json!({"event":{"type":"content_block_delta","index":0,
             "delta":{"type":"thinking_delta","thinking":text}}});
@@ -28,17 +34,92 @@ fn session_thinking_arrives_before_block_stop_without_replay() {
     assert_eq!(trace.finish().count(), 0);
 }
 
+#[test]
+fn large_prompts_and_open_blocks_preserve_all_content() {
+    let mut request = request();
+    request.system_prompt = "s".repeat(2 * 1024 * 1024 + 1);
+    request.history[0].content = "h".repeat(2 * 1024 * 1024 + 1);
+    let prompt = user_prompt(&request, None).unwrap();
+    let content = prompt["message"]["content"].as_str().unwrap();
+    assert!(content.contains(&request.history[0].content));
+    assert!(content.ends_with(&request.prompt));
+    let text = "a".repeat(1024 * 1024 + 1);
+    let frame = json!({"event":{"type":"content_block_delta","index":1,
+        "delta":{"type":"thinking_delta","thinking":text}}});
+    for streamed in [false, true] {
+        let mut trace =
+            ClaudeTrace::new(request.run_id, DirectoryReads::NONE.into(), streamed, false);
+        let delta = trace.partial(&frame).unwrap();
+        let messages: Vec<_> = trace.finish().collect();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].stream_complete, Some(true));
+        if streamed {
+            assert_eq!(delta.unwrap().content, text);
+            assert!(messages[0].content.is_empty());
+        } else {
+            assert!(delta.is_none());
+            assert_eq!(messages[0].content, text);
+        }
+    }
+}
+
+#[test]
+fn terminal_text_survives_step_stop_reasons_without_masking_failed_calls() {
+    let trace = ClaudeTrace::new(Uuid::new_v4(), DirectoryReads::NONE.into(), false, false);
+    for reason in ["tool_use", "pause_turn", "max_tokens"] {
+        let mut frame = json!({"type":"result","subtype":"success","is_error":false,
+            "result":"Synthetic usable text","stop_reason":reason});
+        let result = trace.terminal(&frame).unwrap();
+        assert_eq!(result.text, "Synthetic usable text");
+        assert_eq!(result.finish_reason.as_deref(), Some(reason));
+        frame["result"] = json!("");
+        assert!(trace.terminal(&frame).is_err());
+        frame["result"] = json!("Synthetic error detail");
+        frame["is_error"] = json!(true);
+        assert!(matches!(
+            trace.terminal(&frame),
+            Err(InferenceError::Provider(_))
+        ));
+        frame["terminal_reason"] = json!("aborted_streaming");
+        assert!(matches!(
+            trace.terminal(&frame),
+            Err(InferenceError::Cancelled)
+        ));
+    }
+}
+
 mod image;
 mod interrupt;
 
 const SCOPED_CREDENTIAL: &str = "galaris-deep-v1.synthetic-runtime-credential";
 
-fn scratch() -> Workspace {
+pub(super) fn scratch() -> Workspace {
     let base =
         std::env::var_os("TMPDIR").expect("container tests require an explicit scratch path");
     let path = PathBuf::from(base).join(format!("galaris-claude-test-{}", Uuid::new_v4()));
     DirBuilder::new().mode(0o700).create(&path).unwrap();
     Workspace(path)
+}
+
+#[test]
+fn missing_private_workspace_can_be_created_but_shared_roots_are_refused() {
+    let root = scratch();
+    let parent = root.0.join("private").join("workspaces");
+    let workspace = Workspace::new(&parent, "Synthetic system prompt").unwrap();
+    assert_eq!(
+        fs::read_to_string(workspace.prompt_file()).unwrap(),
+        "Synthetic system prompt"
+    );
+    assert_eq!(
+        fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    drop(workspace);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(Workspace::new(&parent, "Synthetic system prompt").is_err());
+    let link = root.0.join("link");
+    std::os::unix::fs::symlink(&parent, &link).unwrap();
+    assert!(!usable_workspace_root(&link));
 }
 
 fn request() -> InferenceRequest {
@@ -303,7 +384,13 @@ wait
 }
 
 #[tokio::test]
-async fn a_frame_larger_than_one_mebibyte_is_refused_before_deserialization() {
+async fn large_frames_are_read_to_completion_but_malformed_json_is_rejected() {
+    let expected = json!({"type":"result","result":"x".repeat(1024*1024+1)});
+    let complete = format!("{expected}\n{{\"type\":\"next\"}}\n");
+    let mut reader = FrameReader::new(BufReader::with_capacity(2 * 1024, complete.as_bytes()));
+    assert_eq!(reader.read().await.unwrap(), Some(expected));
+    assert_eq!(reader.read().await.unwrap(), Some(json!({"type":"next"})));
+    assert_eq!(reader.read().await.unwrap(), None);
     let mut bytes = vec![b' '; 1024 * 1024 + 1];
     bytes[0] = b'{';
     let mut output = FrameReader::new(BufReader::with_capacity(2 * 1024, bytes.as_slice()));

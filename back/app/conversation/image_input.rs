@@ -39,19 +39,14 @@ pub(super) fn same_image_role(
     checkout.is_none_or(|binding| binding.role == Some(image.binding.role_id))
 }
 
-pub(crate) async fn input_budget(
-    pool: &PgPool,
-    transport_limit: usize,
-) -> Result<usize, InferenceError> {
-    Ok(
-        params::stored_value(pool, "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES")
-            .await
-            .map_err(|_| InferenceError::Storage)?
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|value| (1024..=1_048_576_000).contains(value))
-            .unwrap_or(transport_limit)
-            .min(transport_limit),
-    )
+pub(crate) async fn input_budget(pool: &PgPool) -> Result<usize, InferenceError> {
+    const NAME: &str = "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES";
+    let stored = params::stored_value(pool, NAME)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    params::normalized_runtime_value(NAME, stored.as_deref())
+        .and_then(|value| value.parse().ok())
+        .ok_or(InferenceError::Storage)
 }
 
 pub(super) async fn bound_image(

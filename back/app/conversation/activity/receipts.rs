@@ -10,14 +10,13 @@ use sqlx::PgConnection;
 async fn settled(
     db: &mut PgConnection,
     rounds: &[Uuid],
-    limit: i64,
 ) -> Result<Vec<(Uuid, Uuid, String, bool)>, sqlx::Error> {
     sqlx::query_as(
         r"SELECT source.round_id, data.operation, data.name, data.success
           FROM unnest($1::uuid[]) source(round_id)
           CROSS JOIN LATERAL (
           SELECT (tool->>'id')::uuid AS operation,
-                 left(regexp_replace(left(tool->>'name',400), $3, '\1\2[redacted]', 'gi'),200) AS name,
+                 regexp_replace(tool->>'name', $3, '\1\2[redacted]', 'gi') AS name,
                  tool->>'status'='completed' AS success,
                  a.attempt_number, ia.number, c.started_at, c.id, position
           FROM public.llm_calls c
@@ -34,20 +33,19 @@ async fn settled(
             AND tool->>'type'='function' AND tool->>'status' IN ('completed','rejected')
             AND pg_input_is_valid(tool->>'id','uuid')
             AND jsonb_typeof(tool->'name')='string' AND btrim(tool->>'name')<>''
-          ORDER BY a.attempt_number, ia.number, c.started_at, c.id, position LIMIT $4
+          ORDER BY a.attempt_number, ia.number, c.started_at, c.id, position
           ) data
           ORDER BY source.round_id, data.attempt_number, data.number, data.started_at, data.id, data.position",
     )
     .bind(rounds)
     .bind(NATIVE_TEXT_WORKER)
     .bind(INLINE_SECRET)
-    .bind(limit)
     .fetch_all(db)
     .await
 }
 
 // A failed final answer has no tool summary. A retry can also omit tools
-// settled by an earlier attempt. Read the affected history in one bounded
+// settled by an earlier attempt. Read the affected history in one
 // query, excluding the live round and ordinary successful turns.
 pub(super) async fn include_history(
     db: &mut PgConnection,
@@ -67,9 +65,8 @@ pub(super) async fn include_history(
         return Ok(());
     }
     let ids: Vec<_> = missing.keys().copied().collect();
-    for (round, _, name, _) in settled(db, &ids, 100).await? {
+    for (round, _, name, _) in settled(db, &ids).await? {
         if let Some(names) = missing.get_mut(&round)
-            && names.len() < 100
             && !names.contains(&name)
         {
             names.push(name);
@@ -81,9 +78,8 @@ pub(super) async fn include_history(
 pub(super) async fn read(
     db: &mut PgConnection,
     round: Uuid,
-    limit: i64,
 ) -> Result<Vec<AIMessage>, sqlx::Error> {
-    let calls = settled(db, &[round], limit).await?;
+    let calls = settled(db, &[round]).await?;
     Ok(calls
         .into_iter()
         .map(|(_, id, name, success)| AIMessage {
@@ -113,7 +109,7 @@ pub(in crate::app::conversation) async fn attach(
     round: Uuid,
     result: &mut Value,
 ) -> Result<(), sqlx::Error> {
-    let steps = read(db, round, 1000).await?;
+    let steps = read(db, round).await?;
     if steps.is_empty() {
         return Ok(());
     }

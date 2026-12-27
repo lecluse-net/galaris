@@ -124,7 +124,7 @@ impl Permit {
             || code.chars().count() > 100
             || code.contains('\0')
             || offset < 0
-            || !(1..=accounts::MAX_LIMIT).contains(&limit)
+            || limit < 1
             || args["runtime"].as_str().is_some_and(|s| s != "internal")
         {
             return Err(INVALID);

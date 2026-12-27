@@ -126,7 +126,7 @@ fn set_alarm(event: &mut Component, minutes: Option<i64>, clear: bool) {
     if let Some(minutes) = minutes {
         let mut alarm = Component::new("VALARM");
         alarm.set(Property::raw("ACTION", "DISPLAY"));
-        alarm.set(Property::text("DESCRIPTION", &event.text("SUMMARY", 500)));
+        alarm.set(Property::text("DESCRIPTION", &event.text("SUMMARY")));
         let mut trigger = if minutes == 0 {
             "P0D".to_owned()
         } else {
@@ -165,7 +165,7 @@ fn pair(start: Temporal, end: Temporal, timezone: Tz) -> Result<(), ApiError> {
 }
 
 fn recurrence_rule(value: &str) -> Result<Property, ApiError> {
-    if !length(value, 1, 2000) || value.contains(['\n', '\r', '\0']) {
+    if value.is_empty() || value.contains(['\n', '\r', '\0']) {
         return Err(invalid("Invalid Calendar recurrence rule"));
     }
     // Keep the content digest stable across the Python and Rust writers.
@@ -226,22 +226,16 @@ pub(super) struct Create {
 fn create_content(data: &Create, feed_zone: Tz) -> Result<Component, ApiError> {
     let display = zone(&data.timezone)?;
     pair(data.start, data.end, feed_zone)?;
-    if !length(&data.summary, 1, 500)
-        || !length(&data.description, 0, 20_000)
-        || !length(&data.location, 0, 1000)
-        || data.rdates.len() > 1000
-        || data.exdates.len() > 1000
-        || data
-            .reminder_minutes_before
-            .is_some_and(|n| !(0..=525_600).contains(&n))
+    if data.reminder_minutes_before
+            .is_some_and(|n| n < 0)
     {
         return Err(invalid("Invalid Calendar event fields"));
     }
     let uid = data
         .uid
         .as_deref()
-        .filter(|s| !s.is_empty())
         .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| format!("{}@galaris.local", Uuid::new_v4()));
     if !length(&uid, 1, 255) || uid.contains(['\0', '\r', '\n']) {
@@ -376,7 +370,7 @@ pub(super) async fn create_in(
     }
     let document = create_content(&data, feed.zone()?)?;
     restrict_provider(feed, ical::recurring(&document, 0))?;
-    let uid = document.children[0].text("UID", 255);
+    let uid = document.children[0].text("UID");
     if let Some(event) = store::by_uid(db, id, &uid).await? {
         let same = event.content_hash == ical::content_hash(&document)
             || ical::content_hash(&store::document(db, &event, encryption).await?)
@@ -466,14 +460,7 @@ pub(super) struct Update {
 
 impl Update {
     fn validate(&self) -> Result<(), ApiError> {
-        if self.summary.as_ref().is_some_and(|s| !length(s, 1, 500))
-            || self
-                .description
-                .as_ref()
-                .is_some_and(|s| !length(s, 0, 20_000))
-            || self.location.as_ref().is_some_and(|s| !length(s, 0, 1000))
-            || self
-                .recurrence_key
+        if self.recurrence_key
                 .as_ref()
                 .is_some_and(|s| !length(s, 0, 100))
             || self.scope != Scope::Series
@@ -481,7 +468,7 @@ impl Update {
             || self.clear_contact && self.contact_id.flatten().is_some()
             || self
                 .reminder_minutes_before
-                .is_some_and(|n| !(0..=525_600).contains(&n))
+                .is_some_and(|n| n < 0)
         {
             return Err(invalid("Invalid Calendar event update"));
         }
@@ -520,7 +507,9 @@ fn update_content(document: &mut Component, data: &Update, feed_zone: Tz) -> Res
             .collect::<Vec<_>>()
     };
     let before = recurrence(target);
-    if let Some(location) = &data.location && target.text("LOCATION", ical::MAX_BYTES) != *location {
+    if let Some(location) = &data.location
+        && target.text("LOCATION") != *location
+    {
         facts.push(Fact::CalendarEventLocationChanged);
     }
     let (initial, finish) = ical::range(target, feed_zone).map_err(invalid)?;
@@ -1085,9 +1074,8 @@ pub(super) async fn write_action_in(
     key: &Encryption,
     actor: Option<i32>,
 ) -> Result<(Action, bool), ApiError> {
-    if !length(&data.instructions, 1, 20_000)
-        || !(-525600..=525600).contains(&data.offset_minutes)
-        || !(0..=10080).contains(&data.max_lateness_minutes)
+    if data.instructions.is_empty()
+        || data.max_lateness_minutes < 0
         || data.expected_revision.is_some_and(|r| r < 1)
         || data
             .recurrence_key

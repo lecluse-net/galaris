@@ -1,7 +1,10 @@
 //! Private address-book coordinates. The JSON representation keeps explicit country
 //! overrides and never infers a country from a city, language or timezone.
 
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::LazyLock,
+};
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
@@ -25,8 +28,7 @@ pub(super) fn clean_space(value: &str) -> String {
 }
 
 pub(super) fn country_from_localization(localization: &str) -> &'static str {
-    let bounded: String = localization.chars().take(2_000).collect();
-    bounded
+    localization
         .rsplit([',', '，', ';', '；', '(', ')', '/', '\n'])
         .find_map(|part| {
             let letters: String = part
@@ -51,14 +53,14 @@ pub(super) fn configured_country(values: &BTreeMap<String, Option<String>>) -> &
     country_from_localization(values.get(LOCALIZATION).and_then(Option::as_deref).unwrap_or(""))
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Coordinates {
     pub(super) phone_numbers: Vec<PhoneNumber>,
     pub(super) postal_addresses: Vec<PostalAddress>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PhoneNumber {
     #[serde(default)]
@@ -72,7 +74,7 @@ pub(super) struct PhoneNumber {
     pub(super) country: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct PostalAddress {
     pub(super) label: String,
@@ -91,12 +93,9 @@ fn present_country<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<
     String::deserialize(input).map(Some)
 }
 
-fn normalize(value: &mut String, min: usize, max: usize) -> bool {
+fn normalize(value: &mut String) -> bool {
     *value = value.trim().to_owned();
-    (min..=max).contains(&value.chars().count())
-        && !value
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+    !value.contains('\0')
 }
 
 impl Coordinates {
@@ -116,31 +115,25 @@ impl Coordinates {
     /// Storage/response always includes every public field. Omission only affects
     /// whether a write applies the configured default.
     pub(super) fn normalize(&mut self, default_country: &str) -> bool {
-        self.phone_numbers.len() <= 50
-            && self.postal_addresses.len() <= 50
-            && self.phone_numbers.iter_mut().all(|phone| {
-                normalize(&mut phone.label, 0, 80)
-                    && normalize(&mut phone.number, 3, 80)
-                    && normalize(
-                        phone
-                            .country
-                            .get_or_insert_with(|| default_country.to_owned()),
-                        0,
-                        100,
-                    )
-            })
-            && self.postal_addresses.iter_mut().all(|address| {
-                normalize(&mut address.label, 0, 80)
-                    && normalize(&mut address.street, 0, 1000)
-                    && normalize(&mut address.postal_code, 0, 50)
-                    && normalize(&mut address.city, 0, 200)
-                    && normalize(&mut address.region, 0, 200)
+        self.phone_numbers.iter_mut().all(|phone| {
+            normalize(&mut phone.label)
+                && normalize(&mut phone.number)
+                && !phone.number.is_empty()
+                && normalize(
+                    phone
+                        .country
+                        .get_or_insert_with(|| default_country.to_owned()),
+                )
+        }) && self.postal_addresses.iter_mut().all(|address| {
+                normalize(&mut address.label)
+                    && normalize(&mut address.street)
+                    && normalize(&mut address.postal_code)
+                    && normalize(&mut address.city)
+                    && normalize(&mut address.region)
                     && normalize(
                         address
                             .country
                             .get_or_insert_with(|| default_country.to_owned()),
-                        0,
-                        100,
                     )
                     && [
                         &address.street,
@@ -157,20 +150,16 @@ impl Coordinates {
         self.phone_numbers.is_empty() && self.postal_addresses.is_empty()
     }
 
-    pub(super) fn merge(&mut self, other: Self) -> bool {
+    pub(super) fn merge(&mut self, other: Self) {
         distinct_append(&mut self.phone_numbers, other.phone_numbers);
         distinct_append(&mut self.postal_addresses, other.postal_addresses);
-        self.phone_numbers.len() <= 50 && self.postal_addresses.len() <= 50
     }
 }
 
-fn distinct_append<T: Eq>(items: &mut Vec<T>, other: Vec<T>) {
-    let original = std::mem::take(items);
-    for value in original.into_iter().chain(other) {
-        if !items.contains(&value) {
-            items.push(value);
-        }
-    }
+fn distinct_append<T: Eq + std::hash::Hash + Clone>(items: &mut Vec<T>, other: Vec<T>) {
+    let mut seen = HashSet::new();
+    items.extend(other);
+    items.retain(|entry| seen.insert(entry.clone()));
 }
 
 #[cfg(test)]
@@ -220,7 +209,9 @@ mod tests {
                 .unwrap()
                 .normalize("US")
         );
-        assert!(coordinates.merge(coordinates.clone()));
+        let before = coordinates.clone();
+        coordinates.merge(before.clone());
+        assert_eq!(coordinates, before);
         assert_eq!(coordinates.postal_addresses.len(), 1);
     }
 }

@@ -57,13 +57,10 @@ fn expand(template: &str, field: impl Fn(&str) -> Option<String>) -> Option<Stri
         }
         result.push_str(prefix);
         result.push_str(&field(key)?);
-        if result.len() > 8192 {
-            return None;
-        }
         rest = next;
     }
     result.push_str(rest);
-    (result.len() <= 8192).then_some(result)
+    Some(result)
 }
 
 fn endpoint(raw: &str, field: impl Fn(&str) -> Option<String>) -> Option<reqwest::Url> {
@@ -385,7 +382,6 @@ async fn load_accounts(
 
 fn valid(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 128
         && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))

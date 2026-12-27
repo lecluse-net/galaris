@@ -83,7 +83,7 @@ impl Scenario {
             .execute(&self.pool)
             .await?;
         let hidden = analyze(&self.other, json!({})).await?;
-        let invalid = analyze(&self.editor, json!({"user_context":"a".repeat(6001)})).await?;
+        let long_context = analyze(&self.editor, json!({"user_context":"a".repeat(6001)})).await?;
         let success = analyze(
             &self.editor,
             json!({"language":"zh","user_context":"What blocked this report?"}),
@@ -104,7 +104,7 @@ impl Scenario {
             denied,
             missing,
             hidden,
-            invalid,
+            long_context,
             success,
             stale,
             (history.status(), history.json().await?),
@@ -152,6 +152,12 @@ impl Scenario {
             .bind(self.work)
             .execute(&mut *tx)
             .await?;
+        let historical = publish_operation(&mut tx, &op, staged()).await.unwrap();
+        assert_eq!(historical["work_revision"], revision);
+        sqlx::query("DELETE FROM lab_work_items WHERE work_id=$1")
+            .bind(self.work)
+            .execute(&mut *tx)
+            .await?;
         assert!(publish_operation(&mut tx, &op, staged()).await.is_err());
         tx.rollback().await?;
         Ok(())
@@ -166,7 +172,7 @@ impl Scenario {
                 .iter()
                 .map(|(s, _)| s.as_u16())
                 .collect::<Vec<_>>(),
-            [403, 404, 404, 422, 200, 409, 200],
+            [403, 404, 404, 200, 200, 200, 200],
             "{responses:?}"
         );
         let diagnosis = &responses[4].1;
@@ -175,17 +181,24 @@ impl Scenario {
         assert_eq!(diagnosis["language"], "zh");
         assert_eq!(diagnosis["verdict"], "inconclusive");
         assert_eq!(diagnosis["prompt_version"], "work-diagnostic-v1");
-        assert_eq!(diagnosis["evidence"]["truncated"], true);
+        assert_eq!(diagnosis["evidence"]["truncated"], false);
         assert_eq!(diagnosis["evidence"]["work_count"], 1);
         assert_eq!(diagnosis["evidence"]["has_agent_configuration"], true);
         assert!(diagnosis["cost"].as_f64().unwrap() > 0.);
         assert!(!diagnosis.to_string().contains("What blocked this report?"));
-        assert_eq!(responses[6].1, json!([diagnosis]));
+        assert_eq!(responses[5].1["work_revision"], diagnosis["work_revision"]);
+        assert_eq!(
+            responses[6].1,
+            json!([responses[5].1, diagnosis, responses[3].1])
+        );
         let messages = self.messages.lock().unwrap();
-        assert_eq!(messages.len(), 2);
+        assert_eq!(messages.len(), 3);
+        assert!(messages[0].contains(&"a".repeat(6001)));
+        let messages = &messages[1..];
         assert!(messages[0].contains("Simplified Chinese"));
         assert!(messages[0].contains("What blocked this report?"));
-        assert!(messages[0].contains("section truncated by the Lab"));
+        assert!(messages[0].contains(&"x".repeat(15500)));
+        assert!(!messages[0].contains("section truncated by the Lab"));
         assert!(messages[0].contains("[REDACTED]"));
         assert!(!messages[0].contains("Invisible related work"));
         assert!(!messages[0].contains("synthetic-private"));

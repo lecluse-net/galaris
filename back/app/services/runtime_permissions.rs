@@ -165,7 +165,7 @@ async fn list(
 ) -> Response {
     let (mut tx, scope) = authorize_reader(&state, &actor, &headers).await?;
     let (limit, offset) = (f.limit.unwrap_or(50), f.offset.unwrap_or_default());
-    if !(1..=500).contains(&limit) || offset < 0 {
+    if limit < 1 || offset < 0 {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid pagination",

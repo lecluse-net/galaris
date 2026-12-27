@@ -44,7 +44,7 @@ fn fields(p: &Value) -> Result<(&str, Option<&str>, &str)> {
     }
     let label = p["label"].as_str().ok_or_else(invalid)?.trim();
     let icon = optional(&p["icon"])?;
-    if label.is_empty() || icon.is_some_and(|s| s.len() > 262144) {
+    if label.is_empty() {
         return Err(invalid());
     }
     Ok((label, icon, optional(&p["description"])?.unwrap_or_default()))

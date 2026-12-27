@@ -26,7 +26,7 @@ pub(super) async fn read(
     let limit = query
         .ok()
         .map(|query| query.limit.unwrap_or(8))
-        .filter(|limit| (1..=50).contains(limit))
+        .filter(|limit| *limit > 0)
         .ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid Memory limit."))?;
     let items = sqlx::query_as::<_, RecentMemory>(include_str!("recent.sql"))
         .bind(actor.user.id)

@@ -82,7 +82,9 @@ impl Probe {
             Self::Console(probe) => json!(probe.binding),
             // Re-admission verifies the full account digest in Binding.
             Self::Command(_) => Value::Null,
-            Self::Search(plan) => plan.snapshot(),
+            // Locale, language and timeout affect rendering, not access to a
+            // result obtained under this grant. Only pin the actual service.
+            Self::Search(plan) => plan.snapshot()["endpoint"].clone(),
             Self::Observation(plan) | Self::Browser(plan) => plan.signature(),
         }
     }

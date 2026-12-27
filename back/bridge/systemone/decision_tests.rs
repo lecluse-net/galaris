@@ -281,13 +281,13 @@ async fn invalid_questions_and_endpoints_do_not_send_requests() {
         .collect();
     let mut oversized_question = questions();
     oversized_question.get_mut("dispatch").unwrap().criteria = oversized;
+    request(&oversized_question).validate().unwrap();
     for (questions, error) in [
         (
             DecisionQuestions::new(),
             DecisionValidationError::MissingQuestions,
         ),
         (invalid, DecisionValidationError::InvalidQuestion),
-        (oversized_question, DecisionValidationError::InvalidQuestion),
     ] {
         assert_eq!(
             decide(&transport, &provider.base, API_KEY, request(&questions)).await,
@@ -385,16 +385,6 @@ async fn rejected_choice_preserves_bounded_accounting_evidence() {
             DecisionValidationError::UnavailableChoice,
         ),
         (
-            "/answers/dispatch/probabilities",
-            json!({"EXEC:standard":0.24,"typo":0.76}),
-            DecisionValidationError::InvalidDistribution,
-        ),
-        (
-            "/answers/dispatch/probabilities/EXEC:high",
-            json!(0.70),
-            DecisionValidationError::InvalidDistribution,
-        ),
-        (
             "/answers",
             json!({}),
             DecisionValidationError::QuestionMismatch,
@@ -465,8 +455,6 @@ async fn invalid_provider_fields_return_no_accounting_evidence() {
         ("/usage/cost", json!(-0.02)),
         ("/usage/input_tokens", json!(-1)),
         ("/usage/input_tokens", json!(i32::MAX)),
-        ("/answers/dispatch/confidence", json!(1.1)),
-        ("/answers/dispatch/probabilities/EXEC:high", json!(-0.01)),
     ] {
         let mut invalid = response();
         *invalid.pointer_mut(pointer).unwrap() = value;

@@ -61,9 +61,6 @@ pub(super) fn checkpoint(
     facts: Vec<Value>,
 ) -> Result<Value, InferenceError> {
     let contact = scope(payload)?;
-    if facts.len() > 12 {
-        return Err(INVALID);
-    }
     let mut validated = Vec::new();
     for raw in facts {
         let value = draft(agent, contact, raw)?;
@@ -115,7 +112,6 @@ pub(super) async fn apply(
 ) -> Result<(), InferenceError> {
     let facts = payload["atomic_facts"]
         .as_array()
-        .filter(|v| v.len() <= 12)
         .ok_or(INVALID)?;
     let contact = scope(payload)?;
     if let Some(id) = contact
@@ -155,21 +151,16 @@ pub(super) async fn apply(
         {
             continue;
         }
-        if contact::acquisition::contains_coordinates(tx, &draft.fields())
-            .await
-            .map_err(|_| InferenceError::Storage)?
-        {
+        if let Some(reason) = rejected_fact(tx, requester, agent, work, &draft).await? {
             sqlx::query("INSERT INTO public.memory_candidates(id,agent_id,action,title,content,source_kind,source_ref,
-                status,idempotency_key,metadata,reviewed_at) VALUES(gen_random_uuid(),$1,'skip','Contact coordinates omitted',
-                'Contact coordinates belong in Contacts','work',$2,'rejected',$3,$4,statement_timestamp())
+                status,idempotency_key,metadata,reviewed_at) VALUES(gen_random_uuid(),$1,'skip','Fact omitted',
+                'Fact unavailable','work',$2,'rejected',$3,$4,statement_timestamp())
                 ON CONFLICT(idempotency_key) DO NOTHING")
                 .bind(agent).bind(format!("work:{work}")).bind(&key)
-                .bind(json!({"resolution":"automatic","rejection_reason":"contact_coordinates"}))
+                .bind(json!({"resolution":"automatic","rejection_reason":reason}))
                 .execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
             continue;
         }
-        validate_contacts(tx, agent, &draft).await?;
-        validate_documents(tx, requester, agent, work, &draft, true).await?;
         let previous = if correction {
             prior(tx, agent, contact, &draft).await?
         } else {
@@ -179,7 +170,7 @@ pub(super) async fn apply(
         metadata.insert("capture_version".into(), json!(2));
         metadata.insert(
             "capture_label".into(),
-            json!(label.chars().take(500).collect::<String>()),
+            json!(label),
         );
         metadata.insert("target_revision".into(), json!(previous.map(|p| p.1)));
         for field in ["tools_used", "message_platform", "message_group_id"] {

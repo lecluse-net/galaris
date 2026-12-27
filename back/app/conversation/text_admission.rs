@@ -73,7 +73,7 @@ pub(crate) async fn pause_spoken_turn(
          FOR UPDATE"
     ).bind(target.room_id).bind(target.requester).bind(session.to_string()).fetch_optional(&mut **db).await?;
     if let Some((id, attempt)) = previous {
-        round_control::request(db, store, target.room_id, id, target.requester, attempt,
+        round_control::request(db, store, target.room_id, id, target.requester, None, attempt,
             round_control::Action::Pause).await.map_err(TextRejection::Inference)?;
     }
     Ok(())
@@ -120,15 +120,15 @@ pub(crate) async fn prepare(
     target: &Target,
     language: &str,
 ) -> Result<Plan, TextRejection> {
-    if deep_pending(db, target.room_id).await? {
-        return Err(TextRejection::Busy);
-    }
     let active = sqlx::query_as::<_, (Uuid, String)>(
-        "SELECT id,status FROM public.conversation_rounds WHERE room_id=$1
+        "SELECT id,status FROM public.conversation_rounds r WHERE room_id=$1
+           AND NOT EXISTS(SELECT FROM public.conversation_round_attempts a WHERE a.round_id=r.id
+                AND a.attempt_number=r.attempt_count AND a.worker_id=$2)
            AND status IN ('FROZEN','CLAIMED','RUNNING','PAUSED','WAITING_APPROVAL')
          ORDER BY (status IN ('CLAIMED','RUNNING')) DESC,created_at,id LIMIT 3 FOR UPDATE",
     )
     .bind(target.room_id)
+    .bind(super::work_command::PREPARATION_WORKER)
     .fetch_all(&mut **db)
     .await?;
     let paused = match active.as_slice() {
@@ -286,9 +286,6 @@ pub(crate) async fn admit(
     let plan = match plan.0 {
         Admission::New(plan) => plan,
         Admission::Append(pending) => {
-            if turn.image_uri.is_some() {
-                return Err(TextRejection::Busy);
-            }
             crate::app::contact::acquisition::capture_in(
                 db,
                 target.agent_id,
@@ -303,19 +300,14 @@ pub(crate) async fn admit(
                 db,
                 pending,
                 turn.message_id,
-                &reply_prompt(turn.text, turn.reply),
+                &turn_prompt(turn.text, turn.reply, turn.image_uri),
             )
             .await
             .map_err(TextRejection::Inference);
         }
     };
-    if turn.image_uri.is_some() {
-        if plan.paused.is_some() {
-            return Err(TextRejection::Busy);
-        }
-        if !plan.model.input_image {
-            return Err(TextRejection::ModelUnavailable);
-        }
+    if turn.image_uri.is_some() && !plan.model.input_image {
+        return Err(TextRejection::ModelUnavailable);
     }
     let round_id = Uuid::new_v4();
     let source_round = plan.paused.as_ref().map(|paused| paused.id);
@@ -489,12 +481,12 @@ pub(super) fn turn_prompt(text: &str, reply: Option<&Anchor>, image: Option<&str
     prompt
 }
 
-pub(super) fn reply_prompt(text: &str, reply: Option<&Anchor>) -> String {
+pub(crate) fn reply_prompt(text: &str, reply: Option<&Anchor>) -> String {
     match reply {
         Some(anchor) => {
             let quoted: Value = anchor.prompt_context();
             // Preserve explicit reply context in the user role even when its
-            // anchor predates the bounded transcript.
+            // anchor is outside the visible transcript.
             format!(
                 "Reply reference (quoted Chat message): {quoted}\n\n{}",
                 text
@@ -521,15 +513,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn continuation_uses_the_recent_character_window_without_truncating_the_newest_input() {
+    fn continuation_keeps_all_inputs_across_long_messages() {
         let earlier = "é".repeat(6_900);
         let latest = "ø".repeat(10_000);
         let visible = continuation_prompt(Some("Older input"), &[earlier.clone(), latest.clone()]);
-        assert!(visible.starts_with(&earlier) && visible.ends_with(&latest));
-        assert!(!visible.contains("Older input"));
+        assert!(visible.starts_with("Older input") && visible.ends_with(&latest));
+        assert!(visible.contains(&earlier));
 
         let oversized = "界".repeat(18_001);
         let visible = continuation_prompt(Some(&latest), std::slice::from_ref(&oversized));
-        assert_eq!(visible, oversized);
+        assert!(visible.starts_with(&latest) && visible.ends_with(&oversized));
     }
 }

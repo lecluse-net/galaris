@@ -30,7 +30,7 @@ impl Relay {
         if !matches!(mode.as_str(), "embedded" | "external") {
             return Self::default();
         }
-        let Ok(ttl @ 60..=86400) = get("WEBRTC_TURN_TTL_SECONDS", "3600").trim().parse::<i64>()
+        let Ok(ttl @ 1..) = get("WEBRTC_TURN_TTL_SECONDS", "3600").trim().parse::<i64>()
         else {
             return Self::default();
         };
@@ -115,7 +115,7 @@ impl Relay {
         if !self.available {
             return Vec::new();
         }
-        let username = format!("{}:galaris:{subject}", now + self.ttl);
+        let username = format!("{}:galaris:{subject}", now.saturating_add(self.ttl));
         let credential = self.key.clone().map(|mut signer| {
             signer.update(username.as_bytes());
             STANDARD.encode(signer.finalize().into_bytes())

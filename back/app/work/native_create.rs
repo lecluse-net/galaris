@@ -257,7 +257,7 @@ fn supported_language(value: Option<&str>) -> Option<&'static str> {
 
 pub(super) fn normalize_objective(value: &str) -> Result<String, LaunchError> {
     use crate::core::editorial::fragment::{Profile, normalize_fragment};
-    normalize_fragment(value, Profile::RichText, true).map_err(|_| LaunchError::InvalidInput)
+    normalize_fragment(value, Profile::RichText).map_err(|_| LaunchError::InvalidInput)
 }
 
 /// Match the grants derived by app.agent.execution_scope at human admission.
@@ -275,7 +275,7 @@ pub(crate) fn admitted_scope(
     } else {
         objective
     };
-    if demand.chars().count() > 100_000 {
+    if demand.contains('\0') {
         return Err(LaunchError::InvalidInput);
     }
     let text = demand
@@ -286,20 +286,8 @@ pub(crate) fn admitted_scope(
         .replace("&amp;", "&");
     let targets: std::collections::BTreeSet<_> = URI
         .find_iter(&text)
-        .map(|uri| {
-            let full = uri.as_str();
-            let (_, suffix) = full.split_once("://").expect("URI match");
-            let cut = suffix
-                .char_indices()
-                .nth(1900)
-                .map(|(i, _)| i)
-                .unwrap_or(suffix.len());
-            &full[..full.len() - suffix.len() + cut]
-        })
+        .map(|uri| uri.as_str())
         .collect();
-    if targets.len() > 1000 || targets.iter().any(|target| target.chars().count() > 2000) {
-        return Err(LaunchError::InvalidInput);
-    }
     let mut scope = draft_scope(id, demand, revision);
     scope["grants"] = serde_json::Value::Array(
         targets
@@ -361,9 +349,6 @@ pub(super) fn root_scope(
     let mut scope = admitted_scope(id, demand, revision)?;
     if let Some(room) = room.filter(|s| !s.is_empty()) {
         let grants = scope["grants"].as_array_mut().expect("scope grants");
-        if grants.len() >= 1000 {
-            return Err(LaunchError::InvalidInput);
-        }
         grants.push(
             json!({"target":format!("messenger://room/{room}"),"capability":"messenger.send",
             "requirement_key":"demand","source_reference":format!("galaris://work/{id}")}),

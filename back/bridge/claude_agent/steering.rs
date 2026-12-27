@@ -4,25 +4,16 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncBufRead, AsyncWrite},
-    time::{Instant, sleep_until, timeout},
-};
+use tokio::io::{AsyncBufRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::app::harness::contracts::InferenceError;
 
 use super::wire::{FrameReader, send_frame};
-
-const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(8);
-const CLOSED_INPUT_TIMEOUT: Duration = Duration::from_secs(2);
-const MISSING_CONFIRMATION: InferenceError =
-    InferenceError::Protocol("Claude Agent did not confirm the requested interruption.");
 
 /// One backend request to interrupt a Claude turn cooperatively.
 #[derive(Clone, Default)]
@@ -49,7 +40,6 @@ pub(super) struct Interrupt {
 struct Request {
     id: String,
     state: Acknowledgement,
-    deadline: Instant,
 }
 
 #[derive(PartialEq, Eq)]
@@ -82,7 +72,6 @@ impl Interrupt {
                         return terminal_after_closed_input(output, error).await;
                     }
                 },
-                _ = self.expired() => return Err(MISSING_CONFIRMATION),
             }
         }
     }
@@ -97,16 +86,6 @@ impl Interrupt {
         }
     }
 
-    async fn expired(&self) {
-        if let Some(request) = &self.request
-            && request.state != Acknowledgement::Rejected
-        {
-            sleep_until(request.deadline).await;
-        } else {
-            pending().await
-        }
-    }
-
     async fn send(&mut self, input: &mut (impl AsyncWrite + Unpin)) -> Result<(), InferenceError> {
         let id = Uuid::new_v4().to_string();
         let frame = json!({
@@ -114,13 +93,10 @@ impl Interrupt {
             "request_id": id,
             "request": {"subtype": "interrupt"},
         });
-        timeout(INTERRUPT_TIMEOUT, send_frame(input, &frame))
-            .await
-            .map_err(|_| MISSING_CONFIRMATION)??;
+        send_frame(input, &frame).await?;
         self.request = Some(Request {
             id,
             state: Acknowledgement::Waiting,
-            deadline: Instant::now() + INTERRUPT_TIMEOUT,
         });
         Ok(())
     }
@@ -171,16 +147,12 @@ async fn terminal_after_closed_input(
     output: &mut FrameReader<impl AsyncBufRead + Unpin>,
     error: InferenceError,
 ) -> Result<Option<Value>, InferenceError> {
-    timeout(CLOSED_INPUT_TIMEOUT, async {
-        while let Some(frame) = output.read().await? {
-            if frame["type"] == "result" {
-                return Ok(Some(frame));
-            }
+    while let Some(frame) = output.read().await? {
+        if frame["type"] == "result" {
+            return Ok(Some(frame));
         }
-        Err(error)
-    })
-    .await
-    .map_err(|_| error)?
+    }
+    Err(error)
 }
 
 #[cfg(test)]
@@ -251,5 +223,27 @@ mod tests {
         send_frame(&mut child_output, &terminal).await.unwrap();
         assert_eq!(event.await.unwrap(), Some(terminal));
         assert!(!signal.confirmed());
+    }
+
+    #[tokio::test]
+    async fn closed_input_drains_delayed_output_and_reports_real_eof() {
+        let (mut child, output) = tokio::io::duplex(1024);
+        let mut reader = FrameReader::new(tokio::io::BufReader::new(output));
+        let error = InferenceError::Protocol("Synthetic closed input");
+        let terminal = json!({"type":"result","subtype":"success","result":"Synthetic late reply"});
+        let send = async {
+            send_frame(&mut child, &json!({"type":"progress"}))
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(2_050)).await;
+            send_frame(&mut child, &terminal).await.unwrap();
+            drop(child);
+        };
+        let (result, ()) = tokio::join!(terminal_after_closed_input(&mut reader, error), send);
+        assert_eq!(result.unwrap(), Some(terminal));
+        assert_eq!(
+            terminal_after_closed_input(&mut reader, error).await,
+            Err(error)
+        );
     }
 }

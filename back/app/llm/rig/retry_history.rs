@@ -7,7 +7,9 @@ pub(super) fn encode(history: Vec<PromptMessage>) -> Result<Vec<Message>, Infere
     for entry in history {
         let message = match entry.role {
             PromptRole::User => Message::user(entry.content),
-            PromptRole::Assistant => Message::assistant(entry.content),
+            PromptRole::Assistant | PromptRole::AssistantPrefill => {
+                Message::assistant(entry.content)
+            }
             PromptRole::OutputRetryAssistant => {
                 let message = serde_json::from_str::<Message>(&entry.content).map_err(|_| {
                     InferenceError::InvalidRequest(

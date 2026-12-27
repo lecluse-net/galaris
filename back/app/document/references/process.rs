@@ -68,9 +68,6 @@ async fn references(
         if !remove && !titles.contains_key(&target.uri()) {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "Process reference unavailable"));
         }
-        if targets.len()>50 {
-            return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "A Document supports at most 50 Process references"));
-        }
         document.metadata["process_attachments"] = json!(targets.iter().map(ProcessReference::uri).collect::<Vec<_>>());
         document.save(&mut tx, actor.user.id).await?;
         let fact = if *remove { Fact::DocumentProcessUnlinked } else { Fact::DocumentProcessLinked };

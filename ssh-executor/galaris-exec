@@ -254,7 +254,10 @@ def supervise(args: argparse.Namespace) -> dict[str, Any]:
         fifo = session / "stdin"
         if not fifo.exists():
             os.mkfifo(fifo, 0o600)
-        stdin_fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+        # Linux opens a FIFO read/write without waiting for another opener.
+        # The child inherits this descriptor and must be able to wait for
+        # interactive input instead of getting EAGAIN before the first write.
+        stdin_fd = os.open(fifo, os.O_RDWR)
         try:
             with (
                 (session / "stdout").open("ab", buffering=0) as stdout,

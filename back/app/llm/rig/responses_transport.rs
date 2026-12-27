@@ -194,7 +194,7 @@ impl Fence {
         }
         let document = &event["response"];
         if kind == "response.created" {
-            let id = bounded_id(&document["id"])
+            let id = wire_id(&document["id"])
                 .ok_or_else(|| invalid("Native Responses identity is missing"))?;
             if self.id.is_some()
                 || !document["output"].as_array().is_none_or(Vec::is_empty)
@@ -282,10 +282,11 @@ impl Fence {
                     .fragment(event, kind.ends_with(".done"))?;
             }
             "response.content_part.added" | "response.content_part.done" => {
-                if event["part"]["type"] != "output_text" {
-                    return Err(invalid("Unexpected nontext Responses content"));
+                if event["part"]["type"] == "output_text" {
+                    self.text(event, event["part"]["text"].as_str(), true)?;
+                } else {
+                    self.subject(event, "message")?;
                 }
-                self.text(event, event["part"]["text"].as_str(), true)?;
             }
             "response.output_text.delta" => self.text(event, event["delta"].as_str(), false)?,
             "response.output_text.done" => self.text(event, event["text"].as_str(), true)?,
@@ -298,7 +299,8 @@ impl Fence {
             | "response.reasoning_summary_text.done" => {
                 self.subject(event, "reasoning")?;
             }
-            _ => return Err(invalid("Unsupported event in the text Responses stream")),
+            // Forward extensions without granting them tool authority.
+            _ => {}
         }
         Ok(FrameKind::Progress)
     }
@@ -311,11 +313,11 @@ impl Fence {
     ) -> Result<(), ProviderError> {
         let item = &event["item"];
         let id =
-            bounded_id(&item["id"]).ok_or_else(|| invalid("Responses item identity is missing"))?;
+            wire_id(&item["id"]).ok_or_else(|| invalid("Responses item identity is missing"))?;
         let item_kind = item["type"]
             .as_str()
-            .filter(|kind| matches!(*kind, "message" | "reasoning" | "function_call"))
-            .ok_or_else(|| invalid("Unsupported item in the text Responses stream"))?;
+            .filter(|kind| !kind.is_empty())
+            .ok_or_else(|| invalid("Responses output item type is missing"))?;
         let index = event["output_index"]
             .as_u64()
             .ok_or_else(|| invalid("Responses item index is missing"))?;
@@ -407,10 +409,10 @@ impl Item {
     }
 }
 
-fn bounded_id(value: &Value) -> Option<&str> {
+fn wire_id(value: &Value) -> Option<&str> {
     value
         .as_str()
-        .filter(|id| !id.is_empty() && id.chars().count() <= 300 && !id.contains('\0'))
+        .filter(|id| !id.is_empty() && !id.contains('\0'))
 }
 
 fn invalid(message: &'static str) -> ProviderError {

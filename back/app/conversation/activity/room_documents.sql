@@ -28,10 +28,8 @@
 ), mentions AS (
     SELECT trim(trailing '.,;:!?)]}' FROM matched[1]) AS uri, m.created_at AS activity,
            NULL::uuid AS source_work_id
-    FROM linked_messages m CROSS JOIN LATERAL (
-        SELECT matched FROM regexp_matches(m.text,'[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]<>"''`]+','g') matched
-        LIMIT 8
-    ) links
+    FROM linked_messages m CROSS JOIN LATERAL
+        regexp_matches(m.text,'[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]<>"''`]+','g') AS links(matched)
     UNION ALL
     SELECT trim(v.uri),p.activity,NULL FROM payloads p CROSS JOIN LATERAL (VALUES
         (p.payload->>'uri'),(p.payload->>'path'),(p.payload->>'source'),(p.payload->>'destination'),

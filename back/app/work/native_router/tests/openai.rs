@@ -66,7 +66,10 @@ pub(super) async fn verify(
         "galaris_process_context:{}",
         json!({"process_run_id":run,"correlation_id":"api-call"})
     );
-    let body = json!({"model":code,"conversation_id":conversation,"messages":[
+    // The agent profile owns sampling. Unused compatibility options must
+    // neither reject the request nor bypass the authorization below.
+    let body = json!({"model":code,"conversation_id":conversation,
+        "temperature":3.25,"top_p":1.1,"frequency_penalty":2.5,"presence_penalty":-2.5,"messages":[
         {"role":"system","content":marker},
         {"role":"assistant","content":"Synthetic history @plan"},
         {"role":"user","content":text}]});

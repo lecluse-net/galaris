@@ -245,20 +245,23 @@ async fn postgres_memory_browse_checks_live_chat_attachments_and_managed_aliases
         .execute(&pool).await?;
     assert_hits(&early().await?, 8, &visible, true);
 
-    // The fallback has a history cutoff, while a stored UUID remains exact.
+    // Both names and UUIDs resolve beyond the first thirty messages. Neither
+    // can confer access once the actual attachment is removed.
     sqlx::query("INSERT INTO public.messenger_messages(id,connection_id,service_id,platform,
             remote_message_id,direction,messenger_room_id,room_id,created_at)
          SELECT gen_random_uuid(),connection_id,service_id,platform,gen_random_uuid()::text,
             direction,messenger_room_id,room_id,created_at + n * interval '1 second'
          FROM public.messenger_messages CROSS JOIN generate_series(1,30) n WHERE id=$1")
         .bind(current.message).execute(&pool).await?;
-    let stale: Value = send(7, 1).await?.error_for_status()?.json().await?;
-    assert_hits(&stale, 8, &[], false);
+    let older: Value = send(7, 1).await?.error_for_status()?.json().await?;
+    assert_hits(&older, 8, &["H legacy name"], false);
     assert_hits(&early().await?, 8, &visible, true);
 
     sqlx::query("DELETE FROM public.messenger_message_files WHERE message_id=$1 AND file_id=$2")
         .bind(current.message).bind(current.id).execute(&pool).await?;
     assert_hits(&early().await?, 8, &[], true);
+    let detached: Value = send(7, 1).await?.error_for_status()?.json().await?;
+    assert_hits(&detached, 8, &[], false);
     sqlx::query("UPDATE public.params SET value=$1 WHERE name='MESSENGER_ENABLED_CHANNELS'")
         .bind(initial_channels).execute(&pool).await?;
 

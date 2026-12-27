@@ -9,6 +9,46 @@ const QUESTION: &str = "Describe the synthetic image in one sentence.";
 const ANSWER: &str = "It is a synthetic pixel.";
 
 #[tokio::test]
+async fn image_turn_accepts_transient_steering_without_recording_the_media() {
+    let root = scratch();
+    let request = request();
+    let binary = executable(
+        &root.0,
+        r#"
+case "$prompt" in *'"type":"image"'*) ;; *) exit 93 ;; esac
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Synthetic image answer"}'
+"#,
+    );
+    let configuration = || {
+        ClaudeConfig::new(
+            binary.clone(),
+            root.0.clone(),
+            "http://127.0.0.1:12345".parse().unwrap(),
+            "provider/model:v1".into(),
+            ClaudeGrant::new(request.run_id, request.llm_id, SCOPED_CREDENTIAL.into()),
+        )
+        .unwrap()
+        .with_chat_image(ClaudeInputImage::new("image/png", STANDARD.decode(PNG).unwrap()).unwrap())
+        .with_steering(SteeringSignal::default())
+    };
+    let ephemeral = ClaudeDriver::new(configuration());
+    let mut stream = ephemeral.stream(request.clone());
+    let Some(Ok(DriverEvent::Completed(completion))) = stream.next().await else {
+        panic!("expected a completed transient image turn");
+    };
+    assert_eq!(completion.text, "Synthetic image answer");
+    assert!(stream.next().await.is_none());
+    assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    let receipt = SessionReceipt::default();
+    let retained = ClaudeDriver::new(configuration().retain_text_session(None, receipt.clone()));
+    assert!(matches!(
+        retained.stream(request).next().await,
+        Some(Err(InferenceError::Forbidden))
+    ));
+    assert!(receipt.take().is_none());
+}
+
+#[tokio::test]
 #[ignore = "requires the pinned Claude Agent SDK bundled executable"]
 async fn official_cli_transmits_one_png_and_cleans_the_workspace() {
     let root = scratch();

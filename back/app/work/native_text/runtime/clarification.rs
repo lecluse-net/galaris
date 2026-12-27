@@ -24,12 +24,8 @@ fn question_key(question: &str) -> String {
         .to_lowercase()
 }
 
-fn cleaned(decision: &Value, history: &[Value]) -> Option<Vec<String>> {
-    let values = decision["clarification_questions"].as_array()?;
-    if values.len() > 3 {
-        return None;
-    }
-    let mut seen: std::collections::HashSet<_> = history
+fn questions_for(decision: &Value, history: &[Value], language: &str) -> Vec<String> {
+    let answered: std::collections::HashSet<_> = history
         .iter()
         .filter(|turn| {
             turn["answer"]
@@ -41,34 +37,66 @@ fn cleaned(decision: &Value, history: &[Value]) -> Option<Vec<String>> {
         .filter_map(Value::as_str)
         .map(question_key)
         .collect();
-    let mut questions = Vec::new();
-    for q in values {
-        let q = q.as_str()?.trim();
-        if q.chars().count() > 2_000 {
-            return None;
-        }
+    let mut seen = std::collections::HashSet::new();
+    let mut fresh = Vec::new();
+    let mut repeated = Vec::new();
+    for q in decision["clarification_questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+    {
         let key = question_key(q);
-        if !key.is_empty() && seen.insert(key) {
-            questions.push(q.to_owned());
+        if key.is_empty() || !seen.insert(key.clone()) {
+            continue;
+        }
+        if answered.contains(&key) {
+            repeated.push(q.to_owned());
+        } else {
+            fresh.push(q.to_owned());
         }
     }
-    Some(questions)
+    if !fresh.is_empty() {
+        return fresh;
+    }
+    if !repeated.is_empty() {
+        return repeated;
+    }
+    // Closed decisions select clarification without supplying free text.
+    // Ask for scope just as a text dispatcher can, never infer permission.
+    let prompt = match language {
+        "fr" => {
+            "Pour cette demande, souhaites-tu une action ciblée rapide ou un traitement complet avec préparation et suivi ? Précise le périmètre et le résultat attendu."
+        }
+        "zh" => "你希望快速处理一个具体问题，还是完整地开展准备和跟进工作？请说明范围和预期结果。",
+        _ => {
+            "For this request, do you want a quick targeted action or complete work with preparation and tracking? Please clarify the scope and expected result."
+        }
+    };
+    vec![prompt.to_owned()]
 }
 
 #[test]
-fn clarification_only_uses_new_questions_from_the_model() {
+fn clarification_prefers_new_questions_and_always_asks_before_execution() {
     let history = [json!({"questions":["Which gallery?"],"answer":"North."})];
     for values in [json!([]), json!([" "]), json!(["?", "？"])] {
         let decision = json!({"clarification_questions":values});
-        assert!(cleaned(&decision, &[]).unwrap().is_empty());
-        assert!(cleaned(&decision, &history).unwrap().is_empty());
+        assert!(questions_for(&decision, &[], "en")[0].contains("scope"));
+        assert!(questions_for(&decision, &history, "fr")[0].contains("périmètre"));
     }
-    let decision = json!({"clarification_questions":["Which  gallery ?", "WHICH GALLERY?"]});
-    assert!(cleaned(&decision, &history).unwrap().is_empty());
-    assert_eq!(cleaned(&decision, &[]).unwrap(), ["Which  gallery ?"]);
+    let mut decision = json!({"clarification_questions":["Which  gallery ?", "WHICH GALLERY?"]});
+    assert_eq!(
+        questions_for(&decision, &history, "en"),
+        ["Which  gallery ?"]
+    );
+    let long = "x".repeat(2001);
+    decision["clarification_questions"] = json!(["Which gallery?", "A", "B", "C", long]);
+    assert_eq!(
+        questions_for(&decision, &history, "en"),
+        ["A", "B", "C", &long]
+    );
 }
-
-pub(super) const NO_NEW_QUESTION: &str = "The dispatcher requested clarification without asking a new question.";
 
 pub(super) async fn park(
     db: &mut Tx<'_>,
@@ -95,12 +123,7 @@ pub(super) async fn park(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let questions =
-        cleaned(&projection["decision"], history).ok_or(InferenceError::Forbidden)?;
-    if questions.is_empty() {
-        // A request for clarification is never an execution grant.
-        return Err(InferenceError::InvalidRequest(NO_NEW_QUESTION));
-    }
+    let questions = questions_for(&projection["decision"], history, language);
     if !valid_chat_work_source_in(db, work.work_id, work.attempt_id)
         .await
         .map_err(storage)?
@@ -264,9 +287,6 @@ pub(crate) async fn answer(
     amend(&mut scope, pending.work, pending.number, text)?;
     let turn = json!({"questions":waiting.questions,"answer":text,"message_id":message,"interaction_id":pending.id});
     let prompt = append_answer(&dispatch.executor.prompt, &turn);
-    if prompt.chars().count() > 100_000 {
-        return Err(LaunchError::InvalidInput);
-    }
     if !clarification::resolve(db, pending.id, message).await? {
         return Err(LaunchError::Conflict);
     }
@@ -384,15 +404,15 @@ pub(super) async fn expire(
 }
 
 fn amend(scope: &mut Value, work: Uuid, round: i32, text: &str) -> Result<(), LaunchError> {
-    if text.is_empty() || text.chars().count() > 100_000 {
+    if text.is_empty() || text.contains('\0') {
         return Err(LaunchError::InvalidInput);
     }
     // Queued instructions advance the execution scope independently of
     // the clarification counter. Only the initial ordered amendments count.
     let prefix = format!("galaris://work/{work}/amendment/amend:");
+    super::super::super::native_create::inherited(scope)?;
     let amendments = scope["requirements"]
         .as_array()
-        .filter(|v| v.len() < 100)
         .ok_or(LaunchError::Conflict)?
         .iter()
         .skip(1)
@@ -401,17 +421,16 @@ fn amend(scope: &mut Value, work: Uuid, round: i32, text: &str) -> Result<(), La
                 .as_str()
                 .is_some_and(|s| s.starts_with(&prefix))
         })
-        .count() as i32;
+        .count();
+    let amendments = i32::try_from(amendments).map_err(|_| LaunchError::Conflict)?;
     let current = round.checked_add(amendments).ok_or(LaunchError::Conflict)?;
     if scope["revision"] != current
         || scope["schema_version"] != "galaris.execution-scope/v1"
-        || scope["grants"] != json!([])
         || round < 1
-        || current >= 100
     {
         return Err(LaunchError::Conflict);
     }
-    let revision = current + 1;
+    let revision = current.checked_add(1).ok_or(LaunchError::Conflict)?;
     let requirements = scope["requirements"]
         .as_array_mut()
         .ok_or(LaunchError::Conflict)?;

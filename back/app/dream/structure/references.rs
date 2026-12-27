@@ -48,18 +48,17 @@ fn visit(element: Element<'_>, result: &mut BTreeSet<Reference>) {
     if let Some(reference) = value.and_then(|v| parse(v)) {
         result.insert(reference);
     }
-    for child in element.elements() {
-        visit(child, result);
-    }
 }
 
 pub(super) fn collect(content: &str) -> Result<BTreeSet<Reference>, ApiError> {
     // An unsupported legacy fragment must never look like an empty set of links.
-    let fragment = parse_fragment(content, Profile::Document, false)
+    let fragment = parse_fragment(content, Profile::Document)
         .map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid document content"))?;
     let mut result = BTreeSet::new();
     for element in fragment.elements() {
-        visit(element, &mut result);
+        for node in element.subtree() {
+            visit(node, &mut result);
+        }
     }
     Ok(result)
 }

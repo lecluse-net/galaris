@@ -21,9 +21,9 @@ impl Turn {
         .into_value();
         let data = json!({"version":1,"checkpoint":checkpoint,"wire":self.chain.wire.checkpoint()?,
             "first":first,"receipt_digest":hex::encode(Sha256::digest(record.as_bytes())),
-            "bytes":chain.bytes,"sensitive":chain.sensitive});
+            "bytes":chain.bytes,"sensitive":chain.sensitive,"remaining":chain.remaining});
         let text = serde_json::to_string(&data).map_err(|_| InferenceError::Storage)?;
-        Ok((text.len() <= MAX_TRANSCRIPT_BYTES).then(|| key.encrypt(&text)))
+        Ok(Some(key.encrypt(&text)))
     }
 
     pub(in crate::app::llm::worker) async fn recover(
@@ -70,10 +70,25 @@ impl Turn {
             .and_then(Checkpoint::into_rig)
             .map_err(|_| InferenceError::Forbidden)?;
         let allowance = allowance(tx, frozen).await?;
+        let remaining: Queue =
+            serde_json::from_value(data.get("remaining").cloned().unwrap_or_else(|| json!([])))
+                .map_err(|_| InferenceError::Forbidden)?;
         if !matches!(snapshot.progress, RigProgress::Running)
             || json!(snapshot.history) != json!(request.history)
-            || reads.len() > allowance
-            || !snapshot.journal.calls().eq(reads.iter().map(|r| &r.call))
+            || snapshot.journal.calls().len() > allowance
+            || !snapshot.journal.calls().eq(reads
+                .iter()
+                .map(|r| &r.call)
+                .chain(remaining.iter().map(|(c, _)| c)))
+            || remaining.iter().any(|(c, _)| {
+                Some(c.turn_id) != reads.last().map(|r| r.call.turn_id)
+                    || !matches!(
+                        snapshot.journal.recovery(c),
+                        Ok(Recovery::Ready {
+                            approval_request_id: None
+                        })
+                    )
+            })
         {
             return Err(InferenceError::Forbidden);
         }
@@ -100,13 +115,14 @@ impl Turn {
         }
         let first: usize =
             serde_json::from_value(data["first"].clone()).map_err(|_| InferenceError::Forbidden)?;
-        let mut wire = advance_wire(
-            &ToolTurn::restore(data["wire"].clone())?,
-            reads.get(first..).ok_or(InferenceError::Forbidden)?,
-        )?;
-        wire.preserve_client_history = true;
+        let mut wire = ToolTurn::restore(data["wire"].clone())?;
+        if remaining.is_empty() {
+            wire = advance_wire(&wire, reads.get(first..).ok_or(InferenceError::Forbidden)?)?;
+            wire.preserve_client_history = true;
+        }
         let chain = Chain {
             wire,
+            remaining,
             journal: snapshot.journal,
             reads,
             sensitive: serde_json::from_value(data["sensitive"].clone())

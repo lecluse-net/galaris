@@ -35,11 +35,8 @@ use super::{PendingToolSession, refuse_callback, wire::send_frame};
 
 pub(super) const MCP_CONFIG: &str = r#"{"mcpServers":{"galaris":{"type":"sdk","name":"galaris"}}}"#;
 const HOOK: &str = "galaris-team-directory";
-const MAX_PROPOSALS: usize = 64;
-const MAX_CALLBACKS: usize = 256;
-const PAUSE_REPLY_TIMEOUT: Duration = Duration::from_millis(250);
-const CAPTURE_TIMEOUT: Duration = Duration::from_millis(350);
 const CAPTURE_INTERVAL: Duration = Duration::from_millis(20);
+type LiveTranscript<'a> = (&'a Path, Uuid, &'a mut super::RunningClaude);
 
 /// Host-side proof that the callback committed the approval wait. The SDK
 /// never receives the decision identifier.
@@ -106,13 +103,17 @@ impl DirectoryProposal {
         &self,
         provider_id: String,
         arguments: Map<String, Value>,
-        transcript: Option<(&Path, Uuid)>,
+        transcript: Option<LiveTranscript<'_>>,
     ) -> Result<(), InferenceError> {
         // The CLI is still waiting for its callback reply. Capture its exact
         // assistant tool invocation before replying or retiring the lease.
-        let (workspace, session_id) = transcript.ok_or(InferenceError::Forbidden)?;
-        let tape =
-            capture_proposal(workspace, session_id, self.read, &provider_id, &arguments).await?;
+        let tape = capture_proposal(
+            transcript.ok_or(InferenceError::Forbidden)?,
+            self.read,
+            &provider_id,
+            &arguments,
+        )
+        .await?;
         let mut transaction = self
             .pool
             .begin()
@@ -172,8 +173,7 @@ impl DirectoryProposal {
 }
 
 async fn capture_proposal(
-    workspace: &Path,
-    session_id: Uuid,
+    (workspace, session_id, process): LiveTranscript<'_>,
     read: DirectoryRead,
     provider_id: &str,
     arguments: &Map<String, Value>,
@@ -181,30 +181,26 @@ async fn capture_proposal(
     if !DirectoryRead::APPROVAL_TOOLS.contains(&read) {
         return Err(InferenceError::Forbidden);
     }
-    tokio::time::timeout(CAPTURE_TIMEOUT, async {
-        loop {
-            let captured = match read {
-                DirectoryRead::List => {
-                    PendingToolSession::capture(workspace, session_id, provider_id, arguments)
-                }
-                DirectoryRead::Members | DirectoryRead::Agents => PendingToolSession::capture_for(
-                    workspace,
-                    session_id,
-                    read,
-                    provider_id,
-                    arguments,
-                ),
-            };
-            if let Ok(tape) = captured {
-                return tape;
-            }
-            tokio::time::sleep(CAPTURE_INTERVAL).await;
+    loop {
+        if let Some(tape) =
+            PendingToolSession::capture_ready(workspace, session_id, read, provider_id, arguments)?
+        {
+            return Ok(tape);
         }
-    })
-    .await
-    .map_err(|_| {
-        InferenceError::Protocol("Claude Agent could not preserve the pending tool invocation.")
-    })
+        tokio::select! {
+            exited = process.child.wait() => {
+                if exited.is_ok() {
+                    process.process_group = None;
+                }
+                // One last read after the writer closed. A missing or
+                // malformed invocation can never authorize a different call.
+                return PendingToolSession::capture_for(
+                    workspace, session_id, read, provider_id, arguments,
+                );
+            }
+            _ = tokio::time::sleep(CAPTURE_INTERVAL) => {}
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -377,21 +373,9 @@ impl ToolCallbacks {
         frame: &Value,
         directory: &MountedTools,
         prompt_sent: bool,
-        transcript: Option<(&Path, Uuid)>,
+        transcript: Option<LiveTranscript<'_>>,
     ) -> Result<CallbackOutcome, InferenceError> {
-        let Some(id) = frame["request_id"]
-            .as_str()
-            .filter(|id| !id.is_empty() && id.len() <= 500)
-        else {
-            return Err(InferenceError::Protocol(
-                "Invalid Claude callback identifier.",
-            ));
-        };
-        if self.callback_ids.len() >= MAX_CALLBACKS || !self.callback_ids.insert(id.into()) {
-            return Err(InferenceError::Protocol(
-                "Invalid Claude callback sequence.",
-            ));
-        }
+        let id = self.reserve_callback_id(frame)?;
         let request = &frame["request"];
         let (body, outcome) = match request["subtype"].as_str() {
             Some("hook_callback") if request["callback_id"] == HOOK => {
@@ -419,14 +403,27 @@ impl ToolCallbacks {
         let reply = json!({"type": "control_response", "response": {
             "subtype": "success", "request_id": id, "response": body,
         }});
-        if matches!(outcome, CallbackOutcome::Parked) {
-            // The parked lease is already durable. A closed or stalled SDK
-            // input cannot turn that outcome into a failed tool invocation.
-            let _ = tokio::time::timeout(PAUSE_REPLY_TIMEOUT, send_frame(writer, &reply)).await;
-        } else {
+        // The caller retires the CLI immediately after parking. No reply
+        // can contribute to the already committed wait or its successor.
+        if !matches!(outcome, CallbackOutcome::Parked) {
             send_frame(writer, &reply).await?;
         }
         Ok(outcome)
+    }
+
+    fn reserve_callback_id<'a>(&mut self, frame: &'a Value) -> Result<&'a str, InferenceError> {
+        let id = frame["request_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(InferenceError::Protocol(
+                "Invalid Claude callback identifier.",
+            ))?;
+        if !self.callback_ids.insert(id.into()) {
+            return Err(InferenceError::Protocol(
+                "Invalid Claude callback sequence.",
+            ));
+        }
+        Ok(id)
     }
 
     fn read_started(&self, request: &Value, directory: &MountedTools) -> Option<AIMessage> {
@@ -463,7 +460,6 @@ impl ToolCallbacks {
             && !self.proposals.contains_key(id)
             && !self.dispatched.contains(id)
             && !self.historical.contains(id)
-            && self.proposals.len() + self.dispatched.len() < MAX_PROPOSALS
             && let Some(arguments) = event["tool_input"].as_object()
         {
             self.proposals.insert(id.into(), (read, arguments.clone()));
@@ -506,7 +502,7 @@ impl ToolCallbacks {
         request: &Value,
         directory: &MountedTools,
         prompt_sent: bool,
-        transcript: Option<(&Path, Uuid)>,
+        transcript: Option<LiveTranscript<'_>>,
     ) -> (Value, CallbackOutcome) {
         let id = &request["id"];
         if request["jsonrpc"] != "2.0" || (!id.is_null() && !id.is_number() && !id.is_string()) {
@@ -694,6 +690,60 @@ fn tool_result(text: &str, is_error: bool) -> Value {
 mod tests {
     use super::*;
     use crate::app::services::team_directory;
+
+    #[test]
+    fn denied_guarded_proposal_has_no_effect_and_can_be_followed_by_text() {
+        use super::super::wire::{ClaudeTrace, requests_unadmitted_tools};
+        let mut state = ToolCallbacks::default();
+        let allowed: Allowed = DirectoryReads::LIST.into();
+        let mut trace = ClaudeTrace::new(Uuid::new_v4(), allowed.clone(), false, true);
+        let block = json!({"type":"tool_use","id":"outside","name":"Write","input":{}});
+        let frame = json!({"message":{"content":[block]}});
+        assert!(requests_unadmitted_tools(&frame, &allowed, false));
+        assert!(!requests_unadmitted_tools(&frame, &allowed, true));
+        assert!(
+            trace
+                .partial(&json!({"event":{"type":"content_block_start","index":1,
+            "content_block":block}}))
+                .unwrap()
+                .is_none()
+        );
+        let hook = json!({"tool_use_id":"outside","input":{
+            "hook_event_name":"PreToolUse","tool_name":"Write","tool_use_id":"outside","tool_input":{}
+        }});
+        let decision = state.pre_tool(&hook, true, allowed);
+        assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "deny");
+        let request = json!({"params":{"name":"Write","_meta":{"claudecode/toolUseId":"outside"}}});
+        assert!(state.take_call(&request, true).is_none());
+        assert_eq!(state.recorded, 0);
+        let terminal = json!({"type":"result","subtype":"success","is_error":false,
+            "result":"Synthetic explanation of the denied request"});
+        assert_eq!(trace.terminal(&terminal).unwrap().text, terminal["result"]);
+    }
+
+    #[test]
+    fn callbacks_and_proposals_follow_the_run_instead_of_local_counts() {
+        let mut state = ToolCallbacks::default();
+        for number in 0..257 {
+            let id = format!("clé:{number}:{}", "v".repeat(501));
+            let hook = json!({"request_id":id, "tool_use_id":id, "input":{
+                "hook_event_name":"PreToolUse","tool_name":team_directory::WIRE_NAME,
+                "tool_use_id":id,"tool_input":{}
+            }});
+            assert_eq!(state.reserve_callback_id(&hook).unwrap(), id);
+            assert!(state.reserve_callback_id(&hook).is_err());
+            assert_eq!(state.pre_tool(&hook, true, DirectoryReads::LIST), json!({}));
+            let request = json!({"params":{"name":team_directory::NAME,
+                "_meta":{"claudecode/toolUseId":id},"arguments":{}}});
+            assert_eq!(state.take_call(&request, true).unwrap().1, id);
+            assert!(state.take_call(&request, true).is_none());
+        }
+        assert!(
+            state
+                .reserve_callback_id(&json!({"request_id":""}))
+                .is_err()
+        );
+    }
 
     #[test]
     fn callback_requires_the_exact_observed_tool_arguments_once() {

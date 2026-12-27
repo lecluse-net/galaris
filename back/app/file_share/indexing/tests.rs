@@ -181,7 +181,7 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
         StatusCode::NOT_FOUND,
     )
     .await;
-    for invalid in ["page=0", "page_size=501", "page_size=bad"] {
+    for invalid in ["page=0", "page_size=0", "page_size=bad"] {
         send(
             client.get(format!("{page}&{invalid}")).bearer_auth(&reader),
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -189,6 +189,15 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
         .await;
     }
     let initial = read(progress()).await;
+    assert_eq!(
+        read(
+            client
+                .get(format!("{page}&page_size=501"))
+                .bearer_auth(&reader)
+        )
+        .await["total"],
+        2
+    );
     assert_eq!(initial, read(progress()).await);
     assert_eq!(initial["total"], 2);
     assert_eq!(initial["failed_repairs"], 1);

@@ -1,12 +1,12 @@
 //! Pin the backup to the installed storage, identity and network before downtime.
 //! Neither the rendered Compose configuration nor container metadata may be logged.
 use serde_json::Value;
-use std::io::{self, Read};
+use std::io;
 
 type Check<T> = Result<T, &'static str>;
 
 pub(crate) fn validate(directory: &str, project: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let input: Value = serde_json::from_reader(io::stdin().lock().take(32 * 1024 * 1024))
+    let input: Value = serde_json::from_reader(io::stdin().lock())
         .map_err(|_| "Incomplete backup installation metadata")?;
     let fields = installation(&input, directory, project)?;
     println!("{}", fields.join("\n"));

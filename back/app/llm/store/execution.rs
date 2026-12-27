@@ -2,20 +2,11 @@
 //! may be followed. Historical rows never require a file store.
 use super::*;
 
-const REQUEST_BYTES: usize = 8 * 1024;
-const AUTHORITY_BYTES: usize = 64 * 1024;
 const MEDIA_BLOB: &str = "run-blob-v1:";
 
 fn admission_proof(authority: &InferenceAuthority) -> Result<Value, StoreError> {
-    // Include all Messenger input UUIDs and the immutable lease proof in
-    // this budget. Never truncate the ordered authorization inputs.
-    let value = json!(authority);
-    if value.to_string().len() > AUTHORITY_BYTES {
-        return Err(StoreError::InvalidRequest(
-            "Execution authority exceeds its limit",
-        ));
-    }
-    Ok(value)
+    // Persist the complete ordered proof alongside the execution.
+    serde_json::to_value(authority).map_err(|_| StoreError::storage())
 }
 
 /// Keep encrypted inline attachments separate from both the readable input
@@ -175,13 +166,7 @@ pub(super) async fn stage_input(run: Uuid, mut request: Value) -> Result<Value, 
         .remove("run_file");
     let reference = files::write_input(run, &request).await?;
     request["run_file"] = reference["run_file"].clone();
-    let compact = compact_request(&request);
-    if compact.to_string().len() > REQUEST_BYTES {
-        return Err(StoreError::InvalidRequest(
-            "Execution control data exceeds its limit",
-        ));
-    }
-    Ok(compact)
+    Ok(compact_request(&request))
 }
 
 impl InferenceStore {
@@ -206,9 +191,6 @@ impl InferenceStore {
         let authority = if let Some(sealed) = authority.sealed_proxy_image.as_deref() {
             let mut proof = json!(authority);
             proof["sealed_proxy_image"] = json!(stage_media(id, sealed).await?);
-            if proof.to_string().len() > AUTHORITY_BYTES {
-                return Err(StoreError::InvalidRequest("Execution authority exceeds its limit"));
-            }
             proof
         } else {
             admission_proof(authority)?
@@ -357,17 +339,6 @@ pub(super) async fn fail_storage(
         json!({"problem_code":"storage","inference_id":op.id,"attempt_id":attempt.id});
     journal::close_abandoned(db, op.id, attempt.id, &result).await?;
     journal::aggregate_usage(db, attempt.id, &mut result).await?;
-    // The fallback is inline because the volume failed. Physical identities
-    // remain queryable by attempt even for a very long chain of paid calls.
-    if result["metadata"]["llm_call_ids"]
-        .as_array()
-        .is_some_and(|ids| ids.len() > 64)
-    {
-        result["metadata"]
-            .as_object_mut()
-            .unwrap()
-            .remove("llm_call_ids");
-    }
     let boundary = boundary(db, op.id, attempt.id).await.unwrap_or_default() as i64;
     sqlx::query(
         "UPDATE llm_inference_attempts SET status='failed', completed_at=clock_timestamp(),
@@ -434,17 +405,14 @@ fn admission_never_truncates_messenger_grants() {
     };
     assert_eq!(admission_proof(&authority).unwrap(), json!(authority));
     authority.conversation_input_ids = (0..2_000).map(|_| Uuid::new_v4()).collect();
-    assert!(matches!(
-        admission_proof(&authority),
-        Err(StoreError::InvalidRequest(_))
-    ));
+    assert_eq!(admission_proof(&authority).unwrap(), json!(authority));
 }
 
 pub(super) async fn read_events(
     operation: &Operation,
     attempt: Uuid,
     after: i32,
-    limit: i64,
+    limit: usize,
     state: InferenceState,
     final_sequence: Option<i32>,
     result: Option<Value>,
@@ -456,7 +424,7 @@ pub(super) async fn read_events(
         for frame in stream::read(run, attempt, after as u64)
             .await?
             .into_iter()
-            .take(limit as usize)
+            .take(limit)
         {
             let sequence = i32::try_from(frame.sequence).map_err(|_| StoreError::storage())?;
             if final_sequence.is_some_and(|end| sequence >= end) {
@@ -478,8 +446,8 @@ pub(super) async fn read_events(
         return Err(StoreError::storage());
     }
     let position = events.last().map_or(after, |event| event.sequence);
-    if events.len() < limit as usize
-        && let Some(sequence) = final_sequence.filter(|end| *end == position + 1)
+    if events.len() < limit
+        && let Some(sequence) = final_sequence.filter(|end| Some(*end) == position.checked_add(1))
         && let Some(result) = result
     {
         events.push(InferenceEvent {

@@ -146,7 +146,7 @@ async fn live(
     }
     use crate::core::editorial::fragment::{Profile, parse_fragment};
     let Some(body) = head.content.as_deref().and_then(|html| {
-        parse_fragment(html, Profile::RichText, true)
+        parse_fragment(html, Profile::RichText)
             .and_then(|fragment| fragment.visible_text())
             .ok()
     }) else {
@@ -226,7 +226,7 @@ pub(crate) async fn authorize_call(
     let proposed = data["proposed_fact"]
         .as_str()
         .ok_or(InferenceError::Forbidden)?;
-    if !(1..=4).contains(&candidates.len())
+    if candidates.is_empty()
         || request.system_prompt != crate::app::agent::prompts::render(tx, agent, "memory-deduplication", &[crate::app::agent::prompts::CHAT]).await.map_err(|_| InferenceError::Storage)?
         || !request.history.is_empty()
         || data != prompt(proposed, &candidates)
@@ -266,10 +266,7 @@ impl Decision {
                 .excerpt
                 .split_whitespace()
                 .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(800)
-                .collect();
+                .join(" ");
         }
         let choices = questions(&candidates).map_err(|_| ApiError::internal())?;
         let instructions = crate::app::agent::prompts::render(
@@ -353,12 +350,13 @@ impl Decision {
 pub(super) async fn supported(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
-    candidates: &[Candidate],
-) -> Result<bool, sqlx::Error> {
-    for c in candidates {
-        if !live(tx, agent, c).await? {
-            return Ok(false);
+    candidates: Vec<Candidate>,
+) -> Result<Vec<Candidate>, sqlx::Error> {
+    let mut permitted = Vec::new();
+    for candidate in candidates {
+        if live(tx, agent, &candidate).await? {
+            permitted.push(candidate);
         }
     }
-    Ok(true)
+    Ok(permitted)
 }

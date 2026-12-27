@@ -188,13 +188,7 @@ pub(crate) async fn inspect_turn(
         }
         first = false;
         serde_json::to_writer(&mut bytes, &call).map_err(|_| Error::Storage)?;
-        if bytes.len() > 1_000_000 {
-            return Err(Error::Forbidden);
-        }
     }
     bytes.extend_from_slice(b"]}");
-    if bytes.len() > 1_000_000 {
-        return Err(Error::Forbidden);
-    }
     String::from_utf8(bytes).map_err(|_| Error::Storage)
 }

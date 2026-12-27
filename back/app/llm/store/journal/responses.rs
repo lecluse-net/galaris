@@ -11,7 +11,7 @@ use super::super::{Claim, files, hydrate_result, stream};
 
 use super::{
     InferenceState, InferenceStore, Lease, StoreError, append_event,
-    is_external_responses_streaming, lock_open_call, trace_field, verify_lease,
+    is_external_responses_streaming, lock_open_call, response_id, upstream_index, verify_lease,
 };
 
 pub(in crate::app::llm) struct ResponsesPage {
@@ -118,7 +118,7 @@ impl ResponsesWriter<'_> {
             if self.upstream.is_some() {
                 return Err(StoreError::Conflict("The Responses identity was already captured"));
             }
-            let id = trace_field(&frame["response"], "id", 300)?.ok_or(
+            let id = response_id(&frame["response"]).ok_or(
                 StoreError::InvalidRequest("Missing native Responses identity"),
             )?;
             self.upstream = Some(id.to_owned());
@@ -186,7 +186,7 @@ impl ResponsesWriter<'_> {
                  first_output_at=COALESCE(first_output_at,$3) WHERE id=$1",
             )
             .bind(call)
-            .bind(id)
+            .bind(upstream_index(id))
             .bind(self.first_text)
             .execute(&mut *tx)
             .await?;
@@ -278,9 +278,10 @@ impl InferenceStore {
         after: i32,
         limit: i64,
     ) -> Result<ResponsesPage, StoreError> {
-        if after < 0 || !(1..=500).contains(&limit) {
+        if after < 0 || limit < 1 {
             return Err(StoreError::InvalidRequest("Invalid Responses event cursor"));
         }
+        let page_size = usize::try_from(limit).unwrap_or(usize::MAX);
         let (status,result,file,call,seal):(InferenceState,Option<Value>,bool,Option<Uuid>,Option<Value>) = sqlx::query_as(
             "SELECT i.status::text,a.result,i.request ? 'run_file',c.id,e.payload
              FROM public.llm_inference_attempts a
@@ -299,7 +300,7 @@ impl InferenceStore {
             .fetch_optional(&self.pool).await?.ok_or(StoreError::NotFound)?;
         let mut page = if file {
             let anchor = call.map(|call| (call, seal));
-            read_file_page(inference, attempt, after, limit as usize, status, result, anchor).await?
+            read_file_page(inference, attempt, after, page_size, status, result, anchor).await?
         } else {
             let frames = if matches!(status, InferenceState::Running | InferenceState::Failed | InferenceState::Completed) {
                 sqlx::query_as(
@@ -311,7 +312,7 @@ impl InferenceStore {
             } else {
                 Vec::new()
             };
-            let ended = status.is_terminal() && frames.len() < limit as usize;
+            let ended = status.is_terminal() && frames.len() < page_size;
             ResponsesPage { frames, terminal: if ended { result } else { None }, ended }
         };
         // A stop can commit while a page is being read from disk. Recheck

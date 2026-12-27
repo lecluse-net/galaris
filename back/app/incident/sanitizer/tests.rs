@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 #[test]
 fn categories_describe_the_failure_instead_of_the_transport_envelope() {
@@ -135,12 +136,13 @@ fn trace_redacts_nested_secrets_and_keeps_stable_bytes() {
         "other": "password='synthetic password'",
         "raw": r#"{"authorization":["synthetic-headers"],"status":503}"#,
     });
-    let data = trace(payload.as_object().unwrap().clone());
-    let rendered = data.payload.to_string();
+    let data = trace(payload.as_object().unwrap().clone(), Default::default()).unwrap();
+    let rendered = data.payload.get();
+    let decoded: Value = serde_json::from_str(rendered).unwrap();
     assert!(!rendered.contains("synthetic"), "{rendered}");
-    assert_eq!(data.payload["args"][0]["label"], "literal");
-    assert_eq!(data.payload["args"][0]["api-key"], "[REDACTED]");
-    let response: Value = serde_json::from_str(data.payload["raw"].as_str().unwrap()).unwrap();
+    assert_eq!(decoded["args"][0]["label"], "literal");
+    assert_eq!(decoded["args"][0]["api-key"], "[REDACTED]");
+    let response: Value = serde_json::from_str(decoded["raw"].as_str().unwrap()).unwrap();
     assert_eq!(response["authorization"], "[REDACTED]");
     assert_eq!(response["status"], 503);
     assert_eq!(data.bytes as usize, rendered.len());
@@ -155,14 +157,37 @@ fn trace_redacts_nested_secrets_and_keeps_stable_bytes() {
             "$.raw.authorization"
         ],
     );
-    assert!(data.truncated.is_empty());
 }
 
 #[test]
-fn oversized_trace_has_a_strict_encoded_size_limit() {
-    let payload = json!({"blob": "\"🧪\n".repeat(TRACE_MAX_BYTES / 4)});
-    let data = trace(payload.as_object().unwrap().clone());
-    assert_eq!(data.payload["trace_truncated"], true);
-    assert_eq!(data.truncated, ["$"]);
-    assert!((data.bytes as usize) <= TRACE_MAX_BYTES);
+fn large_and_deep_traces_preserve_non_private_content_and_mask_at_every_depth() {
+    let blob = "\"🧪\n".repeat(1_100_000);
+    let mut branch = json!({"details": "complete", "api_key": "synthetic-secret"});
+    for _ in 0..10_000 {
+        branch = Value::Array(vec![branch]);
+    }
+    let payload = [
+        ("tree".into(), branch),
+        ("blob".into(), Value::String(blob.clone())),
+        (
+            "nested".into(),
+            Value::String(format!(
+                "{}{}{}",
+                "[".repeat(130),
+                r#"{"note":"retained","password":"synthetic-secret"}"#,
+                "]".repeat(130)
+            )),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    let data = trace(payload, Default::default()).unwrap();
+    let wire = data.payload.get();
+    assert!(data.bytes > 8 * 1024 * 1024);
+    assert_eq!(wire.len(), data.bytes as usize);
+    assert!(wire.contains("complete"));
+    assert!(wire.contains("retained"));
+    assert!(wire.contains(&serde_json::to_string(&blob).unwrap()));
+    assert!(!wire.contains("synthetic-secret"));
+    assert_eq!(data.redacted.len(), 2);
 }

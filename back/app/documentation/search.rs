@@ -10,8 +10,6 @@ use sqlx::PgConnection;
 use super::corpus::{Corpus, Passage};
 
 const MAX_VECTOR_DIMENSIONS: usize = 16_000;
-const MAX_EMBEDDING_BATCH: usize = 200;
-const RANK_LIMIT: usize = 100;
 static QUERY_TERM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_]+").unwrap());
 
 #[derive(Debug)]
@@ -102,7 +100,6 @@ pub(super) async fn prune_retired(
     .execute(&mut *db)
     .await?;
     // Let PostgreSQL hash the manifest once, even with a generic prepared plan.
-    // Comparing every stored row with the entire array can exhaust the refresh budget.
     Ok(sqlx::query(
         "DELETE FROM public.documentation_passages p
          WHERE NOT EXISTS (
@@ -169,7 +166,7 @@ where
 {
     if model_key.is_empty()
         || model_key.chars().count() > 64
-        || !(1..=MAX_EMBEDDING_BATCH).contains(&batch_size)
+        || batch_size == 0
     {
         return Err(SearchError::Invalid(
             "Invalid documentation embedding model key or batch size.",
@@ -182,7 +179,7 @@ where
     )
     .bind(fingerprints(corpus))
     .bind(model_key)
-    .bind(batch_size as i64)
+    .bind(i64::try_from(batch_size).unwrap_or(i64::MAX))
     .fetch_all(&mut *db)
     .await?;
     if rows.is_empty() {
@@ -308,14 +305,14 @@ pub(crate) fn validate_query<'a>(
     filters: SearchFilters<'_>,
 ) -> Result<&'a str, SearchError> {
     let query = query.trim();
-    if query.is_empty() || query.chars().count() > 1000 || query.contains('\0') {
+    if query.is_empty() || query.contains('\0') {
         return Err(SearchError::Invalid(
-            "A documentation query must contain 1 to 1000 characters.",
+            "A documentation query must be nonempty and contain no NUL bytes.",
         ));
     }
-    if !(1..=50).contains(&filters.limit) {
+    if filters.limit == 0 {
         return Err(SearchError::Invalid(
-            "Documentation search limit must be between 1 and 50.",
+            "Documentation search limit must be positive.",
         ));
     }
     if !matches!(filters.language, "" | "fr" | "en" | "und")
@@ -362,7 +359,6 @@ pub(crate) async fn search(
     if lexical.is_empty() && !keys.is_empty() {
         let terms = QUERY_TERM
             .find_iter(query)
-            .take(32)
             .map(|term| term.as_str())
             .collect::<Vec<_>>();
         if !terms.is_empty() {
@@ -378,7 +374,7 @@ pub(crate) async fn search(
             let rows: Vec<(String, i64)> = sqlx::query_as(
                 "SELECT fingerprint, count(*) OVER () FROM public.documentation_passages
                  WHERE fingerprint = ANY($1) AND model_key = $2 AND dimensions = $3 AND embedding IS NOT NULL
-                 ORDER BY embedding <=> $4::text::public.vector, fingerprint LIMIT 100",
+                 ORDER BY embedding <=> $4::text::public.vector, fingerprint",
             )
             .bind(&keys)
             .bind(model_key)
@@ -428,7 +424,7 @@ async fn lexical_rank(
         "WITH wanted AS (SELECT websearch_to_tsquery($1::text::regconfig, $2) AS query)
          SELECT fingerprint FROM public.documentation_passages, wanted
          WHERE fingerprint = ANY($3) AND search_vector @@ wanted.query
-         ORDER BY ts_rank_cd(search_vector, wanted.query) DESC, fingerprint LIMIT 100",
+         ORDER BY ts_rank_cd(search_vector, wanted.query) DESC, fingerprint",
     )
     .bind(configuration)
     .bind(query)
@@ -475,7 +471,7 @@ fn fuse(
     for (rank, key) in lexical.iter().enumerate() {
         *scores.entry(key).or_default() += 1.0 / (61 + rank) as f64;
     }
-    for (rank, passage) in exact.iter().take(RANK_LIMIT).enumerate() {
+    for (rank, passage) in exact.iter().enumerate() {
         *scores.entry(&passage.fingerprint).or_default() += 1.5 / (61 + rank) as f64;
     }
     for (rank, key) in semantic.iter().enumerate() {
@@ -500,7 +496,6 @@ fn fuse(
             .then_with(|| (left.page, left.start).cmp(&(right.page, right.start)))
     });
     let mut translations = HashMap::<(&str, &str), &str>::new();
-    let mut page_counts = HashMap::<usize, usize>::new();
     let mut hits = Vec::new();
     for (passage, score) in ranked {
         let page = &corpus.pages[passage.page];
@@ -516,16 +511,13 @@ fn fuse(
             ),
             None => ("", page.path.as_str()),
         };
-        let count = page_counts.entry(passage.page).or_default();
-        if *count >= 2
-            || *translations
+        if *translations
                 .entry(translation_key)
                 .or_insert(&page.language)
                 != page.language
         {
             continue;
         }
-        *count += 1;
         let text = passage.text(page);
         let folded = text.chars().default_case_fold().collect::<String>();
         let position = folded

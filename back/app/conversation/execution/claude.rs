@@ -223,9 +223,6 @@ async fn drive(
     .observe(&request, events);
     let replacement = OnceLock::new();
     let (mut preview, publisher) = deep_stream::channel();
-    let publish = publisher.publish(pool, encryption, deep, &claim.authority);
-    tokio::pin!(publish);
-    let mut publishing = image.is_none();
     let control_error = {
         // The MCP callback can already hold the room lock when renewal begins.
         // Keep polling the stream while renewal waits for the callback to commit.
@@ -287,36 +284,44 @@ async fn drive(
                 }
             }
         };
-        tokio::pin!(monitor);
-        let mut control_error = None;
-        loop {
-            tokio::select! {
-                biased;
-                error = &mut monitor, if control_error.is_none() => {
-                    control_error = Some(error);
-                    driver_cancellation.cancel();
-                }
-                _ = &mut publish, if publishing => publishing = false,
-                event = events.next() => match event.map(|envelope| envelope.event) {
-                    Some(AgentEvent::Message { message }) if publishing => preview.observe(&message),
-                    Some(AgentEvent::Message { .. }) => {}
-                    Some(AgentEvent::Result { result: terminal }) => {
+        let consume = async {
+            while let Some(envelope) = events.next().await {
+                match envelope.event {
+                    AgentEvent::Message { message } => preview.observe(&message).await,
+                    AgentEvent::Result { result: terminal } => {
                         result = *terminal;
-                        break;
+                        drop(preview);
+                        return;
                     }
-                    None => {
-                        result.fail(InferenceError::Protocol("Claude Agent closed without a terminal result."));
-                        break;
-                    }
-                },
+                }
             }
+            result.fail(InferenceError::Protocol(
+                "Claude Agent closed without a terminal result.",
+            ));
+        };
+        let publish = async {
+            tokio::select! {
+                _ = driver_cancellation.cancelled() => {}
+                _ = publisher.publish(pool, encryption, deep, &claim.authority) => {}
+            }
+        };
+        // A slow preview may apply backpressure. Keep renewing independently
+        // even while draining the last batch. Cancellation drops the receiver
+        // and wakes a pending send before waiting for the terminal event.
+        let drain = async {
+            tokio::join!(consume, publish);
+        };
+        tokio::pin!(drain);
+        tokio::select! {
+            biased;
+            error = monitor => {
+                driver_cancellation.cancel();
+                drain.await;
+                Some(error)
+            }
+            _ = &mut drain => None,
         }
-        control_error
     };
-    drop(preview);
-    if publishing && !driver_cancellation.is_cancelled() && !steering.confirmed() {
-        publish.await;
-    }
     if let Some(error) = control_error {
         result.fail(error);
     }

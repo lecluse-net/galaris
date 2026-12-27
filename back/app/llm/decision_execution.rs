@@ -46,7 +46,6 @@ use super::{
 
 pub(super) const PURPOSE: &str = "profile.decision";
 pub(crate) const PROFILE_BINDING: &str = "decision_profile_binding";
-pub(super) const DECISION_DEADLINE: Duration = Duration::from_secs(120);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(super) fn owns_lab_decision(

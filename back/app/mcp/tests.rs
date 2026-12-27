@@ -335,11 +335,29 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
     );
     let frame = ping.text().await?;
     assert_eq!(frame.lines().filter(|l| l.starts_with("data:")).count(), 1);
+    for accept in [
+        "application/json",
+        "application/*",
+        "*/*, text/event-stream;q=0",
+    ] {
+        let reply = client
+            .post(&url)
+            .bearer_auth(&token)
+            .header(header::ACCEPT, accept)
+            .json(&json!({"jsonrpc":"2.0","id":u64::MAX,"method":"ping"}))
+            .send()
+            .await?;
+        assert_eq!(reply.status(), StatusCode::OK);
+        let body: Value = reply.json().await?;
+        assert_eq!(body["id"], u64::MAX);
+        assert!(body["result"].is_object());
+        assert!(body["result"].get("resultType").is_none());
+    }
     assert_eq!(
         client
             .post(&url)
             .bearer_auth(&token)
-            .header(header::ACCEPT, "application/json")
+            .header(header::ACCEPT, "image/png")
             .json(&json!({"jsonrpc":"2.0","id":"bad","method":"ping"}))
             .send()
             .await?
@@ -577,7 +595,7 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
     assert_eq!(corrected["items"][0]["id"], team);
     assert_eq!(corrected["limit"], 1);
     assert!(advice["instruction"].as_str().is_some_and(|hint|
-        hint.contains("limit") && hint.contains("1") && hint.contains("500")), "{advice}");
+        hint.contains("limit") && hint.contains("1") && !hint.contains("500")), "{advice}");
     let ambiguous = response(
         legacy(&client, &url, &token, "tools/call",
             json!({"name":"team_list","arguments":{"limit":"1.5 private input"}})),
@@ -600,7 +618,7 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
     )
     .await?;
     let agent_args =
-        json!({"limit":500, "team_id":team, "team_name":format!(" {} ",team_name.to_lowercase())});
+        json!({"limit":501, "team_id":team, "team_name":format!(" {} ",team_name.to_lowercase())});
     let agent_page = || agents_call(agent_args.clone());
     let decode_agents = |reply: Value| {
         assert_eq!(reply["result"]["isError"], false, "{reply}");
@@ -629,7 +647,7 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
         )["items"],
         json!([])
     );
-    let invalid_agents = response(agents_call(json!({"limit":501})), StatusCode::OK).await;
+    let invalid_agents = response(agents_call(json!({"limit":0})), StatusCode::OK).await;
     assert_eq!(invalid_agents["result"]["isError"], true);
     assert!(invalid_agents["result"].get("structuredContent").is_none());
     sqlx::query("UPDATE public.agents SET deleted_at=now() WHERE id=$1")
@@ -1133,7 +1151,7 @@ async fn assert_hybrid_documentation(
     documentation::synchronize(&corpus, &mut db).await?;
     documentation::index_embeddings(&corpus, &key, 8, &mut db, |texts| async move {
         model
-            .embed(None, texts, Duration::from_secs(3))
+            .embed(None, texts)
             .await
             .map_err(|_| documentation::SearchError::Provider)
     })
@@ -1319,7 +1337,22 @@ pub(crate) async fn exercise_project(pool: &PgPool, agent: i32, connection: i32,
         StatusCode::OK,
     )
     .await;
-    assert_eq!(missing_key["result"]["isError"], true);
+    let untracked = missing_key["result"]["structuredContent"]["id"]
+        .as_i64()
+        .unwrap();
+    let automatic: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM project_task_events WHERE task_id=$1 AND event_type='create' AND actor_agent_id=$2)",
+    ).bind(i32::try_from(untracked).unwrap()).bind(agent).fetch_one(pool).await.unwrap();
+    assert!(automatic);
+    let invalid_key = response(
+        call(
+            "project_create",
+            json!({"project_id":project,"title":"Malformed event","event_id":"bad-id"}),
+        ),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(invalid_key["result"]["isError"], true);
     let created = response(call("project_create", input.clone()), StatusCode::OK).await;
     let id = &created["result"]["structuredContent"]["id"];
     assert!(id.is_number(), "{created}");

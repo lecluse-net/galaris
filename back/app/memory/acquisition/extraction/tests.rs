@@ -3,7 +3,7 @@ use crate::core::{database, settings::Settings};
 use axum::{Json, Router, routing::post};
 
 #[test]
-fn memory_work_capture_rejects_private_keys_and_unresolved_subjects() {
+fn memory_work_capture_redacts_secrets_and_keeps_well_formed_references_for_validation() {
     let mut payload =
         json!({"language":"fr","objective":" Inspect ","answer":"Bearer synthetic_value"});
     let (text, language) = transcript(&payload).unwrap();
@@ -16,13 +16,11 @@ fn memory_work_capture_rejects_private_keys_and_unresolved_subjects() {
     assert!(transcript(&payload).is_err());
     let contact = Uuid::new_v4();
     let output = json!({"facts":[{"predicate":"likes_music","subject_ref":format!("memory://{contact}"),"value":true}]});
-    assert!(facts(&output, 7, &[]).is_err());
-    assert_eq!(
-        facts(&output, 7, &[(contact, "Alex".into())])
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(facts(&output, 7).unwrap().len(), 1);
+    let valid = &output["facts"][0];
+    let mixed = json!({"facts":[{"predicate":"bad","value":null},valid]});
+    assert_eq!(facts(&mixed, 7).unwrap(), vec![valid.clone()]);
+    assert!(facts(&json!({"facts":[{"value":null}]}), 7).is_err());
 }
 
 #[tokio::test]
@@ -36,15 +34,21 @@ async fn postgres_memory_work_capture_uses_one_private_inference_and_checks_its_
     crate::core::tls::install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/v1", listener.local_addr()?);
+    let missing = Uuid::new_v4();
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(|Json(request): Json<Value>| async move {
+        post(move |Json(request): Json<Value>| async move {
             let text = request["messages"].to_string();
             assert!(text.contains("password=[redacted]") && text.contains("Demande utilisateur"));
             assert!(!text.contains("fixture-password"));
+            assert!(request.get("max_tokens").is_none());
+            assert!(request.get("max_completion_tokens").is_none());
             inference::tests::stream_answer(
                 "synthetic-extraction",
-                r#"{"facts":[{"predicate":"review_target","value":"draft"}]}"#,
+                &json!({"facts":[
+                    {"predicate":"review_target","value":"draft"},
+                    {"subject_ref":format!("memory://{missing}"),"predicate":"likes_music","value":true}
+                ]}).to_string(),
             )
         }),
     );
@@ -104,6 +108,28 @@ async fn postgres_memory_work_capture_uses_one_private_inference_and_checks_its_
     assert_eq!(status, "completed");
     assert_eq!(job_status, "success");
     assert_eq!(record["atomic_facts"][0]["value"], "draft");
+    // Both facts reached the checkpoint. Live resolution must keep only
+    // the accessible one and must not publish the unavailable contact.
+    assert_eq!(
+        record["atomic_facts"][1]["subject_ref"],
+        format!("memory://{missing}")
+    );
+    let outcomes: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*),
+                count(*) FILTER (WHERE c.status='accepted' AND m.owner_agent_id=$1
+                    AND m.metadata#>>'{atomic_fact,value}'='draft'),
+                count(*) FILTER (WHERE c.status='rejected' AND c.target_item_id IS NULL
+                    AND c.metadata->>'rejection_reason'='unavailable_reference'
+                    AND strpos(c.content || c.metadata::text, $3)=0)
+         FROM memory_candidates c LEFT JOIN memory_items m ON m.id=c.target_item_id
+         WHERE c.agent_id=$1 AND c.source_kind='work' AND c.source_ref=$2",
+    )
+    .bind(agent)
+    .bind(format!("work:{work}"))
+    .bind(missing.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(outcomes, (2, 1, 1));
     assert!(request["run_file"].is_string());
     assert!(request.get("prompt").is_none());
     let frozen = crate::app::llm::store::hydrate_input(id, request).await?;

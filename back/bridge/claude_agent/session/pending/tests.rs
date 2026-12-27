@@ -4,6 +4,32 @@ mod official;
 
 const CALL: &str = "toolu_synthetic_pending";
 
+#[test]
+fn incomplete_transcript_waits_but_an_unrelated_approval_cannot_resume() {
+    let workspace = crate::bridge::claude_agent::tests::scratch();
+    let id = Uuid::new_v4();
+    let (arguments, rows) = fixture(id);
+    let pending = |args: &Map<String, Value>| {
+        PendingToolSession::capture_ready(&workspace.0, id, DirectoryRead::List, CALL, args)
+    };
+    assert!(pending(&arguments).unwrap().is_none());
+    let raw = encode_rows(&rows);
+    write_transcript(&workspace.0, id, &format!("{}\n{{", rows[0])).unwrap();
+    assert!(pending(&arguments).unwrap().is_none());
+    let path = super::super::transcript_path(&workspace.0, id);
+    std::fs::write(&path, &raw).unwrap();
+    assert!(pending(&Map::new()).is_err());
+    let capture = pending(&arguments).unwrap().unwrap();
+    let text = "r".repeat(4_001);
+    let continuation = capture
+        .resolve(CALL, &arguments, ToolDecision::Approved(&text))
+        .unwrap();
+    let (_, last) = last_row(&continuation.transcript).unwrap();
+    assert_eq!(last["message"], result_message(CALL, &text, false));
+    std::fs::write(path, "{bad-json}\n").unwrap();
+    assert!(pending(&arguments).is_err());
+}
+
 fn fixture(id: Uuid) -> (Map<String, Value>, Vec<Value>) {
     let arguments = json!({"search":"Équipe synthétique"})
         .as_object()

@@ -77,10 +77,8 @@ pub(crate) struct Request {
     conversation_id: Option<String>,
     #[serde(default)]
     stream: bool,
-    temperature: Option<f64>,
-    top_p: Option<f64>,
-    frequency_penalty: Option<f64>,
-    presence_penalty: Option<f64>,
+    // Agent selection delegates sampling to the selected profile. Extra
+    // client sampling fields do not affect admission or override that profile.
     #[serde(flatten)]
     pub correlation: crate::app::process::AgentCorrelation,
 }
@@ -161,12 +159,6 @@ impl Request {
                             .as_array()
                             .is_some_and(|parts| parts.iter().all(Value::is_object)))
             })
-            || self.temperature.is_some_and(|n| !(0.0..=2.0).contains(&n))
-            || self.top_p.is_some_and(|n| !(0.0..=1.0).contains(&n))
-            || [self.frequency_penalty, self.presence_penalty]
-                .into_iter()
-                .flatten()
-                .any(|n| !(-2.0..=2.0).contains(&n))
         {
             return Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,

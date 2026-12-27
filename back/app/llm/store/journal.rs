@@ -404,7 +404,7 @@ impl InferenceStore {
             && result.success
             && !cancelled
             && let Some(document) = result.metadata.get(NATIVE_RESPONSES_DOCUMENT)
-            && let Some(upstream) = trace_field(document, "id", 300)?
+            && let Some(upstream) = response_id(document)
         {
             let model = document["model"].as_str().filter(|model| {
                 !model.is_empty() && !model.contains('\0') && model.chars().count() <= 300
@@ -414,7 +414,7 @@ impl InferenceStore {
                          effective_model=COALESCE($3,effective_model) WHERE id=$1",
             )
             .bind(call_id)
-            .bind(upstream)
+            .bind(upstream_index(upstream))
             .bind(model)
             .execute(&mut **transaction)
             .await?;
@@ -799,6 +799,18 @@ async fn insert_physical_call(
     .await?;
     notify_llm_call(connection, call_id).await?;
     Ok(call_id)
+}
+
+fn response_id(document: &Value) -> Option<&str> {
+    document["id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && !id.contains('\0'))
+}
+
+// The full opaque identity lives in the document and wire frames. Only
+// llm_calls.upstream_request_id, an optional varchar(300) index, is narrower.
+fn upstream_index(id: &str) -> Option<&str> {
+    (id.chars().count() <= 300).then_some(id)
 }
 
 fn trace_field<'a>(

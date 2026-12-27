@@ -47,7 +47,13 @@ pub(super) async fn dossier(
         .collect();
     let (linked, memory_count) = if sections.memories {
         linked_memories(
-            db, topic.id, topic.memory_item_id, scope.user, scope.global, &doc_ids, limit,
+            db,
+            topic.id,
+            topic.memory_item_id,
+            scope.user,
+            scope.global,
+            &doc_ids,
+            Some(limit),
         )
         .await?
     } else {
@@ -87,16 +93,6 @@ struct ItemRow {
     preview: String,
     created_at: DateTime<Utc>,
     metadata: Value,
-}
-
-fn preview(text: &str, max_chars: usize) -> String {
-    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.chars().count() > max_chars {
-        let first = normalized.chars().take(max_chars - 1).collect::<String>();
-        format!("{}…", first.trim_end())
-    } else {
-        normalized
-    }
 }
 
 pub(super) async fn authorize_items(
@@ -156,12 +152,9 @@ pub(super) async fn items(
     let items = rows
         .into_iter()
         .map(|mut row| {
-            row.preview = preview(&row.preview, 500);
-            if row.item_type == "message" {
-                let from_text = preview(&row.preview, 120);
-                if !from_text.is_empty() {
-                    row.title = from_text;
-                }
+            row.preview = row.preview.split_whitespace().collect::<Vec<_>>().join(" ");
+            if row.item_type == "message" && !row.preview.is_empty() {
+                row.title.clone_from(&row.preview);
             }
             let mut out =
                 serde_json::to_value(row).expect("Topic item has only serializable fields");

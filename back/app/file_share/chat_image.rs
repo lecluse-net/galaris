@@ -151,9 +151,8 @@ pub(crate) async fn readable_html_file(
         return Ok(false);
     }
     let metadata = super::managed_metadata(db, agent, &[file]).await?;
-    Ok(metadata.get(&file).is_some_and(|(_, media, size)| {
+    Ok(metadata.get(&file).is_some_and(|(_, media, _)| {
         let mime = media.split(';').next().unwrap_or_default().trim();
-        (1..=64 * 1024 * 1024).contains(size)
-            && (mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml"))
+        mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml")
     }))
 }

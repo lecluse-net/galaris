@@ -61,7 +61,7 @@ fn missing() -> ApiError {
 
 fn tag_name(value: &str) -> Result<&str, ApiError> {
     let trimmed = value.trim();
-    if trimmed.is_empty() || value.chars().count() > 100 || value.contains('\0') {
+    if trimmed.is_empty() || trimmed.chars().count() > 100 || value.contains('\0') {
         return Err(invalid(
             "A Dataset folder requires a name of at most 100 characters",
         ));
@@ -181,7 +181,7 @@ pub(crate) async fn tags(
     let mut tx = transaction(state, actor, headers, false).await?;
     let result = sqlx::query_as(
         "SELECT id,name,parent_id,position,icon FROM public.dataset_tags
-         WHERE user_id=$1 AND deleted_at IS NULL ORDER BY position,id LIMIT 500",
+         WHERE user_id=$1 AND deleted_at IS NULL ORDER BY position,id",
     )
     .bind(actor.user.id)
     .fetch_all(&mut *tx)
@@ -199,13 +199,11 @@ pub(crate) async fn create(
     let name = tag_name(&input.name)?;
     let mut tx = tree_write(state, actor, headers).await?;
     let user = actor.user.id;
-    let (count, parent): (i64, bool) = sqlx::query_as(
-        "SELECT count(*), $2::uuid IS NULL OR count(*) FILTER(WHERE id=$2)>0
-         FROM public.dataset_tags WHERE user_id=$1 AND deleted_at IS NULL",
+    let parent: bool = sqlx::query_scalar(
+        "SELECT $2::uuid IS NULL OR EXISTS(
+             SELECT 1 FROM public.dataset_tags WHERE user_id=$1 AND id=$2 AND deleted_at IS NULL
+         )",
     ).bind(user).bind(input.parent_id).fetch_one(&mut *tx).await?;
-    if count >= 500 {
-        return Err(invalid("At most 500 personal Dataset tags are supported"));
-    }
     if !parent {
         return Err(missing());
     }
@@ -338,10 +336,9 @@ pub(crate) async fn classify(
     id: Uuid,
     input: Classification,
 ) -> Result<(), ApiError> {
-    let choices: BTreeSet<Uuid> = input.tags.iter().copied().collect();
-    if input.tags.len() > 100 || choices.len() != input.tags.len() {
-        return Err(invalid("Select at most 100 distinct personal tags"));
-    }
+    let mut tags = input.tags;
+    tags.sort_unstable();
+    tags.dedup();
     let icon = icons::validated(input.icon).await?;
     let mut tx = tree_write(state, actor, headers).await?;
     let user = actor.user.id;
@@ -368,7 +365,7 @@ pub(crate) async fn classify(
             WHERE (p.icon,p.position,p.at_root) IS DISTINCT FROM (EXCLUDED.icon,EXCLUDED.position,false)
          ) SELECT EXISTS(SELECT FROM admitted)",
     )
-    .bind(user).bind(id).bind(&input.tags).bind(icon).bind(input.position)
+    .bind(user).bind(id).bind(&tags).bind(icon).bind(input.position)
     .fetch_one(&mut *tx).await?;
     if !admitted {
         return Err(missing());

@@ -60,7 +60,7 @@ pub(crate) async fn list(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<Value>, ApiError> {
-    directory::file_page(db, actor_agent_id, query, limit.clamp(1, 501), offset.max(0))
+    directory::file_page(db, actor_agent_id, query, limit.max(1), offset.max(0))
         .await?
         .into_iter()
         .map(payload)

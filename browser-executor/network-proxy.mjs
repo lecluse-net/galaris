@@ -86,15 +86,11 @@ export async function startNetworkProxy({ owner, token, authorizationUrl = 'http
   }
   async function forward(request, response) {
     try {
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of request) {
-        size += chunk.length;
-        if (size > 50 * 1024 * 1024) throw new BrowserRequestError('blocked_url', 'Request body exceeds the authorization limit', 413);
-        chunks.push(chunk);
-      }
-      const body = Buffer.concat(chunks);
+      // Authorize the pinned destination before opening its connection.
+      // Stream the request with backpressure, never through the authorizer.
+      request.on('error', () => response.destroy());
       const { url, address } = await authorize(targetUrl(request), request.method);
+      if (request.destroyed || response.destroyed) return;
       const secure = url.protocol === 'https:';
       const upstream = (secure ? https : http).request({
         host: address, port: url.port || (secure ? 443 : 80), servername: serverName(url),
@@ -111,7 +107,7 @@ export async function startNetworkProxy({ owner, token, authorizationUrl = 'http
       upstream.on('error', () => { if (!response.headersSent) response.writeHead(502); response.end(); });
       request.on('error', () => upstream.destroy());
       response.on('close', () => upstream.destroy());
-      upstream.end(body);
+      request.pipe(upstream);
     } catch {
       response.writeHead(403, { connection: 'close', 'content-type': 'text/plain' });
       response.end('Blocked by browser network policy');

@@ -281,9 +281,9 @@ pub(super) async fn run(
             VALUES($1,$2,$3,'llm','timeout','execution','error','TimeoutError','synthetic incident','2026-01-03T11:00:00Z',$4)")
             .bind(trace).bind(pattern).bind(trace.to_string()).bind(owner).execute(pool).await?;
         sqlx::query("INSERT INTO public.failure_incident_traces(incident_id,schema_version,payload,redacted_fields,content_hash,byte_size)
-            VALUES($1,'galaris.failure-trace/v1',$2,$3,'hash',16)").bind(trace).bind(json!({"key":"[REDACTED]"})).bind(json!(["$.key"])).execute(pool).await?;
+            VALUES($1,'galaris.failure-trace/v1',$2,$3,'hash',16)").bind(trace).bind(json!({"key":"[REDACTED]", "full":"x".repeat(1_048_577)})).bind(json!(["$.key"])).execute(pool).await?;
     }
-    let page=response(call("incidents_list",json!({"page_size":500,"occurred_from":"2026-01-03T11:00:00Z","occurred_until":"2026-01-03T11:00:00Z"}),json!({})),StatusCode::OK).await;
+    let page=response(call("incidents_list",json!({"page_size":501,"occurred_from":"2026-01-03T11:00:00Z","occurred_until":"2026-01-03T11:00:00Z"}),json!({})),StatusCode::OK).await;
     let summary = &page["result"]["structuredContent"];
     assert_eq!(summary["total"], 1, "{page}");
     assert_eq!(summary["items"][0]["id"], json!(id));
@@ -322,7 +322,11 @@ pub(super) async fn run(
     assert_eq!(reply["accepted"], true, "{reply}");
     let result = response(call("incident_get", args, meta.clone()), StatusCode::OK).await;
     let body = &result["result"]["structuredContent"];
-    assert_eq!(body["trace"]["key"], "[REDACTED]", "{result}");
+    assert_eq!(body["trace"]["key"], "[REDACTED]");
+    assert_eq!(
+        body["trace"]["full"].as_str().map(str::len),
+        Some(1_048_577)
+    );
     for field in ["pattern", "pattern_status", "pattern_occurrence_count"] {
         assert!(body.get(field).is_none());
     }

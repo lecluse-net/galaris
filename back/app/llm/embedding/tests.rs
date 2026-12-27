@@ -239,7 +239,7 @@ async fn huggingface_embedding_routes_keep_native_priority_and_deepinfra_receipt
 }
 
 #[tokio::test]
-async fn huggingface_embedding_refuses_unroutable_inputs_redirects_and_oversize_responses() {
+async fn huggingface_embedding_refuses_unroutable_inputs_and_redirects_but_reads_large_responses() {
     let (probe, origin, task) = launch().await;
     let without_token = HuggingFaceEmbeddings::fixture(
         "fixture/live".into(),
@@ -258,7 +258,6 @@ async fn huggingface_embedding_refuses_unroutable_inputs_redirects_and_oversize_
         ("fixture/staging:hf-inference", None),
         ("fixture/no-tags", None),
         ("fixture/redirect", None),
-        ("fixture/big-catalog", None),
     ] {
         assert!(
             embed(&origin, model, "first", dimensions).await.is_err(),
@@ -267,16 +266,26 @@ async fn huggingface_embedding_refuses_unroutable_inputs_redirects_and_oversize_
     }
     assert_eq!(
         probe.asks.lock().unwrap().as_slice(),
-        ["live", "staging", "no-tags", "redirect", "big-catalog"]
+        ["live", "staging", "no-tags", "redirect"]
     );
     assert!(probe.posts.lock().unwrap().is_empty());
-    for input in ["bad", "redirect-post", "overflow"] {
+    for input in ["bad", "redirect-post"] {
         assert!(embed(&origin, "fixture/live", input, None).await.is_err());
     }
+    let large = embed(&origin, "fixture/live", "overflow", None)
+        .await
+        .unwrap();
+    assert_eq!(large.vectors, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
+    let mapped = embed(&origin, "fixture/big-catalog", "first", None)
+        .await
+        .unwrap();
+    assert_eq!(mapped.vectors, large.vectors);
     let posts = probe.posts.lock().unwrap();
-    assert_eq!(posts.len(), 3);
+    assert_eq!(posts.len(), 4);
+    assert_eq!(posts[3].0, "/deepinfra/v1/openai/embeddings");
+    assert_eq!(posts[3].1["model"], "vendor/mapped");
     assert!(
-        posts.iter().all(
+        posts[..3].iter().all(
             |(path, _)| path == "/hf-inference/models/fixture/live/pipeline/feature-extraction"
         )
     );

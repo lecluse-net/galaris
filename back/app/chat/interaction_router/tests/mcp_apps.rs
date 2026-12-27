@@ -7,6 +7,10 @@ const URI: &str = "ui://garden/calendar";
 const HTML: &str = "<main>Calendrier du jardin</main>";
 const TOOL: &str = "list_flowers";
 
+fn many_parameters() -> Value {
+    Value::Object((0..17).map(|i| (format!("p{i}"), json!(i))).collect())
+}
+
 #[derive(Default)]
 struct Garden {
     read_only_revoked: AtomicBool,
@@ -33,7 +37,7 @@ async fn mcp(State(provider): State<Arc<Garden>>, Json(call): Json<Value>) -> Re
             "name":TOOL,"description":"Fleurs de saison",
             "annotations":{"readOnlyHint":!provider.read_only_revoked.load(SeqCst)},
             "_meta":{"ui":{"resourceUri":URI,"visibility":["app","model"]}},
-            "inputSchema":{"type":"object","properties":{"month":{"type":"string"}},"additionalProperties":false}
+            "inputSchema":{"type":"object","properties":{"month":{"type":"string"}},"additionalProperties":{"type":"integer"}}
         }]}),
         "resources/read" => {
             provider.reads.fetch_add(1, SeqCst);
@@ -50,9 +54,15 @@ async fn mcp(State(provider): State<Arc<Garden>>, Json(call): Json<Value>) -> Re
             json!({"contents":[{"uri":URI,"mimeType":mime,"text":HTML}]})
         }
         "tools/call" => {
-            provider.calls.fetch_add(1, SeqCst);
+            let index = provider.calls.fetch_add(1, SeqCst);
             assert_eq!(call["params"]["name"], TOOL);
-            assert_eq!(call["params"]["arguments"], json!({"month":"mai"}));
+            let expected = match index {
+                0 => many_parameters(),
+                1 => json!({"month":"x".repeat(32_001)}),
+                2 | 3 => json!({"month":"mai"}),
+                _ => panic!("Unexpected tool call"),
+            };
+            assert_eq!(call["params"]["arguments"], expected);
             let rows = if bad {
                 json!([["Lilas"]])
             } else {
@@ -150,10 +160,6 @@ async fn postgres_chat_mcp_apps_reopen_and_filter_only_the_original_live_read_to
     room.grant("CHAT_SEND", true).await;
     request(Uuid::new_v4(), app, None, StatusCode::NOT_FOUND).await;
     request(message, static_table, None, StatusCode::NOT_FOUND).await;
-    let many = Value::Object((0..17).map(|i| (format!("p{i}"), json!(i))).collect());
-    for args in [many, json!({"month":"x".repeat(32_001)})] {
-        request(message, app, Some(args), StatusCode::UNPROCESSABLE_ENTITY).await;
-    }
     let history = client
         .get(&base)
         .bearer_auth(&bearer)
@@ -175,6 +181,10 @@ async fn postgres_chat_mcp_apps_reopen_and_filter_only_the_original_live_read_to
     provider.read_only_revoked.store(false, SeqCst);
     assert_eq!(provider.reads.load(SeqCst), 0);
     assert_eq!(provider.calls.load(SeqCst), 0);
+    for args in [many_parameters(), json!({"month":"x".repeat(32_001)})] {
+        let response = request(message, app, Some(args), StatusCode::OK).await;
+        assert_eq!(response["rows"], json!([["Lilas", 3]]));
+    }
     assert_eq!(
         request(message, app, None, StatusCode::OK).await,
         json!({"html":HTML})
@@ -214,7 +224,7 @@ async fn postgres_chat_mcp_apps_reopen_and_filter_only_the_original_live_read_to
         .bind(connection).bind(TOOL).execute(&pool).await.unwrap();
     request(message, app, filter(), StatusCode::FORBIDDEN).await;
     assert_eq!(provider.reads.load(SeqCst), 3);
-    assert_eq!(provider.calls.load(SeqCst), 2);
+    assert_eq!(provider.calls.load(SeqCst), 4);
     server.abort();
     upstream.abort();
 }

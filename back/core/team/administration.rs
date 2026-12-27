@@ -39,13 +39,13 @@ fn provided<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 impl TeamWrite {
     fn name(&self) -> Result<&str, ApiError> {
         let name = self.name.trim();
-        if name.is_empty() || self.name.chars().count() > 255 || name.contains('\0') {
+        if name.is_empty() || name.contains('\0') {
             return Err(invalid(
-                "Team name is required and must be at most 255 characters",
+                "A valid team name is required",
             ));
         }
-        if self.description.chars().count() > 4000 || self.description.contains('\0') {
-            return Err(invalid("Team description must be at most 4000 characters"));
+        if self.description.contains('\0') {
+            return Err(invalid("Invalid team description"));
         }
         Ok(name)
     }

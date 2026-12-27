@@ -1,7 +1,6 @@
 //! Offline operator commands. All changes use the same domain transactions
 //! and enqueue the same jobs as the standalone server.
 use super::{indexing, link_reconciliation, projection};
-use crate::core::params::crypto::Encryption;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -67,7 +66,6 @@ fn parse(args: &[String]) -> Result<Command, String> {
 
 pub(crate) async fn rebuild(
     pool: &PgPool,
-    encryption: Option<&Encryption>,
     args: &[String],
 ) -> Result<Value, String> {
     let command = parse(args)?;
@@ -77,7 +75,7 @@ pub(crate) async fn rebuild(
         }
         Command::Index { all } => indexing::repair::rebuild(pool, all).await,
         Command::Links { item, suggestions } => {
-            link_reconciliation::rebuild(pool, encryption, item, suggestions).await
+            link_reconciliation::rebuild(pool, item, suggestions).await
         }
     }
     .map_err(|e| match e {

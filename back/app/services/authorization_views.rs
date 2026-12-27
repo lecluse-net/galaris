@@ -7,7 +7,6 @@ use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
-const MAX_REVIEWS: usize = 500;
 
 /// Bind an already locked incoming message to the completed Mail action on
 /// that agent and account. A decision for another mailbox cannot be reused.
@@ -53,11 +52,6 @@ pub(crate) async fn authorization_reviews(
     db: &mut PgConnection,
     identifiers: &[Uuid],
 ) -> Result<BTreeMap<Uuid, AuthorizationReview>, sqlx::Error> {
-    if identifiers.len() > MAX_REVIEWS {
-        return Err(sqlx::Error::Protocol(
-            "Read at most 500 authorization decisions".into(),
-        ));
-    }
     if identifiers.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -161,11 +155,9 @@ mod tests {
         .await?;
         assert_eq!(persisted, "approved");
         assert!(authorization_reviews(&mut tx, &[]).await?.is_empty());
-        assert!(
-            authorization_reviews(&mut tx, &[unrequested; MAX_REVIEWS + 1])
-                .await
-                .is_err()
-        );
+        let many = authorization_reviews(&mut tx, &[identifiers[0]; 501]).await?;
+        assert_eq!(many.len(), 1);
+        assert!(many.contains_key(&identifiers[0]));
         tx.rollback().await?;
         Ok(())
     }

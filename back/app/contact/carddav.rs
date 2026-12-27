@@ -51,12 +51,14 @@ impl Book {
         }
     }
     fn card(&self, locator: &str) -> Result<Url, ApiError> {
-        if locator.is_empty() || locator.contains(['/', '\\', '?', '#']) || locator.len() > 1024 {
+        if locator.is_empty() || locator.contains(['/', '\\', '?', '#']) {
             return Err(invalid());
         }
         // REPORT returns the encoded final path segment. Keep it opaque.
-        let url = format!("{}{locator}", self.root);
-        caldav::resource_href(&self.root, &url, false).map_err(|_| invalid())
+        let mut url = self.root.clone();
+        let path = format!("{}{locator}", self.root.path());
+        url.set_path(&path);
+        caldav::resource_href(&self.root, url.as_str(), false).map_err(|_| invalid())
     }
 }
 fn invalid() -> ApiError {
@@ -109,7 +111,7 @@ async fn resolve(
             .ok_or_else(invalid)?,
     )
     .map_err(|_| invalid())?;
-    let root = if row.config["param_map"].get("address_book").is_some() {
+    let mut root = if row.config["param_map"].get("address_book").is_some() {
         let collection =
             transport::parse_https(&value("address_book", true)?).map_err(|_| invalid())?;
         if collection.origin() != root.origin() {
@@ -119,8 +121,8 @@ async fn resolve(
     } else {
         root
     };
-    if root.query().is_some() || !root.path().ends_with('/') {
-        return Err(invalid());
+    if !root.path().ends_with('/') {
+        root.path_segments_mut().map_err(|_| invalid())?.push("");
     }
     Ok(Book {
         root,
@@ -143,7 +145,7 @@ async fn list(
     Query(q): Query<Page>,
 ) -> Result<Json<Value>, ApiError> {
     let limit = q.limit.unwrap_or(50);
-    if !(1..=500).contains(&limit) {
+    if limit == 0 {
         return Err(invalid());
     }
     let mut tx = authorized(&state, &actor, &headers, Access::Read).await?;
@@ -218,14 +220,44 @@ async fn put(
 }
 
 fn validate(vcard: &str) -> Result<(), ApiError> {
-    if vcard.len() > 1024 * 1024
-        || !vcard.starts_with("BEGIN:VCARD")
-        || !vcard.trim_end().ends_with("END:VCARD")
-        || vcard.to_ascii_uppercase().matches("BEGIN:VCARD").count() != 1
-    {
-        return Err(invalid());
+    // RFC 6352 §5.1 stores one vCard per address object. Count logical
+    // delimiters, never substrings embedded in a note or folded value.
+    let mut lines = vcard.trim_matches(['\r', '\n']).lines().peekable();
+    let mut opened = false;
+    while let Some(line) = lines.next() {
+        let mut logical = std::borrow::Cow::Borrowed(line);
+        while let Some(&next) = lines.peek()
+            && let Some(part) = next.strip_prefix([' ', '\t'])
+        {
+            logical.to_mut().push_str(part);
+            lines.next();
+        }
+        if logical.eq_ignore_ascii_case("BEGIN:VCARD") {
+            if opened {
+                return Err(invalid());
+            }
+            opened = true;
+        } else if logical.eq_ignore_ascii_case("END:VCARD") {
+            return if opened && lines.peek().is_none() {
+                Ok(())
+            } else {
+                Err(invalid())
+            };
+        } else if !opened {
+            return Err(invalid());
+        }
     }
-    Ok(())
+    Err(invalid())
+}
+
+#[test]
+fn card_size_is_negotiated_by_the_server_and_boundaries_are_logical_lines() {
+    let payload = "x".repeat(1_048_577);
+    let card = format!("begin:vcard\r\nFN:Test\r\nNOTE:BEGIN:VCARD\r\n {payload}\r\nend:vcard\r\n");
+    assert!(validate(&card).is_ok());
+    assert!(validate(&format!("{card}{card}")).is_err());
+    assert!(validate("BEGIN:VCARD\nBEGIN:VC\n ARD\nEND:VCARD").is_err());
+    assert!(validate("BEGIN:VCARD\nFN:Name").is_err());
 }
 #[derive(Deserialize)]
 struct Delete {
@@ -312,7 +344,7 @@ pub(super) async fn delegated(
     }
     let input: Selection = serde_json::from_value(fields).map_err(|_| invalid())?;
     if input.service_code.trim().is_empty() || input.service_code.contains('\0')
-        || input.query.as_deref().is_some_and(|s| s.contains('\0') || s.chars().count() > 500)
+        || input.query.as_deref().is_some_and(|s| s.contains('\0'))
     {
         return Err(invalid());
     }
@@ -326,7 +358,7 @@ pub(super) async fn delegated(
     let book = resolve(db, encryption, id).await?;
     if matches!(tool, Tool::List) {
         let limit = input.limit.unwrap_or(50);
-        if !(1..=500).contains(&limit) {
+        if limit == 0 {
             return Err(invalid());
         }
         let filter = input.query.unwrap_or_default().to_lowercase();

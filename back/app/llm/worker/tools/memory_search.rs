@@ -120,9 +120,6 @@ impl PendingBatch {
                 chain.bytes = chain
                     .bytes
                     .saturating_add(serde_json::to_vec(proof).map_err(|_| STORAGE)?.len());
-                if chain.bytes > MAX_TRANSCRIPT_BYTES {
-                    return Err(InferenceError::BudgetExhausted);
-                }
             }
             let outcome = match &evidence {
                 Some(proof) => Outcome::Completed(

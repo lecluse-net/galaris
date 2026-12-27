@@ -185,9 +185,8 @@ async fn human_search(
 ) -> Result<Json<Vec<Human>>, ApiError> {
     let Query(query) = query.map_err(|_| invalid("Invalid team filter"))?;
     authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
-    if query.search.chars().count() > 200
-        || query.search.contains('\0')
-        || !(1..=500).contains(&query.limit)
+    if query.search.contains('\0')
+        || query.limit < 1
     {
         return Err(invalid("Invalid human directory filter"));
     }

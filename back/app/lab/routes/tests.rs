@@ -439,7 +439,7 @@ async fn postgres_lab_work_follows_agent_ownership_without_copying_work() {
             .await
             .unwrap()
             .status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        StatusCode::OK
     );
     let response = client
         .get(&candidates)
@@ -683,8 +683,12 @@ async fn postgres_lab_datasets_isolate_mechanisms_and_retain_run_evidence() {
     repeated["expected_output"]["steps"][0]["item_count"] = json!(2);
     assert_eq!(
         edit_plan(&editor, &repeated).await.unwrap().status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        StatusCode::OK
     );
+    let same_plan = edit_plan(&editor, &plan).await.unwrap();
+    assert_eq!(same_plan.status(), StatusCode::CONFLICT);
+    plan = repeated;
+    plan["revision"] = json!(2);
     let accepted = edit_plan(&editor, &plan).await.unwrap();
     assert_eq!(accepted.status(), StatusCode::OK);
     let updated: Value = serde_json::from_str(&accepted.text().await.unwrap()).unwrap();
@@ -692,7 +696,7 @@ async fn postgres_lab_datasets_isolate_mechanisms_and_retain_run_evidence() {
     assert_eq!(updated["name"], "Updated");
     let step = &updated["expected_output"]["steps"][0];
     assert_eq!(step["effort"], "standard");
-    assert_eq!(step["item_count"], 1);
+    assert_eq!(step["item_count"], 2);
     assert_eq!(step["artifact_policy"], "intermediate");
     assert_eq!(step["delivery_policy"], "forbidden");
     plan["revision"] = json!(2);
@@ -1110,7 +1114,8 @@ async fn postgres_lab_comparison_pages_pair_frozen_outputs_only_with_mechanism_a
     };
     get(&path, &other, StatusCode::FORBIDDEN).await;
     get(&path.replace("planner", "dispatcher"), &other, StatusCode::NOT_FOUND).await;
-    for invalid in ["limit=501", "offset=-1", "focus=dimension", "axis=other", "dimension=A"] {
+    get(&format!("{path}&limit=501"), &viewer, StatusCode::OK).await;
+    for invalid in ["limit=0", "offset=-1", "focus=dimension", "axis=other", "dimension=A"] {
         get(&format!("{path}&{invalid}"), &viewer, StatusCode::UNPROCESSABLE_ENTITY).await;
     }
     let report = get(&format!("{path}&limit=1"), &viewer, StatusCode::OK).await;
@@ -1320,7 +1325,11 @@ async fn postgres_lab_process_campaign_checks_both_grants_and_current_owner() {
         tests(&manager, "&page=2&page_size=1", StatusCode::OK).await,
         json!({"total":1,"items":[]})
     );
-    tests(&manager, "&page_size=501", StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(
+        tests(&manager, "&page_size=501", StatusCode::OK).await,
+        linked
+    );
+    tests(&manager, "&page_size=0", StatusCode::UNPROCESSABLE_ENTITY).await;
     assert_eq!(saved, json!([{"input":{"n":3},"expected":null,"files":[],"responses":{},
                               "simulation_context":{"start_event_id":null}}]));
     let report = get(&manager, StatusCode::OK).await;

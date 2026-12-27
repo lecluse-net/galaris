@@ -11,8 +11,6 @@ use uuid::Uuid;
 
 mod signals;
 
-const LIMIT: usize = 500;
-
 pub(super) struct Recall {
     pub(super) truncated: bool,
     pub(super) degradation: Option<&'static str>,
@@ -31,7 +29,7 @@ pub(super) fn lexical_request(input: &BrowseRequest, criteria: &Value) -> (Brows
     scoped["exclude_topic"] = json!(true);
     lexical_prefixes(&mut scoped, query);
     let mut search = input.clone();
-    search.limit = criteria["candidate_limit"].as_i64().unwrap_or(LIMIT as i64);
+    search.limit = criteria["candidate_limit"].as_i64().unwrap_or(i64::MAX);
     search.offset = 0;
     search.sort_by = None;
     (search, scoped)
@@ -137,8 +135,10 @@ pub(super) async fn recall(
         Ok(_) => None,
     };
     let vectors = vectors.unwrap_or_default();
-    let mut truncated = page.total > LIMIT as i64
-        || vectors.iter().map(|v| v.id).collect::<BTreeSet<_>>().len() >= LIMIT;
+    let truncated = criteria["candidate_limit"].as_i64().is_some_and(|limit| {
+        page.total > limit
+            || vectors.iter().map(|v| v.id).collect::<BTreeSet<_>>().len() >= limit as usize
+    });
     let mut evidence = BTreeMap::new();
     let mut versions = BTreeMap::new();
     for hit in page
@@ -211,7 +211,6 @@ pub(super) async fn recall(
             row.passage = Some(passage.text);
         }
     }
-    truncated |= evidence.len() > LIMIT;
     let names = [
         "MEMORY_RECALL_SEMANTIC_WEIGHT",
         "MEMORY_RECALL_LEXICAL_WEIGHT",
@@ -265,6 +264,7 @@ pub(super) async fn recall(
         }
     }
     let query = query.to_owned();
+    let evidence_count = evidence.len();
     let ranked = tokio::task::spawn_blocking(move || {
         ranking::rank(
             &query,
@@ -272,7 +272,7 @@ pub(super) async fn recall(
             weights.0,
             weights.1,
             weights.2,
-            LIMIT,
+            evidence_count,
         )
     })
     .await

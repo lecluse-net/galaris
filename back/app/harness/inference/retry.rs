@@ -31,7 +31,7 @@ impl ValidationRetry {
         let continuing = request
             .history
             .last()
-            .is_some_and(|message| message.role == PromptRole::OutputRetryFeedback);
+            .is_some_and(|message| matches!(message.role, PromptRole::OutputRetryFeedback | PromptRole::AssistantPrefill));
         if !continuing {
             request.history.push(PromptMessage {
                 role: PromptRole::User,

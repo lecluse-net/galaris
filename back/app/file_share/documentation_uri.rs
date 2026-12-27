@@ -3,7 +3,6 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::console_browser::uri::encode;
 
-const MAX_URI_BYTES: usize = 16 * 1024;
 const SCHEME: &str = "galaris";
 const COLLECTION: &str = "documentation";
 pub(super) const ROOT: &str = "galaris://";
@@ -37,9 +36,6 @@ impl Location {
 }
 
 pub(super) fn parse(uri: &str) -> Result<Option<Location>, ()> {
-    if uri.len() > MAX_URI_BYTES {
-        return Err(());
-    }
     let (scheme, locator) = uri.trim().split_once("://").ok_or(())?;
     let locator: String = locator.trim().replace('\\', "/").nfc().collect();
     if !scheme.eq_ignore_ascii_case(SCHEME) || locator.contains(['?', '#']) {

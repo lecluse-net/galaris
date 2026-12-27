@@ -239,7 +239,8 @@ async fn postgres_document_library_http_pages_metadata_and_rechecks_live_grants(
     let folder_page = |path: &str| client.get(format!("{collections}{path}")).bearer_auth(&token);
     reply(client.get(&collections), StatusCode::UNAUTHORIZED).await;
     reply(client.get(&collections).bearer_auth(&no_access), StatusCode::FORBIDDEN).await;
-    reply(folder_page("?limit=501"), StatusCode::UNPROCESSABLE_ENTITY).await;
+    reply(folder_page("?limit=0"), StatusCode::UNPROCESSABLE_ENTITY).await;
+    reply(folder_page("?limit=501"), StatusCode::OK).await;
     reply(folder_page(&format!("/{foreign_tag}")), StatusCode::NOT_FOUND).await;
     reply(folder_page(&format!("?agent_id={other_agent}")), StatusCode::NOT_FOUND).await;
     let folders = reply(folder_page("?query=Fixture&limit=1"), StatusCode::OK).await;
@@ -270,16 +271,23 @@ async fn postgres_document_library_http_pages_metadata_and_rechecks_live_grants(
     )
     .await;
     for bad in [
-        json!({"limit":501}),
+        json!({"limit":0}),
         json!({"offset":-1}),
         json!({"owner":1}),
         json!({"tag_id":tag,"parent_document_id":parent}),
         json!({"created_from":"2024-01-01T00:00:00"}),
-        json!({"include_tree_ranges":true,"tree_range_size":99}),
+        json!({"include_tree_ranges":true,"tree_range_size":0}),
     ] {
         reply(browse(bad), StatusCode::UNPROCESSABLE_ENTITY).await;
     }
 
+    let large = reply(
+        browse(json!({"query":marker,"limit":501,"include_tree_ranges":true,"tree_range_size":99})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(ids(&large).len(), 501);
+    assert_eq!(large["has_more"], true);
     let first = reply(
         browse(json!({"query":format!(" {marker} "),"include_tree_ranges":true})),
         StatusCode::OK,
@@ -625,8 +633,23 @@ async fn postgres_document_library_http_pages_metadata_and_rechecks_live_grants(
     let empty = reply(disconnect(), StatusCode::OK).await;
     assert_eq!(empty["items"], json!([]));
     assert_eq!(reply(disconnect(), StatusCode::OK).await, empty);
+    // Unavailable prior runs must not prevent linking another authorized Process.
+    let prior_runs: Vec<_> = (0..50)
+        .map(|_| format!("galaris://processes/runs/{}", Uuid::new_v4()))
+        .collect();
+    sqlx::query("UPDATE documents SET metadata=jsonb_set(metadata,'{process_attachments}',$2) WHERE id=$1")
+        .bind(carrier).bind(json!(prior_runs)).execute(&pool).await.unwrap();
+    let current = empty["lock_version"].as_i64().unwrap() as i32;
+    let extra = reply(attach_process(format!("galaris://process/{code}"), current), StatusCode::OK).await;
+    let items = extra["items"].as_array().unwrap();
+    assert_eq!(items.len(), 51);
+    for (item, uri) in items.iter().zip(&prior_runs) {
+        assert_eq!(item, &json!({"uri":uri,"title":null,"available":false}));
+    }
+    assert_eq!(items[50], linked["items"][0]);
+    assert_eq!(reply(client.get(&processes).bearer_auth(&editor), StatusCode::OK).await, extra);
     // Old manifests can repeat URIs within and across families. The picker
-    // deduplicates them, but adding a new reference must respect all 50 slots.
+    // deduplicates them without preventing a legitimate new reference.
     let stale = format!("data://{}", Uuid::new_v4());
     let old_manifest = json!({
         "dataset_attachments":vec![stale.clone(); 50],
@@ -641,15 +664,18 @@ async fn postgres_document_library_http_pages_metadata_and_rechecks_live_grants(
         .bearer_auth(&editor);
     let old = reply(read_old(), StatusCode::OK).await;
     assert_eq!(old["items"], json!([{"uri":stale,"name":null,"available":false}]));
-    let write_old = |target: &str, remove: bool| client
+    let write_old = |target: &str, remove: bool, current: &Value| client
         .put(format!("{old_url}?actor_agent_id={owner}"))
         .bearer_auth(&editor)
         .header("content-type","application/json")
-        .body(json!({"resource_agent_id":owner,"expected_lock_version":old["lock_version"],
+        .body(json!({"resource_agent_id":owner,"expected_lock_version":current["lock_version"],
                      "uris":[target],"remove":remove}).to_string());
-    reply(write_old(&uri, false), StatusCode::UNPROCESSABLE_ENTITY).await;
-    assert_eq!(reply(read_old(), StatusCode::OK).await, old);
-    let cleared = reply(write_old(&stale, true), StatusCode::OK).await;
+    let extended = reply(write_old(&uri, false, &old), StatusCode::OK).await;
+    assert_eq!(extended["items"].as_array().unwrap().len(), 2);
+    reply(write_old(&stale, true, &old), StatusCode::CONFLICT).await;
+    assert_eq!(reply(read_old(), StatusCode::OK).await, extended);
+    let removed = reply(write_old(&uri, true, &extended), StatusCode::OK).await;
+    let cleared = reply(write_old(&stale, true, &removed), StatusCode::OK).await;
     assert_eq!(cleared["items"], json!([]));
     assert_eq!(reply(read_old(), StatusCode::OK).await, cleared);
     let metadata: Value = sqlx::query_scalar("SELECT metadata FROM documents WHERE id=$1")

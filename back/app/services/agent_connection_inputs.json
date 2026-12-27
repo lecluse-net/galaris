@@ -15,7 +15,6 @@
       },
       "limit": {
         "default": 50,
-        "maximum": 500,
         "minimum": 1,
         "type": "integer"
       },
@@ -92,7 +91,6 @@
       },
       "limit": {
         "default": 50,
-        "maximum": 500,
         "minimum": 1,
         "type": "integer"
       }
@@ -119,7 +117,6 @@
       },
       "limit": {
         "default": 50,
-        "maximum": 500,
         "minimum": 1,
         "type": "integer"
       }

@@ -26,7 +26,7 @@ use crate::{
         },
         llm::{
             embedded_anthropic::{
-                ClaudeInputImage, DirectoryBindings, EmbeddedOrigin, MAX_CLAUDE_IMAGE_BYTES,
+                ClaudeInputImage, DirectoryBindings, EmbeddedOrigin,
             },
             embedded_receipts::EmbeddedReceiptScope,
         },
@@ -282,7 +282,7 @@ impl ClaudeExecution {
         let root = storage::configured_image_root().ok_or(InferenceError::Unavailable(
             "The Chat file store is unavailable.",
         ))?;
-        let max_bytes = input_budget(&self.pool, MAX_CLAUDE_IMAGE_BYTES).await?;
+        let max_bytes = input_budget(&self.pool).await?;
         let mut connection = self
             .pool
             .acquire()

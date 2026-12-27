@@ -6,6 +6,22 @@ use crate::app::multimedia::{
     provider::{Transport, identifier, public_artifact},
 };
 
+pub(crate) fn model_supported(model: &str) -> bool {
+    matches!(
+        model,
+        "V4" | "V4_5"
+            | "V4_5PLUS"
+            | "V4_5ALL"
+            | "V5"
+            | "V5_5"
+            | "V6"
+            | "V6_WILD"
+            | "V6_MINI"
+            | "V6_1"
+            | "V6_1_WILD"
+    )
+}
+
 pub(crate) async fn submit(
     transport: &Transport,
     input: &Request,
@@ -25,50 +41,40 @@ pub(crate) async fn submit(
         json!({"model":input.model.trim_start_matches("sound:"),"callBackUrl":callback.as_str()});
     let path: &[&str] = match input.operation {
         Operation::SoundGenerate
-            if input.model == "sound:V5"
-                && input.prompt.chars().count() <= 500
+            if input
+                .model
+                .strip_prefix("sound:")
+                .is_some_and(model_supported)
                 && input.duration.is_none() =>
         {
             wire["prompt"] = json!(input.prompt);
             wire["soundLoop"] = json!(input.repeat_sound);
             &["generate", "sounds"]
         }
-        Operation::MusicGenerate
-            if matches!(
-                input.model.as_str(),
-                "V4" | "V4_5" | "V4_5PLUS" | "V4_5ALL" | "V5" | "V5_5"
-            ) =>
-        {
-            let custom = input.lyrics.is_some() || !input.style.is_empty();
-            if (custom
-                && (input.style.is_empty()
-                    || input.title.is_empty()
-                    || !input.instrumental && input.lyrics.as_deref().is_none_or(str::is_empty)))
-                || (!custom && input.prompt.chars().count() > 3000)
-                || (input.model == "V4"
-                    && (input
-                        .lyrics
-                        .as_deref()
-                        .is_some_and(|s| s.chars().count() > 3000)
-                        || input.style.chars().count() > 200))
-                || (matches!(input.model.as_str(), "V4" | "V4_5ALL")
-                    && input.title.chars().count() > 80)
-                || input
-                    .duration
-                    .is_some_and(|n| input.model != "V5_5" || !custom || !(10..=360).contains(&n))
+        Operation::MusicGenerate if model_supported(&input.model) => {
+            let custom = input.lyrics.is_some()
+                || !input.style.is_empty()
+                || !input.title.is_empty()
+                || input.duration.is_some();
+            if (!custom && input.prompt.chars().count() > 3000)
+                || input.duration.is_some_and(|n| !(10..=360).contains(&n))
             {
                 return Err(ExchangeError::InvalidRequest);
             }
             wire["customMode"] = json!(custom);
             wire["instrumental"] = json!(input.instrumental);
             wire["prompt"] = if custom && !input.instrumental {
-                json!(input.lyrics)
+                json!(input.lyrics.as_ref().unwrap_or(&input.prompt))
             } else {
                 json!(input.prompt)
             };
             if custom {
-                wire["style"] = json!(input.style);
-                wire["title"] = json!(input.title);
+                if !input.style.is_empty() {
+                    wire["style"] = json!(input.style);
+                }
+                if !input.title.is_empty() {
+                    wire["title"] = json!(input.title);
+                }
             }
             if let Some(duration) = input.duration {
                 wire["duration"] = json!(duration);
@@ -79,9 +85,13 @@ pub(crate) async fn submit(
     };
     let reply = transport.json(path, &[], Some(wire)).await?;
     status_code(&reply, true)?;
-    let external_id = identifier(&reply["data"]["taskId"])
-        .ok_or(ExchangeError::UncertainSubmission)?
-        .to_owned();
+    let task = &reply["data"]["taskId"];
+    let external_id = match task {
+        Value::Number(number) => number.to_string(),
+        _ => identifier(task)
+            .ok_or(ExchangeError::UncertainSubmission)?
+            .to_owned(),
+    };
     Ok(Observation::Running { external_id })
 }
 
@@ -107,6 +117,7 @@ pub(crate) async fn poll(transport: &Transport, id: &str) -> Result<Observation,
                 .map(|(index, item)| {
                     Ok(Artifact {
                         external_id: identifier(&item["id"])
+                            .filter(|id| id.chars().count() <= 255)
                             .map(str::to_owned)
                             .unwrap_or_else(|| index.to_string()),
                         media_type: MediaType::Mp3,

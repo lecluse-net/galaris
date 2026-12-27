@@ -142,7 +142,7 @@ async fn read(
 ) -> Result<Value, ApiError> {
     access(db, reader, book, id, false).await?;
     let limit = q.limit.unwrap_or(50);
-    if !(1..=500).contains(&limit) || q.offset < 0 || q.query.len() > 2000 {
+    if limit < 1 || q.offset < 0 || q.query.contains('\0') {
         return Err(invalid());
     }
     let mut rows: Vec<Value> = sqlx::query_scalar(
@@ -175,7 +175,7 @@ async fn save(
     let name = data.display_name.trim();
     if name.is_empty()
         || name.chars().count() > 500
-        || name.chars().any(char::is_control)
+        || name.contains('\0')
         || id.is_some() != data.expected_revision.is_some()
     {
         return Err(invalid());
@@ -199,7 +199,10 @@ async fn save(
         .coordinates
         .or_else(|| prior.map(|p| p.1.0))
         .unwrap_or_default();
-    if !coords.normalize_input(db).await? || (email.is_none() && coords.is_empty()) {
+    if email.as_ref().is_some_and(|s| s.chars().count() > 320)
+        || !coords.normalize_input(db).await?
+        || (email.is_none() && coords.is_empty())
+    {
         return Err(invalid());
     }
     // The write grant and connection are held until commit. Return the exact

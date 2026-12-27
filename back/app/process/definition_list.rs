@@ -42,7 +42,7 @@ async fn list(
     let Query(query) = query.map_err(|_| invalid())?;
     let page = query.page.unwrap_or(1);
     let limit = query.page_size.unwrap_or(50);
-    if page < 1 || !(1..=500).contains(&limit) {
+    if page < 1 || limit < 1 {
         return Err(invalid());
     }
     let offset = (page - 1).checked_mul(limit).ok_or_else(invalid)?;
@@ -120,7 +120,7 @@ pub(super) async fn verify(
         get(denied, "").await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
-    for invalid in ["?page=0", "?page_size=501", "?page_size=bad"] {
+    for invalid in ["?page=0", "?page_size=0", "?page_size=bad"] {
         assert_eq!(
             get(owner, invalid).await.unwrap().status(),
             StatusCode::UNPROCESSABLE_ENTITY
@@ -148,7 +148,7 @@ pub(super) async fn verify(
     .await
     .unwrap();
     let expected = json!({"id": id, "code": code, "title": "Synthetic", "archived": true});
-    let owned = list(owner, "?page_size=500").await;
+    let owned = list(owner, "?page_size=501").await;
     let items = owned["items"].as_array().unwrap();
     let position = items.iter().position(|row| row == &expected).unwrap();
     assert!(

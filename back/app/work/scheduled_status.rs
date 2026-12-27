@@ -26,9 +26,10 @@ pub(crate) async fn lock_process_activity(
     sqlx::query_scalar(
         "SELECT w.status::text FROM public.process_node_attempts a
          JOIN public.work w ON w.id=a.work_id
+         JOIN public.process_runs r ON r.id=$5 AND r.deleted_at IS NULL
          WHERE a.node_run_id=$1 AND a.work_id=$2 AND a.status='accepted'
-           AND w.agent_id=$3 AND w.requester_user_id=$4 AND w.requester_agent_id=$3
-           AND w.deleted_at IS NULL AND w.data->>'process_run_id'=$5
+           AND w.agent_id=$3 AND w.requester_user_id=$4 AND w.requester_agent_id=r.launcher_agent_id AND w.source_work_id IS NOT DISTINCT FROM r.work_id
+           AND w.deleted_at IS NULL AND w.data->>'process_run_id'=$5::uuid::text
            AND w.data->>'process_node_run_id'=$1::uuid::text
            AND w.data->'native_process_activity'='true'
          FOR SHARE OF a,w",
@@ -37,7 +38,7 @@ pub(crate) async fn lock_process_activity(
     .bind(work)
     .bind(agent)
     .bind(requester)
-    .bind(run.to_string())
+    .bind(run)
     .fetch_optional(&mut **tx)
     .await
 }

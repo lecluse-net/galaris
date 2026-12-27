@@ -77,7 +77,7 @@ fn panel_window(
     let page = query.page.unwrap_or(1);
     let size = query.page_size.unwrap_or(default_size);
     let anchor = query.from_message_id?;
-    (page > 0 && (1..=500).contains(&size)).then_some((
+    (page > 0 && size > 0).then_some((
         room,
         query.agent_id,
         Window { anchor, page, size },
@@ -98,7 +98,7 @@ pub(super) async fn work(
         let Query(query) = query.as_ref().map_err(|_| invalid())?;
         let page = query.page.unwrap_or(1);
         let size = query.page_size.unwrap_or(10);
-        if page <= 0 || !(1..=500).contains(&size) || query.agent_id.is_some_and(|id| id < 1) {
+        if page <= 0 || size < 1 || query.agent_id.is_some_and(|id| id < 1) {
             return Err(invalid());
         }
         // The managed viewer and the room's recipient may differ. Only

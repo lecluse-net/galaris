@@ -210,15 +210,33 @@ async fn postgres_memory_agent_goal_source_projections_preserve_revisions_and_sc
     let (stale, _) = projection::sources::rebuild::prune(&mut tx)
         .await
         .map_err(|_| "Unexpected prune conflict")?;
-    assert!(stale >= 1);
+    assert_eq!(stale, 0);
     assert!(
-        !sqlx::query_scalar::<_, bool>(
+        sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM public.memory_items WHERE id=$1)"
         )
         .bind(child)
         .fetch_one(&mut *tx)
         .await?
     );
+    // Age alone cannot make a cycle stale. A projection referring to a
+    // missing cycle must still be retired, without deleting its parent.
+    sqlx::query("UPDATE public.memory_items SET managed_source_ref=$2 WHERE id=$1")
+        .bind(child)
+        .bind(format!("goal-cycle:{}", Uuid::new_v4()))
+        .execute(&mut *tx)
+        .await?;
+    let (stale, _) = projection::sources::rebuild::prune(&mut tx)
+        .await
+        .map_err(|_| "Unexpected prune conflict for a missing cycle")?;
+    assert_eq!(stale, 1);
+    let survivors: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM public.memory_items WHERE id IN ($1,$2)")
+            .bind(child)
+            .bind(parent)
+            .fetch_all(&mut *tx)
+            .await?;
+    assert_eq!(survivors, vec![parent]);
     tx.rollback().await?;
     projection::enqueue_document_projections(&pool, &[], &[goal]).await?;
     process(&pool, "goal", &goal.to_string()).await?;
@@ -229,10 +247,10 @@ async fn postgres_memory_agent_goal_source_projections_preserve_revisions_and_sc
         .bind(goal)
         .fetch_one(&pool)
         .await?,
-        100
+        101
     );
     assert!(
-        !sqlx::query_scalar::<_, bool>(
+        sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM public.memory_items WHERE id=$1)"
         )
         .bind(child)

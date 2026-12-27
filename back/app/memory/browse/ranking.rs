@@ -89,9 +89,6 @@ fn one_edit(a: &str, b: &str) -> bool {
 fn fact_key(text: &str) -> Vec<String> {
     static FACT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"[+-]?\d+(?:[.,:/-]\d+)*|[\p{L}\p{N}]+|[?"«»“”]"#).unwrap());
-    if text.chars().count() > 4000 {
-        return Vec::new();
-    }
     let text: String = text.chars().default_case_fold().nfc().collect();
     FACT.find_iter(&text).map(|m| m.as_str().to_owned()).collect()
 }

@@ -79,11 +79,11 @@ async fn read_rooms(
 ) -> Result<Json<RoomPage>, ApiError> {
     let Query(query) = query.map_err(|_| invalid_filters(&headers))?;
     if query.page < 1
-        || !(1..=500).contains(&query.page_size)
+        || query.page_size < 1
         || !valid_search(&query.search)
         || query
             .recent_days
-            .is_some_and(|days| !(1..=365).contains(&days))
+            .is_some_and(|days| days < 1)
         || query.agent_id.is_some_and(|id| id < 1)
         || query
             .participant
@@ -149,13 +149,10 @@ async fn managed_view(
 }
 
 fn valid_search(value: &str) -> bool {
-    !value.contains('\0') && value.chars().count() <= 200
+    !value.contains('\0')
 }
 
 fn valid_participant(value: &str) -> bool {
-    if value.len() > 43 {
-        return false;
-    }
     match value.split_once(':') {
         Some(("agent" | "user", id)) => {
             matches!(id.as_bytes().first().copied(), Some(b'1'..=b'9'))

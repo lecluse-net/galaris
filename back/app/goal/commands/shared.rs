@@ -151,7 +151,7 @@ pub(in crate::app::goal) async fn update_shared(
     process: Option<ScheduledProcess>,
 ) -> Result<Vec<Fact>, ApiError> {
     let bad = || invalid("Invalid Goal update.");
-    let input = Update::deserialize(&body).map_err(|_| bad())?;
+    let mut input = Update::deserialize(&body).map_err(|_| bad())?;
     let fields = body.as_object().ok_or_else(bad)?;
     let sent = |key: &str| fields.contains_key(key);
     if fields.iter().any(|(key, v)| {
@@ -185,21 +185,63 @@ pub(in crate::app::goal) async fn update_shared(
         return Err(conflict("Goal revision conflict."));
     }
     let agent = input.agent_id.unwrap_or(row.agent_id);
-    // Admission pins the exact revision authorized by run-now. An edit must
-    // neither strand that receipt nor authorize a different execution.
-    if row.manual_run_requested_at.is_some() {
-        return Err(conflict(
-            "Wait for the pending manual run or pause the Goal before editing.",
-        ));
+    let masked = input
+        .title
+        .as_deref()
+        .map(|title| editorial::redact_secrets(title.trim()).ok_or_else(bad))
+        .transpose()?;
+    let title = masked.as_deref().filter(|title| *title != row.title);
+    if title.is_some_and(|v| {
+        v.is_empty() || v.chars().count() > 400 || v.contains('\0') || !editorial::safe_text(v)
+    }) {
+        return Err(bad());
     }
+    let description = input
+        .description
+        .as_deref()
+        .map(|text| goal_description(text).ok_or_else(bad))
+        .transpose()?;
     let transfer = agent != row.agent_id;
+    let referrer_changed = input.referrer.as_ref().is_some_and(|refer| {
+        row.referrer_connection_id != Some(refer.connection_id)
+            || row.referrer_user_id.as_deref() != Some(refer.user_id.trim())
+    });
+    let terms_changed = transfer
+        || description
+            .as_ref()
+            .is_some_and(|value| value != &row.description)
+        || referrer_changed
+        || input
+            .referrer_max_reminders
+            .is_some_and(|n| n != row.referrer_max_reminders)
+        || (sent("parent_goal_id") && input.parent_goal_id != row.parent_goal_id)
+        || (sent("process_definition_id")
+            && input.process_definition_id != row.process_definition_id);
+    if row.manual_run_requested_at.is_some() {
+        // Category and scheduling edits do not change a manual invocation.
+        // An identical form submission can also include the tracking text.
+        if terms_changed || title.is_some() {
+            return Err(conflict(
+                "The pending manual run authorizes the current Goal only.",
+            ));
+        }
+        if let Some(content) = input.tracking_content.take() {
+            let current = document::load_goal_tracking_for_judgement(
+                tx,
+                id,
+                row.agent_id,
+                row.tracking_document_id,
+            )
+            .await?;
+            if !current.is_some_and(|tracking| tracking.content == content) {
+                return Err(conflict(
+                    "The pending manual run authorizes the current tracking text only.",
+                ));
+            }
+        }
+    }
     if row.is_weekly_retrospective
-        && (transfer
-            || sent("description")
-            || sent("referrer")
-            || sent("referrer_max_reminders")
-            || sent("parent_goal_id")
-            || sent("process_definition_id")
+        && (terms_changed
             || input.cycle_delay_seconds.is_some()
             || (sent("recurrence") && input.recurrence.is_none()))
     {
@@ -291,10 +333,7 @@ pub(in crate::app::goal) async fn update_shared(
         .await?;
     }
     if let Some(refer) = input.referrer {
-        if transfer
-            || row.referrer_connection_id != Some(refer.connection_id)
-            || row.referrer_user_id.as_deref() != Some(refer.user_id.trim())
-        {
+        if transfer || referrer_changed {
             let (requester, platform) = refer.resolve(tx, agent).await?;
             facts.push(Fact::GoalReferrerChanged);
             sqlx::query("UPDATE public.goals SET requester_user_id=$2,referrer_type='MESSENGER',referrer_agent_id=NULL,
@@ -309,21 +348,6 @@ pub(in crate::app::goal) async fn update_shared(
         let identity = row.referrer_user_id.as_deref().unwrap_or_default();
         native_referrer(tx, agent, connection, identity).await?;
     }
-    let title = input
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|title| *title != row.title);
-    if title.is_some_and(|v| {
-        v.is_empty() || v.chars().count() > 400 || v.contains('\0') || !editorial::safe_text(v)
-    }) {
-        return Err(bad());
-    }
-    let description = input
-        .description
-        .as_deref()
-        .map(|text| goal_description(text).ok_or_else(bad))
-        .transpose()?;
     if title.is_some() {
         snapshot_cycle_titles(tx, id).await?;
     }
@@ -360,6 +384,9 @@ pub(in crate::app::goal) async fn update_shared(
     ).bind(id).bind(title).bind(description).bind(agent).bind(sent("category_id")).bind(input.category_id)
         .bind(definition).bind(parent).bind(recurrence).bind(enabled).bind(sqlx::types::Json(schedule))
         .bind(input.referrer_max_reminders).bind(delay).bind(operator).execute(&mut **tx).await?;
+    if row.manual_run_requested_at.is_some() {
+        manual_run::preserve_manual_request(tx, &[id]).await?;
+    }
     calendar::sync_plan(tx, id, row.status == "ACTIVE").await?;
     crate::app::memory::stage_goal_projections(tx, &[id]).await?;
     Ok(facts)

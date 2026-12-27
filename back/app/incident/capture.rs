@@ -49,6 +49,7 @@ pub(crate) struct FailureEvent<'a> {
     pub tool_name: Option<&'a str>,
     pub tool_call_external_id: Option<&'a str>,
     pub trace: Map<String, Value>,
+    pub raw_trace: sanitizer::Fields,
 }
 
 impl Default for FailureEvent<'_> {
@@ -81,6 +82,7 @@ impl Default for FailureEvent<'_> {
             tool_name: None,
             tool_call_external_id: None,
             trace: Map::new(),
+            raw_trace: Default::default(),
         }
     }
 }
@@ -103,7 +105,7 @@ pub(crate) async fn record(
     }
     // Every capture takes its pattern-table lock before touching any journal row.
     // See the purge lock in read.rs; concurrent captures remain compatible.
-    sqlx::query("LOCK TABLE public.failure_patterns IN ROW EXCLUSIVE MODE")
+    sqlx::query("LOCK TABLE public.failure_patterns, public.failure_incidents, public.failure_incident_traces IN ROW EXCLUSIVE MODE NOWAIT")
         .execute(&mut *db)
         .await?;
     let terminal = event
@@ -136,10 +138,10 @@ pub(crate) async fn record(
     }
 
     let category = limited(&sanitizer::category(&event), 60);
-    let message = limited(event.error_message, 200_000);
+    let message = sanitizer::clean_text(event.error_message);
     let fingerprint = sanitizer::fingerprint(&event, &category, &message);
     let title = title(&event, &message);
-    let trace = sanitizer::trace(event.trace);
+    let trace = sanitizer::trace(event.trace, event.raw_trace)?;
     let id = Uuid::new_v4();
     sqlx::query(include_str!("capture/record.sql"))
         .bind(id)
@@ -174,7 +176,7 @@ pub(crate) async fn record(
         .bind(title)
         .bind(Json(trace.payload))
         .bind(Json(trace.redacted))
-        .bind(Json(trace.truncated))
+        .bind(Json(Vec::<String>::new()))
         .bind(trace.hash)
         .bind(trace.bytes)
         .execute(db)
@@ -253,7 +255,7 @@ async fn enrich(
     .bind(event.will_retry)
     .execute(&mut *db)
     .await?;
-    if event.trace.is_empty() {
+    if event.trace.is_empty() && event.raw_trace.is_empty() {
         return Ok(());
     }
     // Never read a truncated or expired trace back into the process, and
@@ -261,13 +263,14 @@ async fn enrich(
     let keys = event
         .trace
         .keys()
+        .chain(event.raw_trace.keys())
         .map(|key| sanitizer::clean_text(key))
         .collect::<Vec<_>>();
-    type ExistingTrace = (Json<Map<String, Value>>, Json<Vec<String>>);
+    type ExistingTrace = (Json<sanitizer::Fields>, Json<Vec<String>>);
     let row: Option<ExistingTrace> = sqlx::query_as(
         "SELECT payload,redacted_fields FROM public.failure_incident_traces
          WHERE incident_id=$1 AND truncated_fields='[]'::jsonb
-            AND NOT (payload ?& $2::text[]) FOR UPDATE",
+            AND NOT (payload ?& $2::text[]) FOR UPDATE NOWAIT",
     )
     .bind(id)
     .bind(&keys)
@@ -275,11 +278,17 @@ async fn enrich(
     .await?;
     if let Some((Json(mut payload), Json(redacted))) = row {
         let original_len = payload.len();
-        for (key, (_, value)) in keys.into_iter().zip(event.trace) {
-            payload.entry(key).or_insert(value);
+        for (key, value) in event.raw_trace {
+            payload.entry(sanitizer::clean_text(&key)).or_insert(value);
         }
-        if payload.len() != original_len {
-            let mut trace = sanitizer::trace(payload);
+        let incoming: Map<_, _> = event
+            .trace
+            .into_iter()
+            .map(|(key, value)| (sanitizer::clean_text(&key), value))
+            .filter(|(key, _)| !payload.contains_key(key))
+            .collect();
+        if payload.len() != original_len || !incoming.is_empty() {
+            let mut trace = sanitizer::trace(incoming, payload)?;
             trace.redacted.extend(redacted);
             sqlx::query(
                 "UPDATE public.failure_incident_traces
@@ -289,7 +298,7 @@ async fn enrich(
             .bind(id)
             .bind(Json(trace.payload))
             .bind(Json(trace.redacted))
-            .bind(Json(trace.truncated))
+            .bind(Json(Vec::<String>::new()))
             .bind(trace.hash)
             .bind(trace.bytes)
             .execute(db)
@@ -324,7 +333,8 @@ pub(crate) async fn mark_work_recovered(
              FROM public.work w
              WHERE w.id=$1 AND w.status='SUCCESS' AND i.work_id=w.id
                AND i.run_uuid=$2 AND i.agent_id=$3 AND i.recovered_at IS NULL
-               AND i.occurred_at<=w.updated_at",
+               AND i.occurred_at<=w.updated_at
+               AND EXISTS (SELECT FROM public.failure_incidents f WHERE f.id=i.id FOR UPDATE SKIP LOCKED)",
         )
         .bind(work)
         .bind(run)
@@ -358,7 +368,9 @@ pub(crate) async fn mark_conversation_recovered(
         sqlx::query(
             "UPDATE public.failure_incidents i SET recovered_at=$3
              WHERE i.run_uuid=$1 AND i.agent_id=$2 AND i.recovered_at IS NULL
-               AND i.occurred_at<=$3 AND (
+               AND i.occurred_at<=$3
+               AND EXISTS (SELECT FROM public.failure_incidents f WHERE f.id=i.id FOR UPDATE SKIP LOCKED)
+               AND (
                  (NOT $4::bool AND i.conversation_round_id=$1)
                  OR ($4 AND i.conversation_round_id IS NULL AND EXISTS (
                      SELECT FROM public.llm_calls c WHERE c.id=i.llm_call_id
@@ -389,7 +401,7 @@ fn title(event: &FailureEvent<'_>, message: &str) -> String {
     .find(|value| !value.is_empty());
     let description = message.trim().lines().next().map_or_else(
         || limited(event.error_type, 300),
-        |value| limited(value, 300),
+        |value| limited(value, 500),
     );
     if let Some(component) = component {
         limited(&format!("{component}: {description}"), 500)

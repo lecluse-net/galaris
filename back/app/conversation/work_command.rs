@@ -225,7 +225,7 @@ async fn settle_locked(
          SET status='SUCCEEDED',delivery_state='DELIVERED',execution_result=$3,
              effect_started=true,effect_started_at=clock_timestamp(),finished_at=clock_timestamp(),
              lease_token=NULL,lease_owner=NULL,lease_expires_at=NULL
-         WHERE id=$1 AND lease_token=$2 AND status='RUNNING' AND NOT effect_started
+         WHERE id=$1 AND lease_token=$2 AND status IN ('PREPARING','RUNNING') AND NOT effect_started
            AND lease_expires_at>$4 AND lease_owner=$5 AND control_action IS NULL",
     )
     .bind(prepared.round_id)

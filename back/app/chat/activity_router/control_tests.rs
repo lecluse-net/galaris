@@ -171,7 +171,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
             if page["runtime"]["result"]["result"] == "Unfinished synthetic draft" {
                 assert_eq!(
                     page["items"][0]["available_actions"],
-                    json!(["pause", "stop"])
+                    json!(["pause", "stop", "respond"])
                 );
                 break;
             }
@@ -228,7 +228,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     );
     let (_, page) = get(client, &activity, &owner_token).await;
     assert_eq!(page["items"][0]["status"], "CANCELLED");
-    assert_eq!(page["items"][0]["available_actions"], json!([]));
+    assert_eq!(page["items"][0]["available_actions"], json!(["restart"]));
     assert_eq!(page["runtime"]["result"]["result"], "");
     assert_eq!(page["runtime"]["success"], false);
 
@@ -250,6 +250,45 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
         InferenceState::Stopped
     );
     stopped(&pool, queued).await;
+    assert_eq!(
+        control(client, &endpoint, &reader_token, queued, "restart", 1)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (a, b) = tokio::join!(
+        control(client, &endpoint, &owner_token, queued, "restart", 1),
+        control(client, &endpoint, &owner_token, queued, "restart", 1)
+    );
+    assert_eq!(a.0, StatusCode::OK, "{a:?}");
+    assert_eq!(a, b);
+    let next: Uuid = serde_json::from_value(a.1["round_id"].clone()).unwrap();
+    assert_ne!(queued, next);
+    let (status, direct) = control(client, &endpoint, &owner_token, next, "respond", 1).await;
+    assert_eq!(status, StatusCode::OK, "{direct}");
+    assert_eq!(direct["status"], "CLAIMED");
+    let (attempt, direct_only): (Uuid, bool) = sqlx::query_as(
+        "SELECT a.id,r.response_only FROM conversation_rounds r JOIN conversation_round_attempts a
+            ON a.round_id=r.id AND a.attempt_number=r.attempt_count
+         WHERE r.id=$1 AND r.source_round_id=$2 AND a.attempt_number=2",
+    )
+    .bind(next)
+    .bind(queued)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(direct_only);
+    assert!(
+        store.read(attempt).await.unwrap().request["system_prompt"]
+            .as_str()
+            .unwrap()
+            .contains("No tools or actions")
+    );
+    assert_eq!(
+        stop(client, &endpoint, &owner_token, next, 2).await.0,
+        StatusCode::OK
+    );
+    stopped(&pool, next).await;
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
 
     let (unpublished, attempt) = send(
@@ -369,7 +408,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     check_control_boundary(&pool, paused_attempt, "pausing", "paused").await;
     assert_eq!(
         page["items"][0]["available_actions"],
-        json!(["resume", "stop"])
+        json!(["resume", "stop", "respond"])
     );
     let inbound = page["items"][0]["message_ids"][0].clone();
     assert_eq!(page["runtime"]["kind"], "finished");
@@ -750,7 +789,15 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
             assert_eq!(statuses, ("CANCELLED".into(), "CLAIMED".into()));
             let request = store.read(waiting_attempt).await.unwrap().request;
             let prompt = request["prompt"].as_str().unwrap();
-            assert_eq!(prompt, "ø".repeat(9_000));
+            assert_eq!(
+                prompt,
+                [
+                    "Only the newly admitted request",
+                    &"é".repeat(9_000),
+                    &"ø".repeat(9_000)
+                ]
+                .join("\n\nNew message from the same user:\n")
+            );
             let retained: Vec<i32> = sqlx::query_scalar(
                 "SELECT char_length(m.text) FROM public.conversation_round_messages l
                  JOIN public.messenger_messages m ON m.id=l.message_id

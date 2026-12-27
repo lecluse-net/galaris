@@ -67,13 +67,10 @@ pub(crate) async fn search(
         nav::root_offset(input["cursor"].as_str().unwrap_or_default()).map_err(|_| INVALID)?,
     )
     .map_err(|_| INVALID)?;
-    let limit = input["max_results"].as_i64().unwrap_or(20).clamp(1, 100);
+    let limit = input["max_results"].as_i64().unwrap_or(20).max(1);
     let rows = if uri == ROOT {
-        // A root search spans independently ordered domains. Continuation
-        // cursors belong to the individual collections.
-        if offset != 0 {
-            return Err(INVALID);
-        }
+        // Keep the domain order stable when resuming across collections.
+        let mut skip = offset;
         let mut rows = Vec::new();
         for collection in resource_directory::roots().chain(
             [
@@ -84,15 +81,26 @@ pub(crate) async fn search(
             ]
             .map(String::from),
         ) {
-            let remaining = limit + 1 - rows.len() as i64;
+            let remaining = limit.saturating_add(1) - rows.len() as i64;
             if remaining <= 0 {
                 break;
             }
-            rows.extend(matching(tx, agent, &collection, query, 0, remaining).await?);
+            let batch = matching(
+                tx,
+                agent,
+                &collection,
+                query,
+                0,
+                remaining.saturating_add(skip),
+            )
+            .await?;
+            let skipped = skip.min(batch.len() as i64);
+            skip -= skipped;
+            rows.extend(batch.into_iter().skip(skipped as usize));
         }
         rows
     } else {
-        matching(tx, agent, uri, query, offset, limit + 1).await?
+        matching(tx, agent, uri, query, offset, limit.saturating_add(1)).await?
     };
     let more = rows.len() > limit as usize;
     let needle = query.to_lowercase();
@@ -119,7 +127,7 @@ pub(crate) async fn search(
     Ok(
         json!({"uri":uri,"query":query,"mode":input["mode"].as_str().unwrap_or("name"),
         "indexing_status":"excluded","hits":hits,"truncated":more,
-        "next_cursor":(more && uri!=ROOT).then(||offset.saturating_add(limit).to_string()),
+        "next_cursor":more.then(||offset.saturating_add(limit).to_string()),
         "retrieval_mode":"lexical","degraded":false,"candidate_window_exhausted":false})
         .to_string(),
     )

@@ -83,6 +83,26 @@ pub(super) async fn record(
     Ok(())
 }
 
+/// Under the Goal lock, carry an existing manual intent over an edit
+/// that leaves its authorized execution unchanged. Never adopt a stale
+/// receipt or alter the operator, timestamp, identity or permissions.
+pub(super) async fn preserve_manual_request(
+    db: &mut sqlx::PgConnection,
+    goals: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE public.goal_manual_runs r SET goal_revision=g.revision
+         FROM public.goals g
+         WHERE g.id=ANY($1) AND r.goal_id=g.id AND g.status='ACTIVE'
+           AND g.deleted_at IS NULL AND g.manual_run_requested_at=r.requested_at
+           AND r.goal_revision=g.revision-1",
+    )
+    .bind(goals)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 #[derive(FromRow)]
 struct Receipt {
     id: Uuid,
@@ -458,17 +478,16 @@ pub(crate) async fn serve_manual_runs(
 
 /// A failed discovery must not leave the queue asleep until its safety scan.
 fn scan_result<T>(
-    result: Result<Result<T, sqlx::Error>, tokio::time::error::Elapsed>,
+    result: Result<T, sqlx::Error>,
     stage: &'static str,
     tick: &mut crate::app::signals::Clock,
 ) -> Option<T> {
     match result {
-        Ok(Ok(value)) => return Some(value),
-        Ok(Err(error)) => {
+        Ok(value) => return Some(value),
+        Err(error) => {
             let code = error.as_database_error().and_then(|error| error.code());
             tracing::warn!(stage, sqlstate = code.as_deref().unwrap_or("unavailable"), "Goal scheduler awaits retry");
         }
-        Err(_) => tracing::warn!(stage, "Goal scheduler timed out"),
     }
     tick.retry();
     None
@@ -487,7 +506,7 @@ async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: Canc
         let Some(schedule) = (tokio::select! {
             biased;
             _ = shutdown.cancelled() => return,
-            result = tokio::time::timeout(Duration::from_secs(5), Schedule::load(&pool)) => {
+            result = Schedule::load(&pool) => {
                 scan_result(result, "discovery", &mut tick)
             }
         }) else {
@@ -498,7 +517,7 @@ async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: Canc
             tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => return,
-                result = tokio::time::timeout(Duration::from_secs(5), async {
+                result = async {
                     if schedule.repair {
                         calendar::recover_pause(&pool, None).await?;
                     }
@@ -506,7 +525,7 @@ async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: Canc
                         super::process::finish(&pool).await?;
                     }
                     Ok::<_, sqlx::Error>(())
-                }) => {
+                } => {
                     let _ = scan_result(result, "recovery", &mut tick);
                 }
             }
@@ -515,20 +534,23 @@ async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: Canc
             tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => return,
-                result = tokio::time::timeout(Duration::from_secs(5), terminal::advance(&pool, Some(&encryption), &mut terminal_cursor)) => {
+                result = terminal::advance(&pool, Some(&encryption), &mut terminal_cursor) => {
                     if scan_result(result, "terminal", &mut tick) == Some(true) {
                         tick.retry();
                     }
                 }
             }
         }
-        if schedule.reminders && !matches!(
-            tokio::time::timeout(Duration::from_secs(5), super::mcp::question::advance(&pool))
-                .await,
-            Ok(Ok(()))
-        ) {
-            tick.retry();
-            tracing::warn!("Goal referrer reminders await retry");
+        if schedule.reminders {
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                result = super::mcp::question::advance(&pool) => {
+                    if result.is_err() {
+                        tick.retry();
+                        tracing::warn!("Goal referrer reminders await retry");
+                    }
+                }
+            }
         }
         let candidates = if schedule.manual {
             candidates(&pool).await.unwrap_or_else(|_| {
@@ -542,20 +564,18 @@ async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: Canc
             let result = tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => return,
-                result = tokio::time::timeout(
-                    Duration::from_secs(5), attempt(&pool, &encryption, &receipt),
-                ) => result,
+                result = attempt(&pool, &encryption, &receipt) => result,
             };
             if matches!(
                 result,
-                Ok(Ok(Admission::Started(_)
+                Ok(Admission::Started(_)
                     | Admission::ProcessAdmitted(_)
                     | Admission::Failed
-                    | Admission::Obsolete))
+                    | Admission::Obsolete)
             ) {
                 continue;
             }
-            if matches!(result, Err(_) | Ok(Err(_))) {
+            if result.is_err() {
                 tracing::warn!(goal_id = %receipt.goal_id, "Goal manual admission awaits retry");
             }
             // Fairness during saturation or revoked authority. The ID check
@@ -571,7 +591,7 @@ async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: Canc
             tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => return,
-                result = tokio::time::timeout(Duration::from_secs(8), calendar::advance(&pool, &encryption, &mut agenda_cursor, &schedule)) => {
+                result = calendar::advance(&pool, &encryption, &mut agenda_cursor, &schedule) => {
                     let _ = scan_result(result, "calendar", &mut tick);
                 }
             }

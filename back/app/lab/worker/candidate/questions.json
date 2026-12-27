@@ -42,7 +42,6 @@
         "items": {
           "type": "string"
         },
-        "maxItems": 3,
         "title": "Clarification Questions",
         "type": "array"
       }

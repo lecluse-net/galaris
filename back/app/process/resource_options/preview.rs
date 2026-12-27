@@ -38,7 +38,7 @@ async fn read(
         thumbnail,
         agent_id,
     }) = input.map_err(|_| invalid())?;
-    if uri.chars().count() > 4096 || agent_id.is_some_and(|id| id <= 0) {
+    if agent_id.is_some_and(|id| id <= 0) {
         return Err(invalid());
     }
     let thumbnail = match thumbnail

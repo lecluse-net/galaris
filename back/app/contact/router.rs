@@ -141,7 +141,7 @@ impl PageQuery {
     fn parse(query: Result<Query<Self>, QueryRejection>) -> Result<Self, ApiError> {
         let Query(query) = query.map_err(|_| invalid_query())?;
         if query.agent_id <= 0
-            || !(1..=500).contains(&query.limit)
+            || query.limit < 1
             || query.offset < 0
         {
             return Err(invalid_query());
@@ -169,7 +169,7 @@ async fn list(
 ) -> Result<Json<directory::ContactPage>, ApiError> {
     let (mut db, global) = authorize_request(&state, &actor, &headers, Access::Read, true).await?;
     let query = PageQuery::parse(query)?;
-    if query.q.chars().count() > 500 || query.q.contains('\0') {
+    if query.q.contains('\0') {
         return Err(invalid_query());
     }
     require_agent(&mut db, &actor, query.agent_id, global).await?;

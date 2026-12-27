@@ -176,9 +176,6 @@ pub(super) async fn save(
     if let Some(name) = configuration.calendar["param_map"]["sync_interval_hours"].as_str() {
         bounds.push((name, 1, 8760));
     }
-    if let Some(name) = configuration.mail["param_map"]["poll_interval_minutes"].as_str() {
-        bounds.push((name, 1, 1440));
-    }
     let schema = &configuration.schema;
     let next = parameters::prepare_local_changes(
         schema, &globals, &before, params, delegated, &bounds, encryption,

@@ -1,4 +1,4 @@
-//! Bounded, redacted values for authorized human inspection only.
+//! Redacted values for authorized human inspection only.
 //! Never expose grant evidence, provider-controlled call IDs or raw checkpoints.
 use super::{ToolReceipt, Uuid, caps};
 use crate::app::connection::capabilities::{self, State};
@@ -14,40 +14,33 @@ static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)authorization|cookie|credential|password|passwd|secret|private[_ -]?key|api[_ -]?key|token(?:$|[^[:alnum:]])|bearer|session[_ -]?key").unwrap()
 });
 
-pub(crate) fn text(value: &str, limit: usize) -> String {
+pub(crate) fn text(value: &str) -> String {
     let Some(safe) = crate::core::editorial::redact_secrets(value) else {
         return "[redacted]".to_owned();
     };
     INLINE
         .replace_all(&safe, "${1}${2}[redacted]")
-        .chars()
-        .take(limit)
-        .collect()
+        .into_owned()
 }
 
-pub(crate) fn projected(value: &Value, depth: usize) -> Value {
-    if depth >= 4 {
-        return json!("…");
-    }
+pub(crate) fn projected(value: &Value) -> Value {
     match value {
         Value::Object(map) => Value::Object(
             map.iter()
-                .take(50)
                 .map(|(key, value)| {
                     let child = if SENSITIVE.is_match(key) {
                         json!("[redacted]")
                     } else {
-                        projected(value, depth + 1)
+                        projected(value)
                     };
-                    (text(key, 200), child)
+                    (text(key), child)
                 })
                 .collect(),
         ),
         Value::Array(values) => Value::Array(
             values
                 .iter()
-                .take(50)
-                .map(|v| projected(v, depth + 1))
+                .map(projected)
                 .collect(),
         ),
         Value::String(s) => {
@@ -56,9 +49,9 @@ pub(crate) fn projected(value: &Value, depth: usize) -> Value {
             if s.trim_start().starts_with(['{', '['])
                 && let Ok(nested) = serde_json::from_str::<Value>(s)
             {
-                return Value::String(text(&projected(&nested, depth + 1).to_string(), 4_000));
+                return Value::String(text(&projected(&nested).to_string()));
             }
-            Value::String(text(s, 4_000))
+            Value::String(text(s))
         }
         value => value.clone(),
     }
@@ -115,9 +108,9 @@ pub(crate) fn output(content: Value) -> Value {
         && text.trim_start().starts_with(['{', '['])
         && let Ok(value) = serde_json::from_str(text)
     {
-        return projected(&value, 0);
+        return projected(&value);
     }
-    projected(&content, 0)
+    projected(&content)
 }
 
 #[test]
@@ -130,6 +123,12 @@ fn inspection_preserves_tool_results_but_redacts_credentials_in_nested_and_encod
         "note": "token=hide-me Authorization: Bearer synthetic-placeholder",
         "raw": "-----BEGIN PRIVATE KEY-----"
     });
+    let long_key = "label".repeat(41);
+    let list =
+        json!([{"outer":{"inner":{(long_key.clone()):"x".repeat(4001),"password":"sensitive"}}}]);
+    let full = projected(&json!(vec![list; 51]));
+    assert_eq!(full[50][0]["outer"]["inner"][&long_key], "x".repeat(4001));
+    assert_eq!(full[50][0]["outer"]["inner"]["password"], "[redacted]");
     let inspected = output(json!(source.to_string()));
     assert_eq!(inspected["total_tokens"], 15);
     assert_eq!(inspected["values"][0]["label"], "alpha");

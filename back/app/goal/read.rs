@@ -236,7 +236,7 @@ pub(super) async fn page(
     let skip = query.skip.unwrap_or(0);
     let limit = query.limit.unwrap_or(50);
     if skip < 0
-        || !(1..=500).contains(&limit)
+        || limit < 1
         || query.category_id.is_some_and(|v| v < 1)
         || !matches!(query.sort_by.as_deref(), None | Some("agent" | "title"))
         || !matches!(

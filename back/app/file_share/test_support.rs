@@ -2,7 +2,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-pub(super) async fn user(pool: &PgPool, privileges: &[&str]) -> (i32, String) {
+pub(crate) async fn user(pool: &PgPool, privileges: &[&str]) -> (i32, String) {
     let name = format!("file-download-{}", Uuid::new_v4());
     let id: i32 = sqlx::query_scalar(
         "INSERT INTO public.users (email,hashed_password,is_active)
@@ -51,7 +51,7 @@ pub(super) async fn user(pool: &PgPool, privileges: &[&str]) -> (i32, String) {
     (id, token)
 }
 
-pub(super) async fn agent(pool: &PgPool, owner: i32) -> i32 {
+pub(crate) async fn agent(pool: &PgPool, owner: i32) -> i32 {
     let title: i32 = sqlx::query_scalar(
         "INSERT INTO public.titles (label,gender)
         VALUES ('Synthetic file download','X') RETURNING id",

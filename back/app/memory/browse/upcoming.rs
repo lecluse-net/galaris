@@ -32,8 +32,8 @@ struct Page {
 
 pub(crate) fn schema() -> Value {
     json!({"type":"object","properties":{
-        "limit":{"type":"integer","minimum":1,"maximum":500,"default":50},
-        "offset":{"type":"integer","minimum":0,"maximum":10000,"default":0}
+        "limit":{"type":"integer","minimum":1,"default":50},
+        "offset":{"type":"integer","minimum":0,"default":0}
     },"additionalProperties":false})
 }
 
@@ -97,9 +97,9 @@ pub(crate) async fn call(
         .map_err(|_| InferenceError::InvalidRequest("Invalid Memory page"))?;
     let limit = page.limit.unwrap_or(50);
     let offset = page.offset.unwrap_or(0);
-    if !(1..=500).contains(&limit) || offset > 10_000 {
+    if limit == 0 {
         return Ok(Value::String(
-            json!({"error":"Use limit 1..500 and offset 0..10000."}).to_string(),
+            json!({"error":"Use a positive limit."}).to_string(),
         ));
     }
     let now = Utc::now();
@@ -146,15 +146,16 @@ pub(crate) async fn call(
         .bind(json!([]))
         .fetch(db);
     let mut selected = BTreeMap::new();
+    let page_end = offset.saturating_add(limit);
     while let Some(row) = rows.try_next().await.map_err(storage)? {
         if let Some(at) = calendar_match::next_match(&row.temporal, start, end, zone) {
             selected.insert((at, row.id), row);
-            if selected.len() > offset + limit + 1 {
+            if selected.len() > page_end.saturating_add(1) {
                 selected.pop_last();
             }
         }
     }
-    let more = selected.len() > offset + limit;
+    let more = selected.len() > page_end;
     let items = selected
         .into_iter()
         .skip(offset)
@@ -172,5 +173,5 @@ pub(crate) async fn call(
            "retrieval_sources":[],"source_refs":row.refs,"conflicts":row.conflicts})
         })
         .collect::<Vec<_>>();
-    Ok(Value::String(json!({"items":items,"has_more":more,"next_offset":more.then_some(limit+offset),"calculated_at":start}).to_string()))
+    Ok(Value::String(json!({"items":items,"has_more":more,"next_offset":more.then_some(page_end),"calculated_at":start}).to_string()))
 }

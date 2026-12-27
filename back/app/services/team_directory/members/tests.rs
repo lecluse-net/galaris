@@ -2,14 +2,14 @@ use super::*;
 use uuid::Uuid;
 
 #[test]
-fn roster_arguments_and_bounded_pages_match_the_mcp_contract() {
+fn roster_respects_caller_pagination_with_long_unicode_members() {
     let schema = input_schema();
     assert_eq!(schema["required"], json!(["team_id"]));
     assert_eq!(schema["properties"]["team_id"]["minimum"], 1);
     assert_eq!(
         schema["properties"]["limit"],
         json!({
-            "type":"integer", "minimum":1, "maximum":500, "default":50,
+            "type":"integer", "minimum":1, "default":50,
         })
     );
     let defaults: TeamMembers = serde_json::from_value(json!({"team_id":1})).unwrap();
@@ -20,10 +20,8 @@ fn roster_arguments_and_bounded_pages_match_the_mcp_contract() {
         json!({"team_id":0}),
         json!({"team_id":-2}),
         json!({"team_id":1,"kind":"human"}),
-        json!({"team_id":1,"search":"🧭".repeat(201)}),
         json!({"team_id":1,"offset":-1}),
         json!({"team_id":1,"limit":0}),
-        json!({"team_id":1,"limit":501}),
     ] {
         assert!(
             serde_json::from_value::<TeamMembers>(rejected)
@@ -32,6 +30,12 @@ fn roster_arguments_and_bounded_pages_match_the_mcp_contract() {
         );
     }
 
+    serde_json::from_value::<TeamMembers>(
+        json!({"team_id":1,"limit":501,"search":"🧭".repeat(201)}),
+    )
+    .unwrap()
+    .validate()
+    .unwrap();
     let mut ids = Vec::new();
     let mut offset = 0;
     loop {
@@ -54,14 +58,14 @@ fn roster_arguments_and_bounded_pages_match_the_mcp_contract() {
             },
             members,
             offset,
-            500,
+            12,
         )
         .unwrap();
-        assert!(payload.chars().count() <= MAX_PAGE_CHARS);
+        assert!(payload.chars().count() > 4000);
         assert!(payload.len() > payload.chars().count());
         let page: Value = serde_json::from_str(&payload).unwrap();
         let items = page["items"].as_array().unwrap();
-        assert!(!items.is_empty());
+        assert_eq!(items.len(), 12);
         assert_eq!(page["count"], items.len());
         ids.extend(items.iter().map(|member| member["id"].as_i64().unwrap()));
         let Some(next) = page["next_offset"].as_i64() else {
@@ -95,7 +99,7 @@ async fn postgres_team_members_filters_current_members_and_excludes_private_acco
     let pool = crate::core::database::pool(&settings.database);
     let mut db = pool.begin().await?;
     let fixture = Uuid::new_v4().simple().to_string();
-    let team_name = format!("Équipe synthétique {fixture}");
+    let team_name = format!("Équipe synthétique {fixture} {}", "文".repeat(701));
     let team: i32 =
         sqlx::query_scalar("INSERT INTO public.agent_groups(name) VALUES($1) RETURNING id")
             .bind(&team_name)
@@ -213,6 +217,20 @@ async fn postgres_team_members_filters_current_members_and_excludes_private_acco
         page(&mut db, json!({"team_id":empty})).await?["items"],
         json!([])
     );
+
+    let first_name = "É".repeat(701);
+    let role = "文".repeat(301);
+    sqlx::query("UPDATE public.agents SET first_name=$2, job_title=$3 WHERE id=$1")
+        .bind(shared_id)
+        .bind(&first_name)
+        .bind(format!("{role} password=synthetic-secret end"))
+        .execute(&mut *db)
+        .await?;
+    let extended = page(&mut db, json!({"team_id":team,"kind":"agent"})).await?;
+    assert_eq!(extended["team"]["name"], team_name);
+    assert_eq!(extended["items"][0]["name"], format!("{first_name} Nom"));
+    assert_eq!(extended["items"][0]["job_title"], format!("{role} password=[redacted] end"));
+    assert!(!extended.to_string().contains("synthetic-secret"));
 
     sqlx::query("UPDATE public.users SET is_active=false WHERE id=$1")
         .bind(shared_id)

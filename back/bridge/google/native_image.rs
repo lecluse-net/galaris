@@ -28,11 +28,9 @@ pub(crate) fn prepare(mut base: Url, input: Input) -> Result<(Body, Option<Selec
             .pop();
     }
     let name = input.model.strip_prefix("models/").unwrap_or(&input.model);
-    if !name
-        .bytes()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
-        || matches!(name, "" | "." | "..")
-    {
+    // The full model identifier is one encoded URL segment. A separator in
+    // an alias must not change the endpoint, query or fragment.
+    if matches!(name, "" | "." | "..") {
         return Err(Error::InvalidInput);
     }
     let selected = input.preferred.and_then(|size| sizes::select(name, size));
@@ -60,6 +58,31 @@ pub(crate) fn prepare(mut base: Url, input: Input) -> Result<(Body, Option<Selec
         ),
         selected,
     ))
+}
+
+#[test]
+fn aliases_are_encoded_as_one_segment_of_the_selected_endpoint() {
+    let input = |name: &str| Input {
+        model: name.into(),
+        prompt: "Synthetic request".into(),
+        preferred: None,
+        sources: vec![],
+    };
+    let origin = Url::parse("https://api.example.invalid/site/v1beta/openai/").unwrap();
+    let (body, _) = prepare(origin.clone(), input("models/team/été 1?x=y#z")).unwrap();
+    let Body::Json(endpoint, _) = body else {
+        panic!("expected JSON")
+    };
+    assert_eq!(
+        endpoint.as_str(),
+        "https://api.example.invalid/site/v1beta/models/team%2F%C3%A9t%C3%A9%201%3Fx=y%23z:generateContent"
+    );
+    for bad in ["models/", "models/.", "models/.."] {
+        assert!(matches!(
+            prepare(origin.clone(), input(bad)),
+            Err(Error::InvalidInput)
+        ));
+    }
 }
 
 pub(crate) fn image_from_reply(reply: &Value) -> Result<(&str, Value), Error> {

@@ -28,22 +28,22 @@ const SYSTEM: &str = concat!(
 
 static SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     let percent = json!({"type":"number","minimum":0,"maximum":100});
-    let findings = json!({"type":"array","maxItems":8,"items":{"type":"string"}});
+    let findings = json!({"type":"array","items":{"type":"string"}});
     json!({
         "type":"object","title":"MechanismJudgeOutput",
         "required":["dimensions","confidence_percent","explanation"],
         "properties":{
-            "dimensions":{"type":"array","minItems":1,"maxItems":8,"items":{
+            "dimensions":{"type":"array","minItems":1,"items":{
                 "type":"object","required":["code","score_percent","assessment"],
                 "properties":{
-                    "code":{"type":"string","pattern":"^[a-z][a-z0-9_]{1,79}$"},
+                    "code":{"type":"string","minLength":1},
                     "score_percent":percent,
-                    "assessment":{"type":"string","minLength":1,"maxLength":1500}
+                    "assessment":{"type":"string","minLength":1}
                 }
             }},
             "strengths":findings,"weaknesses":findings,"critical_failures":findings,
             "confidence_percent":percent,
-            "explanation":{"type":"string","minLength":1,"maxLength":3000}
+            "explanation":{"type":"string","minLength":1}
         }
     })
 });
@@ -70,7 +70,7 @@ fn frozen_rubric(config: &Value) -> Result<Value, &'static str> {
             .as_u64()
             .filter(|w| *w <= 100)
             .ok_or(INVALID_RUBRIC)?;
-        if !codes.insert(code) || codes.len() > 8 {
+        if !codes.insert(code) {
             return Err(INVALID_RUBRIC);
         }
         weight += percent;
@@ -228,7 +228,6 @@ pub(super) async fn evaluate_judgment(state: &AppState, work: &RunClaim) -> Case
         let error = message
             .chars()
             .filter(|&ch| ch != '\0')
-            .take(4000)
             .collect::<String>();
         result.error = Some(error.clone());
         result.judge_output = Some(json!({"error":error}));

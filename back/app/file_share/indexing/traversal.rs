@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, types::Json};
 
 const PAGE_SIZE: usize = 500;
-const MAX_FRONTIER: usize = 4096;
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct FileTraversal {
@@ -329,13 +328,15 @@ impl FileTraversal {
         } else {
             frontier.remove(0);
         }
+        let mut queued: std::collections::BTreeSet<String> = frontier
+            .iter()
+            .filter_map(|f| f["uri"].as_str().map(str::to_owned))
+            .collect();
         for item in &page.entries {
             if item["is_collection"] == true {
                 if depth >= i64::from(self.max_depth) {
                     limit = Some("DepthLimit");
-                } else if frontier.len() >= MAX_FRONTIER {
-                    limit = Some("FrontierLimit");
-                } else if !frontier.iter().any(|f| f["uri"] == item["uri"]) {
+                } else if queued.insert(item["uri"].as_str().ok_or_else(invalid)?.to_owned()) {
                     frontier.push(json!({"uri":item["uri"], "cursor":null, "depth":depth+1}));
                 }
             }
@@ -356,7 +357,7 @@ fn page_offset(cursor: &Value, fingerprint: &str, size: usize) -> Result<usize, 
         .and_then(|s| s.split_once(':'))
         .ok_or_else(invalid)?;
     let offset = offset.parse::<usize>().map_err(|_| invalid())?;
-    if prior != fingerprint || offset >= size || offset == 0 || !offset.is_multiple_of(PAGE_SIZE) {
+    if prior != fingerprint || offset >= size || offset == 0 {
         return Err(invalid());
     }
     Ok(offset)
@@ -368,7 +369,10 @@ fn event_launch_cursor_cannot_skip_children_after_a_directory_change() {
     assert_eq!(page_offset(&cursor, "original", 501).unwrap(), 500);
     assert!(page_offset(&cursor, "replaced", 501).is_err());
     assert!(page_offset(&cursor, "original", 500).is_err());
-    assert!(page_offset(&json!("original:499"), "original", 501).is_err());
+    assert_eq!(
+        page_offset(&json!("original:499"), "original", 501).unwrap(),
+        499
+    );
 }
 
 fn directory(uri: &str) -> String {

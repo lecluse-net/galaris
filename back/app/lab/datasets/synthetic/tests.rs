@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 use crate::app::lab::{
     routes::tests::{reader, serve_inference},
     worker::tests::chunks,
@@ -42,7 +43,22 @@ async fn complete(
         .unwrap();
     }
     let category = if call == 0 { "ambiguity" } else { "nominal" };
-    chunks(&request, sample(category))
+    let mut result = sample(category);
+    if call == 4 {
+        let template = result["cases"][0].clone();
+        result["cases"] = Value::Array(
+            (1..=21)
+                .map(|i| {
+                    let mut item = template.clone();
+                    item["name"] = json!(format!("Observation {i}"));
+                    item["input_data"]["variable_value"]["final_result"] =
+                        json!(format!("Observation {i} complete."));
+                    item
+                })
+                .collect(),
+        );
+    }
+    chunks(&request, result)
 }
 
 fn sample(category: &str) -> Value {
@@ -110,7 +126,7 @@ async fn postgres_lab_synthetic_dataset_validates_before_publishing_reviewable_d
     let mut body = json!({"name":format!(" {name} "),"llm_id":model,"count":1,"categories":["nominal","nominal"],
                         "source_dataset_id":source,"source_revision":1});
     assert_eq!(generate(&viewer, &body).await.0, StatusCode::FORBIDDEN);
-    body["count"] = json!(21);
+    body["count"] = json!(0);
     assert_eq!(
         generate(&editor, &body).await.0,
         StatusCode::UNPROCESSABLE_ENTITY
@@ -177,6 +193,13 @@ async fn postgres_lab_synthetic_dataset_validates_before_publishing_reviewable_d
     assert_eq!(status, StatusCode::CREATED, "{response}");
     assert_eq!(response["dataset"]["parameters"], dataset["parameters"]);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
+    let mut large = fresh;
+    large["name"] = json!(format!("Many {}", Uuid::new_v4()));
+    large["count"] = json!(21);
+    let (status, response) = generate(&editor, &large).await;
+    assert_eq!(status, StatusCode::CREATED, "{response}");
+    assert_eq!(response["dataset"]["case_count"], 21);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 5);
     // The operation may lose its lease after validation but before the
     // durable result is saved. Neither drafts nor their parent may survive.
     let deferred_name = format!("Deferred {source}");

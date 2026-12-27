@@ -101,10 +101,7 @@ fn score(
         .as_array()
         .ok_or_else(ApiError::internal)?;
     let mut scores = BTreeMap::new();
-    if !(1..=20).contains(&input.dimensions.len())
-        || input.critical_failures.len() > 8
-        || !(1..=4000).contains(&input.explanation.chars().count())
-    {
+    if input.dimensions.is_empty() || input.explanation.is_empty() {
         return Err(invalid());
     }
     for item in &input.dimensions {
@@ -115,7 +112,7 @@ fn score(
                 .bytes()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
             || !(0.0..=100.0).contains(&item.score_percent)
-            || !(1..=1500).contains(&item.assessment.chars().count())
+            || item.assessment.is_empty()
         {
             return Err(invalid());
         }

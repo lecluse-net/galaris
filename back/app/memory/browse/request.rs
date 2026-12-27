@@ -119,22 +119,19 @@ pub(super) struct TemporalWindow {
 impl BrowseRequest {
     pub(super) fn validate(&self) -> bool {
         self.agent_id > 0
-            && (1..=500).contains(&self.limit)
+            && self.limit > 0
             && self.offset >= 0
-            && self.query.chars().count() <= 4_000
+            && !self.query.contains('\0')
             && self
                 .recall_query
                 .as_ref()
-                .is_none_or(|value| value.chars().count() <= 4_000)
+                .is_none_or(|value| !value.contains('\0'))
             && self
                 .keyword
                 .as_ref()
-                .is_none_or(|value| value.chars().count() <= 100)
+                .is_none_or(|value| !value.contains('\0'))
             && self.temporal.as_ref().is_none_or(|filter| {
-                filter
-                    .lookahead_hours
-                    .is_none_or(|hours| (0..=744).contains(&hours))
-                    && (!self.hybrid || filter.lookahead_hours == Some(0))
+                filter.lookahead_hours.is_none_or(|hours| hours >= 0)
             })
     }
 
@@ -165,10 +162,12 @@ impl TemporalFilter {
             None => now,
         };
         let hours = self.lookahead_hours.unwrap_or(default_hours);
-        if !(0..=744).contains(&hours) {
+        if hours < 0 {
             return Err(());
         }
-        let end = start.checked_add_signed(TimeDelta::hours(hours)).ok_or(())?;
+        let end = start
+            .checked_add_signed(TimeDelta::try_hours(hours).ok_or(())?)
+            .ok_or(())?;
         Ok(TemporalWindow {
             start,
             end,
@@ -290,12 +289,24 @@ mod tests {
         assert_eq!(window.start.to_rfc3339(), "2027-09-27T09:30:00+00:00");
         assert_eq!(window.end, window.start);
 
+        let wide: BrowseRequest = serde_json::from_value(json!({
+            "agent_id":1,"limit":501,"keyword":"x".repeat(101),"query":"q".repeat(4001),
+            "hybrid":true,"temporal":{"lookahead_hours":745}
+        }))
+        .unwrap();
+        assert!(wide.validate());
+        let window = wide.temporal_window(Utc::now(), 0).unwrap().unwrap();
+        assert_eq!((window.end - window.start).num_hours(), 745);
+        let impossible: BrowseRequest = serde_json::from_value(json!({
+            "agent_id":1,"temporal":{"lookahead_hours":i64::MAX}
+        }))
+        .unwrap();
+        assert!(impossible.temporal_window(Utc::now(), 0).is_err());
         for invalid in [
             json!({"agent_id": 0}),
-            json!({"agent_id": 1, "limit": 501}),
+            json!({"agent_id": 1, "limit": 0}),
             json!({"agent_id": 1, "offset": -1}),
-            json!({"agent_id": 1, "temporal": {"lookahead_hours": 745}}),
-            json!({"agent_id": 1, "hybrid": true, "temporal": {}}),
+            json!({"agent_id": 1, "temporal": {"lookahead_hours": -1}}),
         ] {
             let request: BrowseRequest = serde_json::from_value(invalid).unwrap();
             assert!(!request.validate());

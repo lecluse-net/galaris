@@ -44,9 +44,11 @@ fn french() -> String {
 
 pub(in crate::app::lab) async fn current(
     db: &mut PgConnection,
-    (work, revision, owner): (Uuid, i32, Option<i32>),
+    (work, _, owner): (Uuid, i32, Option<i32>),
 ) -> Result<bool, sqlx::Error> {
-    Ok(super::references::selected(db, work, owner, true).await? == Some((revision, true)))
+    Ok(super::references::selected(db, work, owner, true)
+        .await?
+        .is_some_and(|(_, registered)| registered))
 }
 
 fn coverage(payload: &Value, truncated: bool) -> Evidence {
@@ -70,10 +72,7 @@ fn coverage(payload: &Value, truncated: bool) -> Evidence {
         has_agent_configuration: payload["agent_configuration"].is_object(),
         has_final_result: matches!(work["status"].as_str(), Some("SUCCESS" | "ERROR"))
             || result.as_object().is_some_and(|o| !o.is_empty()),
-        truncated: truncated
-            || work_count >= 50
-            || llm_call_count >= 200
-            || process_run_count >= 100,
+        truncated,
     }
 }
 
@@ -185,7 +184,6 @@ async fn prepare(
     expected: Option<i32>,
 ) -> Result<Plan, ApiError> {
     if !matches!(input.language.as_str(), "fr" | "en" | "zh")
-        || input.user_context.chars().count() > 6000
         || input.user_context.contains('\0')
     {
         return Err(invalid());
@@ -243,15 +241,14 @@ async fn save(
     if owner.is_some() && owner != initial_owner {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Work access changed"));
     }
-    let (latest, registered) = super::references::selected(tx, id, owner, true)
+    let (_, registered) = super::references::selected(tx, id, owner, true)
         .await?
         .ok_or_else(|| missing(headers, false))?;
     if !registered {
         return Err(missing(headers, true));
     }
-    if latest != revision {
-        return Err(changed(headers));
-    }
+    // A diagnosis describes the captured revision and never overwrites the Work.
+    // Later edits do not invalidate that evidence or change its revision label.
     let diagnosis=sqlx::query_as::<_,Diagnosis>(
         "INSERT INTO public.lab_work_diagnoses(id,work_id,work_revision,language,prompt_version,model,
           verdict,confidence,content,evidence_coverage,duration,cost,created_by)

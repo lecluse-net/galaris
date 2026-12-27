@@ -82,7 +82,7 @@ pub(super) async fn get(
         offset,
         length,
     } = serde_json::from_value(Value::Object(args.clone())).map_err(|_| INVALID)?;
-    if !(1..=100_000).contains(&length) {
+    if length == 0 {
         return Err(INVALID);
     }
     let mut value:Value=sqlx::query_scalar("SELECT jsonb_build_object('operation_id',id,'agent_id',agent_id,'action',input->'action','error',error->'message','output',output,'status',status) FROM lab_operations WHERE id=$1 FOR SHARE")
@@ -139,7 +139,7 @@ pub(super) async fn campaign(
     let page = number("page", 1)?;
     let limit = number("page_size", 50)?;
     if page < 1
-        || !matches!(limit, 10 | 20 | 50 | 100 | 500)
+        || limit < 1
         || args
             .keys()
             .any(|k| !matches!(k.as_str(), "campaign_id" | "page" | "page_size"))
@@ -174,8 +174,18 @@ pub(super) async fn cancellation(
     use crate::app::services::deferred;
     let denied = InferenceError::Forbidden;
     let id: Uuid = serde_json::from_value(args["operation_id"].clone()).map_err(|_| denied)?;
-    let (owner,input,checkpoint,dispatch,status,settled):(i32,Value,Value,Value,String,bool)=sqlx::query_as(
-        "SELECT agent_id,input,checkpoint,dispatch,status,authorization_settled FROM public.lab_operations WHERE id=$1 FOR UPDATE")
+    let (owner, input, checkpoint, dispatch, status, settled, leased): (
+        i32,
+        Value,
+        Value,
+        Value,
+        String,
+        bool,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT agent_id,input,checkpoint,dispatch,status,authorization_settled,
+            lease_token IS NOT NULL AND COALESCE(lease_expires_at>clock_timestamp(),false)
+         FROM public.lab_operations WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(denied)?;
     let mechanism = input["mechanism"].as_str().ok_or(denied)?;
     let rights = super::super::privileges::read_privileges(mechanism).ok_or(denied)?;
@@ -210,6 +220,8 @@ pub(super) async fn cancellation(
     } else if let Some(message) = checkpoint["failure"].as_str().filter(|s| !s.is_empty()) {
         error = Some(json!({"code":"lab_operation_failed","message":message}));
         "error"
+    } else if leased && matches!(status.as_str(), "running" | "cancelling") {
+        "cancelling"
     } else if let Some(deadline) = checkpoint["deadline"].as_str()
         && deadline
             .parse::<chrono::DateTime<chrono::Utc>>()

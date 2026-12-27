@@ -134,18 +134,14 @@ async fn list(
                 } else {
                     &mut selection.agent_run_ids
                 };
-                let ids = ids.get_or_insert_with(Vec::new);
-                if ids.len() >= 50 {
-                    return Err(invalid_filters(&headers));
-                }
-                ids.push(id()?);
+                ids.get_or_insert_with(Vec::new).push(id()?);
             }
             "limit" => {
                 selection.limit = Some(
                     value
                         .parse()
                         .ok()
-                        .filter(|n| (1..=500).contains(n))
+                        .filter(|n| *n > 0)
                         .ok_or_else(|| invalid_filters(&headers))?,
                 )
             }
@@ -181,7 +177,7 @@ async fn history(
     let Query(query) = query.map_err(|_| invalid_filters(&headers))?;
     let page = query.page.unwrap_or(1);
     let size = query.page_size.unwrap_or(50);
-    if page < 1 || !(1..=500).contains(&size) {
+    if page < 1 || size < 1 {
         return Err(invalid_filters(&headers));
     }
     let filter = call_read::History {
@@ -217,7 +213,7 @@ async fn running(
     let (mut tx, owner) = scope(&state, &actor, &headers, ACCESS).await?;
     let Query(query) = query.map_err(|_| invalid_filters(&headers))?;
     let limit = query.limit.unwrap_or(10);
-    if !(1..=50).contains(&limit) {
+    if limit < 1 {
         return Err(invalid_filters(&headers));
     }
     let calls = call_read::running(

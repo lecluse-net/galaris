@@ -8,10 +8,9 @@ AND NOT EXISTS (
 )
 AND (
     (m.media_type='text/html' AND m.content_profile_version=1
-     AND m.content IS NOT NULL AND char_length(m.content) <= 100000)
+     AND m.content IS NOT NULL)
     OR (m.media_type='application/json' AND m.managed_source_kind='messenger_contact'
-        AND m.content IS NULL AND m.content_profile_version IS NULL
-        AND char_length(m.search_text) <= 100000)
+        AND m.content IS NULL AND m.content_profile_version IS NULL)
 )
 AND (
     (m.owner_agent_id IS NOT NULL AND EXISTS (
@@ -40,8 +39,6 @@ AND (
                               SELECT FROM public.goal_cycles c WHERE c.memory_item_id=m.id AND c.goal_id=g.id
                                 AND m.managed_source_ref='goal-cycle:'||c.id::text
                                 AND c.status::text=m.metadata->>'status'
-                                AND c.id IN (SELECT newer.id FROM public.goal_cycles newer
-                                    WHERE newer.goal_id=g.id ORDER BY newer.sequence DESC,newer.id DESC LIMIT 100)
                           ))
                       )
                 ))

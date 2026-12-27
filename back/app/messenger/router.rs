@@ -48,8 +48,7 @@ async fn test(
     let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid provider");
     let Query(query) = query.map_err(|_| invalid())?;
     if let Some(value) = &query.provider
-        && (value.len() > 64
-            || !value.starts_with(|c: char| c.is_ascii_lowercase())
+        && (!value.starts_with(|c: char| c.is_ascii_lowercase())
             || !value
                 .bytes()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'))
@@ -105,7 +104,7 @@ async fn users(
 ) -> Result<Json<Vec<directory::DirectoryUser>>, ApiError> {
     let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid directory search");
     let Query(search) = search.map_err(|_| invalid())?;
-    if search.agent_id <= 0 || search.query.chars().count() > 500 || search.query.contains('\0') {
+    if search.agent_id <= 0 || search.query.contains('\0') {
         return Err(invalid());
     }
     directory::search_agent_users(
@@ -168,10 +167,9 @@ async fn permissions(
     let Query(filters) = filters.map_err(|_| invalid())?;
     let limit = filters.limit.unwrap_or(50);
     if filters.agent_id.is_some_and(|id| id <= 0)
-        || filters.q.chars().count() > 500
         || filters.q.contains('\0')
         || filters.offset < 0
-        || !(1..=500).contains(&limit)
+        || limit <= 0
     {
         return Err(invalid());
     }

@@ -307,7 +307,7 @@ impl Decision {
             },
             output,
             purpose: PURPOSE.into(),
-            deadline_seconds: Some(120.0),
+            deadline_seconds: None,
         };
         if InferenceFacade::validate(&request).is_err() {
             return Ok(false);

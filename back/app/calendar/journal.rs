@@ -194,7 +194,7 @@ pub(super) struct Page {
 
 impl Page {
     fn checked(self) -> Result<Self, ApiError> {
-        if self.skip < 0 || !(1..=500).contains(&self.limit) {
+        if self.skip < 0 || self.limit < 1 {
             return Err(invalid("Invalid Calendar page"));
         }
         Ok(self)

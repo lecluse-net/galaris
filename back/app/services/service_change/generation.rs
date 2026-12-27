@@ -6,33 +6,33 @@ use super::*;
 
 pub(super) fn schema(operation: Operation) -> Value {
     let mut fields = json!({
-        "prompt":{"type":"string","minLength":1,"maxLength":10000},
+        "prompt":{"type":"string","minLength":1},
         "destination":{"type":"string","const":"file://"},
-        "duration":{"type":["integer","null"],"minimum":1,"maximum":600,"default":null},
-        "invocation_key":{"type":["string","null"],"minLength":1,"maxLength":255,"default":null}
+        "duration":{"type":["integer","null"],"minimum":1,"default":null},
+        "invocation_key":{"type":["string","null"],"minLength":1,"default":null}
     });
     match operation {
         Operation::SoundGenerate => fields["loop"] = json!({"type":"boolean","default":false}),
         Operation::MusicGenerate => {
             fields["instrumental"] = json!({"type":"boolean","default":false});
-            fields["lyrics"] = json!({"type":["string","null"],"maxLength":5000,"default":null});
-            fields["title"] = json!({"type":"string","maxLength":100,"default":""});
-            fields["style"] = json!({"type":"string","maxLength":1000,"default":""});
-            let line = json!({"type":"string","minLength":1,"maxLength":200});
-            let styles = json!({"type":"array","maxItems":16,"items":line});
+            fields["lyrics"] = json!({"type":["string","null"],"default":null});
+            fields["title"] = json!({"type":"string","default":""});
+            fields["style"] = json!({"type":"string","default":""});
+            let line = json!({"type":"string","minLength":1});
+            let styles = json!({"type":"array","items":line});
             let section = json!({
                 "type":"object","additionalProperties":false,"required":["name","duration_ms"],
                 "properties":{
-                    "name":{"type":"string","minLength":1,"maxLength":100},
-                    "duration_ms":{"type":"integer","minimum":3000,"maximum":120000},
-                    "lyrics":{"type":"array","maxItems":30,"items":line},
+                    "name":{"type":"string","minLength":1},
+                    "duration_ms":{"type":"integer","minimum":1},
+                    "lyrics":{"type":"array","items":line},
                     "styles":styles,"avoid_styles":styles
                 }
             });
             fields["composition"] = json!({
                 "type":["object","null"],"default":null,"required":["sections"],"additionalProperties":false,
                 "properties":{
-                    "sections":{"type":"array","minItems":1,"maxItems":30,"items":section},
+                    "sections":{"type":"array","minItems":1,"items":section},
                     "styles":styles,"avoid_styles":styles
                 }
             });
@@ -58,9 +58,7 @@ pub(super) fn decode(
     let invocation = match fields.remove("invocation_key") {
         None | Some(Value::Null) => None,
         Some(Value::String(key))
-            if key.trim() == key
-                && !key.chars().any(char::is_control)
-                && (1..=255).contains(&key.chars().count()) =>
+            if !key.trim().is_empty() && !key.contains('\0') =>
         {
             Some(key)
         }
@@ -96,7 +94,6 @@ pub(super) fn preview(name: &str, args: &Value) -> String {
     format!("{name} → file:// · {fields}")
         .chars()
         .filter(|c| !c.is_control())
-        .take(500)
         .collect()
 }
 
@@ -131,7 +128,7 @@ mod tests {
             let mut args = options;
             args["prompt"] = json!("Synthetic storm");
             args["destination"] = json!("file://");
-            args["invocation_key"] = json!("private-retry-key");
+            args["invocation_key"] = json!(format!("private-retry-key\n{}", "x".repeat(350)));
             let change = request(operation, args.clone()).unwrap();
             assert_eq!(change.op.tool().name, name);
             let declared = caps::for_configuration("multimedia", false)
@@ -145,7 +142,7 @@ mod tests {
             let (spec, key) = change.generation().unwrap();
             assert_eq!(spec.operation, operation);
             assert_eq!(spec.model, "configured");
-            assert_eq!(key.as_deref(), Some("private-retry-key"));
+            assert_eq!(key.as_deref(), args["invocation_key"].as_str());
             assert!(!change.preview().contains("private-retry-key"));
             assert!(change.for_work(uuid::Uuid::new_v4()).generation().is_err());
             for (field, value) in [
@@ -175,7 +172,7 @@ mod tests {
             request(
                 MusicGenerate,
                 json!({"prompt":"storm","destination":"file://","composition":{
-            "sections":[{"name":"bad[title]","duration_ms":3000}]}})
+            "sections":[{"name":"part[title]","duration_ms":0}]}})
             )
             .is_err()
         );

@@ -9,7 +9,6 @@ use uuid::Uuid;
 use super::access::authorize_agent;
 use crate::core::{
     http::{ApiError, AppState},
-    params::crypto::Encryption,
     user::Actor,
 };
 
@@ -110,7 +109,7 @@ async fn launch(
     let mut tx = state.pool.begin().await?;
     actor.lock_identity(&mut tx, &headers).await?;
     authorize_agent(&mut tx, &actor, None, &["MEMORY_ADMIN"], false).await?;
-    let counts = reconcile(&mut tx, actor.user.id, state.encryption.as_deref()).await?;
+    let counts = reconcile(&mut tx, actor.user.id).await?;
     tx.commit().await?;
     Ok(Json(counts))
 }
@@ -118,19 +117,17 @@ async fn launch(
 async fn reconcile(
     tx: &mut Transaction<'_, Postgres>,
     user: i32,
-    encryption: Option<&Encryption>,
 ) -> Result<Counts, sqlx::Error> {
-    scoped(tx, Some(user), encryption, None, true).await
+    scoped(tx, Some(user), None, true).await
 }
 
 pub(super) async fn rebuild(
     pool: &sqlx::PgPool,
-    encryption: Option<&Encryption>,
     item: Option<Uuid>,
     suggestions: bool,
 ) -> Result<Value, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let counts = scoped(&mut tx, None, encryption, item, suggestions).await?;
+    let counts = scoped(&mut tx, None, item, suggestions).await?;
     tx.commit().await?;
     Ok(serde_json::json!(counts))
 }
@@ -156,7 +153,6 @@ pub(super) async fn process(db: &mut PgConnection, item: Uuid) -> Result<(), sql
 async fn scoped(
     tx: &mut Transaction<'_, Postgres>,
     user: Option<i32>,
-    encryption: Option<&Encryption>,
     item: Option<Uuid>,
     with_suggestions: bool,
 ) -> Result<Counts, sqlx::Error> {
@@ -180,7 +176,7 @@ async fn scoped(
     .fetch_one(&mut **tx)
     .await?;
     let suggestions = if with_suggestions {
-        topic_maintenance::suggestions(tx, encryption).await?
+        topic_maintenance::suggestions(tx).await?
     } else {
         None
     };

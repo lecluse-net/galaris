@@ -2,8 +2,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use uuid::Uuid;
 
-const MAX_PRESENTATIONS: usize = 4;
-
 #[derive(Deserialize, Serialize, PartialEq)]
 pub(crate) struct Presentation {
     id: Uuid,
@@ -34,21 +32,7 @@ enum Cell {
 
 impl Table {
     fn is_valid(&self) -> bool {
-        fn valid_label(label: &str) -> bool {
-            (1..=200).contains(&label.chars().count())
-        }
-        valid_label(&self.title)
-            && (1..=16).contains(&self.columns.len())
-            && self.columns.iter().all(|label| valid_label(label))
-            && self.rows.len() <= 100
-            && self.rows.iter().all(|row| {
-                row.len() == self.columns.len()
-                    && row.iter().all(|cell| match cell {
-                        Cell::Text(text) => text.chars().count() <= 1000,
-                        _ => true,
-                    })
-            })
-            && serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= 64_000)
+        !self.columns.is_empty() && self.rows.iter().all(|row| row.len() == self.columns.len())
     }
 }
 
@@ -58,16 +42,9 @@ pub(super) fn project(value: &str) -> Vec<Presentation> {
     };
     entries
         .into_iter()
-        .take(MAX_PRESENTATIONS)
-        .map(|entry| {
+        .filter_map(|entry| {
             let mut item: Presentation = serde_json::from_value(entry).ok()?;
-            if item.source.chars().count() > 200
-                || item.tool_name.chars().count() > 255
-                || item
-                    .resource_uri
-                    .as_ref()
-                    .is_some_and(|uri| uri.chars().count() > 1000)
-                || !item.table.is_valid()
+            if !item.table.is_valid()
             {
                 return None;
             }
@@ -76,8 +53,7 @@ pub(super) fn project(value: &str) -> Vec<Presentation> {
             });
             Some(item)
         })
-        .collect::<Option<_>>()
-        .unwrap_or_default()
+        .collect()
 }
 
 pub(crate) fn table(value: Value) -> Option<Value> {

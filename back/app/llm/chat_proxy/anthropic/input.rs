@@ -27,6 +27,27 @@ fn text(value: &Value) -> Result<String, ApiError> {
         .collect()
 }
 
+fn media_block(block: &Value, estimate: &mut u64) -> Result<Value, ApiError> {
+    let source = &block["source"];
+    if source["type"] != "base64" {
+        return Err(malformed());
+    }
+    let mime = source["media_type"].as_str().ok_or_else(malformed)?;
+    let data = source["data"].as_str().ok_or_else(malformed)?;
+    let url = format!("data:{mime};base64,{data}");
+    match (block["type"].as_str(), mime) {
+        (Some("document"), "application/pdf" | "text/plain") => {
+            *estimate += 4096;
+            Ok(json!({"type":"file","file":{"file_data":url}}))
+        }
+        (Some("image"), "image/png" | "image/jpeg" | "image/gif" | "image/webp") => {
+            *estimate += 300;
+            Ok(json!({"type":"image_url","image_url":{"url":url}}))
+        }
+        _ => Err(malformed()),
+    }
+}
+
 fn tokens(value: &str) -> u64 {
     value
         .chars()
@@ -47,7 +68,6 @@ pub(in crate::app::llm) fn translate(body: Map<String, Value>) -> Result<(Value,
     let model = source["model"].as_str().unwrap_or_default().to_owned();
     let mut messages = Vec::new();
     let mut estimate = 3;
-    let mut inline_media = Vec::new();
     if !source["system"].is_null() {
         let instructions = text(&source["system"])?;
         if !instructions.is_empty() {
@@ -55,33 +75,23 @@ pub(in crate::app::llm) fn translate(body: Map<String, Value>) -> Result<(Value,
         }
     }
     let input = source["messages"].as_array().ok_or_else(malformed)?;
-    for (index, message) in input.iter().enumerate() {
+    for message in input {
         let role = message["role"]
             .as_str()
             .filter(|v| matches!(*v, "user" | "assistant"))
             .ok_or_else(malformed)?;
         let mut content = String::new();
+        let mut parts = Vec::new();
         let mut calls = Vec::new();
         let mut answered = false;
         for block in blocks(&message["content"])? {
             match block["type"].as_str() {
                 Some("text") => content.push_str(block["text"].as_str().ok_or_else(malformed)?),
-                Some("image" | "document")
-                    if role == "user"
-                        && index + 1 == input.len()
-                        && block["source"]["type"] == "base64" =>
-                {
-                    let mime = block["source"]["media_type"]
-                        .as_str()
-                        .ok_or_else(malformed)?;
-                    let pdf = match (block["type"].as_str(), mime) {
-                        (Some("document"), "application/pdf") => true,
-                        (Some("image"), "image/png" | "image/jpeg") => false,
-                        _ => return Err(malformed()),
-                    };
-                    let data = block["source"]["data"].as_str().ok_or_else(malformed)?;
-                    inline_media.push((content.len(), format!("data:{mime};base64,{data}"), pdf));
-                    estimate += if pdf { 4096 } else { 300 };
+                Some("image" | "document") if role == "user" => {
+                    if !content.is_empty() {
+                        parts.push(json!({"type":"text","text":std::mem::take(&mut content)}));
+                    }
+                    parts.push(media_block(&block, &mut estimate)?);
                 }
                 Some("tool_use") if role == "assistant" && block["input"].is_object() => {
                     let name = block["name"].as_str().ok_or_else(malformed)?;
@@ -90,10 +100,24 @@ pub(in crate::app::llm) fn translate(body: Map<String, Value>) -> Result<(Value,
                     calls.push(json!({"type":"function","id":block["id"],"function":{"name":name,"arguments":arguments}}));
                 }
                 Some("tool_result") if role == "user" => {
-                    let mut value = text(&block["content"])?;
-                    if block["is_error"] == true && !value.is_empty() {
-                        value.insert_str(0, "[tool_error] ");
+                    let mut value = Vec::new();
+                    if block["is_error"] == true {
+                        value.push(json!({"type":"text","text":"[tool_error] "}));
                     }
+                    for part in blocks(&block["content"])? {
+                        match part["type"].as_str() {
+                            Some("text") if part["text"].is_string() => {
+                                value.push(json!({"type":"text", "text":part["text"]}))
+                            }
+                            Some("image") => value.push(media_block(&part, &mut estimate)?),
+                            _ => return Err(malformed()),
+                        }
+                    }
+                    let value = if value.iter().all(|v| v["type"] == "text") {
+                        Value::String(text(&Value::Array(value))?)
+                    } else {
+                        Value::Array(value)
+                    };
                     messages.push(
                         json!({"role":"tool","tool_call_id":block["tool_use_id"],"content":value}),
                     );
@@ -103,37 +127,19 @@ pub(in crate::app::llm) fn translate(body: Map<String, Value>) -> Result<(Value,
                 _ => return Err(malformed()),
             }
         }
-        if !answered || !content.is_empty() {
+        if !answered || !content.is_empty() || !parts.is_empty() {
+            let content = if parts.is_empty() {
+                Value::String(content)
+            } else {
+                parts.push(json!({"type":"text","text":content}));
+                Value::Array(parts)
+            };
             let mut item = json!({"role":role,"content":content});
             if !calls.is_empty() {
                 item["tool_calls"] = Value::Array(calls);
             }
             messages.push(item);
         }
-    }
-    if !inline_media.is_empty() {
-        let last = messages.last_mut().ok_or_else(malformed)?;
-        if last["role"] != "user" {
-            return Err(malformed());
-        }
-        let text = last["content"].as_str().ok_or_else(malformed)?;
-        let mut parts = Vec::new();
-        let mut start = 0;
-        for (offset, url, pdf) in inline_media {
-            let before = text.get(start..offset).ok_or_else(malformed)?;
-            start = offset;
-            if !before.is_empty() {
-                parts.push(json!({"type":"text","text":before}));
-            }
-            let part = if pdf {
-                json!({"type":"file","file":{"filename":"attachment.pdf","file_data":url}})
-            } else {
-                json!({"type":"image_url","image_url":{"url":url}})
-            };
-            parts.push(part);
-        }
-        parts.push(json!({"type":"text","text":&text[start..]}));
-        last["content"] = Value::Array(parts);
     }
     for message in &messages {
         estimate += 4 + match &message["content"] {
@@ -146,8 +152,8 @@ pub(in crate::app::llm) fn translate(body: Map<String, Value>) -> Result<(Value,
             _ => 0,
         };
     }
-    let mut raw = json!({"model":model,"messages":messages,"max_tokens":source.get("max_tokens").cloned().unwrap_or(json!(4096))});
-    for key in ["temperature", "top_p", "stream"] {
+    let mut raw = json!({"model":model,"messages":messages});
+    for key in ["temperature", "top_p", "stream", "max_tokens"] {
         if !source[key].is_null() {
             raw[key] = source[key].clone();
         }
@@ -179,7 +185,6 @@ pub(in crate::app::llm) fn translate(body: Map<String, Value>) -> Result<(Value,
             raw["parallel_tool_calls"] = json!(!disabled);
         }
     }
-    client_tools::parse(&raw).map_err(admission_error)?;
     Ok((
         raw,
         Protocol {

@@ -2,34 +2,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::json;
+use futures_util::TryStreamExt;
 use sqlx::{Acquire, Postgres, Transaction};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::Suggestion;
-use crate::{app::llm::configured_embeddings, core::params::crypto::Encryption};
+use crate::app::llm::configured_embeddings;
 
-const MAX_CHUNKS: i64 = 10_000;
-const PER_KIND: usize = 100;
 type Chunk = (Uuid, Option<i32>, Vec<u8>);
 type Memberships = BTreeMap<Uuid, BTreeSet<Uuid>>;
 type Vector = Vec<f64>;
 
 pub(super) async fn suggestions(
     tx: &mut Transaction<'_, Postgres>,
-    encryption: Option<&Encryption>,
 ) -> Result<Option<Vec<Suggestion>>, sqlx::Error> {
     let mut lookup = tx.begin().await?;
-    let key = match configured_embeddings::current(&mut lookup).await {
+    let key = match configured_embeddings::current_key(&mut lookup).await {
         Ok(model) => {
             lookup.commit().await?;
-            let Some(model) = model else { return Ok(None) };
-            // Python initializes encryption for non-empty provider keys.
-            // Keep existing suggestions if that service is unavailable.
-            if encryption.is_none() && model.has_api_key() {
-                return Ok(None);
-            }
-            model.key()
+            // No provider call or credential is needed to compare indexed vectors.
+            let Some(key) = model else { return Ok(None) };
+            key
         }
         Err(_) => {
             lookup.rollback().await?;
@@ -40,7 +34,7 @@ pub(super) async fn suggestions(
     // second full index queued behind a still-running CPU task.
     static WORKER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let permit = WORKER.lock().await;
-    let rows = sqlx::query_as::<_, Chunk>(
+    let mut rows = sqlx::query_as::<_, Chunk>(
         "SELECT m.id,m.owner_agent_id,public.vector_send(c.embedding)
          FROM public.memory_items m JOIN public.memory_embedding_chunks c ON c.item_id=m.id
          WHERE m.deleted_at IS NULL AND c.model_key=$1
@@ -48,17 +42,25 @@ pub(super) async fn suggestions(
            AND ((m.source_managed AND m.managed_source_kind='topic'
                  AND m.owner_agent_id IS NULL AND m.owner_user_id IS NULL)
              OR (NOT m.source_managed AND m.node_kind='memory' AND m.owner_agent_id IS NOT NULL))
-         ORDER BY m.id,c.chunk_index LIMIT $2",
+         ORDER BY m.id,c.chunk_index",
     )
     .bind(&key)
-    .bind(MAX_CHUNKS)
-    .fetch_all(&mut **tx)
-    .await?;
-    if !rows.iter().any(|row| row.1.is_none()) {
+    .fetch(&mut **tx);
+    let mut index = Index::default();
+    while let Some(row) = rows.try_next().await? {
+        index.push(row);
+    }
+    drop(rows);
+    index.finish_item();
+    if index.topics.is_empty() {
         return Ok(None);
     }
-    let mut ids: Vec<_> = rows.iter().map(|row| row.0).collect();
-    ids.dedup();
+    let ids: Vec<_> = index
+        .topics
+        .keys()
+        .chain(index.memories.keys())
+        .copied()
+        .collect();
     let mut links = Memberships::new();
     for (topic, memory) in sqlx::query_as::<_, (Uuid, Uuid)>(
         "SELECT source_item_id,target_item_id FROM public.memory_links
@@ -75,7 +77,7 @@ pub(super) async fn suggestions(
     let _guard = cancel.clone().drop_guard();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        compute(rows, links, &key, &cancel)
+        compute(index, links, &key, &cancel)
     })
     .await
     .map_err(|error| sqlx::Error::Protocol(error.to_string()))
@@ -92,33 +94,77 @@ fn normalized(mut vector: Vector) -> Option<Vector> {
     Some(vector)
 }
 
-fn mean(chunks: &[Chunk]) -> Option<Vector> {
-    let mut sum = Vector::new();
-    let mut count = 0;
-    for (_, _, bytes) in chunks {
+// The cursor is ordered by item and chunk. Keep only the running sum of
+// the current item, then one normalized vector per item, independent of the
+// number of passages in each document.
+#[derive(Default)]
+struct Index {
+    topics: BTreeMap<Uuid, Vector>,
+    memories: BTreeMap<Uuid, (i32, Vector)>,
+    current: Option<(Uuid, Option<i32>)>,
+    sum: Vector,
+    count: f64,
+}
+
+impl Index {
+    fn push(&mut self, (id, owner, bytes): Chunk) {
+        if self.current != Some((id, owner)) {
+            self.finish_item();
+            self.current = Some((id, owner));
+        }
         // pgvector vector_send has a 4-byte header and network-order float32s.
-        let values = bytes[4..].chunks_exact(4).map(|part| {
+        let Some(values) = bytes.get(4..) else { return };
+        let values = values.chunks_exact(4).map(|part| {
             f64::from(f32::from_be_bytes(
                 part.try_into().expect("four-byte chunk"),
             ))
         });
         let Some(vector) = normalized(values.collect()) else {
-            continue;
+            return;
         };
-        if sum.is_empty() {
-            sum.resize(vector.len(), 0.0);
+        if self.sum.is_empty() {
+            self.sum.resize(vector.len(), 0.0);
         }
-        if vector.len() == sum.len() {
-            for (value, delta) in sum.iter_mut().zip(vector) {
+        if vector.len() == self.sum.len() {
+            for (value, delta) in self.sum.iter_mut().zip(vector) {
                 *value += delta;
             }
-            count += 1;
+            self.count += 1.0;
         }
     }
-    for value in &mut sum {
-        *value /= f64::from(count);
+
+    fn finish_item(&mut self) {
+        let Some((id, owner)) = self.current.take() else {
+            return;
+        };
+        if self.count == 0.0 {
+            return;
+        }
+        let mut sum = std::mem::take(&mut self.sum);
+        for value in &mut sum {
+            *value /= self.count;
+        }
+        self.count = 0.0;
+        let Some(vector) = normalized(sum) else {
+            return;
+        };
+        if let Some(owner) = owner {
+            self.memories.insert(id, (owner, vector));
+        } else {
+            self.topics.insert(id, vector);
+        }
     }
-    normalized(sum)
+}
+
+impl FromIterator<Chunk> for Index {
+    fn from_iter<T: IntoIterator<Item = Chunk>>(items: T) -> Self {
+        let mut index = Self::default();
+        for row in items {
+            index.push(row);
+        }
+        index.finish_item();
+        index
+    }
 }
 
 fn similarity(a: &[f64], b: &[f64]) -> f64 {
@@ -132,43 +178,31 @@ fn similarity(a: &[f64], b: &[f64]) -> f64 {
         .clamp(-1.0, 1.0)
 }
 
-// Keep the best 100 while scanning pairs, without allocating every candidate.
 type Rank = (f64, Uuid, Uuid, Uuid);
 #[derive(Default)]
-struct Best(Vec<(Rank, Suggestion)>);
+struct Ranked(Vec<(Rank, Suggestion)>);
 
-impl Best {
+impl Ranked {
     fn offer(&mut self, rank: Rank, make: impl FnOnce() -> Suggestion) {
-        if self.0.len() == PER_KIND && rank >= self.0[PER_KIND - 1].0 {
-            return;
-        }
-        let position = self.0.partition_point(|(key, _)| *key < rank);
-        self.0.insert(position, (rank, make()));
-        self.0.truncate(PER_KIND);
+        self.0.push((rank, make()));
+    }
+
+    fn ordered(mut self) -> impl Iterator<Item = Suggestion> {
+        self.0
+            .sort_by(|a, b| a.0.partial_cmp(&b.0).expect("finite scores"));
+        self.0.into_iter().map(|(_, item)| item)
     }
 }
 
 fn compute(
-    rows: Vec<Chunk>,
+    index: Index,
     links: Memberships,
     key: &str,
     cancel: &CancellationToken,
 ) -> Option<Vec<Suggestion>> {
-    let mut topics = BTreeMap::new();
-    let mut memories = BTreeMap::new();
-    for chunks in rows.chunk_by(|a, b| a.0 == b.0) {
-        if cancel.is_cancelled() {
-            return None;
-        }
-        let Some(vector) = mean(chunks) else { continue };
-        let (id, owner, _) = &chunks[0];
-        if let Some(owner) = owner {
-            memories.insert(*id, (*owner, vector));
-        } else {
-            topics.insert(*id, vector);
-        }
-    }
-    drop(rows);
+    let Index {
+        topics, memories, ..
+    } = index;
     if topics.is_empty() {
         return None;
     }
@@ -183,10 +217,10 @@ fn compute(
                 "suggestion_kind":kind,"model_key":key,"similarity":(score * 1e8).round_ties_even() / 1e8}),
         }
     };
-    let mut orphans = Best::default();
-    let mut anomalies = Best::default();
-    let mut merges = Best::default();
-    let mut splits = Best::default();
+    let mut orphans = Ranked::default();
+    let mut anomalies = Ranked::default();
+    let mut merges = Ranked::default();
+    let mut splits = Ranked::default();
     let mut attached = BTreeSet::new();
     for (&topic, vector) in &topics {
         if cancel.is_cancelled() {
@@ -305,7 +339,7 @@ fn compute(
     Some(
         [orphans, anomalies, merges, splits]
             .into_iter()
-            .flat_map(|best| best.0.into_iter().map(|(_, item)| item))
+            .flat_map(Ranked::ordered)
             .collect(),
     )
 }

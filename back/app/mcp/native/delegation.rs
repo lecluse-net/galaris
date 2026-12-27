@@ -8,7 +8,7 @@ pub(super) fn message_schema() -> Value {
     "required":["user","message","wait_for_reply"],
     "properties":{
         "user":{"type":"string","pattern":"^agent:[0-9]{1,10}$"},
-        "message":{"type":"string","minLength":1,"maxLength":100000},
+        "message":{"type":"string","minLength":1},
         "service_code":{"type":"string","enum":["chat"]},
         "channel":{"type":"string","enum":["internal"]},
         "wait_for_reply":{"type":"boolean","enum":[true]}

@@ -127,7 +127,7 @@ fn default_limit() -> i64 {
 }
 impl Page {
     fn checked(self) -> Result<read::Page, ApiError> {
-        if self.skip < 0 || !(1..=read::MAX_LIMIT).contains(&self.limit) {
+        if self.skip < 0 || self.limit < 1 {
             return Err(invalid("Invalid connection page"));
         }
         Ok(read::Page {

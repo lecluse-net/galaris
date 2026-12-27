@@ -23,6 +23,29 @@ Proceed independently only with implementation details and targeted verification
 necessary to deliver the approved behavior. Preserve existing permissions and
 data protections.
 
+## Best effort and limits across all modules
+
+**Let legitimate processing continue. Only the user may authorize a new
+setting, quota, timeout or other discretionary limit.** Keep existing explicit
+settings effective as configured. Never add a setting, even an optional one,
+to replace an unauthorized restriction. This includes token budgets and run
+durations. Ask the user first.
+
+- A hard rejection must follow from a concrete constraint on this operation.
+  Identify the actual downstream protocol, tool or storage requirement and
+  match its units and scope. A required database value such as `NOT NULL`
+  can justify an early, clear error. A customary 2 MiB default, a convention,
+  a guess about cost or an implementation shortcut cannot justify a ceiling.
+- Retain a technical guard only where the failure it prevents is established,
+  such as a crash, an uncontrolled hang or a non-terminating cycle. Explain
+  the mechanism. If processing can continue by streaming, paging or splitting
+  work, preserve the complete result and the caller's intended effect.
+- Remove arbitrary refusals, truncations and deadlines at their source.
+  Check callers and downstream layers for the same restriction. Preserve
+  genuine failures, access and data protections, required approvals, ownership,
+  cancellation, recovery and protection against duplicate effects.
+  Exercise legitimate cases beyond retired thresholds and actual refusals.
+
 ## Scope and instructions
 
 - Record every user instruction as it is given. Keep shared rules in this guide,

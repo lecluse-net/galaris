@@ -18,8 +18,6 @@ use super::{
 pub(crate) use crate::app::services::native_capabilities::DocumentationFileNavigation as Tool;
 
 const DEFAULT_PAGE: usize = 100;
-const MAX_PAGE: usize = 500;
-const MAX_CURSOR_BYTES: usize = 16 * 1024;
 const COLLECTION_CAPABILITIES: [&str; 2] = ["info", "list"];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,12 +119,11 @@ pub(super) fn parse_arguments(
         Tool::List => {
             let args: ListArgs =
                 serde_json::from_value(value).map_err(|_| Error::InvalidArguments)?;
-            if args.cursor.len() > MAX_CURSOR_BYTES {
-                return Err(Error::InvalidCursor);
-            }
             let limit = natural_saturated(&args.max_entries)
                 .map_err(|_| Error::InvalidArguments)?
-                .clamp(1, MAX_PAGE);
+                .max(1)
+                // SQL-backed providers fetch one extra record to compute the cursor.
+                .min((i64::MAX - 1) as usize);
             (
                 args.uri,
                 Operation::List {

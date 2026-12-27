@@ -222,7 +222,7 @@ async fn user_options(
 ) -> Result<Json<Vec<UserOption>>, ApiError> {
     require_any(&state.pool, &actor, &headers, &[MANAGE_ASSIGNMENT]).await?;
     let Query(search) = query.map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid user search"))?;
-    if !(1..=200).contains(&search.q.chars().count()) || search.q.contains('\0') {
+    if search.q.is_empty() || search.q.contains('\0') {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid user search",
@@ -270,7 +270,7 @@ async fn list_all(
     )
     .await?;
     let Query(page) = query.map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid assignments page"))?;
-    if page.skip < 0 || !(1..=500).contains(&page.limit) {
+    if page.skip < 0 || page.limit < 1 {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid assignments page",

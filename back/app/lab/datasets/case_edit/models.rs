@@ -37,9 +37,6 @@ pub(super) fn normalize(mechanism: &str, output: &mut Value) -> Result<(), ApiEr
         "outcome_reflection" => &[("lessons", "ExperienceLesson")],
         "memory_extraction" => {
             let operations = output["operations"].as_array_mut().ok_or_else(invalid)?;
-            if operations.len() > 12 {
-                return Err(invalid());
-            }
             for operation in operations {
                 let model = match operation["action"].as_str() {
                     Some("LINK") => "MemoryLinkOperation",

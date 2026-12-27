@@ -60,9 +60,12 @@ fn endpoint() -> Result<String, InferenceError> {
     if let Ok(url) = TEST_ENDPOINT.try_with(Clone::clone) {
         return Ok(url);
     }
-    let name = std::env::var("APP_NAME").unwrap_or_else(|_| "galaris".into());
-    if name.is_empty()
-        || !name
+    // Compose uses ${APP_NAME:-galaris} for both unset and empty names.
+    let name = std::env::var("APP_NAME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "galaris".into());
+    if !name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
@@ -80,7 +83,6 @@ pub(crate) struct Plan {
     timeout: Duration,
 }
 
-const LIMIT: usize = 2 * 1024 * 1024;
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 static MESSAGES: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("search/messages.json")).expect("search messages")
@@ -196,7 +198,7 @@ impl Plan {
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
-            if bytes.len() + chunk.len() > LIMIT {
+            if bytes.try_reserve(chunk.len()).is_err() {
                 return Ok(None);
             }
             bytes.extend_from_slice(&chunk);
@@ -219,9 +221,6 @@ impl Plan {
                 discarded += 1;
                 continue;
             };
-            if count >= 5 {
-                continue;
-            }
             count += 1;
             lines.push(format!(
                 "{count}. {}",

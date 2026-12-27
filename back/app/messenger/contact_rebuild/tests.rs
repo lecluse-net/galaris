@@ -2,7 +2,7 @@ use super::*;
 use uuid::Uuid;
 
 #[test]
-fn failure_evidence_is_bounded_and_protocols_match_messenger() {
+fn failure_evidence_includes_each_row_and_protocols_match_messenger() {
     assert_eq!(protocol(" Messenger.Talk "), Some("nextcloud_talk"));
     assert_eq!(protocol("chat"), None);
     let mut report = Report::default();
@@ -10,8 +10,7 @@ fn failure_evidence_is_bounded_and_protocols_match_messenger() {
         report.failed(42, "matrix", 409);
     }
     let failure = report.finish().unwrap_err();
-    assert_eq!(failure.matches("connection_id=").count(), 99);
-    assert!(failure.ends_with("additional_failures=4"));
+    assert_eq!(failure.matches("connection_id=").count(), 103);
 }
 
 #[tokio::test]

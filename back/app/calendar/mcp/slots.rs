@@ -12,9 +12,9 @@ pub(super) async fn find(
 ) -> Result<Value, InferenceError> {
     let duration = query
         .duration_minutes
-        .filter(|n| (5..=1440).contains(n))
+        .filter(|&n| n > 0)
         .ok_or(INVALID)?;
-    if end <= start || end - start > TimeDelta::days(31) {
+    if end <= start {
         return Err(INVALID);
     }
     let params = if config.is_native() {
@@ -66,7 +66,7 @@ pub(super) async fn find(
             .parse()
             .map_err(|_| INVALID)?,
     };
-    if from >= to || !(1..=1440).contains(&step) {
+    if step < 1 {
         return Err(INVALID);
     }
     let mut intervals = vec![];
@@ -79,10 +79,9 @@ pub(super) async fn find(
                 .map_err(|_| INVALID)
         };
         let pair = (parse("start")?, parse("end")?);
-        if pair.0 >= pair.1 {
-            return Err(INVALID);
+        if pair.0 < pair.1 {
+            intervals.push(pair);
         }
-        intervals.push(pair);
     }
     intervals.sort_unstable();
     let mut merged: Vec<(DateTime<Utc>, DateTime<Utc>)> = vec![];
@@ -95,14 +94,29 @@ pub(super) async fn find(
             merged.push(pair);
         }
     }
-    let limit = query.limit.unwrap_or(10).clamp(1, 50) as usize;
+    let limit = usize::try_from(query.limit.unwrap_or(10)).map_err(|_| INVALID)?;
+    let Some(duration) = TimeDelta::try_minutes(duration) else {
+        return Ok(Value::Array(Vec::new()));
+    };
+    let step = TimeDelta::try_minutes(step);
     let mut slots = vec![];
     let mut day = start.with_timezone(&zone).date_naive();
+    if from > to {
+        day = day.pred_opt().ok_or(INVALID)?;
+    }
     while day <= end.with_timezone(&zone).date_naive() && slots.len() < limit {
         if query.include_weekends || day.weekday().num_days_from_monday() < 5 {
             let mut cursor = day.and_time(from);
-            while cursor + TimeDelta::minutes(duration) <= day.and_time(to) && slots.len() < limit {
-                let finish = cursor + TimeDelta::minutes(duration);
+            let closing = if from >= to {
+                day.succ_opt().ok_or(INVALID)?
+            } else {
+                day
+            }
+            .and_time(to);
+            while let Some(finish) = cursor.checked_add_signed(duration)
+                && finish <= closing
+                && slots.len() < limit
+            {
                 if let Some(lower) = zone.from_local_datetime(&cursor).earliest()
                     && let Some(upper) = zone.from_local_datetime(&finish).earliest()
                     && lower >= start
@@ -114,7 +128,10 @@ pub(super) async fn find(
                         slots.push(json!({"start":lower.to_rfc3339(),"end":upper.to_rfc3339(),"timezone":zone.name()}));
                     }
                 }
-                cursor += TimeDelta::minutes(step);
+                let Some(next) = step.and_then(|s| cursor.checked_add_signed(s)) else {
+                    break;
+                };
+                cursor = next;
             }
         }
         day = day.succ_opt().ok_or(INVALID)?;

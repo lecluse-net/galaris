@@ -144,9 +144,9 @@ pub(super) struct Window {
 }
 
 fn checked_range(from: DateTime<Utc>, to: DateTime<Utc>) -> Result<(), ApiError> {
-    if to <= from || to - from > TimeDelta::days(32) {
+    if to <= from {
         return Err(invalid(
-            "Calendar queries require a timezone-aware window of at most one month",
+            "Calendar window end must be after its start",
         ));
     }
     Ok(())
@@ -165,7 +165,7 @@ pub(super) async fn window(
     let calendars: std::collections::BTreeMap<_, _> =
         feeds.iter().map(|feed| (feed.id, feed)).collect();
     let calendar_ids: Vec<_> = calendars.keys().copied().collect();
-    let rows: Vec<GridRow>=sqlx::query_as("SELECT o.calendar_id,o.id AS occurrence_id,e.id AS event_id,
+    let mut rows = sqlx::query_as::<_, GridRow>("SELECT o.calendar_id,o.id AS occurrence_id,e.id AS event_id,
                 e.uid,e.contact_id,o.recurrence_key,e.revision,e.recurring,e.conflict,e.synced_revision,
                 o.start_at AS start,o.end_at AS end,o.payload_encrypted
         FROM public.calendar_occurrences o JOIN LATERAL (
@@ -174,13 +174,8 @@ pub(super) async fn window(
         ) e ON true
         WHERE o.calendar_id=ANY($1) AND o.start_at<$3
           AND (o.end_at>$2 OR (o.start_at=o.end_at AND o.start_at>=$2))
-        ORDER BY o.start_at,o.id LIMIT 10001")
-        .bind(calendar_ids).bind(from).bind(to).fetch_all(db).await?;
-    if rows.len() > 10_000 {
-        return Err(invalid(
-            "Calendar window exceeds 10000 occurrences; request a shorter date range",
-        ));
-    }
+        ORDER BY o.start_at,o.id")
+        .bind(calendar_ids).bind(from).bind(to).fetch(db);
     let now = Utc::now();
     let stale: Vec<_> = feeds
         .iter()
@@ -189,8 +184,9 @@ pub(super) async fn window(
         .collect();
     let complete = stale.is_empty()
         && requested.is_none_or(|ids| ids.iter().all(|id| calendars.contains_key(id)));
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
+    use futures_util::TryStreamExt;
+    let mut items = Vec::new();
+    while let Some(row) = rows.try_next().await? {
         let Some(feed) = calendars.get(&row.calendar_id) else {
             continue;
         };
@@ -257,8 +253,7 @@ pub(super) async fn list(
     } else {
         let selected = ids
             .as_deref()
-            .filter(|v| v.len() <= 100)
-            .ok_or_else(|| invalid("Select up to 100 calendars"))?;
+            .ok_or_else(|| invalid("Select at least one calendar"))?;
         store::selected_feeds(&mut tx, actor.user.id, global, selected).await?
     };
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;

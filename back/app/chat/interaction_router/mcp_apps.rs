@@ -57,11 +57,6 @@ pub(super) async fn filter(
     authorize::require_any(&state.pool, &actor, &headers, &["CHAT_SEND"]).await?;
     let Path(ids) = path.map_err(|_| invalid())?;
     let Json(filter) = body.map_err(|_| invalid())?;
-    if filter.arguments.len() > 16
-        || serde_json::to_vec(&filter).map_err(|_| invalid())?.len() > 32_000
-    {
-        return Err(invalid());
-    }
     Box::pin(view(
         &state,
         &actor,

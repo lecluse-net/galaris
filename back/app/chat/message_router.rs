@@ -827,6 +827,7 @@ async fn submit(
         (Mode::Redirect { prompt }, _) => {
             deep::admit_redirect(
                 &mut db,
+                &store,
                 &target,
                 message_id,
                 &body.prompt(prompt),

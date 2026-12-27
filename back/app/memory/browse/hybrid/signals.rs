@@ -117,7 +117,7 @@ pub(super) async fn apply(
         .bind(agent)
         .bind(&scoped)
         .bind(snapshots)
-        .bind(criteria["candidate_limit"].as_i64().unwrap_or(500))
+        .bind(criteria["candidate_limit"].as_i64())
         .bind(mail)
         .bind(None::<&[Uuid]>)
         .bind(json!([]))

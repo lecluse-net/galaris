@@ -8,8 +8,6 @@ use super::super::{deep_text_admission::canonical_history, deep_tools::validate_
 use super::{DeepClaim, Encryption, InferenceError, Postgres, Transaction, Uuid};
 
 const FORMAT: &str = "galaris.claude-text-session/v1";
-const MAX_SEALED_HISTORY: usize = 12 * 1024 * 1024;
-const MAX_TURNS: usize = 50;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -37,9 +35,6 @@ impl History {
         agent_id: i32,
         requester_id: i32,
     ) -> Result<Self, InferenceError> {
-        if sealed.len() > MAX_SEALED_HISTORY {
-            return Err(InferenceError::Forbidden);
-        }
         let plaintext = encryption
             .decrypt(sealed)
             .map_err(|_| InferenceError::Forbidden)?;
@@ -84,7 +79,7 @@ impl History {
         let Ok(tools) = self.tape.tools() else {
             return Ok(false);
         };
-        if tools.len() != self.tool_turns.len() || tools.len() > MAX_TURNS {
+        if tools.len() != self.tool_turns.len() {
             return Ok(false);
         }
         for (pair, &submission) in tools.iter().zip(&self.tool_turns) {
@@ -342,7 +337,7 @@ async fn input_digest(
         "SELECT m.id, m.text FROM public.deep_submissions d
          JOIN public.messenger_messages m ON m.id = d.message_id
          WHERE d.id = $1 AND d.session_id = $2 AND m.status = 'admitted' AND m.reply_to IS NULL
-           AND m.deleted_at IS NULL AND octet_length(m.text) <= 100000
+           AND m.deleted_at IS NULL
          FOR SHARE OF m",
     )
     .bind(claim.submission_id)
@@ -361,23 +356,20 @@ async fn witness(
         "SELECT count(*) FROM public.deep_submissions d
          WHERE d.session_id=$1 AND d.state='completed'",
     ).bind(session_id).fetch_one(&mut **transaction).await.map_err(|_| InferenceError::Storage)?;
-    if count > MAX_TURNS as i64 {
-        return Ok(None);
-    }
     let pairs: Vec<(Uuid, String, Uuid, String)> = sqlx::query_as(
         "SELECT input.id, input.text, reply.id, reply.text
          FROM public.deep_submissions d JOIN public.deep_sessions s ON s.id = d.session_id
          JOIN public.messenger_messages input ON input.id = d.message_id AND input.messenger_room_id = s.room_id
               AND input.requester_user_id = s.requester_user_id
               AND input.platform = 'internal' AND input.direction = 'inbound' AND input.status = 'admitted'
-              AND input.deleted_at IS NULL AND input.reply_to IS NULL AND octet_length(input.text) <= 100000
+              AND input.deleted_at IS NULL AND input.reply_to IS NULL
          JOIN public.messenger_messages reply ON reply.id = d.response_message_id AND reply.messenger_room_id = s.room_id
               AND reply.connection_id = input.connection_id AND reply.platform = 'internal'
               AND reply.direction = 'outbound' AND reply.status = 'accepted' AND reply.deleted_at IS NULL
-              AND reply.reply_to = input.remote_message_id AND octet_length(reply.text) <= 100000
+              AND reply.reply_to = input.remote_message_id
          WHERE d.session_id = $1 AND d.state = 'completed'
-         ORDER BY input.journal_position LIMIT $2 FOR SHARE OF input, reply",
-    ).bind(session_id).bind(MAX_TURNS as i64).fetch_all(&mut **transaction)
+         ORDER BY input.journal_position FOR SHARE OF input, reply",
+    ).bind(session_id).fetch_all(&mut **transaction)
      .await.map_err(|_| InferenceError::Storage)?;
     if pairs.len() as i64 != count {
         return Ok(None);

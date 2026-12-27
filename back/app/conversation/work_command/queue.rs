@@ -1,10 +1,7 @@
 //! Recover accepted Chat WorkItems that were left unclaimed at capacity.
 
-use std::time::Duration;
-
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgPool};
-use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use crate::{
@@ -34,7 +31,6 @@ use super::{
 
 pub(crate) type Cursor = (DateTime<Utc>, Uuid);
 const PAGE_SIZE: i64 = 16;
-const CLAIM_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(FromRow)]
 struct Candidate {
@@ -82,19 +78,17 @@ pub(crate) async fn drain(
     }
     let mut slots = available_slots(pool).await.map_err(admission_error)?;
     let full_page = candidates.len() == PAGE_SIZE as usize;
-    let deadline = Instant::now() + CLAIM_TIMEOUT;
     let mut next = cursor;
     for candidate in candidates {
-        if slots == 0 || Instant::now() >= deadline {
+        if slots == 0 {
             return Ok((next, true));
         }
         let work_id = candidate.id;
         next = Some((candidate.created_at, work_id));
-        match timeout_at(deadline, claim_one(pool, store, work_id, encryption)).await {
-            Ok(Ok(true)) => slots -= 1,
-            Ok(Ok(false)) | Ok(Err(InferenceError::Forbidden)) => {}
-            Ok(Err(error)) => tracing::warn!(%work_id, %error, "Queued Chat Work awaits claim"),
-            Err(_) => tracing::debug!(%work_id, "Queued Chat Work lock did not become available"),
+        match claim_one(pool, store, work_id, encryption).await {
+            Ok(true) => slots -= 1,
+            Ok(false) | Err(InferenceError::Forbidden) => {}
+            Err(error) => tracing::warn!(%work_id, %error, "Queued Chat Work awaits claim"),
         }
     }
     Ok((if full_page { next } else { None }, true))

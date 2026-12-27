@@ -854,11 +854,7 @@ async fn command(
             Ok(ExitCode::SUCCESS)
         }
         ["memory", "rebuild-source-memory" | "rebuild-memory-index" | "rebuild-memory-links", ..] => {
-            let encryption = settings.encryption_master_key.as_deref()
-                .filter(|key| !key.is_empty())
-                .map(|key| Encryption::from_master_key(Some(key), settings.is_dev()))
-                .transpose()?;
-            let result = app::memory::rebuild(pool, encryption.as_ref(), &arguments[1..]).await?;
+            let result = app::memory::rebuild(pool, &arguments[1..]).await?;
             println!("{result}");
             Ok(ExitCode::SUCCESS)
         }

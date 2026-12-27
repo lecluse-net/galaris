@@ -72,7 +72,7 @@ pub(crate) fn adapt_chat_request(request: &mut CompletionRequest) {
     if let Some(effort) = effort {
         set_control(request, "reasoning_effort", json!(effort));
     }
-    request.temperature = request.temperature.map(|value| value.clamp(0.0, 2.0));
+    request.temperature = request.temperature.map(|value| value.max(0.0));
 }
 
 fn set_control(request: &mut CompletionRequest, field: &str, value: Value) {

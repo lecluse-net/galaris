@@ -483,7 +483,7 @@ pub(crate) async fn indexed_query(
         .map(super::semantic::Prepared::into_query)
 }
 
-fn search_options(input: &Value) -> Result<(&str, &str, u16, u64), InferenceError> {
+fn search_options(input: &Value) -> Result<(&str, &str, i64, i64), InferenceError> {
     let mode = input["mode"].as_str().unwrap_or("name");
     if !matches!(mode, "name" | "text" | "semantic") {
         return Err(INVALID);
@@ -498,16 +498,13 @@ fn search_options(input: &Value) -> Result<(&str, &str, u16, u64), InferenceErro
         raw => raw
             .strip_prefix("index:")
             .unwrap_or(raw)
-            .parse::<u16>()
+            .parse::<i64>()
             .ok()
-            .filter(|n| *n < 500)
+            .filter(|n| *n >= 0)
             .ok_or(INVALID)?,
     };
-    let limit = input["max_results"]
-        .as_u64()
-        .unwrap_or(50)
-        .clamp(1, 100)
-        .min(u64::from(500 - offset));
+    let limit =
+        i64::try_from(input["max_results"].as_u64().unwrap_or(50).max(1)).unwrap_or(i64::MAX);
     Ok((mode, query, offset, limit))
 }
 
@@ -562,13 +559,12 @@ pub(crate) async fn ranked_files(
             .await
             .map_err(|_| STORAGE)?;
         let candidates = params::normalized_runtime_value(setting, stored.as_deref())
-            .and_then(|v| v.parse::<u16>().ok())
-            .ok_or(STORAGE)?
-            .clamp(1, 500);
+            .and_then(|v| v.parse::<i64>().ok())
+            .ok_or(STORAGE)?;
         criteria["candidate_limit"] = json!(candidates);
         let (search, mut scope) = hybrid::lexical_request(&request, &criteria);
         let seeds = page(tx, &search, &scope).await?;
-        exhausted = seeds.total > i64::from(candidates);
+        exhausted = seeds.total > candidates;
         let probe = embedding
             .ok_or("semantic_unavailable")
             .and_then(|(key, rows)| super::semantic::Probe::from_query(key, rows));
@@ -592,7 +588,7 @@ pub(crate) async fn ranked_files(
         let thematic = if let Some((id, affinity)) = topic {
             scope["topic_context"] = json!(id);
             let related = page(tx, &search, &scope).await?;
-            exhausted |= related.total > i64::from(candidates);
+            exhausted |= related.total > candidates;
             Some((id, affinity, related))
         } else {
             None
@@ -632,9 +628,9 @@ pub(crate) async fn ranked_files(
             item
         })
         .collect();
-    let next = usize::from(offset) + hits.len();
-    let remaining = (next as i64) < result.total;
-    let more = remaining && next < 500 && !hits.is_empty();
+    let next = offset.saturating_add(hits.len() as i64);
+    let remaining = next < result.total;
+    let more = remaining && !hits.is_empty();
     exhausted |= remaining && !more;
     let cursor = more.then(|| {
         if mode == "name" {
@@ -933,6 +929,12 @@ mod tests {
         )
         .await?;
         assert!(read.to_string().contains("A private preference."));
+        assert_eq!(
+            search_options(&json!({
+                "query":"term","cursor":"index:100001","max_results":501
+            }))?,
+            ("name", "term", 100001, 501)
+        );
         sqlx::query("DELETE FROM public.memory_contact_identities WHERE contact_item_id=$1")
             .bind(managed)
             .execute(&mut *tx)

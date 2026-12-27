@@ -26,7 +26,6 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct ResponsesInput {
     model: Option<String>,
     galaris_model_code: Option<String>,
@@ -48,7 +47,6 @@ pub(super) struct ResponsesInput {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct TextControls {
     format: Option<Value>,
     verbosity: Option<String>,
@@ -68,7 +66,6 @@ fn output_format(value: Value) -> Result<format::ResponseFormat, ApiError> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Reasoning {
     effort: Option<Value>,
     summary: Option<String>,
@@ -89,7 +86,6 @@ enum TextEntry {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct TextMessage {
     #[serde(rename = "type")]
     _kind: Option<MessageItem>,
@@ -121,7 +117,7 @@ enum TextMessageContent {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 enum MessagePart {
     InputText {
         text: String,
@@ -188,12 +184,7 @@ impl ResponsesInput {
         for item in items {
             let (role, content) = item.into_turn();
             match role {
-                ChatRole::System | ChatRole::Developer if history.is_empty() => {
-                    instructions.push(content);
-                }
-                ChatRole::System | ChatRole::Developer => {
-                    return Err(invalid("Instructions must precede the text input history"));
-                }
+                ChatRole::System | ChatRole::Developer => instructions.push(content),
                 ChatRole::User => history.push(PromptMessage {
                     role: PromptRole::User,
                     content,
@@ -204,11 +195,7 @@ impl ResponsesInput {
                 }),
             }
         }
-        let prompt = history
-            .pop()
-            .filter(|message| message.role == PromptRole::User)
-            .ok_or_else(|| invalid("A final user text input is required"))?
-            .content;
+        let prompt = split_prompt(&mut history);
         let configured = normalize_effort(
             header_text(headers, "x-galaris-reasoning-effort")?
                 .or(self.galaris_reasoning_effort.as_deref()),
@@ -240,13 +227,7 @@ impl ResponsesInput {
         };
         let mut additional = Map::new();
         if let Some(fields) = self.include.filter(|items| !items.is_empty()) {
-            if fields
-                .iter()
-                .any(|field| field != "reasoning.encrypted_content")
-            {
-                return Err(invalid("Unsupported Responses include field"));
-            }
-            additional.insert("include".into(), json!(["reasoning.encrypted_content"]));
+            additional.insert("include".into(), json!(fields));
         }
         if let Some(summary) = self.reasoning.as_ref().and_then(|r| r.summary.as_deref()) {
             additional.insert("reasoning_summary".into(), json!(summary));
@@ -259,9 +240,7 @@ impl ResponsesInput {
             .and_then(|text| text.format)
             .map(output_format)
             .transpose()?;
-        if matches!(format, Some(format::ResponseFormat::JsonObject)) {
-            additional.insert("response_format".into(), json!({"type":"json_object"}));
-        }
+        let output = format::output(format, &mut additional)?;
         if let Some(effort) = effort {
             additional.insert("reasoning_effort".into(), json!(effort));
         }
@@ -285,10 +264,7 @@ impl ResponsesInput {
                 .min(),
                 additional,
             },
-            output: format
-                .map(format::ResponseFormat::output)
-                .transpose()?
-                .unwrap_or(Output::Text),
+            output,
             purpose: PURPOSE.into(),
             deadline_seconds: timeout.into(),
         };

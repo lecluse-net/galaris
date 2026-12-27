@@ -201,7 +201,7 @@ pub(super) async fn resolve(
             .ok_or_else(conflict)?;
         let question = metadata["always_question"]
             .as_str()
-            .filter(|s| (1..=4000).contains(&s.chars().count()))
+            .filter(|s| !s.trim().is_empty())
             .ok_or_else(conflict)?;
         sqlx::query("INSERT INTO permission_decisions(id,agent_id,permission_key,question,approver_user_id,allowed,answered_at,created_by)
             VALUES($1,$2,$3,$4,$5,$6,clock_timestamp(),$5)

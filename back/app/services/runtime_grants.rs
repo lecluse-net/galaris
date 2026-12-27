@@ -268,7 +268,7 @@ async fn checked_grant(
     agent: i32,
     token: i32,
 ) -> Result<Option<Grant>, sqlx::Error> {
-    if credential.is_empty() || credential.len() > 4096 {
+    if credential.is_empty() {
         return Ok(None);
     }
     find_grant(tx, key, agent, token, Some(credential), None, false).await
@@ -316,7 +316,7 @@ pub(super) async fn control_grant(
     agent: i32,
     token: i32,
 ) -> Result<Option<Grant>, sqlx::Error> {
-    if secret.is_empty() || secret.len() > 4096 {
+    if secret.is_empty() {
         return Ok(None);
     }
     find_grant(tx, key, agent, token, Some(secret), None, true).await

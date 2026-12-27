@@ -89,9 +89,6 @@ impl Permit {
         }
         let mut effect = tx.begin().await.map_err(storage)?;
         let params = serde_json::to_string(&args).map_err(|_| InferenceError::Storage)?;
-        if params.len() > 65536 {
-            return Err(InferenceError::InvalidRequest("Invalid work update."));
-        }
         let signed =
             |body: &str| hex::encode(key.authenticate(b"galaris-work-update/v1:", body.as_bytes()));
         let intent = operation
@@ -151,9 +148,6 @@ impl Permit {
             effect.commit().await.map_err(storage)?;
             return Ok(value);
         }
-        if entries.len() >= 128 {
-            return Err(InferenceError::Forbidden);
-        }
         let receipt = match control {
             Some((op, target)) => {
                 target
@@ -164,9 +158,6 @@ impl Permit {
         };
         let text =
             serde_json::to_string(&(proof, &receipt)).map_err(|_| InferenceError::Storage)?;
-        if text.len() > 131072 {
-            return Err(InferenceError::Forbidden);
-        }
         sqlx::query("UPDATE public.work_attempts SET data=jsonb_set(data,'{native_mutations}',
             COALESCE(data->'native_mutations','{}'::jsonb)||jsonb_build_object($2::text,$3::text)) WHERE id=$1")
             .bind(self.attempt).bind(id).bind(key.encrypt(&text)).execute(&mut *effect).await.map_err(storage)?;

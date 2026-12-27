@@ -36,7 +36,6 @@ struct Input {
     source: Source,
     french: bool,
     requester: i32,
-    subjects: Vec<(Uuid, String)>,
     request: Value,
 }
 
@@ -64,7 +63,7 @@ pub(crate) async fn memory_summary_request(
             "Missing conversation summary model.",
         ))?;
     let spec = StructuredOutputSpec::specification(
-        "galaris.memory.summary/v1",
+        "galaris.memory.summary/v2",
         StructuredMode::Prompted,
         Default::default(),
     )?;
@@ -81,7 +80,6 @@ pub(crate) async fn memory_summary_request(
         history: Vec::new(),
         parameters: ModelParameters {
             temperature: Some(0.0),
-            max_output_tokens: Some(2500),
             additional: model
                 .reasoning_effort
                 .map(|effort| ("reasoning_effort".to_owned(), json!(effort)))
@@ -91,7 +89,7 @@ pub(crate) async fn memory_summary_request(
         },
         output: Output::Registered { spec: spec.clone() },
         purpose: PURPOSE.into(),
-        deadline_seconds: Some(120.0),
+        deadline_seconds: None,
     };
     InferenceFacade::validate(&request)?;
     let mut request = json!(request);
@@ -104,6 +102,26 @@ pub(crate) async fn memory_summary_request(
         json!(source).to_string().as_bytes()
     )));
     Ok(request)
+}
+
+/// Older receipts carry the entire registered schema in two places. Rebuild
+/// those exact fields from the trusted registration only during verification.
+/// The prompt, identity, model, proof and storage fields must still match.
+pub(crate) fn matches_memory_summary_input(actual: &Value, expected: &Value) -> bool {
+    const LEGACY: &str = "galaris.memory.summary/v1";
+    if actual["output"]["spec"]["contract"] != LEGACY {
+        return matches_owned_input(actual, expected);
+    }
+    let Ok(spec) =
+        StructuredOutputSpec::specification(LEGACY, StructuredMode::Prompted, Default::default())
+    else {
+        return false;
+    };
+    let mut previous = expected.clone();
+    previous["output"]["spec"] = json!(spec);
+    previous["api_request"]["output"] = json!(spec);
+    previous["parameters"]["max_output_tokens"] = json!(2500);
+    matches_owned_input(actual, &previous)
 }
 
 impl Proof {
@@ -155,7 +173,6 @@ impl Proof {
             request,
             source,
             requester,
-            subjects,
             french,
         })
     }
@@ -195,7 +212,7 @@ impl Proof {
         .await?;
         let input = self.input(tx).await?;
         if authority.requester_user_id != Some(input.requester)
-            || !matches_owned_input(stored, &input.request)
+            || !matches_memory_summary_input(stored, &input.request)
         {
             return Err(DENIED);
         }
@@ -334,7 +351,7 @@ impl Pending {
                 proof.claim.work_id,
                 &input.source,
                 input.french,
-                &input.subjects,
+                input.requester,
                 result.structured_output.as_ref().ok_or(DENIED)?,
             )
             .await?
@@ -353,4 +370,35 @@ impl Pending {
         tx.commit().await.map_err(|_| STORAGE)?;
         Ok(Box::new(chain))
     }
+}
+
+#[test]
+fn old_summary_receipts_verify_only_with_their_exact_registered_fields() {
+    let v2 = StructuredOutputSpec::specification(
+        "galaris.memory.summary/v2",
+        StructuredMode::Prompted,
+        Default::default(),
+    )
+    .unwrap();
+    let v1 = StructuredOutputSpec::specification(
+        "galaris.memory.summary/v1",
+        StructuredMode::Prompted,
+        Default::default(),
+    )
+    .unwrap();
+    let current = json!({
+        "prompt":"synthetic", "output":{"kind":"registered","spec":v2},
+        "api_request":{"output":v2},"parameters":{"max_output_tokens":null}
+    });
+    let mut old = json!({
+        "prompt":"synthetic", "output":{"kind":"registered","spec":v1},
+        "api_request":{"output":v1},"parameters":{"max_output_tokens":2500}
+    });
+    assert!(matches_memory_summary_input(&current, &current));
+    assert!(matches_memory_summary_input(&old, &current));
+    old["prompt"] = json!("different");
+    assert!(!matches_memory_summary_input(&old, &current));
+    old["prompt"] = json!("synthetic");
+    old["api_request"]["output"] = json!(v2);
+    assert!(!matches_memory_summary_input(&old, &current));
 }

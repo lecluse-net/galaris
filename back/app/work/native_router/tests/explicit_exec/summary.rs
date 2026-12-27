@@ -199,7 +199,44 @@ async fn contact_summary(
     let reader=(owner,connection,bound);
     let args=json!({"room_id":format!("archive-{room}")});
     let source=load(tx,agent,reader,work,args.clone(),false).await?;
-    let result=apply(tx,agent,work,&source,false,&[],&json!({"facts":[{"predicate":"preferred_colour","value":"cyan"}]})).await?;
+    let mut facts = vec![json!({"predicate":"preferred_colour","value":"cyan"})];
+    facts.push(json!({"predicate":"unknown_document","value":{"ref":format!("document://{}",Uuid::new_v4())}}));
+    facts.push(json!({"predicate":"unknown_contact","subject_ref":format!("memory://{}",Uuid::new_v4()),"value":true}));
+    facts.push(json!({"predicate":"invalid","value":null}));
+    for index in 0..12 {
+        facts.push(json!({"predicate":format!("{}_{index}", "p".repeat(501)),
+            "value":format!("{}\n<end>", "ä".repeat(501)),"unit":"m".repeat(33)}));
+    }
+    let result = apply(
+        tx,
+        agent,
+        work,
+        &source,
+        false,
+        owner,
+        &json!({"facts":facts}),
+    )
+    .await?;
+    assert_eq!(result["memory_ids"].as_array().unwrap().len(), 13);
+    for index in [1, 2] {
+        assert_eq!(
+            result["facts"][index]["rejection_reason"],
+            "unavailable_reference"
+        );
+    }
+    assert_eq!(result["facts"][3]["rejection_reason"], "invalid_fact");
+    let last: Uuid = serde_json::from_value(result["memory_ids"][12].clone())?;
+    let (title, fact, html): (String, Value, String) = sqlx::query_as(
+        "SELECT title, metadata->'atomic_fact', content FROM public.memory_items WHERE id=$1",
+    )
+    .bind(last)
+    .fetch_one(&mut **tx)
+    .await?;
+    assert_eq!(title.chars().count(), 500);
+    assert_eq!(fact["predicate"], facts[15]["predicate"]);
+    assert_eq!(fact["value"], facts[15]["value"]);
+    assert_eq!(fact["unit"], facts[15]["unit"]);
+    assert!(html.contains("&lt;end&gt;"));
     let item:Uuid=serde_json::from_value(result["memory_id"].clone())?;
     let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.memory_contact_items c
         JOIN public.memory_sources s ON s.item_id=c.item_id AND s.work_id=$3

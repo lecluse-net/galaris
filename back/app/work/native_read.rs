@@ -295,7 +295,7 @@ fn default_limit() -> i64 {
 
 impl Filters {
     pub fn valid(&self) -> bool {
-        self.skip >= 0 && (1..=500).contains(&self.limit)
+        self.skip >= 0 && self.limit > 0
     }
 
     fn base(&self, query: &mut QueryBuilder<'_, sqlx::Postgres>, scope: Scope) {

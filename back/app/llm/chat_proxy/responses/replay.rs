@@ -11,6 +11,14 @@ pub(in crate::app::llm) struct Prepared {
 }
 
 pub(in crate::app::llm) fn prepare(raw: &Value, media: bool) -> Result<Prepared, InferenceError> {
+    if ["previous_response_id", "conversation", "prompt"]
+        .iter()
+        .any(|key| !raw[*key].is_null())
+    {
+        return Err(InferenceError::InvalidRequest(
+            "Provide the complete local Responses transcript",
+        ));
+    }
     let mut text = raw.clone();
     let opaque = |v: &Value| matches!(v["type"].as_str(), Some("compaction" | "reasoning"));
     let mut opaque_input = None;

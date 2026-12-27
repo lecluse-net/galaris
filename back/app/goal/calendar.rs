@@ -88,7 +88,11 @@ async fn lock_goal(tx: &mut Transaction<'_, Postgres>, goal: Uuid) -> Result<boo
 }
 
 pub(super) fn expires(config: &Cadence, at: DateTime<Utc>) -> DateTime<Utc> {
-    at + TimeDelta::minutes(i64::from(config.max_lateness_minutes))
+    i64::try_from(config.max_lateness_minutes)
+        .ok()
+        .and_then(TimeDelta::try_minutes)
+        .and_then(|delay| at.checked_add_signed(delay))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC)
 }
 
 pub(super) async fn materialize(pool: &PgPool, now: DateTime<Utc>) -> Result<(), sqlx::Error> {

@@ -14,7 +14,6 @@ use super::parameters::{self, GlobalParam};
 
 pub const READ_PRIVILEGES: &[&str] = &["CONNECTION_ACCESS", "CONNECTION_EDIT"];
 pub const DEFAULT_LIMIT: i64 = 50;
-pub const MAX_LIMIT: i64 = 500;
 
 #[derive(Clone, Serialize)]
 pub struct Metadata {

@@ -6,7 +6,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 
 use crate::app::harness::contracts::InferenceError;
 
-use super::{DirectoryReadOutcome, MAX_PAGE_CHARS, preview};
+use super::{DirectoryReadOutcome, preview};
 
 pub(crate) fn input_schema() -> Value {
     json!({
@@ -16,9 +16,9 @@ pub(crate) fn input_schema() -> Value {
         "properties": {
             "team_id": {"type": "integer", "minimum": 1},
             "kind": {"anyOf": [{"enum": ["agent", "user"], "type": "string"}, {"type": "null"}], "default": null},
-            "search": {"type": "string", "maxLength": 200, "default": ""},
+            "search": {"type": "string", "default": ""},
             "offset": {"type": "integer", "minimum": 0, "default": 0},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50}
+            "limit": {"type": "integer", "minimum": 1, "default": 50}
         }
     })
 }
@@ -59,9 +59,8 @@ fn default_limit() -> i64 {
 impl TeamMembers {
     pub(crate) fn validate(&self) -> Result<(), InferenceError> {
         if self.team_id < 1
-            || self.search.chars().count() > 200
             || self.offset < 0
-            || !(1..=500).contains(&self.limit)
+            || self.limit < 1
         {
             return Err(InferenceError::InvalidRequest(
                 "Invalid team_members arguments.",
@@ -121,8 +120,7 @@ pub(crate) async fn list(
         return Ok(DirectoryReadOutcome::TeamNotFound);
     };
     let rows = sqlx::query_as::<_, MemberRow>(
-        "SELECT left(team.name, 700) AS team_name, page.id, left(page.name, 700) AS name,
-                page.kind, left(page.code, 300) AS code, left(page.job_title, 300) AS job_title
+        "SELECT team.name AS team_name, page.id, page.name, page.kind, page.code, page.job_title
          FROM public.agent_groups team
          LEFT JOIN LATERAL (
              SELECT member.*
@@ -151,7 +149,7 @@ pub(crate) async fn list(
     .bind(arguments.kind.map(Kind::code))
     .bind(arguments.search.trim().to_lowercase())
     .bind(arguments.offset)
-    .bind(arguments.limit + 1)
+    .bind(arguments.limit.saturating_add(1))
     .fetch_all(&mut **db)
     .await
     .map_err(|_| InferenceError::Storage)?;
@@ -161,7 +159,7 @@ pub(crate) async fn list(
     let team = TeamIdentity {
         id: team_id,
         agent_id: None,
-        name: preview(&found.team_name, 200),
+        name: preview(&found.team_name),
     };
     let members = rows
         .into_iter()
@@ -177,9 +175,9 @@ pub(crate) async fn list(
                 kind,
                 id,
                 agent_id: agent.then_some(id),
-                name: preview(row.name.as_deref().ok_or(InferenceError::Storage)?, 200),
-                code: row.code.as_deref().map(|value| preview(value, 100)),
-                job_title: row.job_title.as_deref().map(|value| preview(value, 100)),
+                name: preview(row.name.as_deref().ok_or(InferenceError::Storage)?),
+                code: row.code.as_deref().map(preview),
+                job_title: row.job_title.as_deref().map(preview),
                 resource_uri: agent.then(|| format!("galaris://agent/{id}")),
             })
         })
@@ -194,30 +192,19 @@ fn render_page(
     limit: i64,
 ) -> Result<String, InferenceError> {
     let available = members.len();
-    let mut page = MembersPage {
-        items: Vec::new(),
-        count: 0,
+    let items = members.into_iter().take(limit as usize).collect::<Vec<_>>();
+    let count = items.len();
+    let has_more = available > count;
+    serde_json::to_string(&MembersPage {
+        items,
+        count,
         offset,
         limit,
-        has_more: available != 0,
-        next_offset: (available != 0).then_some(offset),
+        has_more,
         team,
-    };
-    let mut result = serde_json::to_string(&page).map_err(|_| InferenceError::Storage)?;
-    for member in members.into_iter().take(limit as usize) {
-        page.items.push(member);
-        page.count = page.items.len();
-        page.has_more = available > page.count;
-        page.next_offset = page
-            .has_more
-            .then(|| offset.saturating_add(page.count as i64));
-        let candidate = serde_json::to_string(&page).map_err(|_| InferenceError::Storage)?;
-        if candidate.chars().count() > MAX_PAGE_CHARS {
-            break;
-        }
-        result = candidate;
-    }
-    Ok(result)
+        next_offset: has_more.then(|| offset.saturating_add(count as i64)),
+    })
+    .map_err(|_| InferenceError::Storage)
 }
 
 #[cfg(test)]

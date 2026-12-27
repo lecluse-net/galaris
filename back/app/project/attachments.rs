@@ -71,20 +71,19 @@ async fn upload(
         .filter(|f| f.name() == Some("command")).ok_or_else(invalid)?;
     let mut data = Vec::new();
     while let Some(chunk) = command.chunk().await.map_err(|_| invalid())? {
-        if data.len() + chunk.len() > 2_097_152 { return Err(invalid()); }
         data.extend_from_slice(&chunk);
     }
     drop(command);
     let payload: Value = serde_json::from_slice(&data).map_err(|_| invalid())?;
     if payload["id"] != task { return Err(invalid()); }
     let mut files = Vec::new();
-    let mut remaining = limit;
     while let Some(mut field) = form.next_field().await.map_err(|_| invalid())? {
-        if field.name() != Some("file") || files.len() >= 20 { return Err(invalid()); }
+        if field.name() != Some("file") { return Err(invalid()); }
         let name = field.file_name().and_then(display_name).ok_or_else(invalid)?;
         let media = field.content_type().unwrap_or("application/octet-stream").to_owned();
-        if media.len() > 255 { return Err(invalid()); }
+        if media.chars().count() > 255 { return Err(invalid()); }
         let mut staged = disk.stage(limit).await.map_err(|_| unavailable())?;
+        let mut remaining = limit;
         while let Some(chunk) = field.chunk().await.map_err(|_| invalid())? {
             remaining = remaining.checked_sub(chunk.len() as u64)
                 .ok_or_else(|| ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Attachment limit exceeded"))?;
@@ -113,7 +112,9 @@ pub(super) async fn register(db: &mut Tx<'_>, a: &Caller, task: i32, comment: Op
     let (disk, raw_limit) = DiskIdentity::select_with_limit(db, &root)
         .await.map_err(|_| unavailable())?;
     let limit = storage::parse_resource_limit(raw_limit) as u64;
-    if files.iter().map(|f| f.staged.size()).sum::<u64>() > limit { return Err(invalid()); }
+    if files.iter().any(|f| f.staged.size() > limit) {
+        return Err(invalid());
+    }
     let hashes: Vec<_> = files.iter().map(|file| file.staged.sha256()).collect();
     let manifests: Vec<_> = files.iter().zip(&hashes).map(|(file, hash)| {
         let id = Uuid::new_v4();
@@ -181,8 +182,7 @@ pub(super) async fn link(
     let mut aliases = Vec::new();
     for &uri in uris {
         let (scheme, locator) = uri.split_once("://").ok_or_else(invalid)?;
-        if uri.len() > 4096
-            || uri.chars().any(char::is_control)
+        if uri.chars().any(char::is_control)
             || locator.trim_matches('/').is_empty()
             || scheme.is_empty()
             || scheme.bytes().any(|b| b.is_ascii_uppercase())

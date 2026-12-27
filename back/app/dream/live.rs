@@ -88,8 +88,8 @@ impl Source {
             return Err(DENIED);
         }
         let context:Value=sqlx::query_scalar(
-            concat!("SELECT jsonb_build_object('topic',t.title,'description',left(t.description,2000),
-                    'previous',left(previous.text,4000),'current',left(m.text,12000))
+            concat!("SELECT jsonb_build_object('topic',t.title,'description',t.description,
+                    'previous',previous.text,'current',m.text)
              FROM messenger_messages m JOIN messenger_rooms r ON r.id=m.messenger_room_id
              JOIN connections c ON c.id=r.connection_id AND c.id=m.connection_id AND c.agent_id=$3 AND c.active
              JOIN agents agent ON agent.id=$3 AND agent.user_id=$4 AND agent.deleted_at IS NULL
@@ -181,7 +181,7 @@ pub(crate) async fn authorize(
     }
     sqlx::query_scalar::<_,Uuid>("SELECT id FROM dream_receipts WHERE id=$1 AND subject_kind='message'
         AND mechanism_key='topic.classify_message' AND subject_id=$2 AND status='running'
-        AND lease_owner='rust:live' AND lease_token=$3 AND lease_expires_at>clock_timestamp() FOR SHARE")
+        AND lease_owner='rust:live' AND lease_token=$3 FOR SHARE")
         .bind(s.receipt).bind(s.message.to_string()).bind(id).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     Ok(())
 }

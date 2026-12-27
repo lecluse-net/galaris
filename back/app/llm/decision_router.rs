@@ -1,6 +1,5 @@
 //! Standalone named-profile decisions over the durable inference lifecycle.
 
-use std::time::Duration;
 
 use axum::{
     Json, Router,
@@ -25,7 +24,7 @@ use crate::{
 };
 
 use super::{
-    decision_execution::{DECISION_DEADLINE, PROFILE_BINDING, PURPOSE},
+    decision_execution::{PROFILE_BINDING, PURPOSE},
     inference_router::{map_admission_error, map_store_error, require_llm_api},
     model_admission::decision::{resolve_decision_profile, resolve_memory_duplicate_in},
     store::{InferenceAction, InferenceAuthority, InferenceStore},
@@ -124,7 +123,7 @@ async fn submit(
             PURPOSE
         }
         .into(),
-        deadline_seconds: Some(DECISION_DEADLINE.as_secs_f64()),
+        deadline_seconds: None,
     };
     InferenceFacade::validate(&request).map_err(|error| map_admission_error(error, &headers))?;
     let mut stored = serde_json::to_value(request).map_err(|_| ApiError::internal())?;
@@ -154,12 +153,10 @@ async fn submit(
         id,
         store: Some(store.clone()),
     };
-    let deadline = DECISION_DEADLINE + Duration::from_secs(2);
     let completed = tokio::select! {
         _ = state.shutdown.cancelled() => return Err(decision_failure(&headers, StatusCode::SERVICE_UNAVAILABLE)),
-        result = tokio::time::timeout(deadline, terminal_result(&store, id, &headers)) => result,
-    }
-    .map_err(|_| decision_failure(&headers, StatusCode::BAD_GATEWAY))??;
+        result = terminal_result(&store, id, &headers) => result?,
+    };
     stop.store = None;
     if completed["success"] == true {
         return serde_json::from_value(completed["structured_output"].clone())

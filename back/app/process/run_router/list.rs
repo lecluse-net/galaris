@@ -56,7 +56,7 @@ pub(super) async fn read(
     let page = integer("page")?.unwrap_or(1);
     let size = integer("page_size")?.unwrap_or(50);
     let search = get("search").unwrap_or_default();
-    if page < 1 || !(1..=500).contains(&size) || search.chars().count() > 255 {
+    if page < 1 || size < 1 || search.contains('\0') {
         return Err(invalid());
     }
     let pattern = (!search.trim().is_empty()).then(|| format!("%{}%", search.trim()));

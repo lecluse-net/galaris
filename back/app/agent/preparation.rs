@@ -95,7 +95,7 @@ impl Page {
         headers: &HeaderMap,
     ) -> Result<Self, ApiError> {
         match query {
-            Ok(Query(page)) if page.skip >= 0 && (1..=500).contains(&page.limit) => Ok(page),
+            Ok(Query(page)) if page.skip >= 0 && page.limit > 0 => Ok(page),
             _ => Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 localized(

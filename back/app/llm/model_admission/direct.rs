@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use std::time::Duration;
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
 pub(in crate::app::llm) struct PendingDirect {
@@ -24,13 +24,11 @@ impl PendingDirect {
     pub async fn wait_for_turn<E, F: Future<Output = Result<(), E>>>(
         &self,
         stop: &CancellationToken,
-        deadline: Instant,
         recheck: impl Fn() -> F,
     ) -> Result<bool, E> {
         tokio::select! {
             biased;
             _ = stop.cancelled() => Ok(false),
-            _ = sleep_until(deadline) => Ok(false),
             _ = self.ticket.wake() => Ok(true),
             error = async {
                 loop {

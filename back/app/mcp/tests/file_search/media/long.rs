@@ -1,4 +1,11 @@
 use super::*;
+use crate::app::{
+    agent::execution::media::{Analysis, MediaOutcome},
+    llm::{
+        model_admission::specialist::{self, Specialty},
+        store::specialist::settle_analysis,
+    },
+};
 use tokio::io::AsyncReadExt;
 
 pub(super) async fn exercise(
@@ -105,6 +112,52 @@ pub(super) async fn exercise(
         legacy(client,url,token,"tools/call",json!({"name":"audio_transcribe","arguments":{"file":uri,"destination":"file://","language":"en"}}))
         .timeout(std::time::Duration::from_secs(90))
     };
+    // Occupy the only summary slot before the first request. The speech
+    // model has its own provider and both segments must still be delivered.
+    let mut tx = pool.begin().await?;
+    let owner: i32 = sqlx::query_scalar("SELECT user_id FROM agents WHERE id=$1")
+        .bind(agent)
+        .fetch_one(&mut *tx)
+        .await?;
+    let stage = Specialty::AudioSegment;
+    let model = specialist::select_in(&mut tx, None, agent, Some(owner), stage, None)
+        .await
+        .unwrap();
+    let busy = Analysis::admit(&mut tx, owner, agent, stage, &model, &"a".repeat(64), None).await?;
+    tx.commit().await?;
+    let result = response(request(), StatusCode::OK).await;
+    assert_eq!(result["result"]["isError"], false, "{result}");
+    let message = result["result"]["structuredContent"]["result"]
+        .as_str()
+        .unwrap();
+    let partial = message
+        .split_whitespace()
+        .filter_map(managed::file_id)
+        .collect::<Vec<_>>();
+    assert_eq!(partial.len(), 1);
+    assert!(!message.contains("Recorded speech."));
+    assert_eq!(segments.load(Ordering::SeqCst), 0);
+    let mut tx = pool.begin().await?;
+    let mut file = managed::open_owned(&mut tx, &root, agent, partial[0])
+        .await
+        .unwrap();
+    let mut text = String::new();
+    file.file.read_to_string(&mut text).await?;
+    assert!(text.contains("Segment 2"));
+    assert_eq!(text.matches("Recorded speech.").count(), 2);
+    settle_analysis(
+        &mut tx,
+        busy.id(),
+        agent,
+        stage,
+        MediaOutcome::Cancelled(None),
+        None,
+    )
+    .await?;
+    tx.commit().await?;
+
+    // Once capacity is available only synthesis is missing. The caller also
+    // checks that the two speech calls were paid for exactly once.
     let mut first = None;
     for _ in 0..2 {
         let result = response(request(), StatusCode::OK).await;
@@ -118,6 +171,7 @@ pub(super) async fn exercise(
             .filter_map(managed::file_id)
             .collect::<Vec<_>>();
         assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0], partial[0]);
         assert_eq!(first.get_or_insert(ids.clone()), &ids);
         let mut tx = pool.begin().await?;
         for (index, id) in ids.into_iter().enumerate() {

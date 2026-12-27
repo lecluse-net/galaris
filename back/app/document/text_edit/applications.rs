@@ -98,7 +98,17 @@ pub(in crate::app::document) fn declarations(
 ) -> Result<Vec<Declaration>, &'static str> {
     let mut apps = Apps::default();
     for element in fragment.elements() {
-        apps.scan(element, 0, None)?;
+        let mut pending = vec![(element, 0usize, None)];
+        while let Some((element, depth, parent)) = pending.pop() {
+            let tag = element.tag();
+            pending.extend(
+                element
+                    .elements()
+                    .rev()
+                    .map(|child| (child, depth + 1, Some(tag))),
+            );
+            apps.scan(element, depth, parent)?;
+        }
     }
     if apps.raw {
         if html.chars().count() > 2_000_000 {
@@ -200,9 +210,6 @@ impl Apps {
                 self.bindings.push((alias.to_owned(), binding));
             }
             self.raw = true;
-        }
-        for child in element.elements() {
-            self.scan(child, depth + 1, Some(tag))?;
         }
         Ok(())
     }

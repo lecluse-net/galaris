@@ -561,7 +561,7 @@ fn etag(response: &transport::Response) -> Option<&str> {
         .headers
         .get(header::ETAG)
         .and_then(|v| v.to_str().ok())
-        .filter(|tag| !tag.is_empty() && tag.len() <= 500)
+        .filter(|tag| !tag.is_empty() && tag.chars().count() <= 500)
 }
 
 /// An acknowledgement only identifies the object. Read the authority's
@@ -639,7 +639,7 @@ async fn push(
 ) -> Result<(), SyncError> {
     let operations: Vec<Uuid>=sqlx::query_scalar("SELECT s.id FROM public.calendar_sync_operations s
          JOIN public.calendar_events e ON e.id=s.event_id AND NOT e.conflict
-         WHERE s.calendar_id=$1 AND s.state IN ('pending','error') ORDER BY s.created_at,s.revision LIMIT 200")
+         WHERE s.calendar_id=$1 AND s.state IN ('pending','error') ORDER BY s.created_at,s.revision,s.id")
         .bind(job.source.id).fetch_all(pool).await?;
     progress.upload_total = Some(operations.len());
     for id in operations {

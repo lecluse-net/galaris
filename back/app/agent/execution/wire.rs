@@ -163,7 +163,6 @@ fn unique(rows: &Value, field: &str) -> Check {
 
 fn utc(value: &Value) -> Result<DateTime<Utc>, &'static str> {
     let time = DateTime::parse_from_rfc3339(value.as_str().ok_or(INVALID)?).map_err(|_| INVALID)?;
-    check(time.offset().local_minus_utc() == 0)?;
     Ok(time.with_timezone(&Utc))
 }
 

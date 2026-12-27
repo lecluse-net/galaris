@@ -104,7 +104,6 @@ fn preview_change(input: &DirectoryApprovalInput) -> Option<String> {
                 .unwrap_or(default_name)
                 .chars()
                 .filter(|c| !c.is_control())
-                .take(500)
                 .collect::<String>();
             Some(format!("{collection} · {name}"))
         }

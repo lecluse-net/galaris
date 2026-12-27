@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use regex::Regex;
-use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+use crate::core::decimal_digit;
 
 use super::{
     Child, FragmentError, Node, Profile,
@@ -163,16 +163,16 @@ const BORDER_STYLES: &[&str] = &[
 static HTML_ATTRIBUTE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[a-z_][a-z0-9_.:-]*\z").unwrap());
 static LANGUAGE_CLASS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\Alanguage-[a-zA-Z0-9_+-]{1,40}\z").unwrap());
+    LazyLock::new(|| Regex::new(r"\Alanguage-[a-zA-Z0-9_+-]+\z").unwrap());
 static REFERENCE_BORDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A#[a-fA-F0-9]{6}\z").unwrap());
 static REFERENCE_SIZE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\A([1-9][0-9]{0,3})x([1-9][0-9]{0,3})\z").unwrap());
+    LazyLock::new(|| Regex::new(r"\A([1-9][0-9]*)x([1-9][0-9]*)\z").unwrap());
 static NESTED_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bdata-resource-(?:mode|border|shadow|size|image|card)\s*=").unwrap()
 });
 static STYLE_COLOR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\A(?:#[0-9a-f]{3}(?:[0-9a-f]{3})?|(?:rgb|hsl)a?\([0-9.,% /]{1,65}\))\z").unwrap()
+    Regex::new(r"\A(?:#[0-9a-f]{3}(?:[0-9a-f]{3})?|(?:rgb|hsl)a?\([0-9.,% /]+\))\z").unwrap()
 });
 static STYLE_LENGTH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A(\d+(?:\.\d+)?)(px|pt|em|rem|%)?\z").unwrap());
@@ -181,7 +181,7 @@ static STYLE_BORDER: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 static STYLE_RATIO: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\A[0-9.]{1,8}\s*/\s*[0-9.]{1,8}\z").unwrap());
+    LazyLock::new(|| Regex::new(r"\A[0-9.]+\s*/\s*[0-9.]+\z").unwrap());
 
 pub(super) fn attributes(
     tag: &str,
@@ -297,8 +297,7 @@ fn strict_attribute(tag: &str, key: &str, value: &str) -> Result<String, Fragmen
             "An image must reference a document attachment."
         }
         "width" | "height" | "colspan" | "rowspan" | "start" | "value" => {
-            let maximum = if tag == "img" { 16000 } else { 1000 };
-            if !decimal(value).is_some_and(|number| (1..=maximum).contains(&number)) {
+            if !decimal(value).is_some_and(|number| number > 0) {
                 return Err(FragmentError::new(format!("Invalid {key}.")));
             }
             return Ok(value.to_owned());
@@ -310,7 +309,7 @@ fn strict_attribute(tag: &str, key: &str, value: &str) -> Result<String, Fragmen
         "colwidth"
             if !value
                 .split(',')
-                .all(|width| decimal(width).is_some_and(|width| width <= 1600)) =>
+                .all(|width| decimal(width).is_some()) =>
         {
             "Invalid column widths."
         }
@@ -369,18 +368,14 @@ fn valid_reference_attribute(
         "data-resource-shadow" => return Ok(value == "true"),
         "data-resource-size" => {
             return Ok((link || block)
-                && REFERENCE_SIZE.captures(value).is_some_and(|size| {
-                    [&size[1], &size[2]]
-                        .iter()
-                        .all(|value| value.parse::<u32>().is_ok_and(|value| value <= 4096))
-                }));
+                && REFERENCE_SIZE.is_match(value));
         }
         _ => {}
     }
-    if value.chars().count() > 32_768 || NESTED_REFERENCE.is_match(value) {
+    if NESTED_REFERENCE.is_match(value) {
         return Ok(false);
     }
-    let parsed = match parse_fragment(value, Profile::Document, true) {
+    let parsed = match parse_fragment(value, Profile::Document) {
         Ok(fragment) => fragment,
         Err(cause) if cause.0 == "HTML contains an unclosed element." => return Ok(false),
         Err(cause) => return Err(cause),
@@ -402,15 +397,12 @@ fn valid_reference_attribute(
 }
 
 fn inert_tree(node: &Node) -> bool {
-    TAGS.contains(&node.tag.as_str())
-        && !node
-            .attributes
-            .keys()
-            .any(|name| name == "id" || name.starts_with("on") || name.starts_with("data-dataset"))
-        && node.children.iter().all(|child| match child {
-            Child::Element(child) => inert_tree(child),
-            Child::Text(_) => true,
-        })
+    node.nodes().all(|node| {
+        TAGS.contains(&node.tag.as_str())
+            && !node.attributes.keys().any(|name| {
+                name == "id" || name.starts_with("on") || name.starts_with("data-dataset")
+            })
+    })
 }
 
 fn decimal(value: &str) -> Option<u32> {
@@ -420,23 +412,6 @@ fn decimal(value: &str) -> Option<u32> {
     value.chars().try_fold(0u32, |number, ch| {
         Some(number.saturating_mul(10).saturating_add(decimal_digit(ch)?))
     })
-}
-
-pub(super) fn decimal_digit(ch: char) -> Option<u32> {
-    if let Some(value) = ch.to_digit(10) {
-        return Some(value);
-    }
-    if ch.general_category() != GeneralCategory::DecimalNumber {
-        return None;
-    }
-    let end = u32::from(ch);
-    let mut start = end;
-    while char::from_u32(start - 1)
-        .is_some_and(|ch| ch.general_category() == GeneralCategory::DecimalNumber)
-    {
-        start -= 1;
-    }
-    Some((end - start) % 10)
 }
 
 fn color(value: &str) -> bool {
@@ -465,27 +440,8 @@ fn color(value: &str) -> bool {
         .contains(&value)
 }
 
-fn length(value: &str, max: f64) -> bool {
-    STYLE_LENGTH.captures(value).is_some_and(|parts| {
-        let digits: String = parts[1]
-            .chars()
-            .filter_map(|ch| {
-                if ch == '.' {
-                    Some(ch)
-                } else {
-                    decimal_digit(ch).map(|digit| char::from(b'0' + digit as u8))
-                }
-            })
-            .collect();
-        digits.parse::<f64>().is_ok_and(|value| {
-            value
-                <= if parts.get(2).is_some_and(|unit| unit.as_str() == "%") {
-                    100.0
-                } else {
-                    max
-                }
-        })
-    })
+fn length(value: &str) -> bool {
+    STYLE_LENGTH.is_match(value)
 }
 
 pub(super) fn style(value: &str) -> Result<String, FragmentError> {
@@ -504,16 +460,15 @@ pub(super) fn style(value: &str) -> Result<String, FragmentError> {
         let allowed = match key.as_str() {
             "text-align" => matches!(val, "left" | "center" | "right" | "justify"),
             "color" | "background-color" | "border-color" => val == "inherit" || color(val),
-            "width" | "height" => length(val, 1600.0),
-            "padding" | "border-width" | "font-size" => length(val, 100.0),
-            "margin-left" | "margin-right" => val == "auto" || length(val, 320.0),
+            "width" | "height" | "padding" | "border-width" | "font-size" => length(val),
+            "margin-left" | "margin-right" => val == "auto" || length(val),
             "border-style" => BORDER_STYLES.contains(&val),
             "border-collapse" => matches!(val, "collapse" | "separate"),
             "border" => {
                 val == "none"
                     || STYLE_BORDER
                         .captures(val)
-                        .is_some_and(|parts| length(&parts[1], 100.0) && color(&parts[3]))
+                        .is_some_and(|parts| length(&parts[1]) && color(&parts[3]))
             }
             "vertical-align" => matches!(val, "top" | "middle" | "bottom" | "baseline"),
             "float" => matches!(val, "left" | "right" | "none"),

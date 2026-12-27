@@ -101,9 +101,6 @@ pub(crate) async fn serve(pool: sqlx::PgPool, shutdown: CancellationToken) {
 
 async fn purge(pool: &sqlx::PgPool) -> Result<Counts, ApiError> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL statement_timeout = '60s'")
-        .execute(&mut *tx)
-        .await?;
     let stored = params::lock_stored_values(&mut tx, &POLICIES).await?;
     let counts = evaluate(&mut tx, policies(&stored)?, true, None).await?;
     tx.commit().await?;

@@ -174,7 +174,7 @@ async fn sync_goal(db: &mut PgConnection, id: Uuid, recreate: bool) -> Result<()
     let keep = if retired {
         Vec::new()
     } else {
-        goals::recent(db, id).await?
+        goals::cycle_ids(db, id).await?
     };
     loop {
         let rows = goals::outside(db, id, &keep).await?;

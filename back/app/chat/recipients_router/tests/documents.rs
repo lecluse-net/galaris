@@ -287,11 +287,16 @@ async fn panel(
          JOIN messenger_rooms m ON m.id=$2 JOIN connections c ON c.id=m.connection_id WHERE d.id=$1",
     ).bind(created).bind(room).fetch_one(pool).await.unwrap();
     assert!(linked);
+    // The ninth link is the only Document reference in this message.
+    let links = (1..=8)
+        .map(|n| format!("https://example.invalid/{n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     let anchor = sqlx::query_scalar::<_,Uuid>(
         "INSERT INTO messenger_messages (id,connection_id,messenger_room_id,platform,remote_message_id,direction,text)
          SELECT gen_random_uuid(), r.connection_id,r.id,'internal',gen_random_uuid()::text,'inbound',$2
          FROM messenger_rooms r WHERE r.id=$1 RETURNING id",
-    ).bind(room).bind(format!("See (document://{mentioned}).")).fetch_one(pool).await.unwrap();
+    ).bind(room).bind(format!("{links} See (document://{mentioned}).")).fetch_one(pool).await.unwrap();
     let link = format!("{path}?from_message_id={anchor}");
     let (status, items) = get(client, &link, bearer).await;
     assert_eq!(status, StatusCode::OK, "{items}");

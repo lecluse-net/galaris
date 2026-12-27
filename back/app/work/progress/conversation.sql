@@ -13,12 +13,12 @@ SELECT w.id, a.user_id, jsonb_build_object(
                 OR (w.source_work_id IS NOT NULL AND l.action_key ~ '^replace:[0-9a-f]{32}$'
                     AND w.data#>>'{_replacement,state}'='confirmed' AND w.data#>>'{_replacement,action_key}'=l.action_key))
               AND l.notification_state='IDLE'),false),
-    'last_error',left(coalesce(w.last_error,''),least(1000,$7::int)),
-    'result',CASE WHEN $4::uuid IS NOT NULL THEN left(coalesce(w.execution_result->>'result',''),6000) END,
+    'last_error',coalesce(w.last_error,''),
+    'result',CASE WHEN $4::uuid IS NOT NULL THEN coalesce(w.execution_result->>'result','') END,
     'updated_at',coalesce(w.updated_at::text,''),
-    'objective',left(coalesce(w.objective,''),$7),
-    'objective_truncated',coalesce(length(w.objective)>$7,false),
-    'progress',CASE WHEN $4 IS NOT NULL AND pg_column_size(w.data->'work_plan')<=100000 THEN w.data->'work_plan' END,
+    'objective',coalesce(w.objective,''),
+    'objective_truncated',false,
+    'progress',CASE WHEN $4 IS NOT NULL THEN w.data->'work_plan' END,
     'working_set',coalesce((
         SELECT jsonb_agg(item) FROM (
             SELECT jsonb_build_object('resource_type',r->'resource_type','role',r->'role',
@@ -26,7 +26,6 @@ SELECT w.id, a.user_id, jsonb_build_object(
             FROM jsonb_array_elements(CASE WHEN jsonb_typeof(w.data#>'{working_set,resources}')='array'
                 THEN w.data#>'{working_set,resources}' ELSE '[]'::jsonb END) r
             WHERE (NOT (r ? 'state') OR r->>'state'='active') AND jsonb_typeof(r->'reference')='string'
-            LIMIT $8
         ) links
     ),'[]'::jsonb)
 )
@@ -41,6 +40,6 @@ AND (w.id=$4 OR ($4 IS NULL AND w.parent_id IS NULL AND w.message_group_id=$3::u
         WHERE room.id=$3 AND room.connection_id=w.messenger_connection_id
           AND room.deleted_at IS NULL FOR SHARE OF room)))
 AND (NOT $5 OR w.status NOT IN ('SUCCESS','ERROR'))
-AND ($9::uuid[] IS NULL OR w.id=ANY($9))
+AND ($7::uuid[] IS NULL OR w.id=ANY($7))
 ORDER BY w.updated_at DESC,w.id DESC LIMIT $6
 FOR SHARE OF w,a

@@ -71,14 +71,7 @@ fn validate_name(display_name: &str) -> Result<String, ApiError> {
             "String should have at least 1 character",
         ));
     }
-    if name.chars().count() > 500 {
-        return Err(ApiError::body_validation(
-            "display_name",
-            "string_too_long",
-            "String should have at most 500 characters",
-        ));
-    }
-    if name.chars().any(char::is_control) {
+    if name.contains('\0') {
         return Err(ApiError::body_validation(
             "display_name",
             "value_error",
@@ -251,6 +244,11 @@ async fn insert_identity(
     contact: Uuid,
     identity: &Identity,
 ) -> Result<(), ApiError> {
+    if identity.namespace.chars().count() > 512 || identity.external_id.chars().count() > 512 {
+        return Err(invalid(
+            "Contact identities can store up to 512 characters per field.",
+        ));
+    }
     let inserted = sqlx::query(
         "INSERT INTO public.memory_contact_identities
            (id,owner_agent_id,contact_item_id,identity_kind,namespace,external_id,display_name)
@@ -323,9 +321,7 @@ pub(super) async fn apply_observation(
     // identity, phone or address. Only creation assigns an email.
     let id = contact.memory_item_id;
     let mut projection = lock_contact(db, agent, id).await?;
-    if !contact.coordinates.merge(coordinates) {
-        return Err(conflict("The merged contact exceeds the coordinate limit."));
-    }
+    contact.coordinates.merge(coordinates);
     projection.metadata["coordinates"] = json!(contact.coordinates);
     if let Some(identity) = identity {
         insert_identity(db, agent, id, &identity).await?;
@@ -397,14 +393,6 @@ pub(super) async fn update_locked(
 ) -> Result<Contact, ApiError> {
     let id = projection.id;
     let name = validate_name(&input.display_name)?;
-    if input.split_identity_ids.len() > 500
-        || input
-            .expected_identity_ids
-            .as_ref()
-            .is_some_and(|ids| ids.len() > 500)
-    {
-        return Err(invalid("At most 500 contact identities are allowed."));
-    }
     let coordinates = validate_coordinates(db, input.coordinates).await?;
     let identities = directory::identities(db, agent, id).await?;
     let selected = split_selection(
@@ -593,9 +581,7 @@ pub(super) async fn merge_locked(
 ) -> Result<super::merge::MergeResult, ApiError> {
     let (from, to) = (source.id, target.id);
     let mut coordinates = directory::coordinates_from(&target.metadata)?;
-    if !coordinates.merge(directory::coordinates_from(&source.metadata)?) {
-        return Err(conflict("The merged contact exceeds the coordinate limit."));
-    }
+    coordinates.merge(directory::coordinates_from(&source.metadata)?);
     let mut rewired = super::merge::rewire(db, agent, from, to).await?;
     if let Some(count) = rewired.remove("tasks") {
         rewired.insert("work_items", count);

@@ -30,8 +30,8 @@ pub(crate) async fn browse(
         .bind(scope)
         .bind(id)
         .bind(query)
-        .bind(offset as i64)
-        .bind(limit as i64)
+        .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
         .fetch_all(&mut **tx)
         .await
 }
@@ -142,7 +142,7 @@ pub(crate) async fn matching(
          ORDER BY c.created_at DESC,c.id DESC OFFSET $5 LIMIT $6 FOR SHARE OF g,a,c",
     )
     .bind(scope).bind(goal).bind(sequence).bind(query)
-    .bind(offset.max(0)).bind(limit.clamp(1,501))
+    .bind(offset.max(0)).bind(limit.max(0))
     .fetch_all(&mut **tx).await.map_err(storage)
 }
 
@@ -193,7 +193,7 @@ async fn goals(
            )
          ORDER BY t.path NULLS LAST,v.id OFFSET $2 LIMIT $3 FOR SHARE OF g,a,d",
     )
-    .bind(scope).bind(offset.max(0)).bind(limit.clamp(1,501)).bind(terms)
+    .bind(scope).bind(offset.max(0)).bind(limit.max(0)).bind(terms)
     .fetch_all(&mut **tx).await.map_err(storage)
 }
 
@@ -335,6 +335,6 @@ async fn cycles(
                   CASE WHEN NOT $3 THEN c.sequence END,c.id DESC
          OFFSET $4 LIMIT $5 FOR SHARE OF c",
     )
-    .bind(parent).bind(cycle).bind(recent).bind(offset.max(0)).bind(limit.clamp(1,501))
+    .bind(parent).bind(cycle).bind(recent).bind(offset.max(0)).bind(limit.max(0))
     .fetch_all(&mut **tx).await.map_err(storage)
 }

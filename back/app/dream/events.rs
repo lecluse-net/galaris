@@ -109,7 +109,9 @@ fn compatible(rule: &Rule, action: &str) -> bool {
         return false;
     }
     if rule.event == MAIL {
-        return rule.connection_id.is_some_and(|id| id > 0) && rule.level == Level::High && action == MONITOR;
+        return rule.connection_id.is_some_and(|id| id > 0)
+            && rule.level.priority().is_some()
+            && action == MONITOR;
     }
     if index_event(&rule.event) {
         return rule.connection_id.is_none_or(|id| id > 0)
@@ -289,7 +291,6 @@ pub(crate) struct Batch {
     direct: Direct<(usize, &'static str, i32, &'static str)>,
     deferred: Vec<Value>,
     duplicates: u64,
-    stale: bool,
     recorded: bool,
 }
 
@@ -352,7 +353,6 @@ impl Batch {
             staged_facts: Vec::new(),
             changes: Changes::default(),
             definition_changed: false,
-            stale: !engine.current(),
             recorded: false,
             snapshot: engine.snapshot(),
             observed: Counts::new(),
@@ -468,7 +468,7 @@ impl Batch {
             // Hold the read guard until invocation so a suspension cannot be
             // acknowledged in the gap between the last check and the effect.
             let live = self.engine.0.registry.read().expect("event registry");
-            if self.stale || !self.engine.current() {
+            if !self.engine.current() {
                 return Err(());
             }
             if live.registry.revision != self.snapshot.registry.revision
@@ -538,7 +538,7 @@ impl Batch {
     }
 
     async fn stage(&mut self, db: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
-        if self.recorded && (self.stale || !self.engine.current()) {
+        if self.recorded && !self.engine.current() {
             return Ok(false);
         }
         self.changes.stage(db).await?;

@@ -46,26 +46,25 @@ fn initial() -> i64 {
 fn all() -> String {
     "*".into()
 }
-fn valid(s: &str, limit: usize) -> bool {
-    !s.is_empty() && s.chars().count() <= limit
+fn valid(s: &str) -> bool {
+    !s.is_empty() && !s.contains('\0')
 }
 
 pub(in crate::app::work) fn inherited(value: &Value) -> Result<Value, LaunchError> {
     let scope = Inherited::deserialize(value).map_err(|_| LaunchError::Conflict)?;
     if scope.schema_version != schema()
         || scope.revision < 1
-        || !(1..=100).contains(&scope.requirements.len())
-        || scope.grants.len() > 1000
+        || scope.requirements.is_empty()
         || scope.requirements.iter().any(|r| {
-            !valid(&r.key, 100)
-                || !valid(&r.instruction, 100_000)
-                || !valid(&r.source_reference, 2000)
+            !valid(&r.key)
+                || !valid(&r.instruction)
+                || !valid(&r.source_reference)
         })
         || scope.grants.iter().any(|g| {
-            !valid(&g.target, 2000)
-                || !valid(&g.capability, 100)
-                || !valid(&g.source_reference, 2000)
-                || !valid(&g.requirement_key, 100)
+            !valid(&g.target)
+                || !valid(&g.capability)
+                || !valid(&g.source_reference)
+                || !valid(&g.requirement_key)
         })
     {
         return Err(LaunchError::Conflict);

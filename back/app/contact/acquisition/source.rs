@@ -61,11 +61,16 @@ pub(crate) async fn authorize(
         || prompt["observation"] != job.prompt() {
         return Err(Failure::LostLease);
     }
-    let snapshots = prompt["contacts"].as_array().filter(|v| v.len() <= 40).ok_or(Failure::Invalid)?;
+    let snapshots = prompt["contacts"].as_array().ok_or(Failure::Invalid)?;
     let ids = snapshots.iter().map(|s| serde_json::from_value::<Uuid>(s["id"].clone()))
         .collect::<Result<Vec<_>,_>>()?;
     let contacts = directory::selected_cards(db, agent, &ids).await?;
-    if contacts.len() != snapshots.len() || contacts.iter().any(|c| !snapshots.contains(&comparison::snapshot(c))) {
+    let by_id: std::collections::HashMap<_, _> = ids.iter().copied().zip(snapshots).collect();
+    if contacts.len() != snapshots.len()
+        || contacts
+            .iter()
+            .any(|c| by_id.get(&c.memory_item_id).copied() != Some(&comparison::snapshot(c)))
+    {
         return Err(Failure::LostLease);
     }
     Ok(())

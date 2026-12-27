@@ -67,11 +67,6 @@ async fn avatar(
     let uri = format!("{profile_uri}/avatar");
     let size = bytes.len();
     if include_content {
-        if size > 1_048_576 {
-            return Err(InferenceError::InvalidRequest(
-                "Avatar exceeds the inline read limit.",
-            ));
-        }
         return Ok(
             json!({"uri":uri,"encoding":"base64","content":STANDARD.encode(bytes),
             "media_type":media,"start":0,"end":size,"total":size}),

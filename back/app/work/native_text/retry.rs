@@ -20,6 +20,7 @@ struct Candidate {
     objective_media_type: String,
     effort: Option<String>,
     dispatched: bool,
+    text_only: bool,
     reasoning_effort_override: Option<String>,
     cost: f64,
     data: Option<Value>,
@@ -56,7 +57,7 @@ async fn lock(
                   t.objective,t.objective_media_type,t.project_task_id,
                   previous.status::text AS previous_status,
                   CASE WHEN previous.dispatched THEN t.effort ELSE t.forced_effort END AS effort,
-                  previous.dispatched IS TRUE AS dispatched,t.reasoning_effort_override,
+                  previous.dispatched IS TRUE AS dispatched,previous.text_only IS TRUE AS text_only,t.reasoning_effort_override,
                   t.cost,t.data,t.attempt_count AS count,previous.id AS previous,
                   previous.waiting,previous.children,previous.paused_request, previous.paused_claim,
                   previous.inference AS previous_inference,
@@ -66,7 +67,7 @@ async fn lock(
                   COALESCE((t.lease_token IS NULL AND t.lease_expires_at IS NULL AND NOT t.cancel_requested
                     AND NOT t.ai AND NOT t.auto_approve AND t.goal_id IS NULL AND t.plan IS NULL
                     AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.requester_agent_id IS NULL
-                    AND ((t.topic_id IS NULL AND t.contact_memory_item_id IS NULL) OR previous.chat)
+                    AND ((t.contact_memory_item_id IS NULL) OR previous.chat)
                     AND ((t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
                       AND t.message_platform IS NULL AND t.message_group_id IS NULL
                       AND previous.chat IS NOT TRUE AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id))
@@ -79,13 +80,15 @@ async fn lock(
                     AND (t.messages IS NULL OR t.messages='[]'::jsonb)
                     AND ((t.forced_route='EXEC' AND t.forced_effort IN ('standard','high'))
                          OR (t.forced_route IS NULL AND t.forced_effort IS NOT DISTINCT FROM 'standard')
-                         OR ((t.forced_route IS NULL OR t.forced_route='EXEC') AND t.forced_effort IS NULL
-                           AND t.effort='standard' AND t.data#>'{execution_scope,grants}'='[]'::jsonb
+                         OR ((t.forced_route IS NULL OR t.forced_route='EXEC')
+                           AND t.effort=coalesce(t.forced_effort,'standard') AND jsonb_typeof(t.data#>'{execution_scope,grants}')='array'
                            AND t.dispatch_result->'policy_notes'='["Dispatcher model not configured"]'::jsonb
                            AND previous.text_only IS TRUE)
                          OR previous.dispatched IS TRUE) IS TRUE
                     AND NOT EXISTS (SELECT FROM public.work child WHERE (child.parent_id=t.id OR child.source_work_id=t.id)
-                         AND NOT COALESCE(previous.children ? child.id::text,false))
+                         AND NOT COALESCE(previous.children ? child.id::text,false)
+               AND NOT COALESCE(NOT child.ai AND child.parent_id=child.source_work_id
+                   AND NOT child.data ? 'plan_step' AND child.data#>>'{awaiting_reply,kind}'='process',false))
                     AND NOT EXISTS (SELECT FROM public.work_attempts newer WHERE newer.work_id=t.id
                                      AND (newer.attempt_number>t.attempt_count OR newer.status='CLAIMED'))
                    ),false) AS compatible
@@ -141,7 +144,7 @@ async fn lock(
                              AND t.data#>'{native_retry,previous_attempt}'=to_jsonb(p.id)
                              AND i.status IN ('completed','failed','stopped','interrupted')))
                         AND (p.data->'native_exec_forced'='true' OR (t.project_task_id IS NULL
-                            AND t.data#>'{execution_scope,grants}'='[]'::jsonb))
+                            AND jsonb_typeof(t.data#>'{execution_scope,grants}')='array'))
                         AND NOT(p.data ?| ARRAY['agent_checkpoint','native_wait','native_text_only','native_children'])
                         AND jsonb_typeof(p.data#>'{native_tools,record}')='string'
                         AND (jsonb_typeof(p.data#>'{native_tools,recovery}')='string'
@@ -606,7 +609,7 @@ async fn reserve(
                 number,
                 previous,
                 effort,
-                text_only: work.effort.is_none(),
+                text_only: work.text_only,
                 decision,
             },
         )
@@ -636,7 +639,7 @@ async fn reserve(
         if let Some(children)=work.children {
             let ids:Vec<Uuid>=serde_json::from_value(children.clone()).map_err(|_|LaunchError::Unsupported)?;
             let context=work.data.as_ref().and_then(|d|d["collab_context"].as_str())
-                .filter(|s|!s.trim().is_empty() && s.len()<=1_000_000).ok_or(LaunchError::Unsupported)?;
+                .filter(|s|!s.trim().is_empty()).ok_or(LaunchError::Unsupported)?;
             if ids.len()!=1 || work.owner!=requester ||
                 !authorize::lock_any(&mut admission,requester,None,&["WORK_EDIT"]).await?
                 || !super::delegation::evidence_allowed(&mut admission,id,work.agent_id,requester,&ids).await?{

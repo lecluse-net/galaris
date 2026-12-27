@@ -77,11 +77,6 @@ fn request(run: &RunClaim, system: &str, prompt: &str, output: Output) -> Infere
         history: vec![],
         parameters: ModelParameters {
             temperature,
-            max_output_tokens: if run.phase == "synthetic" {
-                Some(24_000)
-            } else {
-                (!judge && run.phase != "analysis" && run.mechanism == "dispatcher").then_some(256)
-            },
             additional: effort
                 .map(|v| ("reasoning_effort".into(), json!(v)))
                 .into_iter()
@@ -90,7 +85,7 @@ fn request(run: &RunClaim, system: &str, prompt: &str, output: Output) -> Infere
         },
         output,
         purpose: String::new(),
-        deadline_seconds: Some(120.0),
+        deadline_seconds: None,
     }
 }
 
@@ -130,7 +125,7 @@ async fn execute(
     .await;
     // The shared consumer may have acquired the operation first. Read only
     // status while waiting, even for a large captured dataset or retry.
-    let status = tokio::time::timeout(Duration::from_secs(130), async {
+    let status = async {
         execution.map_err(|_| STORAGE)?;
         let mut changes = llm::store::Changes::new(id);
         loop {
@@ -144,14 +139,13 @@ async fn execute(
                 _=tokio::time::sleep(crate::app::signals::fallback(Duration::from_secs(1)))=>{}
             }
         }
-    })
-    .await
-    .map_err(|_| FAILED);
+    }
+    .await;
     // A failed read of the accepted answer must not erase a paid attempt.
     let summary = cost::inference_summary(&state.pool, id).await.map_err(|_| STORAGE)?;
     total.cost += summary["recorded_cost"].as_f64().ok_or(STORAGE)?;
     total.accounting = merge_accounting(&[total.accounting.take(), summary]);
-    let status = status??;
+    let status = status?;
     if !matches!(status, InferenceState::Completed | InferenceState::Failed) {
         return Err(FAILED.into());
     }
@@ -266,7 +260,7 @@ async fn evaluate(
             role: PromptRole::OutputRetryFeedback,
             content: format!(
                 "<validation_errors>\n{}\n</validation_errors>",
-                feedback.chars().take(2000).collect::<String>()
+                feedback
             ),
         });
         request.run_id = Uuid::new_v4();
@@ -344,6 +338,20 @@ pub(super) async fn tool_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lab_requests_do_not_override_model_or_call_budgets() {
+        for phase in ["synthetic", "candidate", "analysis", "judgment"] {
+            let run = RunClaim {
+                phase: phase.into(),
+                mechanism: "dispatcher".into(),
+                ..RunClaim::default()
+            };
+            let request = request(&run, "system", "prompt", Output::Text);
+            assert_eq!(request.parameters.max_output_tokens, None);
+            assert_eq!(request.deadline_seconds, None);
+        }
+    }
 
     #[test]
     fn thinking_is_not_a_tool_proposal() {

@@ -177,7 +177,7 @@ async fn people(
           WHERE c.agent_id=$1 AND m.direction='inbound' AND m.user_id IS NOT NULL
             AND m.deleted_at IS NULL AND trim(m.text)<>''
           GROUP BY m.connection_id,m.user_id,m.platform
-          ORDER BY m.platform,m.user_id LIMIT 500",
+          ORDER BY m.platform,m.user_id",
     )
     .bind(agent_id)
     .fetch_all(&mut *tx)
@@ -216,7 +216,7 @@ impl MessageRange {
         if self.agent_id < 1
             || self.connection_id < 1
             || self.date_to < self.date_from
-            || !(1..=512).contains(&self.user_id.chars().count())
+            || self.user_id.is_empty()
             || self.user_id.contains('\0')
         {
             return Err(ApiError::new(

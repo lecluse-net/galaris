@@ -23,10 +23,6 @@ use super::{
     image::{self, ImageStamp},
 };
 
-const MAX_REPLY_BYTES: usize = 32 * 1024 * 1024;
-const MAX_PENDING_FRAME: usize = 2 * 1024 * 1024;
-const MAX_BLOCKS: usize = 1024;
-const MAX_TOOL_INPUT_BYTES: usize = 8 * 1024;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Tools {
@@ -83,7 +79,7 @@ pub(super) fn provider_body_for_grant(
         || !body
             .get("max_tokens")
             .and_then(Value::as_u64)
-            .is_some_and(|tokens| tokens != 0 && u32::try_from(tokens).is_ok())
+            .is_some_and(|tokens| tokens != 0)
     {
         return Err(InferenceError::InvalidRequest(
             "Claude requires a streamed Messages request with a token limit.",
@@ -396,23 +392,21 @@ fn tool_policy(
     })
 }
 
+// The pinned CLI coalesces MCP errors and a token counter. We remove the
+// exact annotation before checking the receipt, without parsing a number.
+fn without_token_annotation(text: &str) -> Option<&str> {
+    let (text, note) = text.rsplit_once("\n\n<system-reminder>\n<total_tokens>")?;
+    let count = note.strip_suffix(" tokens left</total_tokens>\n</system-reminder>")?;
+    (!count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit())).then_some(text)
+}
+
 fn normalize_member_result(block: &mut Value) -> Result<(), InferenceError> {
     if block["content"].is_array() {
         retain_first_result_text(block);
     } else if block["is_error"] == true && block["content"] != TEAM_NOT_FOUND_MESSAGE {
-        // Claude Code 2.1.328 coalesces MCP errors and its token count into
-        // one string. Remove only this verified annotation for the bounded Members error.
-        let token_count = block["content"]
-            .as_str()
-            .and_then(|text| text.strip_prefix(TEAM_NOT_FOUND_MESSAGE))
-            .and_then(|note| note.strip_prefix("\n\n<system-reminder>\n<total_tokens>"))
-            .and_then(|note| note.strip_suffix(" tokens left</total_tokens>\n</system-reminder>"))
-            .filter(|count| {
-                !count.is_empty()
-                    && count.len() <= 20
-                    && count.bytes().all(|byte| byte.is_ascii_digit())
-            });
-        if token_count.is_none() {
+        if block["content"].as_str().and_then(without_token_annotation)
+            != Some(TEAM_NOT_FOUND_MESSAGE)
+        {
             return Err(InferenceError::Forbidden);
         }
         block["content"] = json!(TEAM_NOT_FOUND_MESSAGE);
@@ -488,7 +482,6 @@ pub(super) fn directory_history(
                     },
                     _ => None,
                 }
-                .filter(|text| text.chars().count() <= 4_000)
                 .ok_or(InferenceError::Forbidden)?;
                 receipts.push((
                     ToolExchange {
@@ -652,13 +645,9 @@ fn resume_history(
 }
 
 fn tool_id(value: &Value) -> Option<&str> {
-    value.as_str().filter(|id| {
-        !id.is_empty()
-            && id.len() <= 200
-            && id
-                .bytes()
-                .all(|byte| matches!(byte, b'-' | b'_') || byte.is_ascii_alphanumeric())
-    })
+    value
+        .as_str()
+        .filter(|id| crate::app::conversation::deep_tools::valid_call_id(id))
 }
 
 fn is_local_directory_call(block: &Value) -> bool {
@@ -746,7 +735,6 @@ pub(super) fn journal_request(
 
 pub(super) struct Receipt {
     framer: SseFramer,
-    bytes: usize,
     started: bool,
     terminal: bool,
     tools: Tools,
@@ -780,13 +768,6 @@ impl AdmittedTool {
             Self::Work(tool) => tool.valid_arguments(args),
         }
     }
-
-    fn input_limit(&self) -> usize {
-        match self {
-            Self::Directory(_) => MAX_TOOL_INPUT_BYTES,
-            Self::Work(_) => 256 * 1024, // Includes JSON escapes for command and cwd.
-        }
-    }
 }
 
 struct ToolBlock {
@@ -800,7 +781,6 @@ impl Receipt {
     pub(super) fn new(result: AIResult, tools: Tools) -> Self {
         Self {
             framer: SseFramer::new(),
-            bytes: 0,
             started: false,
             terminal: false,
             tools,
@@ -815,24 +795,8 @@ impl Receipt {
         }
     }
 
-    pub(super) fn frames(&mut self, data: &[u8]) -> Result<Vec<SseEvent>, InferenceError> {
-        self.bytes = self.bytes.saturating_add(data.len());
-        if self.bytes > MAX_REPLY_BYTES {
-            return Err(InferenceError::Protocol(
-                "Claude upstream response exceeds its byte limit.",
-            ));
-        }
-        let frames: Vec<_> = self.framer.push(data).collect();
-        if self.framer.pending() > MAX_PENDING_FRAME
-            || frames
-                .iter()
-                .any(|frame| frame.data.len() > MAX_PENDING_FRAME)
-        {
-            return Err(InferenceError::Protocol(
-                "Claude upstream event exceeds its byte limit.",
-            ));
-        }
-        Ok(frames)
+    pub(super) fn frames(&mut self, data: &[u8]) -> Vec<SseEvent> {
+        self.framer.push(data).collect()
     }
 
     pub(super) fn observe(
@@ -869,7 +833,7 @@ impl Receipt {
             _ if !self.started => return Err(invalid),
             "content_block_start" => {
                 let index = payload["index"].as_u64().ok_or(invalid)?;
-                if self.seen_blocks.len() >= MAX_BLOCKS || !self.seen_blocks.insert(index) {
+                if !self.seen_blocks.insert(index) {
                     return Err(invalid);
                 }
                 let block = &payload["content_block"];
@@ -939,8 +903,6 @@ impl Receipt {
                             .initial_input
                             .as_object()
                             .is_none_or(|input| !input.is_empty())
-                        || tool.streamed_input.len().saturating_add(fragment.len())
-                            > tool.tool.input_limit()
                     {
                         return Err(invalid);
                     }

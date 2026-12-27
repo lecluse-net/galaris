@@ -42,18 +42,11 @@ pub(crate) async fn render(
     options: Options,
 ) -> Result<Vec<u8>, InferenceError> {
     let count = text.chars().count();
-    if count > 10_000
-        || text.trim().is_empty()
+    if text.trim().is_empty()
         || text.contains('\0')
         || ![&options.voice, &options.model, &options.language]
             .iter()
-            .all(|v| v.len() <= 256 && !v.chars().any(char::is_control))
-        || !(0.25..=4.0).contains(&options.speed.unwrap_or(1.0))
-        || !(-20.0..=20.0).contains(&options.pitch.unwrap_or(0.0))
-        || [options.stability, options.similarity_boost, options.style]
-            .into_iter()
-            .flatten()
-            .any(|v| !(0.0..=1.0).contains(&v))
+            .all(|v| !v.chars().any(char::is_control))
     {
         return Err(InferenceError::InvalidRequest(
             "Invalid voice message or speech options.",

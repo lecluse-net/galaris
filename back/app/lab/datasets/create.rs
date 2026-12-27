@@ -190,14 +190,13 @@ pub(super) async fn dataset(
 ) -> Result<(StatusCode, Json<Dataset>), ApiError> {
     let Json(input) = body.map_err(|_| invalid())?;
     if !valid_name(&input.name, 300)
-        || input.description.chars().count() > 10000
         || input.description.contains('\0')
         || !matches!(input.purpose.as_str(), "work" | "validation" | "holdout")
         || (mechanism == "dispatcher" && input.mechanism != "dispatcher")
         || input
             .prompt_suffix
             .as_ref()
-            .is_some_and(|s| s.chars().count() > 50000 || s.contains('\0'))
+            .is_some_and(|s| s.contains('\0'))
     {
         return Err(invalid());
     }

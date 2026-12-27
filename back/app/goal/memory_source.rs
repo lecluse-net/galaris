@@ -39,8 +39,8 @@ pub(crate) async fn attach(db: &mut PgConnection, id: Uuid, item: Option<Uuid>) 
     Ok(())
 }
 
-pub(crate) async fn recent(db: &mut PgConnection, goal: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
-    sqlx::query_scalar("SELECT id FROM public.goal_cycles WHERE goal_id=$1 ORDER BY sequence DESC,id DESC LIMIT 100 FOR UPDATE")
+pub(crate) async fn cycle_ids(db: &mut PgConnection, goal: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id FROM public.goal_cycles WHERE goal_id=$1 ORDER BY sequence DESC,id DESC FOR UPDATE")
         .bind(goal).fetch_all(db).await
 }
 
@@ -71,9 +71,6 @@ pub(crate) async fn cycles(
 ) -> Result<Vec<(Uuid, Option<Uuid>, Value)>, sqlx::Error> {
     if ids.is_empty() {
         return Ok(Vec::new());
-    }
-    if ids.len() > CYCLE_BATCH_SIZE {
-        return Err(sqlx::Error::Protocol("Goal projection batch too large".into()));
     }
     let rows: Vec<(Uuid, Option<Uuid>, Option<Uuid>, Option<Value>, Value)> = sqlx::query_as(
         "SELECT c.id,c.memory_item_id,w.id,w.execution_result->'native_result',jsonb_build_object(

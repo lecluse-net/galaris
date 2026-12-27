@@ -107,7 +107,7 @@ impl Carrier {
         let Some(raw) = self.metadata.get(key) else {
             return Ok(Vec::new());
         };
-        let items = raw.as_array().filter(|items| items.len() <= 50).ok_or_else(malformed)?;
+        let items = raw.as_array().ok_or_else(malformed)?;
         let mut result = Vec::new();
         for item in items {
             let uri = item.as_str().ok_or_else(malformed)?;
@@ -233,9 +233,6 @@ async fn data_references(
     if let Some((target, _, remove)) = mutation {
         if !remove && !visible.iter().any(|(id,_)| *id==target) {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "Dataset not found"));
-        }
-        if ids.len()>50 {
-            return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "A Document supports at most 50 attached Datasets"));
         }
         document.metadata["dataset_attachments"] = json!(ids.iter().map(|id| format!("data://{id}")).collect::<Vec<_>>());
         document.save(&mut tx, actor.user.id).await?;

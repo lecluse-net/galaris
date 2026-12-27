@@ -249,7 +249,9 @@ pub(super) async fn hold_target(
               (w.data#>'{execution_scope,grants}'='[]' AND w.dispatch_result#>>'{decision,route}'='EXEC'
                AND w.dispatch_result#>>'{decision,organization}'='direct'
                AND w.dispatch_result#>>'{decision_inference,inference_id}' IS NOT NULL))
-          AND NOT EXISTS (SELECT FROM public.work child WHERE child.parent_id=w.id OR child.source_work_id=w.id)
+          AND NOT EXISTS (SELECT FROM public.work child WHERE (child.parent_id=w.id OR child.source_work_id=w.id)
+                      AND NOT COALESCE(NOT child.ai AND child.parent_id=child.source_work_id
+                          AND NOT child.data ? 'plan_step' AND child.data#>>'{awaiting_reply,kind}'='process',false))
           AND (NOT a.data ? 'native_mutations' OR a.data ? 'native_tools')
           AND (NOT a.data ? 'native_tools' OR (a.data#>'{native_tools,effects,0}' IS NOT NULL
                AND jsonb_typeof(a.data#>'{native_tools,record}')='string'))
@@ -298,7 +300,9 @@ pub(super) async fn hold_target(
            AND w.dispatch_result#>>'{{decision_inference,inference_id}}' IS NOT NULL
            AND (a.attempt_number=2 OR a.data#>'{{agent_run,retry_dispatch}}'=w.dispatch_result#>'{{decision_inference,inference_id}}')))
         AND NOT (a.data ? 'native_chat_work_link')
-        AND NOT EXISTS(SELECT FROM public.work child WHERE child.parent_id=w.id OR child.source_work_id=w.id)
+        AND NOT EXISTS(SELECT FROM public.work child WHERE (child.parent_id=w.id OR child.source_work_id=w.id)
+                      AND NOT COALESCE(NOT child.ai AND child.parent_id=child.source_work_id
+                          AND NOT child.data ? 'plan_step' AND child.data#>>'{{awaiting_reply,kind}}'='process',false))
         AND NOT EXISTS(SELECT FROM public.conversation_work_links l WHERE l.work_id=w.id)");
     if lock {
         eligible.push_str(" FOR UPDATE OF a");

@@ -10,7 +10,6 @@ use crate::core::params::crypto::Encryption;
 pub(crate) const MANAGEMENT_SCOPE: &str = "services.management_scope";
 pub(crate) const WORK_DELEGATION_SCOPE: &str = "services.work_delegation_scope";
 const SECRET_MASK: &str = "********";
-const MAX_VALUE_BYTES: usize = 65_536;
 
 pub(crate) fn is_local_scope(name: &str) -> bool {
     matches!(name, MANAGEMENT_SCOPE | WORK_DELEGATION_SCOPE)
@@ -72,20 +71,41 @@ fn is_encrypted(value: &str, encryption: Option<&Encryption>) -> bool {
     looks_encrypted(value) || encryption.is_some_and(|key| key.decrypt(value).is_ok())
 }
 
-fn validate(definition: &Value, value: &str) -> Result<(), &'static str> {
-    if value.len() > MAX_VALUE_BYTES {
-        return Err("Connection parameter exceeds the size limit");
-    }
+fn validated<'a>(
+    definition: &Value,
+    raw: &'a str,
+) -> Result<std::borrow::Cow<'a, str>, &'static str> {
+    use std::borrow::Cow;
+    let mut value = Cow::Borrowed(raw);
     match definition.get("type").and_then(Value::as_str) {
         Some("integer" | "user" | "agent") => {
-            let value = value.trim();
-            let digits = value.strip_prefix(['-', '+']).unwrap_or(value);
+            // The catalogue accepts Unicode decimal digits. Normalize them before
+            // handing integer parameters to adapters that parse ASCII numbers.
+            let cleaned = raw.trim();
+            value = if cleaned.is_ascii() {
+                Cow::Borrowed(cleaned)
+            } else {
+                Cow::Owned(
+                    cleaned
+                        .chars()
+                        .map(|ch| {
+                            crate::core::decimal_digit(ch)
+                                .and_then(|digit| char::from_digit(digit, 10))
+                                .unwrap_or(ch)
+                        })
+                        .collect(),
+                )
+            };
+            let digits = value.strip_prefix(['-', '+']).unwrap_or(&value);
             if digits.is_empty()
                 || !digits.split('_').all(|part| {
                     !part.is_empty() && part.bytes().all(|character| character.is_ascii_digit())
                 })
             {
                 return Err("An integer connection parameter is required");
+            }
+            if value.contains('_') {
+                value.to_mut().retain(|ch| ch != '_');
             }
         }
         Some("boolean")
@@ -101,11 +121,11 @@ fn validate(definition: &Value, value: &str) -> Result<(), &'static str> {
         && !options.is_empty()
         && !options
             .iter()
-            .any(|option| option.get("value").and_then(Value::as_str) == Some(value))
+            .any(|option| option.get("value").and_then(Value::as_str) == Some(value.as_ref()))
     {
         return Err("Connection parameter must be one of the fixed options");
     }
-    Ok(())
+    Ok(value)
 }
 
 fn protect(
@@ -205,8 +225,8 @@ pub(crate) fn update_globals(
         };
         let value = value
             .map(|value| {
-                validate(definition, value)?;
-                protect(definition, value, encryption)
+                let value = validated(definition, value)?;
+                protect(definition, &value, encryption)
             })
             .transpose()?;
         let forced = update.forced && value.is_some();
@@ -291,13 +311,11 @@ pub(crate) fn prepare_local_changes(
                     if !is_local_scope(&name) && forced_global(globals.get(&name)) {
                         return Err("Connection parameter is imposed globally");
                     }
-                    validate(definition, &value)?;
+                    let value = validated(definition, &value)?;
                     if let Some((_, min, max)) = bounded_integers
                         .iter()
                         .find(|(parameter, _, _)| *parameter == name)
                         && !value
-                            .trim()
-                            .replace('_', "")
                             .parse::<i64>()
                             .is_ok_and(|value| (*min..=*max).contains(&value))
                     {

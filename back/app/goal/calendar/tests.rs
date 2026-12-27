@@ -207,18 +207,17 @@ async fn recurrence(
             .0,
         StatusCode::FORBIDDEN
     );
-    assert_eq!(
-        call(
-            &client,
-            Method::GET,
-            &agenda(at, at + TimeDelta::days(33)),
-            Some(&editor),
-            None
-        )
-        .await
-        .0,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
+    let (status, horizon) = call(
+        &client,
+        Method::GET,
+        &agenda(at, at + TimeDelta::days(523)),
+        Some(&editor),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(horizon["complete"], true);
+    assert!(horizon["items"].as_array().unwrap().len() >= 522);
     let get = |response: &Value, id: Uuid| {
         response["items"]
             .as_array()

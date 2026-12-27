@@ -106,9 +106,6 @@ fn move_keywords(
             words.push(target.to_owned());
         }
     }
-    if words.len() > 50 {
-        return Err(TopicAssignmentError::Conflict);
-    }
     Ok(Json(words))
 }
 

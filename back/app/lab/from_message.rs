@@ -115,9 +115,9 @@ async fn import(
             ]
         } else {
             [
-                "This selection exceeds 500 messages; reduce the range before importing",
-                "Cette sélection dépasse 500 messages ; réduisez la période avant l’import",
-                "选择超过 500 条消息，请缩小时间范围后再导入",
+                "The source did not return all selected messages",
+                "La source n’a pas renvoyé tous les messages sélectionnés",
+                "来源未返回所有选定的消息",
             ]
         };
         return Err(ApiError::new(

@@ -98,20 +98,63 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
             .bearer_auth(&owner_token)
     };
     for path in [
-        "/active?limit=51",
+        "/active?limit=-1",
         "/active?limit=x",
         "?skip=-1",
         "/recent?active=unknown",
     ] {
         assert_eq!(
             read_path(path).send().await.unwrap().status(),
-            StatusCode::UNPROCESSABLE_ENTITY
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{path}"
         );
     }
     for path in ["/active", "/active-agents"] {
         let rows: Value = read_path(path).send().await.unwrap().json().await.unwrap();
         assert_eq!(rows, json!([]));
     }
+    // Both endpoints must return all 51 authorized rows, including the last
+    // requested row even when a foreign Work is part of the selection.
+    let active_ids: Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO public.work (id,agent_id,label,status,paused,ai,cost,data)
+         SELECT gen_random_uuid(),$1,'Synthetic activity','EXEC',false,false,0,'{}'::jsonb
+         FROM generate_series(1,51) RETURNING id",
+    )
+    .bind(agents[0])
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let mut selected = vec![private];
+    selected.extend_from_slice(&active_ids);
+    for (request, key) in [
+        (read_path("/active?limit=51"), "id"),
+        (
+            client
+                .post(format!("{base}/activity"))
+                .bearer_auth(&owner_token)
+                .json(&json!({"work_ids":selected})),
+            "work_id",
+        ),
+    ] {
+        let rows: Vec<Value> = request
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 51);
+        for id in &active_ids {
+            assert!(rows.iter().any(|row| row[key] == json!(id)));
+        }
+    }
+    sqlx::query("DELETE FROM public.work WHERE id=ANY($1)")
+        .bind(&active_ids)
+        .execute(&pool)
+        .await
+        .unwrap();
     let active_agents: Value = client
         .get(format!("{base}/active-agents"))
         .bearer_auth(&stranger_token)
@@ -309,7 +352,7 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(
         "UPDATE public.work SET data=data || '{\"delegated\":true}'::jsonb,
-         objective='<p>Awaited result</p>', last_error=repeat('é',1001) WHERE id=$1",
+         objective='<p>Awaited result</p>', last_error=repeat('é',1001)||' Bearer hidden-test-secret' WHERE id=$1",
     )
     .bind(private)
     .execute(&mut *tx)
@@ -320,7 +363,10 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
         .unwrap();
     assert_eq!(states.len(), 2);
     assert_eq!(states[&private]["operational_state"], "PAUSED");
-    assert_eq!(states[&private]["last_error"], "é".repeat(1000));
+    assert_eq!(
+        states[&private]["last_error"],
+        format!("{} Bearer [REDACTED]", "é".repeat(1001))
+    );
     assert_eq!(states[&parent]["operational_state"], "TERMINAL");
     assert_eq!(states[&parent]["waits"][0]["kind"], "DELEGATED_WORK");
     assert_eq!(states[&parent]["waits"][0]["question"], "Awaited result");

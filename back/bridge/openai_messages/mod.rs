@@ -14,6 +14,23 @@ mod control;
 mod deep_stream;
 mod trace;
 
+fn deadline(started: Instant, seconds: Option<f64>) -> Option<tokio::time::Instant> {
+    let duration = Duration::try_from_secs_f64(seconds?).ok()?;
+    started
+        .checked_add(duration)
+        .map(tokio::time::Instant::from_std)
+}
+
+async fn before<T>(
+    deadline: Option<tokio::time::Instant>,
+    operation: impl Future<Output = T>,
+) -> Option<T> {
+    match deadline {
+        Some(at) => tokio::time::timeout_at(at, operation).await.ok(),
+        None => Some(operation.await),
+    }
+}
+
 fn contains_token(value: &Value, token: &str) -> bool {
     match value {
         Value::String(s) => s.contains(token),
@@ -93,8 +110,7 @@ impl Transport {
         let transport = provider_transport().ok()?;
         let client = transport.inner()?;
         let started = Instant::now();
-        let limit = self.policy.execution_timeout_seconds.unwrap_or(86400.0);
-        let idle = Duration::from_secs_f64(self.policy.idle_timeout_seconds.unwrap_or(600.0));
+        let idle = deadline(started, self.policy.idle_timeout_seconds);
         let mut payload = json!({"model":self.model,"stream":stream,"messages":messages});
         if stream {
             payload["stream_options"] = json!({"include_usage":true});
@@ -110,8 +126,10 @@ impl Transport {
                 },
             )
             .header("Content-Type", "application/json")
-            .timeout(Duration::from_secs_f64(limit))
             .body(payload.to_string());
+        if let Some(limit) = self.policy.execution_timeout_seconds {
+            request = request.timeout(Duration::try_from_secs_f64(limit).ok()?);
+        }
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
@@ -142,10 +160,7 @@ impl Transport {
                 request = request.header("X-Galaris-Deep-Native-Session", native);
             }
         }
-        let mut response = tokio::time::timeout(idle, request.send())
-            .await
-            .ok()?
-            .ok()?;
+        let mut response = before(idle, request.send()).await?.ok()?;
         if !response.status().is_success() {
             return None;
         }
@@ -161,17 +176,12 @@ impl Transport {
                     .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/event-stream"))
             });
         let (text, raw, trace) = if stream && is_sse {
-            deep_stream::receive(&mut response, &self.policy, started, idle).await?
+            deep_stream::receive(&mut response, &self.policy, idle).await?
         } else {
             let mut bytes = Vec::new();
             // A non-streamed result is one event, even when the JSON arrives
             // in fragments. Partial bytes do not reset the idle deadline.
-            let deadline = tokio::time::Instant::from_std(started + idle);
-            while let Some(chunk) = tokio::time::timeout_at(deadline, response.chunk())
-                .await
-                .ok()?
-                .ok()?
-            {
+            while let Some(chunk) = before(idle, response.chunk()).await?.ok()? {
                 if (bytes.len() + chunk.len()) as u64 > self.policy.max_result_bytes {
                     return None;
                 }
@@ -180,7 +190,7 @@ impl Transport {
             let body: Value = serde_json::from_slice(&bytes).ok()?;
             let choice = &body["choices"][0];
             let message = &choice["message"];
-            if !matches!(choice["finish_reason"].as_str(), None | Some("stop"))
+            if !matches!(choice["finish_reason"].as_str(), None | Some("stop" | "length"))
                 || !matches!(message["role"].as_str(), None | Some("assistant"))
                 || !(message["tool_calls"].is_null() || message["tool_calls"] == json!([]))
                 || !message["function_call"].is_null()
@@ -190,6 +200,7 @@ impl Transport {
                 return None;
             }
             let mut trace = trace::Trace::default();
+            trace.length_limited = choice["finish_reason"] == "length";
             if !body["galaris"].is_null() {
                 trace.conclude(body["galaris"].clone(), &self.policy)?;
             }
@@ -248,12 +259,15 @@ impl Transport {
                 .unwrap_or(&raw),
         );
         let mut metadata = serde_json::Map::new();
+        if trace.length_limited {
+            metadata.insert("finish_reason".into(), json!("length"));
+        }
         if let Some(native) = trace.native_session {
             metadata.insert("native_session".into(), json!(native));
         }
         if let Some(id) = terminal["metadata"]["runtime_run_id"]
             .as_str()
-            .filter(|s| s.len() <= 300)
+            .filter(|s| !s.contains('\0'))
         {
             metadata.insert("runtime_run_id".into(), json!(id));
         }

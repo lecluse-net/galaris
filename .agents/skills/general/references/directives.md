@@ -121,7 +121,7 @@ et [le cycle du Work](../../../../_bmad-output/decisions/0336-work-domain.md).
 
 | Réf. | Dates | Statut | Portée et consigne |
 |---|---|---|---|
-| R046 | 25/12 | Active | Ne jamais introduire ni resserrer un plafond ou un délai sans accord explicite. Respecter les réglages existants. Une inférence sans limite autorisée peut durer indéfiniment, avec renouvellement du bail et annulation. |
+| R046 | 25/12 · 26/12 | Active | [Tous les modules](../../../../AGENTS.md#best-effort-and-limits-across-all-modules). Laisser passer les traitements légitimes. Conserver les contraintes effectives du protocole, de l’outil ou du stockage et les protections contre un plantage ou blocage incontrôlé démontré. Un seuil d’usage ne suffit pas. Respecter les réglages existants. Éliminer les blocages arbitraires. Seul l’utilisateur peut autoriser explicitement un nouveau paramètre ou une limite, y compris un budget de jetons ou un délai. Une inférence sans limite autorisée peut durer indéfiniment, avec renouvellement du bail et annulation. Extension à tout le backend pour éviter les erreurs et arrêts injustifiés. |
 | R047 | 10/12 · 26/12 | Active | Conserver tout résultat exploitable. Un jugement automatisé peut seulement avertir. Préserver les véritables erreurs, les droits et l’annulation. |
 | R048 | 26/12 | Active | Réutiliser le résultat et le reçu d’un outil réussi. Ne pas rejouer l’outil pour juger son résultat, même si les données ont changé depuis. |
 | R049 | 10/12 | Adaptée | Tolérer le HTML imparfait et le normaliser quand le contenu reste exploitable. Respecter les profils éditoriaux, les droits et l’isolation du rendu. |

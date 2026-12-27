@@ -98,7 +98,7 @@ pub(super) async fn exercise(
             "{name}"
         );
         let args = match name {
-            "agent_options" => json!({"category":"managers"}),
+            "agent_options" => json!({"category":"managers","limit":501}),
             "agent_title_list" | "agent_group_list" => json!({"limit":1}),
             _ => json!({"agent_id":peer}),
         };
@@ -126,7 +126,7 @@ pub(super) async fn exercise(
             }
             assert_eq!(
                 response(
-                    invoke(name, json!({"category":"managers","limit":501})),
+                    invoke(name, json!({"category":"managers","limit":0})),
                     StatusCode::OK
                 )
                 .await["result"]["isError"],
@@ -457,10 +457,39 @@ async fn exercise_ask(
     let state:(String,bool,bool)=sqlx::query_as("SELECT status,encrypted_arguments IS NULL,encrypted_receipt IS NOT NULL FROM public.service_action_authorizations WHERE id=$1")
         .bind(request).fetch_one(pool).await?;
     assert_eq!(state, ("completed".into(), true, true));
+    // Exercise the management grants independently of the default profile.
+    // A configured image provider may legitimately operate without an API key.
+    let previous_profile: Option<i32> =
+        sqlx::query_scalar("SELECT profile_id FROM agents WHERE id=$1")
+            .bind(agent)
+            .fetch_one(pool)
+            .await?;
+    let text_profile: i32 = sqlx::query_scalar(
+        "INSERT INTO llm_profiles(code,label,created_at,updated_at)
+         VALUES($1,'Synthetic profile without images',now(),now()) RETURNING id",
+    )
+    .bind(Uuid::new_v4().simple().to_string())
+    .fetch_one(pool)
+    .await?;
+    let set_profile = "UPDATE agents SET profile_id=$1 WHERE id=$2";
+    sqlx::query(set_profile)
+        .bind(text_profile)
+        .bind(agent)
+        .execute(pool)
+        .await?;
     references::run(
         pool, &client, &url, token, agent, peer, role, &session, &approvals,
     )
     .await?;
+    sqlx::query(set_profile)
+        .bind(previous_profile)
+        .bind(agent)
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM llm_profiles WHERE id=$1")
+        .bind(text_profile)
+        .execute(pool)
+        .await?;
     Box::pin(inspection::run(
         pool, &client, &url, token, agent, peer, role, &session, &approvals,
     ))

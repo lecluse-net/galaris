@@ -38,6 +38,31 @@ fn lifecycle_rejects_replayed_sequences_and_foreign_responses() {
 }
 
 #[test]
+fn provider_extensions_preserve_stream_identity() {
+    let mut fence = started();
+    for frame in [
+        json!({"type":"response.web_search_call.searching","response_id":"resp_a"}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"id":"ws","type":"web_search_call"}}),
+        json!({"type":"response.output_item.done","output_index":0,"item":{"id":"ws","type":"web_search_call"}}),
+        json!({"type":"response.output_item.added","output_index":1,"item":{"id":"msg","type":"message"}}),
+        json!({"type":"response.content_part.added","output_index":1,"item_id":"msg","part":{"type":"refusal"}}),
+    ] {
+        assert!(matches!(
+            fence.classify(&frame, None),
+            Ok(FrameKind::Progress)
+        ));
+    }
+    assert!(
+        fence
+            .classify(
+                &json!({"type":"response.extension","response_id":"resp_b"}),
+                None
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn text_fragments_stay_bound_to_the_announced_item_and_prefix() {
     let added = json!({"type":"response.output_item.added","output_index":0,
         "item":{"type":"message","id":"msg_a"}});

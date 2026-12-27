@@ -195,19 +195,11 @@ async fn read_page(db: &mut PgConnection, filters: Filters) -> Result<Page, ApiE
     let page = filters.page.unwrap_or(1);
     let page_size = filters.page_size.unwrap_or(50);
     if page < 1
-        || !(1..=500).contains(&page_size)
+        || page_size < 1
         || !matches!(
             filters.status.as_deref(),
             None | Some("running" | "retry" | "success" | "error")
         )
-        || filters
-            .mechanism
-            .as_ref()
-            .is_some_and(|s| s.chars().count() > 100)
-        || filters
-            .search
-            .as_ref()
-            .is_some_and(|s| s.chars().count() > 200)
     {
         return Err(invalid());
     }

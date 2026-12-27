@@ -1,6 +1,6 @@
 options AS (
     SELECT * FROM jsonb_to_record($2) AS request(
-        "limit" int, edge_limit int, order_by text, defer_resource_children bool,
+        "limit" bigint, edge_limit bigint, order_by text, defer_resource_children bool,
         defer_resource_files bool, cursor jsonb, include_matching_roots bool, known_item_ids uuid[])
 ), deferred AS MATERIALIZED (
     -- Resolve the directory hierarchy once instead of rescanning all eligible

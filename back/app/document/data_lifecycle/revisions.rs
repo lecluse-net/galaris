@@ -100,6 +100,8 @@ async fn drain_retired_filing(db: &mut PgConnection) -> Result<bool, sqlx::Error
 const REVISION_JOBS: &str = "FROM public.document_automation_jobs j
         JOIN public.documents d ON j.idempotency_key='document_revision:' || d.id
         WHERE j.kind='document_revision' AND (d.document_format='data'
+          OR d.document_format='mindmap' AND d.provider_code='native' AND d.storage_kind='text'
+             AND d.content_type='text' AND d.media_type='application/vnd.galaris.mindmap+json'
           OR d.document_format='text' AND d.provider_code='native' AND d.storage_kind='text'
              AND d.content_type='text' AND d.media_type='text/html' AND d.content_profile_version=1)";
 
@@ -150,7 +152,7 @@ async fn seal_next(pool: &PgPool) -> Result<bool, sqlx::Error> {
           author_agent_id,work_id,document_append)
           SELECT $1,d.id,d.revision,d.provider_code,d.resource_id,d.content,d.file_id,d.storage_kind,
             d.content_hash,true,d.content_type,d.media_type,d.content_profile_version,
-            d.format_version,d.filename,d.title,CASE WHEN d.document_format='text' THEN d.metadata ELSE '{}'::jsonb END,
+            d.format_version,d.filename,d.title,CASE WHEN d.document_format IN ('text','mindmap') THEN d.metadata ELSE '{}'::jsonb END,
             d.temporal,
             (SELECT id FROM public.users WHERE id=$4),(SELECT id FROM public.agents WHERE id=$5),
             (SELECT id FROM public.work WHERE id=$6),$7

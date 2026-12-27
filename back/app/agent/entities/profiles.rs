@@ -116,8 +116,8 @@ pub(crate) async fn lock_external_instructions(
     id: i32,
 ) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT concat_ws(chr(10)||chr(10),nullif(left(personality,4096),''),
-             nullif(left(job_description,4096),'')) FROM public.agents
+        "SELECT concat_ws(chr(10)||chr(10),nullif(personality,''),
+             nullif(job_description,'')) FROM public.agents
          WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
     )
     .bind(id)
@@ -238,8 +238,8 @@ pub(crate) async fn lock_work_profile(
     external: bool,
 ) -> Result<Option<ConversationProfile>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT profile_id,first_name,last_name,job_title,left(personality,4096) AS personality,
-                left(job_description,4096) AS job_description
+        "SELECT profile_id,first_name,last_name,job_title,personality,
+                job_description
          FROM public.agents a WHERE id=$1 AND deleted_at IS NULL
            AND ($2 OR agent_driver IN ('internal','claude_embedded','openai_messages'))
          FOR SHARE OF a",

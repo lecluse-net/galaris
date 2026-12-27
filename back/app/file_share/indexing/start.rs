@@ -1,7 +1,7 @@
 //! Admit a bounded traversal into the shared acquisition queue.
 use super::super::{access, console_browser::uri};
 use super::*;
-use crate::app::connection::runtime::ConnectionValues;
+use crate::app::connection::runtime::{ConnectionValues, ProtocolValues};
 use axum::extract::rejection::JsonRejection;
 use crate::core::params::crypto::Encryption;
 
@@ -22,9 +22,6 @@ fn depth() -> i32 {
 }
 
 fn canonical_root(input: &str) -> Option<(String, String)> {
-    if !(3..=2048).contains(&input.chars().count()) {
-        return None;
-    }
     let (scheme, locator) = input.trim().split_once("://")?;
     if !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         || !scheme
@@ -45,7 +42,7 @@ fn canonical_root(input: &str) -> Option<(String, String)> {
         encoded
     };
     let root = format!("{scheme}://{encoded}");
-    (root.len() <= 8192).then_some((scheme, root))
+    Some((scheme, root))
 }
 
 #[derive(sqlx::FromRow)]
@@ -63,64 +60,6 @@ fn excluded() -> ApiError {
         StatusCode::FORBIDDEN,
         "This source is excluded from file indexing",
     )
-}
-
-impl Binding {
-    fn validate(&self, encryption: Option<&Encryption>) -> Result<(), ApiError> {
-        let protocol = self.config["service"].as_str().ok_or_else(excluded)?;
-        if !matches!(protocol, "nextcloud" | "samba") {
-            return Err(excluded());
-        }
-        let invalid = || {
-            ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Invalid file source configuration",
-            )
-        };
-        let mapped = |key: &str| -> Result<Option<String>, ApiError> {
-            let Some(name) = self.config["param_map"][key].as_str() else {
-                return Ok(None);
-            };
-            self.values
-                .effective_value(name, encryption)
-                .map_err(|_| invalid())
-        };
-        for key in ["login", "password"] {
-            if mapped(key)?.is_none_or(|value| value.is_empty()) {
-                return Err(invalid());
-            }
-        }
-        let raw = self.config["base_url"].as_str().ok_or_else(invalid)?;
-        let base = url::Url::parse(raw).map_err(|_| invalid())?;
-        if base.host_str().is_none()
-            || !base.username().is_empty()
-            || base.password().is_some()
-            || base.query().is_some()
-            || base.fragment().is_some()
-            || raw.contains('\\')
-            || base.port() == Some(0)
-            || raw.chars().any(char::is_control)
-        {
-            return Err(invalid());
-        }
-        if protocol == "samba" {
-            if base.scheme() != "smb"
-                || mapped("encrypt")?
-                    .is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "true" | "false"))
-            {
-                return Err(invalid());
-            }
-        } else if !matches!(base.scheme(), "http" | "https") {
-            return Err(invalid());
-        }
-        if self.indexing_mode != "recursive" {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "This source does not support automatic traversal",
-            ));
-        }
-        Ok(())
-    }
 }
 
 impl Runs<'_> {
@@ -154,7 +93,21 @@ impl Runs<'_> {
             .fetch_optional(&mut *self.db)
             .await?
             .ok_or_else(excluded)?;
-        binding.validate(encryption)?;
+        let modes = crate::app::services::file_indexing_modes(scheme, &binding.config, false)
+            .map_err(|_| excluded())?;
+        if binding.indexing_mode != "recursive" || !modes.contains(&"recursive") {
+            return Err(excluded());
+        }
+        let params = ProtocolValues {
+            config: binding.config,
+            values: binding.values,
+        };
+        super::super::connected::active_transport(
+            self.db, params, Some(self.agent), binding.connection_id, scheme, encryption,
+        ).await?.ok_or_else(|| ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Invalid file source configuration",
+        ))?;
         runs::lock_catalogue(self.db, binding.connection_id, &binding.binding_stamp, "internal").await?;
         let run: Value = sqlx::query_scalar(include_str!("start.sql"))
             .bind(self.agent)
@@ -206,6 +159,11 @@ fn traversal_roots_are_canonical_and_do_not_escape_the_provider() {
         "my-share://Archive/%C3%A9t%C3%A9%202026/"
     );
     assert_eq!(canonical_root("cloud://").unwrap().1, "cloud://");
+    let long = format!("cloud://{}", "é/".repeat(1500));
+    assert_eq!(
+        canonical_root(&long).unwrap().1,
+        format!("cloud://{}", "%C3%A9/".repeat(1500))
+    );
     for invalid in [
         "x://a/%2e%2e/b",
         "x://foo?param",

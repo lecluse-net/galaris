@@ -1260,11 +1260,12 @@ impl InferenceStore {
         after: i32,
         limit: i64,
     ) -> Result<EventBatch, StoreError> {
-        if after < 0 || !(1..=500).contains(&limit) {
+        if after < 0 || limit < 1 {
             return Err(StoreError::InvalidRequest(
                 "Invalid inference cursor or page size",
             ));
         }
+        let page_size = usize::try_from(limit).unwrap_or(usize::MAX);
         let mut session = SnapshotConnection::acquire(&self.pool).await?;
         let mut transaction = session.begin().await?;
         // Use the same validated origin binding as settlement, including for
@@ -1300,7 +1301,7 @@ impl InferenceStore {
             transaction.commit().await?;
             drop(session);
             let mut page = execution::read_events(
-                &operation, attempt_id, after, limit, state, final_sequence, result,
+                &operation, attempt_id, after, page_size, state, final_sequence, result,
             )
             .await?;
             // A stop can commit during the file read, even on another worker.
@@ -1335,7 +1336,7 @@ impl InferenceStore {
                 data: EventData::Message { call_id, message },
             })
             .collect();
-        if events.len() < limit as usize
+        if events.len() < page_size
             && let Some(sequence) = final_sequence.filter(|sequence| *sequence > after)
             && let Some(result) = result
         {
@@ -1711,7 +1712,14 @@ fn deadline_seconds(request: &Value) -> Result<Option<f64>, StoreError> {
     }
     value
         .as_f64()
-        .filter(|seconds| *seconds > 0.0 && *seconds <= 31_536_000.0)
+        .filter(|seconds| {
+            *seconds > 0.0
+                && std::time::Duration::try_from_secs_f64(*seconds)
+                    .ok()
+                    .and_then(|duration| chrono::Duration::from_std(duration).ok())
+                    .and_then(|duration| Utc::now().checked_add_signed(duration))
+                    .is_some()
+        })
         .map(Some)
         .ok_or(StoreError::InvalidRequest("Invalid inference deadline"))
 }

@@ -24,7 +24,6 @@ use sqlx::{FromRow, PgConnection};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-const LIMIT: usize = 200;
 type Subjects = Vec<(String, String)>;
 
 #[derive(Deserialize, Serialize)]
@@ -117,7 +116,7 @@ async fn subjects(
         }
         let refs=sqlx::query_as("SELECT subject_kind,subject_id FROM public.dream_receipts
             WHERE subject_kind=$1 AND mechanism_key='topic.classify_'||$1 AND starts_with(subject_id,$2)
-                AND status='success' ORDER BY updated_at DESC,id LIMIT 100")
+                AND status='success' ORDER BY updated_at DESC,id")
             .bind(kind).bind(format!("{id}:")).fetch_all(db).await?;
         return Ok(refs);
     }
@@ -132,17 +131,24 @@ async fn subjects(
         return Err(missing());
     }
     let mut refs = Subjects::new();
+    let mut included = BTreeSet::new();
+    let mut append = |kind: &str, id: Uuid| {
+        if included.insert((kind.to_owned(), id)) {
+            refs.push((kind.to_owned(), id.to_string()));
+            true
+        } else {
+            false
+        }
+    };
     let mut rounds = match kind {
         "work" => {
             // Evidence order is significant. Walk one breadth at a time,
             // keeping both parents in their original discovery order.
             let mut layer = vec![id];
             let mut works = Vec::new();
-            while !layer.is_empty() && refs.len() < LIMIT {
-                layer.retain(|id| refs.len() < LIMIT && append(&mut refs, "work", *id));
-                if refs.len() == LIMIT {
-                    return Ok(refs);
-                }
+            while !layer.is_empty() {
+                layer.retain(|id| append("work", *id));
+
                 works.extend_from_slice(&layer);
                 let parents: BTreeMap<_, _> = work::lineage_parents(db, &layer)
                     .await?
@@ -159,48 +165,34 @@ async fn subjects(
         }
         "conversation_round" => vec![id],
         "message" => {
-            append(&mut refs, kind, id);
+            append(kind, id);
             conversation::message_rounds(db, id).await?
         }
         _ => {
-            append(&mut refs, kind, id);
+            append(kind, id);
             conversation::voice_rounds(db, id).await?
         }
     };
     let mut seen = BTreeSet::new();
-    while !rounds.is_empty() && refs.len() < LIMIT {
+    while !rounds.is_empty() {
         rounds.retain(|id| seen.insert(*id));
-        rounds.truncate(LIMIT - refs.len());
         let mut next = Vec::new();
-        // Keep transfer bounded even if every round has 200 messages.
+        // Fetch each batch in discovery order and visit the whole graph.
         for batch in rounds.chunks(16) {
             let rows = conversation::round_sources(db, batch).await?;
             for (&round, (source, messages)) in batch.iter().zip(rows) {
-                append(&mut refs, "conversation_round", round);
+                append("conversation_round", round);
                 next.extend(source);
                 for message in messages {
-                    if refs.len() == LIMIT {
-                        return Ok(refs);
-                    }
-                    append(&mut refs, "message", message);
+
+                    append("message", message);
                 }
-                if refs.len() == LIMIT {
-                    return Ok(refs);
-                }
+
             }
         }
         rounds = next;
     }
     Ok(refs)
-}
-
-fn append(refs: &mut Subjects, kind: &str, id: Uuid) -> bool {
-    let key = (kind.to_owned(), id.to_string());
-    if refs.contains(&key) {
-        return false;
-    }
-    refs.push(key);
-    true
 }
 
 #[derive(FromRow)]
@@ -284,7 +276,7 @@ fn decision(payload: &Value, forced: Option<&str>) -> Decision {
         action: action.map(str::to_owned),
         reason: reason
             .filter(|s| !s.is_empty())
-            .map(|s| s.trim().chars().take(500).collect()),
+            .map(|s| s.trim().to_owned()),
         confidence: score
             .as_f64()
             .or_else(|| score.as_str()?.parse().ok())
@@ -309,5 +301,8 @@ mod tests {
         assert_eq!(confirmed.action.as_deref(), Some("reuse"));
         assert_eq!(confirmed.reason.as_deref(), Some("manual selection"));
         assert_eq!(confirmed.confidence, None);
+        let reason = "description ".repeat(100);
+        let long = decision(&json!({"decision":{"reason":reason}}), Some("reuse"));
+        assert_eq!(long.reason.as_deref(), Some(reason.trim()));
     }
 }

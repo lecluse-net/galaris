@@ -85,9 +85,6 @@ async fn owner_options(
         )
     };
     let Query(filter) = query.map_err(|_| invalid())?;
-    if filter.search.chars().count() > 200 {
-        return Err(invalid());
-    }
     let search = fold(filter.search.trim());
     let current = actor.user.id;
     let all_agents = grants.contains("AGENT_MANAGE_ALL");

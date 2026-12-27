@@ -179,9 +179,27 @@ async fn postgres_memory_browse_checks_live_dream_evidence_before_counts() -> Te
     let role = seed_reader(&mut tx, owner, &["MEMORY_ACCESS"]).await?;
     let owned = seed_conversation(&mut tx, agent).await?;
     let other = seed_conversation(&mut tx, foreign).await?;
-    let written = part(&owned, "written", TEXT);
+    let body = format!("{TEXT} {}", "é".repeat(8_001));
+    sqlx::query("UPDATE public.messenger_messages SET text=$2 WHERE id=$1")
+        .bind(owned.message).bind(&body).execute(&mut *tx).await?;
+    let written = part(&owned, "written", &body);
     let sound = part(&owned, "transcription", TRANSCRIPT);
-    let written_note = note(&mut tx, agent, json!([written])).await?;
+    // These optional JSON fields accompany the original message proof.
+    // They are independent of the bounded memory_sources.source_ref column.
+    let mut extended = written.clone();
+    extended["text"] = json!(body);
+    extended["locator"] = json!("p".repeat(201));
+    extended["ref"] = json!(format!("{}:{}", owned.message, "p".repeat(201)));
+    extended["uri"] = json!(format!("synthetic://source/{}", "u".repeat(8_193)));
+    let written_note = note(&mut tx, agent, json!([extended])).await?;
+    for (field, invalid) in [
+        ("ref", json!("")), ("ref", json!(5)), ("text", Value::Null),
+        ("uri", json!({})), ("locator", json!([])),
+    ] {
+        let mut malformed = extended.clone();
+        malformed[field] = invalid;
+        note(&mut tx, agent, json!([malformed])).await?;
+    }
     let sound_note = note(&mut tx, agent, json!([sound])).await?;
     let mixed_note = note(&mut tx, agent, json!([written, sound])).await?;
     let backup_note = note(&mut tx, agent, json!([written])).await?;

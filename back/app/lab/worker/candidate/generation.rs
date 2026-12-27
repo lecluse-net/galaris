@@ -126,15 +126,7 @@ async fn memory(
     total: &mut Outcome,
 ) -> Result<Value, String> {
     let config = &run.configuration_snapshot["memory_extraction_configuration"];
-    let mut input =
-        run.case_snapshot.as_ref().ok_or("Missing memory case")?["resolved_input"].clone();
-    // Historical corpora can exceed the current ten-candidate input contract.
-    if let Some(memories) = input
-        .get_mut("existing_memories")
-        .and_then(Value::as_array_mut)
-    {
-        memories.truncate(10);
-    }
+    let input = run.case_snapshot.as_ref().ok_or("Missing memory case")?["resolved_input"].clone();
     let mut input = crate::app::lab::datasets::case_edit::memory::normalize_native(input)
         .map_err(|_| "Invalid frozen memory input")?;
     let memories = retention::rank(&input, config).ok_or("Invalid frozen memory corpus")?;

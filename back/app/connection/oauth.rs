@@ -103,9 +103,6 @@ async fn binding(
                 .ok_or_else(invalid)?;
             address.push_str(prefix);
             address.push_str(&value);
-            if address.len() > 8192 {
-                return Err(invalid());
-            }
             rest = suffix;
         }
         address.push_str(rest);
@@ -181,9 +178,9 @@ async fn checked_account<'a>(
 async fn response_body(mut response: reqwest::Response) -> Result<Value, ApiError> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-        if bytes.len() + chunk.len() > 128 * 1024 {
-            return Err(invalid());
-        }
+        bytes
+            .try_reserve(chunk.len())
+            .map_err(|_| ApiError::internal())?;
         bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).map_err(|_| invalid())
@@ -201,7 +198,7 @@ async fn store_token(
         .is_some_and(|s| s.eq_ignore_ascii_case("bearer"))
         || !token["access_token"]
             .as_str()
-            .is_some_and(|s| !s.is_empty() && s.len() <= 65536)
+            .is_some_and(|s| !s.is_empty())
     {
         return Err(invalid());
     }
@@ -293,7 +290,7 @@ async fn device(
     Json(poll): Json<Poll>,
 ) -> Result<Json<Value>, ApiError> {
     let (mut tx, account) = checked_account(&state, &actor, &headers, id).await?;
-    if !(20..=256).contains(&poll.state.len()) {
+    if poll.state.is_empty() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid OAuth state length",

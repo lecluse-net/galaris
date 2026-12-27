@@ -42,7 +42,7 @@ async fn list(
     let Query(filters) = query.map_err(|_| invalid())?;
     let page = filters.page.unwrap_or(1);
     let limit = filters.page_size.unwrap_or(50);
-    if page < 1 || !(1..=500).contains(&limit) {
+    if page < 1 || limit < 1 {
         return Err(invalid());
     }
     let offset = (page - 1).checked_mul(limit).ok_or_else(invalid)?;
@@ -136,7 +136,7 @@ pub(super) async fn verify(
         get(base, &denied, "").await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
-    for invalid in ["&page_size=501", "&page=bad", "&page=0"] {
+    for invalid in ["&page_size=0", "&page=bad", "&page=0"] {
         assert_eq!(
             get(base, &owner, invalid).await.unwrap().status(),
             StatusCode::UNPROCESSABLE_ENTITY

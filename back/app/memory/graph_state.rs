@@ -105,7 +105,7 @@ async fn admitted_nodes(
 
 impl Request {
     async fn execute(&self, context: &Context, change: Option<&Write>) -> Result<Json<Value>> {
-        if context.agent_id <= 0 || context.query.chars().count() > 2_000 {
+        if context.agent_id <= 0 || context.query.contains('\0') {
             return Err(invalid());
         }
         let mut db = self.state.pool.begin().await?;
@@ -127,8 +127,12 @@ impl Request {
             return Err(conflict());
         }
         let invalid_preferences = Preferences::parse(saved.clone()).is_none();
-        let mut reset = invalid_preferences || change.is_some_and(|p| p.reset_layout);
-        let mut merged = if reset { json!({}) } else { saved };
+        let reset = change.is_some_and(|p| p.reset_layout);
+        let mut merged = if reset || invalid_preferences {
+            json!({})
+        } else {
+            saved
+        };
         if let Some(patch) = change {
             merged
                 .as_object_mut()
@@ -173,22 +177,18 @@ impl Request {
             }
         }
         let mut positions = BTreeMap::new();
-        if exists
+        let repaired = exists
             && !reset
-            && sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT FROM public.memory_graph_positions WHERE view_id=$1
-               AND (abs(x)>1e15 OR abs(y)>1e15))",
+            && sqlx::query(
+                "DELETE FROM public.memory_graph_positions WHERE view_id=$1
+             AND (abs(x)>='Infinity'::float8 OR abs(y)>='Infinity'::float8)",
             )
             .bind(id)
-            .fetch_one(&mut *db)
+            .execute(&mut *db)
             .await?
-        {
-            reset = true;
-            preferences = Preferences::default();
-            if change.is_some() {
-                revision += 1;
-            }
-        } else if let Some(patch) = change {
+            .rows_affected()
+                != 0;
+        if let Some(patch) = change {
             for (node, point) in &patch.positions {
                 if allowed.contains(node) {
                     positions.insert(*node, json!(point));
@@ -201,7 +201,7 @@ impl Request {
                 .execute(&mut *db)
                 .await?;
         }
-        if change.is_some() || reset {
+        if change.is_some() || repaired || invalid_preferences {
             revision += 1;
             // Read filtering is temporary. A camera-only patch must not erase
             // previously saved expansions while a source is unavailable.

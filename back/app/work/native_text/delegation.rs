@@ -35,7 +35,7 @@ fn message_request(args: Value) -> Result<Value, LaunchError> {
     let target = m
         .user
         .strip_prefix("agent:")
-        .filter(|s| s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|s| s.parse::<i32>().ok())
         .filter(|id| *id > 0)
         .ok_or(LaunchError::InvalidInput)?;
@@ -43,7 +43,6 @@ fn message_request(args: Value) -> Result<Value, LaunchError> {
         || m.service_code.as_deref().is_some_and(|s| s != "chat")
         || m.channel.as_deref().is_some_and(|s| s != "internal")
         || m.message.trim().is_empty()
-        || m.message.chars().count() > 100_000
     {
         return Err(LaunchError::InvalidInput);
     }
@@ -56,8 +55,8 @@ fn message_request(args: Value) -> Result<Value, LaunchError> {
     Ok(json!({"agent_id":target,"label":m.user,"objective":format!("<p>{text}</p>")}))
 }
 
-/// A delegation can only begin from the admitted attempt, before it takes
-/// another effect. The nullable connection belongs to that same snapshot.
+/// The active attempt and the nullable connection must belong to the same
+/// snapshot. Completed operations do not consume delegation rights.
 pub(crate) async fn lock_source(
     tx: &mut Tx<'_>,
     claim: &WorkClaim,
@@ -71,7 +70,7 @@ pub(crate) async fn lock_source(
         AND a.data ? 'native_text'
         AND (a.data->'native_exec_forced'='true' OR a.data ? 'native_chat_work_link'
           OR (NOT (a.data ?| ARRAY['native_exec_forced','native_retry_of','native_text_only'])
-           AND w.data#>'{execution_scope,grants}'='[]'
+           AND jsonb_typeof(w.data#>'{execution_scope,grants}')='array'
            AND w.dispatch_result @> '{\"success\":true,\"driver_code\":\"internal\",\"decision\":{\"route\":\"EXEC\",\"organization\":\"direct\"}}'
            AND w.dispatch_result#>'{decision,effort}'=to_jsonb(w.effort)
            AND a.data#>'{agent_run,execution_inference_id}'=a.data#>'{native_text,inference_id}'
@@ -87,13 +86,7 @@ pub(crate) async fn lock_source(
                              =a.data#>'{native_text,claim}'))
                 FOR SHARE OF d)))
         AND NOT(a.data ?| ARRAY['call_recovery','native_pending_effect'])
-        AND ($5 OR (NOT(a.data ?| ARRAY['native_wait','native_mutations'])
-        AND (NOT (a.data ? 'native_tools') OR (
-          jsonb_typeof(a.data#>'{native_tools,effects}')='array'
-          AND NOT EXISTS(SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.data#>'{native_tools,effects}')='array'
-              THEN a.data#>'{native_tools,effects}' ELSE '[]' END) e
-             WHERE NOT COALESCE(e->>'tool_name' IN ('agent_list','agent_get','team_list','team_members')
-                  AND e->>'policy'='read' AND e->>'rejected'='false' AND e->>'request_id' IS NULL,false))))))
+        AND ($5 OR NOT(a.data ? 'native_wait'))
         -- A recorded milestone can change direct to tracked during a fixed
         -- Claude catalogue. Invocation always passes false and stays direct-only.
         AND (w.data->>'organization'='direct' OR ($5 AND w.data->>'organization'='tracked'
@@ -244,7 +237,7 @@ pub(crate) async fn run(
     let target = request.agent_id;
     let label = request.label.trim();
     if label.is_empty()
-        || label.chars().count() > 200
+        || label.chars().count() > 400
         || label.contains('\0')
         || request
             .disposition
@@ -273,9 +266,6 @@ pub(crate) async fn run(
     let html = super::super::native_create::generated_objective(&request.objective)
         .ok_or(LaunchError::InvalidInput)?;
     let text = plain_objective(&html, "text/html").ok_or(LaunchError::InvalidInput)?;
-    if text.to_ascii_lowercase().contains("://") {
-        return Err(LaunchError::Unsupported);
-    }
     let (connection, owner, recipient) = peer(tx, agent, target, user, dialogue).await?;
     let (attempt,rounds,language):(Uuid,i32,String)=sqlx::query_as("SELECT t.id,COALESCE((w.data->>'collab_rounds')::int,0),
         lower(coalesce(nullif(btrim(w.data->>'language'),''),u.language,'en'))

@@ -525,7 +525,7 @@ pub(super) async fn mutations(
     for name in ["service_create", "service_update", "service_delete"] {
         let args = match name {
             "service_create" => {
-                json!({"definition":{"label":"Local fixture","code":local,"description":"Synthetic"}})
+                json!({"definition":{"label":"Local fixture","code":local,"description":"Synthetic","connection_schema":{"params":{"label":{"type":"string","default":"Synthetic default"}}}}})
             }
             "service_update" => {
                 json!({"service_code":local,"changes":{"label":"Renamed fixture"},"expected_version":stamp})

@@ -165,7 +165,26 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
     .await;
     assert_eq!(recovered["total"], 1);
     assert_eq!(recovered["items"][0]["id"], older.to_string());
-    for filter in ["page=0", "page_size=501", "recovered=maybe"] {
+    let extended = value(
+        read(
+            &format!("{base}?page_size=501&search={}", "x".repeat(301)),
+            &reader,
+        )
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(extended["page_size"], 501);
+    let expanded = value(
+        read(&format!("{base}/recent?page_size=51"), &reader)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(expanded["page_size"], 51);
+    for filter in ["page=0", "page_size=0", "recovered=maybe"] {
         assert_eq!(
             read(&format!("{base}?{filter}"), &reader)
                 .send()
@@ -221,6 +240,26 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
     );
     assert_eq!(
         change(&editor, json!({"status":"impossible"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let note = "x".repeat(100_001);
+    let reviewed = value(
+        change(
+            &editor,
+            json!({"diagnosis": note, "remediation": note, "root_cause": note}),
+        )
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(reviewed["remediation"].as_str(), Some(note.as_str()));
+    assert_eq!(
+        change(&editor, json!({"fixed_by_commit": "x".repeat(201)}))
             .send()
             .await
             .unwrap()

@@ -14,8 +14,6 @@ use crate::{
 use super::{SearchError, Snapshots, search::index_embeddings};
 
 const PERIOD: Duration = Duration::from_secs(30);
-const TICK_BUDGET: Duration = Duration::from_secs(90);
-const EMBEDDING_BUDGET: Duration = Duration::from_secs(60);
 const FIRST_RETRY: Duration = Duration::from_secs(60);
 const MAX_RETRY: Duration = Duration::from_secs(600);
 const BATCH_SIZE: usize = 8;
@@ -126,7 +124,7 @@ impl Indexer {
         let key = model.key();
         let update = index_embeddings(&corpus, &key, BATCH_SIZE, &mut tx, |texts| async move {
             model
-                .embed(encryption, texts, EMBEDDING_BUDGET)
+                .embed(encryption, texts)
                 .await
                 .map_err(|_| SearchError::Provider)
         })
@@ -166,16 +164,15 @@ pub(crate) async fn serve_indexing(
         let outcome = tokio::select! {
             biased;
             _ = shutdown.cancelled() => break,
-            outcome = time::timeout(TICK_BUDGET, indexer.tick(&pool, encryption.as_deref(), Instant::now)) => outcome,
+            outcome = indexer.tick(&pool, encryption.as_deref(), Instant::now) => outcome,
         };
         match outcome {
-            Ok(Ok(Outcome::RetryAfter(delay))) => tracing::warn!(
+            Ok(Outcome::RetryAfter(delay)) => tracing::warn!(
                 retry_seconds = delay.as_secs(),
                 "Documentation embeddings deferred; lexical search is still available"
             ),
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "Documentation index tick failed"),
-            Err(_) => tracing::warn!("Documentation index tick reached its deadline"),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "Documentation index tick failed"),
         }
     }
 }

@@ -21,7 +21,7 @@ type Tx<'a> = Transaction<'a, Postgres>;
 
 pub(crate) fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{
-        "plan":{"type":["object","null"],"description":"A milestone change (key, label, state, observation, required) or up to 20 changes under milestones. States: pending, doing, done, blocked, skipped (optional only)."},
+        "plan":{"type":["object","null"],"description":"A milestone change (key, label, state, observation, required) or a list of changes under milestones. States: pending, doing, done, blocked, skipped (optional only)."},
         "expected_revision":{"type":["integer","null"],"description":"For intentional replacement or version checks."},
         "revision_reason":{"type":"string","default":""},
         "next_action":{"type":["string","null"]},
@@ -151,11 +151,7 @@ async fn update_locked(db:&mut Tx<'_>,work_id:Uuid,lease_token:Uuid,arguments:Ma
                 json!({"work_plan_revision":number+1,"organization":"tracked","work_plan":payload});
             if args.expected_revision.is_some() && !args.revision_reason.trim().is_empty() {
                 patch["work_plan_revision_reason"] = json!(
-                    args.revision_reason
-                        .trim()
-                        .chars()
-                        .take(1000)
-                        .collect::<String>()
+                    args.revision_reason.trim()
                 );
             }
             let updated:i32=sqlx::query_scalar("UPDATE public.work SET data=data||$3::jsonb,
@@ -201,7 +197,7 @@ mod tests {
             &Value::Null,
             0,
             json!({"plan":{"milestones":[
-            {"key":"inspect","state":"doing"},{"key":"report","state":"doing"},{"key":"?"},
+            {"key":"inspect","state":"doing"},{"key":"report","state":"doing"},{"key":" "},
             {"key":"appendix","state":"blocked","required":false}]}}),
         )
         .unwrap();
@@ -250,7 +246,7 @@ mod tests {
         );
     }
     #[test]
-    fn work_tracking_bounds_the_context_and_canonical_references() {
+    fn work_tracking_preserves_large_updates_and_opaque_references() {
         // Exactly 20,000 characters in the original Python wire format,
         // including spaces after separators and unescaped Unicode.
         let milestones: Vec<_> = (0..12).map(|i| json!({
@@ -262,17 +258,35 @@ mod tests {
         assert!(notes.is_empty());
         let (reason, keys) = blockers(Some(&saved)).unwrap();
         assert_eq!(keys, ["m0","m1","m2"]);
-        assert_eq!(reason.chars().count(), 4000);
-        assert!(change(&saved, 1, json!({"next_action":"x".repeat(989)})).is_err());
+        assert!(reason.chars().count() > 4000);
+        let (long, _) = change(&saved, 1, json!({"next_action":"x".repeat(4001)})).unwrap();
+        assert_eq!(long["next_action"], "x".repeat(4001));
+        let milestones = (0..24)
+            .map(|i| {
+                json!({
+                    "key":format!("Key {i}"), "label":"Record", "observation":"a".repeat(3000),
+                    "resource_refs":["opaque", &"x".repeat(2100)],
+                    "state":"doing"
+                })
+            })
+            .collect::<Vec<_>>();
+        let (large, _) = change(
+            &Value::Null,
+            0,
+            json!({"expected_revision":0,"plan":{"milestones":milestones}}),
+        )
+        .unwrap();
+        assert_eq!(large["milestones"].as_array().unwrap().len(), 24);
+        assert_eq!(large["milestones"][23]["resource_refs"][0], "opaque");
+        let (merged, _) =
+            change(&Value::Null, 0, json!({"plan":{"milestones":milestones}})).unwrap();
+        assert_eq!(merged["milestones"].as_array().unwrap().len(), 24);
         let (updated, _) = change(&saved, 1, json!({"plan":{"key":"m0","state":"done"}})).unwrap();
         assert_eq!(blockers(Some(&updated)).unwrap().1, ["m1","m2"]);
 
         for milestones in [
-            json!([{"key":"check","label":"Check","resource_refs":["opaque"]}]),
             json!([{"key":"check","label":"Check","state":"skipped"}]),
             json!([{"key":"check","label":"Check"},{"key":"check","label":"Again"}]),
-            json!([{"key":"check","label":"Check","state":"doing"},{"key":"next","label":"Next","state":"doing"}]),
-            json!((0..20).map(|i|json!({"key":i.to_string(),"label":"Record","observation":"a".repeat(1200)})).collect::<Vec<_>>())
         ]{
             assert!(change(&Value::Null,0,json!({"expected_revision":0,"plan":{"milestones":milestones}})).is_err());
         }

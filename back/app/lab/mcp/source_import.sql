@@ -7,18 +7,18 @@ WITH target AS (
   SELECT m.*,t.agent_id,m.direction='outbound' AS sent FROM target t
   JOIN messenger_messages m ON m.connection_id=t.connection_id AND m.room_id=t.room_id
   WHERE m.deleted_at IS NULL AND (m.created_at,m.id)<=(t.created_at,t.id)
-  ORDER BY m.created_at DESC,m.id DESC LIMIT 11 FOR SHARE OF m
+  ORDER BY m.created_at DESC,m.id DESC FOR SHARE OF m
 ), previous AS (
   SELECT w.id,w.label,w.created_at,p.title,p.description,p.keywords
   FROM target t JOIN work w ON w.messenger_connection_id=t.connection_id AND w.message_group_id=t.room_id
-  JOIN topics p ON p.id=w.topic_id WHERE w.deleted_at IS NULL AND p.deleted_at IS NULL AND w.created_at<t.created_at
-  ORDER BY w.created_at DESC,w.id DESC LIMIT 10 FOR SHARE OF w,p
+  JOIN topics p ON p.id=w.topic_id WHERE w.agent_id=t.agent_id AND w.deleted_at IS NULL AND p.deleted_at IS NULL AND w.created_at<t.created_at
+  ORDER BY w.created_at DESC,w.id DESC FOR SHARE OF w,p
 ), selected AS (
   SELECT r.*,row_number() OVER (ORDER BY created_at,id) AS pos FROM
-   (SELECT * FROM recent ORDER BY created_at DESC,id DESC LIMIT 10) r
+   recent r
 )
 SELECT jsonb_build_object('platform',t.platform,'room_id',t.room_id,'connection_id',t.connection_id,
- 'history_truncated',(SELECT count(*)>10 FROM recent),
+ 'history_truncated',false,
  'previous_topics',coalesce((SELECT jsonb_agg(jsonb_build_object('work_uri','galaris://work/'||id,
  'work_label',label,'topic_title',title,'topic_description',description,'topic_keywords',keywords,
  CASE WHEN $2 THEN 'work_created_at' ELSE 'created_at' END,created_at) ORDER BY created_at DESC,id DESC) FROM previous),'[]'),

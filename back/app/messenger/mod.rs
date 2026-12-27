@@ -101,7 +101,7 @@ pub(crate) fn catalogue_attachment_sql() -> String {
 /// Resolve one selected Agent's live Chat attachment from `source.uri`. The
 /// caller binds the Agent as `$1`. A confirmed row carries its registered file
 /// identity and size. Legacy filenames are resolved only within
-/// recent room history. No row denies the source.
+/// published room history. No row denies the source.
 pub(crate) fn agent_chat_attachment_sql() -> &'static str {
     include_str!("agent_chat_attachment.sql")
 }

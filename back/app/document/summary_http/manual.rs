@@ -291,7 +291,7 @@ fn prepare(source: String, quota: usize) -> Result<String, ApiError> {
     if source.len() > quota {
         return Err(invalid("Document summary exceeds its byte limit"));
     }
-    let html = normalize_fragment(&source, Profile::RichText, true)
+    let html = normalize_fragment(&source, Profile::RichText)
         .map_err(|_| invalid("Invalid editorial summary fragment"))?;
     if html.len() > quota || html.contains('\0') || !safe_text(&html) {
         return Err(invalid(

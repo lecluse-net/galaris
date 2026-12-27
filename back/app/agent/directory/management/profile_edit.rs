@@ -7,12 +7,9 @@ impl Permit {
         tx: &mut Tx<'_>,
         input: &Value,
     ) -> Result<Value, InferenceError> {
-        if !crate::app::skill::try_lock_agent_assignment_catalogue(tx)
+        crate::app::skill::lock_agent_assignment_catalogue(tx)
             .await
-            .map_err(|_| InferenceError::Storage)?
-        {
-            return Err(InferenceError::Forbidden);
-        }
+            .map_err(|_| InferenceError::Storage)?;
         let manager: i32 = serde_json::from_value(input["user_id"].clone()).map_err(|_| INVALID)?;
         let title: i32 = serde_json::from_value(input["title_id"].clone()).map_err(|_| INVALID)?;
         if manager != self.manager && !(self.global_manager && self.global_delegation) {
@@ -61,17 +58,14 @@ impl Permit {
         agent: i32,
         changes: &Value,
     ) -> Result<Value, InferenceError> {
-        if !crate::app::skill::try_lock_agent_assignment_catalogue(tx)
+        crate::app::skill::lock_agent_assignment_catalogue(tx)
             .await
-            .map_err(|_| InferenceError::Storage)?
-        {
-            return Err(InferenceError::Forbidden);
-        }
+            .map_err(|_| InferenceError::Storage)?;
         self.target(tx, agent).await?;
         let revision: Value = sqlx::query_scalar(
             "SELECT jsonb_build_object('manager',user_id,'revision',updated_at,
              'authorization_version',authorization_version)
-             FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE SKIP LOCKED",
+             FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
         )
         .bind(agent)
         .fetch_optional(&mut **tx)

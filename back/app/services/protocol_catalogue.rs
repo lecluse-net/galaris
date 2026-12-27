@@ -211,7 +211,6 @@ pub(super) fn reconcile_protocol_params(
             if !config.settings.is_empty() {
                 let value = config.settings.get(*key).unwrap_or(&param.default);
                 if (param.required && value.trim_matches(whitespace).is_empty())
-                    || value.len() > 65536
                     || (!value.is_empty()
                         && ((matches!(param.kind.as_str(), "integer" | "agent" | "user")
                             && !integer(value))

@@ -8,8 +8,6 @@ use idna::uts46::{AsciiDenyList, DnsLength, Hyphens, Uts46};
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-const MAX_EMAIL_BYTES: usize = 254;
-const MAX_FORM_CHARS: usize = 2_048;
 const SPECIAL_USE: &[&str] = &["arpa", "invalid", "local", "localhost", "onion", "test"];
 
 static SAFE_UNICODE: LazyLock<Regex> = LazyLock::new(|| {
@@ -90,7 +88,7 @@ fn valid_idna_label(label: &str) -> bool {
     })
 }
 
-fn domain(raw: &str) -> Option<(String, usize)> {
+fn domain(raw: &str) -> Option<String> {
     if !valid_domain_input(raw) {
         return None;
     }
@@ -117,23 +115,20 @@ fn domain(raw: &str) -> Option<(String, usize)> {
     if valid.is_err() || !valid_domain_input(&value) || !value.split('.').all(valid_idna_label) {
         return None;
     }
-    Some((value.into_owned(), ascii.len()))
+    Some(value.into_owned())
 }
 
 /// A literal coordinate from the discovery journal or a persisted identity.
 /// No contact name, quotes around the local part, or DNS checks are accepted.
 pub(super) fn coordinate(raw: &str) -> Option<String> {
     let raw = trim(raw);
-    if raw.len() > MAX_EMAIL_BYTES {
-        return None;
-    }
     let (local, host) = raw.split_once('@')?;
     if !valid_local(local) {
         return None;
     }
     let local: String = local.nfc().collect();
-    let (host, wire_host_len) = domain(host)?;
-    if !valid_local(&local) || local.len() + 1 + host.len().max(wire_host_len) > MAX_EMAIL_BYTES {
+    let host = domain(host)?;
+    if !valid_local(&local) {
         return None;
     }
     Some(
@@ -146,7 +141,7 @@ pub(super) fn coordinate(raw: &str) -> Option<String> {
 
 /// The Contact creation input has Pydantic EmailStr's outer presentation rules.
 pub(super) fn address_book_input(raw: &str) -> Option<String> {
-    if raw.contains(['\r', '\n']) || raw.chars().count() > MAX_FORM_CHARS {
+    if raw.contains(['\r', '\n']) {
         return None;
     }
     let address = PRESENTATION

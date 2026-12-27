@@ -1,5 +1,5 @@
 -- Only claim live and verifiable native projections.
--- Reclaim an abandoned claim after twice the bounded provider budget.
+-- The owning worker renews locked_at independently of provider progress.
 -- Resolve each queued UUID once, before the expensive live-source predicates.
 -- Otherwise a nested loop can repeat the conversion for every eligible item.
 WITH candidates AS MATERIALIZED (
@@ -14,6 +14,7 @@ WITH candidates AS MATERIALIZED (
 ), next_job AS (
     SELECT j.id, j.status, j.payload, m.id AS item_id, m.owner_agent_id, m.owner_user_id,
            coalesce(d.content_hash,m.content_hash) AS content_hash, d.revision AS document_revision,
+           d.document_media_type,d.document_summary_media_type,
            d.summary_content,coalesce(d.summary_content_hash,'') AS summary_hash,
            m.semantic_fingerprint, m.title, m.keywords, coalesce(d.content,m.content) AS content, m.search_text, m.media_type, m.managed_source_ref
     FROM candidates c
@@ -37,7 +38,8 @@ WITH candidates AS MATERIALIZED (
     FROM next_job n WHERE job.id=n.id
     RETURNING job.id, job.locked_at, job.attempts
 )
-SELECT job.*, n.status='running' AS reclaimed, n.item_id, n.owner_agent_id, n.owner_user_id, n.document_revision, n.summary_content, n.summary_hash, n.content_hash, n.semantic_fingerprint,
+SELECT job.*, n.status='running' AS reclaimed, n.item_id, n.owner_agent_id, n.owner_user_id, n.document_revision,
+       n.document_media_type, n.document_summary_media_type, n.summary_content, n.summary_hash, n.content_hash, n.semantic_fingerprint,
        n.title, n.keywords, n.content, n.search_text, n.media_type, n.managed_source_ref,
        n.payload->'force' IS DISTINCT FROM 'true'::jsonb AND EXISTS (
            /* complete projection */

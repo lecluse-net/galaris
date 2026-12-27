@@ -58,7 +58,7 @@ fn identifier(raw: &str) -> Result<Uuid> {
 }
 
 fn parse(uri: &str) -> Result<Target> {
-    if uri.len() > 4096 || uri.contains(['?', '#', '\\']) {
+    if uri.contains(['?', '#', '\\']) {
         return Err(INVALID);
     }
     if let Some(path) = uri.strip_prefix(RUNS) {
@@ -294,7 +294,7 @@ fn selection(selector: Option<&str>) -> Result<(i64, i64, &'static [&'static str
         return Ok((1, 0, &[]));
     };
     let (prefix, raw) = s.rsplit_once('/').ok_or(INVALID)?;
-    if raw.len() > 10 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+    if !raw.bytes().all(|b| b.is_ascii_digit()) {
         return Err(INVALID);
     }
     let n = raw.parse::<i64>().map_err(|_| INVALID)?;

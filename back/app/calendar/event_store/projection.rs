@@ -3,13 +3,13 @@
 use super::{Event, Feed, ical, invalid};
 use crate::core::{http::ApiError, params::crypto::Encryption};
 use chrono::{DateTime, TimeDelta, Utc};
-use ical::{Component, Occurrence};
+use ical::Occurrence;
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-const BATCH: usize = 100;
+pub(super) const BATCH: usize = 100;
 
 #[derive(FromRow)]
 struct Action {
@@ -31,28 +31,97 @@ struct Trigger {
     snapshot: String,
 }
 
+type Window = (DateTime<Utc>, DateTime<Utc>);
+
+pub(super) struct Schedule {
+    actions: Vec<Action>,
+    active: bool,
+}
+
+impl Schedule {
+    pub(super) async fn load(
+        db: &mut PgConnection,
+        event: &Event,
+        active: bool,
+    ) -> Result<Self, ApiError> {
+        let actions = if active {
+            sqlx::query_as(
+                "SELECT id,recurrence_key,anchor,offset_minutes,max_lateness_minutes,revision
+                 FROM public.calendar_actions WHERE event_id=$1 AND active AND deleted_at IS NULL ORDER BY id",
+            ).bind(event.id).fetch_all(db).await?
+        } else {
+            Vec::new()
+        };
+        Ok(Self { actions, active })
+    }
+
+    /// The rolling horizon is a window of deadlines. An event with a long
+    /// lead time can fall well outside the visible dates. Project the shifted
+    /// windows directly instead of expanding the years between them.
+    pub(super) fn windows(
+        &self,
+        root: &ical::Component,
+        zone: chrono_tz::Tz,
+        window: Window,
+    ) -> Result<Vec<Window>, ApiError> {
+        let mut windows = vec![window];
+        if !self.active {
+            return Ok(windows);
+        }
+        let now = Utc::now();
+        let mut include = |offset: TimeDelta, grace: TimeDelta| {
+            let from = window.0.min(now - grace);
+            if let (Some(a), Some(b)) = (
+                from.checked_sub_signed(offset),
+                window.1.checked_sub_signed(offset),
+            ) {
+                windows.push((a, b));
+            }
+        };
+        for action in &self.actions {
+            include(
+                TimeDelta::minutes(i64::from(action.offset_minutes)),
+                TimeDelta::minutes(i64::from(action.max_lateness_minutes)),
+            );
+        }
+        for part in root.children.iter().filter(|item| item.name == "VEVENT") {
+            if part.children.iter().any(|child| child.name == "VALARM") {
+                let item = ical::occurrence(part, zone).map_err(invalid)?;
+                for alarm in item.alarms {
+                    if let Some(offset) = alarm.offset_seconds.and_then(TimeDelta::try_seconds) {
+                        include(offset, TimeDelta::zero());
+                    }
+                }
+            }
+        }
+        windows.sort_unstable();
+        let mut merged: Vec<Window> = Vec::new();
+        for (start, end) in windows {
+            if let Some((_, upper)) = merged.last_mut()
+                && *upper >= start
+            {
+                *upper = (*upper).max(end);
+            } else {
+                merged.push((start, end));
+            }
+        }
+        Ok(merged)
+    }
+}
+
 pub(super) async fn write(
     db: &mut PgConnection,
     feed: &Feed,
     event: &Event,
     key: &Encryption,
-    occurrences: &[(Component, Occurrence)],
-    schedule: bool,
+    occurrences: &[Occurrence],
+    schedule: &Schedule,
 ) -> Result<bool, ApiError> {
-    let actions: Vec<Action> = if schedule && !occurrences.is_empty() {
-        sqlx::query_as(
-            "SELECT id,recurrence_key,anchor,offset_minutes,max_lateness_minutes,revision
-             FROM public.calendar_actions WHERE event_id=$1 AND active AND deleted_at IS NULL ORDER BY id",
-        )
-        .bind(event.id).fetch_all(&mut *db).await?
-    } else {
-        Vec::new()
-    };
     let mut wake = false;
     let mut triggers = Vec::new();
     for batch in occurrences.chunks(BATCH) {
         let mut rows = Vec::with_capacity(batch.len());
-        for (_, occurrence) in batch {
+        for occurrence in batch {
             let cancelled = occurrence.status.eq_ignore_ascii_case("CANCELLED");
             let mut payload = serde_json::to_value(occurrence).map_err(|_| ApiError::internal())?;
             payload["description"] = json!("");
@@ -90,14 +159,14 @@ pub(super) async fn write(
             .execute(&mut *db)
             .await?;
         drop(query);
-        if !schedule {
+        if !schedule.active {
             continue;
         }
         for (occurrence, payload, cancelled) in rows {
             if cancelled {
                 continue;
             }
-            for plan in plans(occurrence, &actions)? {
+            for plan in plans(occurrence, &schedule.actions)? {
                 triggers.push(trigger(feed, event, key, occurrence, &payload, plan));
                 if triggers.len() == BATCH {
                     wake |= flush(db, feed, event, &triggers).await?;
@@ -124,7 +193,7 @@ fn plans(occurrence: &Occurrence, actions: &[Action]) -> Result<Vec<Plan>, ApiEr
         .collect();
     let mut plans: Vec<_> = alarms
         .into_iter()
-        .map(|(key, at)| (key.clone(), at, 60, None))
+        .map(|(key, at)| (key.clone(), at, 0, None))
         .collect();
     for action in actions {
         if action
@@ -150,7 +219,7 @@ fn plans(occurrence: &Occurrence, actions: &[Action]) -> Result<Vec<Plan>, ApiEr
         ));
     }
     if plans.is_empty() {
-        plans.push(("event:start".into(), occurrence.start, 60, None));
+        plans.push(("event:start".into(), occurrence.start, 0, None));
     }
     Ok(plans)
 }

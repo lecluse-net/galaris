@@ -123,6 +123,50 @@ async fn postgres_memory_browse_admits_current_media_dependencies_without_replac
     let disconnected: Value = send(9, 1).await?.error_for_status()?.json().await?;
     assert_hits(&disconnected, 10, &[], false);
 
+    // A large set of independent dependencies still requires every live grant.
+    let dependencies: Value = sqlx::query_scalar(
+        "WITH files AS (
+           INSERT INTO public.files(id,backend,storage_key,name,media_type,size_bytes,sha256)
+           SELECT gen_random_uuid(),'disk','synthetic/'||gen_random_uuid(),'fixture.wav','audio/wav',17,$1::text
+           FROM generate_series(1,1025) RETURNING id
+         ), owners AS (
+           INSERT INTO public.file_owners(id,file_id,agent_id)
+           SELECT gen_random_uuid(),id,$2 FROM files RETURNING file_id
+         ) SELECT jsonb_object_agg('file://'||file_id,$1::text) FROM owners")
+        .bind(CHECKSUM).bind(agent).fetch_one(&pool).await?;
+    sqlx::query(
+        "UPDATE public.memory_items SET metadata=jsonb_set(metadata,'{sources}',$2) WHERE id=$1",
+    )
+    .bind(analysis)
+    .bind(&dependencies)
+    .execute(&pool)
+    .await?;
+    assert_hits(
+        &send(0, 2)
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?,
+        10,
+        &["A regular", "B live analysis"],
+        true,
+    );
+    let revoked: Uuid = dependencies.as_object().unwrap().keys().next().unwrap()[7..].parse()?;
+    sqlx::query("DELETE FROM public.file_owners WHERE file_id=$1")
+        .bind(revoked)
+        .execute(&pool)
+        .await?;
+    assert_hits(
+        &send(0, 2)
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?,
+        10,
+        &["A regular"],
+        true,
+    );
+
     // The same bytes addressed via file:// require an independent ownership
     // grant or a readable alias of that exact registered file.
     sqlx::query("UPDATE public.memory_items SET metadata=jsonb_set(metadata,'{sources}',$2) WHERE id=$1")

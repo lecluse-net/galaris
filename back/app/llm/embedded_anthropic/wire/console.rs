@@ -70,17 +70,8 @@ pub(super) fn policy(
                 continue;
             }
             retain_first_result_text(block);
-            // The pinned CLI appends token accounting directly to MCP errors.
-            // Remove only this exact suffix, then verify the entire remaining text.
             if block["is_error"] == true
-                && let Some((text, annotation)) = block["content"]
-                    .as_str()
-                    .and_then(|text| text.rsplit_once("\n\n<system-reminder>\n<total_tokens>"))
-                && let Some(count) =
-                    annotation.strip_suffix(" tokens left</total_tokens>\n</system-reminder>")
-                && !count.is_empty()
-                && count.len() <= 20
-                && count.bytes().all(|b| b.is_ascii_digit())
+                && let Some(text) = block["content"].as_str().and_then(without_token_annotation)
             {
                 block["content"] = json!(text);
             }

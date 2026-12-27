@@ -59,7 +59,7 @@ const DETAIL:&str=concat!(include_str!("../call_visibility.sql"),",
       AND c.id::text LIKE $4 LIMIT 2 FOR SHARE OF c,a
     ),visible AS (
       SELECT c.id FROM candidates JOIN public.llm_calls c USING(id)
-      WHERE (SELECT count(*) FROM candidates)=1 AND octet_length(to_jsonb(c)::text)<=1048576
+      WHERE (SELECT count(*) FROM candidates)=1
     ), body AS (",include_str!("../physical_call_projection.sql"),")
     SELECT body.*,
       jsonb_build_object('id',a.id,'first_name',a.first_name,'last_name',a.last_name,
@@ -93,7 +93,7 @@ async fn list_ids(
 ) -> Result<Vec<Uuid>, Error> {
     let invalid = || Error::InvalidRequest("Invalid inspection arguments.");
     let w: Window = serde_json::from_value(args).map_err(|_| invalid())?;
-    if w.date_debut > w.date_fin || !(1..=100).contains(&w.limit) {
+    if w.date_debut > w.date_fin || w.limit < 1 {
         return Err(invalid());
     }
     let ids = sqlx::query_scalar::<_, Uuid>(LIST)
@@ -121,7 +121,7 @@ pub(crate) async fn verify_list(
 ) -> Result<(), Error> {
     let ids: Vec<Uuid> = serde_json::from_str(result.as_str().ok_or(Error::Forbidden)?)
         .map_err(|_| Error::Forbidden)?;
-    if ids.len() > 100 || json!(ids).to_string() != *result {
+    if json!(ids).to_string() != *result {
         return Err(Error::Forbidden);
     }
     let visible = list_ids(db, owner, members, args, Some(ids.clone())).await?;
@@ -156,7 +156,7 @@ fn selection_prefix(args: Value) -> Result<String, Error> {
     let raw = input.llm_call_id.trim();
     match Uuid::parse_str(raw) {
         Ok(id) => Ok(id.to_string()),
-        Err(_) if (8..36).contains(&raw.len())
+        Err(_) if (1..36).contains(&raw.len())
             && raw.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') => Ok(raw.to_ascii_lowercase()),
         _ => Err(invalid()),
     }
@@ -195,11 +195,7 @@ pub(crate) async fn inspect(
     body["work"] = json!(trace.work);
     body["llm"] = json!(trace.llm);
     body["process_run"] = json!(trace.process_run);
-    let text = body.to_string();
-    if text.len() > 1048576 {
-        return Err(Error::Forbidden);
-    }
-    Ok(text)
+    Ok(body.to_string())
 }
 
 /// Recheck the exact calls included in a text or voice receipt, including
@@ -258,28 +254,15 @@ pub(crate) async fn round_calls(
         .bind(round)
         .bind(agent)
         .fetch(&mut *db);
-    // Bound the SQL rows before loading file content, then enforce the
-    // export limit again on the same projection used by supervision.
-    const EXPORT_LIMIT: usize = 1_000_000;
     let mut rows = Vec::new();
-    let mut bytes = 0;
     while let Some(row) = calls.try_next().await.map_err(|_| Error::Storage)? {
-        bytes += serde_json::to_vec(&row.call).map_err(|_| Error::Storage)?.len();
-        if bytes > EXPORT_LIMIT {
-            return Err(Error::Forbidden);
-        }
         rows.push(row);
     }
     drop(calls);
-    let mut output = vec![];
-    let mut size = 0;
-    for call in RawCall::page(db, rows).await.map_err(|_| Error::Storage)? {
-        let body = json!(call);
-        size += body.to_string().len();
-        if size > EXPORT_LIMIT {
-            return Err(Error::Forbidden);
-        }
-        output.push(body);
-    }
-    Ok(output)
+    Ok(RawCall::page(db, rows)
+        .await
+        .map_err(|_| Error::Storage)?
+        .into_iter()
+        .map(|call| json!(call))
+        .collect())
 }

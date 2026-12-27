@@ -141,7 +141,7 @@ async fn list_referrers(
     Query(query): Query<ReferrerQuery>,
 ) -> Result<Json<Vec<referrers::ReferrerOption>>, ApiError> {
     let (mut db, global) = transaction(&state, &actor, &headers, EDIT, true).await?;
-    if query.agent_id < 1 || query.q.chars().count() > 200 || query.q.contains('\0') {
+    if query.agent_id < 1 || query.q.contains('\0') {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid Goal referrer query",
@@ -387,7 +387,7 @@ impl Default for CycleQuery {
 impl CycleQuery {
     fn offset(&self) -> Result<i64, ApiError> {
         if self.page > 0
-            && (1..=500).contains(&self.page_size)
+            && self.page_size > 0
             && let Some(offset) = (self.page - 1).checked_mul(self.page_size)
         {
             return Ok(offset);

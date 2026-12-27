@@ -160,7 +160,7 @@ pub(super) fn validated_config(mechanism: &str, mut config: Value) -> Result<Val
                 .filter_map(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(80).collect::<String>())
+                .map(str::to_owned)
                 .filter(|s| seen.insert(s.clone()))
                 .collect::<Vec<_>>();
             topic["keywords"] = json!(words);
@@ -235,7 +235,6 @@ pub(super) async fn update(
     }
     let mut data: Changes = serde_json::from_value(raw).map_err(|_| invalid())?;
     if !valid_name(&data.name, 300)
-        || data.description.chars().count() > 10000
         || data.description.contains('\0')
         || data
             .purpose
@@ -244,7 +243,7 @@ pub(super) async fn update(
         || data
             .prompt_suffix
             .as_ref()
-            .is_some_and(|s| s.chars().count() > 50000 || s.contains('\0'))
+            .is_some_and(|s| s.contains('\0'))
     {
         return Err(invalid());
     }

@@ -810,6 +810,41 @@ async fn postgres_contact_http_preserves_private_scope_coordinates_and_identity_
         assert!(!directory::is_known_mail_contact(&mut db, reader.agent, address).await?);
     }
     drop(db);
+    let long_name = "É".repeat(501);
+    let long_email = format!("{}@example.org", "a".repeat(274));
+    let phones: Vec<_> = (0..51)
+        .map(|i| json!({"number":i.to_string(),"label":"x".repeat(81)}))
+        .collect();
+    let large = json_body(
+        create(json!({"agent_id":editor.agent,"display_name":long_name,"email":long_email,
+            "coordinates":{"phone_numbers":phones,"postal_addresses":[{"street":"S".repeat(1001)}]}}))
+            .bearer_auth(&edit_token).send().await?,
+        StatusCode::CREATED,
+    ).await?;
+    assert_eq!(large["display_name"], long_name);
+    assert_eq!(large["identities"][0]["external_id"], long_email);
+    assert_eq!(
+        large["coordinates"]["phone_numbers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        51
+    );
+    assert_eq!(
+        large["coordinates"]["postal_addresses"][0]["street"],
+        "S".repeat(1001)
+    );
+    let search = client
+        .get(&endpoint)
+        .bearer_auth(&edit_token)
+        .query(&[
+            ("agent_id", editor.agent.to_string()),
+            ("q", long_name),
+            ("limit", "1001".into()),
+        ])
+        .send()
+        .await?;
+    assert_eq!(json_body(search, StatusCode::OK).await?["total"], 1);
     server.abort();
     if let Some(country) = old_country {
         sqlx::query("UPDATE public.params SET value=$1 WHERE name='LOCALIZATION'")

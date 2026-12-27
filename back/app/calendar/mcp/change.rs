@@ -35,10 +35,10 @@ pub(crate) fn schema(change: Change) -> Value {
         }
         Change::Action => json!({"type":"object","properties":{
             "calendar_id":{"type":"integer"},"uid":{"type":"string","minLength":1,"maxLength":255},
-            "instructions":{"type":"string","minLength":1,"maxLength":20000},
-            "offset_minutes":{"type":"integer","minimum":-525600,"maximum":525600},
+            "instructions":{"type":"string","minLength":1},
+            "offset_minutes":{"type":"integer"},
             "anchor":{"enum":["start","end"]},"recurrence_key":{"type":["string","null"],"maxLength":100},
-            "active":{"type":"boolean"},"max_lateness_minutes":{"type":"integer","minimum":0,"maximum":10080},
+            "active":{"type":"boolean"},"max_lateness_minutes":{"type":"integer","minimum":0},
             "action_id":{"type":["string","null"],"format":"uuid"},"expected_revision":{"type":["integer","null"],"minimum":1}
         },"required":["calendar_id","uid","instructions"],"additionalProperties":false}),
     };

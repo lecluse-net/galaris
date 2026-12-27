@@ -22,7 +22,7 @@ fn contract(contract: &str) -> ResolvedOutput {
 #[test]
 fn document_summary_preserves_the_description_and_rejects_invalid_shapes() {
     let summary = contract(DOCUMENT_SUMMARY);
-    let description = "é".repeat(1200);
+    let description = "é".repeat(1201);
     assert_eq!(
         summary
             .validate(json!({"description": description, "unrequested": "ignored"}))
@@ -33,10 +33,58 @@ fn document_summary_preserves_the_description_and_rejects_invalid_shapes() {
         json!({}),
         json!({"description": ""}),
         json!({"description": 17}),
-        json!({"description": "é".repeat(1201)}),
     ] {
         assert_eq!(summary.validate(candidate), Err(SHAPE_ERROR));
     }
+}
+
+#[test]
+fn current_contracts_accept_whole_results_and_keep_persisted_versions_intact() {
+    for (name, output) in [
+        (
+            "document.generated-summary",
+            json!({"description": "ü".repeat(1201)}),
+        ),
+        (
+            "conversation.process-inputs",
+            json!({
+                "action":"collect","launch_requested":true,
+                "question":"ą".repeat(6001),"searches":vec!["search"; 21]
+            }),
+        ),
+        (
+            "contact.owner",
+            json!({"status":"identified","evidence_quotes":vec!["quote"; 7]}),
+        ),
+        (
+            "memory.summary",
+            json!({"facts":vec![json!({
+            "predicate":"p".repeat(81),"value":true
+        });13]}),
+        ),
+    ] {
+        let v1 = format!("galaris.{name}/v1");
+        let v2 = format!("galaris.{name}/v2");
+        assert_eq!(
+            contract(&v1).validate(output.clone()),
+            Err(SHAPE_ERROR),
+            "{name}"
+        );
+        let result = contract(&v2).validate(output.clone()).unwrap();
+        for (field, value) in output.as_object().unwrap() {
+            assert_eq!(result[field], *value, "{name} {field}");
+        }
+        let mut frozen = spec(&v1, StructuredMode::Prompted);
+        frozen.json_schema = spec(&v2, StructuredMode::Prompted).json_schema;
+        assert!(frozen.resolve().is_err(), "{name}");
+    }
+    assert!(
+        contract("galaris.contact.owner/v2")
+            .validate(json!({
+                "status":"identified","display_name":"a".repeat(501)
+            }))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -84,12 +132,20 @@ fn current_and_frozen_dispatcher_contracts_normalize_defaults() {
         assert_eq!(contract(name).validate(value).unwrap(), expected, "{name}");
     }
 
+    for (organization, questions) in [("clarify", json!([1])), ("direct", json!("Which section?"))]
+    {
+        let value =
+            json!({"route":"EXEC","organization":organization,"clarification_questions":questions});
+        let normalized = contract("galaris.dispatcher.active/v5")
+            .validate(value)
+            .unwrap();
+        assert_eq!(normalized["organization"], organization);
+        assert_eq!(normalized["clarification_questions"], json!([]));
+    }
     for value in [
         json!({"route":"EXEC or PLAN"}),
         json!({"route":"EXEC","effort":"extra high"}),
         json!({"route":"EXEC","organization":"direct or clarify"}),
-        json!({"route":"EXEC","organization":"clarify","clarification_questions":[1]}),
-        json!({"route":"EXEC","organization":"direct","clarification_questions":"Which section?"}),
     ] {
         assert_eq!(
             contract("galaris.dispatcher.active/v5").validate(value),

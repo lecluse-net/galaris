@@ -754,8 +754,7 @@ fn stream_reply(mut upstream: BoxStream<'static, Result<Vec<u8>, InferenceError>
     let stream = async_stream::stream! {
         // The SDK may invoke a tool as soon as its block closes. Hold that
         // boundary and the ordered trailer until the call and its proposal
-        // are durable. Earlier text still streams as it arrives. Receipt
-        // bounds the entire upstream reply, including this trailer.
+        // are durable. Earlier text still streams as it arrives.
         let mut trailer = String::new();
         let failure = 'events: loop {
             let bytes = match pending.await_transport(async { upstream.next().await.transpose() }).await {
@@ -763,11 +762,7 @@ fn stream_reply(mut upstream: BoxStream<'static, Result<Vec<u8>, InferenceError>
                 Ok(None) => break InferenceError::Protocol("The Claude upstream closed before its final event."),
                 Err(error) => break error,
             };
-            let frames = match pending.receipt.frames(&bytes) {
-                Ok(frames) => frames,
-                Err(error) => break error,
-            };
-            for frame in frames {
+            for frame in pending.receipt.frames(&bytes) {
                 let observed = pending.receipt.observe(&frame);
                 match observed {
                     Ok(Some(message)) => {

@@ -119,9 +119,19 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
     });
     let client = crate::app::llm::provider_resources::client().unwrap();
     let generate = async |code: &str| {
-        client.post(&api).bearer_auth(&caller).json(&json!({
-        "model":code,"messages":[{"role":"user","content":"Legacy API routes to Chat"}],"max_tokens":64,
-    })).send().await.unwrap()
+        // JSON framing must not consume the model's context or impose a proxy quota.
+        let payload = json!({
+            "model":code,"messages":[{"role":"user","content":"Legacy API routes to Chat"}],"max_tokens":64,
+        });
+        let body = format!("{}{}", " ".repeat(2 * 1024 * 1024), payload);
+        client
+            .post(&api)
+            .bearer_auth(&caller)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap()
     };
     for (_, code, model) in &fixtures {
         let response = generate(code).await;
@@ -208,6 +218,28 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
         let text = public.to_string();
         assert!(!text.contains(png) && !text.contains(sealed));
     }
+    let mixed = json!({"model":fixtures[0].1,"messages":[{"role":"user","content":[
+        {"type":"text","text":"Read both documents and the image"},
+        {"type":"file","file":{"filename":"[source].log","file_data":"data:text/plain;base64,YWxwaGE="}},
+        {"type":"image_url","image_url":{"url":url}},
+        {"type":"file","file":{"filename":"notes","file_data":"data:text/plain;base64,YmV0YQ=="}}
+    ]}]});
+    let mixed = client
+        .post(&api)
+        .bearer_auth(&caller)
+        .json(&mixed)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mixed.status(), StatusCode::OK);
+    assert_eq!(mixed.headers()["x-galaris-document-pages"], "2");
+    {
+        let sent = provider.sent.lock().unwrap();
+        let body = sent.last().unwrap()["messages"].to_string();
+        let position = body.find(png).unwrap();
+        assert!(body.find("alpha").unwrap() < position);
+        assert!(position < body.find("beta").unwrap());
+    }
     let messages = api.replace("/openai/chat/completions", "/anthropic/v1/messages");
     let payload = json!({"model":fixtures[0].1,"max_tokens":64,"messages":[{"role":"user","content":[
         {"type":"image","source":{"type":"base64","media_type":"image/png","data":png}},
@@ -236,7 +268,7 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
     );
     {
         let sent = provider.sent.lock().unwrap();
-        assert_eq!(sent.len(), fixtures.len() + 2);
+        assert_eq!(sent.len(), fixtures.len() + 3);
         let body = sent.last().unwrap()["messages"].to_string();
         assert!(body.find(png).unwrap() < body.find("Test").unwrap());
     }
@@ -284,7 +316,7 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
     assert!(!raw.to_string().contains(pdf));
     {
         let sent = provider.sent.lock().unwrap();
-        assert_eq!(sent.len(), fixtures.len() + 3);
+        assert_eq!(sent.len(), fixtures.len() + 4);
         let body = sent.last().unwrap()["messages"].to_string();
         let offset = body.find(pdf).unwrap();
         assert!(body.find("Test").unwrap() < offset && offset < body.find("Next").unwrap());
@@ -330,7 +362,7 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
     assert!(!raw.to_string().contains(pdf) && !raw.to_string().contains(png));
     {
         let sent = provider.sent.lock().unwrap();
-        assert_eq!(sent.len(), fixtures.len() + 4);
+        assert_eq!(sent.len(), fixtures.len() + 5);
         let body = sent.last().unwrap()["messages"].to_string();
         assert!(body.find(png).unwrap() < body.find("Test").unwrap());
         assert!(body.find("Test").unwrap() < body.find(pdf).unwrap());
@@ -390,7 +422,7 @@ async fn check_text_document(
         ]}]
     });
     let calls = provider.sent.lock().unwrap().len();
-    for (limit, mode) in [(640, "denied"), (3200, "rag"), (48000, "prepared")] {
+    for (limit, mode) in [(400, "prepared"), (3200, "rag"), (48000, "prepared")] {
         sqlx::query("UPDATE public.llms SET context_length=$2, input_file=false, input_image=false WHERE code=$1")
             .bind(model).bind(limit).execute(pool).await.unwrap();
         let response = client
@@ -400,11 +432,6 @@ async fn check_text_document(
             .send()
             .await
             .unwrap();
-        if mode == "denied" {
-            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-            assert_eq!(provider.sent.lock().unwrap().len(), calls);
-            continue;
-        }
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["x-galaris-document-mode"], mode);
         let id: Uuid = response.headers()["x-galaris-inference-id"]
@@ -425,7 +452,7 @@ async fn check_text_document(
         assert_eq!(sent.contains("physical page 1; chars"), mode == "rag");
         assert!(!sent.contains("base64,"));
     }
-    assert_eq!(provider.sent.lock().unwrap().len(), calls + 2);
+    assert_eq!(provider.sent.lock().unwrap().len(), calls + 3);
     let vector:i32=sqlx::query_scalar(
         "INSERT INTO public.llms(llm_provider_id,code,llm_name,label,
          primary_capability,service_capabilities,cost_per_input_token,cost_per_output_token)
@@ -515,7 +542,7 @@ async fn check_text_document(
             .await
             .unwrap();
     assert_eq!(paid_calls, 1);
-    assert_eq!(provider.sent.lock().unwrap().len(), calls + 3);
+    assert_eq!(provider.sent.lock().unwrap().len(), calls + 4);
 }
 
 async fn check_journal(

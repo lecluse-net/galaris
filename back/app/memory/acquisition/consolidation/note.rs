@@ -20,8 +20,8 @@ fn content(row: &Record) -> Result<(String, String), sqlx::Error> {
         }
         _ => return Err(pending()),
     };
-    let html = normalize_fragment(source.trim(), Profile::RichText, true).map_err(|_| pending())?;
-    let visible = parse_fragment(&html, Profile::RichText, true)
+    let html = normalize_fragment(source.trim(), Profile::RichText).map_err(|_| pending())?;
+    let visible = parse_fragment(&html, Profile::RichText)
         .and_then(|v| v.visible_text())
         .map_err(|_| pending())?;
     if visible.is_empty() || !safe_text(&visible) {
@@ -130,7 +130,7 @@ pub(super) async fn create(
         id
     } else {
         let id = Uuid::new_v4();
-        let title: String = visible.chars().take(120).collect();
+        let title: String = visible.chars().take(500).collect();
         let words = keywords(&words);
         let semantic = fingerprint(&hash, &title, &words, "text", "text/html", "");
         sqlx::query(
@@ -187,7 +187,7 @@ async fn source(
     };
     sqlx::query("INSERT INTO public.memory_sources(id,item_id,source_kind,source_ref,excerpt,content_hash,
             metadata,work_id,conversation_round_id)
-        VALUES(gen_random_uuid(),$1,$2,$3,left($4,1000),$5,$6,
+        VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,
             (SELECT id FROM public.work WHERE id=$7 AND agent_id=$9),
             (SELECT id FROM public.conversation_rounds WHERE id=$8))
         ON CONFLICT(item_id,source_kind,source_ref) DO UPDATE
@@ -233,8 +233,8 @@ pub(super) async fn update(
     let mut body = row.content.clone();
     if enrich {
         let combined = format!("{}\n{}", head.content.ok_or_else(pending)?, body);
-        body = normalize_fragment(&combined, Profile::RichText, true).map_err(|_| pending())?;
-        visible = parse_fragment(&body, Profile::RichText, true)
+        body = normalize_fragment(&combined, Profile::RichText).map_err(|_| pending())?;
+        visible = parse_fragment(&body, Profile::RichText)
             .and_then(|v| v.visible_text())
             .map_err(|_| pending())?;
         if !safe_text(&visible)
@@ -270,7 +270,7 @@ pub(super) async fn update(
         || meta != old_meta
         || temporal != old_temporal
     {
-        let title: String = visible.chars().take(120).collect();
+        let title: String = visible.chars().take(500).collect();
         let semantic = fingerprint(&hash, &title, &words, "text", "text/html", "");
         sqlx::query("UPDATE public.memory_items SET revision=revision+1,lock_version=lock_version+1,
             resource_id=CASE WHEN content_hash<>$2 THEN $3 ELSE resource_id END,content_hash=$2,
@@ -297,8 +297,7 @@ fn keywords(words: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     words
         .iter()
-        .map(|w| w.trim().chars().take(100).collect::<String>())
+        .map(|w| w.trim().to_owned())
         .filter(|s| !s.is_empty() && seen.insert(s.chars().default_case_fold().collect::<String>()))
-        .take(50)
         .collect()
 }

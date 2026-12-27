@@ -14,7 +14,7 @@ pub(super) enum Scenario {
     Available,
     Execute,
     Interrupted,
-    TruncatedDecision { revoke: bool },
+    TruncatedDecision { revoke: bool, missing: bool },
     ExecuteQuota,
     HighQuota,
     Directive,
@@ -73,8 +73,12 @@ async fn postgres_chat_http_plain_work_run_codex_executes_with_the_same_profile(
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_chat_http_plain_work_run_codex_recovers_from_truncated_decision() {
     let _slot = crate::bridge::openai::codex::FIXTURE_LOCK.lock().await;
-    for revoke in [false, true] {
-        serve_journey(Journey::Codex(Scenario::TruncatedDecision { revoke })).await
+    for (revoke, missing) in [(false, false), (false, true), (true, true)] {
+        serve_journey(Journey::Codex(Scenario::TruncatedDecision {
+            revoke,
+            missing,
+        }))
+        .await
     }
 }
 
@@ -430,8 +434,12 @@ pub(super) async fn decide(
         fixture.started.add_permits(1);
         fixture.release.acquire().await.unwrap().forget();
     }
-    assert!(body["questions"]["organization"]["criteria"].get("clarify").is_none(),
-        "a closed choice cannot produce a question");
+    assert!(
+        body["questions"]["organization"]["criteria"]
+            .get("clarify")
+            .is_some(),
+        "Chat can deliver an organization question for a closed decision"
+    );
     let mut answers = json!({});
     for (field, question) in body["questions"].as_object().unwrap() {
         let choice = match field.as_str() {
@@ -446,6 +454,9 @@ pub(super) async fn decide(
         };
         assert!(question["criteria"].get(choice).is_some(), "{question}");
         answers[field] = json!({"type":"choice","choice":choice,"confidence":1.0});
+    }
+    if fixture.missing_answer {
+        answers.as_object_mut().unwrap().remove("dispatch");
     }
     Json(json!({"model":body["model"],"id":"synthetic-work-decision",
         "answers":answers,"usage":{"input_tokens":8,"output_tokens":0,"truncated":fixture.truncated_decision,"truncated_questions":[]}}))
@@ -470,7 +481,7 @@ pub(super) async fn reply(
         .contains("Decision questions (JSON):");
     let prepare = !work && !fallback && names.contains(&"final_result");
     if fallback {
-        assert!(fixture.truncated_decision);
+        assert!(fixture.missing_answer);
         assert!(body["input"].to_string().contains(PREPARED_CONTEXT));
         assert_eq!(names, ["final_result"]);
     } else if prepare {
@@ -738,7 +749,7 @@ pub(super) async fn verify(
                 fixture.calls.lock().unwrap()
             )
         });
-        if matches!(scenario, Scenario::TruncatedDecision { revoke: true }) {
+        if matches!(scenario, Scenario::TruncatedDecision { revoke: true, .. }) {
             assert_eq!(result.status, "ERROR");
             assert_eq!(result.attempt_count, 1);
             let calls: Vec<(String, String)> =
@@ -802,7 +813,7 @@ pub(super) async fn verify(
         .fetch_one(pool)
         .await
         .unwrap();
-        if fixture.truncated_decision {
+        if fixture.missing_answer {
             assert_eq!(decisions, 0);
             let recovered: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM llm_calls first_call JOIN llm_calls backup
@@ -835,7 +846,7 @@ pub(super) async fn verify(
         } else {
             vec![Phase::Submit, Phase::Confirm]
         };
-        if fixture.truncated_decision {
+        if fixture.missing_answer {
             expected.push(Phase::Dispatch);
         }
         expected.extend([Phase::Dispatch, Phase::Directory, Phase::Execute]);

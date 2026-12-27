@@ -7,8 +7,6 @@ use uuid::Uuid;
 
 use crate::app::harness::contracts::InferenceError;
 
-pub(crate) const MAX_CLAUDE_IMAGE_BYTES: usize = 1_000_000;
-
 /// Bytes materialized in memory for one attempt. Only the stamp may be signed.
 pub(crate) struct ClaudeInputImage {
     stamp: ImageStamp,
@@ -20,9 +18,9 @@ impl ClaudeInputImage {
         let mime = ImageMime::parse(media_type).ok_or(InferenceError::InvalidRequest(
             "Claude accepts a PNG or JPEG Chat image.",
         ))?;
-        if bytes.len() > MAX_CLAUDE_IMAGE_BYTES || !bytes.starts_with(mime.signature()) {
+        if !bytes.starts_with(mime.signature()) {
             return Err(InferenceError::InvalidRequest(
-                "The Chat image does not match the admitted image limits.",
+                "The Chat image does not match its media type.",
             ));
         }
         Ok(Self {
@@ -56,8 +54,8 @@ pub(super) struct ImageStamp {
 }
 
 impl ImageStamp {
-    pub(super) fn is_bounded(self) -> bool {
-        (self.mime.signature().len()..=MAX_CLAUDE_IMAGE_BYTES).contains(&self.size)
+    pub(super) fn has_minimum_size(self) -> bool {
+        self.size >= self.mime.signature().len()
     }
 
     pub(super) async fn check_manifest(
@@ -71,7 +69,7 @@ impl ImageStamp {
             .ok_or(InferenceError::Forbidden)?;
         let mime = file.media_type.split(';').next().unwrap_or_default().trim();
         let mut digest = [0; 32];
-        if !self.is_bounded()
+        if !self.has_minimum_size()
             || !mime.eq_ignore_ascii_case(self.mime.media_type())
             || usize::try_from(file.size_bytes).ok() != Some(self.size)
             || hex::decode_to_slice(file.sha256, &mut digest).is_err()
@@ -83,7 +81,7 @@ impl ImageStamp {
     }
 
     fn matches_block(&self, block: &Map<String, Value>) -> bool {
-        if !self.is_bounded()
+        if !self.has_minimum_size()
             || !block
                 .keys()
                 .all(|key| matches!(key.as_str(), "type" | "source" | "cache_control"))

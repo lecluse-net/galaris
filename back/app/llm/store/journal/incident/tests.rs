@@ -1,4 +1,4 @@
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 
 use super::*;
@@ -20,7 +20,9 @@ async fn postgres_incident_capture_from_failed_physical_call_cannot_undo_its_out
     assert_eq!(database, "rust_test");
     let call = seed_call(&pool).await;
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("UPDATE public.llm_calls SET raw_response=$2 WHERE id=$1")
+    sqlx::query("UPDATE public.llm_calls SET raw_response=$2,system_prompt=repeat('z',200001),
+        request_messages=jsonb_set(request_messages,'{0,content}',to_jsonb(repeat('m',1000001))),
+        tool_calls=jsonb_build_array(jsonb_build_object('content', repeat('t',1000001),'token','synthetic-private')) WHERE id=$1")
         .bind(call)
         .bind(r#"{"api_key":"synthetic-key","info":"Synthetic provider rejected request"}"#)
         .execute(&mut *tx)
@@ -69,12 +71,29 @@ async fn postgres_incident_capture_from_failed_physical_call_cannot_undo_its_out
         diagnostic.1["llm_call"]["request_messages"][0]["authorization"],
         "[REDACTED]"
     );
+    let snapshot = &diagnostic.1["llm_call"];
+    assert_eq!(snapshot["payload_truncated"], false);
+    assert_eq!(
+        snapshot["system_prompt"].as_str().map(str::len),
+        Some(200_001)
+    );
+    assert_eq!(
+        snapshot["request_messages"][0]["content"]
+            .as_str()
+            .map(str::len),
+        Some(1_000_001)
+    );
+    assert_eq!(
+        snapshot["tool_calls"][0]["content"].as_str().map(str::len),
+        Some(1_000_001)
+    );
+    assert_eq!(snapshot["tool_calls"][0]["token"], "[REDACTED]");
     let raw = diagnostic.1["llm_call"]["raw_response"].as_str().unwrap();
     assert!(!raw.contains("synthetic-key"));
     assert!(raw.contains("Synthetic provider rejected request"));
 
     // Hold the real conflicting lock. The incident write must leave its own
-    // savepoint after the short lock timeout, while the result and permit
+    // savepoint on the lock conflict, while the result and permit
     // changes still commit on the live inference transaction.
     let blocked_call = seed_call(&pool).await;
     let mut journal_lock = pool.begin().await.unwrap();

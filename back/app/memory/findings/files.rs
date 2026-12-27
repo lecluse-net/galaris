@@ -123,7 +123,7 @@ pub(super) async fn merge(
         let extra = other.description(tx).await?;
         if !current.contains(&extra) {
             current.push_str(&extra);
-            head.search_text = parse_fragment(&current, Profile::RichText, true)
+            head.search_text = parse_fragment(&current, Profile::RichText)
                 .and_then(|v| v.visible_text())
                 .map_err(|_| ApiError::internal())?;
             head.content_hash = digest(&current);

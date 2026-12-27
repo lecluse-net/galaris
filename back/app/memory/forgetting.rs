@@ -20,7 +20,9 @@ pub(super) async fn retention_preview(
     // Both counters use the same snapshot. Expiry takes precedence over
     // inactivity, and zero days disables only the inactivity criterion.
     let now = Utc::now();
-    let cutoff = (days > 0).then(|| now - chrono::Duration::days(i64::from(days)));
+    let cutoff = (days > 0)
+        .then(|| now.checked_sub_signed(chrono::Duration::days(i64::from(days))))
+        .flatten();
     let (expired, inactive, oldest) = sqlx::query_as::<_, (i64, i64, Option<DateTime<Utc>>)>(
         "SELECT count(*) FILTER (WHERE valid_until <= $1),
                 count(*) FILTER (WHERE valid_until IS NULL OR valid_until > $1),

@@ -52,6 +52,8 @@ pub(crate) struct InferenceRequest {
 pub(crate) enum PromptRole {
     User,
     Assistant,
+    /// A client supplied the entire conversation, ending with an assistant turn.
+    AssistantPrefill,
     OutputRetryAssistant,
     OutputRetryFeedback,
 }

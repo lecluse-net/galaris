@@ -1,4 +1,4 @@
-//! A bounded polling response. Only the selected row of each latest attempt,
+//! A polling response. Only the selected row of each latest attempt,
 //! active child coordination fields and sanitized tool receipts may leave Work.
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -17,11 +17,6 @@ pub(crate) async fn inspect_workflow_work_items(
     db: &mut PgConnection,
     ids: &[Uuid],
 ) -> Result<std::collections::HashMap<Uuid, Value>, sqlx::Error> {
-    if ids.len() > 500 {
-        return Err(sqlx::Error::Protocol(
-            "Inspect at most 500 workflow WorkItems at once".into(),
-        ));
-    }
     let mut states = std::collections::HashMap::with_capacity(ids.len());
     if ids.is_empty() {
         return Ok(states);
@@ -31,6 +26,7 @@ pub(crate) async fn inspect_workflow_work_items(
         .fetch_all(db)
         .await?;
     for (id, mut state, mut inputs) in rows {
+        redact(&mut state["last_error"]);
         operations::annotate(&mut inputs);
         for key in ["operational_state", "pause_reasons", "waits"] {
             state[key] = inputs["operational"][key].take();
@@ -75,7 +71,7 @@ pub(in crate::app::work) async fn activity(
 
 fn visible(text: &str) -> String {
     use crate::core::editorial::fragment::{Profile, parse_fragment};
-    parse_fragment(text, Profile::RichText, true)
+    parse_fragment(text, Profile::RichText)
         .and_then(|v| v.visible_text())
         .unwrap_or_else(|_| text.to_owned())
 }
@@ -89,11 +85,10 @@ fn timestamp(value: &Value) -> Option<chrono::DateTime<chrono::FixedOffset>> {
 fn project(row: &mut Value) {
     let demand = row["_demand"]
         .as_str()
-        .map(|s| visible(s).chars().take(8000).collect::<String>());
+        .map(visible);
     row["original_demand"] = json!(demand);
     let mut resources = row["_resources"].take();
     if let Some(items) = resources.as_array_mut() {
-        items.drain(..items.len().saturating_sub(100));
         for item in items {
             *item = json!({
                 "type":item["resource_type"],"label":item.get("label").unwrap_or(&json!("")),
@@ -106,15 +101,14 @@ fn project(row: &mut Value) {
         row["resources"] = json!([]);
     }
     let mut checks = row["_preflights"].take();
-    if let Some(items) = checks.as_array_mut() {
-        items.drain(..items.len().saturating_sub(20));
+    if checks.is_array() {
         redact(&mut checks);
         row["scope_preflights"] = checks;
     } else {
         row["scope_preflights"] = json!([]);
     }
     if let Some(scope) = row["execution_scope"].as_object_mut() {
-        scope.retain(|_, v| v.is_i64() || v.as_str().is_some_and(|s| s.chars().count() <= 100));
+        scope.retain(|_, v| v.is_i64() || v.is_string());
     }
     // A checkpoint or continuation attached to the control envelope is private.
     row["call_recovery"] =
@@ -154,10 +148,10 @@ fn project(row: &mut Value) {
 // Native tool inputs and outputs are sealed. Unlike historical checkpoints,
 // only the public operation identity, name and outcome may leave the journal.
 pub(super) fn native_tool_messages(effects: &[Value]) -> Vec<Value> {
-    effects[effects.len().saturating_sub(40)..].iter().filter_map(|effect| {
+    effects.iter().filter_map(|effect| {
         let operation = Uuid::parse_str(effect["operation_id"].as_str()?).ok()?;
         let name = effect["tool_name"].as_str()?;
-        if name.is_empty() || name.len() > 128 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
             return None;
         }
         let rejected = effect["rejected"].as_bool()?;
@@ -189,7 +183,6 @@ fn project_live(mut live: Value) -> Value {
     result["system_prompt"] = "".into();
     result["metadata"] = json!({});
     if let Some(messages) = result["messages"].as_array_mut() {
-        messages.drain(..messages.len().saturating_sub(40));
         for message in messages {
             let Some(fields) = message.as_object_mut() else {
                 continue;
@@ -217,14 +210,12 @@ fn project_live(mut live: Value) -> Value {
                         | "stream_complete"
                 )
             });
-            if let Some(Value::String(text)) = fields.get_mut("content")
-                && let Some((index, _)) = text.char_indices().rev().nth(3999)
-            {
-                text.drain(..index);
+            if let Some(content) = fields.get_mut("content") {
+                redact(content);
             }
             for key in ["tool_arguments", "tool_result"] {
                 if let Some(payload) = fields.get_mut(key) {
-                    *payload = checkpoints::preview(payload.take(), 4000);
+                    *payload = checkpoints::preview(payload.take());
                 }
             }
         }

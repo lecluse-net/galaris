@@ -63,7 +63,7 @@ pub(super) async fn work_context(
             JOIN project_task_status s ON s.id=t.status_id
             LEFT JOIN current_task c ON c.id=t.id
             WHERE c.id IS NOT NULL OR (v.owned AND s.code <> 'CLOSED' AND t.archived_at IS NULL)
-            ORDER BY c.id NULLS LAST,t.due_date,t.id LIMIT 6
+            ORDER BY c.id NULLS LAST,t.due_date,t.id
          ) card",
     ))
     .bind(actor.user)
@@ -135,7 +135,7 @@ pub(super) async fn tasks(
     }
     let page = p["page"].as_i64().unwrap_or(1);
     let size = p["page_size"].as_i64().unwrap_or(50);
-    if page < 1 || !(1..=500).contains(&size) {
+    if page < 1 || size < 1 {
         return Err(invalid());
     }
     let offset = (page - 1).checked_mul(size).ok_or_else(invalid)?;

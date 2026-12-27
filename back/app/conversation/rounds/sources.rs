@@ -104,7 +104,7 @@ pub(crate) async fn lock_preparation_input(
          WHERE l.round_id=$2 AND l.role='input' AND m.direction='inbound' AND m.deleted_at IS NULL
          AND m.requester_user_id=$3 AND m.created_by=$3 AND m.platform='internal' AND m.status='admitted'
          AND u.service_id=m.service_id AND NOT u.is_ai AND u.galaris_user_id=$3 AND u.deleted_at IS NULL
-         AND length(trim(m.text)) <= 40000 AND l.consumed_at IS NULL
+         AND l.consumed_at IS NULL
          AND (length(trim(m.text)) > 0 OR (m.metadata ? 'rust_chat_file'
             AND EXISTS (SELECT FROM public.messenger_message_files f WHERE f.message_id=m.id)))
          AND (SELECT count(*) FROM public.conversation_round_messages WHERE round_id=$2 AND role='input')=1
@@ -122,7 +122,7 @@ pub(crate) async fn lock_preparation_input(
 }
 
 /// Replace just one workflow's preparation if its frozen predecessor still
-/// matches. The limit covers the combined state of all preparations.
+/// matches.
 pub(crate) async fn save_preparation(
     db: &mut PgConnection,
     round: Uuid,
@@ -136,8 +136,7 @@ pub(crate) async fn save_preparation(
         "UPDATE public.conversation_rounds
          SET process_preparations=coalesce(process_preparations,'{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)
          WHERE id=$1 AND room_id=$4 AND requester_user_id=$5
-           AND coalesce(process_preparations->$2::text,'null'::jsonb)=$6
-           AND octet_length((coalesce(process_preparations,'{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb))::text)<=2000000",
+           AND coalesce(process_preparations->$2::text,'null'::jsonb)=$6",
     )
     .bind(round)
     .bind(workflow)
@@ -277,7 +276,7 @@ pub(crate) async fn message_rounds(
     message: Uuid,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT round_id FROM public.conversation_round_messages WHERE message_id=$1 LIMIT 200",
+        "SELECT round_id FROM public.conversation_round_messages WHERE message_id=$1",
     )
     .bind(message)
     .fetch_all(db)
@@ -289,7 +288,7 @@ pub(crate) async fn voice_rounds(
     session: Uuid,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT id FROM public.conversation_rounds WHERE voice_session_id=$1 LIMIT 200",
+        "SELECT id FROM public.conversation_rounds WHERE voice_session_id=$1",
     )
     .bind(session)
     .fetch_all(db)
@@ -308,8 +307,8 @@ pub(crate) async fn work_rounds(
         "SELECT l.round_id FROM unnest($1::uuid[]) WITH ORDINALITY AS w(id,idx)
          CROSS JOIN LATERAL (
              SELECT round_id FROM public.conversation_work_links
-             WHERE work_id=w.id ORDER BY round_id LIMIT 200
-         ) l GROUP BY l.round_id ORDER BY min(w.idx),l.round_id LIMIT 200",
+             WHERE work_id=w.id ORDER BY round_id
+         ) l GROUP BY l.round_id ORDER BY min(w.idx),l.round_id",
     )
     .bind(ids)
     .fetch_all(db)
@@ -327,7 +326,7 @@ pub(crate) async fn round_sources(
     sqlx::query_as(
         "SELECT r.source_round_id,
                 ARRAY(SELECT message_id FROM public.conversation_round_messages
-                      WHERE round_id=input.id ORDER BY sequence LIMIT 200)
+                      WHERE round_id=input.id ORDER BY sequence)
          FROM unnest($1::uuid[]) WITH ORDINALITY AS input(id,idx)
          LEFT JOIN public.conversation_rounds r ON r.id=input.id ORDER BY input.idx",
     )

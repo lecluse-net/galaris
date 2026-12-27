@@ -113,9 +113,9 @@ pub(crate) fn schema(op: Operation) -> Value {
         fields["include_memory"] = json!({"type":"boolean","default":true});
     }
     if op == Operation::Slots {
-        fields["duration_minutes"] = json!({"type":"integer","minimum":5,"maximum":1440});
+        fields["duration_minutes"] = json!({"type":"integer","minimum":1});
         required.push("duration_minutes");
-        fields["step_minutes"] = json!({"type":["integer","null"],"minimum":1,"maximum":1440});
+        fields["step_minutes"] = json!({"type":["integer","null"],"minimum":1});
         fields["include_weekends"] = json!({"type":"boolean","default":false});
         fields["limit"] = json!({"type":"integer","default":10});
         for name in ["timezone_name", "workday_start", "workday_end"] {

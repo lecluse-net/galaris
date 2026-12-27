@@ -32,10 +32,6 @@ fn timestamp(value: DateTime<Utc>) -> String {
     )
 }
 
-fn clip(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
-}
-
 fn clean(text: &str) -> String {
     redact_secrets(text.trim()).unwrap_or_else(|| "[sensitive content omitted]".into())
 }
@@ -54,7 +50,7 @@ fn corpus(hits: Vec<Value>) -> Result<(Vec<Value>, Vec<Value>), ApiError> {
     let mut memories = vec![];
     let mut identities = vec![];
     let mut seen = std::collections::HashSet::new();
-    for hit in hits.iter().take(10) {
+    for hit in &hits {
         let item = &hit["item"];
         let id = item["id"].as_str().ok_or_else(invalid)?;
         if !seen.insert(id) {
@@ -74,11 +70,10 @@ fn corpus(hits: Vec<Value>) -> Result<(Vec<Value>, Vec<Value>), ApiError> {
             .as_array()
             .into_iter()
             .flatten()
-            .take(20)
             .collect();
         // The Lab corpus is a frozen reference, never a writable production target.
         memories.push(
-            json!({"id":local,"title":item["title"],"content":clip(&text,8000),
+            json!({"id":local,"title":item["title"],"content":text,
             "keywords":keywords,"score":hit["score"],"temporal":item["temporal"],
             "revision":item["revision"],"can_enrich":false}),
         );
@@ -124,7 +119,7 @@ pub(in crate::app::lab) async fn load(
     source: Uuid,
     owner: Option<i32>,
 ) -> Result<(Tx, Capture), ApiError> {
-    let (mut record, mut input) = read(&mut tx, headers, source, owner).await?;
+    let (mut record, input) = read(&mut tx, headers, source, owner).await?;
     // Like Topic.project_memory, publish a missing projection before recall.
     // Contact-scoped recall resolves the durable topic/contact pair in its own session.
     if record.topic_item.is_none() {
@@ -135,7 +130,7 @@ pub(in crate::app::lab) async fn load(
         );
     }
     let current = input["current"].as_array().ok_or_else(invalid)?;
-    if !(1..=20).contains(&current.len()) {
+    if current.is_empty() {
         return Err(invalid());
     }
     let query = current
@@ -151,36 +146,40 @@ pub(in crate::app::lab) async fn load(
         record.agent_id,
         record.contact,
         record.contact.and(record.topic_item),
-        &clip(&query, 4000),
+        &query,
     )
     .await?;
-    // Recall may await external evidence. Reauthorize and compare the entire
-    // source, including historical messages and the following Work objective.
+    // Recall may await external evidence. Reauthorize and freeze the live
+    // dossier, keeping recall strictly within its original ownership scope.
     let (mut tx, live_owner) = super::scope(state, actor, headers, "memory_extraction").await?;
     if !crate::app::topic::lock_existing(&mut tx, record.topic_id).await? {
         return Err(crate::app::lab::datasets::cases::missing(headers));
     }
-    let (live, live_input) = read(&mut tx, headers, source, live_owner).await?;
-    if live != record || live_input != input {
-        return Err(ApiError::new(
-            axum::http::StatusCode::CONFLICT,
-            "Memory extraction source changed.",
-        ));
+    let (live, mut input) = read(&mut tx, headers, source, live_owner).await?;
+    if (live.agent_id, live.contact, live.topic_id, live.topic_item)
+        != (
+            record.agent_id,
+            record.contact,
+            record.topic_id,
+            record.topic_item,
+        )
+    {
+        return Err(crate::app::lab::datasets::cases::missing(headers));
     }
     let (memories, identities) = corpus(hits)?;
     input["existing_memories"] = json!(memories);
     let reference = json!({"source_kind":input["source_kind"],"source_id":source});
     let capture = json!({"captured_at":Utc::now().to_rfc3339(),
-        "fidelity":"exact_source_and_top_10_recalled_memories","input_data":input,
+        "fidelity":"captured_source_and_recalled_memories","input_data":input,
         "output":{"operations":[],"relevant_memory_ids":[],"ranked_memory_ids":[]},
         "source_kind":reference["source_kind"],"source_id":source,
         "production_memory_identities":identities,"memory_corpus_count":memories.len()});
     Ok((
         tx,
         Capture {
-            name: record.name,
-            work: record.work.map(|_| source),
-            revision: record.revision,
+            name: live.name,
+            work: live.work.map(|_| source),
+            revision: live.revision,
             reference,
             capture,
         },

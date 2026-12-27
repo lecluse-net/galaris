@@ -28,6 +28,7 @@ pub(crate) async fn execute(
     let chain = Chain {
         journal,
         wire: ToolTurn::default(),
+        remaining: Queue::new(),
         bytes: serde_json::to_vec(&reads).map_err(|_| STORAGE)?.len(),
         reads,
         sensitive: Vec::new(),

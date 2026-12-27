@@ -102,7 +102,8 @@ pub(crate) fn apply_control(
 }
 
 pub(crate) fn adapt_request(responses: bool, request: &mut CompletionRequest) {
-    request.temperature = request.temperature.map(|value| value.clamp(0.0, 2.0));
+    // NIM deployments have different sampling ranges. The selected model owns the ceiling.
+    request.temperature = request.temperature.map(|value| value.max(0.0));
     let effort = match request.options.reasoning.take() {
         Some(Reasoning::Off) => Some("none"),
         Some(Reasoning::Effort(effort)) => Some(effort.as_str()),

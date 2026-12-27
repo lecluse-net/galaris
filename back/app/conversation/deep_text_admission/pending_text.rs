@@ -122,7 +122,7 @@ pub(super) async fn stage(
             "SELECT EXISTS(SELECT FROM public.messenger_messages WHERE id=$1
                 AND messenger_room_id=$2 AND requester_user_id=$3 AND created_by=$3
                 AND platform='internal' AND direction='inbound' AND status='admitted'
-                AND deleted_at IS NULL AND reply_to IS NULL AND octet_length(text)<=100000)",
+                AND deleted_at IS NULL)",
         )
         .bind(message_id)
         .bind(target.room_id)

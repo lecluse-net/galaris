@@ -1,4 +1,4 @@
-//! Bounded Work inspection for the authenticated executor. Receipt replay
+//! Work inspection for the authenticated executor. Receipt replay
 //! rechecks visibility without requiring the observed progress to stand still.
 use super::*;
 mod diagnostics;
@@ -8,6 +8,41 @@ pub(super) struct Row {
     id: Uuid,
     owner: i32,
     pub(super) payload: Value,
+}
+
+/// Resolve only within the caller's directory. Two matches prove ambiguity,
+/// so no prefix can quietly choose one of several visible targets.
+pub(super) async fn resolve_id(
+    db: &mut Tx<'_>,
+    agent: i32,
+    input: &str,
+) -> Result<Uuid, InferenceError> {
+    let unavailable = InferenceError::InvalidRequest("Work unavailable or ambiguous");
+    let input = input.trim();
+    let raw = input.strip_prefix("galaris://work/").unwrap_or(input);
+    if let Ok(id) = Uuid::parse_str(raw) {
+        return Ok(id);
+    }
+    if raw.is_empty() || !raw.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+        return Err(unavailable);
+    }
+    let scope = project::agent_access(db, agent)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)?;
+    let ids = sqlx::query_scalar::<_, Uuid>(
+        "SELECT w.id FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
+         WHERE w.deleted_at IS NULL AND (w.agent_id=$2 OR w.requester_agent_id=$2
+           OR $3='all' OR ($3='team' AND EXISTS(
+               SELECT FROM public.agent_team_peers m WHERE m.agent_id=$2 AND m.peer_id=w.agent_id)))
+           AND (starts_with(w.id::text,$1) OR starts_with(replace(w.id::text,'-',''),$1))
+         LIMIT 2"
+    ).bind(raw.to_ascii_lowercase()).bind(agent).bind(scope)
+        .fetch_all(&mut **db).await.map_err(|_| InferenceError::Storage)?;
+    match ids.as_slice() {
+        [id] => Ok(*id),
+        _ => Err(unavailable),
+    }
 }
 
 pub(super) async fn visible(
@@ -20,27 +55,20 @@ pub(super) async fn visible(
     if active.lease_token != lease || active.lease_until <= chrono::Utc::now() || active.text_only {
         return Err(InferenceError::Forbidden);
     }
-    let id = uri
-        .strip_prefix("galaris://work/")
-        .and_then(|raw| Uuid::parse_str(raw).ok())
-        .filter(|id| uri == format!("galaris://work/{id}"))
-        .ok_or(InferenceError::InvalidRequest(
-            "An exact Work URI is required",
-        ))?;
+    let id = resolve_id(db, claim.agent_id, uri).await?;
     if active
         .leaf
         .is_some_and(|leaf| !leaf.tracked || id != claim.work_id)
     {
         return Err(InferenceError::InvalidRequest("Work unavailable"));
     }
-    visible_for_agent(db, claim.agent_id, id, uri).await
+    visible_for_agent(db, claim.agent_id, id).await
 }
 
 pub(super) async fn visible_for_agent(
     db: &mut Tx<'_>,
     agent: i32,
     id: Uuid,
-    uri: &str,
 ) -> Result<Row, InferenceError> {
     let scope = project::agent_access(db, agent)
         .await
@@ -48,30 +76,30 @@ pub(super) async fn visible_for_agent(
         .ok_or(InferenceError::Forbidden)?;
     let (owner,payload):(i32,Value)=sqlx::query_as(
         "SELECT a.user_id,jsonb_build_object(
-            'id',w.id,'resource_uri',$4::text,'label',left(w.label,500),'agent_id',w.agent_id,
+            'id',w.id,'resource_uri',$4::text,'label',w.label,'agent_id',w.agent_id,
             'agent',jsonb_build_object('id',a.id,'first_name',a.first_name,'last_name',a.last_name,
                 'code',a.code,'job_title',a.job_title),
             'requester_agent',(SELECT jsonb_build_object('id',r.id,'first_name',r.first_name,'last_name',r.last_name,
                 'code',r.code,'job_title',r.job_title) FROM public.agents r
                 WHERE r.id=w.requester_agent_id AND r.deleted_at IS NULL FOR SHARE),
             'requester_agent_id',w.requester_agent_id,'ai',w.ai,'status',w.status,'paused',w.paused,
-            'objectives',left(w.objective,4000),'objectives_chars',coalesce(length(w.objective),0),
-            'objectives_truncated',coalesce(length(w.objective)>4000,false),
-            'feedback',left(w.feedback,8000),'feedback_chars',coalesce(length(w.feedback),0),
-            'feedback_truncated',coalesce(length(w.feedback)>8000,false),
-            'last_error',left(w.last_error,1000),'attempt_count',w.attempt_count,'revision',w.revision,
+            'objectives',w.objective,'objectives_chars',coalesce(length(w.objective),0),
+            'objectives_truncated',false,
+            'feedback',w.feedback,'feedback_chars',coalesce(length(w.feedback),0),
+            'feedback_truncated',false,
+            'last_error',w.last_error,'attempt_count',w.attempt_count,'revision',w.revision,
             'work_plan_revision',coalesce(w.data->'work_plan_revision','0'::jsonb),
-            'work_plan',CASE WHEN pg_column_size(w.data->'work_plan')<=100000 THEN w.data->'work_plan' END,
+            'work_plan',w.data->'work_plan',
             'data',jsonb_build_object('plan_skipped',w.data->'plan_skipped',
                          'objective_blocker',CASE WHEN jsonb_typeof(w.data->'objective_blocker')='string'
-                             THEN left(btrim(w.data->>'objective_blocker'),4000) END))
+                             THEN btrim(w.data->>'objective_blocker') END))
          FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
          WHERE w.id=$1 AND w.deleted_at IS NULL AND (w.agent_id=$2 OR w.requester_agent_id=$2
            OR $3='all' OR ($3='team' AND EXISTS(
                SELECT FROM public.agent_team_peers m
                WHERE m.agent_id=$2 AND m.peer_id=w.agent_id FOR SHARE OF m)))
          FOR SHARE OF w,a")
-        .bind(id).bind(agent).bind(scope).bind(uri).fetch_optional(&mut **db).await
+        .bind(id).bind(agent).bind(scope).bind(format!("galaris://work/{id}")).fetch_optional(&mut **db).await
         .map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::InvalidRequest("Work unavailable"))?;
     Ok(Row { id, owner, payload })
 }
@@ -115,13 +143,7 @@ pub(crate) async fn read_external(
     (parent, requester): (Uuid, i32),
     uri: &str,
 ) -> Result<Value, InferenceError> {
-    let id = uri
-        .strip_prefix("galaris://work/")
-        .and_then(|s| Uuid::parse_str(s).ok())
-        .filter(|id| uri == format!("galaris://work/{id}"))
-        .ok_or(InferenceError::InvalidRequest(
-            "An exact Work URI is required.",
-        ))?;
+    let id = resolve_id(db, agent, uri).await?;
     if crate::app::work::inference::tool_effects::personal_reader(db, agent, parent)
         .await
         .map_err(|_| InferenceError::Storage)?
@@ -133,7 +155,7 @@ pub(crate) async fn read_external(
         crate::app::work::native_text::delegation::authorize_read(db, agent, requester, parent, id)
             .await?;
     }
-    let row = visible_for_agent(db, agent, id, uri).await?;
+    let row = visible_for_agent(db, agent, id).await?;
     // The managed root belongs to the human requester. For a delegated
     // child authorize_read already locked both managers, the original
     // requester, the exact delegation and the current peer scope.
@@ -201,6 +223,8 @@ pub(super) async fn plan_progress(
         if total == 0 || done > total {
             return None;
         }
+        diagnostics::redact(&mut data["objective"]);
+        diagnostics::redact(&mut data["current"]);
         data["percent"] = json!((done as f64 / total as f64 * 100.0).round_ties_even() as u64);
         Some(data)
     }))

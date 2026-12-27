@@ -239,6 +239,7 @@ pub(super) async fn capture(
     let mut captured = capture_data(key, &call)?;
     captured["captured_at"] = json!(chrono::Utc::now());
     captured["source_digest"] = proof["source"].clone();
+    captured["import_dataset_revision"] = proof["revision"].clone();
     let dataset = info.0;
     let (input, expected, ready) = match restore::prepare(
         tx,

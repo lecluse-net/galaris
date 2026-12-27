@@ -14,7 +14,7 @@ pub(super) async fn exercise(
         request(denied, "").send().await?.status(),
         StatusCode::FORBIDDEN
     );
-    for query in ["?limit=0", "?limit=51", "?limit=invalid"] {
+    for query in ["?limit=0", "?limit=-1", "?limit=invalid"] {
         assert_eq!(
             request(owner, query).send().await?.status(),
             StatusCode::UNPROCESSABLE_ENTITY
@@ -32,6 +32,10 @@ pub(super) async fn exercise(
         .unwrap();
     let derived = note(&mut db, agent, evidence["source_evidence"].clone()).await?;
     let invalid = note(&mut db, agent, json!([{"message_id":"not-a-uuid"}])).await?;
+    let mut additional = Vec::new();
+    for _ in 0..50 {
+        additional.push(seed_memory(&mut db, agent).await?);
+    }
     sqlx::query(
         "UPDATE public.memory_items SET
            created_at = now() + CASE WHEN id = $1 THEN interval '2 hours' ELSE interval '1 hour' END,
@@ -53,9 +57,18 @@ pub(super) async fn exercise(
         .error_for_status()?
         .json()
         .await?;
+    assert_eq!(page.len(), 8);
     assert_eq!(page[0]["id"], json!(owned.max(derived)));
     assert_eq!(page[1]["id"], json!(owned.min(derived)));
-    for row in &page {
+    let expanded: Vec<Value> = request(owner, "?limit=51")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(expanded.len(), 51);
+    assert_eq!(&expanded[..page.len()], page.as_slice());
+    for row in &expanded {
         assert_eq!(row.as_object().unwrap().len(), 3);
         assert!(row["title"].is_string() && row["created_at"].is_string());
         assert!(
@@ -84,5 +97,9 @@ pub(super) async fn exercise(
         .await?;
     assert_eq!(fresh[0]["id"], json!(owned));
     assert!(fresh.iter().all(|row| row["id"] != json!(derived)));
+    sqlx::query("DELETE FROM public.memory_items WHERE id=ANY($1)")
+        .bind(&additional)
+        .execute(pool)
+        .await?;
     Ok(())
 }

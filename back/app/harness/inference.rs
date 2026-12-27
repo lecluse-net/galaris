@@ -20,8 +20,8 @@ pub(super) use retry::OutputViolation;
 pub(crate) use retry::{PhysicalAgentEvent, PhysicalAgentStream, ValidationRetry};
 use sanitization::ResponseSanitizer;
 
-const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-const MAX_DEADLINE_SECONDS: f64 = 31_536_000.0;
+// A terminal event ends generation. A producer which never closes can
+// otherwise strand the consumer and its lease after a complete answer.
 pub(super) const DRIVER_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct InferenceFacade;
@@ -154,14 +154,19 @@ impl InferenceFacade {
         Box::pin(async_stream::stream! {
             let ((timeout, validator), expects_tool_output, mut driver_events) = input;
             let started = Instant::now();
-            let deadline = started + timeout;
+            let deadline = timeout.and_then(|duration| started.checked_add(duration));
             let mut messages = HashMap::new();
             let mut sanitizer = ResponseSanitizer::default();
             let outcome = loop {
                 let event = tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => break Err(InferenceError::Cancelled.into()),
-                    event = timeout_at(deadline, driver_events.next()) => event,
+                    event = async {
+                        match deadline {
+                            Some(at) => timeout_at(at, driver_events.next()).await,
+                            None => Ok(driver_events.next().await),
+                        }
+                    } => event,
                 };
                 match event {
                     // Parsed output is public only after the terminal check.
@@ -195,27 +200,33 @@ impl InferenceFacade {
                         let tail = tokio::select! {
                             biased;
                             _ = cancellation.cancelled() => break Err(InferenceError::Cancelled.into()),
-                            event = timeout_at(deadline.min(close_deadline), driver_events.next()) => event,
+                            event = timeout_at(deadline.map_or(close_deadline, |at| at.min(close_deadline)), driver_events.next()) => event,
+                        };
+                        let tail = match tail {
+                            Ok(event) => event,
+                            Err(_) if deadline.is_some_and(|at| at <= close_deadline) => {
+                                break Err(InferenceError::Deadline.into());
+                            }
+                            Err(_) => {
+                                tracing::warn!("Driver did not close after completion");
+                                None
+                            }
                         };
                         break match tail {
-                            Ok(None) if accepts_proposals
+                            None if accepts_proposals
                                 && (validator.is_none() || completion.text.is_empty())
                                 && matches!(completion.finish_reason.as_deref(), Some("tool_calls"))
                                 && result.messages.iter().any(|message| message.tool_arguments.is_some()) => {
                                     if accepts_length { result.result = completion.text; }
                                     Ok(())
                                 },
-                            Ok(None) => apply_completion(
+                            None => apply_completion(
                                 &mut result, completion, validator.as_ref(), expects_tool_output,
                                 output_validator, accepts_length,
                             ),
-                            Ok(Some(Err(error))) => Err(error.into()),
-                            Ok(Some(Ok(_))) => Err(InferenceError::Protocol(
+                            Some(Err(error)) => Err(error.into()),
+                            Some(Ok(_)) => Err(InferenceError::Protocol(
                                 "The driver emitted an event after its terminal result.",
-                            ).into()),
-                            Err(_) if deadline <= close_deadline => Err(InferenceError::Deadline.into()),
-                            Err(_) => Err(InferenceError::Protocol(
-                                "The driver did not close after its terminal result.",
                             ).into()),
                         }
                     }
@@ -263,41 +274,37 @@ impl InferenceFacade {
 
 fn validate_request(
     request: &InferenceRequest,
-) -> Result<(Duration, Option<StructuredValidation>), InferenceError> {
+) -> Result<(Option<Duration>, Option<StructuredValidation>), InferenceError> {
     if request.llm_id <= 0
         || request.run_id.is_nil()
         || request.purpose.trim().is_empty()
         || request.purpose.chars().count() > 120
-        || request.prompt.trim().is_empty()
     {
         return Err(InferenceError::InvalidRequest(
-            "An inference requires a run, model, purpose and prompt.",
+            "An inference requires a run, model and purpose.",
         ));
     }
     let parameters = &request.parameters;
     if parameters
         .temperature
-        .is_some_and(|value| !(0.0..=2.0).contains(&value))
+        .is_some_and(|value| !value.is_finite())
         || parameters
             .top_p
-            .is_some_and(|value| !(0.0..=1.0).contains(&value))
+            .is_some_and(|value| !value.is_finite())
         || parameters.max_output_tokens == Some(0)
     {
         return Err(InferenceError::InvalidRequest(
             "Invalid model sampling parameters.",
         ));
     }
-    let timeout = match request.deadline_seconds {
-        Some(seconds) if seconds > 0.0 && seconds <= MAX_DEADLINE_SECONDS => {
-            Duration::from_secs_f64(seconds)
+    let timeout = request.deadline_seconds.map(|seconds| {
+        let invalid = InferenceError::InvalidRequest("Invalid inference deadline.");
+        let duration = Duration::try_from_secs_f64(seconds).map_err(|_| invalid)?;
+        if duration.is_zero() || Instant::now().checked_add(duration).is_none() {
+            return Err(invalid);
         }
-        Some(_) => {
-            return Err(InferenceError::InvalidRequest(
-                "Invalid inference deadline.",
-            ));
-        }
-        None => DEFAULT_CALL_TIMEOUT,
-    };
+        Ok(duration)
+    }).transpose()?;
     let validator = match &request.output {
         Output::Text => None,
         Output::Registered { spec } => Some(StructuredValidation::Registered(spec.resolve()?)),
@@ -308,7 +315,6 @@ fn validate_request(
         }
         Output::Json { name, schema } | Output::ToolJson { name, schema } => {
             if name.is_empty()
-                || name.len() > 64
                 || !name
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
@@ -902,8 +908,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn provider_decides_sampling_and_can_receive_a_media_only_turn() {
+        let mut input = request(InferenceOrigin::Standalone);
+        input.prompt.clear();
+        input.parameters.temperature = Some(2.5);
+        assert!(validate_request(&input).is_ok());
+        input.parameters.temperature = Some(f64::NAN);
+        assert!(validate_request(&input).is_err());
+    }
+
+    #[test]
+    fn inference_keeps_an_absent_or_distant_deadline() {
+        let mut input = request(InferenceOrigin::Standalone);
+        assert!(validate_request(&input).unwrap().0.is_none());
+        input.deadline_seconds = Some(31_536_000_000.0);
+        assert_eq!(
+            validate_request(&input).unwrap().0,
+            Some(Duration::from_secs(31_536_000_000))
+        );
+        for seconds in [0.0, f64::INFINITY, f64::NAN, -1.0] {
+            input.deadline_seconds = Some(seconds);
+            assert!(validate_request(&input).is_err());
+        }
+    }
+
     #[tokio::test]
-    async fn driver_close_timeout_is_independent_of_a_long_call_deadline() {
+    async fn stalled_close_releases_the_driver_and_keeps_a_completed_answer() {
         let result = tokio::time::timeout(
             Duration::from_secs(15),
             InferenceFacade::run(
@@ -912,13 +943,9 @@ mod tests {
             ),
         )
         .await
-        .expect("the tail cannot consume the whole default call deadline");
-        assert!(!result.success);
-        assert_eq!(
-            result.metadata["error"],
-            InferenceError::Protocol("The driver did not close after its terminal result.")
-                .to_string(),
-        );
+        .expect("a stalled tail must release the driver");
+        assert!(result.success);
+        assert_eq!(result.result, "Final candidate");
         assert_eq!(result.usage.requests, 1);
     }
 

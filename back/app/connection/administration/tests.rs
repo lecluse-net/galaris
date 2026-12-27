@@ -251,7 +251,8 @@ async fn postgres_services_and_connections_http_lookup_uses_effective_values_and
             "id":inherited,"service_id":fixture.service_id,"agent_id":fixture.agents[3],"active":true
         }])
     );
-    assert_eq!(get("?limit=501").await.unwrap().status(), 422);
+    assert_eq!(get("?limit=501").await.unwrap().status(), 200);
+    assert_eq!(get("?limit=0").await.unwrap().status(), 422);
     assert_eq!(get("?active_only=bad").await.unwrap().status(), 422);
     let overview: Value = get("/overview").await.unwrap().json().await.unwrap();
     assert_eq!(overview.as_array().unwrap().len(), 2);

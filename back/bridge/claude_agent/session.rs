@@ -22,7 +22,6 @@ pub(crate) use pending::{
     tool_history_commitment_for,
 };
 
-const MAX_TRANSCRIPT: u64 = 4 * 1024 * 1024;
 const INVALID: InferenceError =
     InferenceError::Protocol("Claude Agent returned an invalid text session.");
 
@@ -83,19 +82,29 @@ impl TextSession {
 }
 
 fn read_transcript(workspace: &Path, id: Uuid) -> Result<String, InferenceError> {
-    let file = OpenOptions::new()
+    current_transcript(workspace, id)?.ok_or(INVALID)
+}
+
+fn current_transcript(workspace: &Path, id: Uuid) -> Result<Option<String>, InferenceError> {
+    let mut file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(transcript_path(workspace, id))
-        .map_err(|_| INVALID)?;
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(INVALID),
+    };
     if !file.metadata().map_err(|_| INVALID)?.is_file() {
         return Err(INVALID);
     }
-    let mut raw = String::new();
-    file.take(MAX_TRANSCRIPT + 1)
-        .read_to_string(&mut raw)
-        .map_err(|_| INVALID)?;
-    Ok(raw)
+    let mut raw = Vec::new();
+    file.read_to_end(&mut raw).map_err(|_| INVALID)?;
+    match String::from_utf8(raw) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.utf8_error().error_len().is_none() => Ok(None),
+        Err(_) => Err(INVALID),
+    }
 }
 
 fn write_transcript(workspace: &Path, id: Uuid, transcript: &str) -> Result<(), InferenceError> {
@@ -141,7 +150,7 @@ fn project_with_proposal(
     id: Uuid,
     proposal: Option<(&str, DirectoryRead)>,
 ) -> Result<Projected, InferenceError> {
-    if id.is_nil() || raw.len() as u64 > MAX_TRANSCRIPT {
+    if id.is_nil() {
         return Err(INVALID);
     }
     let session_id = id.to_string();
@@ -154,30 +163,44 @@ fn project_with_proposal(
     let mut previous = None;
     let mut retained_parent: Option<Uuid> = None;
     let mut message_ids = BTreeSet::new();
-    for line in raw.lines() {
+    for (number, line) in raw.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
         let mut row: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
+        // Never replay a side conversation. Compaction markers and summaries
+        // carry no message or grant and can be skipped like progress rows.
+        if row["isSidechain"] == true {
+            continue;
+        }
         let role = match row["type"].as_str() {
             Some("user") => {
                 saw_user = true;
                 "user"
             }
             Some("assistant") => "assistant",
-            Some("summary" | "compact_boundary") => return Err(INVALID),
             _ => continue,
         };
         let message = &row["message"];
         if !saw_user
             || row["sessionId"].as_str() != Some(&session_id)
-            || row["isSidechain"] == true
             || message["role"].as_str() != Some(role)
         {
             return Err(INVALID);
         }
-        let message_id = row["uuid"]
-            .as_str()
-            .and_then(|id| Uuid::parse_str(id).ok())
-            .filter(|id| !id.is_nil())
-            .ok_or(INVALID)?;
+        // The row UUID links SDK messages locally. A missing one can be
+        // reconstructed without manufacturing a session or tool identity.
+        let message_id = if row["uuid"].is_null() {
+            let generated = Uuid::new_v5(&id, format!("message-{number}").as_bytes());
+            row["uuid"] = serde_json::json!(generated);
+            generated
+        } else {
+            row["uuid"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .filter(|id| !id.is_nil())
+                .ok_or(INVALID)?
+        };
         if !message_ids.insert(message_id) {
             return Err(INVALID);
         }
@@ -225,7 +248,7 @@ fn project_with_proposal(
         transcript.push_str(&row.to_string());
         transcript.push('\n');
     }
-    if saw_user && saw_assistant && pending.is_none() && transcript.len() as u64 <= MAX_TRANSCRIPT {
+    if saw_user && saw_assistant && pending.is_none() {
         Ok(Projected { transcript, tools })
     } else {
         Err(INVALID)
@@ -275,7 +298,7 @@ fn observe_content(
             {
                 let (id, arguments) = pending.take().ok_or(INVALID)?;
                 let content = result_text(&block["content"]).ok_or(INVALID)?;
-                if block["tool_use_id"] != id || content.chars().count() > 4_000 {
+                if block["tool_use_id"] != id {
                     return Err(INVALID);
                 }
                 tools.push(ToolExchange {
@@ -302,17 +325,48 @@ fn result_text(value: &Value) -> Option<&str> {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 200
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    crate::app::conversation::deep_tools::valid_call_id(id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn large_sessions_keep_the_primary_dialogue_and_full_directory_results() {
+        let id = Uuid::new_v4();
+        let call = format!("clé:{}", "a".repeat(501));
+        let user = json!({"type":"user","sessionId":id,
+            "message":{"role":"user","content":"q".repeat(4 * 1024 * 1024 + 1)}});
+        let side = json!({"type":"user","sessionId":id,"isSidechain":true,
+            "message":{"role":"user","content":"unrelated-side-message"}});
+        let summary = json!({"type":"summary","summary":"discarded-summary"});
+        let content = "r".repeat(4_001);
+        let tool = json!({"type":"assistant","uuid":Uuid::new_v4(),"sessionId":id,
+        "message":{"role":"assistant","content":[
+            {"type":"tool_use","id":call,"name":WIRE_NAME,"input":{}}
+        ]}});
+        let answer = json!({"type":"user","uuid":Uuid::new_v4(),"sessionId":id,
+        "message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":call,"content":content}
+        ]}});
+        let workspace = super::super::tests::scratch();
+        let raw = format!("{user}\n{side}\n{summary}\n{tool}\n{answer}\n");
+        write_transcript(&workspace.0, id, &raw).unwrap();
+        let saved = TextSession::capture(&workspace.0, id).unwrap();
+        assert!(saved.transcript.len() > 4 * 1024 * 1024);
+        assert!(!saved.transcript.contains("unrelated-side-message"));
+        assert!(!saved.transcript.contains("discarded-summary"));
+        let pairs = saved.tools().unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].id, call);
+        assert_eq!(pairs[0].content, content);
+        assert_eq!(
+            saved.transcript,
+            project(&saved.transcript, id).unwrap().transcript
+        );
+    }
 
     #[test]
     fn continuity_rejects_opaque_blocks_and_foreign_session_ids() {

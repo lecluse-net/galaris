@@ -19,7 +19,7 @@ mod scoring;
 pub(crate) mod tests;
 
 const LEASE_SECONDS: i32 = 900;
-const HEARTBEAT: Duration = Duration::from_secs(30);
+pub(super) const HEARTBEAT: Duration = Duration::from_secs(30);
 
 pub(crate) async fn serve(
     state: AppState,

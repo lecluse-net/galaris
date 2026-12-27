@@ -1,6 +1,6 @@
 //! Both projections pin the active campaign path. A candidate discloses
 //! automatic judgment only to an agent with its own immutable submission.
-use super::{INVALID, InferenceError, LARGE, MAX, Page, size};
+use super::{INVALID, InferenceError, Page};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -50,8 +50,6 @@ pub(super) async fn candidate(
 struct Section {
     items: Vec<Value>,
     next_offset: Option<i64>,
-    #[serde(skip)]
-    bytes: usize,
 }
 
 pub(super) async fn pages(
@@ -84,7 +82,7 @@ pub(super) async fn pages(
     let mut rows = sqlx::query_as::<_, (Option<bool>, Option<Value>)>(&sql)
         .bind(mechanism)
         .bind(campaign)
-        .bind(page.limit + 1)
+        .bind(page.limit.saturating_add(1))
         .bind(page.offset)
         .fetch(db);
     let mut agents = Section::default();
@@ -99,10 +97,6 @@ pub(super) async fn pages(
             continue;
         }
         let item = row.ok_or(InferenceError::Storage)?;
-        section.bytes += size(&item)?;
-        if section.bytes > MAX {
-            return Err(LARGE);
-        }
         section.items.push(item);
     }
     if !found {

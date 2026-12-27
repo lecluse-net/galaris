@@ -117,6 +117,37 @@ async fn postgres_topic_reads_are_bounded_by_live_function_policy_and_the_exact_
     assert_eq!(tail["total"], 1);
     assert_eq!(tail["available_months"], page["available_months"]);
 
+    let extended = format!("{}-{}", "x".repeat(510), topic);
+    sqlx::query("UPDATE topics SET description=$2 WHERE id=$1")
+        .bind(topic)
+        .bind(&extended)
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    let long = execute(
+        &mut db,
+        agent,
+        Operation::List,
+        json!({"search":extended,"limit":501}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(long["items"][0]["id"], json!(topic));
+    assert!(
+        execute(
+            &mut db,
+            agent,
+            Operation::List,
+            json!({"search":"bad\0text"})
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        execute(&mut db, agent, Operation::List, json!({"limit":0}))
+            .await
+            .is_err()
+    );
     let second = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO public.work(id,label,objective,ai,cost,topic_id,agent_id)
@@ -147,6 +178,71 @@ async fn postgres_topic_reads_are_bounded_by_live_function_policy_and_the_exact_
             .unwrap(),
         1,
     );
+    let extra: Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO public.work(id,label,objective,ai,cost,topic_id,agent_id)
+         SELECT gen_random_uuid(),'Extra work',repeat('x',4001)||' ending',true,0,$1,$2
+         FROM generate_series(1,501) RETURNING id",
+    )
+    .bind(topic)
+    .bind(agent)
+    .fetch_all(&mut *db)
+    .await
+    .unwrap();
+    let items = execute(
+        &mut db,
+        agent,
+        Operation::Items,
+        json!({"topic_id":topic,"item_type":"work","limit":501}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(items["items"].as_array().unwrap().len(), extra.len());
+    assert!(
+        items["items"][500]["preview"]
+            .as_str()
+            .unwrap()
+            .ends_with(" ending")
+    );
+    let selected: Vec<_> = extra
+        .iter()
+        .map(|id| json!({"item_type":"work","item_id":id}))
+        .collect();
+    let split = json!({"source_topic_id":topic,"title":"Extended split","items":selected});
+    let before = change::snapshot(&mut db, agent, user, TopicChange::Split, &split)
+        .await
+        .unwrap();
+    assert_eq!(before["eligible"], true);
+    let result = change::apply(&mut db, agent, user, TopicChange::Split, &split)
+        .await
+        .unwrap();
+    assert_eq!(result["reassigned_work_items"], 501);
+    let moved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.work WHERE id=ANY($1) AND topic_id::text=$2 AND agent_id=$3",
+    )
+    .bind(&extra)
+    .bind(result["topic"]["id"].as_str().unwrap())
+    .bind(agent)
+    .fetch_one(&mut *db)
+    .await
+    .unwrap();
+    assert_eq!(moved, 501);
+    change::verify_created(&mut db, &result["topic"])
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE topics SET description='Edited later', revision=revision+1 WHERE id::text=$1",
+    )
+    .bind(result["topic"]["id"].as_str().unwrap())
+    .execute(&mut *db)
+    .await
+    .unwrap();
+    change::verify_created(&mut db, &result["topic"])
+        .await
+        .unwrap();
+    let mut forged = result["topic"].clone();
+    forged["memory_item_id"] = json!(Uuid::new_v4());
+    assert!(change::verify_created(&mut db, &forged).await.is_err());
+
     sqlx::query(
         "INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
          VALUES($1,'topic_list',TRUE,'ask')",

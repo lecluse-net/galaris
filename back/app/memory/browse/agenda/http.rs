@@ -1,5 +1,5 @@
 //! Memory-owned HTTP agenda. MCP has a different Calendar event projection.
-use super::{LIMIT, Page, calendar_match, candidates, occurrence, timezone_name};
+use super::{Page, calendar_match, candidates, occurrence, timezone_name};
 use crate::{
     app::{
         documentation::Snapshots,
@@ -11,16 +11,17 @@ use crate::{
     },
 };
 use axum::{
-    Extension, Json, Router,
+    Extension, Router,
+    response::{IntoResponse, Response},
     extract::{Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
     routing::get,
 };
-use chrono::{DateTime, Datelike, TimeDelta, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use chrono_tz::Tz;
 use serde::Deserialize;
-use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use serde_json::json;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -41,7 +42,7 @@ struct Window {
 fn invalid() -> ApiError {
     ApiError::new(
         StatusCode::UNPROCESSABLE_ENTITY,
-        "Use an ordered timezone-aware window of at most 32 days",
+        "Use an ordered timezone-aware window",
     )
 }
 
@@ -71,11 +72,11 @@ async fn read(
     docs: Option<Extension<Snapshots>>,
     headers: HeaderMap,
     input: Result<Query<Window>, QueryRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let Query(window) = input.map_err(|_| invalid())?;
     let start = instant(&window.start).ok_or_else(invalid)?;
     let end = instant(&window.end).ok_or_else(invalid)?;
-    if end <= start || end - start > TimeDelta::days(32) {
+    if end <= start {
         return Err(invalid());
     }
     let excerpt = match window
@@ -97,7 +98,8 @@ async fn read(
     let zone = timezone_name().parse::<Tz>().unwrap_or(chrono_tz::UTC);
     let agent = window.agent_id;
     let mut after = None::<Uuid>;
-    let mut items = BTreeMap::new();
+    let mut queue = BinaryHeap::new();
+    let mut sources = Vec::new();
     loop {
         let mut db = state.pool.begin().await?;
         authorize_agent(&mut db, &actor, Some(agent), READ, false).await?;
@@ -141,33 +143,9 @@ async fn read(
                     continue;
                 };
                 row.temporal = serde_json::from_str(&anchor).map_err(|_| invalid())?;
-                let all_day = row.temporal["hour"].is_null() && row.temporal["minute"].is_null();
-                let mut position = start;
-                while position < end {
-                    let Some(std::cmp::Reverse((lower, id, _, upper))) =
-                        occurrence(&row, zone, position, end, 0)
-                    else {
-                        break;
-                    };
-                    if items.len() >= LIMIT {
-                        return Err(ApiError::new(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "Too many memory occurrences; request a shorter period",
-                        ));
-                    }
-                    items.insert(
-                        (lower, id),
-                        json!({
-                            "id":id, "memory_id":row.id, "uri":format!("memory://{}",row.id),
-                            "title":row.title, "excerpt":row.excerpt, "revision":row.revision,
-                            "start":lower, "end":upper, "all_day":all_day, "timezone":zone.name(),
-                            "temporal":row.temporal
-                        }),
-                    );
-                    position = upper;
-                    if items.len() % 128 == 0 {
-                        tokio::task::yield_now().await;
-                    }
+                if let Some(first) = occurrence(&row, zone, start, end, sources.len()) {
+                    queue.push(first);
+                    sources.push(row);
                 }
             }
         } else {
@@ -177,7 +155,38 @@ async fn read(
             break;
         }
     }
-    Ok(Json(
-        json!({"items":items.into_values().collect::<Vec<_>>(), "complete":true}),
-    ))
+    // Expand chronologically with one queued occurrence per authorized source.
+    // Backpressure and disconnection stop expansion without holding a DB slot.
+    let stream = async_stream::stream! {
+        let mut buffer = String::from("{\"items\":[");
+        let mut count = 0usize;
+        while let Some(std::cmp::Reverse((lower, id, index, upper))) = queue.pop() {
+            if count != 0 {
+                buffer.push(',');
+            }
+            let row = &sources[index];
+            let all_day = row.temporal["hour"].is_null() && row.temporal["minute"].is_null();
+            buffer.push_str(&json!({
+                "id":id, "memory_id":row.id, "uri":format!("memory://{}",row.id),
+                "title":row.title, "excerpt":row.excerpt, "revision":row.revision,
+                "start":lower, "end":upper, "all_day":all_day, "timezone":zone.name(),
+                "temporal":row.temporal
+            }).to_string());
+            if upper < end && let Some(next) = occurrence(row, zone, upper, end, index) {
+                queue.push(next);
+            }
+            count += 1;
+            if count % 128 == 0 {
+                yield Ok::<_, std::convert::Infallible>(std::mem::take(&mut buffer));
+                tokio::task::yield_now().await;
+            }
+        }
+        buffer.push_str("],\"complete\":true}");
+        yield Ok(buffer);
+    };
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response())
 }

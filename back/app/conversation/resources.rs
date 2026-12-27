@@ -50,7 +50,7 @@ pub(crate) async fn browse_rounds(
     .bind(id)
     .bind(query)
     .bind(i64::try_from(offset).unwrap_or(i64::MAX))
-    .bind(limit.min(501) as i64)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
     .bind(audio)
     .fetch_all(&mut **tx)
     .await
@@ -83,9 +83,6 @@ pub(crate) async fn fetch(
     body["medium"] = medium.into();
     body["resource_uri"] = format!("galaris://{medium}/{id}").into();
     sanitize(&mut body);
-    if body.to_string().len() > 1_000_000 {
-        return Err(InferenceError::Forbidden);
-    }
     Ok(body)
 }
 
@@ -139,7 +136,7 @@ pub(crate) async fn matching(
     .bind(medium)
     .bind((!query.trim().is_empty()).then(|| format!("%{}%", query.trim())))
     .bind(offset.max(0))
-    .bind(limit.clamp(1, 501))
+    .bind(limit.max(1))
     .fetch_all(&mut **tx)
     .await
     .map_err(|_| InferenceError::Storage)?;
@@ -312,6 +309,19 @@ async fn postgres_conversation_directory_locks_current_scope_and_separates_media
             .unwrap()
             .is_empty()
     );
+    sqlx::query(
+        "INSERT INTO public.conversation_rounds(id,room_id,status,finished_at)
+         SELECT gen_random_uuid(),$1,'SUCCEEDED',now() FROM generate_series(1,501)",
+    )
+    .bind(owner.room_id)
+    .execute(&mut *tx)
+    .await?;
+    let all = browse_rounds(&mut tx, Some(&scope), false, None, "", 0, usize::MAX).await?;
+    assert_eq!(all.len(), 502);
+    assert!(all.iter().any(|row| row["id"] == json!(text)));
+    let last = browse_rounds(&mut tx, Some(&scope), false, None, "", 501, 502).await?;
+    assert_eq!(last, all[501..]);
+    assert!(browse_rounds(&mut tx, Some(&[]), false, None, "", 0, 502).await?.is_empty());
     tx.rollback().await?;
     Ok(())
 }

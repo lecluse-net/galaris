@@ -361,8 +361,9 @@ pub(super) async fn exercise(
     let body = response(preview(), StatusCode::OK).await;
     let range = &body["result"]["structuredContent"];
     assert_eq!(range["total_count"], 501, "{body}");
-    assert_eq!(range["truncated"], true);
-    assert_eq!(range["messages"].as_array().unwrap().len(), 500);
+    assert_eq!(range["truncated"], false);
+    assert_eq!(range["messages"].as_array().unwrap().len(), 501);
+    assert_eq!(range["messages"][500]["message"]["text"], "Example 502");
     assert_eq!(range["messages"][0]["message"]["text"], "Example 2");
     assert!(!range.to_string().contains("hidden-"));
     let visible = response(sources(), StatusCode::OK).await;
@@ -922,6 +923,16 @@ pub(super) async fn commands(
             done["result"]
         );
         if is_dispatch {
+            if confirm {
+                sqlx::query("UPDATE work SET revision=revision+1 WHERE id=$1")
+                    .bind(source)
+                    .execute(pool)
+                    .await?;
+                assert_eq!(
+                    response(call(meta.clone()), StatusCode::OK).await["result"],
+                    done["result"]
+                );
+            }
             continue;
         }
         if is_trace {
@@ -930,16 +941,36 @@ pub(super) async fn commands(
                 .execute(pool)
                 .await?;
             assert_eq!(
-                response(call(meta.clone()), StatusCode::OK).await["result"]["isError"],
-                true
+                response(call(meta.clone()), StatusCode::OK).await["result"],
+                done["result"]
             );
         } else if matches!(name, "lab_case_import" | "lab_topic_messages_import") {
             sqlx::query("UPDATE messenger_messages SET text='Revised' WHERE id=$1")
                 .bind(message)
                 .execute(pool)
                 .await?;
-            let stale = response(call(meta.clone()), StatusCode::OK).await;
-            assert_eq!(stale["result"]["isError"], true, "{stale}");
+            assert_eq!(
+                response(call(meta.clone()), StatusCode::OK).await["result"],
+                done["result"]
+            );
+            sqlx::query(
+                "UPDATE public.connection_function_state SET state='ask'
+                          WHERE connection_id=$1 AND function_name='voice_turn_get'",
+            )
+            .bind(created[2])
+            .execute(pool)
+            .await?;
+            assert_eq!(
+                response(call(meta.clone()), StatusCode::OK).await["result"]["isError"],
+                true
+            );
+            sqlx::query(
+                "UPDATE public.connection_function_state SET state='enabled'
+                          WHERE connection_id=$1 AND function_name='voice_turn_get'",
+            )
+            .bind(created[2])
+            .execute(pool)
+            .await?;
             assert_eq!(
                 sqlx::query_scalar::<_, i64>(
                     "SELECT count(*) FROM lab_evaluation_cases WHERE dataset_id=$1"

@@ -1,7 +1,5 @@
 //! Detached Lab commands. No row lock spans inference. The execution marker
 //! survives the lease and prevents a second potentially billable submission.
-use std::time::Duration;
-
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{Acquire, PgConnection, Postgres, Transaction};
@@ -232,6 +230,32 @@ async fn claim(tx: &mut Tx<'_>, only: Option<Uuid>) -> Result<Option<Operation>,
     .await
 }
 
+// A slow provider does not expire an operation. Only its current owner may
+// extend the lease. Losing it or observing cancellation stops the wait.
+async fn renew(db: &mut PgConnection, id: Uuid, lease: Uuid) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE public.lab_operations
+         SET lease_expires_at=clock_timestamp()+interval '1500 seconds'
+         WHERE id=$1 AND lease_token=$2 AND lease_expires_at>clock_timestamp()
+           AND status='running' AND checkpoint->>'cancel_requested' IS DISTINCT FROM 'true'",
+    )
+    .bind(id)
+    .bind(lease)
+    .execute(db)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+async fn keep_lease(state: &AppState, id: Uuid, lease: Uuid) -> Result<(), sqlx::Error> {
+    loop {
+        tokio::time::sleep(super::worker::HEARTBEAT).await;
+        let mut db = state.pool.acquire().await?;
+        if !renew(&mut db, id, lease).await? {
+            return Ok(());
+        }
+    }
+}
+
 pub(super) async fn tick(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> {
     let Some(key) = state.encryption.as_deref() else {
         return Ok(false);
@@ -252,11 +276,16 @@ pub(super) async fn tick(state: &AppState, only: Option<Uuid>) -> Result<bool, s
     };
     row.set("running", None);
     row.checkpoint["execution"] = json!("started");
-    row.checkpoint["deadline"] = json!(Utc::now() + chrono::TimeDelta::seconds(690));
     row.save(&mut tx, false).await?;
     tx.commit().await?;
 
-    let result = tokio::time::timeout(Duration::from_secs(660), op.execute(state)).await;
+    let result = tokio::select! {
+        result = op.execute(state) => Some(result),
+        stopped = keep_lease(state, op.id, op.lease) => {
+            stopped?;
+            None
+        }
+    };
     let mut tx = state.pool.begin().await?;
     let Some(mut row) = sqlx::query_as::<_, Operation>(
         "SELECT * FROM public.lab_operations
@@ -274,15 +303,14 @@ pub(super) async fn tick(state: &AppState, only: Option<Uuid>) -> Result<bool, s
     } else if row.checkpoint["cancel_requested"] == true || row.status == "cancelling" {
         row.checkpoint["deadline"] = json!(Utc::now());
         row.set("cancelled", None);
-    } else if result.is_err() {
-        row.checkpoint["deadline"] = json!(Utc::now());
+    } else if result.is_none() {
         row.recover(&mut tx).await?;
     } else if row.agent_id != op.agent
         || row.input != op.input
         || !access::current(&mut tx, Some(key), &row, op.user).await?
     {
         row.revoked();
-    } else if let Ok(Ok(staged)) = result {
+    } else if let Some(Ok(staged)) = result {
         // All domain writes share the receipt transaction, even if a command
         // fails after persisting part of its draft.
         let mut savepoint = tx.begin().await?;
@@ -318,9 +346,9 @@ pub(crate) async fn serve(
     schedule: super::scheduler::Schedule,
 ) {
     schedule.run(shutdown, async || {
-        match tokio::time::timeout(Duration::from_secs(720), tick(&state, None)).await {
-            Ok(Ok(processed)) => processed,
-            _ => {
+        match tick(&state, None).await {
+            Ok(processed) => processed,
+            Err(_) => {
                 tracing::warn!("Lab operation awaits recovery");
                 true
             }

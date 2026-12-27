@@ -68,7 +68,6 @@ pub(crate) async fn lock_manifest(
 pub(crate) async fn lock_image(
     db: &mut PgConnection,
     file: Uuid,
-    max_bytes: i64,
 ) -> Result<bool, sqlx::Error> {
     Ok(lock_manifest(db, file).await?.is_some_and(|row| {
         let media = row
@@ -77,7 +76,7 @@ pub(crate) async fn lock_image(
             .next()
             .unwrap_or_default()
             .trim_matches(' ');
-        (1..=max_bytes).contains(&row.size_bytes)
+        row.size_bytes > 0
             && (media.eq_ignore_ascii_case("image/png") || media.eq_ignore_ascii_case("image/jpeg"))
     }))
 }

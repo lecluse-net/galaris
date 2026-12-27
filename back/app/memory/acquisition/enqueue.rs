@@ -34,10 +34,6 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-fn clipped(value: &str, limit: usize) -> String {
-    value.chars().take(limit).collect()
-}
-
 fn payload(row: &MemoryCapture, work: Uuid, minimum: usize, default_language: &str) -> Option<Value> {
     let capture = row.data["memory_capture"].as_bool();
     let conversational = row
@@ -78,8 +74,8 @@ fn payload(row: &MemoryCapture, work: Uuid, minimum: usize, default_language: &s
         .unwrap_or("en");
     super::capture::clean(&json!({
         "work_id":work,"agent_id":row.agent_id,
-        "label":clipped(&row.label,500),"objective":clipped(objective,50_000),
-        "answer":clipped(answer,100_000),"tools_used":row.tools_used,
+        "label":row.label,"objective":objective,
+        "answer":answer,"tools_used":row.tools_used,
         "message_platform":row.message_platform,"message_group_id":row.message_group_id,
         "language":language,"contact_item_id":row.contact_memory_item_id
     }))
@@ -124,6 +120,11 @@ mod tests {
         row.data["memory_capture"] = json!(true);
         assert!(payload(&row, id, 21, "en").is_none());
         assert_eq!(payload(&row, id, 20, "en").unwrap()["language"], "fr");
+        row.objective = format!("{} end objective", "é".repeat(50_001));
+        row.answer = format!("{} end answer", "是".repeat(100_001));
+        let whole = payload(&row, id, 20, "en").unwrap();
+        assert_eq!(whole["objective"], row.objective);
+        assert_eq!(whole["answer"], row.answer);
         for name in [
             "memory_index",
             "mcp__galaris__galaris_MEMORY_REMEMBER",

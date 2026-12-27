@@ -14,13 +14,13 @@
     "id": "2026-09-12-provider-sdk-work-admission",
     "guarantee": "SDK-generated structured requests preserve reasoning and output validation while respecting the final provider's tool-choice restrictions.",
     "evidence": "_bmad-output/audits/2026-09-12-provider-inference-composition.md",
-    "test": "app::llm::rig::tests::deepseek::deepseek_v4_forced_output_requires_disabled_thinking",
+    "test": "app::llm::rig::tests::deepseek::deepseek_v4_forced_output_and_thinking_follow_the_selected_endpoint",
     "additional_tests": [
       "app::llm::rig::tests::deepseek::deepseek_wire_conforms_to_the_model_policy_in_both_protocols",
       "app::llm::rig::tests::deepseek::deepseek_responses_replays_tool_corrections_without_private_reasoning_ids",
       "app::llm::rig::tests::responses_apply_schema_and_disable_storage"
     ],
-    "rust_scope": "The inference facade enforces DeepSeek v4 tool-choice limits, preserves reasoning for prompted JSON and validates the typed result. This test does not exercise work creation or scheduling.",
+    "rust_scope": "The inference facade applies DeepSeek v4 tool-choice restrictions per endpoint, preserves reasoning for prompted JSON and validates the typed result. This test does not exercise work creation or scheduling.",
     "historical_mutation": "provider-sdk-ignores-thinking-tool-restriction"
   },
   {

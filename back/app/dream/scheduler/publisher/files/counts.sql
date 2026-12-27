@@ -46,10 +46,8 @@ WITH bindings AS MATERIALIZED (
 ), live AS NOT MATERIALIZED (
     SELECT c.* FROM catalogue c JOIN bindings b ON b.id=c.connection_id AND b.agent_id=c.agent_id
       AND c.binding_stamp=b.stamp AND b.mode IN ('known_uris','recursive') AND (NOT c.mail OR b.mail_allowed)
--- Apply both 500-entry windows before checking live bindings and previous receipts.
 ), fingerprints AS MATERIALIZED (
     SELECT * FROM catalogue WHERE linked AND (fingerprint_version IS NULL OR fingerprint_version<>source_version)
-    ORDER BY attempted,id LIMIT 500
 ), fingerprint_count AS (
     SELECT count(*) AS pending FROM fingerprints c JOIN bindings b ON b.id=c.connection_id AND b.agent_id=c.agent_id
       AND c.binding_stamp=b.stamp AND b.mode IN ('known_uris','recursive') AND (NOT c.mail OR b.mail_allowed)
@@ -58,7 +56,6 @@ WITH bindings AS MATERIALIZED (
 ), candidates AS MATERIALIZED (
     SELECT * FROM catalogue WHERE cardinality($3::text[])>0 AND linked AND NOT searchable
       AND (enrichment_version IS NULL OR source_version IS NULL OR enrichment_version<>source_version)
-    ORDER BY attempted,id LIMIT 500
 ), analyses AS (
     SELECT count(*) AS pending FROM candidates c JOIN bindings b ON b.id=c.connection_id AND b.agent_id=c.agent_id
       AND c.binding_stamp=b.stamp AND b.mode IN ('known_uris','recursive') AND (NOT c.mail OR b.mail_allowed)

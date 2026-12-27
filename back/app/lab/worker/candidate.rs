@@ -151,7 +151,6 @@ pub(super) async fn evaluate_claim(state: &AppState, run: &RunClaim) -> CaseEval
             message
                 .chars()
                 .filter(|&ch| ch != '\0')
-                .take(4000)
                 .collect(),
         );
         result.score_details["candidate_status"] = json!("failed");

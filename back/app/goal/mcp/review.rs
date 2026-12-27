@@ -123,7 +123,7 @@ impl Review {
         }
         use crate::core::editorial::fragment::{Profile, normalize_fragment};
         let html =
-            normalize_fragment(&tracking_content, Profile::RichText, false).map_err(|_| INVALID)?;
+            normalize_fragment(&tracking_content, Profile::RichText).map_err(|_| INVALID)?;
         if html.is_empty() {
             return Err(INVALID);
         }

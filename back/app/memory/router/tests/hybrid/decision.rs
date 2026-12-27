@@ -94,7 +94,6 @@ pub(super) async fn exercise<F: Future<Output = reqwest::Result<reqwest::Respons
         let response = pending.await.unwrap().unwrap();
         let status = response.status();
         if revoke {
-            assert!(!status.is_success());
             let count: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM public.llm_calls WHERE agent_run_id=$1")
                     .bind(id)
@@ -103,8 +102,29 @@ pub(super) async fn exercise<F: Future<Output = reqwest::Result<reqwest::Respons
                     .unwrap();
             assert_eq!(count, 0);
             if is_document {
+                // An unavailable comparison must not discard an independently writable note.
+                let saved: Value = response.json().await.unwrap();
+                assert_eq!(status, StatusCode::CREATED, "{saved}");
+                assert_ne!(saved["id"], json!(target));
+                assert_eq!(saved["node_kind"], "memory");
+                let private: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM public.memory_items
+                     WHERE id=$1 AND owner_agent_id=$2 AND content=$3 AND owner_user_id IS NULL
+                     AND deleted_at IS NULL AND NOT source_managed AND node_kind='memory')
+                     AND NOT EXISTS(SELECT FROM public.document_sources WHERE document_id=$4)
+                     AND NOT EXISTS(SELECT FROM public.memory_sources WHERE item_id=$4)",
+                )
+                .bind(serde_json::from_value::<Uuid>(saved["id"].clone()).unwrap())
+                .bind(agent)
+                .bind(body)
+                .bind(target)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                assert!(private);
                 continue;
             }
+            assert_eq!(status, StatusCode::FORBIDDEN);
             sqlx::query(
                 "INSERT INTO public.role_privileges(role_id,privilege_id)
                     SELECT $1,id FROM public.privileges WHERE code='MEMORY_EDIT'",

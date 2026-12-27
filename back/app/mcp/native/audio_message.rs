@@ -67,13 +67,13 @@ pub(crate) async fn approved(
 }
 
 pub(crate) fn schema() -> Value {
-    let unit = json!({"type":["number","null"],"minimum":0,"maximum":1});
+    let optional = json!({"type":["number","null"]});
     json!({"type":"object","additionalProperties":false,"required":["user","message"],"properties":{
-        "user":{"type":"string"},"message":{"type":"string","minLength":1,"maxLength":10000},
+        "user":{"type":"string"},"message":{"type":"string","minLength":1},
         "channel":{"enum":["","internal"]},"service_code":{"enum":[null,"chat"]},"account_email":{"type":"null"},
         "language":{"type":"string"},"voice":{"type":"string"},"model":{"type":"string"},
-        "speed":{"type":"number","minimum":0.25,"maximum":4},"pitch":{"type":"number","minimum":-20,"maximum":20},
-        "stability":unit,"similarity_boost":unit,"style":unit,"use_speaker_boost":{"type":["boolean","null"]}
+        "speed":{"type":"number"},"pitch":{"type":"number"},
+        "stability":optional,"similarity_boost":optional,"style":optional,"use_speaker_boost":{"type":["boolean","null"]}
     }})
 }
 

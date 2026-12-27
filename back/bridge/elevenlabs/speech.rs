@@ -48,7 +48,7 @@ impl Options<'_> {
             other => other,
         };
         let speed = self.speed.unwrap_or(1.0);
-        if !(0.7..=1.2).contains(&speed) {
+        if !speed.is_finite() {
             return None;
         }
         let mut settings = json!({"speed":speed});
@@ -58,7 +58,7 @@ impl Options<'_> {
             ("style", self.style),
         ] {
             if let Some(value) = number {
-                if !(0.0..=1.0).contains(&value) {
+                if !value.is_finite() || (field != "style" && !(0.0..=1.0).contains(&value)) {
                     return None;
                 }
                 settings[field] = json!(value);

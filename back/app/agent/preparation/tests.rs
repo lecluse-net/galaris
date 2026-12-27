@@ -188,7 +188,7 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
     assert_eq!(drivers[2]["supports_streaming"], true);
     assert_eq!(drivers[2]["supports_cancellation"], true);
     assert_eq!(drivers[2]["uses_llm_calls"], false);
-    let titles = expect(get("titles?limit=500", &reader), StatusCode::OK).await;
+    let titles = expect(get("titles?limit=501", &reader), StatusCode::OK).await;
     let position = titles
         .as_array()
         .unwrap()
@@ -210,7 +210,7 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
         json!([projected_title])
     );
     expect(
-        get("titles?limit=501", &editor),
+        get("titles?limit=0", &editor),
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;

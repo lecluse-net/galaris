@@ -27,7 +27,7 @@ pub(crate) enum WorkTool {
 
 impl WorkTool {
     pub(crate) fn from_name(name: &str) -> Option<Self> {
-        if name.is_empty() || name.len() > 64 ||
+        if name.is_empty() ||
             !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
             return None;
         }

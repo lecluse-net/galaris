@@ -388,7 +388,7 @@ pub(crate) async fn external_policies_many(
               AND l.capability_kind=$3 AND l.function_name=candidates.name
             LEFT JOIN public.service_function_state g ON g.service_id=c.service_id
               AND g.capability_kind=$3 AND g.function_name=candidates.name
-            ORDER BY candidates.name LIMIT 1025
+            ORDER BY candidates.name
          ) policy",
     )
     .bind(connections)

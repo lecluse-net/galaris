@@ -134,7 +134,7 @@ pub(super) fn place(
                 py + lateral * angle.sin(),
                 pz - radius * (1. - area).sqrt(),
             ];
-            points.insert(child, point.map(|v| v.clamp(-1e15, 1e15)));
+            points.insert(child, point);
             queue.push_back(child);
         }
     }
@@ -261,7 +261,15 @@ fn lateral(
                 return spiral([0., 0.], slot, (slot as f64 + 0.5).sqrt() * 100.);
             }
             let mean = |axis: usize| {
-                neighbors.iter().map(|p| p[axis]).sum::<f64>() / neighbors.len() as f64
+                let center = neighbors
+                    .iter()
+                    .map(|p| p[axis] / neighbors.len() as f64)
+                    .sum::<f64>();
+                if center.is_finite() {
+                    center
+                } else {
+                    neighbors[0][axis]
+                }
             };
             spiral([mean(0), mean(1)], slot, 140.)
         });
@@ -335,7 +343,7 @@ fn settle(bodies: &mut [Body], springs: &[(usize, usize, f64)], prior: usize) {
             let (a, b) = (&bodies[i], &bodies[j]);
             let dx = b.point[0] - a.point[0];
             let dy = b.point[1] - a.point[1];
-            let d = (dx * dx + dy * dy).sqrt().max(1.);
+            let d = dx.hypot(dy).max(1.);
             let force = (d - 140. - a.radius - b.radius) * strength / d;
             forces[i][0] += dx * force;
             forces[i][1] += dy * force;
@@ -347,9 +355,11 @@ fn settle(bodies: &mut [Body], springs: &[(usize, usize, f64)], prior: usize) {
             if b.fixed {
                 continue;
             }
-            let scale = (max_step / (dx * dx + dy * dy).sqrt().max(1.)).min(1.);
-            b.point[0] = (b.point[0] + dx * scale).clamp(-1e15, 1e15);
-            b.point[1] = (b.point[1] + dy * scale).clamp(-1e15, 1e15);
+            let scale = (max_step / dx.hypot(dy).max(1.)).min(1.);
+            let next = [b.point[0] + dx * scale, b.point[1] + dy * scale];
+            if next.iter().all(|coordinate| coordinate.is_finite()) {
+                b.point = next;
+            }
         }
     }
 }

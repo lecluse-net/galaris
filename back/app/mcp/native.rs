@@ -1133,7 +1133,7 @@ impl Tool {
                         "room_id":{"type":"string"},"message":{"type":"string"}}})
                 }else if history{
                     serde_json::json!({"type":"object","additionalProperties":false,"required":["room_id"],"properties":{
-                        "room_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":500,"default":20},
+                        "room_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"default":20},
                         "cursor":{"type":["string","null"]}}})
                 }else{serde_json::json!({"type":"object","additionalProperties":false,"properties":{}})},
                 None,if send{Permit::RoomMessage(requester)}else{Permit::RoomRead(requester,history)})
@@ -1169,7 +1169,7 @@ impl Tool {
                     tool.description,
                     if summary {
                         serde_json::json!({"type":"object","additionalProperties":false,"required":["room_id"],"properties":{
-                            "room_id":{"type":"string"},"title":{"type":"string"},"limit":{"type":"integer","default":80}}})
+                            "room_id":{"type":"string"},"title":{"type":"string"},"limit":{"type":"integer"}}})
                     } else {
                         crate::app::memory::acquisition::schema()
                     },
@@ -1499,7 +1499,7 @@ impl Tool {
                 crate::app::chat::desktop_screen::consent::eligible(tx, claim).await?;
                 let (service,connection) = caps::screenshot_account(tx,agent).await?;
                 (service,connection,caps::SCREENSHOT.description,serde_json::json!({
-                    "type":"object","properties":{"reason":{"type":"string","minLength":1,"maxLength":400}},
+                    "type":"object","properties":{"reason":{"type":"string","minLength":1}},
                     "required":["reason"],"additionalProperties":false
                 }),None,Permit::Screenshot)
             }

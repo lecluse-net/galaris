@@ -28,7 +28,7 @@ pub(super) async fn capture(
     let Path((room, id)) = path.map_err(|_| invalid())?;
     let Json(answer) = body.map_err(|_| invalid())?;
     let option = answer.option_id.as_str();
-    if !(1..=500).contains(&option.chars().count()) || option.contains('\0') {
+    if option.is_empty() || option.contains('\0') {
         return Err(invalid());
     }
 

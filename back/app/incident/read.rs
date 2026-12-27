@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::value::RawValue;
 use sqlx::{FromRow, PgConnection, Row, postgres::PgRow, types::Json};
 use std::sync::LazyLock;
 use uuid::Uuid;
@@ -81,7 +81,7 @@ pub(super) struct Detail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pattern: Option<Json<Pattern>>,
     trace_schema_version: String,
-    trace: Json<Value>,
+    trace: Json<Box<RawValue>>,
     redacted_fields: Json<Vec<String>>,
     truncated_fields: Json<Vec<String>>,
     trace_content_hash: String,
@@ -155,19 +155,17 @@ pub(super) struct Review {
 
 impl Review {
     pub(super) fn validate(&self) -> bool {
-        [
-            (&self.diagnosis, 100_000),
-            (&self.root_cause, 100_000),
-            (&self.remediation, 100_000),
-            (&self.fixed_by_commit, 200),
-            (&self.regression_test, 500),
-        ]
-        .into_iter()
-        .all(|(value, limit)| {
-            value.as_ref().is_none_or(|value| {
-                !value.contains('\0') && value.chars().take(limit + 1).count() <= limit
-            })
-        })
+        [&self.diagnosis, &self.root_cause, &self.remediation]
+            .into_iter()
+            .flatten()
+            .all(|text| !text.contains('\0'))
+            && [(&self.fixed_by_commit, 200), (&self.regression_test, 500)]
+                .into_iter()
+                .all(|(value, limit)| {
+                    value.as_ref().is_none_or(|value| {
+                        !value.contains('\0') && value.chars().take(limit + 1).count() <= limit
+                    })
+                })
     }
 
     fn is_empty(&self) -> bool {

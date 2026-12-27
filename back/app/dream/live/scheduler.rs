@@ -31,11 +31,26 @@ async fn reserve(
     store: &InferenceStore,
     key: Option<&Encryption>,
 ) -> Result<Advance, StoreError> {
-    // Keep eligible rooms first. If a previous classifier blocks the next
-    // message, its expiry is a real wakeup even when no result ever arrives.
-    type Candidate = (Uuid, Uuid, Option<Uuid>, i32, i32, i32, Option<DateTime<Utc>>);
-    let candidates = sqlx::query_as::<_, Candidate>(
-        concat!("SELECT m.id,r.id,previous.topic_id,a.id,a.user_id,role.role_id,busy.until_at
+    // The durable inference owns the receipt until projection. Its own
+    // worker lease handles loss and recovery. A timestamp here would end
+    // an otherwise valid call and let a second one overtake it in the room.
+    // Page through refusals so an unavailable profile cannot starve later rooms.
+    type Candidate = (
+        Uuid,
+        Uuid,
+        Option<Uuid>,
+        i32,
+        i32,
+        i32,
+        Option<DateTime<Utc>>,
+        DateTime<Utc>,
+    );
+    const PAGE: i64 = 8;
+    let mut retry = None;
+    let mut cursor: Option<(DateTime<Utc>, Uuid)> = None;
+    loop {
+        let candidates = sqlx::query_as::<_, Candidate>(
+        concat!("SELECT m.id,r.id,previous.topic_id,a.id,a.user_id,role.role_id,busy.until_at,m.created_at
         FROM messenger_messages m
         JOIN messenger_rooms r ON r.id=m.messenger_room_id AND r.topic_id IS NULL AND r.deleted_at IS NULL
         JOIN connections c ON c.id=r.connection_id AND c.active
@@ -50,70 +65,85 @@ async fn reserve(
              AND p.decision_llm_id IS NOT NULL AND p.text_ultra_low_llm_id IS NOT NULL
              AND coalesce(p.updated_at,p.created_at)<=m.created_at
         LEFT JOIN (
-            SELECT h.messenger_room_id,max(d.lease_expires_at) AS until_at
+            SELECT h.messenger_room_id,max(d.lease_expires_at) AS until_at,
+                   bool_or(d.lease_owner='rust:live' AND i.id IS NOT NULL) AS in_flight
             FROM dream_receipts d JOIN messenger_messages h ON h.id::text=d.subject_id
+            LEFT JOIN llm_inferences i ON i.id=d.lease_token AND d.lease_owner='rust:live'
             WHERE d.mechanism_key='topic.classify_message' AND d.subject_kind='message'
-              AND d.status='running' AND d.lease_expires_at>statement_timestamp()
+              AND d.status='running' AND (i.id IS NOT NULL OR d.lease_expires_at>statement_timestamp())
             GROUP BY h.messenger_room_id
         ) busy ON busy.messenger_room_id=r.id
         LEFT JOIN LATERAL (SELECT h.topic_id FROM messenger_messages h WHERE h.messenger_room_id=r.id
                    AND h.deleted_at IS NULL AND btrim(h.text)<>'' AND (h.created_at,h.id)<(m.created_at,m.id)
                    ORDER BY h.created_at DESC,h.id DESC LIMIT 1) previous ON true
-        WHERE m.created_at>statement_timestamp()-interval '10 minutes' AND m.direction='inbound' AND m.platform='internal'
+        WHERE busy.in_flight IS NOT TRUE AND m.direction='inbound' AND m.platform='internal'
+          AND ($1::timestamptz IS NULL OR (m.created_at,m.id)>($1,$2::uuid))
           AND EXISTS(SELECT FROM topics WHERE deleted_at IS NULL)
           AND m.status='admitted' AND m.metadata->>'native_topic'='live' AND m.topic_id IS NULL
           AND NOT m.topic_overridden AND m.deleted_at IS NULL AND btrim(m.text)<>''",
           include_str!("eligible.sql"),"
           AND NOT EXISTS(SELECT FROM dream_receipts d WHERE d.mechanism_key='topic.classify_message'
                 AND d.subject_kind='message' AND d.subject_id=m.id::text)
-        ORDER BY busy.until_at NULLS FIRST,m.created_at,m.id LIMIT 8 FOR UPDATE OF r SKIP LOCKED"))
-        .fetch_all(&mut **tx).await?;
-    let mut retry = None;
-    for (message, room, topic, agent, requester, role, blocked) in candidates {
-        if let Some(deadline) = blocked {
-            return Ok((false, Some(retry.map_or(deadline, |at| deadline.min(at)))));
+        ORDER BY busy.until_at NULLS FIRST,m.created_at,m.id LIMIT $3 FOR UPDATE OF r SKIP LOCKED"))
+            .bind(cursor.map(|(at, _)| at))
+            .bind(cursor.map(|(_, id)| id))
+            .bind(PAGE)
+            .fetch_all(&mut **tx).await?;
+        let complete = candidates.len() < PAGE as usize;
+        for (message, room, topic, agent, requester, role, blocked, at) in candidates {
+            cursor = Some((at, message));
+            if let Some(deadline) = blocked {
+                return Ok((false, Some(retry.map_or(deadline, |at| deadline.min(at)))));
+            }
+            // A temporary budget or model refusal has no dedicated wakeup.
+            retry.get_or_insert_with(|| Utc::now() + chrono::Duration::seconds(30));
+            let s = Source {
+                receipt: Uuid::new_v4(),
+                message,
+                room,
+                topic,
+                agent,
+                requester,
+                role,
+                reuse: topic.is_none(),
+            };
+            let binding = match resolve_topic_in(tx, key, agent, requester).await {
+                Ok(binding) => binding,
+                Err(InferenceError::Storage) => return Err(admission(InferenceError::Storage)),
+                Err(_) => continue,
+            };
+            let request = match s.request(tx, &binding).await {
+                Ok(request) => request,
+                Err(InferenceError::Storage) => return Err(admission(InferenceError::Storage)),
+                Err(_) => continue,
+            };
+            if InferenceFacade::validate(&request).is_err()
+                || contact_budget_blocked(tx, requester)
+                    .await
+                    .map_err(admission)?
+            {
+                continue;
+            }
+            let added = sqlx::query(
+                "INSERT INTO dream_receipts(id,mechanism_key,subject_kind,subject_id,status,
+                attempts,lease_token,lease_owner) VALUES($1,'topic.classify_message','message',
+                $2,'running',1,$3,'rust:live') ON CONFLICT DO NOTHING",
+            )
+            .bind(s.receipt)
+            .bind(s.message.to_string())
+            .bind(s.id())
+            .execute(&mut **tx)
+            .await?;
+            if added.rows_affected() == 0 {
+                continue;
+            }
+            enqueue(tx, store, &s, &request, &binding).await?;
+            return Ok((true, None));
         }
-        // A temporary budget or model refusal has no dedicated wakeup.
-        // Retry only while there is still a recent eligible input.
-        retry.get_or_insert_with(|| Utc::now() + chrono::Duration::seconds(30));
-        let s = Source {
-            receipt: Uuid::new_v4(),
-            message,
-            room,
-            topic,
-            agent,
-            requester,
-            role,
-            reuse: topic.is_none(),
-        };
-        let binding = match resolve_topic_in(tx, key, agent, requester).await {
-            Ok(binding) => binding,
-            Err(InferenceError::Storage) => return Err(admission(InferenceError::Storage)),
-            Err(_) => continue,
-        };
-        let request = match s.request(tx, &binding).await {
-            Ok(request) => request,
-            Err(InferenceError::Storage) => return Err(admission(InferenceError::Storage)),
-            Err(_) => continue,
-        };
-        if InferenceFacade::validate(&request).is_err()
-            || contact_budget_blocked(tx, requester)
-                .await
-                .map_err(admission)?
-        {
-            continue;
+        if complete {
+            return Ok((false, retry));
         }
-        let added=sqlx::query("INSERT INTO dream_receipts(id,mechanism_key,subject_kind,subject_id,status,
-            attempts,lease_token,lease_owner,lease_expires_at) VALUES($1,'topic.classify_message','message',
-            $2,'running',1,$3,'rust:live',clock_timestamp()+interval '10 minutes') ON CONFLICT DO NOTHING")
-            .bind(s.receipt).bind(s.message.to_string()).bind(s.id()).execute(&mut **tx).await?;
-        if added.rows_affected() == 0 {
-            continue;
-        }
-        enqueue(tx, store, &s, &request, &binding).await?;
-        return Ok((true, None));
     }
-    Ok((false, retry))
 }
 
 async fn enqueue(

@@ -56,7 +56,7 @@ mod structured_tools;
 mod tool_name;
 
 pub(super) use compact_wire::valid_compaction_item;
-pub(crate) use image::{MAX_RIG_IMAGE_BYTES, RigMedia};
+pub(crate) use image::RigMedia;
 use physical_call::PhysicalEvidence;
 pub(crate) use physical_call::PhysicalRigCall;
 use structured_tools::{needs_relaxed_tool, project_openai_schema};
@@ -589,7 +589,7 @@ impl RigDriver {
     fn completion_request(
         &self,
         request: InferenceRequest,
-        image: Option<RigMedia>,
+        image: Option<&RigMedia>,
         evidence: Option<&PhysicalEvidence>,
     ) -> Result<CompletionRequest, InferenceError> {
         let codex = matches!(self.protocol, RigProtocol::Codex { .. });
@@ -598,17 +598,19 @@ impl RigDriver {
                 generation_capacity::published_default(
                     &request,
                     self.model.spec()?,
-                    image.as_ref(),
+                    image,
                     evidence,
                 )
             } else {
                 None
             }
         });
-        let is_correction = request
+        let complete_history = request
             .history
             .last()
-            .is_some_and(|message| message.role == PromptRole::OutputRetryFeedback);
+            .is_some_and(|message| {
+                matches!(message.role, PromptRole::OutputRetryFeedback | PromptRole::AssistantPrefill)
+            });
         if image.as_ref().is_some_and(|image| {
             if image.from_client {
                 (image.has_pdf() && !self.supports_client_pdf())
@@ -621,21 +623,9 @@ impl RigDriver {
                 "The selected provider model does not support image input",
             ));
         }
-        if image.is_some()
-            && (!matches!(&request.output, Output::Text)
-                || request.history.iter().any(|message| {
-                    !matches!(message.role, PromptRole::User | PromptRole::Assistant)
-                }))
-        {
-            return Err(InferenceError::InvalidRequest(
-                "The provider image requires a plain text request",
-            ));
-        }
         let history = retry_history::encode(request.history)?;
-        let mut completion = if is_correction {
+        let mut completion = if complete_history {
             CompletionRequest::from(history)
-        } else if let Some(image) = image {
-            CompletionRequest::new(image.user_prompt(request.prompt)?).messages(history)
         } else {
             CompletionRequest::new(request.prompt).messages(history)
         };
@@ -681,6 +671,31 @@ impl RigDriver {
                         serde_json::json!({"response_format":format})
                     },
                 );
+            }
+            (Some(format), Output::Text)
+                if format["type"] == "json_schema" && format["json_schema"]["strict"] == false =>
+            {
+                let schema = &format["json_schema"];
+                validate_output_name(schema["name"].as_str().unwrap_or_default())?;
+                if !schema["schema"].is_object()
+                    || !super::chat_proxy::format::local(&schema["schema"])
+                {
+                    return Err(InferenceError::InvalidRequest("Expected a local schema"));
+                }
+                let body = if matches!(
+                    self.protocol,
+                    RigProtocol::OpenAiResponses
+                        | RigProtocol::Codex { .. }
+                        | RigProtocol::Compatible {
+                            responses: true,
+                            ..
+                        }
+                ) {
+                    serde_json::json!({"text":{"format":{"type":"json_schema","name":schema["name"],"schema":schema["schema"],"strict":false}}})
+                } else {
+                    serde_json::json!({"response_format":format})
+                };
+                completion = completion.additional_params(body);
             }
             (Some(_), _) => {
                 return Err(InferenceError::InvalidRequest(
@@ -808,7 +823,11 @@ impl RigDriver {
         for (field, value) in controls {
             if matches!(self.protocol, RigProtocol::OpenAiResponses | RigProtocol::Codex { .. }) {
                 let option = match field.as_str() {
-                    "include" if value == serde_json::json!(["reasoning.encrypted_content"]) => {
+                    "include"
+                        if value
+                            .as_array()
+                            .is_some_and(|items| items.iter().all(Value::is_string)) =>
+                    {
                         Some(serde_json::json!({"include":value}))
                     }
                     "reasoning_summary"
@@ -844,7 +863,7 @@ impl RigDriver {
                         continue;
                     }
                     "presence_penalty" | "frequency_penalty"
-                        if value.as_f64().is_some_and(|n| (-2.0..=2.0).contains(&n)) =>
+                        if value.is_number() =>
                     {
                         if self
                             .model
@@ -924,8 +943,11 @@ impl RigDriver {
                     completion.additional_params(serde_json::json!({"user": user}))
                 }
                 "seed" if codex => completion,
+                "seed" if value.is_i64() && !value.is_u64() => {
+                    completion.additional_params(serde_json::json!({"seed":value}))
+                }
                 "seed" => completion.seed(value.as_u64().ok_or(InferenceError::InvalidRequest(
-                    "The seed must be a non-negative integer",
+                    "The seed must be an integer",
                 ))?),
                 field if cerebras_chat && cerebras::IGNORED_CHAT_FIELDS.contains(&field) => {
                     completion
@@ -1095,7 +1117,6 @@ fn relaxed_responses(
 
 fn validate_output_name(name: &str) -> Result<(), InferenceError> {
     if name.is_empty()
-        || name.len() > 64
         || !name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
@@ -1130,7 +1151,7 @@ fn valid_stop(value: &Value) -> bool {
     match value {
         Value::String(s) => !s.is_empty(),
         Value::Array(values) => {
-            (1..=4).contains(&values.len())
+            !values.is_empty()
                 && values
                     .iter()
                     .all(|v| v.as_str().is_some_and(|s| !s.is_empty()))
@@ -1179,7 +1200,7 @@ impl RigDriver {
         let run_id = request.run_id;
         let validate_before_publication = require_terminal_authorization || matches!(request.output, Output::Json { .. });
         let configured = self
-            .completion_request(request, image, Some(&evidence))
+            .completion_request(request, image.as_ref(), Some(&evidence))
             .and_then(|request| match evidence.tools.get() {
                 Some(tools) if tools.preserve_client_history => {
                     tools.configure(request, self.protocol)
@@ -1188,6 +1209,12 @@ impl RigDriver {
                     "Unsupported Responses tools",
                 )),
                 None => Ok(request),
+            })
+            .and_then(|mut request| {
+                if let Some(media) = image {
+                    media.attach(&mut request.chat_history)?;
+                }
+                Ok(request)
             });
         let request = match configured {
             Ok(request)
@@ -1296,11 +1323,14 @@ impl RigDriver {
             Output::ToolJson { name, .. } => Some(Arc::from(name.as_str())),
             _ => None,
         };
-        let reply = self.completion_request(request, image,evidence.as_deref()).and_then(|request| {
-            let request = match tools {
+        let reply = self.completion_request(request, image.as_ref(), evidence.as_deref()).and_then(|request| {
+            let mut request = match tools {
                 Some(tools) => tools.configure(request, self.protocol)?,
                 None => request,
             };
+            if let Some(media) = image {
+                media.attach(&mut request.chat_history)?;
+            }
             let chat = if let Some((wire, name)) = self.chat_wire.as_ref().zip(output_tool.as_ref())
             {
                 let mut wire = wire.clone();
@@ -1505,7 +1535,6 @@ fn valid_native_responses(response: &CompletionResponse, proposals: bool) -> boo
         && response.aborted.is_none()
         && response.response_id().is_some_and(|id| {
             !id.is_empty()
-                && id.chars().count() <= 300
                 && !id.contains('\0')
                 && raw["id"].as_str() == Some(id)
         })
@@ -1525,7 +1554,6 @@ fn valid_native_responses(response: &CompletionResponse, proposals: bool) -> boo
                     || proposals && item["type"] == "function_call"
             })
         })
-        && raw.to_string().len() <= 2 * 1024 * 1024
 }
 
 fn snapshot(mut message: AIMessage) -> AIMessage {

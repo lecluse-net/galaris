@@ -25,7 +25,7 @@ enum ChoiceKind {
 impl ChoiceQuestion {
     /// Closed choice over a locally ranked shortlist. No provider call here.
     pub(crate) fn best_match(items: impl Iterator<Item = String>) -> Option<Self> {
-        let mut criteria: BTreeMap<_, _> = items.take(2).enumerate()
+        let mut criteria: BTreeMap<_, _> = items.enumerate()
             .map(|(i, item)| (i.to_string(), item)).collect();
         if criteria.is_empty() {
             return None;
@@ -39,12 +39,15 @@ impl ChoiceQuestion {
     }
 
     pub(crate) fn is_best_match(&self) -> bool {
-        Self::best_match(["0","1"].into_iter().filter_map(|k| self.criteria.get(k).cloned()))
-            .as_ref() == Some(self)
+        Self::best_match(
+            (0..self.criteria.len()).map_while(|i| self.criteria.get(&i.to_string()).cloned()),
+        )
+        .as_ref()
+            == Some(self)
     }
 
     pub fn validate(&self) -> Result<(), DecisionValidationError> {
-        if self.instructions.is_empty() || !(1..=255).contains(&self.criteria.len()) {
+        if self.instructions.is_empty() || self.criteria.is_empty() {
             return Err(DecisionValidationError::InvalidQuestion);
         }
         Ok(())
@@ -87,7 +90,9 @@ pub(crate) struct ChoiceAnswer {
     #[serde(rename = "type", default)]
     kind: ChoiceKind,
     pub choice: String,
+    #[serde(default, deserialize_with = "probabilities")]
     pub probabilities: Option<BTreeMap<String, f64>>,
+    #[serde(default, deserialize_with = "confidence")]
     pub confidence: Option<f64>,
 }
 
@@ -128,7 +133,7 @@ impl ProviderDecisionResponse {
         {
             return Err(DecisionValidationError::InvalidTokenCounts);
         }
-        validate_probability_fields(&self.answers)
+        Ok(())
     }
 
     pub fn validate_questions(
@@ -161,36 +166,34 @@ fn validate_answers(
         if !question.allows(&answer.choice) {
             return Err(DecisionValidationError::UnavailableChoice);
         }
-        if let Some(probabilities) = &answer.probabilities
-            && (!probabilities.keys().eq(question.criteria.keys())
-                || (probabilities.values().sum::<f64>() - 1.0).abs() > 0.02)
-        {
-            return Err(DecisionValidationError::InvalidDistribution);
-        }
     }
     Ok(())
 }
 
-fn validate_probability_fields(
-    answers: &BTreeMap<String, ChoiceAnswer>,
-) -> Result<(), DecisionValidationError> {
-    for answer in answers.values() {
-        if answer.confidence.is_some_and(|value| !probability(value)) {
-            return Err(DecisionValidationError::InvalidConfidence);
-        }
-        if answer
-            .probabilities
-            .as_ref()
-            .is_some_and(|probabilities| probabilities.values().any(|&value| !probability(value)))
-        {
-            return Err(DecisionValidationError::InvalidDistribution);
-        }
-    }
-    Ok(())
+// Provider scores are optional metadata. Keep usable entries even when the
+// provider rounds, omits alternatives or returns a malformed score.
+fn confidence<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<f64>, D::Error> {
+    Ok(serde_json::Value::deserialize(input)?
+        .as_f64()
+        .filter(|v| (0.0..=1.0).contains(v)))
 }
 
-fn probability(value: f64) -> bool {
-    (0.0..=1.0).contains(&value)
+fn probabilities<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<BTreeMap<String, f64>>, D::Error> {
+    let serde_json::Value::Object(values) = serde_json::Value::deserialize(input)? else {
+        return Ok(None);
+    };
+    let scores: BTreeMap<_, _> = values
+        .into_iter()
+        .filter_map(|(key, value)| {
+            value
+                .as_f64()
+                .filter(|v| (0.0..=1.0).contains(v))
+                .map(|score| (key, score))
+        })
+        .collect();
+    Ok((!scores.is_empty()).then_some(scores))
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -206,7 +209,6 @@ pub(crate) struct DecisionResult {
 
 impl DecisionResult {
     pub fn validate(&self, questions: &DecisionQuestions) -> Result<(), DecisionValidationError> {
-        validate_probability_fields(&self.answers)?;
         validate_answers(&self.answers, questions)
     }
 
@@ -260,8 +262,6 @@ pub(crate) enum DecisionValidationError {
     InvalidTimeout,
     QuestionMismatch,
     UnavailableChoice,
-    InvalidConfidence,
-    InvalidDistribution,
     InvalidCost,
     InvalidTokenCounts,
 }
@@ -271,13 +271,11 @@ impl fmt::Display for DecisionValidationError {
         formatter.write_str(match self {
             Self::MissingQuestions => "A decision requires at least one question.",
             Self::InvalidQuestion => {
-                "A choice question requires instructions and 1 to 255 criteria."
+                "A choice question requires instructions and at least one criterion."
             }
             Self::InvalidTimeout => "The decision timeout must be greater than zero.",
             Self::QuestionMismatch => "Decision response questions do not match the request.",
             Self::UnavailableChoice => "Decision response selected an unavailable option.",
-            Self::InvalidConfidence => "Invalid decision confidence.",
-            Self::InvalidDistribution => "Invalid decision probability distribution.",
             Self::InvalidCost => "Invalid decision provider cost.",
             Self::InvalidTokenCounts => "Invalid decision provider token counts.",
         })

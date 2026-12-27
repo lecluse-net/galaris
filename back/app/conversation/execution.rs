@@ -785,10 +785,10 @@ pub(crate) async fn recover_terminal(
              JOIN public.conversation_rounds r ON r.id = a.round_id AND r.lease_token = a.lease_token
              WHERE i.status IN ('completed','failed','interrupted','stopped')
                AND i.authority->>'source_kind' = 'conversation'
-               AND r.status IN ('CLAIMED','RUNNING')
+               AND r.status IN ('CLAIMED','RUNNING','PREPARING')
                AND NOT r.effect_started AND r.delivery_state = 'PENDING'
                AND (r.control_action IS NULL AND t.completed_at < r.lease_expires_at
-                    OR r.control_action IN ('stop','pause') AND a.worker_id = $1
+                    OR r.control_action IN ('stop','pause','respond') AND a.worker_id = $1
                     OR a.worker_id = $2 AND i.request->>'purpose'='conversation.work_objective'
                     OR a.worker_id = ANY($3::text[]))
              UNION ALL

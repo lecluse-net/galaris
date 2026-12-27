@@ -90,8 +90,9 @@ impl Node {
 async fn tree(db: &mut Tx<'_>, root: Uuid, caller: Uuid) -> Result<Vec<Node>, InferenceError> {
     let mut ids = vec![root];
     let mut rows = Vec::new();
-    for _ in 0..64 {
-        if ids.contains(&caller) || rows.len() + ids.len() > 500 {
+    let mut seen = std::collections::HashSet::new();
+    while !ids.is_empty() {
+        if ids.iter().any(|id| *id == caller || !seen.insert(*id)) {
             return Err(UNAVAILABLE);
         }
         let nodes=sqlx::query_as::<_,Node>("SELECT w.id,w.revision,w.status::text AS status,w.paused,
@@ -107,17 +108,14 @@ async fn tree(db: &mut Tx<'_>, root: Uuid, caller: Uuid) -> Result<Vec<Node>, In
         }
         rows.extend(nodes);
         ids = sqlx::query_scalar(
-            "SELECT id FROM public.work WHERE parent_id=ANY($1) AND deleted_at IS NULL LIMIT 501",
+            "SELECT id FROM public.work WHERE parent_id=ANY($1) AND deleted_at IS NULL",
         )
         .bind(&ids)
         .fetch_all(&mut **db)
         .await
         .map_err(storage)?;
-        if ids.is_empty() {
-            return Ok(rows);
-        }
     }
-    Err(UNAVAILABLE)
+    Ok(rows)
 }
 
 async fn hold(
@@ -180,7 +178,7 @@ pub(crate) async fn apply(
 ) -> Result<Value, InferenceError> {
     let user = actor(db, claim, lease).await?;
     let mut tx = db.begin().await.map_err(storage)?;
-    let (id, input) = target(op, args)?;
+    let (id, input) = target(&mut tx, claim.agent_id, op, args).await?;
     let rows = tree(&mut tx, id, claim.work_id).await?;
     let before = read::visible(&mut tx, claim, lease, &input.work_id).await?;
     let output = execute(&mut tx, claim.agent_id, user, op, input, rows, before).await?;
@@ -204,7 +202,7 @@ impl ExternalTarget {
         op: WorkControl,
         args: Value,
     ) -> Result<Self, InferenceError> {
-        let (id, input) = target(op, args)?;
+        let (id, input) = target(tx, agent, op, args).await?;
         let rows = tree(tx, id, caller).await?;
         // A personal grant cannot authorize a different agent, a project,
         // a conversation, or a subtree containing other actors.
@@ -216,7 +214,7 @@ impl ExternalTarget {
         {
             return Err(UNAVAILABLE);
         }
-        let before = read::visible_for_agent(tx, agent, id, &input.work_id).await?;
+        let before = read::visible_for_agent(tx, agent, id).await?;
         Ok(Self {
             input,
             rows,
@@ -234,17 +232,18 @@ impl ExternalTarget {
     }
 }
 
-fn target(op: WorkControl, args: Value) -> Result<(Uuid, Input), InferenceError> {
-    if op != WorkControl::Cancel && args.get("reason").is_some() {
+async fn target(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    op: WorkControl,
+    args: Value,
+) -> Result<(Uuid, Input), InferenceError> {
+    if op != WorkControl::Cancel && !args["reason"].is_null() {
         return Err(UNAVAILABLE);
     }
-    let input: Input = serde_json::from_value(args).map_err(|_| UNAVAILABLE)?;
-    let uri = &input.work_id;
-    let id = uri
-        .strip_prefix("galaris://work/")
-        .and_then(|raw| Uuid::parse_str(raw).ok())
-        .filter(|id| *uri == format!("galaris://work/{id}"))
-        .ok_or(UNAVAILABLE)?;
+    let mut input: Input = serde_json::from_value(args).map_err(|_| UNAVAILABLE)?;
+    let id = read::resolve_id(tx, agent, &input.work_id).await?;
+    input.work_id = format!("galaris://work/{id}");
     Ok((id, input))
 }
 
@@ -272,7 +271,7 @@ async fn execute(
         if op == WorkControl::Pause {
             action = "paused";
         }
-        let mut reason = input
+        let reason = input
             .reason
             .unwrap_or_default()
             .split_whitespace()
@@ -280,12 +279,6 @@ async fn execute(
             .join(" ");
         if reason.contains('\0') {
             return Err(UNAVAILABLE);
-        }
-        if reason.chars().count() > 1000 {
-            reason = format!(
-                "{}...",
-                reason.chars().take(997).collect::<String>().trim_end()
-            )
         }
         let mut message = format!("Stopped by agent {}.", agent);
         if !reason.is_empty() {
@@ -332,7 +325,7 @@ async fn execute(
         }
         body
     } else {
-        let row = read::visible_for_agent(tx, agent, id, uri).await?;
+        let row = read::visible_for_agent(tx, agent, id).await?;
         let mut body = read::render(tx, row).await?;
         body["action"] = json!(action);
         body

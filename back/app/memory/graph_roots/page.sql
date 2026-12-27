@@ -83,7 +83,7 @@ nodes AS (
     SELECT p.node_key, jsonb_build_array(p.x,p.y,p.z) AS xyz
     FROM public.memory_graph_views v JOIN public.memory_graph_positions p ON p.view_id=v.id
     WHERE ($2::jsonb->>'geometry_3d')::boolean AND v.agent_id=$1 AND v.user_id=$7 AND v.context_key=$8
-      AND p.layout_version=$9 AND abs(p.x)<=1e15 AND abs(p.y)<=1e15 AND abs(p.z)<=1e15
+      AND p.layout_version=$9 AND abs(p.x)< 'Infinity'::float8 AND abs(p.y)< 'Infinity'::float8 AND abs(p.z)< 'Infinity'::float8
       AND p.node_key IN (SELECT id FROM items UNION ALL SELECT id FROM conversations_page)
 )
 SELECT jsonb_build_object(

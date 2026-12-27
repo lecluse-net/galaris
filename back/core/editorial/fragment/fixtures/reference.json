@@ -210,11 +210,14 @@
   {
     "id": "attachment-dimensions",
     "parsed": {
-      "error": "Invalid width."
+      "ok": "<img src=\"document://4e98431c-c16c-4a6e-936e-15a595723340/attachments/ae6942a7-b8c9-463f-8f08-8494d08ed186\" width=\"16001\">"
     },
     "normalized": {
-      "error": "Invalid width."
-    }
+      "ok": "<img src=\"document://4e98431c-c16c-4a6e-936e-15a595723340/attachments/ae6942a7-b8c9-463f-8f08-8494d08ed186\" width=\"16001\">"
+    },
+    "image_references": [
+      "document://4e98431c-c16c-4a6e-936e-15a595723340/attachments/ae6942a7-b8c9-463f-8f08-8494d08ed186"
+    ]
   },
   {
     "id": "attachment-goal-forbidden",

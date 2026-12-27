@@ -244,7 +244,7 @@ async fn registration(
         .map_err(|_| incorrect("Calendar OAuth is not configured"))?;
     let client = values
         .get("client_id")
-        .filter(|value| !value.is_empty() && value.len() <= 2048)
+        .filter(|value| !value.is_empty())
         .ok_or_else(|| incorrect("Calendar OAuth client ID is required"))?;
     let client_secret = values
         .get("client_secret")
@@ -262,7 +262,6 @@ async fn registration(
         "microsoft" => {
             let tenant = binding.setting("tenant").unwrap_or("common");
             if tenant.is_empty()
-                || tenant.len() > 255
                 || !tenant
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
@@ -584,13 +583,12 @@ async fn exchange(grant: &Grant, arguments: &[(&str, &str)]) -> Result<Token, Ap
             "Calendar OAuth provider unavailable",
         )
     })?;
-    if !response.status.is_success() || response.content.len() > 128 * 1024 {
+    if !response.status.is_success() {
         return Err(incorrect("Calendar OAuth exchange was refused"));
     }
     let token: Token = serde_json::from_slice(&response.content)
         .map_err(|_| incorrect("Invalid Calendar OAuth response"))?;
     if token.access_token.is_empty()
-        || token.access_token.len() > 65536
         || !token.token_type.eq_ignore_ascii_case("bearer")
         || token.expires_in.is_some_and(|value| value < 0)
     {
@@ -609,11 +607,7 @@ async fn complete(
     actor.require_web_session(&headers)?;
     let key = secret(&state)?;
     let invalid_state = oauth::invalid;
-    if !(20..=256).contains(&data.state.len())
-        || data.code.len() > 8192
-        || data.error.len() > 256
-        || data.iss.len() > 2048
-    {
+    if data.state.is_empty() {
         return Err(invalid_state());
     }
     let (mut tx, global) = browser_write(&state, &actor, &headers).await?;

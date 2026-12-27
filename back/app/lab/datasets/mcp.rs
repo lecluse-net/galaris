@@ -22,9 +22,6 @@ use uuid::Uuid;
 
 const INVALID: InferenceError =
     InferenceError::InvalidRequest("Invalid Lab arguments or missing resource");
-const LARGE: InferenceError =
-    InferenceError::InvalidRequest("Use summary_only or a smaller Lab page");
-const MAX: usize = 1_000_000;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(in crate::app::lab) struct Page {
@@ -48,7 +45,7 @@ impl Page {
             return Err(INVALID);
         }
         let page: Self = serde_json::from_value(value.clone()).map_err(|_| INVALID)?;
-        if !matches!(page.limit, 10 | 20 | 50 | 100 | 500)
+        if page.limit < 1
             || page.offset < 0
             || page.offset > i64::MAX - page.limit
         {
@@ -58,17 +55,8 @@ impl Page {
     }
 }
 
-fn size(item: &Value) -> Result<usize, InferenceError> {
-    serde_json::to_vec(item)
-        .map(|v| v.len())
-        .map_err(|_| InferenceError::Storage)
-}
-
 pub(in crate::app::lab) fn response(row: impl serde::Serialize) -> Result<Value, InferenceError> {
     let value = serde_json::to_value(row).map_err(|_| InferenceError::Storage)?;
-    if size(&value)? > MAX {
-        return Err(LARGE);
-    }
     Ok(value)
 }
 
@@ -127,14 +115,13 @@ pub(in crate::app::lab) async fn query(
            .bind(key).bind(id).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(INVALID)?);
     }
     let mut items = Vec::new();
-    let mut bytes = 0;
     let mut next = None;
     // Read one extra row to establish continuity. Stop buffering as soon as the
     // response cannot fit, even for large case snapshots.
     macro_rules! collect {
         ($query:expr) => {{
             let mut stream = $query
-                .bind(page.limit + 1)
+                .bind(page.limit.saturating_add(1))
                 .bind(page.offset)
                 .fetch(&mut **tx);
             while let Some(row) = stream
@@ -147,10 +134,6 @@ pub(in crate::app::lab) async fn query(
                     break;
                 }
                 let item = serde_json::to_value(row).map_err(|_| InferenceError::Storage)?;
-                bytes += size(&item)?;
-                if bytes > MAX {
-                    return Err(LARGE);
-                }
                 items.push(item);
             }
         }};
@@ -245,9 +228,6 @@ pub(in crate::app::lab) async fn query(
     };
     if let Some(header) = campaign {
         value["campaign"] = json!(header)
-    }
-    if size(&value)? > MAX {
-        return Err(LARGE);
     }
     Ok(value)
 }

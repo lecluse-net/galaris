@@ -1188,7 +1188,7 @@ impl DecisionModelRow {
         systemone::decision_endpoint(protocol, &self.model.base_url)
             .map_err(|_| InferenceError::Unavailable("Invalid decision provider endpoint"))?;
         let key = provider_credential(self.model.api_key.as_deref(), encryption)?;
-        if key.is_empty() && protocol == Protocol::SystemOne {
+        if key.is_empty() {
             return Ok((protocol, key));
         }
         if key.trim().is_empty() || HeaderValue::from_str(&key).is_err() {

@@ -82,9 +82,6 @@ impl Replacement {
 
 async fn reconcile(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL lock_timeout='1s'")
-        .execute(&mut *tx)
-        .await?;
     // Use the predecessor first, as in admission. If another worker already
     // owns either row, leave it to finish or roll back before the next scan.
     let Some(source) = sqlx::query_scalar::<_, Uuid>(

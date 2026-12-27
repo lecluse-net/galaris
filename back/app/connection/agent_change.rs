@@ -35,12 +35,11 @@ pub(crate) fn validate(op: Reference, args: &Value) -> Result<(), InferenceError
     }
     if op == Reference::AccountParams {
         let params = args["params"].as_object().ok_or(INVALID)?;
-        if params.len() > 100
-            || params.iter().any(|(name, v)| {
+        if params.iter().any(|(name, v)| {
                 parameters::is_local_scope(name)
                     || name.contains('\0')
                     || v.as_str()
-                        .is_some_and(|s| s.chars().count() > 100_000 || s.contains('\0'))
+                        .is_some_and(|s| s.contains('\0'))
             })
         {
             return Err(INVALID);

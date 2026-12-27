@@ -105,7 +105,7 @@ pub(crate) async fn load(
         }
         let value = grant["token"]["access_token"]
             .as_str()
-            .filter(|v| !v.is_empty() && v.len() <= 65536)?;
+            .filter(|v| !v.is_empty())?;
         let mut header = HeaderValue::from_str(&format!("Bearer {value}")).ok()?;
         header.set_sensitive(true);
         let expires_at = if grant["token_expires_at"].is_null() {

@@ -2,13 +2,13 @@
 //! lease, eligible source, owner and model must still agree at physical send.
 use super::{Draft, InferenceError, Tx, Uuid, Value, capture, enqueue, json, summary, worker};
 use crate::{
-    app::agent::execution::{matches_owned_input, submit_owned_in},
+    app::agent::execution::submit_owned_in,
     app::llm::{
         store::{Claim, InferenceAuthority, InferenceState, InferenceStore},
         worker as inference,
     },
     core::{
-        editorial::{redact_secrets, safe_text},
+        editorial::redact_secrets,
         params::crypto::Encryption,
     },
 };
@@ -33,7 +33,6 @@ struct Origin {
 struct Input {
     authority: InferenceAuthority,
     request: Value,
-    subjects: Vec<(Uuid, String)>,
 }
 
 fn transcript(payload: &Value) -> Result<(String, &'static str), InferenceError> {
@@ -74,7 +73,6 @@ impl Origin {
         let job = sqlx::query_scalar::<_, Value>(
             "SELECT payload FROM public.memory_automation_jobs
             WHERE id=$1 AND status='running' AND locked_at=$2 AND kind='work_capture'
-            AND locked_at>clock_timestamp()-interval '25 minutes'
             AND idempotency_key=$3 AND NOT (payload ? 'atomic_facts') FOR SHARE",
         )
         .bind(self.job)
@@ -100,9 +98,6 @@ impl Origin {
             .ok_or(DENIED)?;
         let (prompt, language) = transcript(&payload)?;
         let subjects = summary::subjects(tx, self.agent, &prompt).await?;
-        if subjects.iter().any(|(_, name)| !safe_text(name)) {
-            return Err(DENIED);
-        }
         let request = inference::memory_summary_request(
             tx,
             self.agent,
@@ -124,7 +119,6 @@ impl Origin {
         Ok(Input {
             authority,
             request,
-            subjects,
         })
     }
 }
@@ -140,33 +134,33 @@ pub(crate) async fn authorize(
         return Err(DENIED);
     }
     let input = origin.input(tx, None).await?;
-    if claim.authority != input.authority || !matches_owned_input(&claim.request, &input.request) {
+    if claim.authority != input.authority
+        || !inference::matches_memory_summary_input(&claim.request, &input.request)
+    {
         return Err(DENIED);
     }
     Ok((origin.agent, origin.work))
 }
 
-fn facts(
-    output: &Value,
-    agent: i32,
-    subjects: &[(Uuid, String)],
-) -> Result<Vec<Value>, InferenceError> {
-    let facts = output["facts"]
-        .as_array()
-        .filter(|v| v.len() <= 12)
-        .ok_or(INVALID)?;
-    for item in facts {
-        let draft = Draft::parse(&json!({"fact":item}), agent).map_err(|_| INVALID)?;
-        if !draft.documents.is_empty()
-            || draft
-                .contacts
-                .iter()
-                .any(|(_, id)| !subjects.iter().any(|(known, _)| id == known))
-        {
-            return Err(INVALID);
-        }
+fn facts(output: &Value, agent: i32) -> Result<Vec<Value>, InferenceError> {
+    let facts = output["facts"].as_array().ok_or(INVALID)?;
+    // Contact suggestions in the prompt are hints. Actual access to each
+    // reference is checked in the transaction that creates the links.
+    let parsed = facts
+        .iter()
+        .filter(|item| Draft::parse(&json!({"fact": item}), agent).is_ok())
+        .cloned()
+        .collect::<Vec<_>>();
+    if !facts.is_empty() && parsed.is_empty() {
+        return Err(INVALID);
     }
-    Ok(facts.clone())
+    if parsed.len() != facts.len() {
+        tracing::warn!(
+            skipped = facts.len() - parsed.len(),
+            "Invalid Memory facts omitted"
+        );
+    }
+    Ok(parsed)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -219,13 +213,12 @@ pub(super) async fn summarize(
         return Err(InferenceError::Unavailable("Conversation summary failed."));
     }
     let live = origin.input(&mut tx, Some(payload)).await?;
-    if live.authority != owner || !matches_owned_input(&stored, &live.request) {
+    if live.authority != owner || !inference::matches_memory_summary_input(&stored, &live.request) {
         return Err(DENIED);
     }
     let parsed = facts(
         result.structured_output.as_ref().ok_or(INVALID)?,
         agent,
-        &live.subjects,
     )?;
     tx.commit().await.map_err(|_| STORAGE)?;
     Ok(parsed)

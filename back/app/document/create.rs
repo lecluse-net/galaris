@@ -117,7 +117,7 @@ pub(super) async fn managed(
     mut imported: Option<super::import::Prepared>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let title = input.title.trim();
-    if title.is_empty() || input.title.chars().count() > 500 || title.contains('\0') {
+    if title.is_empty() || title.chars().count() > 500 || title.contains('\0') {
         return Err(invalid(
             "A document title is required and cannot exceed 500 characters.",
         ));
@@ -135,7 +135,6 @@ pub(super) async fn managed(
         if imported.is_some()
             || reference.agent_id < 1
             || reference.uri.is_empty()
-            || reference.uri.chars().count() > 4096
         {
             return Err(invalid("Invalid source resource."));
         }

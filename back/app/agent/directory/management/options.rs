@@ -23,7 +23,7 @@ impl Permit {
             skip,
             limit,
         } = serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
-        if skip < 0 || !(1..=500).contains(&limit) {
+        if skip < 0 || limit < 1 {
             return Err(INVALID);
         }
         let global = self.global_manager && self.global_delegation;

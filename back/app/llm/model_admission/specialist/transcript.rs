@@ -70,13 +70,12 @@ impl Model {
                 } else {
                     0.1
                 }),
-                max_output_tokens: Some(2500),
                 ..Default::default()
             },
             prompt,
             system_prompt: system,
             history: vec![],
-            deadline_seconds: Some(120.),
+            deadline_seconds: None,
         };
         InferenceFacade::validate(&request)?;
         driver.validate_request(&request)?;

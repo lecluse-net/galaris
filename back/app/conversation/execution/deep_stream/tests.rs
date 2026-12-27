@@ -1,22 +1,22 @@
 use super::*;
 
-#[test]
-fn deep_preview_exposes_only_text_deltas_and_fixed_tool_activity() {
+#[tokio::test]
+async fn deep_preview_exposes_only_text_deltas_and_fixed_tool_activity() {
     let (mut preview, mut publisher) = channel();
     let text = format!("{}é", "🙂".repeat(TEXT_LIMIT));
-    preview.observe(&AIMessage::text(text, "provider-text"));
+    preview.observe(&AIMessage::text(text, "provider-text")).await;
     preview.observe(&AIMessage::thinking(
         "private reasoning".into(),
         "provider-thinking",
-    ));
+    )).await;
     preview.observe(&AIMessage {
         stream_mode: StreamMode::Snapshot,
         ..AIMessage::text("private snapshot".into(), "provider-snapshot")
-    });
+    }).await;
     preview.observe(&AIMessage {
         tool_name: Some("private tool".into()),
         ..AIMessage::text("private body".into(), "provider-text")
-    });
+    }).await;
     let receipt = AIMessage {
         message_type: MessageType::Tool,
         stream_mode: StreamMode::Snapshot,
@@ -30,8 +30,8 @@ fn deep_preview_exposes_only_text_deltas_and_fixed_tool_activity() {
     preview.observe(&AIMessage {
         stream_complete: Some(false),
         ..receipt.clone()
-    });
-    preview.observe(&receipt);
+    }).await;
+    preview.observe(&receipt).await;
     drop(preview);
     let observed: Vec<_> = std::iter::from_fn(|| publisher.0.try_recv().ok())
         .map(|queued| queued.event.payload())
@@ -58,41 +58,55 @@ fn deep_preview_exposes_only_text_deltas_and_fixed_tool_activity() {
     );
 }
 
-#[test]
-fn deep_preview_saturation_never_creates_a_gap_in_the_retained_prefix() {
+#[tokio::test]
+async fn deep_preview_backpressure_preserves_every_delta_and_large_utf8_block() {
     let (mut preview, mut publisher) = channel();
-    for sequence in 0..=QUEUE_LIMIT {
-        preview.observe(&AIMessage::text(sequence.to_string(), "synthetic-stream"));
-    }
-    let first = publisher.0.try_recv().unwrap().event.payload();
-    preview.observe(&AIMessage::text(
-        "after saturation".into(),
-        "synthetic-stream",
-    ));
-    let observed: Vec<_> = std::iter::once(first)
-        .chain(
-            std::iter::from_fn(|| publisher.0.try_recv().ok()).map(|queued| queued.event.payload()),
-        )
-        .collect();
-    assert_eq!(
-        observed,
-        (0..QUEUE_LIMIT)
-            .map(|i| ("text", json!({"content":i.to_string()})))
-            .collect::<Vec<_>>()
-    );
-    let (mut preview, mut publisher) = channel();
-    let message = AIMessage::text("🙂".repeat(TEXT_LIMIT), "large");
-    for _ in 0..100 {
-        preview.observe(&message);
-    }
-    assert_eq!(
-        std::iter::from_fn(|| publisher.0.try_recv().ok()).count(),
-        QUEUE_BYTES / message.content.len()
-    );
+    let large = "🙂".repeat(1_100_000);
+    let send = async {
+        for sequence in 0..=65_536 {
+            preview
+                .observe(&AIMessage::text(sequence.to_string(), "synthetic-stream"))
+                .await;
+        }
+        preview
+            .observe(&AIMessage::text(large.clone(), "large"))
+            .await;
+        let mut thought = AIMessage::thinking(large.clone(), "private-stream");
+        thought.stream_mode = StreamMode::Delta;
+        thought.stream_complete = Some(true);
+        preview.observe(&thought).await;
+        drop(preview);
+    };
+    let receive = async {
+        for i in 0..=65_536 {
+            let item = publisher.0.recv().await.unwrap();
+            assert!(matches!(item.event, PublicEvent::Text(delta) if delta == i.to_string()));
+        }
+        let mut body = String::new();
+        let mut thinking = String::new();
+        let mut done = false;
+        while let Some(item) = publisher.0.recv().await {
+            match item.event {
+                PublicEvent::Text(text) => body.push_str(&text),
+                PublicEvent::Thinking {
+                    delta, complete, ..
+                } => {
+                    assert!(!done);
+                    thinking.push_str(&delta);
+                    done = complete;
+                }
+                _ => panic!("unexpected activity"),
+            }
+        }
+        assert_eq!(body, large);
+        assert!(done);
+        assert_eq!(thinking, large);
+    };
+    tokio::join!(send, receive);
 }
 
-#[test]
-fn deep_preview_reports_service_and_skill_outcomes_without_payloads() {
+#[tokio::test]
+async fn deep_preview_reports_service_and_skill_outcomes_without_payloads() {
     let (mut preview, mut publisher) = channel();
     for (name, success) in [("image_generate", false), ("skill_synthetic_guidance_read_file", true)] {
         let event = AIMessage {
@@ -107,7 +121,12 @@ fn deep_preview_reports_service_and_skill_outcomes_without_payloads() {
         };
         let mut reference = None;
         for complete in [false, true] {
-            preview.observe(&AIMessage { stream_complete: Some(complete), ..event.clone() });
+            preview
+                .observe(&AIMessage {
+                    stream_complete: Some(complete),
+                    ..event.clone()
+                })
+                .await;
             let (kind, body) = publisher.0.try_recv().unwrap().event.payload();
             assert_eq!(kind, "activity");
             assert_eq!(body["tool_name"], name);

@@ -94,7 +94,7 @@ pub(super) async fn wake(
             continue;
         };
         let agent = old.held.context.agent;
-        match check_capacity(&mut tx, work, agent, old.held.context.owner, Some(1)).await {
+        match capacity(&mut tx, work, agent, old.held.context.owner).await {
             Err(LaunchError::Conflict) => {
                 sqlx::query("UPDATE public.work SET next_attempt_at=clock_timestamp()+interval '2 seconds' WHERE id=$1").bind(work).execute(&mut *tx).await?;
                 tx.commit().await?;
@@ -182,7 +182,6 @@ pub(super) async fn wake(
         if !restored
             || !old.valid
             || old.context.is_empty()
-            || current.held.prompt.len() > 1_000_000
             || authorized(&mut tx, work, &current, Some(key))
                 .await?
                 .is_none()

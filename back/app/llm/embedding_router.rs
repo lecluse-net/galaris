@@ -1,6 +1,6 @@
 //! Standalone named-profile embeddings and their physical call journal.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::{
     Json, Router,
@@ -31,7 +31,6 @@ use super::{
     worker::account_physical,
 };
 
-const EMBEDDING_DEADLINE: Duration = Duration::from_secs(120);
 
 #[cfg(test)]
 mod tests;
@@ -143,7 +142,6 @@ async fn execute_embedding<T: Send + 'static>(
 ) -> Result<(Uuid, T), ApiError> {
     let retrieval = selector.is_none();
     let mut pending = None;
-    let deadline = tokio::time::Instant::now() + EMBEDDING_DEADLINE;
     let (transaction, selector, model) = loop {
         let mut transaction = state.pool.begin().await?;
         actor
@@ -173,7 +171,7 @@ async fn execute_embedding<T: Send + 'static>(
             error,
             AdmissionError::ProviderCapacity | AdmissionError::BudgetBusy
         ) && let Some(waiting) = &pending
-            && waiting.wait_for_turn(&state.shutdown, deadline, || async {
+            && waiting.wait_for_turn(&state.shutdown, || async {
                 let mut check = state.pool.begin().await?;
                 actor.lock_grant(&mut check, headers, &["LLM_API_ACCESS"]).await?;
                 check.rollback().await?;
@@ -335,8 +333,7 @@ impl Accepted {
                 biased;
                 _ = cancelled.cancelled() => Err(InferenceError::Cancelled),
                 _ = shutdown.cancelled() => Err(InferenceError::Cancelled),
-                output = tokio::time::timeout(EMBEDDING_DEADLINE, model.driver.run(batch)) =>
-                    output.unwrap_or(Err(InferenceError::Deadline)),
+                output = model.driver.run(batch) => output,
             };
             let response = output.and_then(|output| {
                 result.usage = output.usage;

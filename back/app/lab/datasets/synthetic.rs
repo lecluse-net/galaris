@@ -23,7 +23,6 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
 use uuid::Uuid;
 
 mod content;
@@ -71,13 +70,12 @@ impl Request {
         self.instructions = self.instructions.trim().to_owned();
         if !create::valid_name(&self.name, 300)
             || self.instructions.contains('\0')
-            || self.instructions.chars().count() > 6000
-            || !(1..=20).contains(&self.count)
+            || self.count < 1
             || !matches!(self.language.as_str(), "fr" | "en" | "zh")
             || self.llm_id.is_some_and(|id| id <= 0)
             || self.source_revision.is_some_and(|rev| rev <= 0)
             || self.source_dataset_id.is_some() != self.source_revision.is_some()
-            || !(1..=8).contains(&self.categories.len())
+            || self.categories.is_empty()
             || self.categories.iter().any(|cat| {
                 !matches!(
                     cat.as_str(),
@@ -112,20 +110,6 @@ fn duplicate(headers: &HeaderMap) -> ApiError {
                 "A dataset with this name already exists in this lab; choose another name",
                 "Un jeu de ce nom existe déjà dans ce laboratoire ; choisissez un autre nom",
                 "此实验室中已有同名数据集，请选择其他名称",
-            ],
-        ),
-    )
-}
-
-fn timeout(headers: &HeaderMap) -> ApiError {
-    ApiError::new(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        localized(
-            headers,
-            [
-                "Generation exceeded three minutes; request fewer cases or choose another model",
-                "La génération a dépassé trois minutes ; réduisez le nombre de cas ou choisissez un autre modèle",
-                "生成时间超过三分钟，请减少用例数量或选择其他模型",
             ],
         ),
     )
@@ -240,22 +224,18 @@ async fn generate(
     tx.commit().await?;
 
     let canonical = json!(&request);
-    let (drafts, cost) = tokio::time::timeout(
-        Duration::from_secs(180),
-        worker::generate(
-            &state,
-            &actor,
-            &mechanism,
-            &generation.model,
-            request.source_dataset_id.zip(request.source_revision),
-            contract::SYSTEM,
-            &generation.prompt,
-            contract::schema(),
-            |output| content::validate(&mechanism, &canonical, output, generation.fixed.as_ref()),
-        ),
+    let (drafts, cost) = worker::generate(
+        &state,
+        &actor,
+        &mechanism,
+        &generation.model,
+        request.source_dataset_id.zip(request.source_revision),
+        contract::SYSTEM,
+        &generation.prompt,
+        contract::schema(),
+        |output| content::validate(&mechanism, &canonical, output, generation.fixed.as_ref()),
     )
-    .await
-    .map_err(|_| timeout(&headers))??;
+    .await?;
 
     // Model calls can outlive a role assignment or a source revision.
     let mut tx = access(&state, &actor, &headers, &mechanism, true).await?;
@@ -311,22 +291,18 @@ pub(in crate::app::lab) async fn operation(
     tx.commit().await?;
     let canonical = json!(&request);
     let source = request.source_dataset_id.zip(request.source_revision);
-    let (drafts, cost) = tokio::time::timeout(
-        Duration::from_secs(180),
-        structured_operation(
-            state,
-            op,
-            mechanism,
-            Subject::Synthetic { source },
-            &op.input["reasoning_effort"],
-            contract::SYSTEM,
-            &generation.prompt,
-            contract::schema(),
-            |output| content::validate(mechanism, &canonical, output, generation.fixed.as_ref()),
-        ),
+    let (drafts, cost) = structured_operation(
+        state,
+        op,
+        mechanism,
+        Subject::Synthetic { source },
+        &op.input["reasoning_effort"],
+        contract::SYSTEM,
+        &generation.prompt,
+        contract::schema(),
+        |output| content::validate(mechanism, &canonical, output, generation.fixed.as_ref()),
     )
-    .await
-    .map_err(|_| timeout(&headers))??;
+    .await?;
     Ok(Prepared {
         request,
         generation,

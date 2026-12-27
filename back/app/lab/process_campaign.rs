@@ -61,7 +61,7 @@ pub(super) async fn editor_tests(
     let Query(params) = query.map_err(|_| invalid())?;
     let page = params.page.unwrap_or(1);
     let limit = params.page_size.unwrap_or(50);
-    if page < 1 || !(1..=500).contains(&limit) {
+    if page < 1 || limit < 1 {
         return Err(invalid());
     }
     let offset = (page - 1).checked_mul(limit).ok_or_else(invalid)?;
@@ -295,7 +295,7 @@ pub(super) async fn read(
     let Query(params) = query.map_err(|_| invalid())?;
     let page = params.page.unwrap_or(1);
     let limit = params.page_size.unwrap_or(50);
-    if page < 1 || !(1..=500).contains(&limit) {
+    if page < 1 || limit < 1 {
         return Err(invalid());
     }
     let offset = (page - 1).checked_mul(limit).ok_or_else(invalid)?;

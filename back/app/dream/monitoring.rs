@@ -2,7 +2,7 @@
 //! Rust owns authorization, receipt aggregation and the HTTP representation.
 use axum::{Json, extract::State, http::StatusCode};
 use serde_json::Value;
-use tokio::time::{Duration, Instant, sleep_until};
+use tokio::time::Duration;
 
 use super::receipts::monitoring;
 use crate::app::signals;
@@ -12,8 +12,14 @@ use crate::core::{
     websocket,
 };
 
-const OBSERVATION: &str = "SELECT runtime FROM public.dream_monitoring
-    WHERE id=1 AND published_at >= clock_timestamp() - interval '15 seconds'";
+// Use the publisher's existing takeover condition to flag stale status.
+// Its last measurements remain available, with their actual timestamp.
+const OBSERVATION: &str = "SELECT runtime || jsonb_build_object('published_at',published_at)
+    || CASE WHEN published_at < clock_timestamp() - interval '10 seconds'
+                 AND runtime->>'worker_running' IS DISTINCT FROM 'false'
+            THEN jsonb_build_object('status','unavailable','last_published_status',runtime->>'status')
+            ELSE '{}'::jsonb END
+    FROM public.dream_monitoring WHERE id=1";
 
 fn unavailable() -> ApiError {
     ApiError::new(
@@ -50,7 +56,7 @@ impl Projection {
                 .await?
                 .ok_or_else(unavailable)?,
             Self::Overview => {
-                let (payload, requested) = Self::counts(&mut tx, 3).await?;
+                let (payload, requested) = Self::counts(&mut tx, false).await?;
                 if let Some(payload) = payload {
                     payload
                 } else {
@@ -58,7 +64,10 @@ impl Projection {
                     wait_for_counts(state, requested).await?;
                     // Read the role and both grants again after the wait.
                     tx = monitoring(state, actor).await?;
-                    Self::counts(&mut tx, 5).await?.0.ok_or_else(unavailable)?
+                    Self::counts(&mut tx, true)
+                        .await?
+                        .0
+                        .ok_or_else(unavailable)?
                 }
             }
         };
@@ -68,10 +77,10 @@ impl Projection {
 
     async fn counts(
         db: &mut sqlx::PgConnection,
-        max_age_seconds: i32,
+        include_previous: bool,
     ) -> Result<(Option<Value>, bool), ApiError> {
         sqlx::query_as(include_str!("overview.sql"))
-            .bind(max_age_seconds)
+            .bind(include_previous)
             .fetch_optional(db)
             .await?
             .ok_or_else(unavailable)
@@ -105,19 +114,18 @@ async fn wait_for_counts(state: &AppState, requested: bool) -> Result<(), ApiErr
         }
     }
 
-    // Treat notifications as hints. Keep the durable row authoritative,
-    // with a bounded fallback when another writer misses a notification.
-    let deadline = Instant::now() + Duration::from_secs(24);
+    // A slow scan may finish while its publisher is still active. If
+    // ownership lapses, the last published counts are still useful.
     loop {
         ready.after(Duration::from_secs(2));
         tokio::select! {
             _ = state.shutdown.cancelled() => return Err(unavailable()),
-            _ = sleep_until(deadline) => return Err(unavailable()),
             _ = ready.tick() => {}
         }
         let pending: bool = sqlx::query_scalar(
-            "SELECT pending_requested FROM public.dream_monitoring
-             WHERE id=1 AND published_at >= clock_timestamp() - interval '15 seconds'",
+            "SELECT pending_requested AND runtime->>'worker_running' IS DISTINCT FROM 'false'
+                   AND published_at >= clock_timestamp() - interval '10 seconds'
+             FROM public.dream_monitoring WHERE id=1",
         )
         .fetch_optional(&state.pool)
         .await?

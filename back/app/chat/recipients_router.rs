@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 use super::{
     history_router::{RoomReadError, retry_room_read},
-    message_router::language_code,
 };
 use crate::{
     app::{
@@ -93,12 +92,11 @@ async fn recipients(
 ) -> Result<Json<RecipientCatalog>, ApiError> {
     let mut db = authorize_snapshot(&state, &actor, &headers, &[ACCESS]).await?;
     let Query(query) = query.map_err(|_| invalid(&headers))?;
-    if query.search.chars().count() > 200
-        || query.search.contains('\0')
+    if query.search.contains('\0')
         || query.page <= 0
         || query
             .page_size
-            .is_some_and(|size| !(1..=500).contains(&size))
+            .is_some_and(|size| size < 1)
     {
         return Err(invalid(&headers));
     }
@@ -234,9 +232,9 @@ async fn command_list(
     {
         let deep_enabled = deep_text_admission::mode_enabled(&mut db, room).await?;
         let encryption = state.encryption.as_deref();
-        if !deep_enabled
-            && let Some(language) = authorize::lock_grant_language(&mut db, actor, &[SEND]).await?
-            && language.as_deref().and_then(language_code) != Some("zh")
+        if authorize::lock_grant_language(&mut db, actor, &[SEND])
+            .await?
+            .is_some()
             && work_admission::ready(&mut db, &target, encryption)
                 .await
                 .map_err(command_error)?

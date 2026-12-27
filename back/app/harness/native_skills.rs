@@ -9,9 +9,6 @@ use crate::app::{
 };
 
 const GUIDE: &str = "galaris-knowledge";
-// Match the Python threshold for an inline guide. Longer/deferred skill
-// resources need their own read tools and are not injected by this slice.
-const MAX_INLINE_GUIDE_CHARS: usize = 12_000;
 
 pub(crate) fn applies(request: &InferenceRequest) -> bool {
     matches!(
@@ -39,9 +36,5 @@ pub(crate) async fn project(
         .map_err(|_| InferenceError::Storage)?;
     let Some(guide) = guide else { return Ok(None) };
     let guide = guide.trim_end();
-    if guide.chars().count() > MAX_INLINE_GUIDE_CHARS {
-        tracing::warn!("The eager product guide exceeds the inline instruction limit");
-        return Ok(None);
-    }
     Ok(Some(format!("{system_prompt}\n\n{guide}")))
 }

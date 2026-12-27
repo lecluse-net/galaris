@@ -81,8 +81,7 @@ async fn list(
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Page>, ApiError> {
     let (mut db, scope) = authorize_reader(&state, &actor, &headers).await?;
-    if !(1..=500).contains(&query.limit)
-        || query.q.chars().count() > 500
+    if query.limit < 1
         || query
             .status
             .as_ref()

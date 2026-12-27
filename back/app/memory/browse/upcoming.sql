@@ -22,7 +22,7 @@ SELECT p.id,p.temporal,
        left(p.search_text,801) AS excerpt,
        ARRAY(SELECT s.source_ref::text FROM public.memory_sources s WHERE s.item_id=p.id ORDER BY s.created_at,s.id) AS refs,
        ARRAY(SELECT jsonb_build_object('uri','memory://'||a.id::text,'revision',a.item->'revision',
-          'recorded_at',a.item->'created_at','source_refs',ARRAY(SELECT s.source_ref FROM public.memory_sources s WHERE s.item_id=a.id ORDER BY s.created_at,s.id LIMIT 3),
+          'recorded_at',a.item->'created_at','source_refs',ARRAY(SELECT s.source_ref FROM public.memory_sources s WHERE s.item_id=a.id ORDER BY s.created_at,s.id),
           'excerpt',left(a.search_text,400))
           FROM (
               -- Opposite links describe one conflict. Keep its earliest edge for ordering.
@@ -34,7 +34,7 @@ SELECT p.id,p.temporal,
               ORDER BY counterpart,edge.id
           ) l JOIN admitted a ON a.id=l.counterpart
           WHERE a.item->>'node_kind'='memory'
-          ORDER BY l.id LIMIT 3) AS conflicts
+          ORDER BY l.id) AS conflicts
 FROM admitted p
 WHERE jsonb_typeof(p.temporal)='object'
   AND (p.temporal->>'year' IS NULL OR (p.temporal->>'year')::int BETWEEN $3 AND $4)

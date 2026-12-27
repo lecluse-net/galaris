@@ -19,7 +19,6 @@ pub(crate) mod receipts;
 pub(crate) const NAME: &str = native_capabilities::TEAM_LIST.name;
 pub(crate) const WIRE_NAME: &str = "mcp__galaris__team_list";
 pub(crate) const DESCRIPTION: &str = native_capabilities::TEAM_LIST.description;
-const MAX_PAGE_CHARS: usize = 4_000;
 pub(crate) const TEAM_NOT_FOUND_MESSAGE: &str =
     "Team not found; refresh team_list and select a current team ID";
 
@@ -192,9 +191,9 @@ pub(crate) fn input_schema() -> Value {
     json!({
         "type": "object", "additionalProperties": false,
         "properties": {
-            "search": {"type": "string", "maxLength": 200, "default": ""},
+            "search": {"type": "string", "default": ""},
             "offset": {"type": "integer", "minimum": 0, "default": 0},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
+            "limit": {"type": "integer", "minimum": 1, "default": 50},
         }
     })
 }
@@ -219,7 +218,7 @@ impl Default for TeamList {
 
 impl TeamList {
     pub(crate) fn validate(&self) -> Result<(), InferenceError> {
-        if self.search.chars().count() > 200 || self.offset < 0 || !(1..=500).contains(&self.limit)
+        if self.offset < 0 || self.limit < 1
         {
             return Err(InferenceError::InvalidRequest("Invalid team_list page."));
         }
@@ -478,7 +477,7 @@ impl Binding {
     ) -> Result<String, InferenceError> {
         arguments.validate()?;
         let rows = sqlx::query_as::<_, TeamRow>(
-            "SELECT team.id, left(team.name, 700) AS name, left(team.description, 1000) AS description,
+            "SELECT team.id, team.name, team.description,
                 (SELECT count(*) FROM public.team_users member
                  JOIN public.users account ON account.id = member.user_id AND account.is_active
                  WHERE member.team_id = team.id) AS human_count,
@@ -491,7 +490,7 @@ impl Binding {
         )
         .bind(arguments.search.trim().to_lowercase())
         .bind(arguments.offset)
-        .bind(arguments.limit + 1)
+        .bind(arguments.limit.saturating_add(1))
         .fetch_all(&mut **db)
         .await
         .map_err(|_| InferenceError::Storage)?;
@@ -499,57 +498,45 @@ impl Binding {
     }
 }
 
-fn preview(value: &str, limit: usize) -> String {
+fn preview(value: &str) -> String {
+    let Some(value) = crate::core::editorial::redact_secrets(value) else {
+        return "[redacted]".to_owned();
+    };
     let value = value.replace("\r\n", "\n");
-    let value = value
+    value
         .split_terminator([
             '\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}',
             '\u{2029}',
         ])
         .collect::<Vec<_>>()
-        .join(" ");
-    if value.chars().count() <= limit {
-        return value;
-    }
-    let prefix: String = value.chars().take(limit - 3).collect();
-    format!("{}...", prefix.trim_end())
+        .join(" ")
 }
 
 fn page(rows: Vec<TeamRow>, offset: i64, limit: i64) -> Result<String, InferenceError> {
     let total = rows.len();
-    let mut page = Page {
-        items: Vec::new(),
-        count: 0,
-        offset,
-        limit,
-        has_more: false,
-        next_offset: None,
-    };
-    let serialize = |page: &mut Page| {
-        page.count = page.items.len();
-        page.has_more = total > page.count;
-        page.next_offset = page
-            .has_more
-            .then(|| offset.saturating_add(page.count as i64));
-        serde_json::to_string(page).map_err(|_| InferenceError::Storage)
-    };
-    let mut result = serialize(&mut page)?;
-    for row in rows.into_iter().take(limit as usize) {
-        page.items.push(TeamEntry {
+    let items = rows
+        .into_iter()
+        .take(limit as usize)
+        .map(|row| TeamEntry {
             id: row.id,
             agent_id: None,
-            name: preview(&row.name, 200),
-            description: preview(&row.description, 300),
+            name: preview(&row.name),
+            description: preview(&row.description),
             human_count: row.human_count,
             agent_count: row.agent_count,
-        });
-        let candidate = serialize(&mut page)?;
-        if candidate.chars().count() > MAX_PAGE_CHARS {
-            break;
-        }
-        result = candidate;
-    }
-    Ok(result)
+        })
+        .collect::<Vec<_>>();
+    let count = items.len();
+    let has_more = total > count;
+    serde_json::to_string(&Page {
+        items,
+        count,
+        offset,
+        limit,
+        has_more,
+        next_offset: has_more.then(|| offset.saturating_add(count as i64)),
+    })
+    .map_err(|_| InferenceError::Storage)
 }
 
 #[cfg(test)]
@@ -640,6 +627,13 @@ mod tests {
             service_id: service,
             connection_id: connection,
         };
+        let name = format!("{}-{id}", "é".repeat(701));
+        let description = "文".repeat(1_001);
+        sqlx::query("INSERT INTO public.agent_groups(name, description) VALUES($1,$2)")
+            .bind(&name)
+            .bind(format!("{description} token=synthetic-secret end"))
+            .execute(&mut *fixture)
+            .await?;
         for (global, local, expected_mode, expected_source) in [
             (
                 State::Default,
@@ -698,13 +692,24 @@ mod tests {
                 lock_policy(&mut fixture, agent).await?,
                 (scope, expected_mode, expected_source)
             );
+            if expected_mode == PolicyMode::Enabled {
+                let binding = authorize(&mut fixture, agent).await?;
+                let arguments = TeamList { search: id.clone(), ..Default::default() };
+                let response = binding.list(&mut fixture, arguments).await?;
+                let page: Value = serde_json::from_str(&response)?;
+                assert_eq!(page["items"][0]["name"], name);
+                assert_eq!(page["items"][0]["description"], format!("{description} token=[redacted] end"));
+                assert!(!response.contains("synthetic-secret"));
+            } else {
+                assert_eq!(authorize(&mut fixture, agent).await, Err(InferenceError::Forbidden));
+            }
         }
         fixture.rollback().await?;
         Ok(())
     }
 
     #[test]
-    fn team_list_pages_preserve_the_python_contract_and_unicode_bound() {
+    fn team_list_pages_preserve_the_requested_count_and_all_unicode_text() {
         let rows = (1..=20)
             .map(|id| TeamRow {
                 id,
@@ -715,16 +720,17 @@ mod tests {
             })
             .collect();
         let response = page(rows, 5, 15).unwrap();
-        assert!(response.chars().count() <= 4000);
+        assert!(response.chars().count() > 4000);
         let value: Value = serde_json::from_str(&response).unwrap();
-        assert!(value["has_more"] == true);
+        assert_eq!(value["count"], 15);
+        assert_eq!(value["has_more"], true);
         assert_eq!(value["next_offset"], value["count"].as_i64().unwrap() + 5);
         assert_eq!(value["items"][0]["name"], "Équipe 1 bleue");
         assert!(value["items"][0]["agent_id"].is_null());
         assert_eq!(value["items"][0]["human_count"], 2);
         assert_eq!(
             value["items"][0]["description"].as_str().unwrap(),
-            format!("{}...", "é".repeat(297))
+            "é".repeat(301)
         );
     }
 }

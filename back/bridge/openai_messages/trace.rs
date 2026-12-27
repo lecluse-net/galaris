@@ -6,6 +6,7 @@ use crate::app::harness::contracts::{MessageType, StreamMode};
 #[derive(Default)]
 pub(super) struct Trace {
     pub messages: Vec<AIMessage>,
+    pub length_limited: bool,
     pub native_session: Option<String>,
     pub terminal: Option<Value>,
     bytes: u64,

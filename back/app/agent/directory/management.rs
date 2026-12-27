@@ -219,7 +219,7 @@ impl Permit {
             skip,
             limit,
         } = serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
-        if skip < 0 || !(1..=500).contains(&limit) {
+        if skip < 0 || limit < 1 {
             return Err(INVALID);
         }
         if memberships {
@@ -314,10 +314,7 @@ impl Permit {
             AgentReference::ResetHarness => DriverChoice::Embedded(
                 match args.get("driver_code") {
                     None => "internal",
-                    Some(value) => value
-                        .as_str()
-                        .filter(|s| matches!(*s, "internal" | "claude_embedded"))
-                        .ok_or(INVALID)?,
+                    Some(value) => value.as_str().ok_or(INVALID)?,
                 }
                 .to_owned(),
             ),
@@ -378,7 +375,7 @@ pub(crate) fn schema(query: AgentReference) -> Value {
     }
     if query == AgentReference::ResetHarness {
         return json!({"type":"object","additionalProperties":false,"required":["agent_id"],
-                "properties":{"agent_id":{"type":"integer"},"driver_code":{"type":"string","enum":["internal"],"default":"internal"}}});
+                "properties":{"agent_id":{"type":"integer"},"driver_code":{"type":"string","description":"internal or claude_embedded","default":"internal"}}});
     }
     if matches!(query, AgentReference::Harness | AgentReference::Blockers) {
         return json!({"type":"object","additionalProperties":false,"required":["agent_id"],
@@ -386,7 +383,7 @@ pub(crate) fn schema(query: AgentReference) -> Value {
     }
     let mut schema = json!({"type":"object","additionalProperties":false,"properties":{
         "skip":{"type":"integer","minimum":0,"default":0},
-        "limit":{"type":"integer","minimum":1,"maximum":500,"default":50}
+        "limit":{"type":"integer","minimum":1,"default":50}
     }});
     if query == AgentReference::Options {
         schema["properties"]["category"] =

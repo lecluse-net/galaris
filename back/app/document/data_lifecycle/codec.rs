@@ -1,121 +1,175 @@
-use std::{collections::BTreeSet, fmt};
+use std::collections::BTreeMap;
 
-use serde::{
-    Deserialize, Deserializer,
-    de::{self, MapAccess, SeqAccess, Visitor},
-};
 use serde_json::value::RawValue;
 
 const INVALID: &str = "Dataset requires valid UTF-8 JSON";
-const COMPLEX: &str = "Dataset exceeds the depth or item limit";
-const FINITE: &str = "Dataset JSON requires finite numbers";
 const DUPLICATE: &str = "Dataset JSON contains duplicate object keys";
-const INTEGER_LIMIT: &str = "Exceeds the limit (4300 digits) for integer string conversion";
-const MAX_ITEMS: usize = 20_000;
 
-pub(super) struct Object<'a>(pub(super) Vec<(String, &'a RawValue)>);
+// Offsets refer to fields in the output, in encounter order. Sorting the
+// offsets instead of JSON values keeps long arrays flat in memory.
+#[derive(Default)]
+struct Object {
+    keys: BTreeMap<String, usize>,
+    starts: Vec<usize>,
+}
 
-impl<'de> Deserialize<'de> for Object<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ObjectVisitor;
-        impl<'de> Visitor<'de> for ObjectVisitor {
-            type Value = Object<'de>;
-
-            fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-                out.write_str("a JSON object without duplicate keys")
-            }
-
-            fn visit_map<M: MapAccess<'de>>(self, mut values: M) -> Result<Self::Value, M::Error> {
-                let mut result = Vec::new();
-                let mut keys = BTreeSet::new();
-                while let Some((key, value)) = values.next_entry::<String, &RawValue>()? {
-                    if !keys.insert(key.clone()) {
-                        return Err(de::Error::custom(DUPLICATE));
-                    }
-                    result.push((key, value));
-                    if result.len() > MAX_ITEMS {
-                        return Err(de::Error::custom(COMPLEX));
-                    }
-                }
-                Ok(Object(result))
-            }
+impl Object {
+    fn insert(&mut self, key: String, start: usize) -> Result<(), &'static str> {
+        if self.keys.insert(key, self.starts.len()).is_some() {
+            return Err(DUPLICATE);
         }
-
-        deserializer.deserialize_map(ObjectVisitor)
+        self.starts.push(start);
+        Ok(())
     }
+
+    fn sort(mut self, output: &mut String) {
+        if self.keys.values().copied().is_sorted() {
+            return;
+        }
+        let start = self.starts[0];
+        self.starts.push(output.len() + 1);
+        let mut sorted = String::with_capacity(output.len() - start);
+        for index in self.keys.into_values() {
+            if !sorted.is_empty() {
+                sorted.push(',');
+            }
+            sorted.push_str(&output[self.starts[index]..self.starts[index + 1] - 1]);
+        }
+        output.truncate(start);
+        output.push_str(&sorted);
+    }
+}
+
+pub(in crate::app::document) fn canonical(source: &str) -> Result<String, &'static str> {
+    render(source, true)
 }
 
 pub(super) fn validate(source: &str) -> Result<(), &'static str> {
-    let node: &RawValue = serde_json::from_str(source).map_err(|_| INVALID)?;
-    let mut count = 0;
-    visit(node, 0, &mut count)
+    render(source, false).map(drop)
 }
 
-// Traverse one element at a time. A large array of small values must not
-// allocate a vector of every single item before enforcing the shared limit.
-struct Array<'a> {
-    depth: usize,
-    count: &'a mut usize,
-}
-
-impl<'de> Visitor<'de> for Array<'_> {
-    type Value = ();
-
-    fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str("a JSON array")
-    }
-
-    fn visit_seq<S: SeqAccess<'de>>(self, mut values: S) -> Result<(), S::Error> {
-        while let Some(value) = values.next_element::<&RawValue>()? {
-            visit(value, self.depth + 1, self.count).map_err(de::Error::custom)?;
-        }
-        Ok(())
-    }
-}
-
-fn validation_error(error: serde_json::Error) -> &'static str {
-    let detail = error.to_string();
-    [DUPLICATE, COMPLEX, FINITE, INTEGER_LIMIT]
-        .into_iter()
-        .find(|message| detail.starts_with(*message))
-        .unwrap_or(INVALID)
-}
-
-fn visit(node: &RawValue, depth: usize, count: &mut usize) -> Result<(), &'static str> {
-    *count += 1;
-    if depth > 32 || *count > MAX_ITEMS {
-        return Err(COMPLEX);
-    }
-    let raw = node.get();
-    match raw.as_bytes().first() {
-        Some(b'{') => {
-            let Object(children) = serde_json::from_str::<Object<'_>>(raw).map_err(validation_error)?;
-            for (_, value) in children {
-                visit(value, depth + 1, count)?;
+// RawValue validates the whole grammar iteratively. Walk its scalar tokens
+// without recursing or converting user objects to serde's private markers.
+fn render(source: &str, sort_keys: bool) -> Result<String, &'static str> {
+    let raw: &RawValue = serde_json::from_str(source).map_err(|_| INVALID)?;
+    let mut input = raw.get();
+    let mut output = String::new();
+    let mut objects = Vec::<Object>::new();
+    while let Some(&next) = input.as_bytes().first() {
+        match next {
+            b'"' => {
+                let mut stream = serde_json::Deserializer::from_str(input).into_iter::<String>();
+                let value = stream.next().ok_or(INVALID)?.map_err(|_| INVALID)?;
+                input = input[stream.byte_offset()..].trim_ascii_start();
+                let start = output.len();
+                output.push_str(&serde_json::to_string(&value).map_err(|_| INVALID)?);
+                if input.starts_with(':') {
+                    objects.last_mut().ok_or(INVALID)?.insert(value, start)?;
+                }
+            }
+            b'{' | b'}' | b'[' | b']' | b':' | b',' => {
+                if next == b'{' {
+                    objects.push(Object::default());
+                } else if next == b'}' {
+                    let fields = objects.pop().ok_or(INVALID)?;
+                    if sort_keys {
+                        fields.sort(&mut output);
+                    }
+                }
+                output.push(char::from(next));
+                input = &input[1..];
+            }
+            _ => {
+                let end = input.find([',', '}', ']']).unwrap_or(input.len());
+                let scalar = input[..end].trim_ascii_end();
+                write_scalar(scalar, &mut output);
+                input = &input[end..];
             }
         }
-        Some(b'[') => {
-            serde_json::Deserializer::from_str(raw)
-                .deserialize_seq(Array { depth, count })
-                .map_err(validation_error)?;
-        }
-        Some(b'"') => {
-            // Validate Unicode escapes rather than only skipping the lexical string.
-            serde_json::from_str::<String>(raw).map_err(|_| INVALID)?;
-        }
-        Some(b'-' | b'0'..=b'9') if raw.contains(['.', 'e', 'E']) => {
-            if !raw.parse::<f64>().is_ok_and(f64::is_finite) {
-                return Err(FINITE);
-            }
-        }
-        // CPython's JSON decoder calls int() for integer tokens. The minus
-        // sign does not count towards its default decimal digit limit.
-        Some(b'-' | b'0'..=b'9') if raw.trim_start_matches('-').len() > 4300 => {
-            return Err(INTEGER_LIMIT);
-        }
-        _ => {}
+        input = input.trim_ascii_start();
     }
-    Ok(())
+    Ok(output)
+}
+
+fn write_scalar(raw: &str, output: &mut String) {
+    // Match historical summary formatting where representable. JSON numbers
+    // outside f64's range are still valid decimal tokens in PostgreSQL TEXT.
+    if raw.contains(['.', 'e', 'E'])
+        && let Ok(value) = raw.parse::<f64>()
+        && value.is_finite()
+        && (value != 0.0
+            || !raw
+                .split(['e', 'E'])
+                .next()
+                .unwrap_or("")
+                .bytes()
+                .any(|b| matches!(b, b'1'..=b'9')))
+    {
+        let display = format!("{value:?}");
+        if let Some((mantissa, exponent)) = display.split_once('e')
+            && let Ok(exponent) = exponent.parse::<i32>()
+        {
+            output.push_str(&format!("{mantissa}e{exponent:+03}"));
+        } else {
+            output.push_str(&display);
+        }
+    } else {
+        output.push_str(if raw == "-0" { "0" } else { raw });
+    }
+}
+
+// Apps preserve key order and use two spaces for indentation. If whitespace
+// alone would exceed the configured resource quota, store compact JSON.
+pub(super) fn application(source: &str, quota: usize) -> Result<String, &'static str> {
+    let compact = render(source, false)?;
+    let mut input = compact.as_str();
+    let mut output = String::new();
+    let mut depth = 0usize;
+    let mut previous = None;
+    while let Some(&next) = input.as_bytes().first() {
+        let closing = matches!(next, b']' | b'}');
+        if closing {
+            depth -= 1;
+        }
+        let opening = matches!(previous, Some(b'[' | b'{'));
+        if previous == Some(b',') || closing != opening {
+            let spaces = depth.saturating_mul(2);
+            if output
+                .len()
+                .saturating_add(spaces)
+                .saturating_add(input.len())
+                >= quota
+            {
+                return Ok(compact);
+            }
+            output.push('\n');
+            output.extend(std::iter::repeat_n(' ', spaces));
+        }
+        let end = match next {
+            b'"' => {
+                let mut stream = serde_json::Deserializer::from_str(input).into_iter::<&RawValue>();
+                stream.next().ok_or(INVALID)?.map_err(|_| INVALID)?;
+                stream.byte_offset()
+            }
+            b'[' | b'{' => {
+                depth += 1;
+                1
+            }
+            b'}' | b']' | b',' | b':' => 1,
+            _ => input.find([',', '}', ']']).unwrap_or(input.len()),
+        };
+        output.push_str(&input[..end]);
+        if next == b':' {
+            output.push(' ');
+        }
+        input = &input[end..];
+        previous = Some(next);
+    }
+    Ok(if output.len() <= quota {
+        output
+    } else {
+        compact
+    })
 }
 
 #[cfg(test)]
@@ -134,21 +188,45 @@ mod tests {
             assert_eq!(validate(value), Ok(()), "{value}");
         }
         assert_eq!(validate(r#"{"a":1,"\u0061":null}"#), Err(DUPLICATE));
-        assert_eq!(validate("1e350"), Err(FINITE));
+        assert_eq!(canonical("1e350"), Ok("1e350".into()));
+        assert_eq!(canonical("1e-900"), Ok("1e-900".into()));
         for sign in ["", "-"] {
             let large = format!("{sign}{}", "8".repeat(4300));
             assert_eq!(validate(&format!("[{large}]")), Ok(()));
-            assert_eq!(validate(&format!("[{large}8]")), Err(INTEGER_LIMIT));
+            assert_eq!(validate(&format!("[{large}8]")), Ok(()));
         }
         assert_eq!(validate(&format!("[{}0]", "0,".repeat(19_998))), Ok(()));
         assert!(validate("Infinity").is_err());
         assert_eq!(
             validate(&format!("{}0{}", "[".repeat(33), "]".repeat(33))),
-            Err(COMPLEX)
+            Ok(())
         );
         assert_eq!(
             validate(&format!("[{}0]", "0,".repeat(19_999))),
-            Err(COMPLEX)
+            Ok(())
         );
+        assert!(validate(r#"{"a":"\uD800"}"#).is_err());
+        assert!(validate("[0,1").is_err());
+        assert!(validate("NaN").is_err());
+        let nested = format!("{}0{}", "[".repeat(5000), "]".repeat(5000));
+        assert_eq!(canonical(&nested).unwrap(), nested);
+        assert_eq!(application(&nested, nested.len()).unwrap(), nested);
+    }
+
+    #[test]
+    fn application_keeps_order_and_canonical_summary_sorts_decoded_keys() {
+        let input = r#"{"z":[{},[],{"b,}":"\\\"","a":3}],"a":-0}"#;
+        assert_eq!(
+            canonical(input).unwrap(),
+            r#"{"a":0,"z":[{},[],{"a":3,"b,}":"\\\""}]}"#
+        );
+        assert_eq!(
+            application(input, usize::MAX).unwrap(),
+            "{\n  \"z\": [\n    {},\n    [],\n    {\n      \"b,}\": \"\\\\\\\"\",\n      \"a\": 3\n    }\n  ],\n  \"a\": 0\n}"
+        );
+        let large = format!("{{\"text\":\"{}\"}}", "x".repeat(2_000_001));
+        let out = application(&large, usize::MAX).unwrap();
+        assert_eq!(out.len(), large.len() + 5);
+        assert_eq!(canonical(&out).unwrap(), large);
     }
 }

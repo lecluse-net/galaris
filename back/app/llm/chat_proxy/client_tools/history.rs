@@ -63,7 +63,7 @@ pub(super) fn parse(messages: &[Value]) -> Result<Vec<Arc<Message>>, InferenceEr
             Entry::Assistant {
                 content,
                 tool_calls: Some(calls),
-            } if (1..=128).contains(&calls.len()) => {
+            } if !calls.is_empty() => {
                 let mut answers = HashMap::new();
                 for _ in 0..calls.len() {
                     let Some(Ok(Entry::Tool {
@@ -116,12 +116,6 @@ pub(super) fn parse(messages: &[Value]) -> Result<Vec<Arc<Message>>, InferenceEr
             }
             _ => return Err(invalid()),
         }
-    }
-    if !matches!(
-        history.last().map(AsRef::as_ref),
-        Some(Message::User { .. })
-    ) {
-        return Err(invalid());
     }
     Ok(history)
 }

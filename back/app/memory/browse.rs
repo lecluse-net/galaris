@@ -822,7 +822,7 @@ pub(super) async fn recall(
 
 pub(super) struct RecallOptions<'a> {
     pub(super) semantic: Option<&'a str>,
-    pub(super) candidates: u16,
+    pub(super) candidates: i64,
     pub(super) kind: RecallKind,
 }
 

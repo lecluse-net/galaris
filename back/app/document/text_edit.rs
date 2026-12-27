@@ -147,7 +147,7 @@ pub(super) async fn prepare(
         let source = payload.into_source("Text")?;
         Some(
             tokio::task::spawn_blocking(move || {
-                prepare_content(source, quota, profile, goal_managed)
+                prepare_content(source, quota, profile)
             })
             .await
             .map_err(|_| ApiError::internal())??,
@@ -168,7 +168,7 @@ pub(super) async fn prepare_creation(
     source: String,
 ) -> Result<(String, String), ApiError> {
     let quota = source_limit(stored_value_in(db, "MEMORY_RESOURCE_MAX_BYTES").await?);
-    let parsed = prepare_content(source, quota, Profile::Document, false)?;
+    let parsed = prepare_content(source, quota, Profile::Document)?;
     if !parsed.images.is_empty() {
         return Err(invalid("Create the Document before attaching images."));
     }
@@ -179,24 +179,18 @@ fn prepare_content(
     source: String,
     quota: usize,
     profile: Profile,
-    goal: bool,
 ) -> Result<PreparedContent, ApiError> {
     check_size(&source, quota)?;
-    let html = normalize_fragment(&source, profile, !goal).map_err(invalid)?;
+    let html = normalize_fragment(&source, profile).map_err(invalid)?;
     check_size(&html, quota)?;
     if !safe_text(&html) || html.contains('\0') {
         return Err(invalid(
             "The document source contains unsupported sensitive text.",
         ));
     }
-    let fragment = parse_fragment(&html, profile, !goal).map_err(invalid)?;
+    let fragment = parse_fragment(&html, profile).map_err(invalid)?;
     applications::validate(&fragment, &html, profile == Profile::RichText).map_err(invalid)?;
-    let search_text: String = fragment
-        .visible_text()
-        .map_err(invalid)?
-        .chars()
-        .take(2_000_000)
-        .collect();
+    let search_text = fragment.visible_text().map_err(invalid)?;
     let images = fragment.image_references().map_err(invalid)?;
     let digest = hex::encode(Sha256::digest(html.as_bytes()));
     Ok(PreparedContent {
@@ -308,7 +302,6 @@ async fn write_goal_tracking(
             source.to_owned(),
             quota,
             Profile::RichText,
-            true,
         )?)
     } else {
         None
@@ -368,7 +361,7 @@ pub(super) async fn publish_tool(
     let agent = editor.selected.ok_or_else(|| invalid("Missing agent"))?;
     let content = if let Some(source) = source {
         let quota = source_limit(stored_value_in(&mut *db, "MEMORY_RESOURCE_MAX_BYTES").await?);
-        Some(prepare_content(source, quota, Profile::Document, false)?)
+        Some(prepare_content(source, quota, Profile::Document)?)
     } else {
         None
     };
@@ -572,7 +565,7 @@ async fn summary_projection(
 
 pub(super) fn title(value: &str) -> Result<&str, ApiError> {
     let title = value.trim();
-    if title.is_empty() || value.chars().count() > 500 || title.contains('\0') || !safe_text(title)
+    if title.is_empty() || title.chars().count() > 500 || title.contains('\0') || !safe_text(title)
     {
         return Err(invalid("Invalid Document title."));
     }

@@ -2,21 +2,35 @@ use super::*;
 use crate::core::{database, settings::Settings};
 
 #[test]
-fn native_text_preserves_plain_editorial_paragraphs_and_rejects_embeds() {
+fn native_text_keeps_visible_paragraphs_and_inert_resource_references() {
     let formatted = "<p>Compare <strong>A &amp; B</strong></p><ul><li>Cost</li><li>Time</li></ul>";
     let objective = crate::app::work::native_create::editorial_html(formatted).unwrap();
     assert_eq!(
         plain_objective(&objective, "text/html").as_deref(),
         Some("Compare A & B\n• Cost\n• Time")
     );
-    for unsupported in [
-        "<p>Open <strong>document:</strong>//synthetic</p>",
-        "<p>Open <a href=\"https://example.invalid\">a link</a></p>",
-        "<p>Read <img src=\"resource://synthetic\"></p>",
-        "<p>Read <strong>![image]</strong></p>",
+    for (input, reference) in [
+        (
+            "<p>Open <strong>document:</strong>//synthetic</p>",
+            "document://synthetic",
+        ),
+        (
+            "<p>Open <a href=\"https://example.invalid\">a link</a></p>",
+            "https://example.invalid",
+        ),
+        (
+            "<p>Read <img src=\"resource://synthetic\"></p>",
+            "resource://synthetic",
+        ),
+        ("<p>Read <strong>![image]</strong></p>", "![image]"),
     ] {
-        assert!(crate::app::work::native_create::editorial_html(unsupported).is_none(), "{unsupported}");
-        assert!(plain_objective(unsupported, "text/html").is_none(), "{unsupported}");
+        let html = super::super::native_create::editorial_html(input).expect(input);
+        assert!(
+            plain_objective(&html, "text/html")
+                .unwrap()
+                .contains(reference),
+            "{html}"
+        );
     }
     assert_eq!(
         plain_objective(
@@ -28,11 +42,11 @@ fn native_text_preserves_plain_editorial_paragraphs_and_rejects_embeds() {
     );
     assert_eq!(
         plain_objective("<p><img src=\"resource://synthetic\"></p>", "text/html"),
-        None
+        Some("![](resource://synthetic)".to_owned())
     );
     assert_eq!(
         plain_objective("![a file](resource://synthetic)", "text/markdown"),
-        None
+        Some("![a file](resource://synthetic)".to_owned())
     );
     assert!(text_metadata(
         &json!({"language": "fr", "execution_scope": {"grants": []}})
@@ -41,6 +55,10 @@ fn native_text_preserves_plain_editorial_paragraphs_and_rejects_embeds() {
         &json!({"execution_scope": {"grants": [{"target": "resource://synthetic"}]}})
     ));
     assert!(!text_metadata(&json!({"_agent_run_checkpoint": {}})));
+    assert!(text_metadata(
+        &json!({"note":"annotation", "custom":{"nested":true}})
+    ));
+    assert!(!text_metadata(&json!({"native_external":{}})));
 }
 
 #[tokio::test]

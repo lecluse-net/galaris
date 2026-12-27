@@ -6,7 +6,7 @@ use crate::app::{
     harness::checkpoint::{Checkpoint, RigCheckpoint, RigProgress},
     llm::rig::ToolTurn,
     mcp::native::{self, Binding, Context, Definition, Outcome},
-    work::execution::checkpoint::{self, Kind, MAX_TRANSCRIPT_BYTES},
+    work::execution::checkpoint::{self, Kind},
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -39,16 +39,21 @@ pub(super) struct Chain {
     reads: Vec<Read>,
     sensitive: Vec<Binding>,
     bytes: usize,
+    // These proposals belong to the same already billed assistant message.
+    // They were validated but have not reserved or executed an effect.
+    remaining: Queue,
 }
+
+type Queue = std::collections::VecDeque<(EffectCall, Binding)>;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Batch {
     first: usize,
-    queued: std::collections::VecDeque<(EffectCall, Binding)>,
+    queued: Queue,
 }
 
-// These handlers own a continuation or a separate provider permit. Reject
-// an incompatible batch before reserving any action or requesting consent.
+// These handlers own a continuation, an approval or a separate permit.
+// They run serially inside the original assistant turn.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Single {
     Desktop,
@@ -231,6 +236,7 @@ impl Turn {
                 reads: Vec::new(),
                 sensitive: Vec::new(),
                 bytes: 0,
+                remaining: Queue::new(),
             },
         };
         for binding in native::sensitive_context(&definitions) {
@@ -266,6 +272,13 @@ impl Turn {
         };
         immediate(tx, Prepare::Message(claim.round_id), claim.agent_id, *requester, input,
             |name| self.definitions.iter().any(|d| d.offered_without_approval(name))).await
+    }
+
+    pub(super) fn remainder(&self) -> Option<(Uuid, Box<Chain>)> {
+        self.chain
+            .remaining
+            .front()
+            .map(|(call, _)| (call.turn_id, Box::new(self.chain.clone())))
     }
 
     pub(super) fn contains_receipts(&self) -> bool {
@@ -347,9 +360,6 @@ impl Turn {
             &self.chain.sensitive,
         ))
         .map_err(|_| InferenceError::Storage)?;
-        if text.len() > MAX_TRANSCRIPT_BYTES {
-            return Err(InferenceError::BudgetExhausted);
-        }
         checkpoint::save_context(tx, claim, *lease_token, key.encrypt(&text)).await
     }
 
@@ -376,7 +386,7 @@ impl Turn {
             let id = proposal
                 .tool_call_external_id
                 .as_deref()
-                .filter(|id| !id.trim().is_empty() && id.len() <= 300 && !id.contains('\0'))
+                .filter(|id| !id.trim().is_empty() && !id.contains('\0'))
                 .ok_or_else(invalid)?;
             let definition = self
                 .definitions
@@ -459,32 +469,28 @@ impl Turn {
         mut chain: Chain,
         mut batch: Batch,
     ) -> Result<Progress, InferenceError> {
-        let mut single = batch
-            .queued
-            .iter()
-            .find_map(|(call, binding)| single_turn(&self.context, call, binding));
-        if single.is_none() {
-            for (call, binding) in &batch.queued {
-                if native::probe::mounted_file(tx, &self.context, call, binding).await? {
-                    single = Some(Single::Probe);
-                    break;
+        // Keep ordinary calls together up to the next independent handler.
+        // Every handler still performs its own live authorization and commit.
+        let mut single = None;
+        let mut split = None;
+        for (index, (call, binding)) in batch.queued.iter().enumerate() {
+            let handler = match single_turn(&self.context, call, binding) {
+                Some(handler) => handler,
+                None if native::probe::mounted_file(tx, &self.context, call, binding).await? => {
+                    Single::Probe
                 }
+                None => continue,
+            };
+            if index == 0 {
+                single = Some(handler);
             }
+            split = Some(index.max(1));
+            break;
         }
-        if single.is_some() && batch.queued.len() > 1 {
-            let key = encryption.ok_or(InferenceError::Forbidden)?;
-            self.verify(tx, Some(key)).await?;
-            // Return one matching tool result per proposal. Keep all earlier
-            // receipts and count every proposal against the normal budget.
-            for (call, binding) in batch.queued {
-                let rejected = Outcome::Rejected(Value::String(Read::SEPARATE_TURN.into()));
-                chain.record(call, binding, rejected, None)?;
-            }
-            self.trace_tools(tx, &chain.reads[batch.first..]).await?;
-            return self
-                .advance(tx, chain, batch.first, key)
-                .await
-                .map(Progress::Continue);
+        if let Some(at) = split
+            && at < batch.queued.len()
+        {
+            chain.remaining = batch.queued.split_off(at);
         }
         if single == Some(Single::Desktop) {
             let (call, binding) = batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
@@ -754,7 +760,15 @@ impl Turn {
             Context::Conversation { claim, .. } => (claim.agent_id, claim.round_id, "internal"),
             Context::Deep { claim, .. } => (claim.agent_id, claim.submission_id, claim.driver.code()),
         };
-        let tools: Vec<Value> = receipts.iter().map(|receipt| json!({
+        // The physical call keeps the cumulative list even when the previous
+        // part committed before a provider or a human reply was available.
+        let previous = self
+            .chain
+            .reads
+            .iter()
+            .take_while(|r| r.call.operation_id != first.call.operation_id)
+            .filter(|r| r.call.turn_id == turn);
+        let tools: Vec<Value> = previous.chain(receipts.iter()).map(|receipt| json!({
             "id": receipt.call.operation_id, "type":"function", "name":receipt.call.tool_name,
             "status": if receipt.rejected { "rejected" } else { "completed" },
         })).collect();
@@ -795,7 +809,16 @@ impl Turn {
             checkpoint::save_tools(tx, claim, *lease_token, &chain.reads, key, |_| Ok(None)).await?;
             return Ok(chain);
         }
-        chain.wire = advance_wire(&self.chain.wire, &chain.reads[first..])?;
+        let turn = chain
+            .reads
+            .get(first)
+            .ok_or(InferenceError::Forbidden)?
+            .call
+            .turn_id;
+        let start = chain.turn_start(turn);
+        if chain.remaining.is_empty() {
+            chain.wire = advance_wire(&self.chain.wire, &chain.reads[start..])?;
+        }
         if !matches!(&self.context, Context::Work { .. }) {
             conversation::execution::directory::record(
                 tx,
@@ -812,13 +835,129 @@ impl Turn {
             return Err(InferenceError::Forbidden);
         };
         checkpoint::save_tools(tx, claim, *lease_token, &chain.reads, key, |text| {
-            self.seal_recovery(&chain, first, text, key)
+            self.seal_recovery(&chain, start, text, key)
         }).await?;
         Ok(chain)
     }
 }
 
 impl Chain {
+    fn turn_start(&self, turn: Uuid) -> usize {
+        self.reads
+            .iter()
+            .rposition(|r| r.call.turn_id != turn)
+            .map_or(0, |i| i + 1)
+    }
+
+    pub(super) async fn continue_turn(
+        &self,
+        store: &InferenceStore,
+        tx: &mut Tx<'_>,
+        parent: &Claim,
+        call_id: Uuid,
+        request: &InferenceRequest,
+        key: Option<&Encryption>,
+        shutdown: &CancellationToken,
+    ) -> Result<Progress, InferenceError> {
+        use crate::app::harness::checkpoint::effects::Recovery;
+        if shutdown.is_cancelled() {
+            return Err(InferenceError::Cancelled);
+        }
+        let key = key.ok_or(InferenceError::Forbidden)?;
+        let inference = parent.lease.inference_id;
+        let context = match request.origin {
+            InferenceOrigin::Work { .. } => {
+                work::execution::check_in_flight_in(tx, inference, request, &parent.authority)
+                    .await?;
+                let proof = parent
+                    .authority
+                    .origin_claim
+                    .as_ref()
+                    .ok_or(InferenceError::Forbidden)?;
+                Context::Work {
+                    claim: serde_json::from_value(proof["claim"].clone())
+                        .map_err(|_| InferenceError::Forbidden)?,
+                    lease_token: serde_json::from_value(proof["lease_token"].clone())
+                        .map_err(|_| InferenceError::Forbidden)?,
+                }
+            }
+            InferenceOrigin::Conversation { .. } | InferenceOrigin::Deep { .. } => {
+                Box::pin(conversation::execution::authorize_bound_call(
+                    tx,
+                    inference,
+                    request,
+                    &parent.authority,
+                    Some(key),
+                    false,
+                ))
+                .await?
+                .directory
+                .ok_or(InferenceError::Forbidden)?
+            }
+            _ => return Err(InferenceError::Forbidden),
+        };
+        let limit = match &context {
+            Context::Work { .. } => allowance(tx, &parent.request).await?,
+            _ => conversation::execution::directory::remaining(tx, &context)
+                .await?
+                .saturating_add(self.reads.len()),
+        };
+        if self.journal.calls().len() > limit {
+            return Err(InferenceError::BudgetExhausted);
+        }
+        if !self.journal.calls().eq(self
+            .reads
+            .iter()
+            .map(|r| &r.call)
+            .chain(self.remaining.iter().map(|(c, _)| c)))
+            || self.remaining.iter().any(|(call, _)| {
+                call.turn_id != call_id
+                    || !matches!(
+                        self.journal.recovery(call),
+                        Ok(Recovery::Ready {
+                            approval_request_id: None
+                        })
+                    )
+            })
+        {
+            return Err(InferenceError::Forbidden);
+        }
+        let mut chain = self.clone();
+        let batch = Batch {
+            first: self.reads.len(),
+            queued: std::mem::take(&mut chain.remaining),
+        };
+        let turn = Turn {
+            history: request.history.clone(),
+            context,
+            allowance: limit,
+            definitions: Vec::new(),
+            chain: chain.clone(),
+        };
+        turn.verify_reply(tx, Some(key)).await?;
+        // Never consume an unapproved or paused entry. A settled record for
+        // this exact turn can now be replaced by the next step atomically.
+        if let Some(marker) = approval_checkpoint::locked(tx, parent).await? {
+            if marker["settled"] != true
+                || marker["paused"] == true
+                || marker["turn"] != json!(call_id)
+                || marker["attempt"] != json!(parent.lease.attempt_id)
+            {
+                return Err(InferenceError::Forbidden);
+            }
+            sqlx::query("UPDATE llm_inferences SET authority=authority-'approval_batch',revision=revision+1 WHERE id=$1")
+                .bind(inference).execute(&mut **tx).await.map_err(|_| InferenceError::Storage)?;
+            super::super::store::record_control(tx, inference)
+                .await
+                .map_err(|_| InferenceError::Storage)?;
+        }
+        Box::pin(turn.execute_batch(store, tx, call_id, inference, Some(key), chain, batch)).await
+    }
+
+    pub(super) fn more(&self) -> bool {
+        !self.remaining.is_empty()
+    }
+
     fn record(
         &mut self,
         call: EffectCall,
@@ -834,9 +973,6 @@ impl Chain {
         };
         let bytes = serde_json::to_vec(&content).map_err(|_| InferenceError::Storage)?;
         self.bytes = self.bytes.saturating_add(bytes.len());
-        if self.bytes > MAX_TRANSCRIPT_BYTES {
-            return Err(InferenceError::BudgetExhausted);
-        }
         let receipt = json!({"digest":format!("{:x}",Sha256::digest(bytes)),"rejected":rejected});
         if rejected
             && (content == Read::SEPARATE_TURN || !native::desktop::is_tool(&call.tool_name))
@@ -909,11 +1045,15 @@ impl Turn {
             requester: active.requester_user_id.ok_or(InferenceError::Forbidden)?,
             binding,
             call,
-            continuation: json!({"version":2,"batch":batch,"wire":chain.wire.checkpoint()?,"reads":chain.reads,
+            continuation: json!({"version":2,"batch":batch,"remaining":chain.remaining,"wire":chain.wire.checkpoint()?,"reads":chain.reads,
                 "checkpoint":checkpoint,"bytes":chain.bytes,"sensitive":chain.sensitive}),
         };
         checkpoint::save_wait(tx, &held, key).await
     }
+}
+
+pub(super) async fn verify_lease(tx: &mut Tx<'_>, claim: &Claim) -> Result<(), InferenceError> {
+    approval_checkpoint::locked(tx, claim).await.map(|_| ())
 }
 
 pub(super) async fn resume(
@@ -989,6 +1129,13 @@ pub(super) async fn resume(
         .map_err(|_| InferenceError::Forbidden)?;
     let chain = Chain {
         wire: ToolTurn::restore(held.continuation["wire"].clone())?,
+        remaining: serde_json::from_value(
+            held.continuation
+                .get("remaining")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .map_err(|_| InferenceError::Forbidden)?,
         journal,
         sensitive: serde_json::from_value(
             held.continuation

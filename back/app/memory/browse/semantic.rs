@@ -2,7 +2,6 @@
 //! the agent again after provider I/O and match each candidate's snapshot
 //! against the final admitted page before publishing any excerpt.
 
-use std::time::Duration;
 
 use chrono::Utc;
 use serde::Deserialize;
@@ -164,7 +163,7 @@ pub(in crate::app::memory) async fn duplicate_candidates(
                 AND NOT EXISTS (SELECT FROM public.memory_topic_contact_items d WHERE d.item_id=p.id)
               ORDER BY p.id,distance,c.chunk_index
           ) nearest WHERE $9::text IS NULL OR distance <= $10
-          ORDER BY distance,memory_id LIMIT 4"
+          ORDER BY distance,memory_id"
     ));
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
     sqlx::query_as(&sql)
@@ -268,9 +267,6 @@ pub(in crate::app::memory) async fn duplicate_projection(
         text.split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
-            .chars()
-            .take(800)
-            .collect::<String>()
     };
     let expected = normalize(excerpt);
     Ok(row.and_then(|(item, passages)| {
@@ -324,7 +320,7 @@ impl Prepared {
         let key = self.model.key();
         let vectors = self
             .model
-            .embed(encryption, vec![self.query], Duration::from_secs(5))
+            .embed(encryption, vec![self.query])
             .await
             .map_err(|_| "embedding_unavailable")?;
         let mut vectors = vectors.into_iter();

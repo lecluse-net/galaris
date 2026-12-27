@@ -36,14 +36,13 @@ async fn graph(
     let mut items = Vec::new();
     for ancestors in [true, false] {
         let mut frontier = vec![work];
-        while !frontier.is_empty() && ids.len() < 50 {
+        while !frontier.is_empty() {
             let rows = sqlx::query_as::<_, Item>(include_str!("work_analysis/graph.sql"))
                 .bind(owner)
                 .bind(work)
                 .bind(&ids)
                 .bind(ancestors)
                 .bind(&frontier)
-                .bind(50_i64 - ids.len() as i64)
                 .fetch_all(&mut *db)
                 .await?;
             frontier.clear();

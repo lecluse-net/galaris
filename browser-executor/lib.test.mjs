@@ -15,6 +15,8 @@ test("accepts local HTTP(S) URLs and blocks credentialed or non-Web URLs", () =>
   assert.equal(parseUrl("http://localhost:5173/preview").hostname, "localhost");
   assert.equal(parseUrl("http://tool.internal/preview").hostname, "tool.internal");
   assert.equal(parseUrl("http://192.168.1.42/preview").hostname, "192.168.1.42");
+  const longUrl = "https://example.invalid/path?q=" + "a".repeat(4097);
+  assert.equal(parseUrl(longUrl).href, longUrl);
   assert.throws(() => parseUrl("https://user:pass@example.com"));
   assert.throws(() => parseUrl("file:///etc/passwd"));
 });

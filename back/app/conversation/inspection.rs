@@ -12,11 +12,7 @@ pub(crate) async fn inspect_round(
     round: Uuid,
 ) -> Result<String, Error> {
     let body = export_round(db, owner, members, round).await?;
-    let response = body.to_string();
-    if response.len() > 1_000_000 {
-        return Err(Error::Forbidden);
-    }
-    Ok(response)
+    Ok(body.to_string())
 }
 
 pub(super) async fn export_round(
@@ -56,13 +52,8 @@ pub(super) async fn export_medium(
         let stream = llm::voice_turn_calls(db, round, session, agent);
         pin_mut!(stream);
         let mut calls = Vec::new();
-        let mut size = 0;
         while let Some(call) = stream.try_next().await.map_err(|_| Error::Storage)? {
             let value = serde_json::to_value(call).map_err(|_| Error::Storage)?;
-            size += value.to_string().len();
-            if size > 1_000_000 {
-                return Err(Error::Forbidden);
-            }
             calls.push(value);
         }
         calls

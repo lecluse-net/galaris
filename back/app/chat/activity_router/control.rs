@@ -114,7 +114,8 @@ pub(super) async fn apply(
         Action::Pause => round_control::Action::Pause,
         Action::Stop => round_control::Action::Stop,
         Action::Resume => round_control::Action::Resume,
-        Action::Restart | Action::Respond => return Err(unavailable()),
+        Action::Restart => round_control::Action::Restart,
+        Action::Respond => round_control::Action::Respond,
     };
     let store = InferenceStore::new(state.pool.clone());
     match round_control::request(
@@ -123,6 +124,7 @@ pub(super) async fn apply(
         room,
         round,
         actor.user.id,
+        actor.role_id,
         command.expected_attempt,
         action,
     )

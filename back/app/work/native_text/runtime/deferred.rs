@@ -154,7 +154,7 @@ pub(super) async fn process(
                  THEN (a.data->>'native_chat_work_link')::uuid END AS chat_link,
             a.data->'native_chat_work_role_id' AS chat_role,NULL::boolean AS model_fallback_used,
             NULL::jsonb AS work_plan,
-            NULL::integer AS pause_requested_by,NULL::uuid AS waiting_for_tool,
+            NULL::integer AS pause_requested_by,NULL::uuid AS waiting_for_tool,NULL::uuid AS waiting_for_process,
             NULL::jsonb AS tool_receipts,NULL::jsonb AS tool_context,false AS has_mutations,
             false AS resumed_execution,
             false AS synthesis,

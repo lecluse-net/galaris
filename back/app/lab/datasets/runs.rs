@@ -238,7 +238,7 @@ async fn list(
 ) -> Result<Json<Vec<Run>>, ApiError> {
     let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid run limit");
     let limit = query.map_err(|_| invalid())?.0.limit.unwrap_or(50);
-    if !(1..=500).contains(&limit) {
+    if limit < 1 {
         return Err(invalid());
     }
     let mut tx = access(&state, &actor, &headers, &mechanism, false).await?;

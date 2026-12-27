@@ -1,13 +1,13 @@
-use std::{borrow::Cow, collections::BTreeSet, fmt::Write, sync::LazyLock};
+use std::{borrow::Cow, fmt::Write, sync::LazyLock};
 
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde_json::Value;
+
+mod trace;
+pub(super) use trace::{Fields, trace};
 use sha2::{Digest, Sha256};
 
 use super::capture::{FailureEvent, Kind};
-
-const TRACE_MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_TRACE_DEPTH: usize = 64;
 
 static BEARER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+").unwrap());
@@ -263,121 +263,8 @@ fn ascii_json(value: &str) -> String {
     ascii
 }
 
-pub(super) struct Trace {
-    pub payload: Value,
-    pub redacted: BTreeSet<String>,
-    pub truncated: Vec<String>,
-    pub hash: String,
-    pub bytes: i32,
-}
-
-pub(super) fn trace(payload: Map<String, Value>) -> Trace {
-    let mut redacted = BTreeSet::new();
-    let mut truncated = Vec::new();
-    let mut payload = sanitize(
-        Value::Object(payload),
-        "$",
-        0,
-        &mut redacted,
-        &mut truncated,
-    );
-    let mut encoded = payload.to_string();
-    if encoded.len() > TRACE_MAX_BYTES {
-        // JSON escaping can enlarge previews. Reserve a factor of six, the
-        // longest escape for a one-byte source character, plus metadata.
-        let length = (TRACE_MAX_BYTES - 1024) / 12;
-        let prefix = encoded.floor_char_boundary(length);
-        let suffix = encoded.ceil_char_boundary(encoded.len() - length);
-        payload = json!({
-            "trace_truncated": true,
-            "original_byte_size": encoded.len(),
-            "prefix": &encoded[..prefix],
-            "suffix": &encoded[suffix..],
-        });
-        truncated.clear();
-        truncated.push("$".into());
-        payload = sort_objects(payload);
-        encoded = payload.to_string();
-    }
-    Trace {
-        payload,
-        redacted,
-        truncated,
-        hash: hash(encoded.as_bytes()),
-        bytes: encoded.len().try_into().expect("bounded trace size"),
-    }
-}
-
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
-}
-
-fn sanitize(
-    payload: Value,
-    path: &str,
-    depth: usize,
-    redacted: &mut BTreeSet<String>,
-    truncated: &mut Vec<String>,
-) -> Value {
-    if depth > MAX_TRACE_DEPTH {
-        truncated.push(path.to_owned());
-        return Value::String("[TRUNCATED]".into());
-    }
-    match payload {
-        Value::Object(object) => {
-            let sorted: std::collections::BTreeMap<_, _> = object.into_iter().collect();
-            Value::Object(
-                sorted
-                    .into_iter()
-                    .map(|(key, value)| {
-                        let key = clean_text(&key);
-                        let child = format!("{path}.{key}");
-                        let value = if secret_key(&key) {
-                            redacted.insert(child);
-                            Value::String("[REDACTED]".into())
-                        } else {
-                            sanitize(value, &child, depth + 1, redacted, truncated)
-                        };
-                        (key, value)
-                    })
-                    .collect(),
-            )
-        }
-        Value::Array(values) => Value::Array(
-            values
-                .into_iter()
-                .enumerate()
-                .map(|(index, value)| {
-                    sanitize(
-                        value,
-                        &format!("{path}[{index}]"),
-                        depth + 1,
-                        redacted,
-                        truncated,
-                    )
-                })
-                .collect(),
-        ),
-        Value::String(value) => {
-            if matches!(value.trim_start().chars().next(), Some('{' | '['))
-                && value.len() <= TRACE_MAX_BYTES
-                && let Ok(json) = serde_json::from_str::<Value>(&value)
-            {
-                let marks = (redacted.len(), truncated.len());
-                let clean = sanitize(json, path, depth + 1, redacted, truncated);
-                if (redacted.len(), truncated.len()) != marks {
-                    return Value::String(clean.to_string());
-                }
-                return Value::String(value);
-            }
-            let clean = clean_text(&value);
-            if clean != value {
-                redacted.insert(path.to_owned());
-            }
-            Value::String(clean)
-        }
-        value => value,
-    }
 }
 
 fn secret_key(key: &str) -> bool {
@@ -397,21 +284,6 @@ fn secret_key(key: &str) -> bool {
             | "refresh_token"
     ) || ["_token", "_secret", "_api_key", "_password", "_private_key", "_authorization", "_cookie"]
         .iter().any(|suffix| key.ends_with(suffix))
-}
-
-fn sort_objects(value: Value) -> Value {
-    match value {
-        Value::Object(object) => {
-            let keys: std::collections::BTreeMap<_, _> = object.into_iter().collect();
-            Value::Object(
-                keys.into_iter()
-                    .map(|(key, value)| (key, sort_objects(value)))
-                    .collect(),
-            )
-        }
-        Value::Array(values) => Value::Array(values.into_iter().map(sort_objects).collect()),
-        value => value,
-    }
 }
 
 #[cfg(test)]

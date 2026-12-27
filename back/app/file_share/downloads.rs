@@ -507,8 +507,8 @@ pub(super) async fn listing(
     let mut db = access::for_agent(state, actor, headers, agent, READ).await?;
     let query = query.map(str::trim);
     if uri != "file://"
-        || !(1..=500).contains(&limit)
-        || query.is_some_and(|s| s.is_empty() || s.chars().count() > 500)
+        || limit == 0
+        || query.is_some_and(|s| s.is_empty())
     {
         return Err(invalid());
     }

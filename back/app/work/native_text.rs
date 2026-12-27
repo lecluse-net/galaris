@@ -633,23 +633,30 @@ async fn reserve_dispatch_in(
     .await?
     else {
         hints.append(&mut executor.system_prompt);
-        let Some(&choice) = start.choices.choices().first() else {
+        let Some(&choice) = start.choices.choices().iter().find(|c| c.route == Route::Exec) else {
             return Err(LaunchError::Unsupported);
         };
-        if choice.route != Route::Exec || choice.effort != Effort::Standard {
-            return Err(LaunchError::Unsupported);
-        }
         let mut executor_run = executor_run;
-        if start.executor_driver == WorkDriver::ClaudeEmbedded {
+        if start.executor_driver == WorkDriver::ClaudeEmbedded || choice.effort == Effort::High {
             let target = catalog::resolve_target(
-                tx, executor_run.claim.agent_id, start.requester, Effort::Standard,
+                tx, executor_run.claim.agent_id, start.requester, choice.effort,
                 start.reasoning_override.as_deref(), start.encryption, start.executor_driver,
             ).await?;
-            if target.model_id != executor_run.claim.model_id {
+            if choice.effort == Effort::High {
+                executor.llm_id = target.model_id;
+                executor_run.claim.model_id = target.model_id;
+                executor_run.claim.model_code = target.model_code;
+                executor_run.claim.executor_profile_effort = Some(effort_code(target.executor_profile_effort).into());
+                executor_run.claim.reasoning_effort = target.reasoning_effort;
+                executor.parameters.additional.remove("reasoning_effort");
+                if let Some(effort) = &executor_run.claim.reasoning_effort {
+                    executor.parameters.additional.insert("reasoning_effort".into(), json!(effort));
+                }
+            } else if target.model_id != executor_run.claim.model_id {
                 return Err(LaunchError::Conflict);
             }
             executor_run.claim.driver = target.driver;
-            executor.parameters.temperature = None;
+            executor.parameters.temperature = (target.driver == WorkDriver::Internal).then_some(0.0);
             executor.deadline_seconds = target.deadline_seconds;
         }
         let policy =
@@ -680,7 +687,7 @@ async fn reserve_dispatch_in(
             lease,
             start.actor_id,
             ExplicitStart {
-                effort: Effort::Standard,
+                effort: choice.effort,
                 chat_link: start.chat_link,
                 text_only: true,
             },
@@ -705,17 +712,16 @@ async fn reserve_dispatch_in(
     claim.model_code = model.model_code;
     claim.reasoning_effort = start.reasoning_override.or(model.reasoning_effort);
     claim.executor_profile_effort = None;
-    claim.request_limit = Some(3);
     let language = match start.language {
         Language::En => "en",
         Language::Fr => "fr",
         Language::Zh => "zh",
     };
-    let can_clarify = start.chat_link.is_some() && model.decision.is_none();
+    let can_clarify = start.chat_link.is_some();
     let mut decision_questions = model
         .decision
         .as_ref()
-        .map(|_| decision::questions(start.choices.choices()))
+        .map(|_| decision::questions(start.choices.choices(), can_clarify))
         .transpose()?;
     let instructions = crate::app::agent::prompts::render(tx, claim.agent_id, "dispatcher", &[crate::app::agent::prompts::WORK]).await?;
     let choices = json!(start.choices.choices());
@@ -747,7 +753,6 @@ async fn reserve_dispatch_in(
         history: Vec::new(),
         parameters: ModelParameters {
             temperature: Some(0.0),
-            max_output_tokens: Some(256),
             additional: claim
                 .reasoning_effort
                 .iter()

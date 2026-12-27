@@ -8,8 +8,8 @@ const DENY: InferenceError = InferenceError::Forbidden;
 pub(super) fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["code","title","invocation_key"],"properties":{
         "code":{"type":"string","minLength":1},"title":{"type":"string","minLength":1,"maxLength":300},
-        "invocation_key":{"type":"string","minLength":1,"maxLength":200},"instructions":{"type":"string","maxLength":6000,"default":""},
-        "count":{"type":"integer","minimum":1,"maximum":20,"default":8}}})
+        "invocation_key":{"type":"string","minLength":1,"maxLength":200},"instructions":{"type":"string","default":""},
+        "count":{"type":"integer","minimum":1,"default":8}}})
 }
 
 pub(in crate::app::lab) async fn authorized(

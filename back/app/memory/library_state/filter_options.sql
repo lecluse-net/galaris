@@ -37,9 +37,9 @@ choices AS (
             ))
       ) ELSE item.owner_agent_id = $1 END
 ), topics AS (
-    SELECT id, label FROM choices WHERE kind = 'topic' ORDER BY lower(label), id LIMIT 500
+    SELECT id, label FROM choices WHERE kind = 'topic' ORDER BY lower(label), id
 ), contacts AS (
-    SELECT id, label FROM choices WHERE kind = 'messenger_contact' ORDER BY lower(label), id LIMIT 500
+    SELECT id, label FROM choices WHERE kind = 'messenger_contact' ORDER BY lower(label), id
 )
 SELECT jsonb_build_object(
     'topics', coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY lower(t.label), t.id) FROM topics t), '[]'::jsonb),

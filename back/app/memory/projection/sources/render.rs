@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 const EMPTY: &str = "Non renseigné.";
 const HIDDEN: &str = "[contenu sensible retiré]";
 
-fn text(v: &Value, max: usize) -> String {
+fn text(v: &Value) -> String {
     let raw = match v {
         Value::String(s) => s.trim().to_owned(),
         Value::Bool(true) => "True".to_owned(),
@@ -24,14 +24,10 @@ fn text(v: &Value, max: usize) -> String {
     let Some(s) = redact_secrets(&raw) else {
         return HIDDEN.into();
     };
-    if let Some((pos, _)) = s.char_indices().nth(max) {
-        format!("{}\n\n[contenu tronqué]", s[..pos].trim_end())
-    } else {
-        s
-    }
+    s
 }
 fn inline(v: &Value) -> String {
-    text(v, 500).split_whitespace().collect::<Vec<_>>().join(" ")
+    text(v).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 fn name(v: &Value) -> String {
     let display = [inline(&v["first_name"]), inline(&v["last_name"])]
@@ -75,15 +71,14 @@ impl Html {
         }
         self.0.push_str("</ul>");
     }
-    fn fragment(&mut self, v: &Value, limit: usize) {
-        let s = text(v, limit);
+    fn fragment(&mut self, v: &Value) {
+        let s = text(v);
         if s == EMPTY {
             self.0.push_str("<p><em>Non renseigné.</em></p>");
             return;
         }
         if s.starts_with('<')
-            && !s.ends_with("[contenu tronqué]")
-            && let Ok(html) = normalize_fragment(&s, Profile::RichText, true)
+            && let Ok(html) = normalize_fragment(&s, Profile::RichText)
         {
             self.0.push_str(&html);
         } else {
@@ -98,8 +93,8 @@ impl Html {
     }
     fn finish(self) -> Result<(String, String), ProjectionError> {
         let html =
-            normalize_fragment(&self.0, Profile::RichText, true).map_err(|_| ProjectionError::Conflict)?;
-        let visible = parse_fragment(&html, Profile::RichText, true)
+            normalize_fragment(&self.0, Profile::RichText).map_err(|_| ProjectionError::Conflict)?;
+        let visible = parse_fragment(&html, Profile::RichText)
             .and_then(|f| f.visible_text())
             .map_err(|_| ProjectionError::Conflict)?;
         if !safe_text(&visible) || !safe_text(&html) {
@@ -134,9 +129,9 @@ pub(super) fn profile(id: i32, v: &Value) -> Result<Draft, ProjectionError> {
         ],
     );
     body.0.push_str("<h3>Fiche de poste</h3>");
-    body.fragment(&v["job_description"], 100_000);
+    body.fragment(&v["job_description"]);
     body.heading("Personnalité");
-    body.fragment(&v["personality"], 100_000);
+    body.fragment(&v["personality"]);
     body.dates(v);
     let mut keywords = [
         "agent",
@@ -161,14 +156,14 @@ pub(super) fn profile(id: i32, v: &Value) -> Result<Draft, ProjectionError> {
 }
 
 impl Html {
-    fn report(&mut self, heading: &str, v: &Value, limit: usize) {
+    fn report(&mut self, heading: &str, v: &Value) {
         use pulldown_cmark::{Event, Options, Parser, html};
         self.heading(heading);
         if v.is_null() || v == "" {
             self.0.push_str("<p><em>Non renseigné.</em></p>");
             return;
         }
-        let raw = text(v, limit);
+        let raw = text(v);
         let events = Parser::new_ext(&raw, Options::ENABLE_TABLES).map(|event| match event {
             Event::Html(s) | Event::InlineHtml(s) => Event::Text(s),
             event => event,
@@ -179,17 +174,17 @@ impl Html {
     fn list(&mut self, heading: &str, v: &Value, tools: bool) {
         self.heading(heading);
         let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for entry in v
             .as_array()
             .into_iter()
             .flatten()
             .filter(|v| v.is_string())
-            .take(500)
         {
-            let label = escape(&text(entry, if tools { 500 } else { 2000 }));
+            let label = escape(&text(entry));
             if tools {
                 let element = format!("<li><code>{label}</code></li>");
-                if !items.contains(&element) {
+                if seen.insert(element.clone()) {
                     items.push(element)
                 }
             } else {
@@ -245,10 +240,10 @@ pub(super) fn goal(owner: i32, v: &Value) -> Result<Draft, ProjectionError> {
         ],
     );
     body.heading("Description de l’objectif");
-    body.fragment(&v["description"], 100_000);
+    body.fragment(&v["description"]);
     body.heading("Suivi courant");
-    body.fragment(&v["tracking"], 30_000);
-    body.report("Dernière erreur", &v["last_error"], 20_000);
+    body.fragment(&v["tracking"]);
+    body.report("Dernière erreur", &v["last_error"]);
     body.dates(v);
     let mut keywords = ["goal", "objectif", "tracking", "suivi"]
         .map(String::from)
@@ -296,18 +291,18 @@ pub(super) fn cycle(owner: i32, goal: &Value, v: &Value) -> Result<Draft, Projec
             ("Évaluation terminée le", &v["judge_finished_at"]),
         ],
     );
-    body.report("Compte rendu de progression", &v["progress_summary"], 30_000);
-    body.report("Résultat de la Work", &v["result"], 100_000);
+    body.report("Compte rendu de progression", &v["progress_summary"]);
+    body.report("Résultat de la Work", &v["result"]);
     body.list("Éléments de preuve", &v["evidence"], false);
-    body.report("Motif du verdict", &v["reason"], 30_000);
-    body.report("Contexte de continuation", &v["continuation_context"], 30_000);
+    body.report("Motif du verdict", &v["reason"]);
+    body.report("Contexte de continuation", &v["continuation_context"]);
     body.list("Outils utilisés", &v["tools"], true);
     let cost = |field: &str| json!(format!("{:.6}", v[field].as_f64().unwrap_or_default()));
     body.bullets(
         "Coûts techniques",
         &[("Work", &cost("work_cost")), ("Évaluation", &cost("judge_cost"))],
     );
-    body.report("Erreur", &v["error"], 20_000);
+    body.report("Erreur", &v["error"]);
     body.dates(v);
     let mut keywords = [
         "goal",

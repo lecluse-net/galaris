@@ -80,9 +80,11 @@ async fn postgres_lab_dispatcher_from_work_checks_live_scope_and_freezes_confirm
         post(&editor, dataset, &request).await?.status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
+    let first = format!("{} preserved", "é".repeat(10_001));
     let messages: Vec<Value> = (0..21)
         .map(|id| {
-            json!({"id":id,"text":"Hello","private":"hidden-field",
+            let text = if id == 0 { first.as_str() } else { "Hello" };
+            json!({"id":id,"text":text,"private":"hidden-field",
         "sender":{"id":"guest","display_name":"Guest","email":"hidden-field"}})
         })
         .collect();
@@ -123,8 +125,12 @@ async fn postgres_lab_dispatcher_from_work_checks_live_scope_and_freezes_confirm
     assert_eq!(case["expected_output"]["organization"], "direct");
     assert_eq!(case["input_data"]["variable_value"], "Revised report");
     let context = &case["input_data"]["context"]["messages"];
-    assert_eq!(context.as_array().unwrap().len(), 20);
-    assert_eq!(context[0]["id"], "1");
+    assert_eq!(context.as_array().unwrap().len(), messages.len());
+    assert_eq!(context[0]["text"], first);
+    for (index, item) in context.as_array().unwrap().iter().enumerate() {
+        assert_eq!(item["id"], index.to_string());
+    }
+    assert_eq!(context, &case["source_capture"]["input_data"]["messages"]);
     assert_eq!(
         case["source_capture"]["input_data"]["data"],
         json!({"language":"en"})

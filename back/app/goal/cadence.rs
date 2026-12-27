@@ -1,5 +1,6 @@
 use chrono::{
-    DateTime, Datelike, Days, FixedOffset, LocalResult, NaiveDate, SecondsFormat, TimeZone, Utc,
+    DateTime, Datelike, Days, FixedOffset, LocalResult, NaiveDate, Offset, SecondsFormat, TimeZone,
+    Utc,
 };
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -23,15 +24,15 @@ pub(super) struct Cadence {
     #[serde(default)]
     frequency: Frequency,
     #[serde(default = "one")]
-    interval: u16,
+    interval: u64,
     #[serde(default = "sixty")]
-    pub(super) max_lateness_minutes: u16,
+    pub(super) max_lateness_minutes: u64,
 }
 
-fn one() -> u16 {
+fn one() -> u64 {
     1
 }
-fn sixty() -> u16 {
+fn sixty() -> u64 {
     60
 }
 
@@ -39,9 +40,7 @@ impl Cadence {
     pub(super) fn valid(&self) -> bool {
         self.timezone.len() <= 100
             && self.timezone.parse::<Tz>().is_ok()
-            && (1..=365).contains(&self.interval)
-            && self.max_lateness_minutes <= 10_080
-            && (1..=9999).contains(&self.start_at.year())
+            && self.interval > 0
     }
 
     /// One calendar period in the plan's local time, including manual reviews.
@@ -50,21 +49,25 @@ impl Cadence {
             return None;
         }
         let zone: Tz = self.timezone.parse().ok()?;
-        let wall = end.with_timezone(&zone).naive_local();
-        let n = u32::from(self.interval);
-        let start = match self.frequency {
-            Frequency::Daily => wall.checked_sub_days(Days::new(u64::from(n))),
-            Frequency::Weekly => wall.checked_sub_days(Days::new(7 * u64::from(n))),
-            Frequency::Monthly => wall.checked_sub_months(chrono::Months::new(n)),
-            Frequency::Yearly => wall.checked_sub_months(chrono::Months::new(12 * n)),
+        let local = end.with_timezone(&zone);
+        let wall = local.naive_utc().checked_add_offset(local.offset().fix())?;
+        let n = self.interval;
+        let mut start = match self.frequency {
+            Frequency::Daily => wall.checked_sub_days(Days::new(n)),
+            Frequency::Weekly => wall.checked_sub_days(Days::new(n.checked_mul(7)?)),
+            Frequency::Monthly => {
+                wall.checked_sub_months(chrono::Months::new(u32::try_from(n).ok()?))
+            }
+            Frequency::Yearly => wall
+                .checked_sub_months(chrono::Months::new(u32::try_from(n.checked_mul(12)?).ok()?)),
         }?;
-        // A spring-forward gap has no local instant. Move to the first valid minute.
-        (0..=180).find_map(|minutes| {
-            let at = start.checked_add_signed(chrono::TimeDelta::minutes(minutes))?;
-            zone.from_local_datetime(&at)
-                .earliest()
-                .map(|time| time.to_utc())
-        })
+        // A zone can skip an entire date. Advance through the actual gap.
+        loop {
+            if let Some(time) = zone.from_local_datetime(&start).earliest() {
+                return Some(time.to_utc());
+            }
+            start = start.checked_add_signed(chrono::TimeDelta::minutes(1))?;
+        }
     }
 
     pub(super) fn next(&self, lower: DateTime<Utc>, inclusive: bool) -> Option<DateTime<Utc>> {
@@ -74,10 +77,16 @@ impl Cadence {
         let zone: Tz = self.timezone.parse().ok()?;
         let local = lower.with_timezone(&zone);
         let anchor = self.start_at.with_timezone(&zone);
-        let wall = anchor.naive_local();
+        let wall = anchor
+            .naive_utc()
+            .checked_add_offset(anchor.offset().fix())?;
+        let local_date = local
+            .naive_utc()
+            .checked_add_offset(local.offset().fix())?
+            .date();
         let first = zone.from_local_datetime(&wall).earliest()?;
         let second_fold = first != anchor;
-        let interval = i64::from(self.interval);
+        let interval = i128::from(self.interval);
         let days = interval
             * if self.frequency == Frequency::Weekly {
                 7
@@ -90,37 +99,33 @@ impl Cadence {
             } else {
                 1
             };
-        let ordinal = |date: NaiveDate| i64::from(date.year()) * 12 + i64::from(date.month0());
+        let ordinal = |date: NaiveDate| i128::from(date.year()) * 12 + i128::from(date.month0());
         let by_day = matches!(self.frequency, Frequency::Daily | Frequency::Weekly);
         let index = if by_day {
-            (local.date_naive() - anchor.date_naive()).num_days() / days
+            i128::from((local_date - wall.date()).num_days()) / days
         } else {
-            (ordinal(local.date_naive()) - ordinal(anchor.date_naive())) / months
+            (ordinal(local_date) - ordinal(wall.date())) / months
         }
         .max(0);
-        for step in index..index + 500 {
+        for step in index.. {
             let date = if by_day {
-                anchor
-                    .date_naive()
+                wall.date()
                     .checked_add_days(Days::new(u64::try_from(step * days).ok()?))?
             } else {
-                let month = ordinal(anchor.date_naive()) + step * months;
+                let month = ordinal(wall.date()) + step * months;
                 let year = i32::try_from(month.div_euclid(12)).ok()?;
-                if year > 9999 {
+                if year > NaiveDate::MAX.year() {
                     return None;
                 }
                 let Some(date) = NaiveDate::from_ymd_opt(
                     year,
                     u32::try_from(month.rem_euclid(12) + 1).ok()?,
-                    anchor.day(),
+                    wall.day(),
                 ) else {
                     continue;
                 };
                 date
             };
-            if date.year() > 9999 {
-                return None;
-            }
             let instant = match zone.from_local_datetime(&date.and_time(wall.time())) {
                 LocalResult::Single(at) => at,
                 LocalResult::Ambiguous(first, second) => {

@@ -317,7 +317,7 @@ pub(super) async fn reminders(
     headers: HeaderMap,
     Query(filter): Query<ReminderFilter>,
 ) -> Result<Json<ReminderPage>, ApiError> {
-    if filter.connection_id <= 0 || filter.skip < 0 || !(1..=500).contains(&filter.limit) {
+    if filter.connection_id <= 0 || filter.skip < 0 || filter.limit < 1 {
         return Err(invalid("Invalid reminder pagination"));
     }
     let (mut tx, global, process_links) = begin_execution(&state, &actor, &headers, false).await?;
@@ -365,11 +365,10 @@ pub(super) async fn execution_states(
     Json(selection): Json<Selection>,
 ) -> Result<Json<Vec<Summary>>, ApiError> {
     if selection.connection_id <= 0
-        || !(1..=500).contains(&selection.occurrences.len())
         || selection
             .occurrences
             .iter()
-            .any(|row| row.recurrence_key.chars().count() > 100)
+            .any(|row| row.recurrence_key.contains('\0'))
     {
         return Err(invalid("Invalid Calendar occurrence selection"));
     }

@@ -104,7 +104,7 @@ pub(in crate::app::chat) async fn assert_history(
     assert_eq!(paged["items"], json!(messages[..2]));
     assert_eq!(paged["total"], 4);
     assert_eq!(
-        get(client, &format!("{endpoint}?page_size=500"), owner)
+        get(client, &format!("{endpoint}?page_size=501"), owner)
             .await
             .0,
         StatusCode::OK
@@ -114,7 +114,7 @@ pub(in crate::app::chat) async fn assert_history(
     assert_eq!(empty["items"], json!([]));
     assert_eq!(empty["total"], 4);
     assert_eq!(
-        get(client, &format!("{endpoint}?page_size=501"), owner)
+        get(client, &format!("{endpoint}?page_size=0"), owner)
             .await
             .0,
         StatusCode::UNPROCESSABLE_ENTITY
@@ -267,7 +267,7 @@ async fn assert_published_metadata(
     assert_eq!(items[1]["mcp_presentations"], json!([safe_table]));
     assert!(items[0]["interaction_answer"].is_null());
     assert!(items[3]["interaction"].is_null());
-    assert_eq!(items[3]["mcp_presentations"], json!([]));
+    assert_eq!(items[3]["mcp_presentations"], json!([safe_table]));
 }
 
 async fn get(client: &Client, url: &str, bearer: &str) -> (StatusCode, Value) {

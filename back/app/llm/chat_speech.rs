@@ -34,7 +34,7 @@ pub(crate) async fn synthesize(
     language: String,
 ) -> Result<Vec<u8>, ApiError> {
     let input_characters = text.chars().count();
-    if text.trim().is_empty() || input_characters > 10_000 {
+    if text.trim().is_empty() {
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
             "Voice synthesis failed.",

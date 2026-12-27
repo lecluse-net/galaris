@@ -21,7 +21,7 @@ pub(super) async fn park(
     let Ok(mut ids) = serde_json::from_value::<Vec<Uuid>>(request.clone()) else {
         return Ok(false);
     };
-    if ids.is_empty() || ids.len() > 50 {
+    if ids.is_empty() {
         return Ok(false);
     }
     ids.sort();
@@ -117,7 +117,7 @@ pub(in crate::app::work::native_text) async fn wake(
                 tx.commit().await?;
                 continue;
             }
-            match check_capacity(&mut tx, work, agent, old.held.context.owner, Some(1)).await {
+            match capacity(&mut tx, work, agent, old.held.context.owner).await {
                 Err(LaunchError::Conflict) => {
                     sqlx::query("UPDATE public.work SET next_attempt_at=clock_timestamp()+interval '2 seconds' WHERE id=$1").bind(work).execute(&mut *tx).await?;
                     tx.commit().await?;

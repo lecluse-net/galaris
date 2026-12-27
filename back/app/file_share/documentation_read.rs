@@ -11,9 +11,6 @@ use crate::app::{
 };
 
 const DEFAULT_MAX_CHARS: usize = 20_000;
-// This is the File Share limit for generic galaris:// resources. The
-// Documentation facade can also be used outside File Share with another budget.
-const MAX_FILE_READ_CHARS: usize = 50_000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ReadError {
@@ -69,7 +66,7 @@ pub(crate) fn schema() -> Value {
             "offset": {"type": "integer", "default": 0},
             "max_chars": {"type": "integer", "default": DEFAULT_MAX_CHARS},
             "revision": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}], "default": null},
-            "selector": {"description":"Native process runs support /nodes/<page> starting at 1 and /events/<cursor> starting at 0.", "anyOf": [{"type": "string", "minLength": 1, "maxLength": 1024}, {"type": "null"}], "default": null}
+            "selector": {"description":"Native process runs support /nodes/<page> starting at 1 and /events/<cursor> starting at 0.", "anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}], "default": null}
         }
     })
 }
@@ -94,7 +91,7 @@ pub(super) fn parse_arguments(
     Ok((
         args.uri,
         natural_saturated(&args.offset)?,
-        natural_saturated(&args.max_chars)?.clamp(1, MAX_FILE_READ_CHARS),
+        natural_saturated(&args.max_chars)?.max(1),
     ))
 }
 

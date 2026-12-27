@@ -174,6 +174,7 @@ async fn handle(
     let (mut raw, api) = input::translate(fields)?;
     if count {
         image::take(&mut raw).map_err(admission_error)?;
+        client_tools::parse(&raw).map_err(admission_error)?;
         if profile {
             ProfileChatSelector::parse(&api.model)
                 .ok_or_else(|| invalid("Invalid profile"))?

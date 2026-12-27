@@ -72,7 +72,7 @@ impl Host {
             return Err(ApiError::internal());
         }
         let html = String::from_utf8(bytes).map_err(|_| ApiError::internal())?;
-        let fragment = parse_fragment(&html, Profile::Document, false)
+        let fragment = parse_fragment(&html, Profile::Document)
             .map_err(|error| invalid(error.to_string()))?;
         let admin = ADMIN.iter().any(|code| privileges.contains(*code));
         Ok(Self {
@@ -279,7 +279,8 @@ async fn dataset(
             return Err(conflict("Read the Dataset's current revision before writing"));
         }
         let value = request.value.as_deref().ok_or_else(|| invalid("Missing value"))?.get();
-        let content = encode(&data.content, request.operation, value)?;
+        let quota = source_limit(stored_value_in(&mut *tx, "MEMORY_RESOURCE_MAX_BYTES").await?);
+        let content = encode(&data.content, request.operation, value, quota)?;
         let changed = if data.content == content {
             reserve_budget(&mut tx, actor.user.id, data.id, content.len() as i32).await.map(|_| false)
         } else {
@@ -304,7 +305,12 @@ async fn dataset(
     Ok(Json(result).into_response())
 }
 
-fn encode(current: &str, operation: Operation, value: &str) -> Result<String, ApiError> {
+fn encode(
+    current: &str,
+    operation: Operation,
+    value: &str,
+    quota: usize,
+) -> Result<String, ApiError> {
     let mut input = value.to_owned();
     if operation == Operation::Append {
         let list = current.trim();
@@ -312,54 +318,8 @@ fn encode(current: &str, operation: Operation, value: &str) -> Result<String, Ap
             return Err(invalid("Append requires a Dataset whose root is a JSON array"));
         }
         let elements = list[1..list.len()-1].trim();
-        if elements.len() > 2_000_000 {
-            return Err(invalid("Dataset application data exceeds its byte limit."));
-        }
         let comma = if elements.is_empty() { "" } else { "," };
         input = format!("[{elements}{comma}{value}]");
     }
-    codec::validate(&input).map_err(invalid)?;
-    let mut output = String::new();
-    format_data(&input, &mut output, 0)?;
-    Ok(output)
-}
-
-// Keep insertion order, exact integers and ordinary objects containing serde
-// marker keys. Whitespace is persisted and determines whether a revision exists.
-fn format_data(input: &str, output: &mut String, depth: usize) -> Result<(), ApiError> {
-    let raw = input.trim();
-    let indent = |index: usize, depth: usize| {
-        let mut prefix = if index > 0 { ",\n".to_string() } else { "\n".to_string() };
-        prefix.push_str(&"  ".repeat(depth));
-        prefix
-    };
-    match raw.as_bytes().first() {
-        Some(b'{') => {
-            let codec::Object(items) = serde_json::from_str(raw).map_err(|_| invalid("Invalid object"))?;
-            output.push('{');
-            for (index,(key,value)) in items.iter().enumerate() {
-                output.push_str(&indent(index, depth+1));
-                output.push_str(&serde_json::to_string(key).map_err(|_| ApiError::internal())?);
-                output.push_str(": ");
-                format_data(value.get(), output, depth+1)?;
-            }
-            if !items.is_empty() { output.push_str(&indent(0,depth)); }
-            output.push('}');
-        }
-        Some(b'[') => {
-            let items: Vec<&RawValue> = serde_json::from_str(raw).map_err(|_| invalid("Invalid array"))?;
-            output.push('[');
-            for (index,value) in items.iter().enumerate() {
-                output.push_str(&indent(index, depth+1));
-                format_data(value.get(), output, depth+1)?;
-            }
-            if !items.is_empty() { output.push_str(&indent(0,depth)); }
-            output.push(']');
-        }
-        _ => output.push_str(&super::super::summary_source::canonical_data(raw).map_err(invalid)?),
-    }
-    if output.len() > 2_000_000 {
-        return Err(invalid("Dataset application data exceeds its byte limit."));
-    }
-    Ok(())
+    codec::application(&input, quota).map_err(invalid)
 }

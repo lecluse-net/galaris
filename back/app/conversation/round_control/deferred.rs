@@ -8,7 +8,7 @@ use super::{Action, Tx, execution, storage};
 use crate::app::{
     conversation::{
         inference::RoundClaim,
-        text_admission::{continuation_prompt, recent_prompt_count},
+        text_admission::continuation_prompt,
     },
     harness::contracts::{InferenceError, InferenceRequest},
     llm::store::InferenceStore,
@@ -128,10 +128,6 @@ pub(in crate::app::conversation) async fn append(
             .push(std::mem::take(&mut deferred.request.prompt));
     }
     deferred.recent_prompts.push(prompt.to_owned());
-    let keep = recent_prompt_count(deferred.recent_prompts.iter().map(String::as_str));
-    deferred
-        .recent_prompts
-        .drain(..deferred.recent_prompts.len() - keep);
     let frozen = serde_json::to_value(&deferred).map_err(|_| InferenceError::Storage)?;
     sqlx::query(
         "UPDATE public.conversation_round_attempts

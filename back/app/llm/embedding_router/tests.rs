@@ -1,3 +1,4 @@
+use std::time::Duration;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -52,7 +53,17 @@ async fn upstream(
         "duplicate" => {
             json!([{"index":0,"embedding":[1.0,0.0]}, {"index":0,"embedding":[0.0,1.0]}])
         }
-        "wrong width" | "too wide" => json!([{"embedding":[0.0]}]),
+        "wide" => json!([{"index":0, "embedding":vec![1.0; 16_001]}]),
+        "one" => {
+            let count = body["input"].as_array().unwrap().len();
+            assert_eq!(count, 2049);
+            Value::Array(
+                (0..count)
+                    .map(|i| json!({"index":i,"embedding":[i,1]}))
+                    .collect(),
+            )
+        }
+        "wrong width" => json!([{"embedding":[0.0]}]),
         "overflow" => json!([{"embedding":[1e100,0.0]}]),
         text => panic!("Unexpected embedding fixture input {text}"),
     };
@@ -248,6 +259,26 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
     let body: Value = serde_json::from_slice(&legacy.bytes().await.unwrap()).unwrap();
     assert_eq!(body["data"][0]["embedding"], json!([1.0, 0.0]));
     assert_eq!(journal(&pool, id).await["status"], "completed");
+    for (body, rows, width) in [
+        (
+            json!({"model":openai,"input":"wide","dimensions":16001}),
+            1,
+            16_001,
+        ),
+        (json!({"model":openai,"input":vec!["one"; 2049]}), 2049, 2),
+    ] {
+        let response = request(&bearer, body).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let result: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(result["data"].as_array().unwrap().len(), rows);
+        assert_eq!(
+            result["data"][rows - 1]["embedding"]
+                .as_array()
+                .unwrap()
+                .len(),
+            width
+        );
+    }
     for (bearer, body, status) in [
         (
             &other_bearer,
@@ -263,16 +294,6 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
             &other_bearer,
             json!({"model":fireworks,"input":"first"}),
             StatusCode::NOT_FOUND,
-        ),
-        (
-            &bearer,
-            json!({"model":openai,"input":"too wide","dimensions":16001}),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            &bearer,
-            json!({"model":openai,"input":vec!["one"; 2049]}),
-            StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
             &bearer,
@@ -363,7 +384,7 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
             .status(),
         StatusCode::BAD_GATEWAY
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 10);
+    assert_eq!(calls.load(Ordering::SeqCst), 12);
     let failures = sqlx::query_as::<_, (i64, i64)>(
         "SELECT count(*), count(*) FILTER (WHERE input_tokens=8 AND cost=0.027)
          FROM llm_calls WHERE requester_user_id=$1 AND status='failed' AND purpose='profile.embedding'",

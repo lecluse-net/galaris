@@ -276,6 +276,29 @@ pub(crate) async fn check(
             ).await?;
         }
         let name = "calendar_find_free_slots";
+        let mut extended = window.clone();
+        extended["end"] = json!("2030-05-01T09:00:00Z");
+        extended["duration_minutes"] = json!(2);
+        extended["step_minutes"] = json!(2000);
+        extended["limit"] = json!(51);
+        extended["timezone_name"] = json!("UTC");
+        let long = request(name, extended);
+        let Outcome::Completed(extra) =
+            native::invoke_with_approval(&mut probe, ctx, &tool(name).binding, &long, key).await?
+        else {
+            panic!("slot query did not complete")
+        };
+        assert_eq!(extra.as_array().unwrap().len(), 51);
+        native::verify_receipt_with_key(
+            &mut probe,
+            ctx,
+            &tool(name).binding,
+            &long,
+            &extra,
+            Some(key),
+        )
+        .await?;
+
         let mut query = window;
         query["duration_minutes"] = json!(60);
         query["timezone_name"] = json!("UTC");

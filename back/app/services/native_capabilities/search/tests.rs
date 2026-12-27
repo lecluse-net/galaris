@@ -38,6 +38,7 @@ async fn search_web_local_engine_preserves_queries_limits_coverage_and_redacts_e
             "private"=> (StatusCode::TOO_MANY_REQUESTS,"sensitive echoed body").into_response(),
             "redirect"=>Redirect::temporary("/do-not-follow").into_response(),
             "invalid"=>Json(json!({"results":[],"unresponsive_engines":false})).into_response(),
+            "large"=>Json(json!({"results":[{"url":"large", "content":"x".repeat(2*1024*1024+1)}]})).into_response(),
             "empty"=>Json(json!({"results":[]})).into_response(),
             "degraded"=>Json(json!({"results":[null]})).into_response(),
             _=>panic!("unexpected search"),
@@ -54,7 +55,9 @@ async fn search_web_local_engine_preserves_queries_limits_coverage_and_redacts_e
     assert!(text.contains(
         "1. Synthetic\n   URL: https://example.test/1\n   Source: First\n   Summary: Excerpt..."
     ));
-    assert!(text.contains("5. five") && !text.contains("six"));
+    assert!(text.contains("5. five") && text.contains("6. six"));
+    let large = plan(endpoint.clone(), "large").outcome().await.unwrap();
+    assert!(large.as_str().unwrap().len() > 2 * 1024 * 1024);
     for (query, expected) in [
         ("empty", "No results found."),
         ("private", "Search failed: the service returned HTTP 429."),

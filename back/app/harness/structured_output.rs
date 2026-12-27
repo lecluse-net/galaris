@@ -9,7 +9,7 @@ use super::inference::OutputViolation;
 
 const DECISION: &str = "galaris.decision.selection/v1";
 const WORK_DISPATCH: &str = "galaris.dispatcher.active/v5";
-pub(crate) const DOCUMENT_SUMMARY: &str = "galaris.document.generated-summary/v1";
+pub(crate) const DOCUMENT_SUMMARY: &str = "galaris.document.generated-summary/v2";
 const SCHEMAS: &str = include_str!("structured_output/schemas.json");
 const SHAPE_ERROR: InferenceError =
     InferenceError::InvalidOutput("The structured result does not match its contract.");
@@ -220,18 +220,30 @@ impl ResolvedOutput {
             coerce_boolean(object, "requires_action");
         }
         match self.key {
-            DOCUMENT_SUMMARY => object.retain(|name, _| name == "description"),
-            WORK_DISPATCH => {
-                if object.get("organization").and_then(Value::as_str) == Some("clarify")
-                    && let Some(Value::String(question)) = object.get("clarification_questions")
-                    && !question.trim().is_empty()
-                {
-                    object.insert("clarification_questions".into(), json!([question.trim()]));
-                }
-                insert_default(object, "clarification_questions", json!([]))
+            DOCUMENT_SUMMARY | "galaris.document.generated-summary/v1" => {
+                object.retain(|name, _| name == "description")
             }
-            "galaris.contact.owner/v1" => insert_default(object, "evidence_quotes", json!([])),
-            "galaris.conversation.process-inputs/v1" => {
+            WORK_DISPATCH => {
+                let questions =
+                    if object.get("organization").and_then(Value::as_str) == Some("clarify") {
+                        match object.remove("clarification_questions") {
+                            Some(Value::String(question)) if !question.trim().is_empty() => {
+                                json!([question.trim()])
+                            }
+                            Some(Value::Array(entries)) => {
+                                Value::Array(entries.into_iter().filter(Value::is_string).collect())
+                            }
+                            _ => json!([]),
+                        }
+                    } else {
+                        json!([])
+                    };
+                object.insert("clarification_questions".into(), questions);
+            }
+            "galaris.contact.owner/v1" | "galaris.contact.owner/v2" => {
+                insert_default(object, "evidence_quotes", json!([]))
+            }
+            "galaris.conversation.process-inputs/v1" | "galaris.conversation.process-inputs/v2" => {
                 coerce_boolean(object, "launch_requested");
                 insert_default(object, "values", json!({}));
                 insert_default(object, "searches", json!([]));

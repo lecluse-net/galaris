@@ -140,6 +140,7 @@ async fn explicit_chat(pool: PgPool) {
         source.room
     );
     let app = message_router::routes()
+        .merge(crate::app::chat::activity_router::routes())
         .merge(history_router::routes())
         .merge(crate::app::llm::embedded_anthropic::routes())
         .with_state(state);
@@ -187,6 +188,7 @@ async fn explicit_chat(pool: PgPool) {
     );
 
     let mut previous_deliveries = Vec::new();
+    let mut reply_to: Option<Uuid> = None;
     let cases = [
         (
             COMMAND,
@@ -220,6 +222,7 @@ async fn explicit_chat(pool: PgPool) {
         let payload = json!({
             "client_message_id":Uuid::new_v4(),"text":text,"text_format":"composer",
             "work_requested":hidden,"expected_deep":false,"language":"en",
+            "reply_to_message_id":reply_to,
             "reasoning_effort_override":reasoning,
         });
         let response = send(client, &endpoint, &outsider, &payload).await;
@@ -256,6 +259,12 @@ async fn explicit_chat(pool: PgPool) {
         assert_eq!(metadata["work_reasoning_effort"], json!(reasoning));
         if hidden {
             assert_eq!(metadata["work_requested"], true);
+            assert!(
+                request["prompt"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Reply reference (quoted Chat message)")
+            );
         }
         assert_eq!(seal["reasoning_effort_override"], json!(reasoning));
         assert!(seal.get("external_target").is_none());
@@ -429,6 +438,7 @@ async fn explicit_chat(pool: PgPool) {
             ("agent.exec".into(), source.model, "completed".into()),
         ]);
         assert_eq!(purpose, expected);
+        reply_to = Some(delivery.notification);
         previous_deliveries.push(delivery.work);
     }
     assert_ne!(previous_deliveries[0], previous_deliveries[1]);
@@ -458,6 +468,19 @@ async fn explicit_chat(pool: PgPool) {
     // Seed this historical state before any worker can claim the request.
     stop_inference.cancel();
     inference.await.unwrap();
+    // An ordinary Chat reply already occupies the unique processing slot.
+    // The Work preparation must have its own attempt and control lifecycle.
+    let other_round = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO conversation_rounds(id,room_id,requester_user_id,language,driver_code,status)
+        VALUES($1,$2,$3,'en','internal','RUNNING')",
+    )
+    .bind(other_round)
+    .bind(source.room)
+    .bind(source.requester)
+    .execute(&pool)
+    .await
+    .unwrap();
     let payload = json!({
         "client_message_id":Uuid::new_v4(),"text":format!("@work {SOURCE_TEXT}"),
         "text_format":"composer","expected_deep":false,"language":"en",
@@ -468,6 +491,36 @@ async fn explicit_chat(pool: PgPool) {
     let input = serde_json::from_value(accepted["id"].clone()).unwrap();
     let panel_anchor = input;
     seed_historical_target(&pool, source.agent, input, &encryption).await;
+    let round: Uuid = sqlx::query_scalar(
+        "SELECT round_id FROM conversation_round_messages WHERE message_id=$1 AND role='input'",
+    )
+    .bind(input)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let control = format!(
+        "{}/activity/{round}/control",
+        endpoint.trim_end_matches("/messages")
+    );
+    for (action, expected) in [("pause", "PAUSED"), ("resume", "RUNNING")] {
+        let body = json!({"action":action,"expected_attempt":1});
+        let (status, result) = send(client, &control, &sender, &body).await;
+        assert_eq!(status, StatusCode::OK, "{action} {result}");
+        assert_eq!(result["status"], expected);
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT status FROM conversation_rounds WHERE id=$1")
+            .bind(other_round)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "RUNNING"
+    );
+    sqlx::query("DELETE FROM conversation_rounds WHERE id=$1")
+        .bind(other_round)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (stop_inference, inference) = start_inference();
     let delivery = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
@@ -693,15 +746,15 @@ async fn explicit_model(
             assert!(
                 feedback["content"]
                     .to_string()
-                    .contains("resource reference")
+                    .contains("textual Work objective")
             );
         } else {
             provider.started.add_permits(1);
             provider.release.acquire().await.unwrap().forget();
         }
-        // A schema-valid response with a resource reference needs correction.
+        // No usable text remains after discarding active content.
         let context = if first {
-            "<p>document&#58;//synthetic</p>".into()
+            "<script>hidden</script>".into()
         } else {
             format!("<p>{PREPARED_CONTEXT}</p>")
         };
@@ -710,7 +763,7 @@ async fn explicit_model(
         } else {
             "chat_work_objective"
         };
-        let fields = json!({"label":PREPARED_LABEL,"objective":context,"write_targets":[]});
+        let fields = json!({"label":PREPARED_LABEL,"objective":context,"write_targets":[{"uri":"document://synthetic"}]});
         (
             json!({"type":"tool_use","id":id,"name":"final_result","input":{}}),
             json!({"type":"input_json_delta","partial_json":fields.to_string()}),

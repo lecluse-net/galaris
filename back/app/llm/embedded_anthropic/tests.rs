@@ -242,6 +242,7 @@ fn count_requests_preserve_history_without_requesting_generation() {
         {"role":"user","content":"Synthetic question"},
     ]));
     let history = body["messages"].clone();
+    body.insert("max_tokens".into(), json!(u64::from(u32::MAX) + 1));
     let (generation, _) = wire::provider_body(
         body.clone(),
         "synthetic-claude",
@@ -250,6 +251,7 @@ fn count_requests_preserve_history_without_requesting_generation() {
     )
     .unwrap();
     assert_eq!(generation["messages"], history);
+    assert_eq!(generation["max_tokens"], u64::from(u32::MAX) + 1);
     let (request, _) =
         wire::count_body(body, "synthetic-claude", None, DirectoryAccess::None).unwrap();
     assert_eq!(request["messages"], history);
@@ -263,9 +265,9 @@ fn count_requests_preserve_history_without_requesting_generation() {
 fn both_routes_require_the_exact_signed_chat_image_and_keep_the_journal_textual() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
-    let mut oversized = vec![0; MAX_CLAUDE_IMAGE_BYTES + 1];
-    oversized[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
-    assert!(ClaudeInputImage::new("image/png", oversized).is_err());
+    let mut large = vec![0; 1_000_001];
+    large[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    assert!(ClaudeInputImage::new("image/png", large).is_ok());
     for (mime, data) in [
         ("image/png", &b"\x89PNG\r\n\x1a\nSynthetic PNG"[..]),
         ("image/jpeg", &b"\xff\xd8\xffSynthetic JPEG"[..]),
@@ -410,6 +412,19 @@ fn only_one_signed_deep_directory_tool_and_its_paired_history_can_be_forwarded()
             }
     );
     assert_eq!(accepted["messages"], history);
+    let opaque = format!("clé:{}", "a".repeat(501));
+    let mut extended = body.clone();
+    let messages = extended.get_mut("messages").unwrap();
+    messages[0]["content"][0]["id"] = json!(opaque);
+    messages[1]["content"][0]["tool_use_id"] = json!(opaque);
+    let (preserved, _) = request(extended.clone(), LIST_READ).unwrap();
+    assert_eq!(preserved["messages"], extended["messages"]);
+    for invalid in ["", " ", "id\0suffix"] {
+        let messages = extended.get_mut("messages").unwrap();
+        messages[0]["content"][0]["id"] = json!(invalid);
+        messages[1]["content"][0]["tool_use_id"] = json!(invalid);
+        assert!(request(extended.clone(), LIST_READ).is_err());
+    }
     body.get_mut("messages").unwrap()[1]["content"][0]["tool_use_id"] = json!("toolu_unrelated");
     assert!(request(body, LIST_READ).is_err());
 }
@@ -455,6 +470,14 @@ fn work_tools_cannot_leak_into_deep_or_admit_parallel_or_ungranted_commands() {
         {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_one","content":"synthetic"}]}
     ]));
     assert_eq!(wire::console_history(&history).unwrap().len(),1);
+    history.insert("stream".into(), json!(true));
+    let result = &mut history.get_mut("messages").unwrap()[1]["content"][0];
+    result["is_error"] = json!(true);
+    result["content"] = json!(
+        "synthetic\n\n<system-reminder>\n<total_tokens>123456789012345678901 tokens left</total_tokens>\n</system-reminder>"
+    );
+    let (clean, _) = admit(history.clone(), DirectoryAccess::Work(grant)).unwrap();
+    assert_eq!(clean["messages"][1]["content"][0]["content"], "synthetic");
     history.get_mut("messages").unwrap()[1]["content"][0]["tool_use_id"]=json!("toolu_other");
     assert!(wire::console_history(&history).is_err());
 }
@@ -704,18 +727,21 @@ fn members_wire_contains_only_the_receipt_text_and_rejects_nontext_results() {
             "{text}\n\n<system-reminder>\n<total_tokens>{tokens} tokens left</total_tokens>\n</system-reminder>"
         )
     };
-    result["content"] = json!(sdk_error(TEAM_NOT_FOUND_MESSAGE, "14999985"));
-    let (forwarded, _) =
-        wire::provider_body(missing.clone(), "synthetic-claude", None, access).unwrap();
-    assert_eq!(
-        forwarded["messages"][1]["content"][0]["content"],
-        TEAM_NOT_FOUND_MESSAGE,
-    );
-    assert_eq!(forwarded["messages"][1]["content"][0]["is_error"], true);
+    for count in ["14999985", "123456789012345678901"] {
+        missing.get_mut("messages").unwrap()[1]["content"][0]["content"] =
+            json!(sdk_error(TEAM_NOT_FOUND_MESSAGE, count));
+        let (forwarded, _) =
+            wire::provider_body(missing.clone(), "synthetic-claude", None, access).unwrap();
+        assert_eq!(
+            forwarded["messages"][1]["content"][0]["content"],
+            TEAM_NOT_FOUND_MESSAGE,
+        );
+        assert_eq!(forwarded["messages"][1]["content"][0]["is_error"], true);
+    }
     for forged in [
         sdk_error("Some roster", "14999985"),
         sdk_error(TEAM_NOT_FOUND_MESSAGE, "14999985 and private data"),
-        sdk_error(TEAM_NOT_FOUND_MESSAGE, "123456789012345678901"),
+        sdk_error(TEAM_NOT_FOUND_MESSAGE, ""),
     ] {
         missing.get_mut("messages").unwrap()[1]["content"][0]["content"] = json!(forged);
         assert!(wire::provider_body(missing.clone(), "synthetic-claude", None, access).is_err());
@@ -731,7 +757,6 @@ fn observe(
 ) -> Result<Option<crate::app::harness::contracts::AIMessage>, InferenceError> {
     let frame = receipt
         .frames(format!("data: {payload}\n\n").as_bytes())
-        .unwrap()
         .remove(0);
     receipt.observe(&frame)
 }
@@ -849,7 +874,7 @@ fn native_frames_preserve_opaque_response_blocks_and_settle_usage_before_termina
             payload["type"].as_str().unwrap()
         );
         for bytes in frame.as_bytes().chunks(3) {
-            for frame in receipt.frames(bytes).unwrap() {
+            for frame in receipt.frames(bytes) {
                 if let Some(message) = receipt.observe(&frame).unwrap() {
                     committed.push(message);
                 }
@@ -874,6 +899,16 @@ fn native_frames_preserve_opaque_response_blocks_and_settle_usage_before_termina
 }
 
 #[test]
+fn large_split_events_survive_the_claude_stream() {
+    let mut receipt = receipt(Tools::None);
+    let prefix = format!("data: {}", " ".repeat(2 * 1024 * 1024 + 1));
+    assert!(receipt.frames(prefix.as_bytes()).is_empty());
+    let mut frames = receipt.frames(b"{\"type\":\"message_start\",\"message\":{}}\n\n");
+    assert_eq!(frames.len(), 1);
+    receipt.observe(&frames.remove(0)).unwrap();
+}
+
+#[test]
 fn upstream_cannot_issue_tools_or_close_without_a_terminal_reason() {
     for invalid in [
         json!({"type":"content_block_start", "index":0, "content_block":{"type":"tool_use","id":"synthetic","name":"rogue"}}),
@@ -882,12 +917,10 @@ fn upstream_cannot_issue_tools_or_close_without_a_terminal_reason() {
         let mut receipt = receipt(Tools::None);
         let start = receipt
             .frames(b"data: {\"type\":\"message_start\",\"message\":{}}\n\n")
-            .unwrap()
             .remove(0);
         receipt.observe(&start).unwrap();
         let frame = receipt
             .frames(format!("data: {invalid}\n\n").as_bytes())
-            .unwrap()
             .remove(0);
         assert!(matches!(
             receipt.observe(&frame),
@@ -905,7 +938,7 @@ fn interrupted_stream_keeps_visible_partial_output_in_the_receipt() {
         "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
         "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Partial reply\"}}\n\n",
     );
-    for frame in receipt.frames(fixture.as_bytes()).unwrap() {
+    for frame in receipt.frames(fixture.as_bytes()) {
         assert!(receipt.observe(&frame).unwrap().is_none());
     }
     receipt.preserve_partial();

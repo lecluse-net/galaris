@@ -29,7 +29,6 @@ use crate::{
 use super::inference::{DeepClaim, DeepDriver, authorize_deep};
 
 type Tx<'a> = Transaction<'a, Postgres>;
-const MAX_SNAPSHOT_BYTES: usize = 1_048_576;
 
 pub(crate) mod accounting;
 pub(crate) mod native;
@@ -446,11 +445,7 @@ fn completed_read(
 }
 
 pub(crate) fn valid_call_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 200
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    !id.trim().is_empty() && !id.contains('\0')
 }
 
 /// Match the entire List history against committed reads of this submission.
@@ -466,7 +461,6 @@ pub(super) async fn verify_list_prefix(
     if claim.driver != DeepDriver::ClaudeEmbedded
         || prefix.is_empty()
         || prefix.len() as u64 != expected_used
-        || checkpoint.len() > 2 * MAX_SNAPSHOT_BYTES
     {
         return Err(InferenceError::Forbidden);
     }
@@ -813,8 +807,5 @@ fn snapshot_with_pending(
         checkpoint["data"]["native_pending"] = json!(wait);
     }
     let plaintext = serde_json::to_string(&checkpoint).map_err(|_| InferenceError::Storage)?;
-    if plaintext.len() > MAX_SNAPSHOT_BYTES {
-        return Err(InferenceError::BudgetExhausted);
-    }
     Ok(encryption.encrypt(&plaintext))
 }

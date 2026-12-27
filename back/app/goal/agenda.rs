@@ -1,7 +1,7 @@
 //! Read-only view of scheduled and recorded Goal occurrences.
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, types::Json};
@@ -12,8 +12,6 @@ use super::{
     calendar::expires,
 };
 
-const CAP: usize = 500;
-
 #[derive(Deserialize)]
 pub(super) struct Query {
     pub(super) agent_id: i32,
@@ -23,7 +21,7 @@ pub(super) struct Query {
 
 impl Query {
     pub(super) fn valid(&self) -> bool {
-        self.agent_id > 0 && self.start < self.end && self.end - self.start <= TimeDelta::days(32)
+        self.agent_id > 0 && self.start < self.end
     }
 }
 
@@ -64,10 +62,9 @@ pub(super) async fn view(
             'reason',coalesce(c.reason,c.error))
          FROM events o LEFT JOIN public.goal_cycles c ON c.id=o.cycle_id AND c.goal_id=o.goal_id
          LEFT JOIN public.work w ON w.id=c.work_id AND w.deleted_at IS NULL
-         WHERE o.scheduled_at >= $2 AND o.scheduled_at < $3 ORDER BY o.scheduled_at,o.id LIMIT 501",
+         WHERE o.scheduled_at >= $2 AND o.scheduled_at < $3 ORDER BY o.scheduled_at,o.id",
     ).bind(query.agent_id).bind(query.start).bind(query.end).bind(actor).bind(global)
         .fetch_all(&mut *db).await?;
-    let mut complete = rows.len() <= CAP;
     let mut events = rows
         .into_iter()
         .map(|(at, id, mut row)| {
@@ -95,11 +92,10 @@ pub(super) async fn view(
          WHERE g.agent_id=$1 AND g.deleted_at IS NULL AND p.valid_from<$3 AND (p.valid_until IS NULL OR p.valid_until>$2)
             AND ($5 OR g.referrer_agent_id IS NULL OR EXISTS(
                SELECT FROM public.agents r WHERE r.id=g.referrer_agent_id AND r.user_id=$4 AND r.deleted_at IS NULL))
-         ORDER BY p.valid_from,p.id LIMIT 501",
+         ORDER BY p.valid_from,p.id",
     ).bind(query.agent_id).bind(query.start).bind(query.end).bind(actor).bind(global)
         .fetch_all(&mut *db).await?;
-    complete &= plans.len() <= CAP;
-    for (plan, goal, title, Json(config), from, until, active) in plans.into_iter().take(CAP) {
+    for (plan, goal, title, Json(config), from, until, active) in plans {
         let end = query.end.min(until.unwrap_or(query.end));
         let mut candidate = config.next(query.start.max(from), true);
         while let Some(at) = candidate.filter(|at| *at < end) {
@@ -117,14 +113,7 @@ pub(super) async fn view(
                     projection(id, goal, &title, at, &config.timezone, future, state)
                 });
             }
-            if events.len() > CAP {
-                complete = false;
-                break;
-            }
             candidate = config.next(at, false);
-        }
-        if events.len() > CAP {
-            break;
         }
     }
     let delay: Vec<(Uuid,String,DateTime<Utc>)> = sqlx::query_as(
@@ -135,7 +124,7 @@ pub(super) async fn view(
                SELECT FROM public.agents r WHERE r.id=g.referrer_agent_id AND r.user_id=$4 AND r.deleted_at IS NULL))
            AND NOT EXISTS(SELECT FROM public.goal_cycles c WHERE c.goal_id=g.id AND c.verdict IS NULL)
            AND NOT EXISTS(SELECT FROM public.goal_occurrences o WHERE o.goal_id=g.id AND o.scheduled_at=g.next_cycle_at)
-         ORDER BY g.next_cycle_at,g.id LIMIT 501",
+         ORDER BY g.next_cycle_at,g.id",
     ).bind(query.agent_id).bind(query.start).bind(query.end).bind(actor).bind(global)
         .fetch_all(db).await?;
     for (goal, title, at) in delay {
@@ -144,8 +133,7 @@ pub(super) async fn view(
             projection(goal, goal, &title, at, "UTC", true, "scheduled"),
         );
     }
-    complete &= events.len() <= CAP;
-    Ok(json!({"items":events.into_values().take(CAP).collect::<Vec<_>>(), "complete":complete}))
+    Ok(json!({"items":events.into_values().collect::<Vec<_>>(), "complete":true}))
 }
 
 fn projection(

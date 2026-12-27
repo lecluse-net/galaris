@@ -30,7 +30,7 @@ fn fold(value: &str) -> String {
 impl Topic {
     fn new(raw: &Value) -> Result<Self, String> {
         let title = raw["title"].as_str().ok_or(INVALID)?.trim();
-        if title.is_empty() || title.chars().count() > 500 {
+        if title.is_empty() {
             return Err(INVALID.into());
         }
         let description = raw["description"].as_str().unwrap_or("").trim();
@@ -40,9 +40,7 @@ impl Topic {
                 .as_str()
                 .ok_or(INVALID)?
                 .trim()
-                .chars()
-                .take(80)
-                .collect();
+                .to_owned();
             if !word.is_empty() && !keywords.contains(&word) {
                 keywords.push(word);
             }
@@ -86,7 +84,7 @@ enum Stage {
 impl Stage {
     fn schema(self) -> Value {
         let confidence = json!({"type":"number","minimum":0,"maximum":1});
-        let reason = json!({"type":"string","maxLength":500,"default":""});
+        let reason = json!({"type":"string","default":""});
         let (properties, required) = match self {
             Self::Continuity => (
                 json!({"same_topic_probability":confidence,"reason":reason}),
@@ -101,9 +99,9 @@ impl Stage {
             ),
             Self::Creation => (
                 json!({
-                    "title":{"type":"string","minLength":1,"maxLength":500},
-                    "description":{"type":"string","maxLength":4000,"default":""},
-                    "keywords":{"type":"array","items":{"type":"string"},"maxItems":20},
+                    "title":{"type":"string","minLength":1},
+                    "description":{"type":"string","default":""},
+                    "keywords":{"type":"array","items":{"type":"string"}},
                     "confidence":confidence,"reason":reason
                 }),
                 json!(["title"]),
@@ -154,7 +152,7 @@ fn reuse(catalogue: &[Topic]) -> Result<DecisionQuestions, String> {
 
 fn resolution(window: &str, catalogue: &[Topic]) -> String {
     let candidates: Vec<_> = catalogue.iter().map(|topic| json!({
-        "topic_id":topic.id,"title":topic.title,"description":topic.description.chars().take(800).collect::<String>(),
+        "topic_id":topic.id,"title":topic.title,"description":topic.description,
         "keywords":topic.keywords,"activity_count":0
     })).collect();
     format!(
@@ -173,7 +171,7 @@ async fn detect(
     let width = config["window_messages"].as_u64().unwrap_or(10) as usize;
     let budget = config["context_characters"].as_u64().unwrap_or(12_000) as usize;
     let threshold = config["continuity_threshold"].as_f64().unwrap_or(0.55);
-    if !(1..=500).contains(&messages.len())
+    if messages.is_empty()
         || !(1..=10).contains(&width)
         || !(100..=100_000).contains(&budget)
         || !(0.0..=1.0).contains(&threshold)

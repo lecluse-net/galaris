@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use serde::Deserialize;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -100,8 +100,8 @@ struct HistoryQuery {
     search: Option<String>,
 }
 
-fn valid_text(value: Option<&str>, max: usize) -> bool {
-    value.is_none_or(|value| !value.contains('\0') && value.chars().take(max + 1).count() <= max)
+fn valid_text(value: Option<&str>) -> bool {
+    value.is_none_or(|value| !value.contains('\0'))
 }
 
 fn parse_bool(value: Option<&str>) -> Result<Option<bool>, ()> {
@@ -124,14 +124,10 @@ async fn conversations(
     let page = query.page.unwrap_or(1);
     let page_size = query.page_size.unwrap_or(50);
     if page <= 0
-        || !(1..=500).contains(&page_size)
+        || page_size <= 0
         || query.agent_id.is_some_and(|id| id <= 0)
-        || !valid_text(query.transport_kind.as_deref(), 100)
-        || !valid_text(query.search.as_deref(), 200)
-        || [query.date_from, query.date_to]
-            .into_iter()
-            .flatten()
-            .any(|d| !(1..=9999).contains(&d.year()))
+        || !valid_text(query.transport_kind.as_deref())
+        || !valid_text(query.search.as_deref())
     {
         return Err(invalid(&headers));
     }

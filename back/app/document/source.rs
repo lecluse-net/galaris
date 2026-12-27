@@ -226,7 +226,7 @@ async fn history(
     let history = History::open(&mut db, &actor, &headers).await?;
     let limit = input.limit.unwrap_or(50);
     let offset = input.offset.unwrap_or_default();
-    if !(1..=500).contains(&limit) || offset < 0 {
+    if limit < 1 || offset < 0 {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid revision pagination",
@@ -312,7 +312,7 @@ async fn source(
         || input
             .export_format
             .as_ref()
-            .is_some_and(|format| !(1..=32).contains(&format.chars().count()))
+            .is_some_and(|format| format.is_empty())
     {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,

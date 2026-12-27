@@ -100,7 +100,20 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     .execute(&mut *tx)
     .await?;
     let mut batch = Batch::new(None);
+    sqlx::query(
+        "INSERT INTO public.params(name,value)
+         VALUES('DREAM_CLAIM_TIMEOUT_SECONDS','300'),('DREAM_LEASE_SECONDS','60')
+         ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+    )
+    .execute(&mut *tx)
+    .await?;
     let mut config = settings(&mut tx).await?;
+    assert_eq!(config.lease, 60);
+    assert_eq!(config.timeout, Duration::from_secs(300));
+    assert_eq!(
+        super::super::manual::budget_seconds(&mut tx).await.unwrap(),
+        300.
+    );
     let (runtime, _observations) = watch::channel(Snapshot::starting());
     assert!(config.enabled);
     assert!(matches!(
@@ -165,6 +178,17 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
         .unwrap();
     assert_eq!(resumed.id, first.id);
     assert_ne!(resumed.lease_token, first.lease_token);
+    assert!(!extend_claim(&mut *tx, first.id, first.lease_token, false, config.lease).await?);
+    assert!(
+        extend_claim(
+            &mut *tx,
+            resumed.id,
+            resumed.lease_token,
+            false,
+            config.lease
+        )
+        .await?
+    );
     assert!(!apply(&mut tx, &first, None, &mut batch).await.unwrap());
     sqlx::query(
         "UPDATE public.dream_receipts SET lease_expires_at=now()-interval '1 minute' WHERE id=$1",
@@ -172,6 +196,16 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     .bind(first.id)
     .execute(&mut *tx)
     .await?;
+    assert!(
+        !extend_claim(
+            &mut *tx,
+            resumed.id,
+            resumed.lease_token,
+            false,
+            config.lease
+        )
+        .await?
+    );
     let recovered = select(&mut tx, &config, &runtime, &mut batch)
         .await?
         .0

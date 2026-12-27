@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::params::crypto::Encryption;
 
 fn chunk(id: u128, owner: Option<i32>, x: f32, y: f32) -> Chunk {
     let mut bytes = vec![0, 2, 0, 0];
@@ -25,15 +26,21 @@ fn memory_topic_suggestions_keep_transitive_clusters_private_and_rank_each_kind(
     rows.extend((12..120).map(|id| chunk(id, Some(7), 1., 0.)));
     let id = Uuid::from_u128;
     let links = BTreeMap::from([(id(3), (4..=10).map(id).collect())]);
-    let plan = compute(rows, links, "fixture", &CancellationToken::new()).unwrap();
+    let plan = compute(
+        rows.into_iter().collect(),
+        links,
+        "fixture",
+        &CancellationToken::new(),
+    )
+    .unwrap();
     let members: Vec<_> = plan
         .iter()
         .filter(|item| item.relation_type == "topic_membership_candidate")
         .collect();
-    assert_eq!(members.len(), 100);
+    assert_eq!(members.len(), 108);
     assert!(members.iter().all(|item| item.source_item_id == id(2)));
     assert_eq!(members[0].target_item_id, id(12));
-    assert_eq!(members[99].target_item_id, id(111));
+    assert_eq!(members[107].target_item_id, id(119));
     assert!(
         plan.iter()
             .any(|item| item.relation_type == "topic_merge_candidate"
@@ -70,7 +77,13 @@ fn memory_topic_suggestions_keep_transitive_clusters_private_and_rank_each_kind(
         (id(2), BTreeSet::from([id(3)])),
         (id(4), BTreeSet::from([id(5)])),
     ]);
-    let plan = compute(rows, links, "fixture", &CancellationToken::new()).unwrap();
+    let plan = compute(
+        rows.into_iter().collect(),
+        links,
+        "fixture",
+        &CancellationToken::new(),
+    )
+    .unwrap();
     assert_eq!(plan.len(), 1);
     assert_eq!(plan[0].relation_type, "topic_membership_candidate");
     assert_eq!(plan[0].target_item_id, id(5));
@@ -107,7 +120,7 @@ async fn postgres_memory_topic_suggestions_use_current_vectors_and_canonical_mem
     .execute(&mut *tx)
     .await?;
     let model = configured_embeddings::current(&mut tx).await?.unwrap();
-    assert!(suggestions(&mut tx, None).await?.is_none());
+    assert!(suggestions(&mut tx).await?.is_none());
     let topic = Uuid::new_v4();
     let memory = Uuid::new_v4();
     sqlx::query(
@@ -135,7 +148,7 @@ async fn postgres_memory_topic_suggestions_use_current_vectors_and_canonical_mem
     .bind(model.key())
     .execute(&mut *tx)
     .await?;
-    let plan = suggestions(&mut tx, None).await?.unwrap();
+    let plan = suggestions(&mut tx).await?.unwrap();
     assert_eq!(plan.len(), 1);
     assert_eq!(plan[0].source_item_id, topic);
     assert_eq!(plan[0].target_item_id, memory);
@@ -148,8 +161,8 @@ async fn postgres_memory_topic_suggestions_use_current_vectors_and_canonical_mem
         .bind(&tag)
         .execute(&mut *tx)
         .await?;
-    assert!(suggestions(&mut tx, None).await?.is_none());
-    let restored = suggestions(&mut tx, Some(&encryption)).await?.unwrap();
+    // Provider credentials never enter this local computation.
+    let restored = suggestions(&mut tx).await?.unwrap();
     assert_eq!(restored.len(), 1);
     assert_eq!(restored[0].target_item_id, memory);
     sqlx::query(
@@ -161,7 +174,7 @@ async fn postgres_memory_topic_suggestions_use_current_vectors_and_canonical_mem
     .execute(&mut *tx)
     .await?;
     assert!(
-        suggestions(&mut tx, Some(&encryption))
+        suggestions(&mut tx)
             .await?
             .unwrap()
             .is_empty()

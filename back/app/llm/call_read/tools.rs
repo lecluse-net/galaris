@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use super::{CallRead, Uuid, Value};
 use crate::{
-    app::{conversation::execution::directory, mcp::native::trace, work::execution::checkpoint},
+    app::{
+        conversation::execution::directory, harness::checkpoint::effects::EffectCall,
+        mcp::native::trace, work::execution::checkpoint,
+    },
     core::params::crypto::Encryption,
 };
 
@@ -55,8 +58,7 @@ pub(in crate::app::llm) async fn attach(
         }
     }
     // A Work can have many physical calls sharing one sealed checkpoint.
-    // Open each once and keep the response bounded independently of tool count.
-    let mut remaining = 8 * 1024 * 1024;
+    // Open each once and project only the matching, currently visible receipts.
     for ((source, agent, run), selected) in groups {
         let reads = match source {
             Source::Chat(attempt) => {
@@ -76,43 +78,66 @@ pub(in crate::app::llm) async fn attach(
             let Some(&index) = selected.get(&receipt.call.turn_id) else {
                 continue;
             };
-            let operation = receipt.call.operation_id.to_string();
-            let status = if receipt.rejected {
-                "rejected"
-            } else {
-                "completed"
-            };
-            let Some(tool) = calls[index].tool_calls.as_array_mut().and_then(|tools| {
-                tools.iter_mut().find(|t| {
-                    t["id"] == operation
-                        && t["name"] == receipt.call.tool_name
-                        && t["type"] == "function"
-                        && t["status"] == status
-                })
-            }) else {
-                continue;
-            };
-            let (arguments, result) = if receipt.rejected {
-                // Invalid proposals and their diagnostics may include private
-                // values outside the schema. Keep the public Work outcome.
-                (
-                    serde_json::json!({}),
-                    serde_json::json!({"error":"Tool call rejected."}),
-                )
-            } else {
-                (
-                    trace::projected(&Value::Object(receipt.call.arguments), 0),
-                    trace::output(receipt.content),
-                )
-            };
-            let size = arguments.to_string().len() + result.to_string().len();
-            if size > remaining {
-                return Ok(());
-            }
-            remaining -= size;
-            tool["arguments"] = arguments;
-            tool["result"] = result;
+            attach_visible(
+                &mut calls[index].tool_calls, receipt.call, receipt.rejected, receipt.content,
+            );
         }
     }
     Ok(())
+}
+
+fn attach_visible(tools: &mut Value, call: EffectCall, rejected: bool, content: Value) {
+    let operation = call.operation_id.to_string();
+    let status = if rejected { "rejected" } else { "completed" };
+    let Some(tool) = tools.as_array_mut().and_then(|tools| {
+        tools.iter_mut().find(|t| {
+            t["id"] == operation
+                && t["name"] == call.tool_name
+                && t["type"] == "function"
+                && t["status"] == status
+        })
+    }) else {
+        return;
+    };
+    if rejected {
+        // Invalid proposals and their diagnostics may include private
+        // values outside the schema. Keep the public Work outcome.
+        tool["arguments"] = serde_json::json!({});
+        tool["result"] = serde_json::json!({"error":"Tool call rejected."});
+    } else {
+        tool["arguments"] = trace::projected(&Value::Object(call.arguments));
+        tool["result"] = trace::output(content);
+    }
+}
+
+#[test]
+fn supervised_tool_details_preserve_large_results_and_redact_private_values() {
+    use serde_json::json;
+    let call = EffectCall {
+        operation_id: Uuid::new_v4(),
+        turn_id: Uuid::new_v4(),
+        tool_call_id: "synthetic".into(),
+        tool_name: "file_read".into(),
+        arguments: serde_json::Map::from_iter([
+            ("path".into(), json!("report")),
+            ("password".into(), json!("synthetic")),
+        ]),
+        policy: Default::default(),
+    };
+    let mut tools = json!([
+        {"id":call.operation_id,"name":"file_read","type":"function","status":"completed"},
+        {"id":call.operation_id,"name":"file_read","type":"function","status":"rejected"},
+        {"id":Uuid::new_v4(),"name":"file_read","type":"function","status":"completed"}
+    ]);
+    let length = 8 * 1024 * 1024 + 1;
+    let content = json!({"text":"x".repeat(length), "password":"synthetic"});
+    attach_visible(&mut tools, call.clone(), false, content);
+    assert_eq!(tools[0]["result"]["text"].as_str().unwrap().len(), length);
+    assert_eq!(tools[0]["result"]["password"], "[redacted]");
+    assert_eq!(tools[0]["arguments"], json!({"path":"report","password":"[redacted]"}));
+    assert!(tools[1].get("result").is_none());
+    attach_visible(&mut tools, call, true, json!("sensitive diagnostic"));
+    assert_eq!(tools[1]["result"], json!({"error":"Tool call rejected."}));
+    assert_eq!(tools[1]["arguments"], json!({}));
+    assert!(tools[2].get("result").is_none());
 }

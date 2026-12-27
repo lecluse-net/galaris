@@ -164,13 +164,13 @@ pub(crate) fn page_list<'a>(
     } else {
         0
     };
-    let end = position.saturating_add(max_entries.clamp(1, 500));
+    let end = position.saturating_add(max_entries.max(1));
     let truncated = end < pages.len();
     Ok(PageList {
         entries: pages
             .into_iter()
             .skip(position)
-            .take(max_entries.clamp(1, 500))
+            .take(max_entries.max(1))
             .map(|page| info(page, corpus))
             .collect(),
         truncated,

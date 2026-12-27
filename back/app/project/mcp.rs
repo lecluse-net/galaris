@@ -52,7 +52,17 @@ async fn project_public_and_managed_calls_keep_separate_event_requirements() {
     let draft = json!({"title":"Release checks","project_id":1});
     let (managed, public) = tokio::join!(input.validator(tool, false), input.validator(tool, true));
     assert!(managed.unwrap().is_valid(&draft));
-    assert!(!public.unwrap().is_valid(&draft));
+    assert!(public.unwrap().is_valid(&draft));
+    let invalid = json!({"title":"Release checks","project_id":1,"event_id":42});
+    assert!(
+        !input
+            .validator(tool, true)
+            .await
+            .unwrap()
+            .is_valid(&invalid)
+    );
+    let long = json!({"title":"Release checks","project_id":1,"description":"x".repeat(2_000_001)});
+    assert!(input.validator(tool, true).await.unwrap().is_valid(&long));
     let tracked = json!({"title":"Release checks","parent_id":1,"event_id":Uuid::new_v4()});
     assert!(input.validator(tool, true).await.unwrap().is_valid(&tracked));
     assert!(input.validator(tool, false).await.unwrap().is_valid(&draft));
@@ -60,16 +70,9 @@ async fn project_public_and_managed_calls_keep_separate_event_requirements() {
 
 pub(crate) fn definition(tool: &Tool) -> Value {
     let mut definition = managed_definition(tool);
-    // A public caller has no scheduler receipt. Require a stable request
-    // identity to distinguish redelivery from an intentional second entry.
-    let schema = &mut definition["inputSchema"];
-    if !schema["properties"]["event_id"].is_null() {
-        schema["properties"]["event_id"] =
-            json!({"type":"string","format":"uuid","description":"Reuse this UUID on retries."});
-        schema["required"]
-            .as_array_mut()
-            .expect("required fields")
-            .push(json!("event_id"));
+    if let Some(event) = definition["inputSchema"]["properties"].get_mut("event_id") {
+        event["description"] =
+            json!("Optional UUID. Supply the same UUID on retries to reuse the original event.");
     }
     definition
 }
@@ -119,6 +122,10 @@ pub(crate) async fn call(
     if !is_read(action) && action != "configure" {
         if let Some(operation) = operation {
             fields.insert("event_id".into(), json!(operation));
+        } else {
+            fields
+                .entry("event_id")
+                .or_insert_with(|| json!(Uuid::new_v4()));
         }
     }
     // A tool error is a successful JSON-RPC response. Roll back any partial
@@ -190,7 +197,7 @@ pub(crate) async fn verify_result(
 /// Only direct, joint grants qualify for a prompt hint. The full inherited
 /// tree remains available via the ordinary journalled project_list call.
 pub(crate) const DISPATCH_TASKS: &str = "
-    SELECT 'task', 'galaris://task/'||t.id, left(t.title,48), s.code, t.id IS NOT DISTINCT FROM src.task
+    SELECT 'task', 'galaris://task/'||t.id, t.title, s.code, t.id IS NOT DISTINCT FROM src.task
     FROM src JOIN project_tasks t ON (t.id=src.task OR (NOT src.chat AND t.owner_agent_id=$1))
     JOIN project_task_status s ON s.id=t.status_id
     LEFT JOIN projects p ON p.id=t.project_id
@@ -198,4 +205,4 @@ pub(crate) const DISPATCH_TASKS: &str = "
       AND (t.project_id IS NULL OR (p.id IS NOT NULL AND p.deleted_at IS NULL))
       AND EXISTS (SELECT FROM share_effective_access e WHERE e.share_id=coalesce(p.share_id,t.share_id) AND e.agent_id=$1)
       AND EXISTS (SELECT FROM share_effective_access e WHERE e.share_id=coalesce(p.share_id,t.share_id) AND e.user_id=$2)
-    ORDER BY 5 DESC,t.due_date,t.id LIMIT 4";
+    ORDER BY 5 DESC,t.due_date,t.id";

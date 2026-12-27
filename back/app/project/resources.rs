@@ -26,7 +26,7 @@ pub(crate) async fn matching(
     limit: i64,
 ) -> Result<Vec<Value>, InferenceError> {
     // File Share may request one extra result to decide whether to issue a cursor.
-    let limit = limit.clamp(0, 501);
+    let limit = limit.max(0);
     if limit == 0 || offset < 0 || offset.checked_add(limit).is_none() {
         return Ok(Vec::new());
     }
@@ -87,7 +87,16 @@ pub(crate) async fn browse_projects(
 pub(crate) async fn agent_projects(
     tx: &mut Tx<'_>, agent: i32, id: Option<i32>, query: &str, offset: i64, limit: i64,
 ) -> Result<Vec<Value>, InferenceError> {
-    match projects(tx, Caller::agent(agent, None), id, query, offset, limit.clamp(0, 501)).await {
+    match projects(
+        tx,
+        Caller::agent(agent, None),
+        id,
+        query,
+        offset,
+        limit.max(0),
+    )
+    .await
+    {
         Ok(rows) => Ok(rows),
         Err(error) if error.status().is_client_error() && id.is_none() => Ok(Vec::new()),
         Err(error) if error.status().is_client_error() => Err(InferenceError::Forbidden),

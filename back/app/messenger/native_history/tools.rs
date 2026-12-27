@@ -30,9 +30,6 @@ fn scope(connection: i32, locator: &str) -> String {
     hex::encode(&Sha256::digest(format!("{connection}\0{locator}").as_bytes())[..12])
 }
 fn decode(raw: &str, expected: &str) -> Result<Cursor, InferenceError> {
-    if raw.len() > 512 {
-        return Err(INVALID);
-    }
     let bytes = URL_SAFE_NO_PAD
         .decode(raw.trim_end_matches('='))
         .map_err(|_| INVALID)?;
@@ -54,7 +51,6 @@ pub(crate) async fn call(
     let request = if history {
         let request: History = serde_json::from_value(args).map_err(|_| INVALID)?;
         if request.room_id.trim().is_empty()
-            || request.room_id.len() > 512
             || request.room_id.contains('\0')
         {
             return Err(INVALID);
@@ -71,11 +67,8 @@ pub(crate) async fn call(
         JOIN public.messenger_users u ON u.id=m.user_id AND u.galaris_user_id=$2 AND u.deleted_at IS NULL
         WHERE r.connection_id=$1 AND r.kind='direct' AND r.conversation_type='text'
          AND r.deleted_at IS NULL AND ($3::text IS NULL OR r.external_id=$3 OR r.id::text=$3)
-        ORDER BY r.id LIMIT 501 FOR NO KEY UPDATE OF r")
+        ORDER BY r.id FOR NO KEY UPDATE OF r")
         .bind(connection).bind(requester).bind(room).fetch_all(&mut **tx).await.map_err(|_|STORAGE)?;
-    if rows.len() > 500 {
-        return Err(InferenceError::BudgetExhausted);
-    }
     if let Some(request) = request {
         let [(id, external, _)] = rows.as_slice() else {
             return Err(DENIED);
@@ -152,7 +145,7 @@ async fn page(
     args: History,
 ) -> Result<Value, InferenceError> {
     let limit = args.limit.unwrap_or(20);
-    if !(1..=500).contains(&limit) {
+    if limit <= 0 {
         return Err(INVALID);
     }
     let key = scope(target.connection_id, external);
@@ -179,7 +172,7 @@ async fn page(
         ORDER BY m.created_at DESC,m.id DESC LIMIT $8 FOR SHARE OF m"))
         .bind(target.room_id).bind(target.connection_id).bind(target.service_id)
         .bind(target.sender_id).bind(target.agent_identity).bind(cursor.as_ref().map(|c|c.t))
-        .bind(cursor.map(|c|c.i)).bind(limit+1).bind(format!("chat://{}/",encode_locator(external)))
+        .bind(cursor.map(|c|c.i)).bind(limit.saturating_add(1)).bind(format!("chat://{}/",encode_locator(external)))
         .bind(target.agent_id)
         .fetch_all(&mut **tx).await.map_err(|_|STORAGE)?;
     let more = rows.len() > limit as usize;

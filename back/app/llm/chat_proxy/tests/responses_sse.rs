@@ -297,6 +297,15 @@ async fn check_sse(
         assert_eq!(saved.frames[3].1, call);
         assert_eq!(saved.frames[3].2["delta"], "Texte natif");
         if case == "complete" {
+            for (after, limit) in [(-1, 501), (0, 0), (0, -1)] {
+                assert!(matches!(
+                    store.read_native_responses_frames(run, attempt, after, limit).await,
+                    Err(crate::app::llm::store::StoreError::InvalidRequest(_))
+                ));
+            }
+            let wide = store.read_native_responses_frames(run, attempt, 0, i64::MAX).await.unwrap();
+            assert_eq!(wide.frames, saved.frames);
+            assert!(!wide.ended && wide.terminal.is_none());
             assert!(
                 sqlx::query_scalar::<_, bool>(
                     "SELECT status='running' AND upstream_request_id IS NULL AND first_output_at IS NULL

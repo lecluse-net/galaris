@@ -16,7 +16,7 @@ async fn postgres_memory_link_reconciliation_preserves_exact_scopes_when_contact
     );
     let (agent, user, _) = seed_agent(&mut tx).await?;
     // Converge any pre-existing fixtures before measuring our own deltas.
-    let baseline = reconcile(&mut tx, user, None).await?;
+    let baseline = reconcile(&mut tx, user).await?;
     let [memory, topic, contact, other] = std::array::from_fn(|_| Uuid::new_v4());
     sqlx::query(
         "INSERT INTO public.memory_items(id,owner_agent_id,resource_id,title,content_hash)
@@ -47,7 +47,7 @@ async fn postgres_memory_link_reconciliation_preserves_exact_scopes_when_contact
     .bind(memory)
     .execute(&mut *tx)
     .await?;
-    let created = reconcile(&mut tx, user, None).await?;
+    let created = reconcile(&mut tx, user).await?;
     assert_eq!(created.contact_memberships_created, 1);
     assert_eq!(created.topic_contact_memberships_created, 1);
     let read = "SELECT m.id,s.contact_item_id,m.source_ref FROM public.memory_topic_contact_items m
@@ -59,7 +59,7 @@ async fn postgres_memory_link_reconciliation_preserves_exact_scopes_when_contact
         .await?;
     assert_eq!(owner, contact);
     assert_eq!(reference, format!("work:{}", work[0]));
-    let stable = reconcile(&mut tx, user, None).await?;
+    let stable = reconcile(&mut tx, user).await?;
     assert_eq!(stable.topic_contact_memberships_updated, 0);
     assert_eq!(stable.contact_memberships_updated, 0);
 
@@ -69,7 +69,7 @@ async fn postgres_memory_link_reconciliation_preserves_exact_scopes_when_contact
         .bind(work[0])
         .execute(&mut *tx)
         .await?;
-    let split = reconcile(&mut tx, user, None).await?;
+    let split = reconcile(&mut tx, user).await?;
     assert_eq!(split.incomplete_sources, baseline.incomplete_sources + 1);
     assert_eq!(split.contact_memberships_removed, 1);
     assert_eq!(split.topic_contact_memberships_created, 1);
@@ -93,7 +93,7 @@ async fn postgres_memory_link_reconciliation_preserves_exact_scopes_when_contact
     .bind(other)
     .execute(&mut *tx)
     .await?;
-    let swapped = reconcile(&mut tx, user, None).await?;
+    let swapped = reconcile(&mut tx, user).await?;
     assert_eq!(swapped.topic_contact_memberships_updated, 2);
     let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(read)
         .bind(memory)
@@ -106,7 +106,7 @@ async fn postgres_memory_link_reconciliation_preserves_exact_scopes_when_contact
         .bind(&work[..])
         .execute(&mut *tx)
         .await?;
-    let removed = reconcile(&mut tx, user, None).await?;
+    let removed = reconcile(&mut tx, user).await?;
     assert_eq!(removed.topic_contact_memberships_removed, 2);
     assert!(sqlx::query_scalar::<_, bool>(
         "SELECT NOT EXISTS(SELECT FROM public.memory_topic_contact_scopes WHERE topic_item_id=$1)

@@ -1,7 +1,7 @@
 //! Convert the native calendar APIs at the boundary, retaining the canonical
-//! UID and provider-lossy iCalendar properties in a bounded private envelope.
+//! UID and provider-lossy iCalendar properties in a private envelope.
 
-use std::{collections::BTreeMap, io::{Read, Write}, sync::LazyLock};
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, TimeDelta, Utc};
@@ -12,10 +12,9 @@ use super::ical::{self, Component, Property, Temporal};
 
 pub(crate) const GRAPH_PROPERTY: &str =
     "String {9b889a18-a508-4b2c-983a-0fe0de5a6f45} Name GalarisCalendar";
-const MAX_PROPERTY_BYTES: usize = 256 * 1024;
 type Result<T> = std::result::Result<T, &'static str>;
 
-fn zone(value: &str) -> Result<Tz> {
+pub(super) fn zone(value: &str) -> Result<Tz> {
     // This finite CLDR catalogue is compiled into the binary. Its entries
     // borrow static strings, and no provider-supplied key is ever retained.
     static WINDOWS: LazyLock<BTreeMap<&str, &str>> = LazyLock::new(|| {
@@ -274,7 +273,7 @@ fn component(data: &Value, google: bool, uid: &str, mut event: Component) -> Res
         if let Some(lines) = data["recurrence"].as_array() {
             for value in lines {
                 let line = value.as_str().ok_or("Invalid Google recurrence")?;
-                if line.contains(['\n', '\r']) || line.len() > 8192 {
+                if line.contains(['\n', '\r']) {
                     return Err("Invalid Google recurrence");
                 }
                 let name = line.split([';', ':']).next().unwrap_or_default();
@@ -312,7 +311,7 @@ fn component(data: &Value, google: bool, uid: &str, mut event: Component) -> Res
     for reminder in reminders {
         let minutes = reminder["minutes"]
             .as_i64()
-            .filter(|n| (0..=525600).contains(n))
+            .filter(|&n| n >= 0)
             .ok_or("Invalid provider reminder")?;
         let mut alarm = Component::new("VALARM");
         alarm.set(Property::raw(
@@ -333,13 +332,17 @@ fn component(data: &Value, google: bool, uid: &str, mut event: Component) -> Res
 fn envelope(data: &Value, google: bool) -> Option<Value> {
     let wire = if google {
         let values = data["extendedProperties"]["private"].as_object()?;
-        (0..20)
-            .filter_map(|i| {
-                values
-                    .get(&format!("galaris_ics_{i:03}"))
-                    .and_then(Value::as_str)
-            })
-            .collect::<String>()
+        let mut wire = String::new();
+        for index in 0..values.len() {
+            let Some(part) = values
+                .get(&format!("galaris_ics_{index:03}"))
+                .and_then(Value::as_str)
+            else {
+                break;
+            };
+            wire.push_str(part);
+        }
+        wire
     } else {
         let values = data["singleValueExtendedProperties"].as_array()?;
         text(
@@ -350,21 +353,87 @@ fn envelope(data: &Value, google: bool) -> Option<Value> {
         )
         .to_owned()
     };
-    if wire.is_empty() || wire.len() > 30_000 {
-        return None;
-    }
     let bytes = STANDARD.decode(wire).ok()?;
-    let mut output = Vec::new();
-    flate2::read::ZlibDecoder::new(bytes.as_slice())
-        .take((MAX_PROPERTY_BYTES + 1) as u64)
-        .read_to_end(&mut output)
-        .ok()?;
-    if output.len() > MAX_PROPERTY_BYTES {
-        return None;
-    }
-    serde_json::from_slice::<Value>(&output)
+    let reader = flate2::read::ZlibDecoder::new(bytes.as_slice());
+    serde_json::from_reader::<_, Value>(std::io::BufReader::new(reader))
         .ok()
         .filter(Value::is_object)
+}
+
+fn pack(value: &Value) -> Result<String> {
+    let mut zip = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    serde_json::to_writer(&mut zip, value).map_err(|_| "Could not encode Calendar event")?;
+    Ok(STANDARD.encode(
+        zip.finish()
+            .map_err(|_| "Could not encode Calendar event")?,
+    ))
+}
+
+// Google silently truncates a value beyond 1024 characters. The shared
+// 32 kB budget counts names as well as values. Google knows how much has
+// already been used by other copies of the event.
+fn google_parts(packed: &str) -> Option<Value> {
+    let mut size = packed.len();
+    let mut parts = serde_json::Map::new();
+    for (i, chunk) in packed.as_bytes().chunks(1024).enumerate() {
+        let key = format!("galaris_ics_{i:03}");
+        size = size.checked_add(key.len())?;
+        if size > 32 * 1024 {
+            return None;
+        }
+        parts.insert(
+            key,
+            Value::String(std::str::from_utf8(chunk).ok()?.to_owned()),
+        );
+    }
+    Some(Value::Object(parts))
+}
+
+const MIRRORED_TEXT: [(&str, &str); 3] = [
+    ("SUMMARY", "summary"),
+    ("DESCRIPTION", "description"),
+    ("LOCATION", "location"),
+];
+
+fn mirror(component: &mut Component, fields: Option<&Value>) {
+    for (name, field) in MIRRORED_TEXT {
+        if let Some(mut prop) = component.get(name).cloned() {
+            prop.value = fields.map_or_else(String::new, |view| {
+                Property::text(name, text(view, field)).value
+            });
+            component.set(prop);
+        }
+    }
+}
+
+fn google_extension(
+    root: &Component,
+    index: usize,
+    original: &str,
+    view: &Value,
+    full: &str,
+) -> Result<Value> {
+    if let Some(fields) = google_parts(full) {
+        return Ok(fields);
+    }
+    let too_large = "Calendar event exceeds Google's extended property budget";
+    let uid = root.children[index].text("UID");
+    let signature = ical::digest(&view.to_string());
+    let compact = pack(&json!({"uid":uid,"ics":original,"projection_hash":signature}))?;
+    if let Some(fields) = google_parts(&compact) {
+        return Ok(fields);
+    }
+    // Long visible fields already travel on the event. Only omit their
+    // duplicate copies if rehydrating them reproduces the exact resource.
+    let mut reduced = root.clone();
+    mirror(&mut reduced.children[index], None);
+    let ics = reduced.encode();
+    mirror(&mut reduced.children[index], Some(view));
+    if reduced.encode() != original {
+        return Err(too_large);
+    }
+    let stream = pack(&json!({"uid":uid,"ics":ics,"projection_hash":signature,"mirrored":true}))?;
+    google_parts(&stream).ok_or(too_large)
 }
 
 pub(crate) fn decode(data: &Value, google: bool, exceptions: &[Value]) -> Result<Vec<u8>> {
@@ -382,13 +451,20 @@ pub(crate) fn decode(data: &Value, google: bool, exceptions: &[Value]) -> Result
     if exceptions.is_empty()
         && projection["recurrence"].is_null()
         && let (Some(value), Some(wire)) = (envelope.as_ref(), original)
-        && value["projection"] == projection
+        && (value["projection"] == projection
+            || value["projection_hash"]
+                .as_str()
+                .is_some_and(|s| s == ical::digest(&projection.to_string())))
     {
         // Validate the envelope before returning its exact bytes.
-        if let Ok(root) = ical::parse(wire)
+        if let Ok(mut root) = ical::parse(wire)
             && let Ok(i) = ical::master(&root)
-            && root.children[i].text("UID", 255) == uid
+            && root.children[i].text("UID") == uid
         {
+            if value["mirrored"] == true {
+                mirror(&mut root.children[i], Some(&projection));
+                return Ok(root.encode().into_bytes());
+            }
             return Ok(wire.as_bytes().to_vec());
         }
     }
@@ -513,16 +589,16 @@ pub(crate) fn encode(content: &[u8], google: bool) -> Result<Value> {
         {
             return Err("Native calendar reminders require whole minutes before the event start");
         }
-        reminders.push(json!({"method":if google && alarm.text("ACTION",10)=="EMAIL" {"email"} else {"popup"},"minutes":-delta.num_minutes()}));
+        reminders.push(json!({"method":if google && alarm.text("ACTION")=="EMAIL" {"email"} else {"popup"},"minutes":-delta.num_minutes()}));
     }
     if reminders.len() > if google { 5 } else { 1 } {
         return Err("Event exceeds the provider reminder limit");
     }
-    let free = event.text("TRANSP", 20) == "TRANSPARENT";
+    let free = event.text("TRANSP") == "TRANSPARENT";
     let (summary, description, location) = (
-        event.text("SUMMARY", 500),
-        event.text("DESCRIPTION", 20000),
-        event.text("LOCATION", 1000),
+        event.text("SUMMARY"),
+        event.text("DESCRIPTION"),
+        event.text("LOCATION"),
     );
     let status = event
         .get("STATUS")
@@ -540,33 +616,12 @@ pub(crate) fn encode(content: &[u8], google: bool) -> Result<Value> {
     };
     payload["start"] = encode_time(start, google, zone)?;
     payload["end"] = encode_time(end, google, zone)?;
-    let envelope = json!({"uid":event.text("UID",255),"ics":content,"projection":projection(&payload,google)?});
-    let raw = envelope.to_string();
-    if raw.len() > MAX_PROPERTY_BYTES {
-        return Err("Calendar event exceeds the provider extension limit");
-    }
-    let mut zip = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    zip.write_all(raw.as_bytes())
-        .map_err(|_| "Could not encode Calendar event")?;
-    let packed = STANDARD.encode(
-        zip.finish()
-            .map_err(|_| "Could not encode Calendar event")?,
-    );
+    let view = projection(&payload, google)?;
+    let packed = pack(&json!({"uid":event.text("UID"),"ics":content,"projection":view}))?;
     if google {
-        if packed.len() > 20_000 {
-            return Err("Calendar event exceeds the provider extension limit");
-        }
-        let parts = serde_json::Map::from_iter((0..20).map(|i| {
-            let value = packed
-                .get(i * 1000..((i + 1) * 1000).min(packed.len()))
-                .filter(|s| !s.is_empty());
-            (format!("galaris_ics_{i:03}"), json!(value))
-        }));
+        let parts = google_extension(&root, index, content, &view, &packed)?;
         payload["extendedProperties"] = json!({"private":parts});
     } else {
-        if packed.len() > 30_000 {
-            return Err("Calendar event exceeds the provider extension limit");
-        }
         payload["singleValueExtendedProperties"] = json!([{"id":GRAPH_PROPERTY,"value":packed}]);
     }
     Ok(payload)
@@ -575,6 +630,49 @@ pub(crate) fn encode(content: &[u8], google: bool) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_extensions_follow_actual_storage_and_preserve_unbounded_native_text() {
+        let wire = |text: &str| {
+            let mut root = ical::calendar();
+            let mut event = Component::new("VEVENT");
+            event.set(Property::text("UID", "long"));
+            event.set(Property::raw("DTSTART", "20400101T090000Z"));
+            event.set(Property::raw("DTEND", "20400101T093000Z"));
+            event.set(Property::text("DESCRIPTION", text));
+            event.set(Property::text("X-LOCAL", "retained"));
+            root.children.push(event);
+            root.encode()
+        };
+        let large = wire(&"x".repeat(300_001));
+        let content = (0..1000)
+            .map(|i| ical::digest(&i.to_string()))
+            .collect::<String>();
+        let dense = wire(&content);
+        for google in [true, false] {
+            for original in [&large, &dense] {
+                let payload = encode(original.as_bytes(), google).unwrap();
+                if google {
+                    let parts = payload["extendedProperties"]["private"]
+                        .as_object()
+                        .unwrap();
+                    assert!(parts.values().all(|v| v.as_str().unwrap().len() <= 1024));
+                    if original == &dense {
+                        assert_eq!(envelope(&payload, true).unwrap()["mirrored"], true);
+                    }
+                }
+                assert_eq!(decode(&payload, google, &[]).unwrap(), original.as_bytes());
+            }
+        }
+        let packed = pack(&json!({"comment":&content[..30000]})).unwrap();
+        let fields = google_parts(&packed).unwrap();
+        assert!(fields.as_object().unwrap().len() > 20);
+        let google = json!({"extendedProperties":{"private":fields}});
+        assert_eq!(
+            envelope(&google, true).unwrap()["comment"],
+            &content[..30000]
+        );
+    }
 
     #[test]
     fn both_api_formats_preserve_the_local_uid_and_original_resource() {

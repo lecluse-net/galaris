@@ -71,11 +71,10 @@ pub(crate) async fn mode<'a>(
         return Ok(Mode::Toggle { enabled: !enabled });
     }
     if let Some(prompt) = command_argument(text, "@steer") {
-        return if enabled && !prompt.trim().is_empty() {
-            Ok(Mode::Redirect { prompt })
-        } else {
-            Err(TextRejection::Unsupported)
-        };
+        if enabled && !prompt.trim().is_empty() {
+            return Ok(Mode::Redirect { prompt });
+        }
+        // Outside an active Deep dialogue an inapplicable tag is text.
     }
     if enabled {
         return Ok(Mode::Deep { prompt: text });
@@ -196,10 +195,26 @@ pub(crate) async fn admit_for_requester_role(
     role: Option<i32>,
 ) -> Result<Uuid, TextRejection> {
     if crate::app::harnesses::external::selected(db, target.agent_id).await? {
-        if displayed_repository.is_some() || turn.image_uri.is_some() {
-            return Err(TextRejection::Unsupported);
+        // A text transport can convey references. It receives neither a
+        // checkout nor the image bytes merely because an editor is open.
+        let mut prompt = std::borrow::Cow::Borrowed(turn.text);
+        if let Some(uri) = turn.image_uri {
+            prompt =
+                std::borrow::Cow::Owned(format!("{}\n\n[Attached resource: {uri}]", turn.text));
         }
-        return execution::external_deep::admit(db, store, target, turn, role, encryption).await;
+        return execution::external_deep::admit(
+            db,
+            store,
+            target,
+            text_admission::Turn {
+                text: &prompt,
+                image_uri: None,
+                ..turn
+            },
+            role,
+            encryption,
+        )
+        .await;
     }
     let text_admission::Turn {
         message_id,
@@ -377,17 +392,13 @@ async fn check_image(
     if driver != DeepDriver::ClaudeEmbedded || !input_image {
         return Err(TextRejection::ModelUnavailable);
     }
-    let allowed = crate::core::storage::lock_image(
-        db,
-        image.binding.file_id,
-        crate::app::llm::embedded_anthropic::MAX_CLAUDE_IMAGE_BYTES as i64,
-    )
-    .await?;
+    let allowed = crate::core::storage::lock_image(db, image.binding.file_id).await?;
     allowed.then_some(()).ok_or(TextRejection::Unsupported)
 }
 
 pub(crate) async fn admit_redirect(
     db: &mut Tx<'_>,
+    store: &InferenceStore,
     target: &Target,
     message_id: Uuid,
     prompt: &str,
@@ -396,11 +407,29 @@ pub(crate) async fn admit_redirect(
     encryption: Option<&Encryption>,
     role_id: Option<i32>,
 ) -> Result<Uuid, TextRejection> {
-    if reply.is_some()
-        || text_admission::ordinary_round_pending(db, target.room_id).await?
-        || configured_driver(db, target.agent_id, encryption).await? != DeepDriver::ClaudeEmbedded
+    if pending_text::steerable_submission(db, target.room_id, target.requester)
+        .await
+        .map_err(TextRejection::Inference)?
+        .is_none()
     {
-        return Err(TextRejection::Unsupported);
+        // If there is no interruptible Claude turn, deliver the direction as
+        // an ordinary Deep input. It cannot interrupt an unrelated operation.
+        return admit_for_requester_role(
+            db,
+            store,
+            target,
+            text_admission::Turn {
+                message_id,
+                text: prompt,
+                reply,
+                language,
+                image_uri: None,
+            },
+            encryption,
+            None,
+            role_id,
+        )
+        .await;
     }
     let (model, system_prompt) =
         text_admission::model_context(db, target.agent_id, language, TextTier::StandardExecution)
@@ -413,7 +442,7 @@ pub(crate) async fn admit_redirect(
         pending_text::PreparedText {
             driver: DeepDriver::ClaudeEmbedded,
             model: &model,
-            prompt: prompt.to_owned(),
+            prompt: text_admission::reply_prompt(prompt, reply),
             system_prompt,
             redirect: Some(pending_text::RedirectRole(role_id)),
             image: None,
@@ -827,9 +856,10 @@ pub(super) async fn history(
     db: &mut Tx<'_>,
     room_id: Uuid,
     session_id: Uuid,
+    legacy: bool,
 ) -> Result<Vec<PromptMessage>, sqlx::Error> {
     let pairs = sqlx::query_as::<_, (String, Option<String>, bool)>(
-        "SELECT left(input.text, 100000), left(reply.text, 3000), d.redirects_submission_id IS NOT NULL
+        "SELECT input.text, reply.text, d.redirects_submission_id IS NOT NULL
          FROM public.deep_submissions d
          JOIN public.deep_sessions s ON s.id = d.session_id AND s.room_id = $2
          JOIN public.messenger_messages input ON input.id = d.message_id
@@ -842,20 +872,38 @@ pub(super) async fn history(
               AND reply.status IN ('accepted','sent') AND reply.deleted_at IS NULL
          WHERE d.session_id = $1 AND d.state = 'completed'
          ORDER BY coalesce(reply.journal_position, input.journal_position) DESC
-         LIMIT 50 FOR SHARE OF d, input",
+         FOR SHARE OF d, input",
     ).bind(session_id).bind(room_id).fetch_all(&mut **db).await?;
+    // Only reconstitute a short v1 prompt when checking a legacy receipt.
+    let mut pairs = pairs;
+    if legacy {
+        pairs.truncate(50);
+    }
     let mut history = Vec::with_capacity(pairs.len().saturating_mul(2));
     for (input, reply, redirected) in pairs.into_iter().rev() {
+        let input = if legacy {
+            input.chars().take(100_000).collect()
+        } else {
+            input
+        };
         let text =
             command_argument(&input, if redirected { "@steer" } else { "@deep" }).unwrap_or(&input);
         history.push(PromptMessage {
             role: PromptRole::User,
-            content: text.chars().take(3000).collect(),
+            content: if legacy {
+                text.chars().take(3000).collect()
+            } else {
+                text.to_owned()
+            },
         });
         if let Some(content) = reply {
             history.push(PromptMessage {
                 role: PromptRole::Assistant,
-                content,
+                content: if legacy {
+                    content.chars().take(3000).collect()
+                } else {
+                    content
+                },
             });
         }
     }
@@ -869,7 +917,7 @@ async fn freeze_history(
     message_id: Uuid,
 ) -> Result<(Vec<PromptMessage>, Option<String>), TextRejection> {
     let History::Canonical { archive, workspace } = session.history else {
-        return Ok((history(db, target.room_id, session.id).await?, None));
+        return Ok((history(db, target.room_id, session.id, false).await?, None));
     };
     let history = canonical_history::snapshot(
         db,
@@ -882,6 +930,7 @@ async fn freeze_history(
             input: message_id,
             workspace,
         },
+        None,
     )
     .await
     .map_err(TextRejection::Inference)?;

@@ -66,7 +66,7 @@ mod tests {
         let mut input = json!({"chart_type":"pie","title":"  Été & soleil ","rows":[{"label":" <b>Nord</b> ","value":1}]});
         let data: Value = serde_json::from_str(&render(&input).unwrap()).unwrap();
         let parsed =
-            parse_fragment(data["html"].as_str().unwrap(), Profile::Document, true).unwrap();
+            parse_fragment(data["html"].as_str().unwrap(), Profile::Document).unwrap();
         let figure = parsed.elements().find(|e| e.tag() == "figure").unwrap();
         let encoded = &figure.attributes()["data-galaris-chart"];
         let decoded = url::form_urlencoded::parse(encoded.as_bytes())

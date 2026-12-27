@@ -44,21 +44,16 @@ impl Stream {
                 }
                 self.event_name.clear();
             } else if let Some(name) = line.strip_prefix("event:") {
-                if self.done || !self.event_name.is_empty() {
+                if self.done {
                     return None;
                 }
                 self.event_name = name.trim().to_owned();
             } else if let Some(data) = line.strip_prefix("data:") {
                 self.data.push_str(data.strip_prefix(' ').unwrap_or(data));
                 self.data.push('\n');
-            } else if !line.starts_with(':')
-                && !line.starts_with("id:")
-                && !line.starts_with("retry:")
-            {
-                // In particular, never silently consume a named error or a
-                // Galaris extension without the corresponding runtime.
-                return None;
             }
+            // SSE extensions, IDs and comments do not change the payload.
+            // Named events are still dispatched and checked by event().
             self.line.clear();
         }
         Some(())
@@ -136,8 +131,10 @@ impl Stream {
             self.text.push_str(text);
         }
         if !choice["finish_reason"].is_null() {
-            if choice["finish_reason"] != "stop" {
-                return None;
+            match choice["finish_reason"].as_str()? {
+                "stop" => {}
+                "length" => self.trace.length_limited = true,
+                _ => return None,
             }
             self.stopped = true;
         }
@@ -159,22 +156,16 @@ impl Stream {
 pub(super) async fn receive(
     response: &mut reqwest::Response,
     policy: &ExecutionPolicy,
-    started: std::time::Instant,
-    idle: std::time::Duration,
+    mut deadline: Option<tokio::time::Instant>,
 ) -> Option<(String, Value, super::trace::Trace)> {
     let mut stream = Stream::default();
-    let mut deadline = tokio::time::Instant::from_std(started + idle);
-    while let Some(chunk) = tokio::time::timeout_at(deadline, response.chunk())
-        .await
-        .ok()?
-        .ok()?
-    {
+    while let Some(chunk) = super::before(deadline, response.chunk()).await?.ok()? {
         let before = stream.text.len();
         stream.push(&chunk, policy)?;
         // Reset only on usable text. Heartbeats and fragmented lines cannot
         // prolong an otherwise silent operation.
         if stream.text.len() > before {
-            deadline = tokio::time::Instant::now() + idle;
+            deadline = super::deadline(std::time::Instant::now(), policy.idle_timeout_seconds);
         }
         if stream.done {
             // A terminal frame is not proof of a clean close. Apply one
@@ -197,6 +188,26 @@ pub(super) async fn receive(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn unset_harness_deadlines_do_not_expire() {
+        let start = std::time::Instant::now();
+        let settings = ExecutionPolicy::default();
+        for seconds in [
+            settings.execution_timeout_seconds,
+            settings.idle_timeout_seconds,
+        ] {
+            let at = super::super::deadline(start, seconds);
+            assert!(at.is_none());
+            assert_eq!(super::super::before(at, async { 7 }).await, Some(7));
+        }
+        let at = super::super::deadline(start, Some(0.001));
+        assert!(at.is_some());
+        assert_eq!(
+            super::super::before(at, std::future::pending::<()>()).await,
+            None
+        );
+    }
+
     #[test]
     fn external_deep_stream_requires_a_single_complete_text_result() {
         let start = ": online\r\n\r\ndata: {\"choices\":[\r\ndata: {\"delta\":{\"content\":\"été\"}}]}\r\n\r\n";
@@ -215,6 +226,17 @@ mod tests {
             decode(complete.clone(), ExecutionPolicy::default()),
             Some(("été".into(), json!({"completion_tokens":1})))
         );
+        let partial = complete.replace("stop", "length");
+        let mut stream = Stream::default();
+        stream
+            .push(
+                format!("extension: 1\n{partial}").as_bytes(),
+                &ExecutionPolicy::default(),
+            )
+            .unwrap();
+        let (text, _, trace) = stream.finish().unwrap();
+        assert_eq!(text, "été");
+        assert!(trace.length_limited);
         for body in [
             format!("{start}{end}"),
             format!("{start}{stop}"),

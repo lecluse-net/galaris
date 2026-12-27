@@ -26,12 +26,12 @@ pub(in crate::app::llm::provider_router::tests) async fn issuer()
         }))
         .route("/api/accounts/deviceauth/usercode",post(|Json(body):Json<Value>|async move{
             assert!(body["client_id"].is_string());
-            Json(json!({"device_auth_id":"synthetic-device","user_code":"SYN-123","interval":"5","expires_in":"700"}))
+            Json(json!({"device_auth_id":"synthetic-device".repeat(501),"user_code":"SYN-123".repeat(19),"interval":"90","expires_in":"2000"}))
         }))
         .route("/api/accounts/deviceauth/token",post(move |Json(body):Json<Value>|{
             let attempts=attempts.clone();
             async move {
-                assert_eq!(body,json!({"device_auth_id":"synthetic-device","user_code":"SYN-123"}));
+                assert_eq!(body,json!({"device_auth_id":"synthetic-device".repeat(501),"user_code":"SYN-123".repeat(19)}));
                 if attempts.fetch_add(1,Ordering::SeqCst)==0 {
                     return (StatusCode::FORBIDDEN,Json(Value::Null));
                 }
@@ -79,13 +79,13 @@ pub(super) async fn exchange(
     };
     let poll = |who: &str, delegate: Option<i32>| {
         client.post(format!("{url}/device/poll")).bearer_auth(who)
-        .json(&json!({"device_auth_id":"synthetic-device","user_code":"SYN-123","on_behalf_of":delegate}))
+        .json(&json!({"device_auth_id":"synthetic-device".repeat(501),"user_code":"SYN-123".repeat(19),"on_behalf_of":delegate}))
     };
     let challenge = json_response(login(), StatusCode::OK).await;
     assert_eq!(
         challenge,
-        json!({"device_auth_id":"synthetic-device","user_code":"SYN-123","interval":5,
-        "expires_in":700,"verification_uri":"https://auth.openai.com/codex/device"})
+        json!({"device_auth_id":"synthetic-device".repeat(501),"user_code":"SYN-123".repeat(19),"interval":90,
+        "expires_in":2000,"verification_uri":"https://auth.openai.com/codex/device"})
     );
     let saved: Value =
         sqlx::query_scalar("SELECT oauth_device_challenge FROM llm_providers WHERE id=$1")
@@ -95,7 +95,11 @@ pub(super) async fn exchange(
             .unwrap();
     assert_eq!(
         saved["digest"],
-        hex::encode(Sha256::digest(b"synthetic-device\0SYN-123"))
+        hex::encode(Sha256::digest(format!(
+            "{}\0{}",
+            "synthetic-device".repeat(501),
+            "SYN-123".repeat(19)
+        )))
     );
     assert_eq!(saved["delegation"], json!({"actor":editor,"owner":owner}));
     assert!(!saved.to_string().contains("SYN-123"));

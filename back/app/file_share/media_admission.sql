@@ -3,7 +3,6 @@
            split_part(raw.key, '://', 1) AS scheme,
            jsonb_typeof(raw.value) = 'string'
              AND (raw.value #>> '{}') COLLATE "C" ~ '^[0-9a-f]{64}$'
-             AND octet_length(raw.key) <= 16384
              AND raw.key COLLATE "C" ~ '^[a-z][a-z0-9+.-]*://.+'
              AND raw.key COLLATE "C" !~ '[?#[:cntrl:]]|%([01][0-9a-fA-F]|7[fF])'
              AND strpos(regexp_replace(raw.key COLLATE "C", '%[0-9a-fA-F]{2}', '', 'g'), '%') = 0
@@ -72,7 +71,7 @@
     GROUP BY source.source_uri
 -- Compute the descriptor once per dependency, before aggregating decisions
 -- and follow-up checks. Inlining repeats every correlated archive and media
--- lookup for each FILTER and bool_or below. The input is capped by bounded.
+-- lookup for each FILTER and bool_or below.
 ), checked AS MATERIALIZED (
     SELECT source.uri, source.digest, CASE WHEN account.connection_id IS NOT NULL THEN to_jsonb(account) END AS binding,
            CASE
@@ -138,7 +137,6 @@
 )
 SELECT CASE WHEN p.item->>'managed_source_kind' IS DISTINCT FROM 'media_analysis' THEN 1
             WHEN count(*) = 0 OR bool_or(decision = 0) THEN 0
-            WHEN (SELECT count(*) FROM bounded) > 1024 THEN 2
             WHEN bool_or(decision IN (4,7)) THEN 4
             WHEN bool_or(decision = 3) THEN 3
             WHEN bool_or(decision = 2) THEN 2

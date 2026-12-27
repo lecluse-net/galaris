@@ -123,12 +123,21 @@ async fn postgres_chat_participants_respect_identity_and_management_scope()
         lookup(&managed_history).await?.status(),
         StatusCode::FORBIDDEN
     );
-    for query in [
-        "page=0",
-        "page_size=bad",
-        "agent_id=-1",
-        &format!("history_cursor={}", "x".repeat(513)),
-    ] {
+    let cursor = "x".repeat(513);
+    let history: Value = lookup(&format!("{local}/messages?history_cursor={cursor}"))
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(history["items"][0]["id"], json!(prompt));
+    assert_eq!(history["provider_history"], false);
+    assert_eq!(
+        lookup(&format!("{remote_history}?history_cursor={cursor}"))
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    for query in ["page=0", "page_size=bad", "page_size=0", "agent_id=-1"] {
         assert_eq!(
             lookup(&format!("{local}/messages?{query}")).await?.status(),
             StatusCode::UNPROCESSABLE_ENTITY
@@ -277,7 +286,37 @@ async fn postgres_chat_participants_respect_identity_and_management_scope()
             .await?,
         managed
     );
+    sqlx::query(
+        "WITH peers AS (
+           INSERT INTO messenger_users(id, service_id, external_id, display_name)
+           SELECT gen_random_uuid(),viewer.service_id,'peer-'||n,'Participant '||lpad(n::text,2,'0')
+           FROM messenger_users viewer CROSS JOIN generate_series(1,51) n WHERE viewer.id=$1
+           RETURNING id
+         )
+         INSERT INTO messenger_room_users(room_id,user_id) SELECT $2,id FROM peers",
+    )
+    .bind(external)
+    .bind(remote_room)
+    .execute(&pool)
+    .await?;
+    let participants = read("?search=Participant")
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(participants.as_array().unwrap().len(), 51);
+    assert_eq!(participants[50]["label"], "Participant 51");
+    let hidden = read(&format!("{as_agent}&search=Participant"))
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(hidden, json!([]));
     fixture.grant("CHAT_ACCESS", false).await;
+    assert_eq!(
+        read("?search=Participant").await?.status(),
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(read(&as_agent).await?.status(), StatusCode::FORBIDDEN);
     server.abort();
     Ok(())

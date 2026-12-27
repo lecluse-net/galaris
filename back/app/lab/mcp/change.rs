@@ -57,14 +57,14 @@ pub(crate) fn schema(op: Op) -> Value {
           "mechanism":{"enum":REGISTRY.iter().map(|m|&m["key"]).collect::<Vec<_>>()},
           "kind":{"enum":["case","result","run","dataset","campaign","judgment","review"]},
           "resource_id":{"type":"string","format":"uuid"},"offset":{"type":"integer","minimum":0,"default":0},
-          "length":{"type":"integer","minimum":1,"maximum":100000,"default":50000}
+          "length":{"type":"integer","minimum":1,"default":50000}
         }});
     }
     if op.work() {
         let mut props = json!({"work_id":{"type":"string","format":"uuid"}});
         if op == Op::WorkDiagnoses {
             props["pagination"] = json!({"type":"object","additionalProperties":false,"properties":{
-                "offset":{"type":"integer","minimum":0},"limit":{"enum":[10,20,50,100,500]},"summary_only":{"type":"boolean"}}});
+                "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"summary_only":{"type":"boolean"}}});
         } else {
             props["invocation_key"] = json!({"type":"string","minLength":1,"maxLength":200})
         }
@@ -97,20 +97,20 @@ pub(crate) fn schema(op: Op) -> Value {
             props["data"] = json!({"type":"object","additionalProperties":false,
               "required":["campaign_id","result_id","dimensions","explanation"],"properties":{
               "campaign_id":{"type":"string","format":"uuid"},"result_id":{"type":"string","format":"uuid"},
-              "explanation":{"type":"string","minLength":1,"maxLength":4000},
-              "critical_failures":{"type":"array","maxItems":8,"items":{"type":"string"},"default":[]},
-              "dimensions":{"type":"array","minItems":1,"maxItems":20,"items":{
+              "explanation":{"type":"string","minLength":1},
+              "critical_failures":{"type":"array","items":{"type":"string"},"default":[]},
+              "dimensions":{"type":"array","minItems":1,"items":{
                   "type":"object","required":["code","score_percent","assessment"],"additionalProperties":false,
                   "properties":{"code":{"type":"string","pattern":"^[a-z][a-z0-9_]{1,79}$"},
-                  "assessment":{"type":"string","minLength":1,"maxLength":1500},
+                  "assessment":{"type":"string","minLength":1},
                   "score_percent":{"type":"number","minimum":0,"maximum":100}}}}
             }})
         }
         Op::Create => {
             props["data"] = json!({"type":"object","required":["name"],"additionalProperties":false,
-          "properties":{"name":name,"description":{"type":"string","maxLength":10000,"default":""},
+          "properties":{"name":name,"description":{"type":"string","default":""},
           "purpose":{"enum":["work","validation","holdout"],"default":"work"},
-          "prompt_suffix":{"type":["string","null"],"maxLength":50000}}})
+          "prompt_suffix":{"type":["string","null"]}}})
         }
         Op::CaseCreate => {
             props["data"] = json!({"type":"object","required":["name"],"additionalProperties":false,
@@ -118,15 +118,15 @@ pub(crate) fn schema(op: Op) -> Value {
         }
         Op::Update => {
             props["data"] = json!({"type":"object","required":["revision"],"additionalProperties":false,
-          "properties":{"revision":{"type":"integer","minimum":1},"name":name,"description":{"type":"string","maxLength":10000},
+          "properties":{"revision":{"type":"integer","minimum":1},"name":name,"description":{"type":"string"},
           "purpose":{"enum":["work","validation","holdout"]},"parameters":{"type":"object"},"configuration":{"type":"object"},
-          "prompt_suffix":{"type":["string","null"],"maxLength":50000}}})
+          "prompt_suffix":{"type":["string","null"]}}})
         }
         Op::CaseUpdate => {
             props["data"] = json!({"type":"object","required":["revision"],"additionalProperties":false,
           "properties":{"revision":{"type":"integer","minimum":1},"name":{"type":"string","minLength":1,"maxLength":400},
           "enabled":{"type":"boolean"},"readiness":{"enum":["draft","ready"]},"input_data":{"type":"object"},"expected_output":{},
-          "categories":{"type":"array","maxItems":8,"items":{"enum":["nominal","ambiguity","incomplete","multilingual","robustness","security","incident","alternative"]}}}})
+          "categories":{"type":"array","items":{"enum":["nominal","ambiguity","incomplete","multilingual","robustness","security","incident","alternative"]}}}})
         }
         Op::Clone => props["name"] = name,
         _ => {}
@@ -191,14 +191,11 @@ async fn receipt(
     let key = key(args)?;
     let hash = Sha256::digest(format!("lab:{agent}:{name}:{key}"));
     let lock = i64::from_be_bytes(hash[..8].try_into().unwrap());
-    if !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock($1)")
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(lock)
-        .fetch_one(&mut **tx)
+        .execute(&mut **tx)
         .await
-        .map_err(storage)?
-    {
-        return Err(InferenceError::Forbidden);
-    }
+        .map_err(storage)?;
     let existing:Option<(String,Value)>=sqlx::query_as("SELECT fingerprint,response FROM lab_commands WHERE agent_id=$1 AND action=$2 AND invocation_key=$3 AND deleted_at IS NULL FOR SHARE")
         .bind(agent).bind(name).bind(key).fetch_optional(&mut **tx).await.map_err(storage)?;
     if let Some((hash, response)) = existing {
@@ -260,17 +257,12 @@ pub(crate) async fn snapshot(
         crate::app::services::native_capabilities::LabRead::inspect(tx, agent).await?;
         let id = work_id(args)?;
         let source = super::super::work::agent_source(tx, user, id, args.get("pagination")).await?;
-        if op != Op::WorkDiagnoses
-            && let Some(previous) = receipt(tx, agent, op, args).await?
-        {
-            if op == Op::WorkAdd && previous != source {
-                return Err(InferenceError::Forbidden);
-            }
+        if op != Op::WorkDiagnoses && receipt(tx, agent, op, args).await?.is_some() {
+            // Access was rechecked above. A newer revision cannot invalidate
+            // an already committed receipt for this exact invocation.
+            return Ok(json!({"eligible":true,"manager":user,"replay":true}));
         }
         let source = operation::serialized(&source);
-        if source.len() > 1_000_000 {
-            return Err(INVALID);
-        }
         let registered = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM lab_work_items WHERE work_id=$1)",
         )
@@ -354,9 +346,6 @@ pub(crate) async fn apply(
         )
         .await?
     };
-    if operation::serialized(&result).len() > 1_000_000 {
-        return Err(INVALID);
-    }
     sqlx::query(
         "INSERT INTO lab_commands(id,agent_id,work_id,action,invocation_key,fingerprint,response)
         VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6)",

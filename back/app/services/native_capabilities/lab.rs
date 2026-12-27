@@ -87,7 +87,7 @@ impl LabRead {
             },
             Self::TopicPreview => &Tool {
                 name: "lab_topic_messages_preview",
-                description: "Preview up to 500 chronological messages from one agent connection, correspondent and inclusive time range. Check truncated before capture.",
+                description: "Preview chronological messages from one agent connection, correspondent and inclusive time range. Check truncated before capture.",
                 default: State::Enabled,
                 conversation: false,
             },

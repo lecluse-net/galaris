@@ -26,7 +26,6 @@ type Tx<'a> = Transaction<'a, Postgres>;
 
 pub(super) const PREPARATION_WORKER: &str = "rust-native-chat-work-objective";
 pub(super) const PURPOSE: &str = "conversation.work_objective";
-pub(super) const REQUEST_LIMIT: u32 = 3;
 pub(super) const OUTPUT_RETRIES: u32 = 2;
 
 /// A producer must freeze this exact proof in the inference's private authority
@@ -101,12 +100,12 @@ impl From<&Target> for SourceScope {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+// Only text is consumable here. Extra suggestions (including write_targets)
+// never enter the Work's authority or the tool arguments.
 struct Generated {
+    #[serde(default)]
     label: String,
     objective: String,
-    #[serde(default)]
-    write_targets: Vec<Value>,
 }
 
 #[derive(FromRow)]
@@ -142,6 +141,19 @@ struct AcceptedReceipt {
 }
 
 pub(super) fn output_schema() -> Value {
+    json!({
+        "type":"object",
+        "required":["objective"],
+        "properties":{
+            "label":{"type":"string"},
+            "objective":{"type":"string","minLength":1},
+            "write_targets":{"type":"array","items":{"type":"object"}}
+        }
+    })
+}
+
+// Accept an outstanding preparation admitted with the previous contract.
+fn legacy_schema() -> Value {
     json!({
         "type":"object",
         "additionalProperties":false,
@@ -398,7 +410,7 @@ fn matches_frozen(
         && !seal.input_id.is_nil()
         && inference_id == round.attempt_id
         && round.agent_id > 0
-        && round.request_limit == Some(REQUEST_LIMIT)
+        && round.request_limit.is_some_and(|n| n > 0)
         && request.origin
             == (InferenceOrigin::Conversation {
                 round_id: round.round_id,
@@ -419,10 +431,10 @@ fn matches_frozen(
             .unwrap_or(&Value::Null)
             == &json!(round.reasoning_effort)
         && matches!(&request.output, Output::ToolJson { name, schema }
-                    if name == "final_result" && *schema == output_schema())
+                    if name == "final_result" && (*schema == output_schema() || *schema == legacy_schema()))
         && frozen["agent_id"] == json!(round.agent_id)
         && frozen["api_request"]
-            == json!({"request_limit":REQUEST_LIMIT,"output_retries":OUTPUT_RETRIES})
+            == json!({"request_limit":round.request_limit,"output_retries":OUTPUT_RETRIES})
         && authority.source_kind.as_deref() == Some("conversation")
         && authority.source_id.as_deref() == Some(source_id.as_str())
         && authority
@@ -503,22 +515,22 @@ pub(super) fn validate_candidate(candidate: &Value) -> Result<(), InferenceError
 fn validated_context(candidate: &Value) -> Result<Generated, InferenceError> {
     let mut output = Generated::deserialize(candidate).map_err(|_| {
         InferenceError::InvalidOutput(
-            "Invalid Work label, context, or write targets.",
+            "Invalid Work label or context.",
         )
     })?;
-    if output.label.trim().is_empty()
-        || output.label.contains('\0')
-        || output.label.chars().count() > 400
-        || !output.write_targets.is_empty()
-    {
-        return Err(InferenceError::InvalidOutput(
-            "Invalid Work label or nonempty write targets.",
-        ));
-    }
     output.objective = crate::app::work::chat_admission::normalize_context_html(&output.objective)
         .ok_or(InferenceError::InvalidOutput(
-            "Invalid textual Work objective or resource reference.",
+            "Invalid textual Work objective.",
         ))?;
+    // The title is the only varchar(400). Preserve the complete objective.
+    if output.label.trim().is_empty() || output.label.contains('\0') {
+        output.label = scraper::Html::parse_fragment(&output.objective)
+            .root_element()
+            .text()
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    output.label = output.label.trim().chars().take(400).collect();
     Ok(output)
 }
 
@@ -555,23 +567,15 @@ async fn load_source(
              AND r.resolved_by_round_id IS NULL AND r.encrypted_checkpoint IS NULL
              AND m.requester_user_id=$6 AND m.created_by=$6 AND m.platform='internal'
              AND m.direction='inbound' AND m.status='admitted' AND m.deleted_at IS NULL
-             AND m.reply_to IS NULL AND m.attachments='[]'::jsonb
-             AND NOT (m.metadata ?| ARRAY['resource_uris','rust_native_image'])
+             AND NOT (m.metadata ? 'rust_native_image')
              AND sender.galaris_user_id=$6 AND sender.service_id=c.service_id AND m.user_id=sender.external_id
              AND sender.agent_id IS NULL AND NOT sender.is_ai AND ($11 OR sender.deleted_at IS NULL)
              AND NOT EXISTS (SELECT FROM public.conversation_round_messages other
                              WHERE other.round_id=r.id AND other.role='input' AND other.message_id<>m.id)
-             AND ((NOT $11 AND r.status='RUNNING' AND r.lease_owner=$9 AND r.lease_token=$3
+             AND ((NOT $11 AND r.status IN ('PREPARING','RUNNING') AND r.lease_owner=$9 AND r.lease_token=$3
                    AND r.lease_expires_at>COALESCE($10,clock_timestamp())
                    AND r.finished_at IS NULL AND r.delivery_state='PENDING' AND NOT r.effect_started
                    AND a.status='CLAIMED' AND a.finished_at IS NULL AND l.consumed_at IS NULL
-                   AND NOT EXISTS (SELECT FROM public.conversation_rounds newer
-                                   WHERE newer.room_id=r.room_id AND newer.voice_session_id IS NULL
-                                     AND newer.status='FROZEN')
-                   AND NOT EXISTS (SELECT FROM public.messenger_messages newer
-                                   WHERE newer.messenger_room_id=r.room_id AND newer.direction='inbound'
-                                     AND newer.status='admitted' AND newer.deleted_at IS NULL
-                                     AND newer.journal_position>m.journal_position)
                    AND NOT EXISTS (SELECT FROM public.conversation_work_links link WHERE link.round_id=r.id))
                   OR (r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND r.effect_started
                       AND r.lease_owner IS NULL AND r.lease_token IS NULL AND r.lease_expires_at IS NULL
@@ -604,7 +608,7 @@ async fn load_source(
 fn round_admission(round: &RoundClaim) -> Value {
     json!({
         "model_id": round.model_id, "model_code": round.model_code,
-        "reasoning_effort": round.reasoning_effort, "request_limit": REQUEST_LIMIT,
+        "reasoning_effort": round.reasoning_effort, "request_limit": round.request_limit,
     })
 }
 
@@ -615,7 +619,12 @@ async fn matches_receipts(
     requester: i32,
     attempt: &AttemptSnapshot,
 ) -> Result<bool, InferenceError> {
-    if !(1..=REQUEST_LIMIT as usize).contains(&attempt.call_ids.len()) {
+    if attempt.call_ids.is_empty()
+        || seal
+            .round
+            .request_limit
+            .is_none_or(|n| attempt.call_ids.len() > n as usize)
+    {
         return Ok(false);
     }
     let round = &seal.round;
@@ -702,7 +711,7 @@ pub(super) fn parse_directive(
     source: &str,
     work_requested: bool,
 ) -> Option<(Option<Effort>, String)> {
-    if source.contains('\0') || source.chars().count() > 100_000 {
+    if source.contains('\0') {
         return None;
     }
     let mut work = work_requested;
@@ -728,7 +737,10 @@ pub(super) fn parse_directive(
                 }
                 effort = Some(selected);
             }
-            "eff" | "approve" | "deep" | "topic" | "steer" => return None,
+            // The Work can proceed with normal approval checks. A bare tag
+            // cannot authorize future side effects. Other domains' markers
+            // stay in the user's demand.
+            "approve" => {}
             _ => continue,
         }
         demand.push_str(&source[start..index]);
@@ -802,7 +814,15 @@ mod tests {
             super::super::parse_directive("@exec @high Synthetic demand", false),
             Some((Some(Effort::High), "Synthetic demand".into()))
         );
-        assert!(parse_directive("@work @exec @high @approve Synthetic demand", false).is_none());
+        assert_eq!(
+            parse_directive("@work @exec @high @approve Synthetic demand", false),
+            Some((Some(Effort::High), "Synthetic demand".to_owned()))
+        );
+        let body = format!("@eff @topic @deep @steer {}", "x".repeat(100_001));
+        assert_eq!(
+            parse_directive(&format!("@work {body}"), false).unwrap().1,
+            body
+        );
         assert!(parse_directive("@work @exec @standard @plan Synthetic demand", false).is_none());
         assert!(parse_directive("@work @plan @standard Synthetic demand", false).is_none());
         assert_eq!(
@@ -868,7 +888,7 @@ mod tests {
                 model_id: 2,
                 model_code: "synthetic-model".into(),
                 reasoning_effort: None,
-                request_limit: Some(REQUEST_LIMIT),
+                request_limit: Some(17),
             },
             input_id: Uuid::new_v4(),
             source_digest: source_digest("@work @exec @standard Synthetic demand"),
@@ -898,19 +918,26 @@ mod tests {
         candidate["objective"] = json!("<p><em>Some context.");
         let repaired = validated_context(&candidate).unwrap();
         assert_eq!(repaired.objective, "<p>Some context.</p>");
-        for invalid in [
-            "<p>document&#58;//synthetic",
-            "<script>hidden</script>",
-            "<p>![image](local)",
-        ] {
-            candidate["objective"] = json!(invalid);
-            assert!(validate_candidate(&candidate).is_err());
-        }
-        candidate["objective"] = json!("<p>Some context.");
+        candidate["objective"] = json!("<script>hidden</script>");
+        assert!(validate_candidate(&candidate).is_err());
+        candidate["objective"] = json!("<p>document&#58;//synthetic ![image](local)</p>");
         candidate["write_targets"] = json!([{"target":"document://synthetic"}]);
-        assert!(matches!(
-            validate_candidate(&candidate),
-            Err(InferenceError::InvalidOutput(_))
-        ));
+        candidate["label"] = json!("字".repeat(401));
+        let text = validated_context(&candidate).unwrap();
+        assert_eq!(text.label.chars().count(), 400);
+        assert!(text.objective.contains("document://synthetic"));
+        assert!(!text.objective.contains("<img"));
+        let long = json!({"objective": "x".repeat(200_001)});
+        assert!(
+            jsonschema::validator_for(&output_schema())
+                .unwrap()
+                .is_valid(&long)
+        );
+        assert!(
+            validated_context(&long)
+                .unwrap()
+                .objective
+                .contains(&"x".repeat(200_001))
+        );
     }
 }

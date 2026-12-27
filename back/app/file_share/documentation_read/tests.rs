@@ -77,7 +77,7 @@ fn packaged_source_pages_use_the_python_file_read_representation() {
 }
 
 #[test]
-fn public_file_read_clamps_paging_before_entering_documentation() {
+fn public_file_read_honors_the_requested_page_and_saturates_offsets() {
     let fixture = TestCorpus::new(&"🪐".repeat(51_000));
     let corpus = fixture.load();
     let first = response(&corpus, json!({"uri": URI}));
@@ -87,8 +87,8 @@ fn public_file_read_clamps_paging_before_entering_documentation() {
         json!({"uri": URI, "offset": -9, "max_chars": 100_000}),
     );
     assert_eq!(bounded["start"], 0);
-    assert_eq!(bounded["end"], 50_000);
-    assert_eq!(bounded["next_offset"], 50_000);
+    assert_eq!(bounded["end"], 51_000);
+    assert!(bounded.get("next_offset").is_none());
     let lower = response(&corpus, json!({"uri": URI, "max_chars": -1}));
     assert_eq!(lower["content"], "🪐");
     let huge: Value = serde_json::from_str(&format!(

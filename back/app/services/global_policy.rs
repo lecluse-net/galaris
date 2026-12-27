@@ -67,10 +67,10 @@ pub(super) async fn apply(
  FROM public.connections c JOIN public.connection_function_state f ON f.connection_id=c.id
  WHERE c.service_id=$1 AND f.capability_kind='tool' AND f.function_name=$2)
  SELECT count(*),coalesce((SELECT jsonb_agg(jsonb_build_object('service_code',$3::text,'agent_id',agent_id,'state',state) ORDER BY id)
- FROM (SELECT * FROM states ORDER BY id LIMIT 500) limited),'[]') FROM states").bind(id).bind(tool.name).bind(code).fetch_one(&mut **tx).await.map_err(storage)?;
+ FROM states),'[]') FROM states").bind(id).bind(tool.name).bind(code).fetch_one(&mut **tx).await.map_err(storage)?;
     Ok(
         json!({"service_code":code,"version":version(tx,code,key).await?,"success":true,"persisted":true,
-    "function_name":tool.name,"global_state":state,"local_overrides":overrides,"local_override_count":total,"overrides_truncated":total>500,
+    "function_name":tool.name,"global_state":state,"local_overrides":overrides,"local_override_count":total,"overrides_truncated":false,
     "refresh":{"complete":false,"message":"Native permissions are read on invocation."}}),
     )
 }
@@ -95,7 +95,7 @@ async fn defaults(
     let mut patch = std::collections::BTreeMap::new();
     for (name, item) in args["params"]
         .as_object()
-        .filter(|o| !o.is_empty() && o.len() <= 100)
+        .filter(|o| !o.is_empty())
         .ok_or(DENIED)?
     {
         let definition = parameters::definition(&config.schema, name).ok_or(DENIED)?;

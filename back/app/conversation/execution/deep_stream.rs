@@ -1,4 +1,4 @@
-//! Publish bounded Deep previews. Thinking text is sealed for requester-only replay.
+//! Publish Deep previews in bounded batches. Thinking text is sealed for requester-only replay.
 
 use std::{sync::Arc, time::Duration};
 
@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc},
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, timeout_at},
 };
 use uuid::Uuid;
 
@@ -23,16 +23,11 @@ use super::{
 };
 use crate::app::conversation::{deep_text_admission::pending_text, deep_tools};
 
-const LEGACY_BATCH_SIZE: usize = 16;
 const BATCH_SIZE: usize = 256;
 const QUEUE_LIMIT: usize = 16_384;
 const QUEUE_BYTES: usize = 256 * 1024;
 const BATCH_INTERVAL: Duration = Duration::from_millis(120);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const TEXT_LIMIT: usize = 4000;
-// Keep optional previews below the run budget even for one-byte deltas.
-const MAX_DELTAS: usize = 65_536;
-const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 
 enum PublicEvent {
     Text(String),
@@ -72,7 +67,7 @@ pub(super) fn channel() -> (Preview, Publisher) {
 }
 
 impl Preview {
-    pub(super) fn observe(&mut self, message: &AIMessage) {
+    pub(super) async fn observe(&mut self, message: &AIMessage) {
         match (message.message_type, message.stream_mode) {
             (MessageType::Tool, StreamMode::Delta)
                 if message.success
@@ -83,11 +78,28 @@ impl Preview {
                     && message.stream_complete.is_some() =>
             {
                 if let Some(id) = message.stream_id.as_deref() {
-                    self.push(PublicEvent::Thinking {
-                        block: Uuid::new_v5(&Uuid::NAMESPACE_OID, id.as_bytes()),
-                        delta: message.content.clone(),
-                        complete: message.stream_complete == Some(true),
-                    });
+                    let block = Uuid::new_v5(&Uuid::NAMESPACE_OID, id.as_bytes());
+                    let mut rest = message.content.as_str();
+                    loop {
+                        let end = rest
+                            .char_indices()
+                            .nth(TEXT_LIMIT)
+                            .map_or(rest.len(), |(n, _)| n);
+                        let (delta, remaining) = rest.split_at(end);
+                        if !self
+                            .push(PublicEvent::Thinking {
+                                block,
+                                delta: delta.to_owned(),
+                                complete: remaining.is_empty()
+                                    && message.stream_complete == Some(true),
+                            })
+                            .await
+                            || remaining.is_empty()
+                        {
+                            break;
+                        }
+                        rest = remaining;
+                    }
                 }
             }
             (MessageType::Text, StreamMode::Delta)
@@ -104,7 +116,7 @@ impl Preview {
                         .nth(TEXT_LIMIT)
                         .map_or(rest.len(), |(end, _)| end);
                     let (part, remaining) = rest.split_at(end);
-                    if !self.push(PublicEvent::Text(part.into())) {
+                    if !self.push(PublicEvent::Text(part.into())).await {
                         break;
                     }
                     rest = remaining;
@@ -127,31 +139,33 @@ impl Preview {
                         read,
                         reference: Uuid::new_v5(&self.2, id.as_bytes()),
                         outcome: message.stream_complete.filter(|done| *done).map(|_| message.success),
-                    });
+                    }).await;
                 }
             }
             _ => {}
         }
     }
 
-    fn push(&mut self, event: PublicEvent) -> bool {
+    async fn push(&mut self, event: PublicEvent) -> bool {
         let weight = match &event {
             PublicEvent::Text(text) => text.len(),
             PublicEvent::Thinking { delta, .. } => delta.len().max(1),
             PublicEvent::Activity { .. } => 1,
         };
+        // The publisher, provider and lease renewal are polled concurrently.
+        // Every text part fits the byte window, including UTF-8 thinking blocks.
         if let Some(sender) = self.0.as_ref()
-            && let Ok(permit) = self.1.clone().try_acquire_many_owned(weight as u32)
+            && let Ok(permit) = self.1.clone().acquire_many_owned(weight as u32).await
             && sender
-                .try_send(Queued {
+                .send(Queued {
                     event,
                     _permit: permit,
                 })
+                .await
                 .is_ok()
         {
             return true;
         }
-        // Never block the SDK on a Chat preview or resume after dropping part of the text.
         self.0 = None;
         false
     }
@@ -179,22 +193,19 @@ impl Publisher {
                     Ok(None) | Err(_) => break,
                 }
             }
-            match timeout(
-                WRITE_TIMEOUT,
-                write(
-                    pool,
-                    encryption,
-                    deep,
-                    &source,
-                    authority,
-                    &batch,
-                    &mut output,
-                ),
+            match write(
+                pool,
+                encryption,
+                deep,
+                &source,
+                authority,
+                &batch,
+                &mut output,
             )
             .await
             {
-                Ok(Ok(())) => batch.clear(),
-                Ok(Err(InferenceError::Forbidden)) => return,
+                Ok(()) => batch.clear(),
+                Err(InferenceError::Forbidden) => return,
                 other => {
                     tracing::warn!(submission_id=%deep.submission_id, error=?other, "Could not publish Deep preview");
                     return;
@@ -208,10 +219,6 @@ impl Publisher {
 struct Output {
     active: Option<(Uuid, stream::Writer)>,
     thinking_block: Option<Uuid>,
-    deltas: usize,
-    bytes: usize,
-    segments: usize,
-    thinking_bytes: usize,
 }
 
 // A public text span has its own namespace. A reference cannot read the
@@ -233,19 +240,19 @@ impl Output {
             self.active = None;
             self.thinking_block = thinking;
         }
-        self.deltas += parts.len();
-        self.bytes += parts.iter().map(|text| text.len()).sum::<usize>();
-        if self.deltas > MAX_DELTAS || self.bytes > MAX_TEXT_BYTES {
-            return Err(InferenceError::Forbidden);
+        // An idle span may have outlived its writer's lease. Never revive
+        // a stale writer. Start a fresh span under the rechecked room lock.
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(_, writer)| writer.expired())
+        {
+            self.active = None;
         }
         let run = deep.lease_token;
         let submission = deep.submission_id;
         let first = self.active.is_none();
         if first {
-            self.segments += 1;
-            if self.segments > 64 {
-                return Err(InferenceError::Forbidden);
-            }
             let nonce = Uuid::new_v4();
             let writer = stream::Writer::open(run, preview_id(submission, nonce), submission)
                 .await
@@ -303,10 +310,11 @@ pub(in crate::app::conversation) async fn span_length(
     } else {
         stream::highwater(run, span).await.map_err(|_| invalid())?
     };
-    if !(1..=MAX_DELTAS as u64).contains(&count) {
-        return Err(invalid());
-    }
-    Ok(count as i32)
+    // deep_events.sequence and deep_submissions.last_sequence are int4.
+    i32::try_from(count)
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(invalid)
 }
 
 /// Readers pass an exclusive index relative to the span, never a provider
@@ -396,10 +404,15 @@ async fn write(
         return Err(InferenceError::Forbidden);
     }
     let grant = check_bound_authority(&mut db, source, authority, Some(encryption), None).await?;
+    if let Some(image) = &authority.conversation_image
+        && !super::image_input::can_read(&mut db, &grant, deep.agent_id, image).await?
+    {
+        return Err(InferenceError::Forbidden);
+    }
     let remaining = (grant.lease_until - chrono::Utc::now())
         .to_std()
         .map_err(|_| InferenceError::Forbidden)?;
-    let deadline = std::time::Instant::now() + remaining.min(Duration::from_secs(25));
+    let deadline = std::time::Instant::now() + remaining;
     // Text produced from an effect or approval can contain data whose scope is
     // rechecked at terminal projection. Only a fixed activity receipt is public here.
     let (plain_text, compact, open, redirect): (bool, bool, Option<String>, bool) = sqlx::query_as(
@@ -439,7 +452,7 @@ async fn write(
     }) {
         let event = &group[0].event;
         if let PublicEvent::Thinking { block, .. } = event {
-            if !plain_text || output.thinking_bytes >= MAX_TEXT_BYTES {
+            if !plain_text {
                 continue;
             }
             let mut content = String::new();
@@ -450,7 +463,6 @@ async fn write(
                     complete = *done;
                 }
             }
-            output.thinking_bytes += content.len().max(1);
             // Only a span reference enters SQL. Keep encrypted frames below TEXT_LIMIT,
             // even for multibyte text and JSON escapes.
             let mut rest = content.as_str();
@@ -562,14 +574,12 @@ pub(in crate::app::conversation) async fn read_text(
     let mut blob = files::read_blob(run, reference)
         .await
         .map_err(|_| invalid())?;
-    if blob["public_deep_preview"] != json!(submission) || count > LEGACY_BATCH_SIZE as u64 {
+    if blob["public_deep_preview"] != json!(submission) {
         return Err(invalid());
     }
     let parts: Vec<String> = serde_json::from_value(blob["parts"].take()).map_err(|_| invalid())?;
     if parts.len() as u64 != count
-        || parts
-            .iter()
-            .any(|text| text.is_empty() || text.chars().count() > TEXT_LIMIT)
+        || parts.iter().any(String::is_empty)
     {
         return Err(invalid());
     }

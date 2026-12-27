@@ -185,8 +185,7 @@ pub(crate) async fn message_document_preview(
     }
     let Some((media, body, metadata)) = sqlx::query_as::<_, (String, Option<String>, Value)>(
         "SELECT media_type,
-                CASE WHEN provider_code='native' AND content_type='text'
-                       AND octet_length(content)<=8000000 THEN content END,
+                CASE WHEN provider_code='native' AND content_type='text' THEN content END,
                 jsonb_build_object(
                     'revision',revision,'updated_at',updated_at,'document_format',document_format,
                     'format_version',format_version,'temporal',temporal,
@@ -211,7 +210,11 @@ pub(crate) async fn message_document_preview(
     };
     if format != "none" && let Some(body) = body
         && let Ok(page) = super::work_files::page(
-            &body, &media, metadata["content_profile"].as_str().unwrap_or("document"), 0, 50_000,
+            &body,
+            &media,
+            metadata["content_profile"].as_str().unwrap_or("document"),
+            0,
+            usize::MAX,
         )
         && let Some(content) = page["content"].as_str()
     {
@@ -256,7 +259,7 @@ pub(crate) async fn message_html_attachment(
            AND NOT (d.metadata ?| ARRAY['evidence_validator','source_evidence'])
            AND jsonb_typeof(d.metadata->'document_attachments')='array'
            AND lower(trim(split_part(f.media_type,';',1))) IN ('text/html','application/xhtml+xml')
-           AND f.size_bytes BETWEEN 1 AND 67108864
+           AND f.size_bytes > 0
          FOR SHARE OF d,a,f",
     )
     .bind(parent)

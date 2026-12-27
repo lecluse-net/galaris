@@ -119,7 +119,7 @@ async fn managed_token(
     tx: &mut sqlx::PgConnection,
     bearer: &str,
 ) -> Result<Option<(i32, i32)>, sqlx::Error> {
-    if bearer.is_empty() || bearer.len() > 512 {
+    if bearer.is_empty() {
         return Ok(None);
     }
     sqlx::query_as(

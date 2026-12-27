@@ -22,9 +22,6 @@ use crate::core::{
 use super::{data_lifecycle::scoped_transaction, live_acl, safety::safe_text};
 
 const EDIT: &[&str] = &["DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
-const MAX_DOCUMENTS: usize = 500;
-const MAX_DOCUMENT_KEYWORDS: usize = 50;
-const MAX_KEYWORD_CHARS: usize = 100;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route("/api/documents/library/keywords", post(replace_keywords))
@@ -58,7 +55,7 @@ impl TryFrom<Request> for Batch {
     type Error = ApiError;
 
     fn try_from(request: Request) -> Result<Self, ApiError> {
-        if !(1..=MAX_DOCUMENTS).contains(&request.documents.len())
+        if request.documents.is_empty()
             || request
                 .documents
                 .iter()
@@ -66,7 +63,7 @@ impl TryFrom<Request> for Batch {
         {
             return Err(invalid("Invalid document selection or lock version"));
         }
-        if !(1..=MAX_DOCUMENT_KEYWORDS).contains(&request.source_keywords.len())
+        if request.source_keywords.is_empty()
             || !request
                 .source_keywords
                 .iter()
@@ -102,7 +99,6 @@ impl TryFrom<Request> for Batch {
 fn valid_keyword(keyword: &str) -> bool {
     !keyword.contains('\0')
         && !keyword.trim().is_empty()
-        && keyword.chars().count() <= MAX_KEYWORD_CHARS
 }
 
 fn fold(value: &str) -> String {
@@ -121,12 +117,6 @@ fn replacement(prior: &[String], batch: &Batch) -> Result<Option<Vec<String>>, A
             proposed.push(target.clone());
         }
     }
-    if proposed.len() > MAX_DOCUMENT_KEYWORDS {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "A document cannot have more than 50 keywords",
-        ));
-    }
     if proposed == prior {
         return Ok(None);
     }
@@ -137,7 +127,7 @@ fn replacement(prior: &[String], batch: &Batch) -> Result<Option<Vec<String>>, A
     let normalized = proposed
         .into_iter()
         .filter_map(|raw| {
-            let keyword: String = raw.trim().chars().take(MAX_KEYWORD_CHARS).collect();
+            let keyword = raw.trim().to_owned();
             (!keyword.is_empty() && seen.insert(fold(&keyword))).then_some(keyword)
         })
         .collect();

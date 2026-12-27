@@ -20,8 +20,6 @@ use super::{
     execution::deep_stream,
 };
 
-const HISTORY_LIMIT: i64 = 50;
-
 #[derive(Serialize)]
 pub(crate) struct DeepRoom {
     enabled: bool,
@@ -144,7 +142,7 @@ pub(crate) async fn room(
                 EXISTS (SELECT FROM public.deep_events e
                         WHERE e.submission_id = d.id AND e.kind = 'activity'
                           AND (e.payload->>'type' IS DISTINCT FROM 'thinking' OR
-                            (s.requester_user_id=$3 AND d.id = (
+                            (s.requester_user_id=$2 AND d.id = (
                                SELECT x.id FROM deep_submissions x JOIN deep_sessions z ON z.id=x.session_id
                                WHERE z.room_id=$1 AND x.state IN ('running','completed')
                                ORDER BY (x.state='running') DESC,x.created_at DESC,x.id DESC LIMIT 1
@@ -157,15 +155,13 @@ pub(crate) async fn room(
                  ORDER BY e.sequence DESC LIMIT 1) AS failure_payload
          FROM public.deep_submissions d JOIN public.deep_sessions s ON s.id = d.session_id
          WHERE s.room_id = $1
-         ORDER BY d.created_at DESC, d.id DESC LIMIT $2",
+         ORDER BY d.created_at, d.id",
     )
     .bind(room_id)
-    .bind(HISTORY_LIMIT)
     .bind(requester)
     .fetch_all(&mut **db)
     .await
     .map_err(storage)?;
-    rows.reverse();
     for row in &mut rows {
         // The events endpoint reports unavailable preview bytes. Other
         // submissions and the canonical Messenger reply remain accessible.
@@ -499,9 +495,6 @@ pub(crate) async fn stop(
     {
         return Ok(Stop::Accepted);
     }
-    if !target.native_text {
-        return Ok(Stop::Unsupported);
-    }
     if target.state == "waiting_approval" {
         let Some(encryption) = encryption else {
             return Ok(Stop::Unsupported);
@@ -527,7 +520,9 @@ pub(crate) async fn stop(
         _ => return Ok(Stop::Unsupported),
     };
     if target.state == "running" {
-        deep_stream::seal(db, submission_id).await?;
+        if target.native_text {
+            deep_stream::seal(db, submission_id).await?;
+        }
         if state == "running" && target.stop_requested {
             return Ok(Stop::Accepted);
         }
@@ -543,7 +538,7 @@ pub(crate) async fn stop(
     .bind(submission_id)
     .bind(state)
     .bind(stopped)
-    .bind(target.run.is_some())
+    .bind(target.run.is_some() || !target.native_text)
     .execute(&mut **db)
     .await
     .map_err(storage)?;

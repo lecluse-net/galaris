@@ -29,7 +29,7 @@ pub(super) async fn synthesize(
     let missing = || ApiError::new(StatusCode::NOT_FOUND, "Resource not found.");
     let Path((room, message)) = path.map_err(|_| invalid())?;
     let Query(params) = query.map_err(|_| invalid())?;
-    if params.language.chars().count() > 10 || params.language.chars().any(char::is_control) {
+    if params.language.chars().any(char::is_control) {
         return Err(invalid());
     }
 
@@ -51,12 +51,6 @@ pub(super) async fn synthesize(
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "The message has no text to synthesize.",
-        ));
-    }
-    if text.chars().count() > 10_000 {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "The message is too long for voice synthesis.",
         ));
     }
     let spoken = spoken_text(text);

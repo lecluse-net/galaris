@@ -220,7 +220,7 @@ async fn exercise_worker(pool: PgPool) -> TestResult {
             let active = configured_embeddings::current(&mut db).await?.unwrap();
             let query = "partager";
             let vector = active
-                .embed(None, vec![query.into()], Duration::from_secs(2))
+                .embed(None, vec![query.into()])
                 .await?;
             let response = search(
                 &snapshot,

@@ -98,21 +98,21 @@ async fn postgres_lab_from_source_freezes_scoped_journal_window() -> Result<(), 
     assert_eq!(case["readiness"], "draft");
     assert_eq!(case["name"], "internal · garden · Answer");
     assert_eq!(case["reference"]["source_id"], json!(target));
-    assert_eq!(case["expected_output"]["topics"], json!(vec![""; 10]));
-    assert_eq!(case["input_data"]["variable_value"][0], "Question 9");
-    assert_eq!(case["input_data"]["variable_value"][9], "Answer");
+    assert_eq!(case["expected_output"]["topics"], json!(vec![""; 12]));
+    assert_eq!(case["input_data"]["variable_value"][0], "Question 11");
+    assert_eq!(case["input_data"]["variable_value"][11], "Answer");
     assert_eq!(
         case["input_data"]["context"]["initial_topic"]["title"],
         "Garden"
     );
-    let last = &case["input_data"]["context"]["message_context"][9];
+    let last = &case["input_data"]["context"]["message_context"][11];
     assert_eq!(last["sender_agent_id"], agent);
     assert_eq!(last["sender_external_id"], "assistant");
     assert_eq!(last["reply_to_external_id"], "old-1");
     assert_eq!(last["external_message_id"], "answer");
     assert_eq!(
         case["source_capture"]["ecosystem"]["history_truncated"],
-        true
+        false
     );
     sqlx::query("UPDATE messenger_messages SET deleted_at=now() WHERE id=$1")
         .bind(target)

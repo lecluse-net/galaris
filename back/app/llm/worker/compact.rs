@@ -48,7 +48,7 @@ pub(super) async fn execute(
         }
     };
     let timeout = call_timeout_minutes(pool).await?;
-    let Some((call_id, _scope)) = wait_for_call(
+    let Some(Admission::Call(call_id, _scope)) = wait_for_call(
         store, pool, encryption, claim, request, &model, None, shutdown,
     )
     .await?

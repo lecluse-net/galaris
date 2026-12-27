@@ -413,6 +413,8 @@ async fn exercise(pool: &PgPool, outcome: Final) -> Result<(), Box<dyn std::erro
     advance(pool, Some(&encryption), &mut None).await?;
     advance(pool, Some(&encryption), &mut None).await?;
     assert_eq!(lease(pool, cycle).await, before_pause);
+    stop.cancel();
+    worker.await?;
     // Move the persisted retry clock rather than waiting on elapsed wall time.
     sqlx::query(
         "UPDATE goal_cycles SET lease_expires_at=statement_timestamp()-interval '1 second'
@@ -425,6 +427,31 @@ async fn exercise(pool: &PgPool, outcome: Final) -> Result<(), Box<dyn std::erro
     advance(pool, Some(&encryption), &mut None).await?;
     let paid_but_stale = lease(pool, cycle).await;
     assert_ne!(paid_but_stale, before_pause);
+    let mut tx = pool.begin().await?;
+    let request = InferenceStore::new(pool.clone())
+        .queued_request_in(&mut tx, paid_but_stale)
+        .await?
+        .expect("queued decision");
+    assert!(request["deadline_seconds"].is_null());
+    let unbounded: bool =
+        sqlx::query_scalar("SELECT lease_expires_at IS NULL FROM goal_cycles WHERE id=$1")
+            .bind(cycle)
+            .fetch_one(&mut *tx)
+            .await?;
+    assert!(unbounded);
+    // A previous server may have persisted a timer. The exact durable call
+    // remains authorized while its agent, evidence and ownership are current.
+    sqlx::query("UPDATE goal_cycles SET lease_expires_at=now()-interval '1 day' WHERE id=$1")
+        .bind(cycle)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let stop = CancellationToken::new();
+    let worker = tokio::spawn(worker::serve(
+        pool.clone(),
+        Some(encryption.clone()),
+        stop.clone(),
+    ));
     assert_terminal(pool, paid_but_stale, "completed").await;
     assert_eq!(decisions.load(Ordering::SeqCst), 1);
 
@@ -485,10 +512,22 @@ async fn exercise(pool: &PgPool, outcome: Final) -> Result<(), Box<dyn std::erro
     assert!(input.get("prompt").is_none() && input.get("system_prompt").is_none());
     assert!(result.get("structured_output").is_none() && result.get("messages").is_none());
     assert!(!input.to_string().contains("end-of-full-tracking-evidence"));
+    if outcome == Final::Stop {
+        // Changes to the next model and to document metadata cannot
+        // invalidate the completed decision or cause a second payment.
+        sqlx::query("UPDATE llm_profiles SET decision_llm_id=NULL WHERE id=$1")
+            .bind(profile)
+            .execute(pool)
+            .await?;
+        sqlx::query("UPDATE documents SET lock_version=lock_version+1 WHERE id=$1")
+            .bind(document)
+            .execute(pool)
+            .await?;
+    }
     if outcome == Final::LostReceipt {
         // Simulate losing the private run directory, keeping SQL receipts intact.
         crate::app::llm::store::files::cleanup_test_run(final_receipt);
-        // A temporary volume outage can recover until the original lease expires.
+        // A transient storage outage is retried before acknowledging the loss.
         advance(pool, Some(&encryption), &mut None).await?;
         assert_eq!(lease(pool, cycle).await, final_receipt);
         sqlx::query("UPDATE goal_cycles SET lease_expires_at=now()-interval '1 second' WHERE id=$1")

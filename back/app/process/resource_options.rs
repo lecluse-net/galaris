@@ -63,7 +63,7 @@ async fn search(
     let grants = Grants::require(&mut tx, &actor, &headers, READ).await?;
     let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid Process search");
     let Query(Search { query, agent_id }) = input.map_err(|_| invalid())?;
-    if query.chars().count() > 200 || query.contains('\0') || agent_id.is_some_and(|id| id <= 0) {
+    if query.contains('\0') || agent_id.is_some_and(|id| id <= 0) {
         return Err(invalid());
     }
     let (global, admin) = grants.acting_as(&mut tx, &actor, agent_id).await?;
@@ -74,7 +74,7 @@ async fn search(
         .replace('_', "/_");
     let pattern = format!("%{term}%");
     sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
-    // Both lists are bounded independently, under one snapshot. A native run
+    // Read both lists under one snapshot. A native run
     // can still be selected when a legacy definition has no inline diagram.
     let definitions: Vec<(String, String)> = sqlx::query_as(&format!(
         "{PRINCIPALS}
@@ -82,7 +82,7 @@ async fn search(
          {SHARE_CONFIG}
          WHERE d.deleted_at IS NULL AND d.code IS NOT NULL AND d.bpmn_xml IS NOT NULL
            AND d.label ILIKE $1 ESCAPE '/' AND {NATIVE_ACL}
-         ORDER BY d.label, d.id LIMIT 25"
+         ORDER BY d.label, d.id"
     ))
     .bind(&pattern)
     .bind(user)
@@ -97,7 +97,7 @@ async fn search(
         "r.engine_code='galaris' AND d.label ILIKE $1 ESCAPE '/'",
     );
     let runs: Vec<(Uuid, String)> = sqlx::query_as(&format!(
-        "{runs_sql} ORDER BY r.created_at DESC, r.id LIMIT 25"
+        "{runs_sql} ORDER BY r.created_at DESC, r.id"
     ))
     .bind(&pattern)
     .bind(user)
@@ -169,10 +169,11 @@ pub(super) async fn verify(
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     let refused = request(base, &denied, &label, false).await.unwrap();
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    let invalid = request(base, &owner, &"é".repeat(201), false)
+    let extended = request(base, &owner, &"é".repeat(201), false)
         .await
         .unwrap();
-    assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(extended.status(), StatusCode::OK);
+    assert_eq!(extended.json::<Value>().await.unwrap(), json!([]));
     let literal = request(base, &owner, &format!("{label}_"), false)
         .await
         .unwrap();

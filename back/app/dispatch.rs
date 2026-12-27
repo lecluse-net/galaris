@@ -484,7 +484,7 @@ impl DispatchChoices {
                     language,
                 } = model.decision;
                 let language = Language::from_hint(language.as_str().unwrap_or_default());
-                if route == Route::End || model.clarification_questions.len() > 3 {
+                if route == Route::End {
                     return Err(DispatchError::InvalidModelOutput);
                 }
                 let first = self.choices[0];

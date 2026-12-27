@@ -140,11 +140,9 @@ pub(in crate::app::work) async fn resolve_target(
     // The provider determines the physical transport, never the Work harness.
     // Dispatch remains a structured inference. Existing turns keep their driver.
     let executor_driver = WorkDriver::ClaudeEmbedded;
-    let default_parallelism = match driver {
-        WorkDriver::Internal => None,
-        WorkDriver::ClaudeEmbedded if encryption.is_some() => Some(1_i64),
-        WorkDriver::ClaudeEmbedded => return Err(LaunchError::Unsupported),
-    };
+    if driver == WorkDriver::ClaudeEmbedded && encryption.is_none() {
+        return Err(LaunchError::Unsupported);
+    }
     let policy = load_policy(tx, driver.code()).await?;
     let reasoning_effort = model.resolve_effort(reasoning_override)?;
     if requested == Effort::High && driver == WorkDriver::Internal {
@@ -157,10 +155,7 @@ pub(in crate::app::work) async fn resolve_target(
         )?;
     }
     let request_limit = crate::app::llm::embedded_limit::limits(tx, false).await?.0;
-    let parallel_work_items = match (default_parallelism, policy.max_parallel_work_items) {
-        (Some(default), Some(configured)) => Some(default.min(configured)),
-        (default, configured) => default.or(configured),
-    };
+    let parallel_work_items = policy.max_parallel_work_items;
     Ok(Target {
         profile,
         driver,
@@ -345,7 +340,7 @@ async fn load_model(
         .ok_or(LaunchError::Inference(InferenceError::ModelNotFound))
 }
 
-async fn load_policy(
+pub(super) async fn load_policy(
     tx: &mut Transaction<'_, Postgres>,
     driver: &str,
 ) -> Result<ExecutionPolicy, LaunchError> {
@@ -374,15 +369,10 @@ pub(super) async fn system_prompt(tx: &mut Transaction<'_, Postgres>, agent_id: 
 }
 
 fn check_text_policy(policy: &ExecutionPolicy) -> Result<(), LaunchError> {
-    // A text launch can apply a parallelism limit and an absolute deadline.
-    // Keep custom stream limits on the execution path that enforces them.
+    // A native text launch has no remote harness stream to close. Stream
+    // budgets belong to the transport that actually consumes those frames.
     if policy.disabled_capabilities.contains("execute")
         || policy.disabled_capabilities.contains("streaming")
-        || policy.idle_timeout_seconds.is_some()
-        || policy.stream_close_timeout_seconds < 5.0
-        || policy.max_message_bytes < 1_000_000
-        || policy.max_result_bytes < 16_000_000
-        || policy.max_stream_bytes < 64_000_000
     {
         return Err(LaunchError::Unsupported);
     }
@@ -399,6 +389,21 @@ impl Model {
         };
         Ok(value.map(str::to_owned))
     }
+}
+
+#[test]
+fn transport_policy_does_not_block_a_native_text_launch() {
+    let mut policy = ExecutionPolicy {
+        idle_timeout_seconds: Some(10.0),
+        stream_close_timeout_seconds: 1.0,
+        max_message_bytes: 4096,
+        max_result_bytes: 8192,
+        max_stream_bytes: 16384,
+        ..Default::default()
+    };
+    assert!(check_text_policy(&policy).is_ok());
+    policy.disabled_capabilities.insert("execute".into());
+    assert!(check_text_policy(&policy).is_err());
 }
 
 fn bounded_plan_limit(

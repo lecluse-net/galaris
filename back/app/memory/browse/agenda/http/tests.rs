@@ -7,7 +7,8 @@ use crate::{
         settings::Settings,
     },
 };
-use chrono::TimeZone;
+use chrono::{TimeDelta, TimeZone};
+use serde_json::Value;
 use jsonwebtoken::{EncodingKey, Header, encode};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -101,7 +102,7 @@ async fn postgres_memory_agenda_http() -> Result<(), Box<dyn std::error::Error>>
         request(peer, end).send().await?.status(),
         StatusCode::NOT_FOUND
     );
-    for invalid in [start, start + TimeDelta::days(33)] {
+    for invalid in [start, start - TimeDelta::days(1)] {
         assert_eq!(
             request(agent, invalid).send().await?.status(),
             StatusCode::UNPROCESSABLE_ENTITY
@@ -162,12 +163,19 @@ async fn postgres_memory_agenda_http() -> Result<(), Box<dyn std::error::Error>>
         SELECT gen_random_uuid(),$1,gen_random_uuid()::text,'Dense date',repeat('0',64),jsonb_build_object('minute',30)
         FROM generate_series(1,14)")
         .bind(agent).execute(&pool).await?;
-    assert_eq!(
-        request(agent, start + TimeDelta::days(32))
-            .send()
-            .await?
-            .status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+    let dense: Value = request(agent, start + TimeDelta::days(33))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(dense["complete"], true);
+    let events = dense["items"].as_array().unwrap();
+    assert!(events.len() > 10_000);
+    assert!(
+        events.windows(2).all(|pair| {
+            pair[0]["start"].as_str().unwrap() <= pair[1]["start"].as_str().unwrap()
+        })
     );
     sqlx::query("DELETE FROM public.role_privileges WHERE role_id=$1")
         .bind(role)

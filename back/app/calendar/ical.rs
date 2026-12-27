@@ -1,6 +1,8 @@
 //! The Calendar domain's iCalendar representation. Keep unknown properties and
 //! components when editing an existing resource.
 
+mod zones;
+use zones::Zone;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{
@@ -10,16 +12,13 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub(super) const MAX_BYTES: usize = 5 * 1024 * 1024;
-const MAX_COMPONENTS: usize = 4096;
-const MAX_INSTANCES: usize = 1000;
-
 pub(super) type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Debug)]
 pub(super) struct Property {
     name: String,
     params: BTreeMap<String, String>,
+    zone: Option<Zone>,
     pub(super) value: String,
 }
 
@@ -42,6 +41,7 @@ impl Property {
         Self {
             name: name.into(),
             params: BTreeMap::new(),
+            zone: None,
             value: value.into(),
         }
     }
@@ -93,11 +93,10 @@ impl Property {
         )
     }
 
-    fn as_text(&self, limit: usize) -> String {
+    fn as_text(&self) -> String {
         let mut result = String::new();
         let mut input = self.value.chars();
-        for _ in 0..limit {
-            let Some(ch) = input.next() else { break };
+        while let Some(ch) = input.next() {
             if ch == '\0' {
                 continue;
             }
@@ -130,11 +129,48 @@ impl Property {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) struct Component {
     pub(super) name: String,
     pub(super) properties: Vec<Property>,
     pub(super) children: Vec<Component>,
+}
+
+// Component extensions may nest. Parsing, copying, encoding and dropping
+// must all be independent of the call stack.
+impl Clone for Component {
+    fn clone(&self) -> Self {
+        fn shallow(node: &Component) -> Component {
+            Component {
+                name: node.name.clone(),
+                properties: node.properties.clone(),
+                children: Vec::with_capacity(node.children.len()),
+            }
+        }
+        let mut path = vec![(self, shallow(self))];
+        loop {
+            let (node, copy) = path.last().expect("root component");
+            if let Some(child) = node.children.get(copy.children.len()) {
+                path.push((child, shallow(child)));
+            } else {
+                let (_, complete) = path.pop().expect("current component");
+                if let Some((_, parent)) = path.last_mut() {
+                    parent.children.push(complete);
+                } else {
+                    return complete;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Component {
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.children);
+        while let Some(mut item) = pending.pop() {
+            pending.append(&mut item.children);
+        }
+    }
 }
 
 impl Component {
@@ -154,9 +190,9 @@ impl Component {
         self.properties.iter().filter(move |prop| prop.name == name)
     }
 
-    pub(super) fn text(&self, name: &str, limit: usize) -> String {
+    pub(super) fn text(&self, name: &str) -> String {
         self.get(name)
-            .map_or_else(String::new, |prop| prop.as_text(limit))
+            .map_or_else(String::new, Property::as_text)
     }
 
     pub(super) fn remove(&mut self, names: &[&str]) {
@@ -191,21 +227,23 @@ impl Component {
             }
             output.push_str("\r\n");
         }
-        fn component(output: &mut String, value: &Component) {
-            line(output, &format!("BEGIN:{}", value.name));
+        let mut output = String::new();
+        let mut stack = vec![(self, false)];
+        while let Some((value, closing)) = stack.pop() {
+            if closing {
+                line(&mut output, &format!("END:{}", value.name));
+                continue;
+            }
+            line(&mut output, &format!("BEGIN:{}", value.name));
             let mut properties = value.properties.iter().collect::<Vec<_>>();
             properties
                 .sort_by_key(|prop| (property_order(&value.name, &prop.name), prop.name.as_str()));
             for prop in properties {
-                line(output, &prop.wire());
+                line(&mut output, &prop.wire());
             }
-            for child in &value.children {
-                component(output, child);
-            }
-            line(output, &format!("END:{}", value.name));
+            stack.push((value, true));
+            stack.extend(value.children.iter().rev().map(|child| (child, false)));
         }
-        let mut output = String::new();
-        component(&mut output, self);
         output
     }
 }
@@ -235,12 +273,8 @@ fn property_order(component: &str, property: &str) -> usize {
 }
 
 pub(super) fn parse(text: &str) -> Result<Component> {
-    parse_with_limits(text, MAX_BYTES, MAX_COMPONENTS)
-}
-
-fn parse_with_limits(text: &str, max_bytes: usize, max_components: usize) -> Result<Component> {
-    if text.len() > max_bytes || text.contains('\0') {
-        return Err("Invalid or oversized iCalendar resource");
+    if text.contains('\0') {
+        return Err("NUL is not valid in an iCalendar content line");
     }
     let mut logical: Vec<String> = Vec::new();
     for physical in text.lines() {
@@ -255,17 +289,11 @@ fn parse_with_limits(text: &str, max_bytes: usize, max_components: usize) -> Res
     }
     let mut stack: Vec<Component> = Vec::new();
     let mut root = None;
-    let mut count = 0;
     for line in logical {
         let property = Property::parse(&line)?;
         match property.name.as_str() {
             "BEGIN" => {
-                count += 1;
-                if root.is_some()
-                    || !valid_name(&property.value)
-                    || stack.len() >= 12
-                    || count > max_components
-                {
+                if root.is_some() || !valid_name(&property.value) {
                     return Err("Invalid iCalendar component");
                 }
                 stack.push(Component::new(&property.value.to_ascii_uppercase()));
@@ -288,24 +316,24 @@ fn parse_with_limits(text: &str, max_bytes: usize, max_components: usize) -> Res
                 .push(property),
         }
     }
-    root.filter(|root| root.name == "VCALENDAR" && stack.is_empty())
-        .ok_or("Expected VCALENDAR")
+    let mut root = root
+        .filter(|root| root.name == "VCALENDAR" && stack.is_empty())
+        .ok_or("Expected VCALENDAR")?;
+    zones::attach(&mut root);
+    Ok(root)
 }
 
 pub(super) fn resources(text: &str, zone: Tz) -> Result<BTreeMap<String, Component>> {
-    let root = parse_with_limits(text, 64 * 1024 * 1024, 325_000)?;
+    let mut root = parse(text)?;
     let mut groups = BTreeMap::<String, Vec<Component>>::new();
     let mut timezones = Vec::new();
-    for child in root.children {
+    for child in root.children.drain(..) {
         if child.name == "VEVENT" {
-            let uid = child.text("UID", 255);
+            let uid = child.text("UID");
             if uid.is_empty() {
                 return Err("Calendar event requires a UID");
             }
             groups.entry(uid).or_default().push(child);
-            if groups.len() > 100_000 {
-                return Err("Calendar exceeds 100000 resources");
-            }
         } else if child.name == "VTIMEZONE" {
             timezones.push(child);
         }
@@ -345,9 +373,6 @@ pub(super) fn resources(text: &str, zone: Tz) -> Result<BTreeMap<String, Compone
                 return Err("Duplicate recurrence exceptions");
             }
         }
-        if document.encode().len() > MAX_BYTES {
-            return Err("An individual calendar event resource exceeds 5 MiB");
-        }
         result.insert(uid, document);
     }
     Ok(result)
@@ -376,19 +401,10 @@ impl Temporal {
                 .map(Self::Day)
                 .map_err(|_| "Invalid iCalendar date");
         }
-        let utc = prop.value.ends_with('Z');
         let value = prop.value.trim_end_matches('Z');
         let naive = NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S")
             .map_err(|_| "Invalid iCalendar datetime")?;
-        let zone = if utc {
-            chrono_tz::UTC
-        } else {
-            match prop.param("TZID") {
-                Some(zone) => zone.parse().map_err(|_| "Unknown iCalendar timezone")?,
-                None => default_zone,
-            }
-        };
-        Ok(Self::Timed(local(zone, naive)?.fixed_offset()))
+        Ok(Self::Timed(Zone::of(prop, default_zone)?.resolve(naive)?))
     }
 
     pub(super) fn property(self, name: &str, zone: Tz) -> Property {
@@ -465,7 +481,7 @@ pub(super) fn local(zone: Tz, date: NaiveDateTime) -> Result<DateTime<Tz>> {
             // RFC 5545 interprets a skipped local clock time using the offset
             // that applied before the transition.
             let mut previous = date;
-            for _ in 0..3 {
+            loop {
                 previous = previous
                     .checked_sub_signed(TimeDelta::days(1))
                     .ok_or("Invalid Calendar datetime")?;
@@ -475,7 +491,6 @@ pub(super) fn local(zone: Tz, date: NaiveDateTime) -> Result<DateTime<Tz>> {
                         .ok_or("Invalid Calendar datetime");
                 }
             }
-            Err("Invalid Calendar datetime")
         }
     }
 }
@@ -551,7 +566,7 @@ pub(super) struct Alarm {
     pub(super) key: String,
     pub(super) at: DateTime<Utc>,
     anchor: &'static str,
-    offset_seconds: Option<i64>,
+    pub(super) offset_seconds: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -584,16 +599,12 @@ fn python_duration(delta: TimeDelta) -> String {
     }
 }
 
-fn times(event: &Component, zone: Tz) -> Result<(Temporal, Temporal, Tz)> {
+fn times(event: &Component, zone: Tz) -> Result<(Temporal, Temporal, Zone)> {
     let prop = event
         .get("DTSTART")
         .ok_or("Calendar event has no DTSTART")?;
     let start = Temporal::from_property(prop, zone)?;
-    let display = match prop.param("TZID") {
-        Some(value) => value.parse().map_err(|_| "Unknown iCalendar timezone")?,
-        None if prop.value.ends_with('Z') => chrono_tz::UTC,
-        None => zone,
-    };
+    let display = Zone::of(prop, zone)?;
     let length = event
         .get("DURATION")
         .map(|prop| duration(&prop.value))
@@ -637,11 +648,11 @@ pub(super) fn occurrence(event: &Component, zone: Tz) -> Result<Occurrence> {
         .transpose()?
         .unwrap_or(first)
         .key();
-    let uid = event.text("UID", 255);
-    if uid.is_empty() {
-        return Err("Calendar event requires a UID");
+    let uid = event.text("UID");
+    if uid.is_empty() || uid.chars().count() > 255 {
+        return Err("Calendar event requires a UID that fits the 255-character field");
     }
-    let status = event.text("STATUS", 50);
+    let status = event.text("STATUS");
     let mut alarms = Vec::new();
     if !status.eq_ignore_ascii_case("CANCELLED") {
         for alarm in event.children.iter().filter(|c| c.name == "VALARM") {
@@ -677,18 +688,32 @@ pub(super) fn occurrence(event: &Component, zone: Tz) -> Result<Occurrence> {
                 .get("DURATION")
                 .map(|p| duration(&p.value))
                 .transpose()?;
-            if !(0..=1000).contains(&repeat)
+            if repeat < 0
                 || repeat > 0 && !interval.is_some_and(|d| d > TimeDelta::zero())
             {
                 return Err("Invalid Calendar alarm repetition");
             }
-            let mut identity = alarm.text("UID", 1000);
+            let mut identity = alarm.text("UID");
             if identity.is_empty() {
                 let action = alarm.get("ACTION").map_or("None", |p| p.value.as_str());
                 let interval = interval.map_or_else(|| "None".into(), python_duration);
                 identity = format!("{action}:{semantic}:{anchor}:{repeat}:{interval}");
             }
             let identity = digest(&identity);
+            let count = repeat as usize + 1;
+            if repeat > 0 {
+                let bytes = alarms
+                    .len()
+                    .checked_add(count)
+                    .and_then(|n| n.checked_mul(std::mem::size_of::<Alarm>()))
+                    .ok_or("Alarm list cannot fit in memory")?;
+                if bytes > crate::core::allocation_capacity() {
+                    return Err("Alarm list cannot fit in memory");
+                }
+                alarms
+                    .try_reserve_exact(count)
+                    .map_err(|_| "Cannot allocate calendar alarms")?;
+            }
             for index in 0..=repeat {
                 let delta = interval
                     .unwrap_or_default()
@@ -707,14 +732,14 @@ pub(super) fn occurrence(event: &Component, zone: Tz) -> Result<Occurrence> {
     }
     Ok(Occurrence {
         uid,
-        summary: event.text("SUMMARY", 500),
-        description: event.text("DESCRIPTION", 20000),
-        location: event.text("LOCATION", 1000),
+        summary: event.text("SUMMARY"),
+        description: event.text("DESCRIPTION"),
+        location: event.text("LOCATION"),
         start,
         end,
         all_day: first.day().is_some(),
         status,
-        transparent: event.text("TRANSP", 20).eq_ignore_ascii_case("TRANSPARENT"),
+        transparent: event.text("TRANSP").eq_ignore_ascii_case("TRANSPARENT"),
         recurrence_key: key,
         alarms,
         start_date: first.day(),
@@ -761,37 +786,34 @@ pub(super) fn recurrence_dates(event: &Component, name: &str, zone: Tz) -> Resul
     Ok(dates)
 }
 
-fn wall_delta(start: Temporal, end: Temporal, display: Tz) -> TimeDelta {
-    match (start, end) {
+fn wall_delta(start: Temporal, end: Temporal, display: &Zone) -> Result<TimeDelta> {
+    Ok(match (start, end) {
         (Temporal::Day(a), Temporal::Day(b)) => b - a,
-        (Temporal::Timed(a), Temporal::Timed(b)) => {
-            b.with_timezone(&display).naive_local() - a.with_timezone(&display).naive_local()
-        }
+        (Temporal::Timed(a), Temporal::Timed(b)) => display.wall(b)? - display.wall(a)?,
         _ => TimeDelta::zero(),
-    }
+    })
 }
 
-fn shift(value: Temporal, delta: TimeDelta, zone: Tz) -> Result<Temporal> {
+fn shift(value: Temporal, delta: TimeDelta, zone: &Zone) -> Result<Temporal> {
     match value {
         Temporal::Day(_) => add(value, delta),
         Temporal::Timed(value) => {
-            let next = value
-                .with_timezone(&zone)
-                .naive_local()
+            let next = zone
+                .wall(value)?
                 .checked_add_signed(delta)
                 .ok_or("Invalid Calendar occurrence date")?;
-            Ok(Temporal::Timed(local(zone, next)?.fixed_offset()))
+            Ok(Temporal::Timed(zone.resolve(next)?))
         }
     }
 }
 
-pub(super) fn with_dates(
+fn with_dates(
     event: &Component,
     start: Temporal,
     end: Temporal,
     key: Temporal,
-    zone: Tz,
-) -> Component {
+    zone: &Zone,
+) -> Result<Component> {
     let mut output = event.clone();
     output.remove(&[
         "DURATION",
@@ -801,31 +823,73 @@ pub(super) fn with_dates(
         "EXRULE",
         "RECURRENCE-ID",
     ]);
-    output.set(start.property("DTSTART", zone));
-    output.set(end.property("DTEND", zone));
-    output.set(key.property("RECURRENCE-ID", zone));
-    output
+    output.set(zone.property("DTSTART", start)?);
+    output.set(zone.property("DTEND", end)?);
+    output.set(zone.property("RECURRENCE-ID", key)?);
+    Ok(output)
 }
 
-pub(super) fn expand(
+// RRuleSet::all exposes a u16 page size. Walk every page and preserve
+// the engine's non-progress error for a rule that cannot advance.
+fn rule_dates(
+    set: &rrule::RRuleSet,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    zone: Tz,
+    mut emit: impl FnMut(DateTime<rrule::Tz>) -> Result<bool>,
+) -> Result<()> {
+    let tz = rrule::Tz::from(zone);
+    let mut cursor = from.with_timezone(&tz);
+    while cursor <= to {
+        let page = set
+            .clone()
+            .after(cursor)
+            .before(to.with_timezone(&tz))
+            .all(u16::MAX);
+        let last = page.dates.last().copied();
+        let full = page.dates.len() == usize::from(u16::MAX);
+        for date in page.dates {
+            if !emit(date)? {
+                return Ok(());
+            }
+        }
+        if !page.limited {
+            break;
+        }
+        if !full {
+            return Err("The recurrence engine could not advance the calendar rule");
+        }
+        cursor = last
+            .and_then(|t| t.checked_add_signed(TimeDelta::nanoseconds(1)))
+            .filter(|next| *next > cursor)
+            .ok_or("Invalid Calendar recurrence cursor")?;
+    }
+    Ok(())
+}
+
+pub(super) fn visit(
     root: &Component,
     zone: Tz,
     lower: DateTime<Utc>,
     upper: DateTime<Utc>,
-) -> Result<Vec<(Component, Occurrence)>> {
+    mut emit: impl FnMut(&Component, Occurrence) -> bool,
+) -> Result<()> {
     let master = master(root)?;
     let event = &root.children[master];
     if !recurring(root, master) {
         let item = occurrence(event, zone)?;
-        return Ok(if overlaps(item.start, item.end, lower, upper) {
-            vec![(event.clone(), item)]
-        } else {
-            Vec::new()
-        });
+        if overlaps(item.start, item.end, lower, upper) {
+            emit(event, item);
+        }
+        return Ok(());
     }
     let (first, last, display) = times(event, zone)?;
-    let shift_zone = if first.day().is_some() { zone } else { display };
-    let delta = wall_delta(first, last, shift_zone);
+    let shift_zone = if first.day().is_some() {
+        Zone::Named(zone)
+    } else {
+        display
+    };
+    let delta = wall_delta(first, last, &shift_zone)?;
     let excluded: BTreeSet<_> = recurrence_dates(event, "EXDATE", zone)?
         .into_iter()
         .map(Temporal::key)
@@ -836,14 +900,14 @@ pub(super) fn expand(
     }
     let mut exceptions = BTreeMap::<String, (&Component, Temporal)>::new();
     let mut following =
-        BTreeMap::<DateTime<Utc>, (&Component, Temporal, Temporal, Temporal, Tz)>::new();
+        BTreeMap::<DateTime<Utc>, (&Component, Temporal, Temporal, Temporal, Zone)>::new();
     let mut padding = delta.abs().max(TimeDelta::days(2));
     for part in root.children.iter().filter(|c| c.name == "VEVENT") {
         let Some(prop) = part.get("RECURRENCE-ID") else {
             continue;
         };
         let key = Temporal::from_property(prop, zone)?;
-        if part.text("UID", 255) != event.text("UID", 255)
+        if part.text("UID") != event.text("UID")
             || exceptions.insert(key.key(), (part, key)).is_some()
         {
             return Err("Conflicting Calendar recurrence exception");
@@ -852,17 +916,52 @@ pub(super) fn expand(
             let (start, end, display) = times(part, zone)?;
             padding = padding.max(
                 (start.utc(zone)? - key.utc(zone)?).abs()
-                    + wall_delta(start, end, display).abs()
+                    + wall_delta(start, end, &display)?.abs()
                     + TimeDelta::days(2),
             );
             following.insert(key.utc(zone)?, (part, key, start, end, display));
         }
     }
+    // Exceptions may move into the window from an unrelated original date.
+    for (part, _) in exceptions.values() {
+        let item = occurrence(part, zone)?;
+        if overlaps(item.start, item.end, lower, upper) && !emit(part, item) {
+            return Ok(());
+        }
+    }
+    let mut regular = |key: &str, value: Temporal| -> Result<bool> {
+        if excluded.contains(key) || exceptions.contains_key(key) {
+            return Ok(true);
+        }
+        let at = value.utc(zone)?;
+        let generated = if let Some((_, (part, original, start, end, display))) =
+            following.range(..=at).next_back()
+        {
+            let next = shift(value, wall_delta(*original, *start, display)?, display)?;
+            let finish = shift(next, wall_delta(*start, *end, display)?, display)?;
+            with_dates(part, next, finish, value, display)?
+        } else {
+            with_dates(
+                event,
+                value,
+                shift(value, delta, &shift_zone)?,
+                value,
+                &shift_zone,
+            )?
+        };
+        let item = occurrence(&generated, zone)?;
+        Ok(!overlaps(item.start, item.end, lower, upper) || emit(&generated, item))
+    };
+    for (key, &value) in &dates {
+        if !regular(key, value)? {
+            return Ok(());
+        }
+    }
     if event.get("RRULE").is_some() || event.get("EXRULE").is_some() {
-        let begin = first.utc(zone)?.with_timezone(&shift_zone);
+        let begin = shift_zone.wall(first.utc(zone)?.fixed_offset())?;
         let mut rule = format!(
             "DTSTART;TZID={}:{}\n",
-            shift_zone.name(),
+            shift_zone.engine().name(),
             begin.format("%Y%m%dT%H%M%S")
         );
         for prop in event.all("RRULE").chain(event.all("EXRULE")) {
@@ -876,6 +975,9 @@ pub(super) fn expand(
                     })
                     .collect::<Vec<_>>()
                     .join(";");
+            } else if matches!(shift_zone, Zone::Defined(_)) {
+                value =
+                    zones::rule_time(&value, |at| shift_zone.wall(at.and_utc().fixed_offset()))?;
             }
             if value.contains(['\n', '\r']) {
                 return Err("Invalid Calendar recurrence rule");
@@ -885,66 +987,47 @@ pub(super) fn expand(
         let set: rrule::RRuleSet = rule
             .parse()
             .map_err(|_| "Invalid Calendar recurrence rule")?;
-        let tz = rrule::Tz::from(shift_zone);
         let from = lower
             .checked_sub_signed(padding)
             .ok_or("Invalid Calendar range")?;
         let to = upper
             .checked_add_signed(padding)
             .ok_or("Invalid Calendar range")?;
-        let result = set
-            .after(from.with_timezone(&tz))
-            .before(to.with_timezone(&tz))
-            .all((MAX_INSTANCES + 1) as u16);
-        if result.limited || result.dates.len() > MAX_INSTANCES {
-            return Err("One series exceeds 1000 occurrences or recurrence calculation limits");
-        }
-        for date in result.dates {
+        let mut previous = None;
+        rule_dates(&set, from, to, shift_zone.engine(), |date| {
             let value = if first.day().is_some() {
                 Temporal::Day(date.date_naive())
+            } else if matches!(shift_zone, Zone::Defined(_)) {
+                Temporal::Timed(shift_zone.resolve(date.naive_utc())?)
             } else {
                 Temporal::Timed(date.fixed_offset())
             };
-            dates.insert(value.key(), value);
-        }
+            let key = value.key();
+            if previous.as_ref() != Some(&key)
+                && !dates.contains_key(&key)
+                && !regular(&key, value)?
+            {
+                return Ok(false);
+            }
+            previous = Some(key);
+            Ok(true)
+        })?;
     }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn expand(
+    root: &Component,
+    zone: Tz,
+    lower: DateTime<Utc>,
+    upper: DateTime<Utc>,
+) -> Result<Vec<(Component, Occurrence)>> {
     let mut results = Vec::new();
-    // Exceptions can move into the window from an unrelated original date.
-    for (key, (part, _)) in &exceptions {
-        let item = occurrence(part, zone)?;
-        if overlaps(item.start, item.end, lower, upper) {
-            results.push(((*part).clone(), item));
-        }
-        dates.remove(key);
-    }
-    for (key, value) in dates {
-        if excluded.contains(&key) {
-            continue;
-        }
-        let at = value.utc(zone)?;
-        let generated = if let Some((_, (part, original, start, end, display))) =
-            following.range(..=at).next_back()
-        {
-            let next = shift(value, wall_delta(*original, *start, *display), *display)?;
-            let finish = shift(next, wall_delta(*start, *end, *display), *display)?;
-            with_dates(part, next, finish, value, *display)
-        } else {
-            with_dates(
-                event,
-                value,
-                shift(value, delta, shift_zone)?,
-                value,
-                shift_zone,
-            )
-        };
-        let item = occurrence(&generated, zone)?;
-        if overlaps(item.start, item.end, lower, upper) {
-            results.push((generated, item));
-        }
-    }
-    if results.len() > MAX_INSTANCES {
-        return Err("One series exceeds 1000 occurrences; request a smaller range");
-    }
+    visit(root, zone, lower, upper, |event, item| {
+        results.push((event.clone(), item));
+        true
+    })?;
     results.sort_by(|(_, a), (_, b)| {
         a.start
             .cmp(&b.start)
@@ -978,10 +1061,17 @@ pub(super) fn find_occurrence(root: &Component, zone: Tz, key: &str) -> Result<O
     let to = at
         .checked_add_signed(TimeDelta::days(1))
         .ok_or("Invalid Calendar range")?;
-    Ok(expand(root, zone, from, to)?
-        .into_iter()
-        .find(|(_, item)| item.recurrence_key == identity.key())
-        .map(|(component, _)| component))
+    let mut found = None;
+    let target = identity.key();
+    visit(root, zone, from, to, |component, item| {
+        if item.recurrence_key == target {
+            found = Some(component.clone());
+            false
+        } else {
+            true
+        }
+    })?;
+    Ok(found)
 }
 
 pub(super) fn range(event: &Component, zone: Tz) -> Result<(Temporal, Temporal)> {
@@ -991,6 +1081,93 @@ pub(super) fn range(event: &Component, zone: Tz) -> Result<(Temporal, Temporal)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_zone_retains_local_series_across_dst_and_roundtrips() {
+        let wire = concat!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Custom/Example\r\n",
+            "BEGIN:STANDARD\r\nDTSTART:20241027T030000\r\nTZOFFSETFROM:+0230\r\nTZOFFSETTO:+0130\r\n",
+            "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\n",
+            "BEGIN:DAYLIGHT\r\nDTSTART:20240331T020000\r\nTZOFFSETFROM:+0130\r\nTZOFFSETTO:+0230\r\n",
+            "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n",
+            "BEGIN:VEVENT\r\nUID:sample\r\nDTSTART;TZID=Custom/Example:20270327T090000\r\n",
+            "DTEND;TZID=Custom/Example:20270327T093000\r\nRRULE:FREQ=DAILY;COUNT=3\r\n",
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let zone = chrono_tz::UTC;
+        let entries = resources(wire, zone).unwrap();
+        let root = parse(&entries["sample"].clone().encode()).unwrap();
+        let dates = expand(
+            &root,
+            zone,
+            "2027-03-26T00:00:00Z".parse().unwrap(),
+            "2027-03-31T00:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let through = wire.replace("COUNT=3", "UNTIL=20270329T063000Z");
+        let last = expand(
+            &parse(&through).unwrap(),
+            zone,
+            "2027-03-26T00:00:00Z".parse().unwrap(),
+            "2027-04-04T00:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            last.len(),
+            3,
+            "the UTC cutoff includes the last local occurrence"
+        );
+        assert_eq!(dates.len(), 3);
+        for ((entry, item), expected) in dates.iter().zip(["07:30", "06:30", "06:30"]) {
+            assert_eq!(item.start.format("%H:%M").to_string(), expected);
+            assert_eq!(item.end - item.start, TimeDelta::minutes(30));
+            assert_eq!(item.timezone_name, "Custom/Example");
+            assert!(entry.get("DTSTART").unwrap().value.ends_with("T090000"));
+        }
+    }
+
+    #[test]
+    fn large_nested_extensions_roundtrip_on_the_normal_test_stack() {
+        let wire = format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:test\r\nDTSTART:20270101T010000Z\r\nDESCRIPTION:{}\r\n{}{}END:VEVENT\r\nEND:VCALENDAR\r\n",
+            "x".repeat(5 * 1024 * 1024 + 1),
+            "BEGIN:X-EXTRA\r\n".repeat(10_000),
+            "END:X-EXTRA\r\n".repeat(10_000),
+        );
+        let root = parse(&wire).unwrap();
+        let encoded = root.clone().encode();
+        let decoded = parse(&encoded).unwrap();
+        assert_eq!(
+            decoded.children[0].text("DESCRIPTION").len(),
+            5 * 1024 * 1024 + 1
+        );
+        assert_eq!(encoded.matches("BEGIN:X-EXTRA").count(), 10_000);
+    }
+
+    #[test]
+    fn long_recurrences_cross_the_engines_page_boundary_without_gaps_or_duplicates() {
+        let root = parse(concat!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:dense\r\n",
+            "DTSTART:20270101T000000Z\r\nRRULE:FREQ=MINUTELY;COUNT=65538\r\n",
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ))
+        .unwrap();
+        let start = "2027-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let mut count = 0;
+        visit(
+            &root,
+            chrono_tz::UTC,
+            start,
+            start + TimeDelta::days(50),
+            |_, item| {
+                assert_eq!(item.start, start + TimeDelta::minutes(count));
+                count += 1;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(count, 65538);
+    }
 
     #[test]
     fn all_day_series_preserves_local_dates_and_honors_exclusions_across_dst() {
@@ -1034,8 +1211,8 @@ mod tests {
         let wire = root.encode();
         assert!(wire.lines().all(|line| line.len() <= 75));
         let reopened = parse(&wire).unwrap();
-        assert_eq!(reopened.children[0].text("DESCRIPTION", 20000), text);
-        assert_eq!(reopened.children[0].text("X-SYNTHETIC", 30), "unknown");
+        assert_eq!(reopened.children[0].text("DESCRIPTION"), text);
+        assert_eq!(reopened.children[0].text("X-SYNTHETIC"), "unknown");
         assert!(reopened.children[0].get("SUMMARY").is_none());
     }
 }

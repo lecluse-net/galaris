@@ -130,7 +130,6 @@ pub(super) const RENAME_PERSISTED_DOMAIN: ModuleAction = ModuleAction {
 };
 
 async fn rename_persisted_domain(connection: &mut PgConnection) -> Result<(), DbAdminError> {
-    sqlx::query("SET LOCAL lock_timeout = '5s'").execute(&mut *connection).await?;
     RENAME.apply(&mut *connection).await?;
     let row_security: String = sqlx::query_scalar("SELECT current_setting('row_security')")
         .fetch_one(&mut *connection).await?;

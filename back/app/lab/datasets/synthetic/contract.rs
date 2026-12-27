@@ -117,7 +117,7 @@ mod tests {
     }
 
     #[test]
-    fn structured_contract_bounds_the_entire_batch_and_requires_a_reference() {
+    fn structured_contract_accepts_large_batches_and_still_requires_references() {
         let validator = jsonschema::validator_for(schema()).unwrap();
         let case = json!({
             "name":"Parcel tracking", "categories":["nominal"],
@@ -133,6 +133,6 @@ mod tests {
             .remove("expected_output");
         assert!(!validator.is_valid(&batch));
         batch["cases"] = Value::Array(vec![case; 21]);
-        assert!(!validator.is_valid(&batch));
+        assert!(validator.is_valid(&batch));
     }
 }

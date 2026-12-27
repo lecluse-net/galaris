@@ -88,6 +88,52 @@ test('real Chromium checks every request, redirect and WebSocket; revocation and
   assert.ok(checks.every(check => !('body' in check)), 'network authorization never receives the raw body');
 });
 
+test('an authorized upload streams past 50 MiB, keeping its bytes out of the permission check', async t => {
+  const checks = [];
+  const auth = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    checks.push(JSON.parse(raw));
+    res.end(JSON.stringify({ allowed: true }));
+  });
+  const target = http.createServer(async (req, res) => {
+    let bytes = 0;
+    for await (const chunk of req) bytes += chunk.length;
+    res.end(String(bytes));
+  });
+  const path = await listen(target) + '/stream';
+  const proxy = await startNetworkProxy({ owner: { agent_id: 7 }, token: 'synthetic', authorizationUrl: await listen(auth) });
+  t.after(() => {
+    proxy.close();
+    for (const server of [auth, target]) { server.closeAllConnections(); server.close(); }
+  });
+  const body = Buffer.alloc(1024 * 1024, 97);
+  const total = 50 * body.length + 1;
+  const count = await new Promise((resolve, reject) => {
+    const send = http.request(proxy.server, {
+      method: 'POST', path, headers: { 'content-length': total },
+    }, async response => {
+      let raw = '';
+      for await (const chunk of response) raw += chunk;
+      resolve(Number(raw));
+    });
+    send.on('error', reject);
+    let sent = 0;
+    function pump() {
+      while (sent < 50) {
+        sent += 1;
+        if (!send.write(body)) { send.once('drain', pump); return; }
+      }
+      send.end('z');
+    }
+    pump();
+  });
+  assert.equal(count, total);
+  assert.equal(checks.length, 1);
+  assert.equal(checks[0].url, path);
+  assert.equal('body' in checks[0], false);
+});
+
 test('HTTPS POST is inspected, trusted destinations work and untrusted certificates remain rejected', { timeout: 15000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'network-fixture-'));
   await promisify(execFile)('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(directory, 'key'),

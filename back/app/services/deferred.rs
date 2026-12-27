@@ -8,7 +8,6 @@ use uuid::Uuid;
 use crate::core::params::crypto::Encryption;
 
 const DOMAIN: &[u8] = b"galaris-action-v1:";
-const LIMIT: usize = 1_048_576;
 
 /// Recover a deferred tool's context under its action lock. The caller
 /// must still validate the complete live scope before any effect.
@@ -218,11 +217,7 @@ async fn lock_live(db: &mut Transaction<'_, Postgres>, scope: Scope<'_>) -> Resu
 fn canonical(value: &Value) -> Result<String, Error> {
     let mut sorted = value.clone();
     sorted.sort_all_objects();
-    let encoded = serde_json::to_string(&sorted).map_err(|_| Error::InvalidSnapshot)?;
-    if encoded.len() > LIMIT {
-        return Err(Error::InvalidSnapshot);
-    }
-    Ok(encoded)
+    serde_json::to_string(&sorted).map_err(|_| Error::InvalidSnapshot)
 }
 
 /// The prefix, key spelling and UTF-8 compact JSON match the service journal.

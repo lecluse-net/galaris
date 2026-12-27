@@ -33,7 +33,7 @@ use crate::{
 
 const PURPOSE: &str = "contact_owner";
 const SOURCE: &str = "contact_discovery";
-const OWNER: &str = "galaris.contact.owner/v1";
+const OWNER: &str = "galaris.contact.owner/v2";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,7 +95,8 @@ pub(super) async fn authorize(
     let decision = match &request.output {
         Output::Decision { .. } if request.llm_id == proof.binding.primary_llm_id() => true,
         Output::Registered { spec }
-            if spec.contract == OWNER && request.llm_id == proof.text_model =>
+            if matches!(spec.contract.as_str(), OWNER | "galaris.contact.owner/v1")
+                && request.llm_id == proof.text_model =>
         {
             false
         }
@@ -170,7 +171,6 @@ impl Runtime {
             .map_err(failure)?;
             let parameters = ModelParameters {
                 temperature: Some(0.),
-                max_output_tokens: Some(800),
                 additional: binding
                     .reasoning_effort
                     .as_ref()
@@ -191,7 +191,7 @@ impl Runtime {
             parameters,
             output,
             purpose: PURPOSE.into(),
-            deadline_seconds: Some(120.),
+            deadline_seconds: None,
         };
         InferenceFacade::validate(&request).map_err(failure)?;
         let mut stored = serde_json::to_value(&request)?;
@@ -203,7 +203,7 @@ impl Runtime {
         } else if let Output::Registered { spec } = request.output {
             stored["api_request"] = json!({"request_limit":2,"output_retries":1,
                 "output":spec,"model_field":"text_ultra_low_llm_id",
-                "parameters":{"temperature":0.0,"max_tokens":800},
+                "parameters":{"temperature":0.0},
                 "profile_fallback_resolved":true,"allow_profile_fallback":false});
         }
         let authority = InferenceAuthority {

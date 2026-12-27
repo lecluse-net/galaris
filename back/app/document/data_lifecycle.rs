@@ -20,7 +20,7 @@ mod access;
 use access::{access_scope, permissions, record};
 pub(crate) use access::source_snapshot;
 pub(super) mod applications;
-mod codec;
+pub(super) mod codec;
 mod library;
 mod summary;
 pub(super) use summary::refresh_pending;
@@ -160,13 +160,12 @@ pub(super) async fn validate_source(db: &mut PgConnection, source: &str) -> Resu
     if source.contains('\0') {
         return Err(invalid("Dataset requires valid UTF-8 JSON"));
     }
-    codec::validate(source).map_err(invalid)?;
-    super::summary_source::canonical_data(source).map_err(invalid)
+    codec::canonical(source).map_err(invalid)
 }
 
 pub(super) fn validated_title(value: &str) -> Result<&str, ApiError> {
     let title = value.trim();
-    if title.is_empty() || value.chars().count() > 500 || title.contains('\0') {
+    if title.is_empty() || title.chars().count() > 500 || title.contains('\0') {
         return Err(invalid(
             "A Dataset requires a title of at most 500 characters",
         ));
@@ -431,7 +430,7 @@ async fn replace_with_author(
     let (revision, updated_lock_version) = sqlx::query_as::<_, (i32, i32)>(
         "UPDATE public.documents SET provider_code='native',resource_id=$2,content=$3,content_hash=$4,
             storage_kind='text',file_id=NULL,size_bytes=$5,revision=revision+1,lock_version=lock_version+1,
-            search_text=CASE WHEN $8::text IS NULL THEN $3 ELSE left($3,2000000) ||
+            search_text=CASE WHEN $8::text IS NULL THEN $3 ELSE $3 ||
                 CASE WHEN summary_resource_id<>'' THEN chr(10)||$8 ELSE '' END END,
             thumbnail_id=NULL,summary_pending=$6,updated_by=$7,updated_at=clock_timestamp()
            WHERE id=$1 RETURNING revision, lock_version")

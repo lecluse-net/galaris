@@ -62,7 +62,7 @@ pub(crate) async fn read(
     if filter.contains('\0')
         || code.is_some_and(|s| s.contains('\0') || s.is_empty())
         || skip < 0
-        || !(1..=500).contains(&limit)
+        || limit < 1
     {
         return Err(INVALID);
     }

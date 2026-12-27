@@ -64,31 +64,44 @@ fn child_questions_keep_response_and_process_references() {
 }
 
 #[test]
-fn live_payloads_and_previews_are_redacted_before_truncation() {
+fn live_payloads_and_previews_keep_complete_redacted_content() {
     let long = "é".repeat(9000);
-    let preview = checkpoints::preview(
-        json!({"access_token":"synthetic-sensitive","text":long}),
-        1000,
-    );
-    assert_eq!(preview["truncated"], true);
+    let prefix = "key".repeat(90);
+    let mut payload = json!({"access_token":"synthetic-sensitive","text":long});
+    let mut nested = json!({"token":"synthetic-sensitive","result":"visible"});
+    for _ in 0..10 {
+        nested = json!([nested]);
+    }
+    for index in 0..70 {
+        payload[format!("{prefix}-{index}")] = json!(index);
+    }
+    payload["rows"] = json!(vec![nested; 65]);
+    let preview = checkpoints::preview(payload);
+    assert_eq!(preview["text"], long);
+    assert_eq!(preview["access_token"], "[REDACTED]");
     assert!(!preview.to_string().contains("synthetic-sensitive"));
-    assert!(preview.to_string().len() <= 1000);
+    for index in 0..70 {
+        assert_eq!(preview[format!("{prefix}-{index}")], index);
+    }
+    let mut item = &preview["rows"][64];
+    for _ in 0..10 {
+        item = &item[0];
+    }
+    assert_eq!(item["result"], "visible");
+    assert_eq!(item["token"], "[REDACTED]");
     let live = project_live(
         json!({"result":{"prompt":"private","system_prompt":"private",
         "metadata":{"internal":"private"},"messages":[{"native_session_ref":"private",
-            "content":long,"tool_arguments":{"password":"private"}}]}}),
+            "content":long,"tool_arguments":{"password":"private","body":long}}]}}),
     );
     assert!(!live.to_string().contains("private"));
     assert_eq!(
         live["result"]["messages"][0]["tool_arguments"]["password"],
         "[REDACTED]"
     );
+    assert_eq!(live["result"]["messages"][0]["content"], long);
     assert_eq!(
-        live["result"]["messages"][0]["content"]
-            .as_str()
-            .unwrap()
-            .chars()
-            .count(),
-        4000
+        live["result"]["messages"][0]["tool_arguments"]["body"],
+        long
     );
 }

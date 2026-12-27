@@ -35,7 +35,6 @@ const WORK_TOKEN: &str = "galaris-work-v1.";
 const WORK_PAYLOAD: &str = "galaris:embedded-work:v1:";
 const DEEP_TOKEN: &str = "galaris-deep-v1.";
 const DEEP_PAYLOAD: &str = "galaris:embedded-deep:v1:";
-const MAX_CREDENTIAL_BYTES: usize = 8192;
 
 #[cfg(test)]
 pub(crate) mod fixture;
@@ -75,7 +74,7 @@ impl GatewaySource {
     }
 }
 use image::ImageStamp;
-pub(crate) use image::{ClaudeInputImage, MAX_CLAUDE_IMAGE_BYTES};
+pub(crate) use image::ClaudeInputImage;
 use wire::{DirectoryAccess, Tools};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -600,17 +599,10 @@ impl EmbeddedOrigin {
         let (token_prefix, payload_prefix) = self.scope.prefixes();
         let payload = serde_json::to_string(&self.claims).map_err(|_| InferenceError::Storage)?;
         let token = encryption.encrypt(&format!("{payload_prefix}{payload}"));
-        let credential = format!("{token_prefix}{token}");
-        if credential.len() > MAX_CREDENTIAL_BYTES {
-            return Err(InferenceError::Forbidden);
-        }
-        Ok(credential)
+        Ok(format!("{token_prefix}{token}"))
     }
 
     fn decode(encryption: &Encryption, credential: &str) -> Result<Self, InferenceError> {
-        if credential.len() > MAX_CREDENTIAL_BYTES {
-            return Err(InferenceError::Forbidden);
-        }
         let (token, payload_prefix) = if let Some(token) = credential.strip_prefix(WORK_TOKEN) {
             (token, WORK_PAYLOAD)
         } else if let Some(token) = credential.strip_prefix(DEEP_TOKEN) {
@@ -691,7 +683,7 @@ impl EmbeddedOrigin {
             || claims.chat_image.as_ref().is_some_and(|grant| {
                 !matches!(self.scope, Scope::Deep(_))
                     || self.directory_access() != DirectoryAccess::None
-                    || !grant.stamp.is_bounded()
+                    || !grant.stamp.has_minimum_size()
             })
             || match claims.work_tools {
                 Some(grant) => self.directory_access() != DirectoryAccess::Work(grant)

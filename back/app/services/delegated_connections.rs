@@ -6,7 +6,7 @@ use sqlx::{Postgres, Transaction};
 
 use crate::app::{
     agent::directory::active_team_agent_ids,
-    connection::delegated_catalogue::{self as catalogue, DEFAULT_LIMIT, Filters, MAX_LIMIT},
+    connection::delegated_catalogue::{self as catalogue, DEFAULT_LIMIT, Filters},
     harness::contracts::InferenceError,
 };
 
@@ -39,7 +39,7 @@ pub(crate) fn schema() -> Value {
             "agent_id":{"type":["integer","null"],"minimum":1},
             "active":{"type":["boolean","null"]},
             "offset":{"type":"integer","minimum":0,"default":0},
-            "limit":{"type":"integer","minimum":1,"maximum":MAX_LIMIT,"default":DEFAULT_LIMIT},
+            "limit":{"type":"integer","minimum":1,"default":DEFAULT_LIMIT},
         },
     })
 }
@@ -105,7 +105,7 @@ impl Permit {
         let request: Request = serde_json::from_value(Value::Object(arguments))
             .map_err(|_| ReadError::InvalidArguments)?;
         if request.offset < 0
-            || !(1..=MAX_LIMIT).contains(&request.limit)
+            || request.limit < 1
             || request.agent_id.is_some_and(|id| id <= 0)
             || request.service_code.as_deref().is_some_and(|code| {
                 code.is_empty() || code.chars().count() > 100 || code.contains('\0')

@@ -65,7 +65,7 @@ async fn claim_in(
             SELECT id,kind,idempotency_key,payload FROM public.memory_automation_jobs
             WHERE kind IN ('work_capture','consolidate') AND ($1::uuid IS NULL OR id=$1)
             AND ((status='pending' AND available_at<=statement_timestamp())
-              OR (status='running' AND (locked_at IS NULL OR locked_at<statement_timestamp()-interval '25 minutes')))
+              OR (status='running' AND (locked_at IS NULL OR updated_at<statement_timestamp()-interval '25 minutes')))
             ORDER BY available_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
         ), claimed AS (
           UPDATE public.memory_automation_jobs j SET
@@ -89,7 +89,6 @@ impl Job {
         sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM public.memory_automation_jobs
             WHERE id=$1 AND locked_at=$2 AND status='running' AND payload=$3 AND kind=$4
-              AND locked_at>clock_timestamp()-interval '25 minutes'
               AND idempotency_key=$5 FOR UPDATE)",
         )
         .bind(self.id)
@@ -206,6 +205,26 @@ impl Job {
     }
 }
 
+// locked_at is the generation token authenticated by the private inference.
+// Refresh the liveness timestamp independently of model output, including
+// while waiting for a model slot. A replaced owner cannot renew this claim.
+async fn renew(pool: &PgPool, id: Uuid, token: DateTime<Utc>) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query("UPDATE public.memory_automation_jobs SET updated_at=clock_timestamp()
+        WHERE id=$1 AND locked_at=$2 AND kind IN ('work_capture','consolidate') AND status='running'")
+        .bind(id).bind(token).execute(pool).await?.rows_affected() == 1)
+}
+
+async fn maintain(pool: &PgPool, id: Uuid, token: DateTime<Utc>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        match renew(pool, id, token).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(_) => tracing::warn!(job=%id, "Memory acquisition lease refresh unavailable"),
+        }
+    }
+}
+
 pub(super) async fn tick(
     pool: &PgPool,
     key: Option<&Encryption>,
@@ -216,10 +235,22 @@ pub(super) async fn tick(
     let Some(mut job) = claim(pool, max, selected).await? else {
         return Ok(idle);
     };
-    if job.locked_at.is_none() {
+    let Some(token) = job.locked_at else {
         return Ok(Duration::ZERO);
-    }
-    if Box::pin(job.run(pool, key, shutdown)).await.is_err() {
+    };
+    let cancelled = shutdown.child_token();
+    let result = {
+        let id = job.id;
+        let mut run = Box::pin(job.run(pool, key, &cancelled));
+        tokio::select! {
+            result = &mut run => result,
+            _ = maintain(pool, id, token) => {
+                cancelled.cancel();
+                run.await
+            }
+        }
+    };
+    if result.is_err() {
         let stopping = shutdown.is_cancelled();
         let mut tx = pool.begin().await?;
         let max = if stopping { max } else { indexing::attempt_limit(&mut tx).await? };

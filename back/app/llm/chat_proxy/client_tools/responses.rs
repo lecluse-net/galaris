@@ -12,7 +12,6 @@ pub(crate) fn parse_responses(
         let mut converted = Vec::new();
         for tool in tools
             .as_array()
-            .filter(|v| v.len() <= 128)
             .ok_or_else(invalid)?
         {
             let mut function = tool.as_object().cloned().ok_or_else(invalid)?;

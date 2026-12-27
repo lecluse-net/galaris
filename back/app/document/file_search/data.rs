@@ -36,21 +36,15 @@ async fn page(
         .bind(work.map(|w| format!("work-file-create:v1:{agent}:{w}:")))
         .bind(after)
         .bind(query)
-        .bind(limit as i64 + 1)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX).saturating_add(1))
         .fetch_all(&mut **tx)
         .await
         .map_err(storage)?;
-    let mut bytes = 0;
     let mut entries = Vec::new();
     let mut last = None;
     let total = rows.len();
     for (id, value) in rows.into_iter().take(limit) {
         let entry = work_files::descriptor(value);
-        bytes += entry.to_string().len() + entry["name"].to_string().len() + 200;
-        if bytes > 40_000 {
-            if entries.is_empty() { return Err(INVALID); }
-            break;
-        }
         entries.push(entry);
         last = Some(id);
     }
@@ -78,7 +72,7 @@ pub(in crate::app::document) async fn collection(
                 user,
                 work,
                 cursor,
-                limit.unwrap_or(50).clamp(1, 500) as usize,
+                limit.unwrap_or(50).max(1) as usize,
                 None,
                 "",
             )
@@ -159,21 +153,18 @@ struct Matches {
 
 impl Matches {
     fn emit(&mut self, doc: &Value, pointer: &str) {
-        let text = doc.to_string();
-        let mut rest = text.as_str();
-        loop {
-            let end = rest.char_indices().nth(1800).map_or(rest.len(), |(i, _)| i);
-            let excerpt = &rest[..end];
-            let score = self.wanted.intersection(&terms(excerpt)).count();
-            let index = self.best.partition_point(|(n, _)| *n >= score);
-            if index < 3 {
-                self.best.insert(index,(score,json!({"json_pointer":pointer,"excerpt":excerpt,"source_revision":self.revision})));
-                self.best.truncate(3);
+        self.emit_text(&doc.to_string(), pointer);
+    }
+    fn emit_text(&mut self, text: &str, pointer: &str) {
+        let score = self.wanted.intersection(&terms(text)).count();
+        if score != 0 || self.best.is_empty() {
+            if score > 0 && self.best.first().is_some_and(|(score, _)| *score == 0) {
+                self.best.clear();
             }
-            if end == rest.len() {
-                break;
-            }
-            rest = &rest[rest.char_indices().nth(1680).unwrap().0..];
+            self.best.push((
+                score,
+                json!({"json_pointer":pointer,"excerpt":text,"source_revision":self.revision}),
+            ));
         }
     }
     fn visit(&mut self, doc: &Value, path: &str) {
@@ -233,11 +224,11 @@ async fn lexical(
             }
             value["offset"]
                 .as_i64()
-                .filter(|v| (0..=10000).contains(v))
+                .filter(|v| *v >= 0)
                 .ok_or(INVALID)?
         }
     };
-    let limit = input["max_results"].as_i64().unwrap_or(50);
+    let limit = input["max_results"].as_i64().unwrap_or(50).max(1);
     let mut caps = capabilities(tx, permit).await?;
     caps.retain(|name| *name != "list");
     let sql =
@@ -252,32 +243,38 @@ async fn lexical(
                 .map(|w| format!("work-file-create:v1:{}:{w}:", permit.agent)),
         )
         .bind(query)
-        .bind(limit + 1)
+        .bind(limit.saturating_add(1))
         .bind(offset)
         .fetch(&mut **tx);
     let mut hits = Vec::new();
-    let mut total = 0;
     let mut more = false;
     while let Some((info, source)) = rows.try_next().await.map_err(storage)? {
-        total += source.len();
-        if hits.len() >= limit as usize || (!hits.is_empty() && total > 8_000_000) {
+        if hits.len() >= limit as usize {
             more = true;
             break;
-        }
-        if source.len() > 8_000_000 {
-            return Err(INVALID);
         }
         let mut matches = Matches {
             wanted: terms(query),
             revision: info["revision"].as_i64().ok_or(INVALID)?,
             best: vec![],
         };
-        matches.visit(&serde_json::from_str(&source).map_err(|_| INVALID)?, "");
+        if let Ok(doc) = serde_json::from_str(&source) {
+            matches.visit(&doc, "");
+        } else {
+            // A legal tree deeper than serde's in-memory Value decoder can
+            // still supply its complete, validated source without recursion.
+            let raw: &serde_json::value::RawValue =
+                serde_json::from_str(&source).map_err(|_| INVALID)?;
+            matches.emit_text(raw.get(), "");
+        }
+        matches
+            .best
+            .sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         let passages: Vec<_> = matches.best.into_iter().map(|(_, v)| v).collect();
         let mut resource = work_files::descriptor(info);
         resource["capabilities"] = json!(caps);
         hits.push(json!({"resource":resource,"excerpt":passages.first().map(|p|&p["excerpt"]),"passages":passages,
-            "score":1.0/(61+offset+hits.len() as i64) as f64,"retrieval_sources":["dataset_lexical"],"conflicts":[],"source_refs":[]}));
+            "score":1.0/(61.0+offset as f64+hits.len() as f64),"retrieval_sources":["dataset_lexical"],"conflicts":[],"source_refs":[]}));
     }
     let next = more.then(|| {
         URL_SAFE
@@ -288,4 +285,18 @@ async fn lexical(
         "hits":hits,"truncated":more,"next_cursor":next,"retrieval_mode":"lexical","degraded":fallback,
         "degradation_reason":fallback.then_some("dataset_embedding_unavailable"),"ranking_version":"dataset-hybrid/1",
         "candidate_window_exhausted":false,"index_coverage":null}).to_string())
+}
+
+#[test]
+fn matching_rows_keep_long_values_beyond_the_first_three() {
+    let mut matches = Matches {
+        wanted: terms("needle"),
+        best: vec![],
+        revision: 1,
+    };
+    let value = format!("needle {} end", "x".repeat(2001));
+    matches.visit(&json!(vec![&value; 5]), "");
+    assert_eq!(matches.best.len(), 5);
+    assert_eq!(matches.best[4].1["json_pointer"], "/4");
+    assert_eq!(matches.best[4].1["excerpt"], json!(value).to_string());
 }

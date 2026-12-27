@@ -85,13 +85,10 @@ async fn roots(
 ) -> Result<Json<Value>, ApiError> {
     let Json(request) = input.map_err(|_| invalid())?;
     if request.agent_id <= 0
-        || request.query.chars().count() > 4000
-        || !(1..=500).contains(&request.limit)
-        || request.geometry_limit.is_some_and(|size| {
-            !request.geometry_3d || !(request.limit..=4000).contains(&size)
-        })
-        || !(1..=10000).contains(&request.edge_limit)
-        || request.known_item_ids.len() > 3000
+        || request.query.contains('\0')
+        || request.limit < 1
+        || request.geometry_limit.is_some_and(|size| size < 1)
+        || request.edge_limit < 1
         || !matches!(request.order_by.as_str(), "hierarchy" | "activity")
         || request.cursor.as_ref().is_some_and(|c| {
             c.role_rank.is_some_and(|r| !(0..=3).contains(&r))
@@ -185,19 +182,8 @@ async fn positions(
     .await?;
     let mut points = json!({});
     for (key, x, y) in rows {
-        if !(x.abs() <= 1e15 && y.abs() <= 1e15) {
-            sqlx::query("DELETE FROM public.memory_graph_positions WHERE view_id=$1")
-                .bind(view)
-                .execute(&mut *db)
-                .await?;
-            sqlx::query(
-                "UPDATE public.memory_graph_views
-                 SET revision=revision+1,preferences='{}',updated_at=now() WHERE id=$1",
-            )
-            .bind(view)
-            .execute(db)
-            .await?;
-            return Ok(json!({}));
+        if !x.is_finite() || !y.is_finite() {
+            continue;
         }
         points[key.to_string()] = json!([x, y]);
     }
@@ -224,9 +210,6 @@ pub(super) async fn page(
     let agent = context.agent_id;
     let saved = input["include_saved_positions"] == true;
     let geometry = input["geometry_3d"] == true;
-    if (saved || geometry) && context.query.chars().count() > 2000 {
-        return Err(invalid());
-    }
     static ROOTS: LazyLock<String> =
         LazyLock::new(|| statement(include_str!("graph_roots/roots.sql")));
     static EXPAND: LazyLock<String> =
@@ -241,7 +224,7 @@ pub(super) async fn page(
     authorize_agent(&mut db, &actor, Some(agent), READ, false).await?;
     // Older servers only understand limit. Keep that page size as the fallback
     // when a larger root window would discard links or conversation edges.
-    let fallback = request.input["geometry_limit"].as_u64().map(|size| {
+    let fallback = request.input["geometry_limit"].as_u64().filter(|_| geometry).map(|size| {
         std::mem::replace(&mut request.input["limit"], json!(size))
     });
     if request.input["geometry_limit"].as_u64().is_some_and(|size| size > 500) {
@@ -259,7 +242,9 @@ pub(super) async fn page(
         sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
     }
     let mut current = request.load(&mut db, actor.user.id).await?;
-    if let Some(limit) = fallback.filter(|_| current.edges_truncated) {
+    if let Some(limit) = fallback.filter(|original| {
+        current.edges_truncated && original.as_u64() < request.input["limit"].as_u64()
+    }) {
         request.input["limit"] = limit;
         current = request.load(&mut db, actor.user.id).await?;
     }

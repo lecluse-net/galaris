@@ -214,7 +214,10 @@ impl Request {
         }
         if matches!(op,Op::Process(change) if change.launch())
             && args.is_object()
-            && args["idempotency_key"].is_null()
+            && (args["idempotency_key"].is_null()
+                || args["idempotency_key"]
+                    .as_str()
+                    .is_some_and(|s| s.trim().is_empty()))
         {
             args["idempotency_key"] = json!(format!("mcp-{}", operation.simple()));
         }
@@ -243,7 +246,6 @@ impl Request {
             ) && args["expected_version"]
                 .as_str()
                 .is_none_or(|v| v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
-            || args.to_string().len() > 65536
         {
             return Err(INVALID);
         }
@@ -333,7 +335,6 @@ impl Request {
                 )
                 .chars()
                 .filter(|c| !c.is_control())
-                .take(500)
                 .collect();
             }
             Op::Add | Op::TestService if super::delegated_definition::candidate(fields).is_some() => {
@@ -350,7 +351,6 @@ impl Request {
                     fields["definition"]["code"], fields["definition"]["label"]
                 )
                 .chars()
-                .take(500)
                 .collect();
             }
             Op::Edit | Op::Remove => {
@@ -375,7 +375,6 @@ impl Request {
         )
         .chars()
         .filter(|c| !c.is_control())
-        .take(500)
         .collect()
     }
     async fn normalized(&self, tx: &mut Tx<'_>, service: i32) -> Result<Value, InferenceError> {

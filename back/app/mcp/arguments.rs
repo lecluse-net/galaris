@@ -347,7 +347,7 @@ pub(super) fn argument_hint(name: &str, arguments: &Map<String, Value>) -> Strin
         return "Check calendar_list for the intended writable calendar_id on the same account. Supply summary, start and end in ISO 8601, with end after start. Do not guess IDs or switch calendars.".into();
     }
     if name == "file_create" && arguments.get("path").is_some_and(|path| path == "file://") {
-        return "Use file:// with a separate filename and nonempty UTF-8 text up to 2 MB. Omit document_format. Private files are immutable.".into();
+        return "Use file:// with a separate filename and UTF-8 or base64 content. Omit document_format. Private files are immutable.".into();
     }
     if name == "file_list" {
         return "Supply uri with an authorized collection from file_schemes, such as galaris://work/ when available. Do not use a local path.".into();
@@ -371,16 +371,17 @@ pub(super) fn argument_hint(name: &str, arguments: &Map<String, Value>) -> Strin
         );
     }
     if name == "llm_calls" {
-        return "Use date_debut and date_fin in chronological order as ISO timestamps with offsets. Omit limit or use 1 to 100.".into();
+        return "Use date_debut and date_fin in chronological order as ISO timestamps with offsets. Omit limit or use a positive integer.".into();
     }
     if name == crate::app::services::native_capabilities::PEER_MESSAGE.name {
         return "Use only an authorized recipient from the tool schema. For a peer, use agent:<ID> from agent_list with wait_for_reply=true. Never substitute a different recipient.".into();
     }
     if name == "work_get" {
-        return "Pass only work_id with an exact visible galaris://work/<uuid> URI.".into();
+        return "Pass only work_id with a visible UUID or galaris://work/<uuid> URI.".into();
     }
     if matches!(name, "work_pause" | "work_resume" | "work_cancel") {
-        return "Set work_id to the exact galaris://work/<uuid> URI of the authorized Work. A bare UUID is invalid.".into();
+        return "Set work_id to the UUID or galaris://work/<uuid> URI of the authorized Work."
+            .into();
     }
     if let Some(hint) = discovery(name) {
         return format!("Check {name} types and required fields. {hint}");

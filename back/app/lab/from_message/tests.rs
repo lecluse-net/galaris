@@ -51,7 +51,7 @@ async fn postgres_lab_topic_range_import_freezes_the_preview_under_live_manageme
     sqlx::query(
         "WITH topic AS (INSERT INTO topics(id,title) VALUES(gen_random_uuid(),'Garden') RETURNING id)
          INSERT INTO work(id,label,agent_id,status,ai,cost,topic_id,created_at,messenger_connection_id,messages)
-         SELECT gen_random_uuid(),'Synthetic topic',$1,'SUCCESS',true,0,id,'2026-03-01 22:01Z',$2,
+         SELECT gen_random_uuid(),'Synthetic topic',$1,'SUCCESS',true,0,id,'2026-04-21 22:01Z',$2,
                 '[{\"external_message_id\":\"source-secret\"}]'::jsonb FROM topic",
     ).bind(agent).bind(connection).execute(&pool).await?;
     let (endpoint, shutdown, task) = serve(&pool).await;
@@ -118,9 +118,24 @@ async fn postgres_lab_topic_range_import_freezes_the_preview_under_live_manageme
     .bind(connection)
     .execute(&pool)
     .await?;
+    let large: Value = post(&editor, &range)
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
     assert_eq!(
-        post(&editor, &range).await?.status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        large["source_capture"]["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        501
+    );
+    assert_eq!(
+        large["input_data"]["variable_value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        501
     );
     let saved: Vec<Value> = client
         .get(format!(
@@ -132,7 +147,8 @@ async fn postgres_lab_topic_range_import_freezes_the_preview_under_live_manageme
         .error_for_status()?
         .json()
         .await?;
-    assert_eq!(saved, vec![case]);
+    assert_eq!(saved.len(), 2);
+    assert!(saved.contains(&case) && saved.contains(&large));
     shutdown.cancel();
     task.await?;
     Ok(())
