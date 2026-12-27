@@ -754,15 +754,21 @@ printf '%s\n' "$executor_image galaris-release-code-executor:synthetic" \
     "$frontend_image galaris-release-front:synthetic" \
     "$rust_image galaris-release-rust-back:synthetic" > "$release_fixture/IMAGE_IDS"
 cp "$release_fixture/IMAGE_IDS" "$release_fixture/TESTED_IMAGE_IDS"
+# The real Make target only accepts prepared releases outside development.
+release_update=(env APP_ENV=prod bash "$release_case/bin/update-release.sh" "$release_fixture" -f compose.yaml)
 export UPDATE_TEST_CONTAINER_STATE="$release_case/application.state"
 printf 'running\n' > "$UPDATE_TEST_CONTAINER_STATE"
 for failure in none release_config rust_schema readiness editors; do
     : > "$UPDATE_TEST_LOG"
-    if UPDATE_TEST_DIAGNOSTICS=1 UPDATE_TEST_FAILURE="$failure" bash "$release_case/bin/update-release.sh" "$release_fixture" -f compose.yaml \
+    if UPDATE_TEST_DIAGNOSTICS=1 UPDATE_TEST_FAILURE="$failure" "${release_update[@]}" \
         > "$case_dir/output.log" 2>&1; then
         test "$failure" = none
     else
         test "$failure" != none
+    fi
+    if grep -Eq '(^| )(build|--build)( |$)' "$UPDATE_TEST_LOG"; then
+        echo 'A qualified release attempted to rebuild an image.' >&2
+        exit 1
     fi
     journal=$(sed -n 's/^Update journal: //p' "$case_dir/output.log")
     if [[ "$failure" == release_config ]]; then
@@ -801,8 +807,7 @@ unset UPDATE_TEST_CONTAINER_STATE
 # A subsequent release takes its provenance from the installed Rust image.
 # There is no second API container to inspect or recreate.
 : > "$UPDATE_TEST_LOG"
-UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 \
-    bash "$release_case/bin/update-release.sh" "$release_fixture" -f compose.yaml > "$case_dir/output.log" 2>&1
+UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 "${release_update[@]}" > "$case_dir/output.log" 2>&1
 grep -Fq -- "$rust_image release promote /evidence --installed-rust $rust_image --compose-config" "$UPDATE_TEST_LOG"
 grep -q 'compose.rust-only.yaml up -d --no-build --pull never' "$UPDATE_TEST_LOG"
 if grep -Eq ' (ps -q|exec -T) backend( |$)' "$UPDATE_TEST_LOG"; then
@@ -819,7 +824,7 @@ for invalid in missing truncated ambiguous; do
     esac
     cp "$release_fixture/IMAGE_IDS" "$release_fixture/TESTED_IMAGE_IDS"
     : > "$UPDATE_TEST_LOG"
-    if bash "$release_case/bin/update-release.sh" "$release_fixture" -f compose.yaml > "$case_dir/output.log" 2>&1; then
+    if "${release_update[@]}" > "$case_dir/output.log" 2>&1; then
         echo "FAIL: release accepted a $invalid Rust image identity" >&2
         exit 1
     fi

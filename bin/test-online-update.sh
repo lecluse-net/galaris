@@ -248,6 +248,10 @@ pause_after_routing() {
     [[ "$phase" == drain && $(online_role "$owner") == active && $(online_role "$candidate") == standby ]]
 }
 pause_after_routing
+# The candidate must expose the same revision through Docker and its packaged files.
+revision=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$candidate")
+[[ -n "$revision" && $(docker exec "$candidate" cat /opt/galaris-revision) == "$revision" ]]
+docker exec "$candidate" test -s /opt/galaris-version
 authenticated -X PUT "$api/auth/me/help-dismissals/rollback" >/dev/null
 docker stop --timeout 15 "$candidate"
 if online_resume; then echo 'Dead candidate was accepted.' >&2; exit 1; fi
@@ -355,6 +359,7 @@ online_finish_bootstrap
 gateway=$(online_container edge)
 initial=$(online_container back)
 vite=$(online_container frontend)
+docker exec "$vite" sh -ec 'test "$(id -un)" = node && test -w /app/node_modules'
 binding=$("${online_stack[@]}" port frontend 8484)
 printf 'FROM %s\nLABEL fixture=next\n' "$ONLINE_TEST_IMAGE" |
     docker build --network none -q -t "$project-backend:next" -

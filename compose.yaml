@@ -69,6 +69,8 @@ services:
                 product_docs: ./docs
                 bmad_docs: ./_bmad-output
             args:
+                # Keep the server's locked Cargo cache independent of test builds.
+                BUILDKIT_CACHE_MOUNT_NS: galaris-update
                 CARGO_BUILD_JOBS: ${CARGO_BUILD_JOBS:-}
                 GALARIS_BUILD_VERSION: ${GALARIS_BUILD_VERSION:-unknown}
                 GALARIS_BUILD_REVISION: ${GALARIS_BUILD_REVISION:-unknown}

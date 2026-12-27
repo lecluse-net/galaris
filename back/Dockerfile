@@ -186,9 +186,6 @@ RUN mkdir /clients && cp /usr/lib/postgresql/19/bin/pg_dump /usr/lib/postgresql/
     && cp -L /usr/lib/*/libpq.so.5 /clients/
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
-ARG GALARIS_BUILD_VERSION=unknown
-ARG GALARIS_BUILD_REVISION=unknown
-LABEL org.opencontainers.image.revision=$GALARIS_BUILD_REVISION
 RUN export DEBIAN_FRONTEND=noninteractive \
     && apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg libgssapi-krb5-2 libssl3t64 poppler-utils smbclient libxml2-utils \
@@ -198,9 +195,7 @@ RUN export DEBIAN_FRONTEND=noninteractive \
     && echo '0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  /usr/share/keyrings/pgdg.asc' | sha256sum -c - \
     && echo 'deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt resolute-pgdg main' > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update && apt-get install -y --no-install-recommends postgresql-client-17 \
-    && rm -rf /var/lib/apt/lists/* \
-    && printf '%s\n' "$GALARIS_BUILD_VERSION" > /opt/galaris-version \
-    && printf '%s\n' "$GALARIS_BUILD_REVISION" > /opt/galaris-revision
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=backup-clients /clients/ /opt/backup-clients/
 RUN LD_LIBRARY_PATH=/opt/backup-clients /opt/backup-clients/pg_dump --version \
     && LD_LIBRARY_PATH=/opt/backup-clients /opt/backup-clients/pg_restore --version
@@ -238,6 +233,12 @@ COPY --from=console-editor-pack /vscode-archives/ /opt/galaris-editor-runtime/
 COPY --from=console-legacy-removal /console-legacy-removal.pyz /opt/galaris-exec/legacy-removal.pyz
 COPY --from=dbadmin-reference /build-dbadmin/reference.json /opt/galaris-dbadmin.json
 COPY --from=dbadmin-reference /build-dbadmin/reference.sha256 /opt/galaris-dbadmin.sha256
+# A new revision alone should only invalidate the image metadata.
+ARG GALARIS_BUILD_VERSION=unknown
+ARG GALARIS_BUILD_REVISION=unknown
+LABEL org.opencontainers.image.revision=$GALARIS_BUILD_REVISION
+RUN --network=none printf '%s\n' "$GALARIS_BUILD_VERSION" > /opt/galaris-version \
+    && printf '%s\n' "$GALARIS_BUILD_REVISION" > /opt/galaris-revision
 USER 65534:65534
 EXPOSE 8000
 ENTRYPOINT ["/usr/local/bin/galaris-backend"]
