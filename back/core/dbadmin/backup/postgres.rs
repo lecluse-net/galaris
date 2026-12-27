@@ -39,7 +39,10 @@ impl Postgres {
                 setting(&format!("POSTGRES_{suffix}"), default),
             );
         }
-        variables.insert("PGCONNECT_TIMEOUT".into(), "10".into());
+        let seconds = crate::core::settings::db_probe_seconds(
+            Some(&setting("DB_PROBE_TIMEOUT_SECONDS", "")), 10,
+        );
+        variables.insert("PGCONNECT_TIMEOUT".into(), seconds.to_string());
         let mut private = Vec::new();
         for name in KEYS.into_iter().chain(["POSTGRES_PASSWORD"]) {
             for secret in [installed.get(name).cloned(), env::var(name).ok()]
@@ -72,9 +75,6 @@ impl Postgres {
         let mut redacted = message.to_owned();
         for value in &self.private {
             redacted = redacted.replace(value, "***");
-        }
-        if let Some((offset, _)) = redacted.char_indices().rev().nth(7999) {
-            redacted.drain(..offset);
         }
         redacted
     }

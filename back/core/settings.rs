@@ -2,6 +2,24 @@ use std::{env, error::Error, fmt, path::PathBuf, time::Duration};
 
 use tracing::Level;
 
+// Probes must work before the parameter store is available. The HTTP probe
+// has a shorter default because Compose stops waiting after four seconds.
+pub(crate) fn db_probe_seconds(value: Option<&str>, default: u32) -> u32 {
+    value.and_then(|s| s.parse::<i32>().ok())
+        .and_then(|seconds| u32::try_from(seconds).ok())
+        .unwrap_or(default)
+}
+
+pub(crate) async fn db_probe<T>(
+    seconds: u32,
+    operation: impl Future<Output = T>,
+) -> Result<T, tokio::time::error::Elapsed> {
+    if seconds == 0 {
+        return Ok(operation.await);
+    }
+    tokio::time::timeout(Duration::from_secs(seconds.into()), operation).await
+}
+
 pub struct Settings {
     pub app_name: String,
     pub app_env: String,

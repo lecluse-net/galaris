@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tokio::{
     task::{AbortHandle, JoinHandle},
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep_until},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -17,8 +17,6 @@ mod restart;
 pub(crate) mod rollout;
 
 const MONITOR_INTERVAL: Duration = Duration::from_secs(2);
-const MAX_MONITOR_AGE: Duration = Duration::from_secs(30);
-const DATABASE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Serialize)]
 struct Health {
@@ -172,9 +170,7 @@ impl Runtime {
         checks.insert(
             "runtime_supervisor".into(),
             Check::new(
-                !self.observed.shutdown.is_cancelled()
-                    && !self.monitor.is_finished()
-                    && monitor_age <= MAX_MONITOR_AGE,
+                !self.observed.shutdown.is_cancelled() && !self.monitor.is_finished(),
                 true,
             ),
         );
@@ -307,8 +303,19 @@ async fn ready(State((pool, runtime)): State<(PgPool, Runtime)>) -> (StatusCode,
 }
 
 async fn database_ready(pool: &PgPool) -> bool {
-    match timeout(DATABASE_TIMEOUT, sqlx::query("SELECT 1").execute(pool)).await {
+    let seconds = crate::core::settings::db_probe_seconds(
+        std::env::var("DB_PROBE_TIMEOUT_SECONDS").ok().as_deref(), 2,
+    );
+    check_database(pool, seconds).await
+}
+
+async fn check_database(pool: &PgPool, seconds: u32) -> bool {
+    match crate::core::settings::db_probe(seconds, sqlx::query("SELECT 1").execute(pool)).await {
         Ok(Ok(_)) => true,
+        Err(_) => {
+            tracing::warn!("PostgreSQL readiness deadline exceeded");
+            false
+        }
         Ok(Err(error)) => {
             // Driver messages may contain operator configuration. Keep the error class and SQLSTATE.
             match &error {
@@ -323,10 +330,6 @@ async fn database_ready(pool: &PgPool) -> bool {
                 }
                 _ => tracing::warn!("PostgreSQL readiness failed"),
             }
-            false
-        }
-        Err(_) => {
-            tracing::warn!("PostgreSQL readiness deadline exceeded");
             false
         }
     }

@@ -2,7 +2,7 @@
 //! must never be written to disk or reflected in diagnostics.
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, postgres::PgConnectOptions};
-use std::{collections::BTreeSet, env, time::Duration};
+use std::{collections::BTreeSet, env};
 
 #[cfg(target_os = "linux")]
 mod prepare;
@@ -300,22 +300,35 @@ async fn read_only_database(config: Option<&Value>) -> Result<PgConnection, Stri
         .database(&get("POSTGRES_DB")?)
         .username(&get("POSTGRES_USER")?)
         .password(&get("POSTGRES_PASSWORD")?)
-        .options([
-            ("default_transaction_read_only", "on"),
-            ("statement_timeout", "10000"),
-        ]);
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        PgConnection::connect_with(&options),
-    )
-    .await
-    .map_err(|_| "PostgreSQL preflight timed out")?
-    .map_err(|_| "Cannot connect to the target PostgreSQL database".into())
+        .options([("default_transaction_read_only", "on")]);
+    PgConnection::connect_with(&options)
+        .await
+        .map_err(|_| "Cannot connect to the target PostgreSQL database".into())
+}
+
+// Bound the entire read-only probe, including a stalled response after login.
+// The connection belongs to the probe and is dropped on cancellation.
+async fn preflight(
+    config: Option<&Value>,
+    operation: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    let value = match config {
+        Some(values) => values["DB_PROBE_TIMEOUT_SECONDS"].as_str().map(str::to_owned),
+        None => env::var("DB_PROBE_TIMEOUT_SECONDS").ok(),
+    };
+    let seconds = crate::core::settings::db_probe_seconds(value.as_deref(), 10);
+    crate::core::settings::db_probe(seconds, operation)
+        .await
+        .map_err(|_| "PostgreSQL preflight timed out".to_string())?
 }
 
 // A redirected host, empty database or lost key must never be treated as a
 // new installation. A retry may already have renamed tasks to work.
 async fn python_database() -> Result<(), String> {
+    preflight(None, verify_identity()).await
+}
+
+async fn verify_identity() -> Result<(), String> {
     use crate::core::params::{crypto::Encryption, reveal_auth_key};
     let mut db = read_only_database(None).await?;
     let stored = sqlx::query_scalar::<_, String>(
@@ -335,6 +348,10 @@ async fn python_database() -> Result<(), String> {
 }
 
 async fn empty_database(config: Option<&Value>) -> Result<(), String> {
+    preflight(config, verify_empty(config)).await
+}
+
+async fn verify_empty(config: Option<&Value>) -> Result<(), String> {
     let mut db = read_only_database(config).await?;
     let empty:bool=sqlx::query_scalar("SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_namespace WHERE nspname !~ '^pg_' AND nspname NOT IN ('information_schema','public'))
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_depend WHERE refclassid='pg_namespace'::regclass AND refobjid='public'::regnamespace)

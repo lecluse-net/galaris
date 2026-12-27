@@ -6,7 +6,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::{mpsc, oneshot},
-    time::sleep,
+    time::{sleep, timeout},
 };
 
 fn assert_report(runtime: &Runtime, db_up: bool, code: StatusCode, status: &str) -> Value {
@@ -29,7 +29,10 @@ async fn readiness_reports_actual_worker_exit_without_owning_domain_recovery() {
     runtime.watch("synthetic_critical", true, &critical);
     runtime.watch("synthetic_optional", false, &optional);
 
+    // A delayed tick is diagnostic. A stopped supervisor is a real failure.
+    runtime.observed.tick.write().unwrap().at = Instant::now() - Duration::from_secs(31);
     let healthy = assert_report(&runtime, true, StatusCode::OK, "ready");
+    assert!(healthy["monitor_age_seconds"].as_f64().unwrap() >= 31.0);
     assert_eq!(
         healthy["checks"],
         json!({
@@ -323,6 +326,15 @@ async fn request(address: std::net::SocketAddr, path: &str) -> (String, Value) {
         headers.lines().next().unwrap().to_owned(),
         serde_json::from_str(body).unwrap(),
     )
+}
+
+#[tokio::test]
+async fn readiness_returns_on_a_stalled_database_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pool = PgPoolOptions::new()
+        .connect_lazy(&format!("postgres://test:test@{}/synthetic", listener.local_addr().unwrap()))
+        .unwrap();
+    assert!(!timeout(Duration::from_secs(3), check_database(&pool, 1)).await.unwrap());
 }
 
 #[tokio::test]
