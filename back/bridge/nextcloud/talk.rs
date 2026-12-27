@@ -355,6 +355,7 @@ async fn page(
             .query_pairs_mut()
             .append_pair("lastKnownMessageId", &after.to_string());
     }
+    *url.timeout_mut() = crate::core::settings::remote_control_timeout(20);
     let response = account.client.execute(url).await.map_err(|_| DENIED)?;
     if matches!(response.status().as_u16(), 204 | 304) {
         return Ok(vec![]);

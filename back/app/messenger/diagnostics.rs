@@ -171,9 +171,10 @@ async fn probe(
             _ => None,
         })
     };
-    tokio::time::timeout(std::time::Duration::from_secs(20), attempt)
-        .await
-        .unwrap_or(Ok(None))
+    tokio::select! {
+        _ = state.shutdown.cancelled() => Ok(None),
+        result = crate::core::settings::remote_control(20, attempt) => result.unwrap_or(Ok(None)),
+    }
 }
 
 async fn whatsapp(state: &AppState, account: &Account) -> Result<Option<String>, sqlx::Error> {

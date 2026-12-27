@@ -401,7 +401,6 @@ pub(crate) async fn discover(
     name: Option<&str>,
 ) -> Vec<Discovery> {
     use futures_util::{StreamExt, stream};
-    use std::time::Duration;
     let mut pending = stream::iter(
         requests
             .into_iter()
@@ -417,8 +416,7 @@ pub(crate) async fn discover(
     })
     .buffer_unordered(4);
     let mut ready = Vec::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
-    while let Ok(Some(outcome)) = tokio::time::timeout_at(deadline, pending.next()).await {
+    while let Some(outcome) = pending.next().await {
         if let Some(discovery) = outcome {
             ready.push(discovery);
         }

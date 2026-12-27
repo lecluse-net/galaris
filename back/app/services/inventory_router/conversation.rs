@@ -1,7 +1,6 @@
 use super::*;
 use futures_util::{StreamExt, stream};
 use sqlx::Row;
-use std::time::Duration;
 
 const EDIT: &[&str] = &["SERVICE_EDIT"];
 const ACCOUNT: &[&str] = &[
@@ -266,12 +265,10 @@ async fn collect(pool: &sqlx::PgPool, target: &Option<Inventory>) -> (BTreeSet<S
     let Some(target) = target else {
         return (BTreeSet::new(), true);
     };
-    let Ok(Some(rows)) = tokio::time::timeout(Duration::from_secs(25), async {
-        let _slot = SLOTS.acquire().await.ok()?;
-        target.list(pool, false).await
-    })
-    .await
-    else {
+    let Ok(_slot) = SLOTS.acquire().await else {
+        return (BTreeSet::new(), true);
+    };
+    let Some(rows) = target.list(pool, false).await else {
         return (BTreeSet::new(), true);
     };
     let mut names = BTreeSet::new();

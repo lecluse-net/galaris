@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use sqlx::{Connection, PgConnection, PgPool};
 use tokio::{
     task::JoinHandle,
-    time::{Instant, sleep, timeout},
+    time::{Instant, sleep},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -18,7 +18,6 @@ use crate::{
 
 const INTERVAL: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(60);
-const DATABASE_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Account {
     scope: Scope,
@@ -229,17 +228,22 @@ async fn claim(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
     ).fetch_one(db).await
 }
 
-async fn elect(state: &AppState) -> Result<PgConnection, sqlx::Error> {
-    let mut db = timeout(
-        DATABASE_TIMEOUT,
-        PgConnection::connect_with(&state.pool.connect_options()),
-    )
-    .await
-    .map_err(|_| sqlx::Error::PoolTimedOut)??;
-    while !timeout(DATABASE_TIMEOUT, claim(&mut db))
+// A stalled election socket can no longer prove ownership. Return to serve
+// so it retires the receivers before dropping the socket and re-electing.
+async fn election_probe<T>(
+    operation: impl Future<Output = Result<T, sqlx::Error>>,
+) -> Result<T, sqlx::Error> {
+    let seconds = crate::core::settings::db_probe_seconds(
+        std::env::var("DB_PROBE_TIMEOUT_SECONDS").ok().as_deref(), 10,
+    );
+    crate::core::settings::db_probe(seconds, operation)
         .await
-        .map_err(|_| sqlx::Error::PoolTimedOut)??
-    {
+        .map_err(|_| sqlx::Error::PoolTimedOut)?
+}
+
+async fn elect(state: &AppState) -> Result<PgConnection, sqlx::Error> {
+    let mut db = election_probe(PgConnection::connect_with(&state.pool.connect_options())).await?;
+    while !election_probe(claim(&mut db)).await? {
         sleep(INTERVAL).await;
     }
     Ok(db)
@@ -264,16 +268,12 @@ async fn supervise(
                     Some(task) => task.is_finished(),
                     None => listener.retry <= Instant::now(),
                 }) {
-                    timeout(DATABASE_TIMEOUT, db.ping())
-                        .await
-                        .map_err(|_| sqlx::Error::PoolTimedOut)??;
+                    election_probe(db.ping()).await?;
                     continue;
                 }
             }
         }
-        let accounts = timeout(DATABASE_TIMEOUT, discover(db))
-            .await
-            .map_err(|_| sqlx::Error::PoolTimedOut)??;
+        let accounts = election_probe(discover(db)).await?;
         reconcile(running, accounts, |scope| {
             tokio::spawn(receive(state.clone(), scope))
         })

@@ -159,7 +159,9 @@ pub(crate) async fn fetch(
             .basic_auth(account.value("login")?, Some(account.value("password")?))
             .header("OCS-APIRequest", "true")
             .header("Accept", "application/json");
-        let response = request.send().await.ok()?;
+        let response = crate::core::http::control_request_after(
+            request, 20, std::time::Duration::from_secs(30),
+        ).send().await.ok()?;
         if matches!(response.status().as_u16(), 304 | 404 | 204) {
             next = 0;
             break;

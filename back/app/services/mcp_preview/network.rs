@@ -7,8 +7,6 @@ use tokio::{
     net::TcpStream,
 };
 
-const PROBE: Duration = Duration::from_secs(5);
-
 // A human administrator can test a local Service. As in admin_network.py,
 // never send a probe to metadata, multicast or unspecified destinations.
 fn allowed(ip: IpAddr) -> bool {
@@ -82,9 +80,9 @@ pub(super) async fn probe(
         .ok_or("configuration")?;
     let started = Instant::now();
     let mut addresses = Vec::new();
-    let resolved = timeout(PROBE, tokio::net::lookup_host((host, port))).await;
+    let resolved = tokio::net::lookup_host((host, port)).await;
     let dns_failure = match resolved {
-        Ok(Ok(items)) => {
+        Ok(items) => {
             for address in items {
                 if !allowed(address.ip()) {
                     report.step("configuration", "error", "url_invalid", &[], None);
@@ -96,8 +94,7 @@ pub(super) async fn probe(
             }
             "dns_no_address"
         }
-        Ok(Err(_)) => "dns_failed",
-        Err(_) => "dns_timeout",
+        Err(_) => "dns_failed",
     };
     if addresses.is_empty() {
         report.step(
@@ -107,11 +104,7 @@ pub(super) async fn probe(
             &[("host", host)],
             Some(started),
         );
-        return Err(if dns_failure == "dns_timeout" {
-            "timeout"
-        } else {
-            "dns"
-        });
+        return Err("dns");
     }
     let display = addresses
         .iter()
@@ -126,18 +119,9 @@ pub(super) async fn probe(
         Some(started),
     );
     let started = Instant::now();
-    let mut timed_out = false;
     for address in addresses {
-        let socket = match timeout(PROBE, TcpStream::connect(address)).await {
-            Ok(Ok(socket)) => socket,
-            Ok(Err(_)) => {
-                timed_out = false;
-                continue;
-            }
-            Err(_) => {
-                timed_out = true;
-                continue;
-            }
+        let Ok(socket) = TcpStream::connect(address).await else {
+            continue;
         };
         report.step(
             "tcp",
@@ -151,19 +135,14 @@ pub(super) async fn probe(
         );
         if url.scheme() == "https" {
             let started = Instant::now();
-            let handshake = timeout(PROBE, tls(socket, host)).await;
-            let (status, key) = match handshake {
-                Ok(Some(_)) => ("success", "tls_success"),
-                Ok(None) => ("error", "tls_failed"),
-                Err(_) => ("error", "tls_timeout"),
+            let (status, key) = if tls(socket, host).await.is_some() {
+                ("success", "tls_success")
+            } else {
+                ("error", "tls_failed")
             };
             report.step("tls", status, key, &[("host", host)], Some(started));
             if status == "error" {
-                return Err(if key == "tls_timeout" {
-                    "timeout"
-                } else {
-                    "tls"
-                });
+                return Err("tls");
             }
         } else {
             report.step("tls", "skipped", "tls_not_used", &[], None);
@@ -173,13 +152,9 @@ pub(super) async fn probe(
     report.step(
         "tcp",
         "error",
-        if timed_out {
-            "tcp_timeout"
-        } else {
-            "tcp_failed"
-        },
+        "tcp_failed",
         &[("port", &port.to_string())],
         Some(started),
     );
-    Err(if timed_out { "timeout" } else { "tcp" })
+    Err("tcp")
 }

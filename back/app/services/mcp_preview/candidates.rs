@@ -158,7 +158,7 @@ fn store(data: &Candidate, key: &Encryption) -> Option<String> {
         Entry {
             agent: data.agent_id,
             code: data.definition["code"].as_str()?.to_owned(),
-            expires: now + Duration::from_secs(TTL),
+            expires: now + std::time::Duration::from_secs(TTL),
             encrypted,
         },
     );

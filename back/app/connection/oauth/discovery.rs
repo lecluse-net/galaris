@@ -4,7 +4,6 @@ use super::*;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Method, Response, header};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
 
 use super::calendar_oauth::{random, redirect_uri};
 
@@ -12,7 +11,6 @@ const DEVICE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const RELAY: &str = "http://127.0.0.1:3334/oauth/callback";
 
 async fn request(server: &Url, url: Url, payload: Option<&Value>) -> Result<Response, ApiError> {
-    let timeout = Duration::from_secs(8);
     let mut headers = HeaderMap::new();
     headers.insert(
         header::ACCEPT,
@@ -32,18 +30,18 @@ async fn request(server: &Url, url: Url, payload: Option<&Value>) -> Result<Resp
         .transpose()
         .map_err(|_| invalid())?;
     if server.origin() != url.origin() {
-        return crate::core::outbound_https::send(
+        return crate::core::outbound_https::send_control(
             method,
             url,
             headers,
             bytes,
+            8,
         )
         .await
         .map_err(|_| unavailable());
     }
     let client = reqwest::Client::builder()
         .no_proxy()
-        .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .build()
@@ -52,7 +50,7 @@ async fn request(server: &Url, url: Url, payload: Option<&Value>) -> Result<Resp
     if let Some(data) = bytes {
         req = req.body(data)
     }
-    req.send().await.map_err(|_| unavailable())
+    crate::core::http::control_request(req, 8).send().await.map_err(|_| unavailable())
 }
 
 fn attribute(challenge: &str, key: &str) -> Option<String> {
@@ -211,11 +209,12 @@ async fn published(callback: Option<&str>) -> Option<Value> {
         ));
     }
     let url = endpoint(&location).ok()?;
-    let reply = crate::core::outbound_https::send(
+    let reply = crate::core::outbound_https::send_control(
         Method::GET,
         url,
         HeaderMap::new(),
         None,
+        8,
     )
     .await
     .ok()?;

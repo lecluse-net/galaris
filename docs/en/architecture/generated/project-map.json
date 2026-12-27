@@ -844,8 +844,10 @@
       },
       {
         "files": [
+          "back/app/connection/mcp_oauth/refresh.rs",
           "back/app/connection/metadata.rs",
-          "back/app/connection/mod.rs"
+          "back/app/connection/mod.rs",
+          "back/app/connection/oauth/discovery.rs"
         ],
         "source": "app.connection",
         "target": "core.http"
@@ -872,6 +874,14 @@
       },
       {
         "files": [
+          "back/app/connection/diagnostics.rs",
+          "back/app/connection/mcp_oauth/refresh.rs"
+        ],
+        "source": "app.connection",
+        "target": "core.settings"
+      },
+      {
+        "files": [
           "back/app/connection/administration.rs",
           "back/app/connection/agent_change.rs",
           "back/app/connection/refresh.rs"
@@ -881,6 +891,7 @@
       },
       {
         "files": [
+          "back/app/connection/mcp_oauth/refresh.rs",
           "back/app/connection/metadata.rs"
         ],
         "source": "app.connection",
@@ -4289,6 +4300,15 @@
       },
       {
         "files": [
+          "back/app/messenger/diagnostics.rs",
+          "back/app/messenger/listeners.rs",
+          "back/app/messenger/remote.rs"
+        ],
+        "source": "app.messenger",
+        "target": "core.settings"
+      },
+      {
+        "files": [
           "back/app/messenger/native_history/delivery/files.rs",
           "back/app/messenger/native_input.rs",
           "back/app/messenger/native_resources/files.rs"
@@ -4528,6 +4548,13 @@
         ],
         "source": "app.plugin",
         "target": "core.http"
+      },
+      {
+        "files": [
+          "back/app/plugin/catalogue/mirror.rs"
+        ],
+        "source": "app.plugin",
+        "target": "core.settings"
       },
       {
         "files": [
@@ -5316,6 +5343,7 @@
           "back/app/services/desktop_mcp/mod.rs",
           "back/app/services/external_mcp/catalogue.rs",
           "back/app/services/external_mcp/chat.rs",
+          "back/app/services/external_mcp/http/preview.rs",
           "back/app/services/inventory_router/agent_tools.rs",
           "back/app/services/mod.rs",
           "back/app/services/team_directory/approval/dispatch.rs",
@@ -5349,6 +5377,9 @@
       {
         "files": [
           "back/app/services/authorization_views.rs",
+          "back/app/services/external_mcp/http.rs",
+          "back/app/services/external_mcp/http/preview.rs",
+          "back/app/services/mcp_preview/mod.rs",
           "back/app/services/team_directory.rs"
         ],
         "source": "app.services",
@@ -5386,6 +5417,7 @@
       },
       {
         "files": [
+          "back/app/services/external_mcp/http.rs",
           "back/app/services/mcp_preview/network.rs",
           "back/app/services/rest/request.rs"
         ],
@@ -6497,6 +6529,7 @@
       {
         "files": [
           "back/bridge/matrix/incoming.rs",
+          "back/bridge/matrix/response.rs",
           "back/bridge/matrix/voice.rs"
         ],
         "source": "bridge.matrix",
@@ -6585,10 +6618,24 @@
       },
       {
         "files": [
+          "back/bridge/nextcloud/history.rs"
+        ],
+        "source": "bridge.nextcloud",
+        "target": "core.http"
+      },
+      {
+        "files": [
           "back/bridge/nextcloud/talk/inbox.rs"
         ],
         "source": "bridge.nextcloud",
         "target": "core.params"
+      },
+      {
+        "files": [
+          "back/bridge/nextcloud/talk.rs"
+        ],
+        "source": "bridge.nextcloud",
+        "target": "core.settings"
       },
       {
         "files": [
@@ -6649,6 +6696,13 @@
       },
       {
         "files": [
+          "back/bridge/one_bot/directory/transport.rs"
+        ],
+        "source": "bridge.one_bot",
+        "target": "core.settings"
+      },
+      {
+        "files": [
           "back/bridge/openai/native_image.rs"
         ],
         "source": "bridge.openai",
@@ -6676,6 +6730,15 @@
         ],
         "source": "bridge.openai",
         "target": "core.allocation_capacity"
+      },
+      {
+        "files": [
+          "back/bridge/openai/codex/catalog.rs",
+          "back/bridge/openai/codex/catalog/device.rs",
+          "back/bridge/openai/codex/oauth.rs"
+        ],
+        "source": "bridge.openai",
+        "target": "core.http"
       },
       {
         "files": [
@@ -6779,6 +6842,13 @@
         ],
         "source": "bridge.telegram",
         "target": "app.messenger"
+      },
+      {
+        "files": [
+          "back/bridge/telegram/polling.rs"
+        ],
+        "source": "bridge.telegram",
+        "target": "core.http"
       },
       {
         "files": [
@@ -6918,9 +6988,24 @@
       },
       {
         "files": [
+          "back/core/http.rs",
           "back/core/http/rate_limit.rs"
         ],
         "source": "core.http",
+        "target": "core.settings"
+      },
+      {
+        "files": [
+          "back/core/outbound_https.rs"
+        ],
+        "source": "core.outbound_https",
+        "target": "core.http"
+      },
+      {
+        "files": [
+          "back/core/outbound_https.rs"
+        ],
+        "source": "core.outbound_https",
         "target": "core.settings"
       },
       {
@@ -26843,6 +26928,7 @@
       "POSTGRES_PASSWORD",
       "POSTGRES_PORT",
       "POSTGRES_USER",
+      "REMOTE_CONTROL_TIMEOUT_SECONDS",
       "SUCCESS",
       "TRACE",
       "WARNING"
@@ -26885,6 +26971,7 @@
       "POSTGRES_USER",
       "PROCESS_PYTHON_RUNNER_TOKEN",
       "PROCESS_PYTHON_RUNNER_URL",
+      "REMOTE_CONTROL_TIMEOUT_SECONDS",
       "SSH_EXECUTOR_CPUS",
       "SSH_EXECUTOR_MEMORY_LIMIT",
       "TZ",

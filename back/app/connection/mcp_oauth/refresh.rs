@@ -7,7 +7,6 @@ use reqwest::{
     Client, Method, StatusCode,
     header::{self, HeaderMap},
 };
-use std::time::Duration;
 
 impl Lease {
     pub(crate) async fn refresh(&self, pool: &PgPool, key: &Encryption) -> Option<()> {
@@ -135,27 +134,27 @@ pub(in crate::app::connection) async fn request_grant(
         }
         params.finish().into_bytes()
     };
-    let timeout = Duration::from_secs(8);
     let response = if url.origin() == origin {
-        Client::builder()
+        let request = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(timeout)
             .build()
             .ok()?
             .post(url)
             .headers(headers)
-            .body(body)
+            .body(body);
+        crate::core::http::control_request(request, 8)
             .send()
             .await
             .ok()?
     } else {
-        crate::core::outbound_https::send(
+        crate::core::outbound_https::send_control(
             Method::POST,
             url,
             headers,
             Some(body),
+            8,
         )
         .await
         .ok()?
@@ -193,4 +192,33 @@ async fn exchange(grant: &Value) -> Option<Value> {
         return None;
     }
     Some(token)
+}
+
+#[tokio::test]
+async fn stalled_token_body_does_not_invalidate_the_grant() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    crate::core::tls::install_default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/token", listener.local_addr().unwrap());
+    let grant = serde_json::json!({
+        "server_url":url, "token_endpoint":url,
+        "client":{"client_id":"synthetic"}, "token":{"refresh_token":"synthetic"}
+    });
+    let peer = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 4096];
+        assert!(socket.read(&mut bytes).await.unwrap() > 0);
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{").await.unwrap();
+        socket
+    });
+    // Keep the accepted socket open until the client returns. An explicit
+    // rejection would yield Some(null) and clear the stored token.
+    let result = tokio::time::timeout(Duration::from_secs(3),
+        crate::core::settings::TEST_CONTROL_TIMEOUT.scope(
+            Some(Duration::from_millis(250)), exchange(&grant),
+        ),
+    ).await.unwrap();
+    let _socket = peer.await.unwrap();
+    assert!(result.is_none());
 }

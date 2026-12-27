@@ -171,7 +171,6 @@ impl Target {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(30))
             .resolve(self.url.host_str().ok_or("configuration")?, address)
             .build()
             .map_err(|_| "configuration")?;
@@ -200,6 +199,7 @@ impl Target {
             grant: None,
             failure: "protocol",
             response_limit: 2 * 1024 * 1024,
+            discovery_timeout: crate::core::settings::remote_control_timeout(30),
         })
     }
 
@@ -208,21 +208,21 @@ impl Target {
         pool: &sqlx::PgPool,
         address: SocketAddr,
     ) -> Result<(Vec<Value>, bool), &'static str> {
-        let mut session = self.connect(pool, address).await?;
+        let mut session = crate::core::settings::remote_control(30, self.connect(pool, address))
+            .await
+            .map_err(|_| "timeout")??;
         let result = discover(&mut session, &self.protected)
             .await
             .ok_or(session.failure);
         if session.events.is_none() && session.headers.contains_key("mcp-session-id") {
             // A failed close never retries or invalidates a successful read.
-            let _ = tokio::time::timeout(
-                Duration::from_secs(2),
-                session
+            tokio::spawn(async move {
+                let close = session
                     .client
                     .delete(session.url)
-                    .headers(session.headers)
-                    .send(),
-            )
-            .await;
+                    .headers(session.headers);
+                let _ = crate::core::http::control_request(close, 2).send().await;
+            });
         }
         result
     }

@@ -19,6 +19,25 @@ pub(crate) mod openapi;
 #[cfg(target_os = "linux")]
 pub(crate) mod file_response;
 
+/// Include the reply body in a short HTTP exchange's deadline.
+pub(crate) fn control_request(
+    request: reqwest::RequestBuilder,
+    default: u32,
+) -> reqwest::RequestBuilder {
+    control_request_after(request, default, std::time::Duration::ZERO)
+}
+
+pub(crate) fn control_request_after(
+    request: reqwest::RequestBuilder,
+    default: u32,
+    server_wait: std::time::Duration,
+) -> reqwest::RequestBuilder {
+    match crate::core::settings::remote_control_timeout(default) {
+        Some(duration) => request.timeout(server_wait.saturating_add(duration)),
+        None => request,
+    }
+}
+
 /// Collect a body only when the consumer needs the complete value. Grow from
 /// received chunks, without allocating from an untrusted Content-Length.
 pub(crate) async fn read_body(body: axum::body::Body) -> Result<Vec<u8>, ApiError> {

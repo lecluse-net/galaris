@@ -38,8 +38,8 @@ pub(crate) async fn serve_catalogue(pool: PgPool, shutdown: CancellationToken) {
         tokio::select! {
             biased;
             _=shutdown.cancelled()=>return,
-            result=timeout(Duration::from_secs(30),refresh(&pool,policy,mirror::fetch))=>{
-                if !matches!(result,Ok(Ok(()))){
+            result=refresh(&pool,policy,mirror::fetch)=>{
+                if result.is_err(){
                     tracing::warn!("Signed plugin catalogue reconciliation deferred");
                 }
             }

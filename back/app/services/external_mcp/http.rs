@@ -2,7 +2,6 @@
 //! Never forward server-internal metadata, follow redirects or retry a call.
 use super::*;
 use reqwest::{Client, StatusCode};
-use std::time::Duration;
 
 mod events;
 pub(in crate::app::services) mod preview;
@@ -18,10 +17,33 @@ pub(super) struct Session {
     grant: Option<crate::app::connection::mcp_oauth::Lease>,
     failure: &'static str,
     response_limit: usize,
+    discovery_timeout: Option<std::time::Duration>,
 }
 
 impl Session {
     pub(super) async fn exchange(
+        &mut self,
+        method: &str,
+        id: Option<u8>,
+        params: Value,
+    ) -> Option<Value> {
+        // A session can carry a long tool call after discovery, including
+        // on the same legacy SSE stream. Time only the setup and each page.
+        if (matches!(method, "initialize" | "notifications/initialized") || method.ends_with("/list"))
+            && let Some(duration) = self.discovery_timeout
+        {
+            return match tokio::time::timeout(duration, self.rpc(method, id, params)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    self.failure = "timeout";
+                    None
+                }
+            };
+        }
+        self.rpc(method, id, params).await
+    }
+
+    async fn rpc(
         &mut self,
         method: &str,
         id: Option<u8>,
@@ -145,11 +167,12 @@ impl Session {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(8))
             .build()
             .ok()?;
         let (events, url) = if account.legacy_sse {
-            let (events, target) = events::Events::open(pool, &client, account).await?;
+            let (events, target) = crate::core::settings::remote_control(
+                8, events::Events::open(pool, &client, account),
+            ).await.ok()??;
             (Some(events), target)
         } else {
             (None, account.url.clone())
@@ -163,6 +186,7 @@ impl Session {
             headers: account.headers.clone(),
             failure: "protocol",
             response_limit: MAX_RESPONSE,
+            discovery_timeout: crate::core::settings::remote_control_timeout(8),
         };
         let init=session.exchange("initialize",Some(1),json!({"protocolVersion":VERSION,"capabilities":capabilities,"clientInfo":{"name":"Galaris","version":env!("CARGO_PKG_VERSION")}})).await?;
         let version = init["protocolVersion"].as_str()?;
@@ -422,6 +446,38 @@ fn desktop_frames_require_a_complete_bounded_jpeg() {
     }
 }
 
+#[tokio::test]
+async fn silent_discovery_times_out_but_a_slow_tool_can_finish() {
+    use axum::{Json, Router, routing::post};
+    use std::time::Duration;
+    crate::core::tls::install_default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/rpc", listener.local_addr().unwrap());
+    let router = Router::new().route("/rpc", post(|Json(call): Json<Value>| async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        Json(json!({"jsonrpc":"2.0","id":call["id"],"result":{"ok":true}}))
+    }));
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut session = Session {
+        client: Client::builder().no_proxy().build().unwrap(),
+        url: url.parse().unwrap(),
+        headers: HeaderMap::new(),
+        events: None,
+        pool: sqlx::PgPool::connect_lazy("postgres://unused:unused@localhost/unused").unwrap(),
+        grant: None,
+        failure: "protocol",
+        response_limit: MAX_RESPONSE,
+        discovery_timeout: Some(Duration::from_millis(50)),
+    };
+    assert!(session.exchange("tools/list", Some(1), json!({})).await.is_none());
+    assert_eq!(session.failure, "timeout");
+    let reply = session.exchange("tools/call", Some(2), json!({})).await;
+    assert_eq!(reply, Some(json!({"ok":true})));
+    session.discovery_timeout = None;
+    assert!(session.exchange("tools/list", Some(3), json!({})).await.is_some());
+    task.abort();
+}
+
 fn result(mut frame: Value, id: u8) -> Option<Value> {
     (frame["jsonrpc"] == "2.0"
         && frame["id"] == id
@@ -476,43 +532,39 @@ impl Inventory {
         pool: &sqlx::PgPool,
         all: bool,
     ) -> Option<Vec<(Kind, String, String)>> {
-        tokio::time::timeout(Duration::from_secs(30), async {
-            let (mut session, init) = Session::connect(pool, self, "tools").await?;
-            let mut rows = Vec::new();
-            for (kind, template) in [
-                (Kind::Tool, false),
-                (Kind::Resource, false),
-                (Kind::Resource, true),
-                (Kind::Prompt, false),
-            ] {
-                let category = protocol::category(kind);
-                if (!all && kind != Kind::Tool) || !init["capabilities"][category].is_object() {
-                    continue;
-                }
-                let field = if template {
-                    "uriTemplate"
-                } else {
-                    protocol::field(kind)
-                };
-                for item in session.pages(category, template).await? {
-                    let name = item[field].as_str()?;
-                    if rows.len() >= 4096
-                        || name.is_empty()
-                        || name.chars().count() > 2000
-                        || name.contains('\0')
-                    {
-                        return None;
-                    }
-                    rows.push((
-                        kind,
-                        name.to_owned(),
-                        item["description"].as_str().unwrap_or("").to_owned(),
-                    ));
-                }
+        let (mut session, init) = Session::connect(pool, self, "tools").await?;
+        let mut rows = Vec::new();
+        for (kind, template) in [
+            (Kind::Tool, false),
+            (Kind::Resource, false),
+            (Kind::Resource, true),
+            (Kind::Prompt, false),
+        ] {
+            let category = protocol::category(kind);
+            if (!all && kind != Kind::Tool) || !init["capabilities"][category].is_object() {
+                continue;
             }
-            Some(rows)
-        })
-        .await
-        .ok()?
+            let field = if template {
+                "uriTemplate"
+            } else {
+                protocol::field(kind)
+            };
+            for item in session.pages(category, template).await? {
+                let name = item[field].as_str()?;
+                if rows.len() >= 4096
+                    || name.is_empty()
+                    || name.chars().count() > 2000
+                    || name.contains('\0')
+                {
+                    return None;
+                }
+                rows.push((
+                    kind,
+                    name.to_owned(),
+                    item["description"].as_str().unwrap_or("").to_owned(),
+                ));
+            }
+        }
+        Some(rows)
     }
 }

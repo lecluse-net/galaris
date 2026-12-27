@@ -278,13 +278,14 @@ async fn listen(state: &AppState, scope: Scope, account: Arc<Account>) -> Result
     if configured.starts_with('@') && configured != me {
         return Err(Error::Revoked);
     }
-    let mapping = account
+    let request = account
         .client
         .get(endpoint(
             &account,
             &["user", me, "account_data", "m.direct"],
         )?)
-        .bearer_auth(&token)
+        .bearer_auth(&token);
+    let mapping = crate::core::http::control_request(request, 20)
         .send()
         .await
         .map_err(|_| Error::Remote)?;
@@ -322,12 +323,10 @@ async fn listen(state: &AppState, scope: Scope, account: Arc<Account>) -> Result
         if let Some(cursor) = &since {
             url.query_pairs_mut().append_pair("since", cursor);
         }
-        let data = json_response(
-            account
-                .client
-                .get(url)
-                .bearer_auth(&session.token),
-        )
+        let request = account.client.get(url).bearer_auth(&session.token);
+        let data = json_response(crate::core::http::control_request_after(
+            request, 20, Duration::from_millis(wait.into()),
+        ))
         .await
         .ok_or(Error::Remote)?;
         let next = data["next_batch"]

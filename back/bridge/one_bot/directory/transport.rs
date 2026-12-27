@@ -17,10 +17,7 @@ use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
 };
-use tokio::{
-    sync::{mpsc, oneshot},
-    time::timeout,
-};
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -124,8 +121,12 @@ async fn upgrade(
         .map_err(|_| deny)?;
     let pending = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
-        let Ok(Ok(stream)) = timeout(Duration::from_secs(10), pending).await else {
-            return;
+        let stream = tokio::select! {
+            _ = state.shutdown.cancelled() => return,
+            result = crate::core::settings::remote_control(10, pending) => match result {
+                Ok(Ok(stream)) => stream,
+                _ => return,
+            },
         };
         let limits = WebSocketConfig::default()
             .max_message_size(Some(MAX_FRAME_BYTES))
@@ -170,20 +171,43 @@ impl Transport {
         .await
     }
     pub(super) async fn request(&self, action: &'static str, params: Value) -> Option<Value> {
+        // Dropping the receiver also invalidates a command still queued
+        // behind another request. A late echo never triggers another send.
+        crate::core::settings::remote_control(5, self.exchange(action, params))
+            .await.ok()?
+    }
+
+    async fn exchange(&self, action: &'static str, params: Value) -> Option<Value> {
         let (answer, rx) = oneshot::channel();
-        self.sender
-            .try_send(Command {
-                action,
-                params,
-                answer,
-            })
-            .ok()?;
+        tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => return None,
+            result = self.sender.send(Command { action, params, answer }) => result.ok()?,
+        }
         tokio::select! {
             biased;
             _=self.stop.cancelled()=>None,
-            result=timeout(Duration::from_secs(5),rx)=>result.ok()?.ok(),
+            result=rx=>result.ok(),
         }
     }
+}
+
+#[tokio::test]
+async fn missing_echo_releases_the_caller_and_rejects_late_answers() {
+    let (sender, mut commands) = mpsc::channel(1);
+    let transport = Transport {
+        id: Uuid::new_v4(),
+        proof: [0; 32],
+        stop: CancellationToken::new(),
+        sender,
+    };
+    let result = crate::core::settings::TEST_CONTROL_TIMEOUT.scope(
+        Some(Duration::from_millis(20)), transport.call("get_login_info", None),
+    ).await;
+    assert!(result.is_none());
+    let pending = commands.try_recv().unwrap();
+    assert!(pending.answer.send(json!({"user_id":42})).is_err());
+    assert!(commands.try_recv().is_err());
 }
 
 pub(super) fn parse_reply(mut reply: Value, echo: &str) -> Option<Value> {
@@ -267,13 +291,17 @@ async fn listen(
                 if command.answer.is_closed(){continue}
                 let echo=Uuid::new_v4().simple().to_string();
                 let payload=json!({"action":command.action,"params":command.params,"echo":echo});
-                timeout(Duration::from_secs(5),socket.send(Message::Text(payload.to_string().into()))).await.ok()?.ok()?;
+                crate::core::settings::remote_control(5, socket.send(Message::Text(payload.to_string().into())))
+                    .await.ok()?.ok()?;
                 pending=Some((echo,command.answer));
             }
             frame=socket.next()=>{
                 let frame=frame?.ok()?;
                 if matches!(frame,Message::Close(_)){return None}
-                if matches!(frame,Message::Ping(_)){socket.flush().await.ok()?;continue}
+                if matches!(frame,Message::Ping(_)){
+                    crate::core::settings::remote_control(5, socket.flush()).await.ok()?.ok()?;
+                    continue
+                }
                 let Message::Text(text)=frame else{continue};
                 let Ok(event)=serde_json::from_str::<Value>(&text) else{continue};
                 if event.get("post_type").is_some(){

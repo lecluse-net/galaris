@@ -176,10 +176,7 @@ async fn test_saved(
                     _ => None,
                 }
             };
-            let ok = matches!(
-                tokio::time::timeout(std::time::Duration::from_secs(30), probe).await,
-                Ok(Some(true))
-            );
+            let ok = matches!(crate::core::settings::remote_control(30, probe).await, Ok(Some(true)));
             if !ok {
                 status = "error"
             } else if status != "error" {
@@ -250,7 +247,7 @@ async fn test_saved(
                 _ => None,
             }
         };
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), probe)
+        let outcome = crate::core::settings::remote_control(30, probe)
             .await
             .unwrap_or(Some(false));
         let (result, message) = match outcome {

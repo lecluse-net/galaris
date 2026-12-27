@@ -1,5 +1,4 @@
 //! Management operations for the same personal subscription used by inference.
-use std::time::Duration;
 
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
@@ -20,7 +19,6 @@ use crate::{
 };
 
 const AUTH: &str = "https://auth.openai.com";
-const TIMEOUT: Duration = Duration::from_secs(20);
 mod device;
 #[cfg(test)]
 pub(crate) use device::local_issuer;
@@ -83,12 +81,11 @@ async fn get(
         let mut req = client
             .get(endpoint.clone())
             .bearer_auth(token)
-            .header("originator", "codex_cli_rs")
-            .timeout(TIMEOUT);
+            .header("originator", "codex_cli_rs");
         if let Some(account) = account {
             req = req.header("ChatGPT-Account-Id", account);
         }
-        req
+        crate::core::http::control_request(req, 20)
     };
     let mut response = request(session)
         .send()

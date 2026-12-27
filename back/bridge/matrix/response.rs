@@ -208,11 +208,12 @@ pub(crate) async fn reply_to_admitted(
         Claim::NotSafeToRetry => return Err(DeliveryError::Conflict),
     };
     let result = async {
-        let response = account
+        let request = account
             .client
             .put(target)
             .bearer_auth(token)
-            .json(&body)
+            .json(&body);
+        let response = crate::core::http::control_request(request, 20)
             .send()
             .await
             .map_err(|_| DeliveryError::Invalid)?;

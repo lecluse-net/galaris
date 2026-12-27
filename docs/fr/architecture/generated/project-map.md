@@ -11,7 +11,7 @@ tests restent l’autorité sur le comportement.
 
 - 76 modules backend déclarés ;
 - 39 modules frontend déclarés ;
-- 770 arêtes de dépendance backend ;
+- 780 arêtes de dépendance backend ;
 - 239 arêtes de dépendance frontend ;
 - 463 arêtes entre domaines `app`/`bridge` ;
 - 121 paires de domaines directement bidirectionnelles ;
@@ -253,11 +253,12 @@ tests restent l’autorité sur le comportement.
 | `app.connection` | `core.dbadmin` | `back/app/connection/models.rs`, `back/app/connection/singleton_migration.rs` |
 | `app.connection` | `core.decimal_digit` | `back/app/connection/parameters.rs` |
 | `app.connection` | `core.events` | `back/app/connection/administration.rs` |
-| `app.connection` | `core.http` | `back/app/connection/metadata.rs`, `back/app/connection/mod.rs` |
+| `app.connection` | `core.http` | `back/app/connection/mcp_oauth/refresh.rs`, `back/app/connection/metadata.rs`, `back/app/connection/mod.rs`, `back/app/connection/oauth/discovery.rs` |
 | `app.connection` | `core.outbound_https` | `back/app/connection/mcp_oauth/refresh.rs`, `back/app/connection/oauth/discovery.rs` |
 | `app.connection` | `core.params` | `back/app/connection/agent_change.rs`, `back/app/connection/mcp_oauth.rs`, `back/app/connection/messenger_account.rs`, `back/app/connection/mod.rs`, `back/app/connection/parameters.rs`, `back/app/connection/runtime.rs` |
+| `app.connection` | `core.settings` | `back/app/connection/diagnostics.rs`, `back/app/connection/mcp_oauth/refresh.rs` |
 | `app.connection` | `core.store` | `back/app/connection/administration.rs`, `back/app/connection/agent_change.rs`, `back/app/connection/refresh.rs` |
-| `app.connection` | `core.tls` | `back/app/connection/metadata.rs` |
+| `app.connection` | `core.tls` | `back/app/connection/mcp_oauth/refresh.rs`, `back/app/connection/metadata.rs` |
 | `app.connection` | `core.user` | `back/app/connection/runtime/mail.rs` |
 | `app.connection` | `core.websocket` | `back/app/connection/resources.rs` |
 | `app.console` | `app.connection` | `back/app/console/accounts.rs`, `back/app/console/bound.rs`, `back/app/console/provision.rs`, `back/app/console/router.rs`, `back/app/console/transport.rs` |
@@ -614,6 +615,7 @@ tests restent l’autorité sur le comportement.
 | `app.messenger` | `core.events` | `back/app/messenger/native_preferences.rs` |
 | `app.messenger` | `core.http` | `back/app/messenger/archived_accounts.rs`, `back/app/messenger/decisions.rs`, `back/app/messenger/download.rs`, `back/app/messenger/native_history/talk.rs`, `back/app/messenger/requests.rs`, `back/app/messenger/unread.rs` |
 | `app.messenger` | `core.params` | `back/app/messenger/archived_accounts.rs`, `back/app/messenger/catalogue.rs`, `back/app/messenger/external_ingress.rs`, `back/app/messenger/mod.rs`, `back/app/messenger/native_input.rs`, `back/app/messenger/native_input/recovery.rs`, `back/app/messenger/setup_status.rs` |
+| `app.messenger` | `core.settings` | `back/app/messenger/diagnostics.rs`, `back/app/messenger/listeners.rs`, `back/app/messenger/remote.rs` |
 | `app.messenger` | `core.storage` | `back/app/messenger/native_history/delivery/files.rs`, `back/app/messenger/native_input.rs`, `back/app/messenger/native_resources/files.rs` |
 | `app.messenger` | `core.user` | `back/app/messenger/external_ingress/input.rs`, `back/app/messenger/native_history.rs`, `back/app/messenger/native_room_list.rs` |
 | `app.messenger` | `core.websocket` | `back/app/messenger/decisions.rs`, `back/app/messenger/external_ingress.rs`, `back/app/messenger/mod.rs`, `back/app/messenger/native_history/topics.rs`, `back/app/messenger/native_preferences.rs`, `back/app/messenger/native_read_marker.rs`, `back/app/messenger/native_recipients.rs` |
@@ -644,6 +646,7 @@ tests restent l’autorité sur le comportement.
 | `app.plugin` | `core.dbadmin` | `back/app/plugin/models.rs` |
 | `app.plugin` | `core.events` | `back/app/plugin/registry.rs`, `back/app/plugin/router.rs` |
 | `app.plugin` | `core.http` | `back/app/plugin/mod.rs`, `back/app/plugin/router.rs`, `back/app/plugin/samples.rs` |
+| `app.plugin` | `core.settings` | `back/app/plugin/catalogue/mirror.rs` |
 | `app.process` | `app.agent` | `back/app/process/catalogue.rs`, `back/app/process/decisions.rs`, `back/app/process/definition_owner.rs`, `back/app/process/external_admission.rs`, `back/app/process/external_admission/external_resources.rs`, `back/app/process/external_definitions.rs`, `back/app/process/external_dispatch.rs`, `back/app/process/external_dispatch/files.rs`, `back/app/process/external_edits.rs`, `back/app/process/mcp/activity.rs`, `back/app/process/mcp/change.rs`, `back/app/process/mcp/change/analysis.rs`, `back/app/process/mcp/change/controls.rs`, `back/app/process/mcp/change/definitions.rs`, `back/app/process/mcp/change/start.rs`, `back/app/process/native_launch/access.rs`, `back/app/process/operations.rs`, `back/app/process/people.rs`, `back/app/process/rest_activities/dispatch.rs`, `back/app/process/rest_activities/scheduled.rs`, `back/app/process/rest_start.rs`, `back/app/process/run_access.rs`, `back/app/process/run_download.rs`, `back/app/process/run_inputs.rs`, `back/app/process/run_router/list.rs`, `back/app/process/scheduled_admission.rs`, `back/app/process/scheduled_worker.rs`, `back/app/process/scheduled_worker/broker.rs`, `back/app/process/sharing_router/options.rs` |
 | `app.process` | `app.calendar` | `back/app/process/external_dispatch.rs` |
 | `app.process` | `app.conversation` | `back/app/process/mcp/preparation.rs`, `back/app/process/mcp/preparation/persistence.rs` |
@@ -717,13 +720,13 @@ tests restent l’autorité sur le comportement.
 | `app.services` | `core.dbadmin` | `back/app/services/assistant_installation.rs`, `back/app/services/builtin_calendar.rs`, `back/app/services/builtin_console.rs`, `back/app/services/builtin_documentation.rs`, `back/app/services/conversation_policy_migration.rs`, `back/app/services/legacy_service_administration.rs`, `back/app/services/legacy_service_families.rs`, `back/app/services/legacy_service_migration.rs`, `back/app/services/legacy_service_names.rs`, `back/app/services/legacy_work_policies.rs`, `back/app/services/mandatory.rs`, `back/app/services/mod.rs`, `back/app/services/models.rs`, `back/app/services/naming_migration.rs`, `back/app/services/service_catalogue.rs` |
 | `app.services` | `core.editorial` | `back/app/services/team_directory.rs` |
 | `app.services` | `core.events` | `back/app/services/administration.rs`, `back/app/services/administration/deletion.rs`, `back/app/services/administration/exchange.rs` |
-| `app.services` | `core.http` | `back/app/services/desktop_mcp/mod.rs`, `back/app/services/external_mcp/catalogue.rs`, `back/app/services/external_mcp/chat.rs`, `back/app/services/inventory_router/agent_tools.rs`, `back/app/services/mod.rs`, `back/app/services/team_directory/approval/dispatch.rs`, `back/app/services/team_directory/approval/dispatch/audio_message.rs` |
+| `app.services` | `core.http` | `back/app/services/desktop_mcp/mod.rs`, `back/app/services/external_mcp/catalogue.rs`, `back/app/services/external_mcp/chat.rs`, `back/app/services/external_mcp/http/preview.rs`, `back/app/services/inventory_router/agent_tools.rs`, `back/app/services/mod.rs`, `back/app/services/team_directory/approval/dispatch.rs`, `back/app/services/team_directory/approval/dispatch/audio_message.rs` |
 | `app.services` | `core.params` | `back/app/services/authorization_read_router/coexist/decision.rs`, `back/app/services/calendar.rs`, `back/app/services/deferred.rs`, `back/app/services/definition_update.rs`, `back/app/services/delegated_definition.rs`, `back/app/services/desktop_mcp/queue.rs`, `back/app/services/external_mcp.rs`, `back/app/services/global_policy.rs`, `back/app/services/inventory_router/visibility.rs`, `back/app/services/mcp_preview/candidates.rs`, `back/app/services/native_capabilities/search.rs`, `back/app/services/rest.rs`, `back/app/services/runtime_grants.rs`, `back/app/services/service_detail.rs`, `back/app/services/service_reads.rs`, `back/app/services/team_directory/approval/configuration.rs` |
-| `app.services` | `core.settings` | `back/app/services/authorization_views.rs`, `back/app/services/team_directory.rs` |
+| `app.services` | `core.settings` | `back/app/services/authorization_views.rs`, `back/app/services/external_mcp/http.rs`, `back/app/services/external_mcp/http/preview.rs`, `back/app/services/mcp_preview/mod.rs`, `back/app/services/team_directory.rs` |
 | `app.services` | `core.storage` | `back/app/services/administration/deletion.rs`, `back/app/services/native_capabilities.rs`, `back/app/services/service_change.rs`, `back/app/services/team_directory/approval/dispatch/pdf.rs` |
 | `app.services` | `core.store` | `back/app/services/administration.rs`, `back/app/services/delegated_definition.rs`, `back/app/services/desktop_mcp/register.rs`, `back/app/services/global_policy.rs`, `back/app/services/inventory_router/conversation.rs`, `back/app/services/management_read/references.rs`, `back/app/services/team_directory/approval/dispatch.rs` |
 | `app.services` | `core.team` | `back/app/services/team_directory/receipts.rs` |
-| `app.services` | `core.tls` | `back/app/services/mcp_preview/network.rs`, `back/app/services/rest/request.rs` |
+| `app.services` | `core.tls` | `back/app/services/external_mcp/http.rs`, `back/app/services/mcp_preview/network.rs`, `back/app/services/rest/request.rs` |
 | `app.services` | `core.user` | `back/app/services/authorization_views.rs`, `back/app/services/desktop_mcp/socket.rs`, `back/app/services/external_mcp/approval.rs`, `back/app/services/native_capabilities/search.rs`, `back/app/services/team_directory/approval.rs`, `back/app/services/team_directory/approval/answer.rs`, `back/app/services/team_directory/approval/inactive.rs` |
 | `app.services` | `core.websocket` | `back/app/services/authorization_read/notifications.rs`, `back/app/services/desktop_mcp/queue.rs` |
 | `app.share` | `core.dbadmin` | `back/app/share/cache.rs`, `back/app/share/models.rs` |
@@ -846,7 +849,7 @@ tests restent l’autorité sur le comportement.
 | `bridge.mammouth` | `app.llm` | `back/bridge/mammouth/mod.rs` |
 | `bridge.matrix` | `app.messenger` | `back/bridge/matrix/directory.rs`, `back/bridge/matrix/incoming/message.rs`, `back/bridge/matrix/response.rs` |
 | `bridge.matrix` | `app.voice` | `back/bridge/matrix/voice.rs`, `back/bridge/matrix/voice/outgoing.rs` |
-| `bridge.matrix` | `core.http` | `back/bridge/matrix/incoming.rs`, `back/bridge/matrix/voice.rs` |
+| `bridge.matrix` | `core.http` | `back/bridge/matrix/incoming.rs`, `back/bridge/matrix/response.rs`, `back/bridge/matrix/voice.rs` |
 | `bridge.matrix` | `core.params` | `back/bridge/matrix/incoming.rs` |
 | `bridge.matrix` | `core.tls` | `back/bridge/matrix/voice.rs` |
 | `bridge.mistral` | `app.llm` | `back/bridge/mistral/mod.rs` |
@@ -858,7 +861,9 @@ tests restent l’autorité sur le comportement.
 | `bridge.nextcloud` | `app.messenger` | `back/bridge/nextcloud/directory.rs`, `back/bridge/nextcloud/history.rs`, `back/bridge/nextcloud/talk.rs` |
 | `bridge.nextcloud` | `app.signals` | `back/bridge/nextcloud/talk/inbox.rs` |
 | `bridge.nextcloud` | `bridge.file_locator` | `back/bridge/nextcloud/directory.rs`, `back/bridge/nextcloud/webdav.rs`, `back/bridge/nextcloud/webdav/mutation.rs` |
+| `bridge.nextcloud` | `core.http` | `back/bridge/nextcloud/history.rs` |
 | `bridge.nextcloud` | `core.params` | `back/bridge/nextcloud/talk/inbox.rs` |
+| `bridge.nextcloud` | `core.settings` | `back/bridge/nextcloud/talk.rs` |
 | `bridge.nextcloud` | `core.tls` | `back/bridge/nextcloud/webdav.rs` |
 | `bridge.nvidia` | `app.llm` | `back/bridge/nvidia/mod.rs` |
 | `bridge.one_bot` | `app.conversation` | `back/bridge/one_bot/directory/messages.rs` |
@@ -867,10 +872,12 @@ tests restent l’autorité sur le comportement.
 | `bridge.one_bot` | `core.allocation_capacity` | `back/bridge/one_bot/directory/transport.rs` |
 | `bridge.one_bot` | `core.http` | `back/bridge/one_bot/directory.rs` |
 | `bridge.one_bot` | `core.params` | `back/bridge/one_bot/directory.rs` |
+| `bridge.one_bot` | `core.settings` | `back/bridge/one_bot/directory/transport.rs` |
 | `bridge.openai` | `app.image` | `back/bridge/openai/native_image.rs` |
 | `bridge.openai` | `app.llm` | `back/bridge/openai/codex/catalog.rs`, `back/bridge/openai/codex/catalog/device.rs`, `back/bridge/openai/mod.rs` |
 | `bridge.openai` | `app.voice` | `back/bridge/openai/realtime.rs` |
 | `bridge.openai` | `core.allocation_capacity` | `back/bridge/openai/realtime.rs` |
+| `bridge.openai` | `core.http` | `back/bridge/openai/codex/catalog.rs`, `back/bridge/openai/codex/catalog/device.rs`, `back/bridge/openai/codex/oauth.rs` |
 | `bridge.openai` | `core.params` | `back/bridge/openai/codex/oauth.rs` |
 | `bridge.openai` | `core.store` | `back/bridge/openai/codex/catalog/device.rs`, `back/bridge/openai/codex/oauth.rs` |
 | `bridge.openai_messages` | `app.harness` | `back/bridge/openai_messages/mod.rs`, `back/bridge/openai_messages/trace.rs` |
@@ -885,6 +892,7 @@ tests restent l’autorité sur le comportement.
 | `bridge.systemone` | `app.harness` | `back/bridge/systemone/mod.rs` |
 | `bridge.telegram` | `app.connection` | `back/bridge/telegram/live/archive.rs` |
 | `bridge.telegram` | `app.messenger` | `back/bridge/telegram/inbound.rs`, `back/bridge/telegram/live.rs`, `back/bridge/telegram/live/archive.rs`, `back/bridge/telegram/live/response.rs` |
+| `bridge.telegram` | `core.http` | `back/bridge/telegram/polling.rs` |
 | `bridge.telegram` | `core.tls` | `back/bridge/telegram/polling.rs` |
 | `bridge.together` | `app.llm` | `back/bridge/together/mod.rs` |
 | `bridge.whatsapp` | `app.connection` | `back/bridge/whatsapp/archive.rs`, `back/bridge/whatsapp/verification.rs` |
@@ -903,7 +911,9 @@ tests restent l’autorité sur le comportement.
 | `core.editorial` | `core.decimal_digit` | `back/core/editorial/fragment/attributes.rs`, `back/core/editorial/fragment/normalize.rs` |
 | `core.health` | `core.settings` | `back/core/health.rs` |
 | `core.http` | `core.buffers` | `back/core/http/body.rs` |
-| `core.http` | `core.settings` | `back/core/http/rate_limit.rs` |
+| `core.http` | `core.settings` | `back/core/http.rs`, `back/core/http/rate_limit.rs` |
+| `core.outbound_https` | `core.http` | `back/core/outbound_https.rs` |
+| `core.outbound_https` | `core.settings` | `back/core/outbound_https.rs` |
 | `core.outbound_https` | `core.tls` | `back/core/outbound_https.rs` |
 | `core.params` | `core.dbadmin` | `back/core/params/mod.rs`, `back/core/params/models.rs` |
 | `core.params` | `core.events` | `back/core/params/routes.rs` |
@@ -3130,7 +3140,7 @@ Aucune composante cyclique détectée.
 
 ## Configuration
 
-- Settings déclarés : 26.
-- Variables dans `.env.example` : 53.
+- Settings déclarés : 27.
+- Variables dans `.env.example` : 54.
 - Settings sans entrée `.env.example` : `CRITICAL`, `DEBUG`, `ERROR`, `GALARIS_MEMORY_ROOT`, `INFO`, `SUCCESS`, `TRACE`, `WARNING`.
 - Entrées `.env.example` sans champ direct dans `Settings` : `AGENT_MCP_CONVERSATION_MOUNT_CONCURRENCY`, `AGENT_MCP_MOUNT_CONCURRENCY`, `BACK_ALLOWED_HOSTS`, `BROWSER_EXECUTOR_CPUS`, `BROWSER_EXECUTOR_MEMORY_LIMIT`, `BROWSER_RENDER_TIMEOUT_SECONDS`, `CLAUDE_MAX_PROCESSES`, `CONVERSATION_WORKER_CONCURRENCY`, `DB_PROBE_TIMEOUT_SECONDS`, `DEV_DEBUGPY_PORT`, `DEV_HOST_USER_ID`, `PLUGIN_CATALOG_DIRECTORY`, `PLUGIN_CATALOG_REMOTE_PUBLIC_KEY`, `PLUGIN_CATALOG_REMOTE_URL`, `PLUGIN_EXECUTABLE_PUBLISHERS`, `PLUGIN_TRUSTED_PUBLISHERS`, `POSTGRES_MODE`, `PROCESS_PYTHON_RUNNER_TOKEN`, `PROCESS_PYTHON_RUNNER_URL`, `SSH_EXECUTOR_CPUS`, `SSH_EXECUTOR_MEMORY_LIMIT`, `TZ`, `WEBRTC_ICE_URLS`, `WEBRTC_TURN_CPUS`, `WEBRTC_TURN_HOST`, `WEBRTC_TURN_IMAGE`, `WEBRTC_TURN_MAX_PORT`, `WEBRTC_TURN_MEMORY_LIMIT`, `WEBRTC_TURN_MIN_PORT`, `WEBRTC_TURN_MODE`, `WEBRTC_TURN_PORT`, `WEBRTC_TURN_RELAY_IP`, `WEBRTC_TURN_RELAY_IP_RESOLVED`, `WEBRTC_TURN_SHARED_SECRET`, `WEBRTC_TURN_TTL_SECONDS`.

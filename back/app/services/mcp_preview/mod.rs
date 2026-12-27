@@ -17,9 +17,8 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     sync::LazyLock,
-    time::{Duration, Instant},
+    time::Instant,
 };
-use tokio::time::timeout;
 
 pub(super) mod candidates;
 mod network;
@@ -192,7 +191,7 @@ pub(super) async fn run(
         steps: Vec::new(),
         started: Instant::now(),
     };
-    let result = timeout(Duration::from_secs(30), async {
+    let result = async {
         let _slot = SLOTS.acquire().await.map_err(|_| "timeout")?;
         let Some(target) = target else {
             report.step("configuration", "error", "configuration_failed", &[], None);
@@ -207,7 +206,9 @@ pub(super) async fn run(
             &[("transport", transport), ("auth_type", auth)],
             None,
         );
-        let address = network::probe(&target.url, &mut report).await;
+        let address = crate::core::settings::remote_control(
+            30, network::probe(&target.url, &mut report),
+        ).await.unwrap_or(Err("timeout"));
         let started = Instant::now();
         let (attempted, discovery) = match address {
             Ok(address) => (true, target.discover(pool, address).await),
@@ -251,8 +252,7 @@ pub(super) async fn run(
             }
         }
         discovery
-    })
-    .await
-    .unwrap_or(Err("timeout"));
+    }
+    .await;
     report.finish(result)
 }

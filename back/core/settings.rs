@@ -2,6 +2,46 @@ use std::{env, error::Error, fmt, path::PathBuf, time::Duration};
 
 use tracing::Level;
 
+// Isolate synthetic slow-peer tests without changing process-wide settings.
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_CONTROL_TIMEOUT: Option<Duration>;
+}
+
+/// Short remote exchanges only. A setting of zero leaves the exchange to
+/// the caller's cancellation policy. Each protocol keeps its own default.
+pub(crate) fn remote_control_timeout(default: u32) -> Option<Duration> {
+    #[cfg(test)]
+    if let Ok(duration) = TEST_CONTROL_TIMEOUT.try_with(|duration| *duration) {
+        return duration;
+    }
+    let value = env::var("REMOTE_CONTROL_TIMEOUT_SECONDS").ok();
+    control_duration(value.as_deref(), default)
+}
+
+fn control_duration(value: Option<&str>, default: u32) -> Option<Duration> {
+    let seconds = value.and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(default);
+    (seconds != 0).then(|| Duration::from_secs(seconds.into()))
+}
+
+pub(crate) async fn remote_control<T>(
+    default: u32,
+    operation: impl Future<Output = T>,
+) -> Result<T, tokio::time::error::Elapsed> {
+    match remote_control_timeout(default) {
+        Some(duration) => tokio::time::timeout(duration, operation).await,
+        None => Ok(operation.await),
+    }
+}
+
+#[test]
+fn remote_control_preserves_defaults_and_explicit_overrides() {
+    assert_eq!(control_duration(Some(""), 8), Some(Duration::from_secs(8)));
+    assert_eq!(control_duration(None, 30), Some(Duration::from_secs(30)));
+    assert_eq!(control_duration(Some(" 90 "), 8), Some(Duration::from_secs(90)));
+    assert_eq!(control_duration(Some("0"), 8), None);
+}
+
 // Probes must work before the parameter store is available. The HTTP probe
 // has a shorter default because Compose stops waiting after four seconds.
 pub(crate) fn db_probe_seconds(value: Option<&str>, default: u32) -> u32 {

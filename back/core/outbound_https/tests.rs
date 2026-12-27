@@ -96,6 +96,7 @@ async fn request_preserves_authorization_on_its_tls_peer_but_never_follows_redir
         HeaderValue::from_static("not-the-pinned-host.invalid"),
     );
     let status = request(&client, Method::POST, url, headers, Some(vec![15, 42, 17]))
+        .send()
         .await
         .unwrap()
         .status();

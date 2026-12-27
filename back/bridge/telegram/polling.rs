@@ -108,7 +108,6 @@ impl BotApi {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(10))
             .build()
             // reqwest errors may display the credential embedded in the URL.
             .map_err(|_| Error::Transport)?;
@@ -120,7 +119,7 @@ impl BotApi {
     }
 
     pub(crate) async fn get_me<J: Authority>(&self, journal: &J) -> Result<BotIdentity, Error> {
-        let bot: BotIdentity = self.retry(journal, "getMe", json!({}), 10).await?;
+        let bot: BotIdentity = self.retry(journal, "getMe", json!({})).await?;
         journal.check().await?;
         if !bot.verified_bot() || bot.id() != self.expected_bot {
             return Err(Error::Rejected);
@@ -134,7 +133,6 @@ impl BotApi {
                 journal,
                 "deleteWebhook",
                 json!({"drop_pending_updates": false}),
-                10,
             )
             .await?;
         if !cleared {
@@ -158,7 +156,7 @@ impl BotApi {
             // A retry is only safe if Telegram explicitly rejected the last
             // request due to rate limiting. Recheck authority before each try.
             journal.check().await?;
-            match self.call::<SentMessage>("sendMessage", &request, 30).await {
+            match self.call::<SentMessage>("sendMessage", &request).await {
                 Err(Error::RateLimited(delay)) if attempt < 2 => tokio::time::sleep(delay).await,
                 Err(Error::Transport | Error::BadResponse | Error::ReplyTooLarge) => {
                     // The Bot API has no idempotency key and may already have
@@ -196,7 +194,7 @@ impl BotApi {
             request["offset"] = json!(offset);
         }
         let updates: Vec<Update> = self
-            .retry(journal, "getUpdates", request, timeout + 10)
+            .retry(journal, "getUpdates", request)
             .await?;
         if updates.len() > MAX_UPDATES
             || updates
@@ -215,11 +213,10 @@ impl BotApi {
         journal: &J,
         operation: &str,
         request: Value,
-        deadline_seconds: u64,
     ) -> Result<T, Error> {
         for attempt in 0..3 {
             journal.check().await?;
-            match self.call(operation, &request, deadline_seconds).await {
+            match self.call(operation, &request).await {
                 Err(Error::Transport) if attempt < 2 => {
                     tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
                 }
@@ -234,18 +231,19 @@ impl BotApi {
         &self,
         operation: &str,
         request: &Value,
-        deadline_seconds: u64,
     ) -> Result<T, Error> {
         let mut url = self.root.clone();
         url.path_segments_mut()
             .map_err(|_| Error::Configuration)?
             .push(operation);
-        let mut response = self
+        let outbound = self
             .http
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .timeout(Duration::from_secs(deadline_seconds))
-            .body(request.to_string())
+            .body(request.to_string());
+        let default = if operation == "sendMessage" { 30 } else { 10 };
+        let poll = Duration::from_secs(request["timeout"].as_u64().unwrap_or_default());
+        let mut response = crate::core::http::control_request_after(outbound, default, poll)
             .send()
             .await
             .map_err(|_| Error::Transport)?;
@@ -386,7 +384,7 @@ impl BotApi {
             file_size: Option<u64>,
         }
         let media: Media = self
-            .retry(journal, "getFile", json!({"file_id":file_id}), 10)
+            .retry(journal, "getFile", json!({"file_id":file_id}))
             .await
             .ok()?;
         if media.file_size.is_some_and(|size| size > limit) {
@@ -396,7 +394,6 @@ impl BotApi {
         journal.check().await.ok()?;
         self.http
             .get(endpoint)
-            .timeout(Duration::from_secs(120))
             .send()
             .await
             .ok()

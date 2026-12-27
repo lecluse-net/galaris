@@ -1,7 +1,6 @@
 use super::*;
 use crate::app::connection::parameters::{MANAGEMENT_SCOPE, WORK_DELEGATION_SCOPE};
 use futures_util::{StreamExt, stream};
-use std::time::Duration;
 
 const READ: &[&str] = &[
     "PERMISSION_ACCESS",
@@ -109,11 +108,7 @@ fn connection(
 
 type Offers = Vec<(Kind, String, String)>;
 async fn probe(pool: sqlx::PgPool, id: i32, target: Inventory) -> (i32, Inventory, Option<Offers>) {
-    let result = tokio::time::timeout(Duration::from_secs(10), target.list(&pool, true))
-        .await
-        .ok()
-        .flatten()
-        .map(|items| {
+    let result = target.list(&pool, true).await.map(|items| {
             items
                 .into_iter()
                 .filter(|(kind, name, description)| {

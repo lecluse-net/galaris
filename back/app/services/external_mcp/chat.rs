@@ -4,8 +4,6 @@ use crate::core::http::ApiError;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::time::Duration;
-use tokio::time::timeout;
 
 const MIME: &str = "text/html;profile=mcp-app";
 
@@ -156,19 +154,10 @@ pub(crate) async fn prepare(
         headers: account.headers.clone(),
     };
     let capabilities = json!({"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":[MIME]}}});
-    let (mut session, _) = timeout(
-        Duration::from_secs(5),
-        http::Session::connect_with(pool, &target, "tools", capabilities),
-    )
-    .await
-    .ok()
-    .flatten()
-    .ok_or_else(failed)?;
-    let tools = timeout(Duration::from_secs(10), session.pages("tools", false))
+    let (mut session, _) = http::Session::connect_with(pool, &target, "tools", capabilities)
         .await
-        .ok()
-        .flatten()
         .ok_or_else(failed)?;
+    let tools = session.pages("tools", false).await.ok_or_else(failed)?;
     validate(&tools, tool, uri, arguments)?;
     Ok(View {
         account,
@@ -188,14 +177,11 @@ impl View {
             Some(args) => ("tools/call", json!({"name":binding.tool,"arguments":args})),
             None => ("resources/read", json!({"uri":binding.uri})),
         };
-        let response = timeout(
-            Duration::from_secs(10),
-            self.session.exchange(method, Some(10), params),
-        )
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(failed)?;
+        let response = self
+            .session
+            .exchange(method, Some(10), params)
+            .await
+            .ok_or_else(failed)?;
         if binding.read_html {
             document(&response, &binding.uri).ok_or_else(failed)
         } else {

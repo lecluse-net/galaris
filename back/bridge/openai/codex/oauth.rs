@@ -1,6 +1,5 @@
 //! Keep token exchange and account binding here. The LLM domain owns provider locks and storage.
 
-use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{SecondsFormat, Utc};
@@ -20,7 +19,6 @@ pub(super) const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 pub(super) const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const REFRESH_SKEW_SECONDS: f64 = 120.0;
 const MAX_TOKEN_RESPONSE: usize = 64 * 1024;
-const TOKEN_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(crate) struct CodexSession {
     access_token: String,
@@ -411,13 +409,15 @@ async fn refresh_credentials(
         .append_pair("refresh_token", refresh_token)
         .append_pair("client_id", CLIENT_ID)
         .finish();
-    let mut response = client
+    let request = client
         .post(issuer)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .header(header::ACCEPT, "application/json")
         .header(header::USER_AGENT, "galaris/1.0")
-        .timeout(TOKEN_TIMEOUT)
-        .body(body)
+        .body(body);
+    // The provider row is locked until this rotating exchange completes.
+    // A timeout is unavailable, never evidence of a rejected credential.
+    let mut response = crate::core::http::control_request(request, 20)
         .send()
         .await
         .map_err(|_| RefreshFailure::Unavailable)?;

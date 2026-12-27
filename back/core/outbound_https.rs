@@ -99,7 +99,25 @@ pub(crate) async fn send(
     body: Option<Vec<u8>>,
 ) -> Result<Response, Error> {
     let client = pinned_client(&url, None).await?;
-    request(&client, method, url, headers, body).await.map_err(|_| Error::Unavailable)
+    request(&client, method, url, headers, body).send().await.map_err(|_| Error::Unavailable)
+}
+
+/// Bound DNS resolution as well as the reply, without changing negotiated
+/// transfer durations for downloads or the delivery rules for notifications.
+pub(crate) async fn send_control(
+    method: Method,
+    url: Url,
+    headers: HeaderMap,
+    body: Option<Vec<u8>>,
+    default: u32,
+) -> Result<Response, Error> {
+    let client = crate::core::settings::remote_control(default, pinned_client(&url, None))
+        .await
+        .map_err(|_| Error::Unavailable)??;
+    crate::core::http::control_request(request(&client, method, url, headers, body), default)
+        .send()
+        .await
+        .map_err(|_| Error::Unavailable)
 }
 
 /// A delivery with no response after connection is ambiguous. Only failures
@@ -112,20 +130,20 @@ pub(crate) async fn deliver_once(
 ) -> Result<Option<Response>, Error> {
     let client = tokio::time::timeout(connect, pinned_client(&url, Some(connect)))
         .await.map_err(|_| Error::Unavailable)??;
-    match request(&client, Method::POST, url, headers, Some(body)).await {
+    match request(&client, Method::POST, url, headers, Some(body)).send().await {
         Ok(response) => Ok(Some(response)),
         Err(error) if error.is_connect() => Err(Error::Unavailable),
         Err(_) => Ok(None),
     }
 }
 
-async fn request(
+fn request(
     client: &Client,
     method: Method,
     url: Url,
     mut headers: HeaderMap,
     body: Option<Vec<u8>>,
-) -> Result<Response, reqwest::Error> {
+) -> reqwest::RequestBuilder {
     // The pinned URL owns routing. Preserve destination credentials (VAPID),
     // but never send proxy credentials or caller-selected routing/framing.
     for name in [
@@ -142,7 +160,7 @@ async fn request(
     if let Some(body) = body {
         request = request.body(body);
     }
-    request.send().await
+    request
 }
 
 #[cfg(test)]

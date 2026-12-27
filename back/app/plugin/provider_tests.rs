@@ -968,6 +968,21 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
     super::maintenance::refresh(&pool, &withdrawn, async |_, _| None)
         .await
         .unwrap();
+    // A server can deliver its signature and then stall on the index.
+    let stalled = async |url: String, _| {
+        if url.ends_with("/index.sig") {
+            Some(signature.to_vec())
+        } else {
+            std::future::pending().await
+        }
+    };
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        crate::core::settings::TEST_CONTROL_TIMEOUT.scope(
+            Some(Duration::from_millis(50)),
+            super::maintenance::refresh(&pool, &withdrawn, stalled),
+        ),
+    ).await.unwrap().unwrap();
     super::registry::apply_revocations(&pool, &withdrawn)
         .await
         .unwrap();

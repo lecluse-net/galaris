@@ -114,6 +114,31 @@ async fn server(State(fixture): State<Fixture>, request: Request) -> (StatusCode
 }
 
 #[tokio::test]
+async fn telegram_timeout_never_resends_and_allows_the_requested_poll() {
+    use std::time::Duration;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = BotApi::at(&format!("http://{}/", listener.local_addr().unwrap()), TOKEN).unwrap();
+    let (tx, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let router = Router::new().fallback(post(move |request: Request| {
+        tx.send(request.uri().path().rsplit('/').next().unwrap().to_owned()).unwrap();
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            Json(json!({"ok":true,"result":[]}))
+        }
+    }));
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let fixture = Fixture::default();
+    crate::core::settings::TEST_CONTROL_TIMEOUT.scope(Some(Duration::from_millis(250)), async {
+        assert!(matches!(api.send_text(&fixture, -3, "synthetic", None).await, Err(Error::DeliveryUnknown)));
+        assert!(api.updates(&fixture, None, 1).await.unwrap().is_empty());
+    }).await;
+    assert_eq!(calls.try_recv().unwrap(), "sendMessage");
+    assert_eq!(calls.try_recv().unwrap(), "getUpdates");
+    assert!(calls.try_recv().is_err());
+    task.abort();
+}
+
+#[tokio::test]
 async fn telegram_text_send_retries_only_explicit_rate_limit_and_verifies_receipt() {
     let fixture = Fixture::default();
     let (api, server) = api(fixture.clone()).await;

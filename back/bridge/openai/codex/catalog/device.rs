@@ -133,14 +133,14 @@ pub(crate) async fn start(
     let mut tx = state.pool.begin().await?;
     let before = account(&mut tx, id, actor, headers, owner).await?;
     tx.commit().await?;
-    let payload = request_json(
+    let payload = request_json(crate::core::http::control_request(
         client()?
             .post(endpoint(&format!(
                 "{AUTH}/api/accounts/deviceauth/usercode"
             )))
-            .timeout(TIMEOUT)
             .json(&json!({"client_id":CLIENT_ID})),
-    )
+        20,
+    ))
     .await?;
     let user_code = required_text(&payload, "user_code")?;
     let auth_id = required_text(&payload, "device_auth_id")?;
@@ -177,10 +177,10 @@ pub(crate) async fn poll(
     payload.verify(actor.user.id, &before)?;
     tx.commit().await?;
     let client = client()?;
-    let response = client
+    let request = client
         .post(endpoint(&format!("{AUTH}/api/accounts/deviceauth/token")))
-        .timeout(TIMEOUT)
-        .json(&json!({"device_auth_id":payload.device_auth_id,"user_code":payload.user_code}))
+        .json(&json!({"device_auth_id":payload.device_auth_id,"user_code":payload.user_code}));
+    let response = crate::core::http::control_request(request, 20)
         .send()
         .await
         .map_err(|_| upstream("ChatGPT device authorization is unavailable"))?;
@@ -207,13 +207,13 @@ pub(crate) async fn poll(
             required_text(&authorization, "code_verifier")?,
         )
         .finish();
-    let tokens = request_json(
+    let tokens = request_json(crate::core::http::control_request(
         client
             .post(endpoint(TOKEN_URL))
-            .timeout(TIMEOUT)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .body(body),
-    )
+        20,
+    ))
     .await?;
     let access = required_text(&tokens, "access_token")?;
     let now = Utc::now();

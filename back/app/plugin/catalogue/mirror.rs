@@ -5,7 +5,6 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
-    time::Duration,
 };
 
 use chrono::Utc;
@@ -23,8 +22,6 @@ pub(in crate::app::plugin) async fn fetch(url: String, limit: Option<usize>) -> 
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(12))
         .build()
         .ok()?;
     let mut response = client
@@ -66,13 +63,18 @@ pub(in crate::app::plugin) async fn snapshot_with(
     let Some(cache) = policy.catalogue.clone() else {
         return Ok(None);
     };
+    // A silent index server must not prevent the next revocation check.
+    // Keep archive downloads independent and reuse the verified cache on outage.
+    let index_request = async |url, limit| {
+        crate::core::settings::remote_control(12, fetch(url, limit)).await.ok().flatten()
+    };
     let envelope = async {
         let mut signature =
-            fetch(format!("{}/index.sig", cache.origin), Some(SIGNATURE_BYTES)).await?;
+            index_request(format!("{}/index.sig", cache.origin), Some(SIGNATURE_BYTES)).await?;
         if signature.len() != SIGNATURE_BYTES {
             return None;
         }
-        signature.extend(fetch(format!("{}/index.json", cache.origin), None).await?);
+        signature.extend(index_request(format!("{}/index.json", cache.origin), None).await?);
         Some(signature)
     }
     .await;
