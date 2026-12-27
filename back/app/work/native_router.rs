@@ -469,6 +469,31 @@ async fn retry(
             ),
         ));
     }
+    let retry_error = |error| match error {
+        LaunchError::Unsupported => ApiError::new(
+            StatusCode::CONFLICT,
+            localized(
+                &headers,
+                [
+                    "No safe restart point is available for this attempt. Check the last error and tool calls in the work details.",
+                    "Aucun point de reprise sûr pour cette tentative. Consultez la dernière erreur et les appels d’outils dans la fiche du travail.",
+                    "本次尝试没有可安全恢复的节点。请在工作事项详情中查看上次错误和工具调用。",
+                ],
+            ),
+        ),
+        LaunchError::Conflict => ApiError::new(
+            StatusCode::CONFLICT,
+            localized(
+                &headers,
+                [
+                    "The work state or revision has changed. Refresh the work details before retrying.",
+                    "L’état ou la révision du travail a changé. Actualisez la fiche avant de réessayer.",
+                    "工作事项的状态或版本已更改。请刷新详情后再重试。",
+                ],
+            ),
+        ),
+        other => map_error(other, &headers),
+    };
     if !super::native_plan::retry::enqueue(
         &crate::app::llm::store::InferenceStore::new(state.pool.clone()),
         &mut tx,
@@ -477,7 +502,7 @@ async fn retry(
         command.expected_revision,
     )
     .await
-    .map_err(|error| map_error(error, &headers))?
+    .map_err(retry_error)?
         && !native_text::retry_external(
             &mut tx,
             &crate::app::llm::store::InferenceStore::new(state.pool.clone()),
@@ -488,11 +513,11 @@ async fn retry(
             state.encryption.as_deref(),
         )
         .await
-        .map_err(|error| map_error(error, &headers))?
+        .map_err(retry_error)?
     {
         native_text::retry::enqueue(&mut tx, scope, actor.role_id, work_id, command.expected_revision)
             .await
-            .map_err(|error| map_error(error, &headers))?;
+            .map_err(retry_error)?;
     }
     let work = work_projection(&mut tx, scope, work_id, &headers).await?;
     crate::core::websocket::notify(&mut tx, "task.update", None, json!({"id":work_id})).await?;
