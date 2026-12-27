@@ -1,8 +1,7 @@
 use std::{
-    collections::HashMap,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use axum::{
@@ -25,36 +24,18 @@ use super::{
     password,
     sessions::{self, SessionUser},
 };
-use crate::core::http::{ApiError, AppState, localized};
+use crate::core::http::{ApiError, AppState, localized, rate_limit::Endpoint};
 
 const DUMMY_HASH: &str = "$2b$12$LQv3c1yqBWVHxkd0LHAkCOYz6Ttx1YQqmfvViPAhY4kO4oN0tqUPS";
-const RATE_WINDOW: Duration = Duration::from_secs(60);
-const RATE_REQUESTS: u8 = 10;
-const MAX_RATE_BUCKETS: usize = 16_384;
+const RATE_REQUESTS: u64 = 10;
 
 #[derive(Clone, Default)]
-pub(super) struct LoginLimit(Arc<Mutex<HashMap<IpAddr, (Instant, u8)>>>);
+pub(super) struct LoginLimit(Arc<Mutex<Endpoint>>);
 
 impl LoginLimit {
     fn admit(&self, ip: IpAddr, now: Instant) -> Result<Option<u64>, ApiError> {
         let mut entries = self.0.lock().map_err(|_| ApiError::internal())?;
-        if entries.len() >= MAX_RATE_BUCKETS && !entries.contains_key(&ip) {
-            entries.retain(|_, (first, _)| now.duration_since(*first) < RATE_WINDOW);
-            if entries.len() >= MAX_RATE_BUCKETS {
-                return Ok(Some(60));
-            }
-        }
-        let (first, count) = entries.entry(ip).or_insert((now, 0));
-        let elapsed = now.duration_since(*first);
-        if elapsed >= RATE_WINDOW {
-            *first = now;
-            *count = 0;
-        }
-        if *count >= RATE_REQUESTS {
-            return Ok(Some((RATE_WINDOW - elapsed).as_secs().max(1)));
-        }
-        *count += 1;
-        Ok(None)
+        Ok(entries.admit(ip, now, RATE_REQUESTS))
     }
 
     pub(super) fn check(
@@ -119,6 +100,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/auth/login-json", post(login_json))
         .route("/api/auth/login", post(login_form))
+        // Both extractors buffer unauthenticated input before checking credentials.
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(Extension(LoginLimit::default()))
 }
@@ -388,6 +370,36 @@ async fn login(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn oversized_login_payloads_are_rejected_before_credentials_are_checked() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://test:test@127.0.0.1/synthetic").unwrap();
+        pool.close().await;
+        let state = AppState {
+            pool, encryption: None, secure_cookies: false,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = routes().with_state(state).into_make_service_with_connect_info::<SocketAddr>();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let password = "x".repeat(16 * 1024);
+        for (route, content_type, body) in [
+            ("login-json", "application/json",
+                json!({"email":"example@example.org","password":password}).to_string()),
+            ("login", "application/x-www-form-urlencoded",
+                format!("username=example%40example.org&password={password}")),
+        ] {
+            let result = client.post(format!("http://{address}/api/auth/{route}"))
+                .header(header::CONTENT_TYPE, content_type)
+                .body(body).send().await.unwrap();
+            assert_eq!(result.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(result.text().await.unwrap().contains("Invalid login credentials format"));
+        }
+        server.abort();
+    }
+
     #[test]
     fn limits_bursts_without_persistently_locking_other_clients() {
         let limit = LoginLimit::default();
@@ -403,7 +415,12 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(limit.admit(ip, now + RATE_WINDOW).unwrap().is_none());
+        assert!(
+            limit
+                .admit(ip, now + crate::core::http::rate_limit::WINDOW)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             (
                 retry_seconds(4),

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -20,11 +20,8 @@ use tokio_util::sync::CancellationToken;
 use crate::core::{http::ApiError, params, settings::Settings};
 
 const PARAMETER: &str = "HTTP_RATE_LIMIT_PER_MINUTE";
-const WINDOW: Duration = Duration::from_secs(60);
-const MAX_IPS_PER_ROUTE: usize = 16_384;
-const MIN_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
+pub(crate) const WINDOW: Duration = Duration::from_secs(60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
-const REFRESH_TIMEOUT: Duration = Duration::from_secs(3);
 const FORWARDED_FOR: &str = "x-forwarded-for";
 
 #[derive(Clone)]
@@ -32,14 +29,15 @@ pub(crate) struct RateLimit(Arc<Mutex<Ledger>>, Arc<[String]>);
 
 struct Ledger {
     quota: u64,
-    maximum_ips: usize,
     endpoints: HashMap<String, Endpoint>,
 }
 
 #[derive(Default)]
-struct Endpoint {
+pub(crate) struct Endpoint {
     clients: HashMap<IpAddr, Bucket>,
-    last_sweep: Option<Instant>,
+    // Only keep counters for the active window. A busy client must not
+    // evict another client's counter or prevent a new address from entering.
+    expiry: VecDeque<(Instant, IpAddr)>,
 }
 
 struct Bucket {
@@ -48,11 +46,10 @@ struct Bucket {
 }
 
 impl RateLimit {
-    fn new(quota: u64, maximum_ips: usize) -> Self {
+    fn new(quota: u64) -> Self {
         Self(
             Arc::new(Mutex::new(Ledger {
                 quota,
-                maximum_ips,
                 endpoints: HashMap::new(),
             })),
             Arc::from(["*".to_owned()]),
@@ -61,12 +58,16 @@ impl RateLimit {
 
     pub(crate) async fn load(pool: &PgPool, settings: &Settings) -> Result<Self, Box<dyn std::error::Error>> {
         let quota = read_quota(pool).await?;
-        let mut limiter = Self::new(quota, MAX_IPS_PER_ROUTE);
+        let mut limiter = Self::new(quota);
         limiter.1 = allowed_hosts(settings).into();
         Ok(limiter)
     }
 
     pub(crate) async fn refresh(self, pool: PgPool, shutdown: CancellationToken) {
+        let seconds = crate::core::settings::db_probe_seconds(
+            std::env::var("DB_PROBE_TIMEOUT_SECONDS").ok().as_deref(),
+            3,
+        );
         let mut ticks = time::interval_at(time::Instant::now() + REFRESH_INTERVAL, REFRESH_INTERVAL);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -76,7 +77,7 @@ impl RateLimit {
             }
             let result = tokio::select! {
                 _ = shutdown.cancelled() => return,
-                result = time::timeout(REFRESH_TIMEOUT, read_quota(&pool)) => result,
+                result = crate::core::settings::db_probe(seconds, read_quota(&pool)) => result,
             };
             match result {
                 Ok(Ok(quota)) => {
@@ -119,13 +120,12 @@ impl RateLimit {
     fn admit(&self, endpoint: &str, ip: IpAddr, now: Instant) -> Result<Option<(u64, u64)>, ApiError> {
         let mut ledger = self.0.lock().map_err(|_| ApiError::internal())?;
         let quota = ledger.quota;
-        let maximum_ips = ledger.maximum_ips;
         let clients = match ledger.endpoints.get_mut(endpoint) {
             Some(clients) => clients,
             None => ledger.endpoints.entry(endpoint.to_owned()).or_default(),
         };
         Ok(clients
-            .admit(ip, now, quota, maximum_ips)
+            .admit(ip, now, quota)
             .map(|retry| (quota, retry)))
     }
 
@@ -167,32 +167,23 @@ impl RateLimit {
 }
 
 impl Endpoint {
-    fn admit(&mut self, ip: IpAddr, now: Instant, quota: u64, maximum_ips: usize) -> Option<u64> {
-        if self.clients.len() >= maximum_ips && !self.clients.contains_key(&ip) {
-            // An address flood must not allocate indefinitely or force a full
-            // sweep of the endpoint's counters on every rejected request.
-            if self
-                .last_sweep
-                .is_none_or(|last| now.saturating_duration_since(last) >= MIN_SWEEP_INTERVAL)
-            {
-                self.clients
-                    .retain(|_, entry| now.saturating_duration_since(entry.since) < WINDOW);
-                self.last_sweep = Some(now);
+    pub(crate) fn admit(&mut self, ip: IpAddr, now: Instant, quota: u64) -> Option<u64> {
+        let now = self.expiry.back().map_or(now, |(last, _)| now.max(*last));
+        while let Some(&(since, client)) = self.expiry.front() {
+            if now.saturating_duration_since(since) < WINDOW {
+                break;
             }
-            if self.clients.len() >= maximum_ips {
-                return Some(WINDOW.as_secs());
-            }
+            self.expiry.pop_front();
+            self.clients.remove(&client);
         }
-
-        let counter = self.clients.entry(ip).or_insert(Bucket {
-            since: now,
-            requests: 0,
+        let counter = self.clients.entry(ip).or_insert_with(|| {
+            self.expiry.push_back((now, ip));
+            Bucket {
+                since: now,
+                requests: 0,
+            }
         });
         let elapsed = now.saturating_duration_since(counter.since);
-        if elapsed >= WINDOW {
-            counter.since = now;
-            counter.requests = 0;
-        }
         if counter.requests >= quota {
             let remaining = WINDOW.saturating_sub(elapsed);
             return Some((remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0)).max(1));
