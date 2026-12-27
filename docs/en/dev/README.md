@@ -144,7 +144,8 @@ item. Some older workflows still need qualification.
 The `galaris-backend` binary prepares volumes, checks internal secrets and
 provides Console editor maintenance. `make save` and `make restore` run its
 `backup` command with the PostgreSQL clients from the installed Rust image.
-Keep that image and the `ssh-executor` container sharing its `/data` root.
+Keep that image and the container sharing the `/data` root
+(`ssh-executor` by default, `code-executor` if `SSH_EXECUTOR_ENABLED=false`).
 
 For qualified bundles, retain the complete `RELEASE_DIR` at its original path
 and the qualified images. The Rust CLI `galaris-backend release` in

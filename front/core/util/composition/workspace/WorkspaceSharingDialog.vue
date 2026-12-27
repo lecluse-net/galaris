@@ -14,7 +14,7 @@
 import { useI18n } from 'vue-i18n'
 import { DialogHeader } from '@/core/util'
 import { ResourceSharingPanel, type SharingUpdate } from '@/app/share'
-import { workspaceSharing, type ResourceKind } from '@/workspaceSharing'
+import { workspaceSharing, type ResourceKind } from './workspaceSharing'
 
 const props = defineProps<{ connectionId: number; kind: ResourceKind; name: string; locator: string }>()
 const open = defineModel<boolean>({ required: true })

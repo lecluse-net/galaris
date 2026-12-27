@@ -186,7 +186,7 @@ records the sequencing defect and the chosen contract.
 
 ## Repeatable restore rehearsal
 
-`make tests-restore` uses `compose.restore.yaml`, a disposable PostgreSQL instance and
+`make tests-restore` uses `tooling/compose/restore.yaml`, a disposable PostgreSQL instance and
 a separate data directory. Two users exercise the Rust API. The test archives the
 custom dump, files and master key, checks SHA-256 digests, restores into another
 database and drops the original test database. It checks rejection of a wrong key,
@@ -206,9 +206,7 @@ authorized attachment download afterwards.
 
 `UPGRADE_FROM=reference make tests-upgrade` and `UPGRADE_SOURCE=path make tests-upgrade`
 build the previous Rust backend with its own Dockerfile and locked dependencies.
-For the two Python baselines, use `UPGRADE_FROM=0.3.1` or `UPGRADE_FROM=9d41762d`
-with `make tests-upgrade`. Full functional CI retains both revisions. GitHub
-also tests the latest compatible Rust release among the parent’s ancestors, falling back to the parent.
+GitHub tests the latest compatible Rust release among the parent’s ancestors, falling back to the parent.
 GitLab tests its parent. The historical server seeds data and verifies rollback.
 An immutable image supplied with `UPGRADE_PREVIOUS_RUST_IMAGE`
 is reused unchanged. `make tests-release-check` protects that separation, stopping on

@@ -16,31 +16,30 @@ refuse_start() {
 # Query the base model for retired containers as well. A failed query must
 # never be treated as evidence that the project is new.
 "${compose[@]}" config --services >/dev/null || exit 1
-declare -A labels=()
+declare -A installed=()
 for service in back frontend backend; do
     container=$("${compose[@]}" ps --all --quiet "$service") || exit 1
     [[ -n "$container" ]] || continue
     [[ "$container" != *$'\n'* ]] || refuse_start "Multiple installed containers for $service"
-    metadata=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{index .Config.Labels "io.galaris.deployment"}}' "$container") || exit 1
-    IFS='|' read -r origin oneoff label <<< "$metadata"
+    metadata=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.oneoff"}}' "$container") || exit 1
+    IFS='|' read -r origin oneoff <<< "$metadata"
     [[ "$origin" -ef "$(pwd -P)" && "${oneoff,,}" == false ]] || refuse_start "Unverified installation for $service"
-    labels[$service]=$label
+    installed[$service]=$container
 done
-if (( ${#labels[@]} == 0 )); then
+if (( ${#installed[@]} == 0 )); then
     refuse_start "No installed application containers. Run make update to initialize a new site"
 fi
-if [[ "${labels[back]:-}" != rust-only-v1 || "${labels[frontend]:-}" != rust-only-v1 ||
-      -n "${labels[backend]+present}" ]]; then
+if [[ -z "${installed[back]:-}" || -z "${installed[frontend]:-}" || -n "${installed[backend]:-}" ]]; then
     refuse_start 'Incomplete, mixed or unsupported application deployment'
 fi
 [[ -s "$standalone_storage_file" && ! -L "$standalone_storage_file" ]] || refuse_start 'Missing standalone storage configuration'
 compose+=(-f "$standalone_storage_file")
 proxy=frontend
 if [[ -d artifacts/online ]]; then
-    compose+=(-f compose.online.yaml -f artifacts/online/compose.json)
-    if [[ "${APP_ENV-prod}" != dev ]]; then proxy=edge; fi
+    compose+=(--profile online -f tooling/compose/ports.yaml -f artifacts/online/compose.json)
+    proxy=edge
 fi
-compose+=(-f compose.rust-only.yaml)
+
 services=$("${compose[@]}" config --services) || exit 1
 if grep -Fxq backend <<< "$services" || ! grep -Fxq back <<< "$services" || ! grep -Fxq frontend <<< "$services"; then
     refuse_start 'Invalid standalone service configuration'
@@ -50,16 +49,9 @@ while IFS= read -r service; do
     found=false
     while IFS= read -r container; do
         [[ -n "$container" ]] || continue
-        # Inspect specific labels and state without reading the container environment.
-        state=$(docker inspect --format '{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{index .Config.Labels "io.galaris.deployment"}}' "$container") || exit 1
-        IFS='|' read -r status exit_code oom health oneoff deployment <<< "$state"
+        oneoff=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.oneoff"}}' "$container") || exit 1
         [[ "${oneoff,,}" != true ]] || continue
         found=true
-        case "$service" in
-            backend|back|frontend)
-                [[ "$deployment" == rust-only-v1 ]] || refuse_start "$service does not match the installed deployment"
-                ;;
-        esac
         if [[ "$service" == back ]]; then
             storage=$(docker inspect --format '{{range .Mounts}}{{if .RW}}{{println .Destination}}{{else}}{{println "ro:" .Destination}}{{end}}{{end}}' "$container") || exit 1
             if ! grep -Fxq /data/chat <<< "$storage" || ! grep -Fxq /data/files <<< "$storage" || ! grep -Fxq /data/memory <<< "$storage" ||
@@ -69,21 +61,6 @@ while IFS= read -r service; do
                 refuse_start "The Rust backend is missing its required storage mounts"
             fi
         fi
-        [[ "$oom" != true ]] || refuse_start "$service was killed by an out-of-memory condition"
-        case "$status" in
-            running)
-                [[ "$health" != unhealthy ]] || refuse_start "$service is unhealthy"
-                ;;
-            exited)
-                # Docker stop can leave a signal exit code. Old health results
-                # do not describe a stopped container. Initializers exit with 0.
-                case "$exit_code" in
-                    0|137|143) ;;
-                    *) refuse_start "$service exited with an error" ;;
-                esac
-                ;;
-            *) refuse_start "$service is not reusable ($status)" ;;
-        esac
     done <<< "$containers"
     [[ "$found" == true ]] || refuse_start "$service has no existing container"
 done <<< "$services"

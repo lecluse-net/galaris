@@ -3,7 +3,7 @@ services:
   postgres:
     extends: {file: back/tests/compose/base.yaml, service: postgres}
   backend:
-    extends: {file: compose.test-dbadmin.yaml, service: dbadmin}
+    extends: {file: tooling/compose/dbadmin.yaml, service: dbadmin}
     build:
       args:
         SERVER_PROFILE: ${RUST_TEST_PROFILE:-release}

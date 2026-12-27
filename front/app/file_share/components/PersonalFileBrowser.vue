@@ -73,9 +73,9 @@ import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { DialogHeader, FolderIcon, ListPagination, formatFileSize, saveBlobAsResource, showConfirmationDialog } from '@/core/util'
-import WorkspaceSharingDialog from '@/WorkspaceSharingDialog.vue'
-import type { WorkspaceAccount } from '@/workspaceAccounts'
-import type { ResourceKind } from '@/workspaceSharing'
+import WorkspaceSharingDialog from '@/core/util/composition/workspace/WorkspaceSharingDialog.vue'
+import type { WorkspaceAccount } from '@/core/util/composition/workspace/workspaceAccounts'
+import type { ResourceKind } from '@/core/util/composition/workspace/workspaceSharing'
 import { canWriteFile, folderAccess, personalFiles, type PersonalEntry } from '../services/personalFiles'
 
 const props = defineProps<{ account: WorkspaceAccount; path: string }>()

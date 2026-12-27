@@ -74,7 +74,7 @@ Ces commandes sont des points de départ ciblés. Étendre les scénarios exista
 |---|---|
 | Pilote complet côté serveur | [Parcours de partage et de reprise](../../back/tests/events.mjs) via `make tests ARGS=--events` |
 | Administration et maintenance | [Chromium](../../back/tests/events-browser.mjs), [mise à niveau et restauration](../../back/tests/events-maintenance.sh) via `make tests ARGS=--events-admin` |
-| Propriétaires des effets | [Scénarios PostgreSQL par domaine](../../bin/test-back-rust.sh) via `make tests ARGS=--events-consumers` |
+| Propriétaires des effets | [Scénarios PostgreSQL par domaine](../../bin/test-back.sh) via `make tests ARGS=--events-consumers` |
 | Commandes et admissions | [Parcours HTTP](../../back/tests/events-commands.mjs) via `make tests ARGS=--events-commands` |
 | Émissions après validation | [Comptages par scénario Rust](../../back/tests/events-producers.sh) via `make tests ARGS=--events-producers` |
 | Expiration des baux, objectifs et inventaires distants | [Parcours Dream](../../back/tests/events.sh) via `make tests ARGS=--events-files` |

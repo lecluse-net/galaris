@@ -121,9 +121,9 @@ pub(crate) fn checked_mount<'a>(
     Ok((kind, source, sub))
 }
 
-fn storage(base: &Value, reference: &Value, rust: &Value, ssh: &Value) -> Check<(String, String)> {
+fn storage(base: &Value, reference: &Value, rust: &Value, witness: &Value) -> Check<(String, String)> {
     let volumes = &reference["volumes"];
-    let (kind, source, sub) = checked_mount(base, reference, ssh, "/data")?;
+    let (kind, source, sub) = checked_mount(base, reference, witness, "/data")?;
     let mut separate_files = false;
     for volume in volumes.as_array().ok_or("Missing configured mounts")? {
         match text(&volume["target"])? {
@@ -172,7 +172,7 @@ fn storage(base: &Value, reference: &Value, rust: &Value, ssh: &Value) -> Check<
         }
     }
     let mut spec = format!("type={kind},source={source},target=/data");
-    let path = text(&one(&ssh["Mounts"], "Destination", "/data")?["Source"])?;
+    let path = text(&one(&witness["Mounts"], "Destination", "/data")?["Source"])?;
     if !path.strip_prefix('/').is_some_and(safe) {
         return Err("Invalid installed root path");
     }
@@ -225,7 +225,7 @@ fn installation(input: &Value, directory: &str, project: &str) -> Check<[String;
     else {
         return Err("Incomplete installation");
     };
-    let [rust, ssh] = inspected.as_array().ok_or("Missing containers")?.as_slice() else {
+    let [rust, witness] = inspected.as_array().ok_or("Missing containers")?.as_slice() else {
         return Err("Unexpected installed containers");
     };
     if base["name"] != project
@@ -236,15 +236,18 @@ fn installation(input: &Value, directory: &str, project: &str) -> Check<[String;
     }
     let labels = &rust["Config"]["Labels"];
     let files = text(&labels["com.docker.compose.project.config_files"])?;
-    if labels["io.galaris.deployment"] != "rust-only-v1"
-        || files.rsplit(',').next() != Some(format!("{directory}/compose.rust-only.yaml").as_str())
-    {
+    if files.split(',').next() != Some(format!("{directory}/compose.yaml").as_str()) {
         return Err("Unexpected deployment");
     }
     let release = files
         .split(',')
         .any(|f| f.ends_with("/compose.release.yaml"));
-    for (installed, service) in [(rust, "back"), (ssh, "ssh-executor")] {
+    let executor = if live["services"]["back"]["environment"]["SSH_EXECUTOR_ENABLED"] == "false" {
+        "code-executor"
+    } else {
+        "ssh-executor"
+    };
+    for (installed, service) in [(rust, "back"), (witness, executor)] {
         let labels = &installed["Config"]["Labels"];
         if labels["com.docker.compose.project"] != project
             || labels["com.docker.compose.service"] != service
@@ -273,7 +276,7 @@ fn installation(input: &Value, directory: &str, project: &str) -> Check<[String;
         }
         _ => return Err("Unexpected network identifier"),
     };
-    let (spec, path) = storage(base, reference, rust, ssh)?;
+    let (spec, path) = storage(base, reference, rust, witness)?;
     Ok([network.to_owned(), spec, path, id.to_owned()])
 }
 
@@ -295,7 +298,7 @@ mod tests {
             json!({
                 "com.docker.compose.project":"garden","com.docker.compose.service":service,
                 "com.docker.compose.project.working_dir":"/garden","com.docker.compose.oneoff":"False",
-                "io.galaris.deployment":"rust-only-v1","com.docker.compose.project.config_files":"/garden/compose.yaml,/garden/compose.rust-only.yaml"
+                "com.docker.compose.project.config_files":"/garden/compose.yaml"
             })
         };
         let mut rust = json!({"Config":{"Labels":labels("back"),"Env":env},"Mounts":[],"HostConfig":{"Mounts":[]},
@@ -346,6 +349,13 @@ mod tests {
             *changed.pointer_mut(key).unwrap() = json!("changed");
             assert!(check(&changed).is_err(), "{key}");
         }
+        let mut external = data.clone();
+        external[1]["services"]["back"]["environment"]["SSH_EXECUTOR_ENABLED"] = json!("false");
+        assert!(check(&external).is_err());
+        external[2][1]["Config"]["Labels"] = labels("code-executor");
+        assert_eq!(check(&external).unwrap(), check(&data).unwrap());
+        external[2][1]["Mounts"][0]["Name"] = json!("unrelated");
+        assert!(check(&external).is_err());
         let mut split = data;
         split[2][0]["Mounts"].as_array_mut().unwrap().push(json!({
             "Type":"volume", "Name":"other", "RW":true, "Destination":"/data/runs/subtree"

@@ -24,53 +24,50 @@ export APP_NAME
 APP_HOST ?= http://localhost:8484
 WEBRTC_TURN_MODE ?= embedded
 POSTGRES_MODE ?= embedded
+SSH_EXECUTOR_ENABLED ?= true
+export SSH_EXECUTOR_ENABLED
 override GALARIS_BUILD_VERSION := $(shell git describe --tags --exact-match --exclude 'desktop-*' 2>/dev/null || git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || printf unknown)
 export GALARIS_BUILD_VERSION
 override GALARIS_BUILD_REVISION := $(shell git rev-parse HEAD 2>/dev/null || printf unknown)
 export GALARIS_BUILD_REVISION
 
-# Base compose command configuration
-# Resolve storage overrides offline. The runtime overlay removes the volume descriptor.
-COMPOSE_TOOLING := $(if $(wildcard compose.tools.yaml),-f compose.tools.yaml)
-COMPOSE_FILES := -f compose.yaml $(COMPOSE_TOOLING)
-COMPOSE_STOP_FILES := -f compose.yaml $(COMPOSE_TOOLING) -f compose.turn.yaml
-
+# One application stack. Keep the installation's ports, volumes and networks.
+COMPOSE_FILES := -f compose.yaml -f tooling/compose/storage.yaml
 ifeq ($(POSTGRES_MODE),embedded)
-	COMPOSE_FILES += -f compose.postgres.yaml
-	COMPOSE_STOP_FILES += -f compose.postgres.yaml
+    COMPOSE_FILES += -f compose.postgres.yaml
 else ifneq ($(POSTGRES_MODE),external)
-	$(error POSTGRES_MODE must be 'embedded' or 'external')
+    $(error POSTGRES_MODE must be 'embedded' or 'external')
 endif
-
 ifeq ($(WEBRTC_TURN_MODE),embedded)
-	COMPOSE_FILES += -f compose.turn.yaml
+    COMPOSE_FILES += -f compose.turn.yaml
 endif
 
-# Prefer the current override name, but keep existing installations operational
-# until `make install` migrates their legacy file.
-ifneq ($(wildcard compose.override.yaml),)
-	COMPOSE_FILES += -f compose.override.yaml
-	COMPOSE_STOP_FILES += -f compose.override.yaml
-else ifneq ($(wildcard docker-compose.override.yaml),)
-	COMPOSE_FILES += -f docker-compose.override.yaml
-	COMPOSE_STOP_FILES += -f docker-compose.override.yaml
+OPERATOR_FILE := $(firstword $(wildcard compose.override.yaml docker-compose.override.yaml))
+ifneq ($(SSH_EXECUTOR_ENABLED),false)
+    COMPOSE_FILES += -f compose.ssh.yaml --profile ssh
+else ifneq ($(strip $(RELEASE_DIR)),)
+    # A release pins every image. Keep the SSH image behind the inactive profile.
+    COMPOSE_FILES += -f compose.ssh.yaml
+else ifneq ($(OPERATOR_FILE),)
+    # Older overrides declare an SSH mount. Keep the service inactive.
+    ifneq ($(shell grep -lE '^[[:space:]]+ssh-executor:' $(OPERATOR_FILE)),)
+        COMPOSE_FILES += -f compose.ssh.yaml
+    endif
 endif
-
-# Development-specific mounts and commands must win over installation defaults.
+ifneq ($(OPERATOR_FILE),)
+    COMPOSE_FILES += -f $(OPERATOR_FILE)
+endif
 ifeq ($(APP_ENV),dev)
-GALARIS_DEV_SOURCE_GID ?= $(shell id -g)
-export GALARIS_DEV_SOURCE_GID
-	COMPOSE_FILES += -f compose.dev.yaml
-	COMPOSE_STOP_FILES += -f compose.dev.yaml
+    export GALARIS_DEV_SOURCE_GID ?= $(shell id -g)
+    COMPOSE_FILES += -f compose.dev.yaml
 endif
+COMPOSE_STOP_FILES := $(COMPOSE_FILES) $(if $(filter embedded,$(WEBRTC_TURN_MODE)),,-f compose.turn.yaml)
 COMPOSE_RUNTIME := $(COMPOSE_FILES)
 INGRESS := frontend
 ifneq ($(wildcard artifacts/online/compose.json),)
-	COMPOSE_RUNTIME += -f compose.online.yaml -f artifacts/online/compose.json
-	COMPOSE_STOP_FILES += -f compose.online.yaml -f artifacts/online/compose.json
-ifneq ($(APP_ENV),dev)
+	COMPOSE_RUNTIME += --profile online -f tooling/compose/ports.yaml -f artifacts/online/compose.json
+	COMPOSE_STOP_FILES += --profile online -f tooling/compose/ports.yaml -f artifacts/online/compose.json
 	INGRESS := edge
-endif
 endif
 # Pass the filter as one positional argument, even when it starts with a dash.
 export GALARIS_COMPOSE_SERVICE := $(patsubst backend,back,$(strip $(SERVICE)))
@@ -78,7 +75,7 @@ COMPOSE_SERVICE = $(if $(GALARIS_COMPOSE_SERVICE),-- "$$GALARIS_COMPOSE_SERVICE"
 
 # Remove only disabled optional services, without loading their Compose files or
 # deleting their volumes. Other project containers remain untouched.
-UNUSED_SERVICES := $(if $(filter external,$(POSTGRES_MODE)),postgres) $(if $(filter embedded,$(WEBRTC_TURN_MODE)),,turn)
+UNUSED_SERVICES := $(if $(filter external,$(POSTGRES_MODE)),postgres) $(if $(filter embedded,$(WEBRTC_TURN_MODE)),,turn) $(if $(filter false,$(SSH_EXECUTOR_ENABLED)),ssh-executor)
 export GALARIS_UNUSED_SERVICES = $(strip $(UNUSED_SERVICES))
 define STOP_UNUSED_SERVICES
 	@for service in $(UNUSED_SERVICES); do \
@@ -127,9 +124,8 @@ ifneq ($(strip $(VERSION)$(RELEASE_DIR)),)
 else
 	@bash bin/update-source.sh --list
 endif
-else
+else ifneq ($(strip $(RELEASE_DIR)),)
 	@test -f .env || { echo "Run make install, configure .env, then run make update."; exit 2; }
-ifneq ($(strip $(RELEASE_DIR)),)
 	@test -z "$${VERSION:-}" || { echo "VERSION and RELEASE_DIR cannot be combined."; exit 2; }
 ifeq ($(APP_ENV),dev)
 	@echo "RELEASE_DIR is reserved for prod-like environments."; exit 2
@@ -137,8 +133,7 @@ else
 	@bash bin/update-release.sh "$$RELEASE_DIR" $(COMPOSE_FILES)
 endif
 else
-	@$(MAKE) _update-backend
-endif
+update: _update-backend
 endif
 .PHONY: update
 
@@ -147,13 +142,13 @@ VERSIONS:
 .PHONY: VERSIONS
 
 _update-backend:
-	@test -f .env || { echo "Configure and start an installation first."; exit 2; }
+	@test -f .env || { echo "Run make install, configure .env, then run make update."; exit 2; }
 	@test -z "$${RELEASE_DIR:-}" || { echo "A qualified release requires make update RELEASE_DIR=..."; exit 2; }
 ifneq ($(if $(filter 0,$(GIT_UPDATE)),,$(strip $(VERSION))),)
-	@bash bin/update-source.sh --rust-only $(COMPOSE_FILES)
+	@bash bin/update-source.sh $(COMPOSE_FILES)
 	@$(MAKE) _update-backend GIT_UPDATE=0
 else
-	@bash bin/start-rust-only.sh $(COMPOSE_FILES)
+	@bash bin/update.sh $(COMPOSE_FILES)
 	@echo "Open $(APP_HOST) in your browser."
 endif
 .PHONY: _update-backend

@@ -1,6 +1,6 @@
 import { build } from 'esbuild'
 import type { Plugin } from 'vite'
-import { threeAddons } from './threeAddons'
+import { threeAddons } from '../../threeAddons'
 
 /** Bundle pinned, local libraries into the opaque runtime; documents need no CDN. */
 export function documentRuntimeLibraries(): Plugin {

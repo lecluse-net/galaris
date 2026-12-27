@@ -13,9 +13,9 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AttachmentUpload } from '@/core/util'
-import { attachmentFile, type AttachmentFile, attachmentUri, pendingResource, resolveAttachment, type AttachmentEntry } from '@/attachmentUri'
+import { attachmentFile, type AttachmentFile, attachmentUri, pendingResource, resolveAttachment, type AttachmentEntry } from './attachmentUri'
 import type { PendingResource } from '@/app/file_share/interface'
-import ResourcePicker from '@/resourcePicker.vue'
+import ResourcePicker from './resourcePicker.vue'
 
 const { small, disabled, canBrowse, choose, agentId = null, chooseFiles, failure, fileOnly } = defineProps<{
   agentId?: number | null

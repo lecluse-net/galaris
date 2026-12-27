@@ -18,7 +18,7 @@ import { onReadSessionChanged, onSessionReadInvalidation } from '@/core/util/fac
 import { useAgentStore } from '../stores/agentStore'
 import { agentService } from '../services/agentService'
 import { agentDialogueService } from '../services/agentDialogueService'
-import { canRecheckAgentPortrait } from '@/agentAvatarAccess'
+import { canRecheckAgentPortrait } from '@/core/util/composition/people/agentAvatarAccess'
 
 const {
   agentId,

@@ -21,7 +21,7 @@ pin_release_service() {
 }
 images=()
 RELEASE_BUILD_REF="$release_ref" RELEASE_BUILD_SOURCE="$release_source" \
-  docker compose -f "$release_source/compose.release-build.yaml" build back frontend browser-executor ssh-executor code-executor
+  docker compose -f "$release_source/tooling/compose/build.yaml" build back frontend browser-executor ssh-executor code-executor
 for component in rust-back front browser-executor ssh-executor code-executor; do
   tag="galaris-release-$component:$release_ref"
   case "$component" in

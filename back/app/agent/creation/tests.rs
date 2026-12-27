@@ -370,7 +370,11 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
     .bind(id)
     .fetch_all(&pool)
     .await?;
-    assert_eq!(inactive, ["console", "lab"]);
+    if std::env::var("SSH_EXECUTOR_ENABLED").as_deref() == Ok("false") {
+        assert_eq!(inactive, ["lab"]);
+    } else {
+        assert_eq!(inactive, ["console", "lab"]);
+    }
     let goal: (bool, bool, bool) = sqlx::query_as("SELECT g.status='ACTIVE', d.owner_agent_id=g.agent_id,
         p.next_at>now() AND p.valid_until IS NULL FROM goals g JOIN documents d ON d.id=g.tracking_document_id
         JOIN goal_calendar_plans p ON p.goal_id=g.id WHERE g.agent_id=$1 AND g.is_weekly_retrospective AND g.deleted_at IS NULL")

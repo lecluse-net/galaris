@@ -5066,6 +5066,7 @@
       },
       {
         "files": [
+          "back/app/services/management_read.rs",
           "back/app/services/native_capabilities/console.rs",
           "back/app/services/team_directory/approval.rs",
           "back/app/services/team_directory/approval/dispatch.rs"
@@ -23485,6 +23486,7 @@
           "front/app/document/components/DocumentTopicNavigation.vue",
           "front/app/document/data/ContentEditor.vue",
           "front/app/document/data/index.ts",
+          "front/app/document/documentAppLibraries.ts",
           "front/app/document/documentAppResources.ts",
           "front/app/document/documentAppSandbox.ts",
           "front/app/document/documentEditor.ts",
@@ -27026,6 +27028,7 @@
       "PROCESS_PYTHON_RUNNER_URL",
       "REMOTE_CONTROL_TIMEOUT_SECONDS",
       "SSH_EXECUTOR_CPUS",
+      "SSH_EXECUTOR_ENABLED",
       "SSH_EXECUTOR_MEMORY_LIMIT",
       "TZ",
       "WEBRTC_ICE_URLS",
@@ -27063,6 +27066,7 @@
       "PROCESS_PYTHON_RUNNER_TOKEN",
       "PROCESS_PYTHON_RUNNER_URL",
       "SSH_EXECUTOR_CPUS",
+      "SSH_EXECUTOR_ENABLED",
       "SSH_EXECUTOR_MEMORY_LIMIT",
       "TZ",
       "WEBRTC_ICE_URLS",

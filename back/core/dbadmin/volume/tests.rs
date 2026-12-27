@@ -37,6 +37,16 @@ fn config() -> Value {
 }
 
 #[test]
+fn fresh_deployment_without_ssh_preserves_the_application_volume() {
+    let mut model = config();
+    let expected = layout(&model, "demo").unwrap();
+    model["services"].as_object_mut().unwrap().remove("ssh-executor");
+    assert!(layout(&model, "demo").is_err());
+    model["services"]["back"]["environment"]["SSH_EXECUTOR_ENABLED"] = json!("false");
+    assert_eq!(layout(&model, "demo").unwrap(), expected);
+}
+
+#[test]
 fn fresh_deployment_reports_only_resource_names_and_a_non_root_identity() {
     let mut model = config();
     let resources = layout(&model, "demo").unwrap();

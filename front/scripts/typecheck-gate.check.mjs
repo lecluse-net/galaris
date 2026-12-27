@@ -25,7 +25,7 @@ test('type-check and build reject errors in application, bridges, composition an
       }
       await rm(probe)
     }
-    const composition = path.join(directory, 'typecheck_canary.vue')
+    const composition = path.join(directory, 'core/util/composition/typecheck_canary.vue')
     await writeFile(composition, '<script setup lang="ts">const typecheckCanary: number = "must fail"</script><template>{{ typecheckCanary }}</template>')
     const compositionResult = spawnSync('npm', ['run', 'type-check'], { cwd: directory, encoding: 'utf8', timeout: 60_000 })
     assert.equal(compositionResult.status, 2, compositionResult.stdout + compositionResult.stderr)

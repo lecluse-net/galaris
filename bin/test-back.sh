@@ -113,7 +113,7 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT
-trap 'printf "Rust test failed at %s:%s (status %s)\n" "${BASH_SOURCE[0]:-bin/test-back-rust.sh}" "$LINENO" "$?" >&2' ERR
+trap 'printf "Rust test failed at %s:%s (status %s)\n" "${BASH_SOURCE[0]:-bin/test-back.sh}" "$LINENO" "$?" >&2' ERR
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -371,7 +371,7 @@ if [[ "$scope" == "--agent-browser" ]]; then
         [[ "${GALARIS_RELEASE_RUST_IMAGE:-}" =~ ^sha256:[0-9a-f]{64}$ &&
            "${GALARIS_RELEASE_FRONTEND_IMAGE:-}" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
         pinned=true
-        compose+=(-f compose.release-agent.yaml)
+        compose+=(-f tooling/compose/agent.yaml)
         "${compose[@]}" build agent-browser
     else
         "${compose[@]}" build backend agent-ui agent-browser

@@ -20,7 +20,7 @@ test('connection labels and parameter editors share only in-flight mail approver
     '@/core/api': { __esModule: true, default: api, sessionGeneration: () => generation, AUTH_TOKEN_CHANGED_EVENT: 'auth' },
     '@/core/util/facade': sessionReadCache(window),
   })
-  const { loadUserOptions } = loadTypescript(new URL('../../../serviceParameterChoices.ts', import.meta.url), {
+  const { loadUserOptions } = loadTypescript(new URL('../../../core/util/composition/serviceParameterChoices.ts', import.meta.url), {
     '@/app/connection': { mailService },
   })
   const [list, form, choices] = await Promise.all([

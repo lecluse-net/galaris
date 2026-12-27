@@ -7,7 +7,7 @@ export GALARIS_FRONT_TEST_SOURCE_DIR
 GALARIS_FRONT_TEST_SOURCE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/$project.XXXXXX")
 # The frontend image runs as node, whose UID may differ from the CI checkout owner.
 chmod 755 "$GALARIS_FRONT_TEST_SOURCE_DIR"
-compose=(docker compose -p "$project" -f compose.front-tests.yaml)
+compose=(docker compose -p "$project" --project-directory "$PWD" -f tooling/compose/frontend.yaml)
 mkdir -p "$GALARIS_FRONT_TEST_ARTIFACT_DIR"
 cleanup() {
   "${compose[@]}" logs --no-color frontend > "$GALARIS_FRONT_TEST_ARTIFACT_DIR/frontend.log" 2>&1 || true

@@ -25,7 +25,7 @@ pas du temps réel. Aucun nouvel émetteur serveur n'est prévu dans ce chantier
 Le [contrat des caches bornés](../decisions/0142-bounded-client-read-caches.md) reste le point
 de départ. Réutiliser le [socle Pinia](../../front/core/util/sessionStore.ts), le [client WebSocket
 existant](../../front/core/websocket.ts) et la [génération de session](../../front/core/api.ts).
-Le [signal photo](../../front/userAvatarEvents.ts) montre le modèle de relecture autorisée.
+Le [signal photo](../../front/core/util/composition/people/userAvatarEvents.ts) montre le modèle de relecture autorisée.
 L'événement `goal_settings.update` correspond aux [réglages des objectifs](../../front/app/goal/stores/goalStore.ts),
 pas à leur liste de catégories. Ne pas étendre un événement à un domaine que son contrat ne couvre pas.
 

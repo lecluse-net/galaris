@@ -32,11 +32,10 @@ case " $* " in
     *" ps --all --quiet back "*) echo rust-container ;;
     *" ps --all --quiet frontend "*) echo container-frontend ;;
     *" ps --all --quiet backend "*) ;;
-    *" inspect "*project.working_dir*) echo "$PWD|False|rust-only-v1" ;;
-    *" inspect "*State.Status*) echo 'running|0|false|healthy|False|rust-only-v1' ;;
+    *" inspect "*project.working_dir*) echo "$PWD|False" ;;
+    *" inspect "*com.docker.compose.oneoff*) echo False ;;
     *" inspect "*.Mounts*) printf '/data/%s\n' chat files memory skills service-catalog runs thumbnails plugins/catalog ;;
-    *" inspect "*io.galaris.deployment*) echo rust-only-v1 ;;
-    *" inspect "*config_files*) echo "$PWD/compose.yaml,$PWD/compose.rust-only.yaml" ;;
+    *" inspect "*config_files*) echo "$PWD/compose.yaml" ;;
     *" inspect "*Config.User*) echo 102:103 ;;
     *" config --format json "*) echo '{}' ;;
     *" dbadmin volume-overlay "*) cat >/dev/null; echo 'services: {}' ;;
@@ -53,11 +52,11 @@ chmod +x "$case_dir/tools/docker"
 export PATH="$case_dir/tools:$PATH"
 git init --quiet --bare --initial-branch=main "$case_dir/origin.git"
 git init --quiet --initial-branch=main "$case_dir/seed"
-cp "$repo_dir/"{Makefile,compose.yaml,compose.tools.yaml,compose.rust-only.yaml} "$case_dir/seed/"
-cp "$repo_dir/bin/"{update-source,update-journal,start,start-rust-only,init-rust-runtime,init-data-volume,refresh-documentation,documentation}.sh "$case_dir/seed/bin/"
+cp "$repo_dir/"{Makefile,compose.yaml} "$case_dir/seed/"
+cp "$repo_dir/bin/"{update-source,update-journal,start,update,runtime,init-data-volume,refresh-documentation,documentation}.sh "$case_dir/seed/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$case_dir/seed/bin/"
 cp "$repo_dir/bin/"{online-update,maintenance-json}.sh "$case_dir/seed/bin/"
-cp "$repo_dir/compose.online.yaml" "$case_dir/seed/"
+cp "$repo_dir/compose.ssh.yaml" "$case_dir/seed/"
 cp -R "$repo_dir/tooling" "$case_dir/seed/tooling"
 for script in update-secrets init-search-config finalize-internal-secrets update-release; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$case_dir/seed/bin/$script.sh"
@@ -92,8 +91,8 @@ run_update() {
     run_target update "$@"
 }
 check_standalone_build() {
-    grep -q 'compose.rust-only.yaml build back frontend$' "$GIT_UPDATE_TEST_LOG"
-    grep -q 'compose.rust-only.yaml up -d .*--wait ' "$GIT_UPDATE_TEST_LOG"
+    grep -q ' build back frontend$' "$GIT_UPDATE_TEST_LOG"
+    grep -q 'artifacts/online/compose.json up -d .*--wait ' "$GIT_UPDATE_TEST_LOG"
     if grep -Eq ' (build|run|exec) (.* )?backend( |$)' "$GIT_UPDATE_TEST_LOG"; then exit 1; fi
 }
 expect_failure() {
@@ -206,13 +205,17 @@ test "$(git -C "$install_dir" rev-parse --abbrev-ref '@{upstream}')" = origin/fe
 run_update VERSION=main
 expect_failure VERSION=missing
 grep -q 'No tag or remote branch' "$case_dir/output.log"
-git -C "$case_dir/seed" checkout --quiet -b legacy-source main
-printf 'services:\n  backend:\n    command: old-fixture\n' > "$case_dir/seed/compose.yaml"
-git -C "$case_dir/seed" commit --quiet -am 'Historical source without Rust DbAdmin'
-git -C "$case_dir/seed" push --quiet origin legacy-source
+# Branches can organize the update scripts differently.
+git -C "$case_dir/seed" checkout --quiet -b alternate-layout main
+git -C "$case_dir/seed" mv bin/online-update.sh bin/rollout.sh
+sed -i 's|bin/online-update.sh|bin/rollout.sh|g' "$case_dir/seed/bin/update.sh"
+git -C "$case_dir/seed" commit --quiet -am 'Move rollout implementation'
+git -C "$case_dir/seed" push --quiet origin alternate-layout
 git -C "$case_dir/seed" checkout --quiet main
-expect_failure VERSION=legacy-source
-grep -q 'predates Rust-only database upgrades' "$case_dir/output.log"
+run_update VERSION=alternate-layout
+check_standalone_build
+run_update VERSION=main
+check_standalone_build
 expect_failure VERSION='main~1'
 expect_failure VERSION=--help
 expect_failure 'VERSION=missing;touch injected'

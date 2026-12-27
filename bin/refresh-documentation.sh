@@ -8,19 +8,12 @@ if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
   exit 1
 fi
 
-# The base Compose model contains both services even after a standalone
-# switch. Only the installed deployment label identifies the live owner.
 compose=(docker compose "$@")
 refuse() { echo "Cannot refresh documentation: $1" >&2; exit 2; }
-deployment() {
-  local container
-  container=$("${compose[@]}" ps -q "$1") || return
-  [[ -n "$container" && "$container" != *$'\n'* ]] || refuse "expected one running $1 container."
-  docker inspect --format '{{index .Config.Labels "io.galaris.deployment"}}' "$container"
-}
 services=$("${compose[@]}" config --services)
 grep -Fxq back <<< "$services" || refuse 'no Rust server.'
-[[ "$(deployment back)" == rust-only-v1 ]] || refuse 'a standalone Rust installation is required.'
+container=$("${compose[@]}" ps -q back)
+[[ -n "$container" && "$container" != *$'\n'* ]] || refuse 'expected one running back container.'
 if grep -Fxq backend <<< "$services"; then
   legacy=$("${compose[@]}" ps --all --quiet backend)
   [[ -z "$legacy" ]] || refuse 'unexpected legacy container.'

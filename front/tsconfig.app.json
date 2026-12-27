@@ -43,11 +43,7 @@
         "bridge/**/*.vue",
         "plugins/sample/**/*.ts",
         "plugins/sample/**/*.vue",
-        "modules.ts",
-        "serviceParameterChoices.ts",
-        "workDiagnostics.ts",
-        "*.vue",
-        "env.d.ts"
+        "modules.ts"
     ],
     "exclude": [
         "node_modules",

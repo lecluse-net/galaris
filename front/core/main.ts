@@ -1,7 +1,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { Quasar } from 'quasar'
-import quasarUserOptions from '../quasar-user-options'
+import quasarUserOptions from './util/composition/quasar-user-options'
 import App from './App.vue'
 import { prepareDevelopmentPluginSamples, router } from '@/app/index/facade'
 import i18n, { getLocale, initialLocaleReady, setLocale } from '@/core/i18n'

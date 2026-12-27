@@ -18,7 +18,7 @@ cd "$snapshot"
 unset APP_NAME APP_ENV INSTALL_PORT VERSION RELEASE_DIR GIT_UPDATE MAKEOVERRIDES COMPOSE_FILE COMPOSE_PROJECT_NAME
 for setting in ${!POSTGRES_@} ${!WEBRTC_TURN_@}; do unset "$setting"; done
 export MAKEFLAGS=
-compose=(docker compose -p "$project" -f compose.yaml -f compose.postgres.yaml -f compose.turn.yaml -f compose.override.yaml)
+compose=(docker compose -p "$project" -f compose.yaml -f compose.postgres.yaml -f compose.turn.yaml -f compose.ssh.yaml --profile ssh -f compose.override.yaml)
 cleanup() {
     local status=$?
     "${compose[@]}" logs --no-color back > "$run_dir/backend.log" 2>&1 || true

@@ -44,7 +44,7 @@ python_installation() {
     # one-off could create a replacement volume, bind directory or network.
     resources=$({
         printf '['
-        "${base[@]}" config --format json || return
+        "${base[@]}" --profile offline config --format json || return
         printf ','
         docker inspect "${ids[@]}" || return
         printf ']'
@@ -95,7 +95,7 @@ python_check_candidate() {
     fi
     source_installation "$candidate" || return
     state=$(docker inspect --format '{{.State.Status}}|{{index .Config.Labels "io.galaris.deployment"}}|{{index .Config.Labels "com.docker.compose.oneoff"}}' "$candidate") || return
-    if [[ "${state,,}" != 'created|rust-only-v1|false' ]]; then
+    if [[ "${state,,}" != 'created|v1|false' ]]; then
         echo 'Unexpected Rust candidate during Python migration.' >&2
         return 2
     fi

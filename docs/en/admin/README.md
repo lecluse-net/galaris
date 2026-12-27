@@ -34,7 +34,8 @@ Recommended prerequisites:
 - at least 4 GB of memory for a small deployment;
 - a DNS name and a TLS proxy for exposure outside the local network.
 
-The provided setup starts the frontend, backend, SearXNG, and the local SSH Console. By default,
+The provided setup starts the frontend, backend, SearXNG, and the local SSH Console
+unless you set `SSH_EXECUTOR_ENABLED=false` to disable the local Console. By default,
 Make also adds PostgreSQL 19 with pgvector from `compose.postgres.yaml`. The
 `compose.override.yaml.example` file publishes the frontend with `8484:8484` and defines the
 `galaris_data` application volume mounted at `/data`. Adapt the override for an external proxy and
@@ -1052,7 +1053,8 @@ retain their identifiers and organization; other categories are preserved.
 ## 9. Backup and Restore
 
 The installed `back` image provides the backup binary and PostgreSQL
-clients. Keep it and the installed `ssh-executor` container sharing `/data`.
+clients. Keep it and the container sharing `/data` (`ssh-executor` by default,
+`code-executor` when local SSH is disabled).
 For a qualified bundle, also retain `RELEASE_DIR` at its original path and the
 associated images. The Rust `release promote` command checks their provenance.
 

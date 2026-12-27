@@ -89,7 +89,7 @@ import { usePrivilegeStore } from '@/core/authorize'
 import { UserAvatar, UserSelect } from '@/core/user'
 import { teamService, type Human, type Team } from '../services/teamService'
 import { useTeamStore } from '../stores/teamStore'
-import { observeUserAvatarChanges } from '@/userAvatarEvents'
+import { observeUserAvatarChanges } from '@/core/util/composition/people/userAvatarEvents'
 import type { LoadedTeamContribution } from '../contributions'
 
 const { team, contributions, membersOnly = false } = defineProps<{ team?: Team; contributions: LoadedTeamContribution[]; membersOnly?: boolean }>()

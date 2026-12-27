@@ -22,6 +22,7 @@ if [[ "$1" == compose ]]; then
     'ps -q back')
       case "$DOC_TEST_STACK" in
         missing) ;;
+        inaccessible) exit 24 ;;
         duplicate) printf 'rust-1\nrust-2\n' ;;
         *) echo rust-1 ;;
       esac ;;
@@ -32,17 +33,6 @@ if [[ "$1" == compose ]]; then
       printf '%s\n' "$*" >> "$DOC_TEST_CALLS"
       exit "${DOC_TEST_REFRESH_STATUS:-0}" ;;
     *) echo "Unexpected live action: $*" >&2; exit 93 ;;
-  esac
-  exit 0
-fi
-if [[ "$1" == inspect ]]; then
-  [[ "$2" == --format && "$3" == *io.galaris.deployment* ]] || exit 94
-  case "$DOC_TEST_STACK" in
-    mixed) echo rust-only-v1 ;;
-    inconsistent)
-      if [[ "$4" == rust-1 ]]; then echo obsolete-layout; else echo unknown; fi ;;
-    inaccessible) exit 24 ;;
-    *) echo "$DOC_TEST_STACK" ;;
   esac
   exit 0
 fi
@@ -104,16 +94,16 @@ run check
 export DOC_TEST_CALLS="$work/calls" DOC_TEST_REVISION
 DOC_TEST_REVISION=$(printf '%064d' 42)
 refresh() { bash "$work/source/bin/refresh-documentation.sh" -f compose.yaml -f 'dev overlay.yaml'; }
-DOC_TEST_STACK=rust-only-v1 refresh
+DOC_TEST_STACK=ready refresh
 [[ $(< "$DOC_TEST_CALLS") == "exec -T back galaris-backend documentation refresh --expected-revision $DOC_TEST_REVISION" ]]
 : > "$DOC_TEST_CALLS"
-for stack in obsolete-layout legacy missing duplicate mixed inconsistent unknown inaccessible; do
+for stack in obsolete-layout legacy missing duplicate mixed inaccessible; do
   if DOC_TEST_STACK=$stack refresh > "$work/error" 2>&1; then echo "Unexpected refresh: $stack" >&2; exit 1; fi
 done
-if DOC_TEST_STACK=rust-only-v1 DOC_TEST_REVISION=invalid refresh > "$work/error" 2>&1; then exit 1; fi
+if DOC_TEST_STACK=ready DOC_TEST_REVISION=invalid refresh > "$work/error" 2>&1; then exit 1; fi
 [[ ! -s "$DOC_TEST_CALLS" ]]
 status=0
-DOC_TEST_STACK=rust-only-v1 DOC_TEST_REFRESH_STATUS=27 refresh || status=$?
+DOC_TEST_STACK=ready DOC_TEST_REFRESH_STATUS=27 refresh || status=$?
 [[ "$status" == 27 && $(< "$DOC_TEST_CALLS") == "exec -T back galaris-backend documentation refresh --expected-revision $DOC_TEST_REVISION" ]]
 echo 'PASS: only standalone Rust may update the live index and preserve revision failures'
 for mode in failure extra output-link concurrent; do

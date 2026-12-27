@@ -210,7 +210,7 @@ async fn availability(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, CONSOLE_READ).await?;
-    let in_use = super::accounts::embedded_in_use(&state.pool).await?;
+    let in_use = manager::embedded_enabled() && super::accounts::embedded_in_use(&state.pool).await?;
     Ok(Json(json!({"in_use":in_use})))
 }
 

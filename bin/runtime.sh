@@ -4,7 +4,7 @@ validate_target() {
     # Never persist the rendered configuration or print its credentials.
     {
         printf '['
-        docker compose "$@" config --format json || return
+        docker compose "$@" --profile offline config --format json || return
         printf ','
         "${standalone[@]}" config --format json || return
         printf ']'
@@ -50,9 +50,9 @@ start_standalone_runtime() {
     update_stage readiness
     # Collect logs using the base service names even on a failed Compose start.
     update_journal_watch_backend "$@"
-    update_journal_command rust-only-readiness "${standalone[@]}" up -d \
+    update_journal_command readiness "${standalone[@]}" up -d \
         --no-build --no-recreate --pull never --wait --wait-timeout 300
-    update_journal_command rust-only-proxy "${standalone[@]}" exec -T frontend \
+    update_journal_command proxy "${standalone[@]}" exec -T frontend \
         wget -q -O /dev/null http://127.0.0.1:8484/api/health/ready
     update_journal_collect_backend
     update_journal_command pin-edge online_finish_bootstrap

@@ -1,8 +1,0 @@
-# Test the actual production filesystem and dependencies, with no application bind mount.
-services:
-  back:
-    image: ${GALARIS_RELEASE_RUST_IMAGE:?required}
-    build: !reset null
-  frontend:
-    image: ${GALARIS_RELEASE_FRONTEND_IMAGE:?required}
-    build: !reset null

@@ -197,7 +197,7 @@ décrit la cause du défaut de séquencement et le contrat retenu.
 
 ## Restauration répétable
 
-`make tests-restore` utilise `compose.restore.yaml`, une instance PostgreSQL jetable et
+`make tests-restore` utilise `tooling/compose/restore.yaml`, une instance PostgreSQL jetable et
 un répertoire de données isolé. Le test utilise deux comptes sur l’API Rust. Il archive
 la base au format personnalisé, les fichiers et la clé maîtresse, vérifie les empreintes
 SHA-256, restaure dans une autre base puis supprime la base de test initiale. Il vérifie
@@ -219,9 +219,7 @@ vérifier une connexion et un téléchargement de pièce jointe.
 
 `UPGRADE_FROM=référence make tests-upgrade` et `UPGRADE_SOURCE=chemin make tests-upgrade`
 construisent le serveur Rust précédent avec son Dockerfile et ses dépendances
-verrouillées. Pour les deux versions Python, utilisez `UPGRADE_FROM=0.3.1`
-ou `UPGRADE_FROM=9d41762d` avec `make tests-upgrade`. La CI fonctionnelle
-complète conserve ces deux références. GitHub teste aussi le dernier tag Rust
+verrouillées. GitHub teste le dernier tag Rust
 compatible parmi les ancêtres du parent du candidat ou, à défaut, ce parent. GitLab teste son parent.
 Le serveur historique crée les données et vérifie le retour arrière. Une image
 historique immuable fournie par `UPGRADE_PREVIOUS_RUST_IMAGE` reste réutilisée telle quelle.

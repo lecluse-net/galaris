@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 source bin/maintenance-json.sh
 # Sourced under the existing host maintenance lock. The edge selects a
-# concrete container. Vite keeps the public port for development hot reload.
+# concrete API and frontend while their replacements start.
 online=artifacts/online
 control=$online/control
 edge=$online/edge
@@ -23,8 +23,6 @@ online_model() {
         .services.frontend as $front |
         ($front.ports // []) as $ports |
         .networks as $networks |
-        # A development reverse proxy can reach the single Vite container
-        # by name on an external Docker network without a published port.
         ($env=="dev" and ($ports|length)==0 and
             any(($front.networks // {} | keys)[]; $networks[.].external == true)) as $private |
         if (($private or ($ports|length)>0) and all($ports[]; .target == 8484 and .protocol == "tcp")
@@ -34,50 +32,15 @@ online_model() {
             and .services["back"].environment.GALARIS_ROLLOUT == null
             and .services["back"].container_name == null)
         then {services: {edge: {image:$image,pull_policy:"never"}}} |
-            if $private then .services.frontend=(
-                ($front | {container_name} | with_entries(select(.value != null))) +
-                {environment:{GALARIS_ROLLOUT:"1"}})
-            elif $env=="dev" then .services.frontend={ports:$ports, environment:{GALARIS_ROLLOUT:"1"}}
+            if $private then .services.edge += {
+                container_name:$front.container_name,
+                networks:($front.networks | with_entries(.value = {}))}
             else .services.edge.ports=$ports end
         else error("Expected only the frontend to publish port 8484 and an automatically named Rust container") end'
 }
 
-# Hash the non-application configuration. Only the digest is stored on disk.
-online_settings() {
-    local installed_api=${1:-} recorded=${2:-} config settings legacy
-    # The long-lived Vite container keeps the dependencies installed at build time.
-    local dependencies=''
-    if [[ "${APP_ENV-prod}" == dev && ( -f front/package.json || -f front/package-lock.json ) ]]; then
-        dependencies=$(sha256sum front/package.json front/package-lock.json) || return
-    fi
-    # The DbAdmin synchronization timeout does not affect a running server.
-    config=$("${standalone[@]}" config --format json |
-        maintenance_json -Sce --arg dependencies "$dependencies" '
-            del(.services.frontend.image, .services["back"].image,
-                .services["back"].environment.DBADMIN_COMMAND_TIMEOUT_SECONDS) |
-            walk(if type == "object" then del(.build) else . end) |
-            if $dependencies != "" then .viteDependencies=$dependencies else . end') || return
-    settings=$(printf '%s\n' "$config" | sha256sum | cut -d ' ' -f1) || return
-    if [[ -n "$installed_api" && "$settings" != "$recorded" ]]; then
-        # Reconstruct the old digest with only the installed timeout restored.
-        # Use the same Compose snapshot for both comparisons.
-        legacy=$({
-            printf '%s\n' "$config"
-            docker inspect --format '{{json .Config.Env}}' "$installed_api"
-        } | maintenance_json -Ssce '
-            (.[1][] | select(startswith("DBADMIN_COMMAND_TIMEOUT_SECONDS="))) as $entry |
-            .[0] | .services["back"].environment.DBADMIN_COMMAND_TIMEOUT_SECONDS =
-                ($entry | ltrimstr("DBADMIN_COMMAND_TIMEOUT_SECONDS="))' |
-            sha256sum | cut -d ' ' -f1) || return
-        [[ "$legacy" == "$recorded" ]] ||
-            { online_fail 'Runtime configuration changed. Schedule make stop followed by make update.'; return; }
-    fi
-    printf '%s\n' "$settings"
-}
-
 online_compose() {
-    # Keep the canonical runtime overlay last for backup provenance validation.
-    online_stack=("${standalone[@]:0:${#standalone[@]}-2}" -f compose.online.yaml -f "$online_overlay" -f compose.rust-only.yaml)
+    online_stack=("${standalone[@]}" --profile online -f tooling/compose/ports.yaml -f "$online_overlay")
 }
 
 online_image() {
@@ -111,22 +74,28 @@ online_wait() {
 }
 
 online_proxy() {
-    local ingress=$gateway
-    if [[ "${APP_ENV-prod}" == dev ]]; then ingress=$(online_container frontend) || return; fi
-    docker exec "$ingress" wget -T 4 -t 1 -qO- http://127.0.0.1:8484/api/health/ready |
+    docker exec "$gateway" wget -T 4 -t 1 -qO- http://127.0.0.1:8484/api/health/ready |
         maintenance_json -e --arg role "$1" '.status=="ready" and .rollout==$role' >/dev/null
 }
 
 online_configuration() {
-    local backend=$1 root=$2 previous=$3
+    local backend=$1 root=$2 previous=$3 vite=${4:-}
     [[ "$backend" =~ ^[a-zA-Z0-9_.-]+$ && "$root" =~ ^[a-zA-Z0-9_-]+$ && "$previous" =~ ^[a-zA-Z0-9_-]+$ ]] || return 2
     # Reuse the production frontend proxy, CSP, upload and stream policies.
     # A previous lazy-loaded asset remains available while tabs update.
     printf 'worker_processes auto;\npid /var/run/nginx.pid;\nevents {}\nhttp {\ninclude /etc/nginx/mime.types;\n'
-    sed -e "s/set \\\$api_backend back:8000;/set \\\$api_backend $backend:8000;/" \
-        -e "s|root /usr/share/nginx/html;|root /run/galaris-edge/$root;|" \
-        -e "/^    location \\/ {$/i\\    location ^~ /assets/ { root /run/galaris-edge; try_files /$root\\\$uri /$previous\\\$uri =404; }" \
-        "$edge/$root.proxy" || return
+    if [[ -n "$vite" ]]; then
+        # Keep the same API routes. Vite serves the UI and hot reload in dev.
+        sed -e "s/set \\\$api_backend back:8000;/set \\\$api_backend $backend:8000;/" \
+            -e '/^    location = /,/^    }$/d' -e '/^    location \/ {$/,$d' \
+            "$edge/initial.proxy" || return
+        printf '    location / { set $vite %s:8484; proxy_pass http://$vite; add_header X-Content-Type-Options nosniff; }\n}\n' "$vite"
+    else
+        sed -e "s/set \\\$api_backend back:8000;/set \\\$api_backend $backend:8000;/" \
+            -e "s|root /usr/share/nginx/html;|root /run/galaris-edge/$root;|" \
+            -e "/^    location \\/ {$/i\\    location ^~ /assets/ { root /run/galaris-edge; try_files /$root\\\$uri /$previous\\\$uri =404; }" \
+            "$edge/$root.proxy" || return
+    fi
     printf 'server { listen 127.0.0.1:8485; return 200 "%s"; }\n' "$backend"
     printf 'server { listen 8000; resolver 127.0.0.11 valid=1s ipv6=off; location / { return 404; }\n'
     printf 'location = /api/browser/network/authorize { set $api %s:8000; proxy_set_header Host backend; proxy_pass http://$api; proxy_next_upstream off; } }\n}\n' "$backend"
@@ -152,7 +121,9 @@ online_route() {
     local api=$1 front=$2 previous=$3 expected=$4 name attempt
     name=$(docker inspect --format '{{.Name}}' "$api") || return
     if [[ "${APP_ENV-prod}" == dev ]]; then
-        online_initial_configuration "${name#/}" > "$edge/proposed" || return
+        local vite
+        vite=$(docker inspect --format '{{.Name}}' "$front") || return
+        online_configuration "${name#/}" initial initial "${vite#/}" > "$edge/proposed" || return
     else
         online_assets "$front" || return
         online_configuration "${name#/}" "${front:0:12}" "${previous:0:12}" > "$edge/proposed" || return
@@ -174,7 +145,7 @@ online_initial_configuration() {
 }
 
 online_bootstrap() {
-    local image model settings
+    local image model
     if [[ "${APP_ENV-prod}" == dev ]]; then
         docker build --quiet --target edge-stage -t "${APP_NAME:-galaris}-edge" front || return
         image=$(docker image inspect --format '{{.Id}}' "${APP_NAME:-galaris}-edge") || return
@@ -182,11 +153,9 @@ online_bootstrap() {
         image=$(online_image frontend) || return
     fi
     model=$(online_model "$image") || return
-    settings=$(online_settings) || return
     mkdir -p "$edge" "$control" || return
     chmod 755 "$edge" "$control" || return
     online_write "$online_overlay" "$model" || return
-    online_write "$online/settings" "$settings" || return
     online_write "$control/owner" bootstrap || return
     online_write "$control/drain" none || return
     # Initial routing is used only while exactly one instance exists.
@@ -218,7 +187,7 @@ online_require() {
 # Compose files. An incomplete live deployment must never imply an outage.
 online_running() {
     local -a inventory=(docker compose "$@")
-    if [[ -s "$online_overlay" ]]; then inventory+=(-f compose.online.yaml -f "$online_overlay"); fi
+    if [[ -s "$online_overlay" ]]; then inventory+=(--profile online -f tooling/compose/ports.yaml -f "$online_overlay"); fi
     "${inventory[@]}" ps --all --no-trunc --format json |
         maintenance_json -ser '[.[] | if type == "array" then .[] else . end] as $inventory |
             [$inventory[] |
@@ -305,10 +274,18 @@ online_before_update() {
     fi
     if [[ -e "$pending" ]]; then
         application_state=running
-        local -a standalone=(docker compose "$@" -f "$standalone_storage_file" -f compose.rust-only.yaml)
+        local -a standalone=(docker compose "$@" -f "$standalone_storage_file")
         online_compose
         update_journal_command resume-handover online_resume || return
     fi
+}
+
+deploy_online() {
+    standalone=(docker compose "$@" -f "$standalone_storage_file")
+    online_compose
+    update_stage online-handover
+    update_journal_command deploy-online online_update || return
+    standalone=("${online_stack[@]}")
 }
 
 online_install() {
@@ -359,34 +336,27 @@ online_wait_frontend() {
 }
 
 online_warm() {
-    # Compare real mounts and environment before the candidate can write.
+    # Keep the same database, encryption key and mounted data across the switch.
     local -a candidates=(--scale back=2 back)
-    if [[ "${APP_ENV-prod}" != dev ]]; then candidates=(--scale back=2 --scale frontend=2 back frontend); fi
+    if ! "$legacy_vite"; then candidates=(--scale back=2 --scale frontend=2 back frontend); fi
     "${online_stack[@]}" up --no-start --no-deps --no-build --pull never --no-recreate "${candidates[@]}" || return
     new_api=$(online_extra back "$old_api") || return
     new_front=$old_front
-    if [[ "${APP_ENV-prod}" != dev ]]; then new_front=$(online_extra frontend "$old_front") || return; fi
+    if ! "$legacy_vite"; then new_front=$(online_extra frontend "$old_front") || return; fi
     [[ -n "$new_api" && -n "$new_front" ]] || { online_fail 'Missing candidate containers'; return; }
     [[ $(docker inspect --format '{{.Image}}' "$new_api") == "$api_image" &&
-       $(docker inspect --format '{{.Image}}' "$new_front") == "$front_image" ]] ||
+       ( "$new_front" == "$old_front" || $(docker inspect --format '{{.Image}}' "$new_front") == "$front_image" ) ]] ||
         { online_fail 'Unexpected candidate image'; return; }
     docker inspect "$old_api" "$new_api" | maintenance_json -e '
-        map({env:(.Config.Env | map(select(startswith("DBADMIN_COMMAND_TIMEOUT_SECONDS=") | not)) | sort),
-             user:.Config.User, groups:.HostConfig.GroupAdd,
+        map({data:([.Config.Env[] | select(test("^(POSTGRES_(HOST|PORT|DB|USER|PASSWORD)|ENCRYPTION_MASTER_KEY)="))] | sort),
              mounts:([.Mounts[]|{Source,Destination,RW}]|sort_by(.Destination)),
-             subpaths:([.HostConfig.Mounts[]?|{Target,VolumeOptions}]|sort_by(.Target)),
-             hosts:.HostConfig.ExtraHosts, networks:(.NetworkSettings.Networks|keys)}) |
+             subpaths:([.HostConfig.Mounts[]?|{Target,VolumeOptions}]|sort_by(.Target))}) |
         length==2 and .[0]==.[1]' >/dev/null ||
-        { online_fail 'Runtime configuration or storage changed. Schedule make stop followed by make update.'; return; }
+        { online_fail 'Database, encryption key or storage changed. Schedule make stop followed by make update.'; return; }
     if [[ "$new_front" == "$old_front" ]]; then docker start "$new_api" || return
     else docker start "$new_api" "$new_front" || return; fi
     online_wait "$new_api" standby 90 || return
     online_wait_frontend "$new_front" 90 || return
-    if [[ "$new_front" != "$old_front" ]]; then online_assets "$new_front" || return; fi
-    local name
-    name=$(docker inspect --format '{{.Name}}' "$new_api") || return
-    docker exec "$gateway" wget -T 5 -t 1 -qO- --header 'Host: 127.0.0.1:8484' "http://${name#/}:8000/api/health/ready" |
-        maintenance_json -e '.rollout=="standby" and .status=="ready"' >/dev/null
 }
 
 online_prune() {
@@ -538,18 +508,18 @@ online_resume() {
 }
 
 online_update() {
-    local gateway old_api old_front new_api new_front api_image front_image model settings recorded result extra
+    local gateway old_api old_front new_api new_front api_image front_image result extra legacy_vite=false
     gateway=$(online_container edge) || return
     old_api=$(online_container back) || return
     old_front=$(online_container frontend) || return
     api_image=$(online_image back) || return
     front_image=$(online_image frontend) || return
-    model=$(online_model "$(docker inspect --format '{{.Image}}' "$gateway")") || return
-    [[ "$model" == "$(<"$online_overlay")" && "$(<"$control/owner")" == "${old_api:0:12}" ]] ||
-        { online_fail 'Configuration or active owner changed. Schedule make stop followed by make update.'; return; }
-    recorded=$(<"$online/settings") || return
-    settings=$(online_settings "$old_api" "$recorded") || return
-    online_proxy active && online_wait "$old_api" active 5 || { online_fail 'Installed API is not ready.'; return; }
+    # Older dev installations publish Vite directly until their next offline start.
+    if [[ "${APP_ENV-prod}" == dev ]] && maintenance_json -e '.services.frontend' <"$online_overlay" >/dev/null; then
+        legacy_vite=true
+    fi
+    [[ "$(<"$control/owner")" == "${old_api:0:12}" ]] ||
+        { online_fail 'The active server does not own the workers.'; return; }
     online_compatible || return
     if [[ $(docker inspect --format '{{.Image}}' "$old_api") == "$api_image" &&
           $(docker inspect --format '{{.Image}}' "$old_front") == "$front_image" ]]; then
@@ -562,11 +532,6 @@ online_update() {
     [[ -z "$extra" ]] || { online_fail 'Unexpected Rust container.'; return; }
     online_write "$pending" "prepare $old_api $old_front" || return
     if online_warm; then
-        # Upgrade the digest before routing so an interrupted handover can resume
-        # even after the container carrying the previous timeout has been removed.
-        if [[ "$settings" != "$recorded" ]]; then
-            online_write "$online/settings" "$settings" || return
-        fi
         online_write "$pending" "route $old_api $old_front $new_api $new_front" || return
         online_switch
     else

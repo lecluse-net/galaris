@@ -2,11 +2,8 @@
 set -euo pipefail
 
 profile=${1:?expected local or release}
-case "$profile" in
-    local) export CARGO_TARGET_DIR=/build/local-cache; touch main.rs ;;
-    release) export CARGO_TARGET_DIR=/build/target ;;
-    *) exit 2 ;;
-esac
+# Archives can carry older timestamps than the cached artifacts.
+touch main.rs
 jobs=$(bash cargo-jobs.sh)
 args=(--profile "$profile" --locked --offline --jobs "$jobs")
 flags=()
@@ -23,11 +20,7 @@ if [[ ! -x "$executable" || -d "$executable" ]]; then
     echo "Expected exactly one executable Rust backend test binary from Cargo." >&2
     exit 1
 fi
-if [[ "$profile" == local ]]; then
-    cp "$executable" /build/rust-tests
-else
-    ln "$executable" /build/rust-tests
-fi
+cp "$executable" /build/rust-tests
 if [[ -r /sys/fs/cgroup/memory.peak ]]; then
     echo "Test build memory peak (bytes): $(cat /sys/fs/cgroup/memory.peak)"
 fi

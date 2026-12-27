@@ -1,8 +1,8 @@
 # ====================================================================================
-# Docker Compose - Production configuration
+# Docker Compose - Galaris
 # ====================================================================================
 #
-# This file defines the production stack and builds the prod-stage image targets.
+# Both environments use this stack. Make selects optional services from .env.
 #
 # Make commands for container management:
 #   make update      - Initialize or update the installation
@@ -17,39 +17,8 @@
 
 name: ${APP_NAME:-galaris}
 
-x-shared-backend-environment: &shared-backend-environment
-    APP_ENV: ${APP_ENV-prod}
-    APP_HOST: ${APP_HOST-http://localhost:8484}
-    WEBRTC_TURN_MODE: ${WEBRTC_TURN_MODE-embedded}
-    WEBRTC_ICE_URLS: ${WEBRTC_ICE_URLS-}
-    WEBRTC_TURN_HOST: ${WEBRTC_TURN_HOST-auto}
-    WEBRTC_TURN_PORT: ${WEBRTC_TURN_PORT-3479}
-    WEBRTC_TURN_RELAY_IP_RESOLVED: ${WEBRTC_TURN_RELAY_IP_RESOLVED-}
-    WEBRTC_TURN_SHARED_SECRET: ${WEBRTC_TURN_SHARED_SECRET-}
-    WEBRTC_TURN_TTL_SECONDS: ${WEBRTC_TURN_TTL_SECONDS-3600}
-    POSTGRES_HOST: ${POSTGRES_HOST-postgres}
-    POSTGRES_PORT: ${POSTGRES_PORT-5432}
-    POSTGRES_DB: ${POSTGRES_DB-galaris}
-    POSTGRES_USER: ${POSTGRES_USER-galaris}
-    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD-app_secret}
-    ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY-}
-
 services:
-    # Resolve operator volume overrides and compare settings offline. This
-    # descriptor is removed from the runtime model and cannot start a server.
-    backend:
-        profiles: [offline]
-        image: ${APP_NAME:-galaris}-back
-        pull_policy: never
-        entrypoint: ["/bin/false"]
-        command: []
-        env_file: [.env]
-        environment:
-            <<: *shared-backend-environment
-
     back:
-        labels:
-            io.galaris.deployment: rust-only-v1
         restart: unless-stopped
         init: true
         read_only: true
@@ -69,51 +38,30 @@ services:
                 product_docs: ./docs
                 bmad_docs: ./_bmad-output
             args:
-                # Keep the server's locked Cargo cache independent of test builds.
-                BUILDKIT_CACHE_MOUNT_NS: galaris-update
                 CARGO_BUILD_JOBS: ${CARGO_BUILD_JOBS:-}
                 GALARIS_BUILD_VERSION: ${GALARIS_BUILD_VERSION:-unknown}
                 GALARIS_BUILD_REVISION: ${GALARIS_BUILD_REVISION:-unknown}
         command: []
         stop_grace_period: 90s
+        env_file: [.env]
         environment:
-            <<: *shared-backend-environment
-            APP_NAME: ${APP_NAME:-galaris}
+            APP_ENV: ${APP_ENV-prod}
+            SSH_EXECUTOR_ENABLED: ${SSH_EXECUTOR_ENABLED:-true}
             GALARIS_EXECUTOR_CONTROL_SOCKET: /data/ssh-executor/run/control.sock
-            PROCESS_PYTHON_RUNNER_URL: ${PROCESS_PYTHON_RUNNER_URL-}
-            PROCESS_PYTHON_RUNNER_TOKEN: ${PROCESS_PYTHON_RUNNER_TOKEN-}
-            PLUGIN_TRUSTED_PUBLISHERS: ${PLUGIN_TRUSTED_PUBLISHERS-}
-            PLUGIN_EXECUTABLE_PUBLISHERS: ${PLUGIN_EXECUTABLE_PUBLISHERS-}
-            PLUGIN_CATALOG_DIRECTORY: ${PLUGIN_CATALOG_DIRECTORY:-/data/plugins/catalog}
-            PLUGIN_CATALOG_REMOTE_URL: ${PLUGIN_CATALOG_REMOTE_URL-}
-            PLUGIN_CATALOG_REMOTE_PUBLIC_KEY: ${PLUGIN_CATALOG_REMOTE_PUBLIC_KEY-}
-            BACK_ALLOWED_HOSTS: ${BACK_ALLOWED_HOSTS-}
-            LOG_LEVEL: ${LOG_LEVEL-INFO}
-            TZ: ${TZ:-UTC}
-            DB_POOL_SIZE: ${DB_POOL_SIZE-20}
-            DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW-20}
-            DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT-30}
-            DB_PROBE_TIMEOUT_SECONDS: ${DB_PROBE_TIMEOUT_SECONDS-}
-            REMOTE_CONTROL_TIMEOUT_SECONDS: ${REMOTE_CONTROL_TIMEOUT_SECONDS-}
-            BROWSER_RENDER_TIMEOUT_SECONDS: ${BROWSER_RENDER_TIMEOUT_SECONDS-}
-            DB_POOL_RECYCLE: ${DB_POOL_RECYCLE-1800}
-            DB_POOL_PRE_PING: ${DB_POOL_PRE_PING-true}
-            DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS-120000}
-            DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS-10000}
-            DBADMIN_COMMAND_TIMEOUT_SECONDS: ${DBADMIN_COMMAND_TIMEOUT_SECONDS-0}
         extra_hosts:
             - "host.docker.internal:host-gateway"
-        networks: [galaris_net, executor_net]
+        networks:
+            galaris_net:
+                aliases: ["${APP_NAME:-galaris}-back", backend]
+            executor_net: {}
         healthcheck:
             test: ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "http://127.0.0.1:8000/api/health/ready"]
             interval: 5s
             timeout: 5s
             retries: 5
-            start_period: 20s
+            start_period: 90s
 
     frontend:
-        labels:
-            io.galaris.deployment: rust-only-v1
         container_name: ${APP_NAME:-galaris}-front
         restart: unless-stopped
         build:
@@ -162,6 +110,7 @@ services:
             start_interval: 5s
 
     browser-secrets:
+        profiles: [provision]
         # The initializer generates its own credential without receiving the
         # backend environment or its encryption master key.
         build:
@@ -218,42 +167,8 @@ services:
             retries: 3
             start_period: 20s
 
-    ssh-executor:
-        container_name: ${APP_NAME:-galaris}-ssh-executor
-        volumes:
-            - executor_control:/data/ssh-executor/run
-        build:
-            context: ./ssh-executor
-        restart: unless-stopped
-        environment:
-            - TZ=${TZ:-UTC}
-        networks:
-            - executor_net
-            - browser_egress
-        cap_drop:
-            - ALL
-        cap_add:
-            - CHOWN
-            - DAC_OVERRIDE
-            - FOWNER
-            - KILL
-            - NET_BIND_SERVICE
-            - SETGID
-            - SETUID
-            - SYS_CHROOT
-        security_opt:
-            - no-new-privileges:true
-        pids_limit: 2048
-        cpus: ${SSH_EXECUTOR_CPUS:-4.0}
-        mem_limit: ${SSH_EXECUTOR_MEMORY_LIMIT:-8g}
-        healthcheck:
-            test: ["CMD", "python3", "/opt/galaris-executor/executord.py", "healthcheck"]
-            interval: 30s
-            timeout: 5s
-            retries: 3
-            start_period: 10s
-
     code-secrets:
+        profiles: [provision]
         build: { context: ./code-executor, target: runtime }
         entrypoint: ["python3", "/opt/galaris-code/provision-credential.py"]
         user: "0:19997"
@@ -268,8 +183,8 @@ services:
     code-executor:
         build: { context: ./code-executor, target: runtime }
         restart: unless-stopped
-        volumes_from: ["ssh-executor"]
         volumes:
+            - executor_control:/data/ssh-executor/run
             - code_credentials:/run/galaris-code:ro
             - code_profiles:/var/lib/galaris-code
         networks: [executor_net, browser_egress]
@@ -282,6 +197,21 @@ services:
         pids_limit: 2048
         cpus: ${CODE_EXECUTOR_CPUS:-4.0}
         mem_limit: ${CODE_EXECUTOR_MEMORY_LIMIT:-8g}
+
+    edge:
+        profiles: [online]
+        restart: unless-stopped
+        entrypoint: ["nginx"]
+        command: ["-c", "/run/galaris-edge/nginx.conf", "-g", "daemon off;"]
+        networks: [galaris_net, executor_net]
+        volumes:
+          - ./artifacts/online/edge:/run/galaris-edge:ro
+        healthcheck:
+          test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8484/api/health/ready"]
+          interval: 5s
+          timeout: 4s
+          retries: 12
+          start_period: 60s
 
 volumes:
     executor_control:

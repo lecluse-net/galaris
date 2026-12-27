@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
-import { deepMergeMessages, type LocaleMessages } from './core/i18n/merge.ts'
+import { deepMergeMessages, type LocaleMessages } from '../../../i18n/merge.ts'
 
 const importedCatalogs = new Set(['app/lab/processI18n.ts', 'app/process/nativeI18n.ts'])
 

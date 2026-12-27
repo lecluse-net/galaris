@@ -23,6 +23,7 @@ esac
 shift
 [[ -f .env ]] || { echo 'No installation configured. Run make install first.' >&2; exit 2; }
 compose=(docker compose -f compose.yaml)
+if [[ "$command" == *-executor ]]; then compose+=(-f compose.ssh.yaml --profile ssh); fi
 case "$command" in
     rebuild-messenger-contacts)
         "${compose[@]}" exec -T back galaris-backend "$command" ;;

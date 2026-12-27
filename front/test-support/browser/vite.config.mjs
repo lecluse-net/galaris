@@ -7,8 +7,8 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { quasar, transformAssetUrls } from '@quasar/vite-plugin'
 import { developmentWorkerRecovery } from '../../pwa/developmentWorkerRecovery.ts'
-import { documentRuntimeLibraries } from '../../documentRuntimeLibraries.ts'
-import { localeCatalogs } from '../../localeCatalogs.ts'
+import { documentRuntimeLibraries } from '../../core/util/composition/vite/documentRuntimeLibraries.ts'
+import { localeCatalogs } from '../../core/util/composition/vite/localeCatalogs.ts'
 
 const runFile = promisify(execFile)
 const drawingFixture = {
@@ -78,7 +78,7 @@ export default defineConfig({
     drawingFixture,
     developmentWorkerRecovery(),
     vue({ template: { transformAssetUrls } }),
-    quasar({ sassVariables: fileURLToPath(new URL('../../quasar-variables.sass', import.meta.url)) }),
+    quasar({ sassVariables: fileURLToPath(new URL('../../core/util/composition/quasar-variables.sass', import.meta.url)) }),
   ],
   optimizeDeps: {
     entries: ['test-support/browser/index.html'],

@@ -25,7 +25,8 @@ fn mount(config: &Value, target: &str) -> Result<Value, &'static str> {
     let mut selected = None;
     for volume in volumes {
         let path = volume["target"].as_str().ok_or("Missing mount target")?;
-        if path != target && Path::new(path).starts_with(target) {
+        // Code inherits only the root volume, never the API's separate disks.
+        if target != "/data" && path != target && Path::new(path).starts_with(target) {
             return Err("Nested backend storage mounts cannot be mirrored safely");
         }
         // A deployment may dedicate a disk to /data/plugins. Mirror only

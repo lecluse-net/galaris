@@ -40,7 +40,7 @@ import { isAxiosError } from 'axios'
 import { useI18n } from 'vue-i18n'
 import { usePrivilegeStore } from '@/core/authorize'
 import { processCampaignService as service, processSimulationEditPrivilege, processSimulationReadPrivilege,
-  type EditorSimulationCase, type LinkedProcessTest } from '@/processSimulationLab'
+  type EditorSimulationCase, type LinkedProcessTest } from '@/core/util/composition/processSimulationLab'
 import type { ProcessSimulation } from '../services/nativeProcessService'
 
 const props = defineProps<{ agentId: number | null; processTitle: string; processCode?: string; busy: boolean;

@@ -7,9 +7,9 @@ import vue from '@vitejs/plugin-vue'
 import { quasar, transformAssetUrls } from '@quasar/vite-plugin'
 import { VitePWA } from 'vite-plugin-pwa'
 import { developmentWorkerRecovery } from './pwa/developmentWorkerRecovery'
-import { documentRuntimeLibraries } from './documentRuntimeLibraries'
-import { localeCatalogs } from './localeCatalogs'
-import { backendProxy } from './backendProxy'
+import { documentRuntimeLibraries } from './core/util/composition/vite/documentRuntimeLibraries'
+import { localeCatalogs } from './core/util/composition/vite/localeCatalogs'
+import { backendProxy } from './core/util/composition/vite/backendProxy'
 
 interface RouteFolder {
     src: string
@@ -89,14 +89,14 @@ export default defineConfig({
         VueRouter({
             routesFolder: getRoutesFolders(),
             exclude: appEnv === 'dev' ? [] : ['**/graphic-reference.vue', '**/tool-inventory.vue'],
-            dts: './typed-router.d.ts',
+            dts: './generated/typed-router.d.ts',
             logs: true
         }),
         vue({
             template: { transformAssetUrls }
         }),
         quasar({
-            sassVariables: fileURLToPath(new URL('./quasar-variables.sass', import.meta.url))
+            sassVariables: fileURLToPath(new URL('./core/util/composition/quasar-variables.sass', import.meta.url))
         }),
         VitePWA({
             registerType: 'autoUpdate',

@@ -13,8 +13,7 @@ while read -r digest tag; do
 done < "$RELEASE_DIR/IMAGE_IDS"
 : "${GALARIS_RELEASE_RUST_IMAGE:?Missing Rust server}" "${GALARIS_RELEASE_FRONTEND_IMAGE:?Missing frontend}"
 export GALARIS_E2E_STORAGE_USER=1000:1000
-compose=(docker compose -p "galaris-release-standalone-$$" -f compose.e2e.yaml \
-    -f compose.release-e2e.yaml -f compose.release-standalone.yaml)
+compose=(docker compose -p "galaris-release-standalone-$$" --project-directory "$PWD" -f tooling/compose/e2e.yaml)
 services=$("${compose[@]}" config --services)
 if grep -Fxq backend <<< "$services"; then
     echo 'Standalone qualification must have only one API.' >&2

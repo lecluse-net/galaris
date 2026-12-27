@@ -2437,7 +2437,7 @@ test('live run events refresh the diagram and open activity details without losi
     if (++details === 1) { pendingNode = route; return }
     return route.fulfill({ json: active })
   })
-  await mount(page, 'resourceDetails.vue', { props: { target: { kind: 'process_run', id: run.id, title: 'Synthetic live process' } }, privileges: ['PROCESS_READ'] })
+  await mount(page, 'core/util/composition/resources/resourceDetails.vue', { props: { target: { kind: 'process_run', id: run.id, title: 'Synthetic live process' } }, privileges: ['PROCESS_READ'] })
   const work = page.getByRole('button', { name: 'Task · work', exact: true })
   await expect(work).toHaveAttribute('aria-current', 'step')
   await page.clock.runFor(500)

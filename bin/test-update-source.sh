@@ -23,12 +23,17 @@ case " $* " in
         if [[ "$failure" != absent && "${TEST_PREVIOUS_SERVER:-}" != yes ]]; then echo rust-container; fi ;;
     *" ps --all --quiet backend "*)
         if [[ -n "${TEST_PYTHON_SERVER:-}" ]]; then printf '%064d\n' 8; fi ;;
-    *" inspect "*io.galaris.deployment*) echo rust-only-v1 ;;
+    *" ps --all --quiet code-executor "*) echo code-container ;;
+    *" ps --all --quiet ssh-executor "*)
+        if [[ "$failure" == ssh_inventory ]]; then echo 'Synthetic SSH inventory failure' >&2; exit 34; fi
+        if [[ ${TEST_EXTERNAL_SSH:-no} != yes ]]; then echo ssh-container; fi ;;
+    *" inspect "*VolumesFrom*) if [[ ${TEST_LEGACY_CODE:-no} == yes ]]; then echo true; else echo false; fi ;;
+    *" ps -aq "*service=ssh-executor*) if [[ ${TEST_EXTERNAL_SSH:-no} != yes ]]; then echo ssh-container; fi ;;
     *" inspect "*config_files*)
         if [[ "$failure" == release ]]; then echo "$PWD/compose.yaml,$PWD/compose.release.yaml"
-        elif [[ "$failure" == unrelated ]]; then echo "/other/compose.yaml,/other/compose.rust-only.yaml"
-        elif [[ "$failure" == symlink ]]; then echo "$PWD/../linked/compose.yaml,$PWD/../linked/compose.rust-only.yaml"
-        else echo "$PWD/compose.yaml,$PWD/compose.rust-only.yaml"; fi ;;
+        elif [[ "$failure" == unrelated ]]; then echo "/other/compose.yaml"
+        elif [[ "$failure" == symlink ]]; then echo "$PWD/../linked/docker-compose.yaml"
+        else echo "$PWD/compose.yaml"; fi ;;
     *" inspect "*Config.User*)
         if [[ "$failure" == identity ]]; then echo 0:0; else echo 102:103; fi ;;
     *" config --format json "*) echo '{}' ;;
@@ -41,19 +46,16 @@ case " $* " in
     *" dbadmin synchronize "*) if [[ "$failure" == schema ]]; then exit 32; fi ;;
     *" documentation revision "*) printf '%064d\n' 1 ;;
     *" build "*|*" up "*)
-        [[ " $* " == *" -f compose.rust-only.yaml "* ]] || exit 42 ;;
+        [[ " $* " == *" -f compose.yaml "* ]] || exit 42 ;;
 esac
 DOCKER
 chmod +x "$sandbox/tools/docker"
 export PATH="$sandbox/tools:$PATH"
 git init -q --initial-branch=main "$seed"
-cp "$repo/"{Makefile,compose.yaml,compose.tools.yaml} "$seed/"
-cp "$repo/bin/"{start-rust-only,upgrade-python,init-rust-runtime,init-data-volume,update-journal,update-source}.sh "$repo/bin/redact-update-log.awk" "$seed/bin/"
+cp "$repo/"{Makefile,compose.yaml} "$seed/"
+cp "$repo/bin/"{update,upgrade-python,runtime,init-data-volume,update-journal,update-source}.sh "$repo/bin/redact-update-log.awk" "$seed/bin/"
 printf '.env\n/artifacts/\ncompose.override.yaml\n' > "$seed/.gitignore"
-git -C "$seed" add .
-git -C "$seed" commit -qm 'Companion-only fixture'
-git -C "$seed" tag companion
-cp "$repo/compose.rust-only.yaml" "$repo/compose.online.yaml" "$seed/"
+cp "$repo/compose.ssh.yaml" "$seed/"
 cp "$repo/bin/"{online-update,maintenance-json}.sh "$seed/bin/"
 git -C "$seed" add .
 git -C "$seed" commit -qm 'Standalone fixture'
@@ -86,10 +88,10 @@ refuse_selection() {
     if grep -Eq ' (build|run|stop|up|rm|start|exec) ' "$STANDALONE_TRACE"; then exit 1; fi
 }
 check_start() {
-    grep -q 'compose.override.yaml .*compose.rust-only.yaml build back frontend$' "$STANDALONE_TRACE"
+    grep -q 'compose.override.yaml .*build back frontend$' "$STANDALONE_TRACE"
     grep -q ' back dbadmin synchronize$' "$STANDALONE_TRACE"
     grep -q ' back dbadmin init-data-volume --runs-only$' "$STANDALONE_TRACE"
-    grep -q 'compose.rust-only.yaml up -d .*--wait ' "$STANDALONE_TRACE"
+    grep -q 'artifacts/online/compose.json up -d .*--wait ' "$STANDALONE_TRACE"
     grep -q 'back galaris-backend documentation refresh --expected-revision' "$STANDALONE_TRACE"
     if grep -Eq ' (run|build|exec) (.* )?backend( |$)' "$STANDALONE_TRACE"; then exit 1; fi
     cmp "$site/.env" "$sandbox/original.env"
@@ -102,7 +104,7 @@ test ! -s "$STANDALONE_TRACE"
 refuse_selection RELEASE_DIR=invalid VERSION=main
 target=_update-backend refuse_selection RELEASE_DIR=invalid
 for failure in release absent identity unrelated; do
-    refuse_selection VERSION=main
+    refuse_selection GIT_UPDATE=0
 done
 failure=''
 test ! -f "$site/.git/FETCH_HEAD"
@@ -113,8 +115,6 @@ rmdir "$site/artifacts/.dbadmin-pending"
 printf 'uncommitted\n' > "$site/preserve.txt"
 refuse_selection VERSION=main
 rm "$site/preserve.txt"
-refuse_selection VERSION=companion
-grep -q 'Standalone update requires compose.rust-only.yaml' "$sandbox/output.log"
 refuse_selection VERSION=missing
 run_update VERSION=v1
 test -f "$site/artifacts/selected-build"
@@ -129,9 +129,26 @@ failure=symlink run_update GIT_UPDATE=0 VERSION=missing
 check_start
 target=_update-backend run_update
 check_start
+if grep -Eq ' (build ssh-executor|rm --force (code|ssh)-executor)$' "$STANDALONE_TRACE"; then exit 1; fi
+TEST_LEGACY_CODE=yes run_update GIT_UPDATE=0 SSH_EXECUTOR_ENABLED=false
+check_start
+if grep -q 'compose.ssh.yaml' "$STANDALONE_TRACE"; then exit 1; fi
+grep -q ' rm --force code-executor$' "$STANDALONE_TRACE"
+grep -q '^rm ssh-container$' "$STANDALONE_TRACE"
+if grep -q ' build ssh-executor$' "$STANDALONE_TRACE"; then exit 1; fi
+TEST_EXTERNAL_SSH=yes run_update GIT_UPDATE=0 SSH_EXECUTOR_ENABLED=false
+if grep -q ' rm --force code-executor$' "$STANDALONE_TRACE"; then exit 1; fi
+TEST_EXTERNAL_SSH=yes run_update GIT_UPDATE=0
+check_start
+grep -q ' build ssh-executor$' "$STANDALONE_TRACE"
+if grep -q ' rm --force code-executor$' "$STANDALONE_TRACE"; then exit 1; fi
+if grep -q '^rm ssh-container$' "$STANDALONE_TRACE"; then exit 1; fi
+if failure=ssh_inventory run_update GIT_UPDATE=0; then echo 'SSH inventory failure ignored' >&2; exit 1; fi
+grep -q 'stage=build .*exit_code=34 command=ssh-build' "$site"/artifacts/updates/*.log
+if grep -Eq ' (stop|rm|up) ' "$STANDALONE_TRACE"; then exit 1; fi
 TEST_PYTHON_SERVER=yes TEST_APPLICATION_STATE=running refuse_selection GIT_UPDATE=0
 grep -q 'make stop' "$sandbox/output.log"
-TEST_PYTHON_SERVER=yes TEST_APPLICATION_STATE=running TEST_FRONTEND_STATE=running refuse_selection VERSION=main
+TEST_PYTHON_SERVER=yes TEST_APPLICATION_STATE=running TEST_FRONTEND_STATE=running refuse_selection GIT_UPDATE=0
 grep -q 'backend=running, frontend=running' "$sandbox/output.log"
 grep -q 'make stop' "$sandbox/output.log"
 if grep -q 'jq: error' "$sandbox/output.log"; then exit 1; fi

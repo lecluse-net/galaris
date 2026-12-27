@@ -13,6 +13,10 @@ use uuid::Uuid;
 // default 64 KiB readline limit (bytes preceding the newline).
 const MAX_REQUEST: usize = 64 * 1024;
 
+pub(crate) fn embedded_enabled() -> bool {
+    std::env::var("SSH_EXECUTOR_ENABLED").as_deref() != Ok("false")
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ManagerError {
     Unavailable,
@@ -41,6 +45,9 @@ pub(super) async fn request(
     operation: &str,
     payload: &Map<String, Value>,
 ) -> Result<Map<String, Value>, ManagerError> {
+    if !embedded_enabled() {
+        return Err(ManagerError::Unavailable);
+    }
     let path = std::env::var_os("GALARIS_EXECUTOR_CONTROL_SOCKET")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/data/ssh-executor/run/control.sock"));

@@ -1,9 +1,9 @@
 import type { Component } from 'vue'
 import { defineAsyncView } from './asyncView'
 
-const thumbnails = import.meta.glob<{ default: Component }>('../../resourceThumbnails.vue')
-const references = import.meta.glob<{ default: Component }>('../../documentResourceReferences.vue')
-const approvalDiagrams = import.meta.glob<{ default: Component }>('../../approvalProcessDiagram.ts')
+const thumbnails = import.meta.glob<{ default: Component }>('./composition/resources/resourceThumbnails.vue')
+const references = import.meta.glob<{ default: Component }>('./composition/resources/documentResourceReferences.vue')
+const approvalDiagrams = import.meta.glob<{ default: Component }>('./composition/approvalProcessDiagram.ts')
 async function provider(sources: Record<string, () => Promise<{ default: Component }>>): Promise<Component> {
   const load = Object.values(sources)[0]
   if (!load) throw new Error('Resource contribution unavailable')

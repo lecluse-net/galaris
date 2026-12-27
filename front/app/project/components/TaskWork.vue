@@ -12,7 +12,7 @@
 import { computed, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ResourceDetailDialog } from '@/core/util'
-import { ProjectWorkRows, type ProjectWork } from '@/projectWork'
+import { ProjectWorkRows, type ProjectWork } from '@/core/util/composition/projectWork'
 import type { ProjectDetail } from '../service'
 
 const { task } = defineProps<{ task: ProjectDetail }>()

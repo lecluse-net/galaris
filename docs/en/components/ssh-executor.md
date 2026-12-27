@@ -2,7 +2,8 @@
 
 # Embedded SSH Executor
 
-This Debian service provides the standard persistent Linux environment for `internal` Agents. It
+This service provides a persistent Linux environment for Agents using the internal
+harness or embedded Claude Agent. It
 exposes no host port: the backend reaches it through the private Docker network for SSH/SFTP and
 through a private Unix socket for the permitted management operations only.
 
@@ -14,12 +15,13 @@ executor. Embedded Console data is grouped without any additional mount:
 - `/data/ssh-executor/run` carries the private socket shared with the backend.
 
 This service's `/data` mount is declared alongside the backend mount in `compose.override.yaml`.
-The service itself is always defined and started by the standard `compose.yaml`, so every
-installation can offer the local Console without a later infrastructure migration. Console
-connections to external SSH hosts remain available as well.
+The local Console is enabled by default. To use external SSH servers only, set
+`SSH_EXECUTOR_ENABLED=false` in `.env` as described in the
+[installation guide](../admin/installation.md). Local data is preserved.
 
-An account is created only when an Agent is explicitly provisioned from the Console page. Its
-login is exactly `Agent.code`; a code incompatible with Debian is rejected without transformation.
+When enabled, Galaris attempts to create a local account for each new compatible
+Agent. You can also activate its local Console in **Connections**.
+The login is exactly `Agent.code`. The system rejects incompatible codes without changing them.
 SSH passwords are disabled, and root-controlled public keys remain outside the home directory. The
 corresponding private key stays encrypted in Galaris.
 

@@ -1,5 +1,5 @@
 import api from '@/core/api'
-import { readDialogueAgentMemberships } from '@/personMemberships'
+import { readDialogueAgentMemberships } from '@/core/util/composition/people/personMemberships'
 
 export interface MissionAgent { agent_id: number; display_name: string; active: boolean; team_heading?: string; without_team?: boolean }
 export interface MissionJob { room: string; client: string; text: string; message: string | null }

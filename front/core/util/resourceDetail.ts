@@ -14,7 +14,7 @@ interface ResourceDetailProvider {
   default: Component
   preload?: (kind: string) => Promise<void>
 }
-const providers = import.meta.glob<ResourceDetailProvider>('../../resourceDetails.vue')
+const providers = import.meta.glob<ResourceDetailProvider>('./composition/resources/resourceDetails.vue')
 async function loadProvider(): Promise<ResourceDetailProvider> {
   const provider = Object.values(providers)[0]
   if (!provider) throw new Error('Resource details provider unavailable')

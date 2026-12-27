@@ -19,20 +19,20 @@ services:
     volumes:
       - e2e-data:/data
       - ./e2e/fixtures/browser-token:/run/galaris-browser/token:ro
-    build:
-      context: ./back
-      additional_contexts:
-        galaris_exec_source: ./galaris-exec
-        code_executor: ./code-executor
-        skills_source: ./back/assets/system_skills
-        service_catalog_source: ./back/assets/service_catalog
-        product_docs: ./docs
-        bmad_docs: ./_bmad-output
-      target: runtime
+    image: ${GALARIS_RELEASE_RUST_IMAGE:?required}
+    tmpfs:
+      - /tmp:size=1g,mode=1777,nosuid,nodev,noexec
+      - /run/galaris-claude/workspaces:size=256m,mode=1777,nosuid,nodev,noexec
+    networks:
+      default:
+        aliases: [galaris-back, backend]
     command: []
     read_only: true
     environment:
       GALARIS_FILE_ROOT: /data/files
+      GALARIS_MEMORY_ROOT: /data/memory
+      PLUGIN_CATALOG_DIRECTORY: /data/plugins/catalog
+      WEBRTC_TURN_MODE: disabled
       GALARIS_SKILLS_ROOT: /data/skills
       GALARIS_THUMBNAIL_ROOT: /data/thumbnails
       APP_ENV: test
@@ -46,27 +46,13 @@ services:
       db-e2e:
         condition: service_healthy
     healthcheck:
-      test: [CMD, curl, --fail, --silent, http://127.0.0.1:8000/api/health/live]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-  browser-executor:
-    build: ./browser-executor
-    init: true
-    read_only: true
-    tmpfs: [/tmp]
-    shm_size: 1gb
-    volumes:
-      - ./e2e/fixtures/browser-token:/run/galaris-browser/token:ro
-    healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      test: [CMD, curl, --fail, --silent, http://127.0.0.1:8000/api/health/ready]
+      start_period: 90s
       interval: 2s
       timeout: 3s
       retries: 30
   frontend:
-    build:
-      context: ./front
-      target: prod-stage
+    image: ${GALARIS_RELEASE_FRONTEND_IMAGE:?required}
     environment:
       TZ: ${TZ:-UTC}
       APP_NAME: galaris
@@ -80,22 +66,6 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-  runner:
-    build: ./e2e
-    init: true
-    environment:
-      TZ: ${TZ:-UTC}
-      DEBUG: ${GALARIS_E2E_DEBUG:-}
-    # localhost is a browser secure context, without test-only crypto polyfills.
-    network_mode: service:frontend
-    volumes:
-      - ${GALARIS_E2E_ARTIFACT_DIR:-./artifacts/e2e}:/artifacts
-      - ./front/core/util/sanitizeHtml.ts:/front/core/util/sanitizeHtml.ts:ro
-      - ./front/core/util/resourceUri.ts:/front/core/util/resourceUri.ts:ro
-      - pwa-site:/pwa-site
-    depends_on:
-      frontend:
-        condition: service_healthy
 networks:
   default:
     internal: true

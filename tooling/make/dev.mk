@@ -87,8 +87,8 @@ architecture-check: project-context-check ## Check project boundaries and docume
 tests-update: ## Verify installation and development/production updates without changing the running stack
 	@bash bin/test-update.sh
 	@bash bin/test-update-git.sh
-	@bash bin/test-update-rust-only.sh
-	@bash bin/test-init-rust-only.sh
+	@bash bin/test-update-source.sh
+	@bash bin/test-initialize.sh
 .PHONY: tests-update
 
 tests-update-online: ## Exercise a real isolated Compose handover and failure paths
@@ -121,47 +121,47 @@ tests: tests-rust ## Run the Rust backend tests (ARGS accepts a test name or sui
 
 # Load the whole runner before the tests start so concurrent edits cannot move Bash's file position.
 tests-rust: ## Test the Rust backend with an independent, disposable PostgreSQL instance
-	@bash -c 'source "$$0"' bin/test-back-rust.sh "$$ARGS"
+	@bash -c 'source "$$0"' bin/test-back.sh "$$ARGS"
 .PHONY: tests-rust
 
 tests-rust-quick: ## Check Rust suite selection and critical regressions on disposable PostgreSQL
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --quick
+	@bash -c 'source "$$0"' bin/test-back.sh --quick
 .PHONY: tests-rust-quick
 
 tests-rust-coverage: ## Measure Rust line coverage for quick checks, ARGS=--main or a test filter
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --coverage "$$ARGS"
+	@bash -c 'source "$$0"' bin/test-back.sh --coverage "$$ARGS"
 .PHONY: tests-rust-coverage
 
 tests-rust-dbadmin: ## Test Rust DbAdmin and its integration with the backend on disposable PostgreSQL
-	@bash -o pipefail -c 'source "$$0" --dbadmin 2>&1 | awk -f bin/bound-rust-test-output.awk' bin/test-back-rust.sh
+	@bash -o pipefail -c 'source "$$0" --dbadmin 2>&1 | awk -f bin/bound-rust-test-output.awk' bin/test-back.sh
 .PHONY: tests-rust-dbadmin
 
 tests-rust-upgrade: ## Verify native convergence on populated data and encrypted credentials
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --upgrade
+	@bash -c 'source "$$0"' bin/test-back.sh --upgrade
 .PHONY: tests-rust-upgrade
 
 tests-rust-document: ## Qualify the Rust Document HTTP journeys against disposable PostgreSQL
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --document
+	@bash -c 'source "$$0"' bin/test-back.sh --document
 .PHONY: tests-rust-document
 
 tests-rust-agent: ## Test Rust agent inference, Chat, and Claude Agent with synthetic providers
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --agentic
+	@bash -c 'source "$$0"' bin/test-back.sh --agentic
 .PHONY: tests-rust-agent
 
 tests-rust-work: ## Test the Rust Work domain against disposable PostgreSQL
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --work
+	@bash -c 'source "$$0"' bin/test-back.sh --work
 .PHONY: tests-rust-work
 
 tests-rust-project: ## Test project tasks and access rules against disposable PostgreSQL
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --project
+	@bash -c 'source "$$0"' bin/test-back.sh --project
 .PHONY: tests-rust-project
 
 tests-rust-memory: ## Qualify Rust Memory library reads and retrieval on disposable PostgreSQL
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --memory
+	@bash -c 'source "$$0"' bin/test-back.sh --memory
 .PHONY: tests-rust-memory
 
 tests-rust-calendar: ## Test the Rust Calendar, its connections and its synchronization against disposable PostgreSQL
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --calendar
+	@bash -c 'source "$$0"' bin/test-back.sh --calendar
 .PHONY: tests-rust-calendar
 
 tests-rust-console: ## Qualify the Rust Console transport against an isolated OpenSSH server
@@ -172,19 +172,19 @@ tests-rust-console: ## Qualify the Rust Console transport against an isolated Op
 .PHONY: tests-rust-console
 
 tests-rust-console-admin: ## Qualify Rust Console administration with isolated PostgreSQL and the SSH executor
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --console-admin
+	@bash -c 'source "$$0"' bin/test-back.sh --console-admin
 .PHONY: tests-rust-console-admin
 
 tests-rust-checkout: ## Qualify Work Console and Chat Deep with PostgreSQL, OpenSSH and the pinned Claude Agent CLI
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --checkout
+	@bash -c 'source "$$0"' bin/test-back.sh --checkout
 .PHONY: tests-rust-checkout
 
 tests-rust-auth: ## Test the Rust account and session HTTP journeys on disposable PostgreSQL
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --auth
+	@bash -c 'source "$$0"' bin/test-back.sh --auth
 .PHONY: tests-rust-auth
 
 tests-rust-auth-http: ## Exercise Rust HTTP, Socket.IO and legacy credential migration with disposable services
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --auth-http
+	@bash -c 'source "$$0"' bin/test-back.sh --auth-http
 .PHONY: tests-rust-auth-http
 
 tests-process-sandbox: ## Exercise the standalone CPython sandbox with synthetic data
@@ -192,7 +192,7 @@ tests-process-sandbox: ## Exercise the standalone CPython sandbox with synthetic
 .PHONY: tests-process-sandbox
 
 tests-process-python: tests-process-sandbox ## Run process Python activities through Rust, a TLS test peer and a disposable sandbox
-	@bash -c 'source "$$0"' bin/test-back-rust.sh --process-python
+	@bash -c 'source "$$0"' bin/test-back.sh --process-python
 .PHONY: tests-process-python
 
 qualify-process-python: ## Run 112 synthetic calculations on an explicitly configured dedicated TLS test runner

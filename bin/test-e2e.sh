@@ -79,7 +79,7 @@ export AGENT_BROWSER=$browser
 for ((repeat=1; repeat<=repeats; repeat++)); do
   export GALARIS_E2E_ARTIFACT_DIR="$PWD/artifacts/e2e/galaris-e2e-$$-$browser-$repeat"
   mkdir -p "$GALARIS_E2E_ARTIFACT_DIR"
-  runner=(bash bin/test-back-rust.sh --agent-browser --playwright "--project=$browser" "${arguments[@]}")
+  runner=(bash bin/test-back.sh --agent-browser --playwright "--project=$browser" "${arguments[@]}")
   # Keep the coordinator's child alive through teardown, even during cancellation.
   if ((repeat == repeats)); then exec "${runner[@]}"; fi
   trap 'exit 143' TERM

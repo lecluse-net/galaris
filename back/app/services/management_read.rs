@@ -624,7 +624,7 @@ fn project_connection_option(
     } else {
         json!([])
     };
-    Ok(json!({
+    let mut option = json!({
         "id":row.try_get::<i32,_>("id")?, "code":code, "label":row.try_get::<&str,_>("label")?,
         "description":row.try_get::<&str,_>("description")?, "icon":field(row, "icon")?,
         "can_disable":can_disable, "can_edit":can_edit_service(code, can_disable),
@@ -642,7 +642,11 @@ fn project_connection_option(
         }})),
         "connection_schema":schema, "global_params":globals,
         "created_at":row.try_get::<&str,_>("created_at")?, "updated_at":row.try_get::<&str,_>("updated_at")?,
-    }))
+    });
+    if code == "console" {
+        option["embedded_ssh_enabled"] = json!(crate::app::console::embedded_enabled());
+    }
+    Ok(option)
 }
 
 const CHANNELS: &str = "MESSENGER_ENABLED_CHANNELS";

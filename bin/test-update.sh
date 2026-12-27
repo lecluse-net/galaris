@@ -6,9 +6,8 @@ export TEST_ONLINE_DOCKER="$repo_dir/bin/test-online-docker.sh"
 case_dir=$(mktemp -d)
 trap 'status=$?; if [[ "$status" -ne 0 && -f "$case_dir/output.log" ]]; then tail -n 25 "$case_dir/output.log" >&2; fi; rm -rf "$case_dir"' EXIT
 cp "$repo_dir/Makefile" "$case_dir/Makefile"
-cp "$repo_dir/compose.tools.yaml" "$case_dir/"
 mkdir -p "$case_dir/bin"
-cp "$repo_dir/bin/"{start,start-rust-only,init-rust-runtime,update-source,update-journal,init-data-volume,uninstall,refresh-documentation,documentation,backup,generate-accessors}.sh "$case_dir/bin/"
+cp "$repo_dir/bin/"{start,update,runtime,update-source,update-journal,init-data-volume,uninstall,refresh-documentation,documentation,backup,generate-accessors}.sh "$case_dir/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$case_dir/bin/"
 cp "$repo_dir/bin/"{online-update,maintenance-json,health,maintenance}.sh "$case_dir/bin/"
 cp -R "$repo_dir/tooling" "$case_dir/tooling"
@@ -123,15 +122,15 @@ case " $* " in
     *" code-editor update "*) [[ "${UPDATE_TEST_FAILURE:-}" != editors ]] ;;
     *" config --services "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != config ]] || exit 1
-        [[ "$*" == *compose.rust-only.yaml* && "${UPDATE_TEST_FAILURE:-}" != wrong_overlay ]] || echo backend
+        [[ "${UPDATE_TEST_FAILURE:-}" != wrong_overlay ]] || echo backend
         printf '%s\n' back frontend browser-secrets browser-executor search ssh-executor
-        [[ " $* " != *compose.postgres.yaml* ]] || echo postgres
-        [[ " $* " != *compose.turn.yaml* ]] || echo turn
+        [[ " $* " != *"-f compose.postgres.yaml"* ]] || echo postgres
+        [[ " $* " != *"-f compose.turn.yaml"* ]] || echo turn
         ;;
     *" ps --all --quiet "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != query ]] || exit 1
         service=${@: -1}
-        if [[ "${UPDATE_TEST_DEPLOYMENT:-}" == rust-only-v1 && "$service" == backend && "${UPDATE_TEST_FAILURE:-}" != mixed ]]; then
+        if [[ "$service" == backend && "${UPDATE_TEST_FAILURE:-}" != mixed ]]; then
             exit 0
         fi
         if [[ -n "${UPDATE_TEST_CONTAINER_STATE:-}" ]]; then
@@ -163,7 +162,7 @@ case " $* " in
     *" --compose-config "*)
         # Consume the exact Compose JSON instead of opening any real images.
         read -r config
-        [[ " $* " == *" $rust_image release promote /evidence --installed-rust "* ]] || exit 2
+        [[ " $* " == *" $rust_image release promote /evidence --compose-config "* ]] || exit 2
         [[ "$config" == *"\"$rust_image\""* ]] && [[ "${UPDATE_TEST_FAILURE:-}" != release_config ]] ;;
     *" inspect --format "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != inspect ]] || exit 1
@@ -185,21 +184,19 @@ case " $* " in
             exit 0
         fi
         service=${@: -1}
-        if [[ "$*" == *io.galaris.deployment* && "$*" != *State.Status* ]]; then
+        if [[ "$*" == *com.docker.compose.oneoff* ]]; then
             if [[ "$*" == *project.working_dir* ]]; then
                 origin=$PWD
-                oneoff=False
                 if [[ "${UPDATE_TEST_FAILURE:-}" == unrelated ]]; then origin=$PWD/..; fi
-                if [[ "${UPDATE_TEST_STACK:-}" == oneoff ]]; then oneoff=True; fi
-                printf '%s|%s|' "$origin" "$oneoff"
+                printf '%s|' "$origin"
             fi
-            echo "${UPDATE_TEST_DEPLOYMENT-rust-only-v1}"
+            if [[ "${UPDATE_TEST_STACK:-}" == oneoff ]]; then echo True; else echo False; fi
             exit 0
         fi
         if [[ "$*" == *'{{range .Mounts}}{{if .RW}}'* ]]; then
             if [[ "${UPDATE_TEST_STACK:-}" != old_storage ]]; then
                 printf '%s\n' /data/files /data/memory /data/skills /data/thumbnails /data/service-catalog /data/plugins/catalog /data/runs
-                if [[ "${UPDATE_TEST_DEPLOYMENT:-}" == rust-only-v1 && "${UPDATE_TEST_FAILURE:-}" != readonly ]]; then
+                if [[ "${UPDATE_TEST_FAILURE:-}" != readonly ]]; then
                     echo /data/chat
                 else
                     echo 'ro: /data/chat'
@@ -228,25 +225,9 @@ case " $* " in
             echo '["APP_ENV=prod"]'
             exit 0
         fi
-        if [[ "$service" == container-browser-secrets ]]; then
-            echo 'exited|0|false||False'
-        elif [[ "$service" != container-backend && "$service" != container-back && "$service" != container-frontend ]]; then
-            echo 'running|0|false|healthy|False|obsolete-layout'
-        else
-            case "${UPDATE_TEST_STACK:-}" in
-                stopped) echo 'exited|0|false|unhealthy|False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
-                sigterm) echo 'exited|143|false||False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
-                killed) echo 'exited|137|false||False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
-                oom) echo 'exited|137|true||False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
-                failed) echo 'exited|1|false||False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
-                unhealthy) echo 'running|0|false|unhealthy|False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
-                restarting) echo 'restarting|1|false||False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
-                created) echo 'created|0|false||False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
-                starting) echo 'running|0|false|starting|False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
-                oneoff) echo 'running|0|false|healthy|True' ;;
-                *) echo "running|0|false|healthy|False|${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
-            esac
-        fi
+        if [[ "$*" == *VolumesFrom* ]]; then echo false; exit 0; fi
+        echo "Unexpected container inspection: $2 $3" >&2
+        exit 1
         ;;
     *" ps -aq "*"service=postgres"*) printf '%s' "${UPDATE_TEST_POSTGRES_CONTAINER:-}" ;;
     *" ps -aq "*"service=turn"*) printf '%s' "${UPDATE_TEST_TURN_CONTAINER:-}" ;;
@@ -293,7 +274,6 @@ esac
 SH
 chmod +x "$case_dir/bin/docker"
 export PATH="$case_dir/bin:$PATH"
-export UPDATE_TEST_DEPLOYMENT=rust-only-v1
 export UPDATE_TEST_LOG="$case_dir/docker.log"
 export legacy_image="sha256:$(printf '%064d' 1)" executor_image="sha256:$(printf '%064d' 2)"
 export rust_image="sha256:$(printf '%064d' 3)" frontend_image="sha256:$(printf '%064d' 4)"
@@ -318,7 +298,7 @@ for deployment_state in running restarting unavailable missing; do
     if grep -Eq ' (build|run|stop|up|rm|start) ' "$UPDATE_TEST_LOG"; then exit 1; fi
 done
 run_update
-grep -q -- '-f compose.dev.yaml -f compose.rust-only.yaml build back frontend$' "$UPDATE_TEST_LOG"
+grep -q -- '-f compose.dev.yaml build back frontend$' "$UPDATE_TEST_LOG"
 # Stop the API and the proxy before native convergence.
 grep -q ' stop frontend back$' "$UPDATE_TEST_LOG"
 test "$(grep -c ' up ' "$UPDATE_TEST_LOG")" -eq 1
@@ -385,7 +365,6 @@ done
         make --no-print-directory health APP_ENV="$mode" >output.log 2>&1
         grep -q 'PostgreSQL ok' output.log
         ingress=edge
-        if [[ "$mode" == dev ]]; then ingress=frontend; fi
         grep -q " exec -T $ingress wget .*api/health/ready$" "$UPDATE_TEST_LOG"
     done
     for failure in offline invalid degraded; do
@@ -422,16 +401,13 @@ done
     grep -q ' exec -T back galaris-backend rebuild-messenger-contacts$' "$UPDATE_TEST_LOG"
 )
 
-# A refused live update must leave the storage used for the next start intact.
+# Live updates reuse the installed storage without generating a new layout.
 storage="$case_dir/artifacts/updates/compose.storage.standalone.json"
 echo '{"services":{"back":{"user":"700:701"}}}' > "$storage"
 cp "$storage" "$case_dir/storage.before"
-if TEST_APPLICATION_STATE=running run_update APP_ENV=prod; then
-    echo 'FAIL: replaced live storage configuration' >&2
-    exit 1
-fi
+TEST_APPLICATION_STATE=running run_update APP_ENV=prod
 cmp "$storage" "$case_dir/storage.before"
-grep -q 'Installed storage configuration differs' "$case_dir/output.log"
+if grep -q ' storage-compose' "$UPDATE_TEST_LOG"; then exit 1; fi
 if grep -Eq ' (stop|rm|up|start|down|restart|synchronize)( |$)' "$UPDATE_TEST_LOG"; then exit 1; fi
 
 for app_mode in prod preprod pp test demo custom DEV ''; do
@@ -744,7 +720,7 @@ mv "$case_dir/saved-artifacts" "$case_dir/artifacts"
 release_case="$case_dir/release-case"
 release_fixture="$release_case/prepared"
 mkdir -p "$release_case/bin" "$release_fixture"
-cp "$repo_dir/bin/"{update-release,update-journal,init-rust-runtime}.sh "$release_case/bin/"
+cp "$repo_dir/bin/"{update-release,update-journal,runtime}.sh "$release_case/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$release_case/bin/"
 cp "$repo_dir/bin/"{online-update,maintenance-json}.sh "$release_case/bin/"
 : > "$release_case/.env"
@@ -787,13 +763,13 @@ for failure in none release_config rust_schema readiness editors; do
     grep -q 'final error: second independent action' "$release_case/$journal"
     grep -q -- "-f $release_fixture/compose.release.yaml -f artifacts/updates/compose.storage.json logs --no-color --timestamps --since " "$UPDATE_TEST_LOG"
     if [[ "$failure" == readiness ]]; then
-        # This retry must still be treated as an upgrade of the installed image.
-        grep -Fq -- "release promote /evidence --installed-rust $rust_image --compose-config" "$UPDATE_TEST_LOG"
+        # Retry with the same qualified bundle.
+        grep -Fq -- "release promote /evidence --compose-config" "$UPDATE_TEST_LOG"
         grep -q 'stage=readiness status=failed exit_code=1$' "$release_case/$journal"
         continue
     fi
-    grep -q -- "-f $release_fixture/compose.release.yaml -f artifacts/updates/compose.storage.standalone.json .*compose.rust-only.yaml exec -T back galaris-backend code-editor update" "$UPDATE_TEST_LOG"
-    grep -q "compose.rust-only.yaml up -d --no-build --pull never" "$UPDATE_TEST_LOG"
+    grep -q -- "-f $release_fixture/compose.release.yaml -f artifacts/updates/compose.storage.standalone.json .*artifacts/online/compose.json exec -T back galaris-backend code-editor update" "$UPDATE_TEST_LOG"
+    grep -q "artifacts/online/compose.json up -d --no-build --pull never" "$UPDATE_TEST_LOG"
     awk '
         / stop frontend back$/ { stop = NR }
         / run .*back dbadmin synchronize$/ { schema = NR }
@@ -805,12 +781,12 @@ for failure in none release_config rust_schema readiness editors; do
     ' "$UPDATE_TEST_LOG"
 done
 unset UPDATE_TEST_CONTAINER_STATE
-# A subsequent release takes its provenance from the installed Rust image.
+# A subsequent release validates the candidate independently of the installed image.
 # There is no second API container to inspect or recreate.
 : > "$UPDATE_TEST_LOG"
-UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 "${release_update[@]}" > "$case_dir/output.log" 2>&1
-grep -Fq -- "$rust_image release promote /evidence --installed-rust $rust_image --compose-config" "$UPDATE_TEST_LOG"
-grep -q 'compose.rust-only.yaml up -d --no-build --pull never' "$UPDATE_TEST_LOG"
+UPDATE_TEST_STACK=healthy "${release_update[@]}" > "$case_dir/output.log" 2>&1
+grep -Fq -- "$rust_image release promote /evidence --compose-config" "$UPDATE_TEST_LOG"
+grep -q 'artifacts/online/compose.json up -d --no-build --pull never' "$UPDATE_TEST_LOG"
 if grep -Eq ' (ps -q|exec -T) backend( |$)' "$UPDATE_TEST_LOG"; then
     echo 'FAIL: release depended on a second API' >&2
     exit 1
@@ -836,7 +812,7 @@ echo 'PASS: prepared releases require Rust convergence before readiness and main
 
 # The documentation-only workflow never recreates services or grants new capabilities.
 : > "$UPDATE_TEST_LOG"
-UPDATE_TEST_DEPLOYMENT=rust-only-v1 UPDATE_TEST_STACK=healthy env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" docs-update APP_ENV=dev \
+UPDATE_TEST_STACK=healthy env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" docs-update APP_ENV=dev \
     WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded > "$case_dir/output.log" 2>&1
 grep -q 'exec -T back galaris-backend documentation refresh --expected-revision' "$UPDATE_TEST_LOG"
 if grep -Eq ' (up|stop|rm|restart)( |$)' "$UPDATE_TEST_LOG"; then
@@ -871,7 +847,7 @@ printf 'APP_ENV=prod\n' > "$case_dir/.env"
 : > "$UPDATE_TEST_LOG"
 UPDATE_TEST_STACK=healthy env -u MAKEOVERRIDES MAKEFLAGS= APP_ENV=dev make --no-print-directory -C "$case_dir" update \
     WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded > "$case_dir/output.log" 2>&1
-grep -q -- '-f compose.dev.yaml -f compose.rust-only.yaml build back frontend$' "$UPDATE_TEST_LOG"
+grep -q -- '-f compose.dev.yaml build back frontend$' "$UPDATE_TEST_LOG"
 
 # An explicitly empty label also overrides .env and never enables development.
 : > "$UPDATE_TEST_LOG"
@@ -881,7 +857,7 @@ grep -q ' build back frontend$' "$UPDATE_TEST_LOG"
 ! grep -q 'compose.dev.yaml' "$UPDATE_TEST_LOG"
 echo 'PASS: dev/prod updates, build/readiness failures and environment guards'
 
-# Unknown and mixed installations require explicit migration before startup.
+# Do not start two API services for one installation.
 for action in start update; do
     : > "$UPDATE_TEST_LOG"
     if UPDATE_TEST_STACK=healthy UPDATE_TEST_FAILURE=mixed env -u MAKEOVERRIDES MAKEFLAGS= \
@@ -892,10 +868,10 @@ for action in start update; do
     if grep -Eq ' (build|up|stop|rm|run) ' "$UPDATE_TEST_LOG"; then exit 1; fi
 done
 
-# Healthy or intentionally stopped containers are reused, including a completed initializer.
-for stack in healthy stopped sigterm killed starting; do
+# Reuse existing containers and wait for current readiness.
+for stack in healthy stopped; do
     : > "$UPDATE_TEST_LOG"
-    UPDATE_TEST_STACK="$stack" UPDATE_TEST_DEPLOYMENT=rust-only-v1 env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
+    UPDATE_TEST_STACK="$stack" env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
         make --no-print-directory -C "$case_dir" start > "$case_dir/output.log" 2>&1
     grep -q ' up -d --no-build --no-recreate --pull never --wait --wait-timeout 300$' "$UPDATE_TEST_LOG"
     if grep -Eq ' (build|pull|rm|down)( |$)| up -d --no-build --pull never --wait' "$UPDATE_TEST_LOG"; then
@@ -903,9 +879,9 @@ for stack in healthy stopped sigterm killed starting; do
         exit 1
     fi
 done
-for stack in partial unhealthy restarting failed oom created oneoff; do
+for stack in partial oneoff; do
     : > "$UPDATE_TEST_LOG"
-    if UPDATE_TEST_STACK="$stack" UPDATE_TEST_DEPLOYMENT=rust-only-v1 env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
+    if UPDATE_TEST_STACK="$stack" env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
         make --no-print-directory -C "$case_dir" start > "$case_dir/output.log" 2>&1; then
         echo "FAIL: startup accepted an invalid standalone stack ($stack)" >&2; exit 1
     fi
@@ -914,7 +890,7 @@ done
 # A failed startup cannot fall back to an update or another deployment.
 for failure in start readiness; do
     : > "$UPDATE_TEST_LOG"
-    if UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 UPDATE_TEST_FAILURE="$failure" env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
+    if UPDATE_TEST_STACK=healthy UPDATE_TEST_FAILURE="$failure" env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
         make --no-print-directory -C "$case_dir" start > "$case_dir/output.log" 2>&1; then
         echo "FAIL: startup ignored $failure" >&2; exit 1
     fi
@@ -935,7 +911,7 @@ for failure in config query inspect unrelated; do
     fi
 done
 : > "$UPDATE_TEST_LOG"
-UPDATE_TEST_STACK=stopped UPDATE_TEST_DEPLOYMENT=rust-only-v1 env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
+UPDATE_TEST_STACK=stopped env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
     make --no-print-directory -C "$case_dir" restart > "$case_dir/output.log" 2>&1
 grep -q ' stop$' "$UPDATE_TEST_LOG"
 grep -q ' up -d --no-build --no-recreate --pull never --wait --wait-timeout 300$' "$UPDATE_TEST_LOG"
@@ -969,7 +945,7 @@ if rust_only rust_schema; then exit 1; fi
 test -d "$case_dir/artifacts/.dbadmin-pending"
 if grep -Eq ' (up|rm) ' "$UPDATE_TEST_LOG"; then exit 1; fi
 : > "$UPDATE_TEST_LOG"
-if UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 \
+if UPDATE_TEST_STACK=healthy \
     env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
     make --no-print-directory -C "$case_dir" restart > "$case_dir/output.log" 2>&1; then
     echo "FAIL: restart bypassed pending database migration" >&2; exit 1
@@ -992,23 +968,23 @@ fi
 grep -q ' back storage-compose 417:418$' "$UPDATE_TEST_LOG"
 grep -q ' back storage-compose-standalone 417:418$' "$UPDATE_TEST_LOG"
 grep -q ' back validate-standalone-compose$' "$UPDATE_TEST_LOG"
-grep -q 'compose.rust-only.yaml run .* --entrypoint sh back -ec ' "$UPDATE_TEST_LOG"
-grep -q 'compose.dev.yaml -f compose.rust-only.yaml build back frontend$' "$UPDATE_TEST_LOG"
+grep -q 'compose.storage.standalone.json run .* --entrypoint sh back -ec ' "$UPDATE_TEST_LOG"
+grep -q 'compose.dev.yaml build back frontend$' "$UPDATE_TEST_LOG"
 grep -q ' stop frontend back$' "$UPDATE_TEST_LOG"
 grep -q ' back dbadmin synchronize$' "$UPDATE_TEST_LOG"
 grep -q ' rm --force frontend back$' "$UPDATE_TEST_LOG"
 test "$(grep -c ' up ' "$UPDATE_TEST_LOG")" -eq 1
-grep -q 'compose.storage.standalone.json .*compose.rust-only.yaml up -d --no-build --no-recreate --pull never --wait' "$UPDATE_TEST_LOG"
+grep -q 'compose.storage.standalone.json .*artifacts/online/compose.json up -d --no-build --no-recreate --pull never --wait' "$UPDATE_TEST_LOG"
 grep -q 'frontend wget .*api/health/ready$' "$UPDATE_TEST_LOG"
 grep -q 'back galaris-backend documentation refresh --expected-revision ' "$UPDATE_TEST_LOG"
 # Standalone survives stop/start and restart.
 for action in start restart; do
     : > "$UPDATE_TEST_LOG"
-    UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 \
+    UPDATE_TEST_STACK=healthy \
         env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
         make --no-print-directory -C "$case_dir" "$action" > "$case_dir/output.log" 2>&1
-    grep -q 'compose.rust-only.yaml up -d --no-build --no-recreate' "$UPDATE_TEST_LOG"
-    grep -q 'frontend wget .*api/health/ready$' "$UPDATE_TEST_LOG"
+    grep -q 'artifacts/online/compose.json up -d --no-build --no-recreate' "$UPDATE_TEST_LOG"
+    grep -q 'edge wget .*api/health/ready$' "$UPDATE_TEST_LOG"
     if grep -Eq ' (build|rm|pull|down) |dbadmin synchronize' "$UPDATE_TEST_LOG"; then exit 1; fi
 done
 for failure in mixed readonly start routed_readiness wrong_overlay missing_frontend missing_all; do
@@ -1016,7 +992,7 @@ for failure in mixed readonly start routed_readiness wrong_overlay missing_front
     stack=healthy
     if [[ "$failure" == missing_frontend ]]; then stack=partial; fi
     if [[ "$failure" == missing_all ]]; then stack=missing; fi
-    if UPDATE_TEST_STACK="$stack" UPDATE_TEST_DEPLOYMENT=rust-only-v1 UPDATE_TEST_FAILURE="$failure" \
+    if UPDATE_TEST_STACK="$stack" UPDATE_TEST_FAILURE="$failure" \
         env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
         make --no-print-directory -C "$case_dir" start > "$case_dir/output.log" 2>&1; then
         echo "Standalone startup ignored $failure" >&2
@@ -1026,22 +1002,14 @@ for failure in mixed readonly start routed_readiness wrong_overlay missing_front
 done
 # The current update command must preserve the standalone deployment.
 : > "$UPDATE_TEST_LOG"
-UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 \
+UPDATE_TEST_STACK=healthy \
     env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
     make --no-print-directory -C "$case_dir" update GIT_UPDATE=0 > "$case_dir/output.log" 2>&1
-grep -q 'compose.rust-only.yaml up -d --no-build --no-recreate' "$UPDATE_TEST_LOG"
+grep -q 'artifacts/online/compose.json up -d --no-build --no-recreate' "$UPDATE_TEST_LOG"
 if grep -Eq ' (build|run|exec) (.* )?backend( |$)' "$UPDATE_TEST_LOG"; then exit 1; fi
 echo "PASS: standalone Rust update and interrupted convergence"
 
-# An unknown deployment must not switch or reuse its containers automatically.
 printf 'APP_ENV=dev\n' > "$case_dir/.env"
-: > "$UPDATE_TEST_LOG"
-if UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT= \
-    env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
-    make --no-print-directory -C "$case_dir" start > "$case_dir/output.log" 2>&1; then
-    echo 'FAIL: unknown deployment accepted' >&2; exit 1
-fi
-if grep -Eq ' (build|run|up|rm|stop) ' "$UPDATE_TEST_LOG"; then exit 1; fi
 : > "$UPDATE_TEST_LOG"
 if UPDATE_TEST_STACK=old_storage env -u MAKEOVERRIDES MAKEFLAGS= \
     make --no-print-directory -C "$case_dir" start APP_ENV=dev > "$case_dir/output.log" 2>&1; then
@@ -1180,13 +1148,13 @@ for app_mode in dev prod; do
         env -u APP_ENV -u POSTGRES_MODE -u RELEASE_DIR -u MAKEOVERRIDES MAKEFLAGS= \
             UPDATE_TEST_STACK=healthy make --no-print-directory -C "$case_dir" start stop update status uninstall </dev/null > "$case_dir/output.log" 2>&1
         if [[ "$postgres_mode" == external ]]; then
-            if grep -q 'compose.postgres.yaml' "$UPDATE_TEST_LOG"; then
-                echo 'FAIL: external PostgreSQL loaded the embedded Compose file' >&2
+            if grep -q -- '-f compose.postgres.yaml' "$UPDATE_TEST_LOG"; then
+                echo 'FAIL: external PostgreSQL enabled the embedded service' >&2
                 exit 1
             fi
         # Documentation generation uses an independent frontend-only tooling project.
         # The application's lifecycle commands must still select the same database.
-        elif grep '^compose ' "$UPDATE_TEST_LOG" | grep ' -f compose.yaml' | grep -v 'compose.postgres.yaml'; then
+        elif grep '^compose ' "$UPDATE_TEST_LOG" | grep ' -f compose.yaml' | grep -v -- '-f compose.postgres.yaml'; then
             echo 'FAIL: embedded PostgreSQL was omitted from a lifecycle command' >&2
             exit 1
         fi
@@ -1200,7 +1168,7 @@ grep -q '^ps -aq --filter label=com.docker.compose.project=galaris --filter labe
 grep -q '^stop 0123456789ab$' "$UPDATE_TEST_LOG"
 grep -q '^rm 0123456789ab$' "$UPDATE_TEST_LOG"
 # Bind mounts used by documentation checks are not volume deletion flags.
-if grep -Eq -- '--remove-orphans|compose.postgres.yaml| down .*--volumes| down .*-v( |$)|volume rm' "$UPDATE_TEST_LOG"; then
+if grep -Eq -- '--remove-orphans|-f compose.postgres.yaml| down .*--volumes| down .*-v( |$)|volume rm' "$UPDATE_TEST_LOG"; then
     echo 'FAIL: external update removed unrelated containers/volumes or loaded embedded PostgreSQL' >&2
     exit 1
 fi
@@ -1228,8 +1196,7 @@ echo 'PASS: optional PostgreSQL in dev/prod, default inclusion and invalid confi
 install_dir="$case_dir/install"
 mkdir -p "$install_dir/bin" "$install_dir/resources"
 cp "$repo_dir/Makefile" "$repo_dir/.env.example" "$repo_dir/compose.override.yaml.example" "$install_dir/"
-cp "$repo_dir/compose.tools.yaml" "$install_dir/"
-cp "$repo_dir/bin/"{install,start,start-rust-only,init-rust-*,update-source,update-journal,init-data-volume,update-secrets,init-search-config,finalize-internal-secrets,refresh-documentation,documentation}.sh "$install_dir/bin/"
+cp "$repo_dir/bin/"{install,start,update,runtime,initialize,initial-storage,update-source,update-journal,init-data-volume,update-secrets,init-search-config,finalize-internal-secrets,refresh-documentation,documentation}.sh "$install_dir/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$install_dir/bin/"
 cp "$repo_dir/bin/"{online-update,maintenance-json}.sh "$install_dir/bin/"
 cp -R "$repo_dir/tooling" "$install_dir/tooling"
@@ -1317,14 +1284,14 @@ for app_mode in prod dev demo; do
             grep -q " browser-secrets$" "$UPDATE_TEST_LOG"
             grep -q " dbadmin verify-internal-secrets$" "$UPDATE_TEST_LOG"
         else
-            UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 run_install_command update
+            UPDATE_TEST_STACK=healthy run_install_command update
         fi
         cmp "$install_dir/env.before" "$install_dir/.env"
         cmp "$install_dir/override.before" "$install_dir/compose.override.yaml"
         grep -q 'Open https://galaris.example.org in your browser.' "$install_dir/output.log"
         grep -q 'compose.override.yaml' "$UPDATE_TEST_LOG"
         grep -q ' build' "$UPDATE_TEST_LOG"
-        grep -q 'compose.rust-only.yaml up -d --no-build --no-recreate --pull never --wait --wait-timeout 300$' "$UPDATE_TEST_LOG"
+        grep -q 'artifacts/online/compose.json up -d --no-build --no-recreate --pull never --wait --wait-timeout 300$' "$UPDATE_TEST_LOG"
         test "$(sort -u "$UPDATE_TEST_LOG.env")" = "$app_mode"
         if [[ "$app_mode" == dev ]]; then
             grep -q 'compose.dev.yaml' "$UPDATE_TEST_LOG"

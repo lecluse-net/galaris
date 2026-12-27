@@ -8,8 +8,8 @@ interface ResourceTopicsProvider {
     expectedTopicId: string | null, expectedLockVersion: number) => Promise<Assignment>
 }
 
-// Business composition stays beside resourceDetails.vue, outside core and domain graphs.
-const providers = import.meta.glob<ResourceTopicsProvider>('../../resourceTopics.vue')
+// Load the topic and resource detail providers on demand.
+const providers = import.meta.glob<ResourceTopicsProvider>('./composition/resources/resourceTopics.vue')
 async function loadProvider(): Promise<ResourceTopicsProvider> {
   const provider = Object.values(providers)[0]
   if (!provider) throw new Error('Resource topic provider unavailable')

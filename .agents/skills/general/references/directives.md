@@ -69,7 +69,11 @@ Suivre [le guide du dépôt](../../../../AGENTS.md#repository-production-and-dat
 | R021 | 31/10 | Active | Modifier le changelog uniquement sur demande. Préparer alors une synthèse conforme à Keep a Changelog couvrant la période depuis la publication précédente. |
 | R022 | 09/12 | Adaptée | Incrémenter la version de chaque nouvelle publication binaire Desktop et aligner manifestes, tag, installateurs et métadonnées. Les builds de test et versions serveur restent indépendants. |
 | R023 | 04/09 | Active | Isoler les ressources des instances Compose, notamment noms, réseaux, ports et volumes. Tenir compte de `APP_NAME`. |
-| R024 | 15/12 · 26/12 | Active | Préserver la disponibilité du service lors des mises à jour en ligne. |
+| R024 | 15/12 · 26/12 · 27/12 | Active | Pour maintenir le service, démarrer les nouveaux conteneurs avant de basculer le trafic, puis retirer les anciens. Ne pas bloquer sur une empreinte de la configuration Compose. |
+| R123 | 27/12 | Active | Permettre les mises à jour sans imposer de version de départ, d’étiquette de déploiement ou de parcours entre branches. Aucun seuil de versions aujourd’hui. Sur demande ultérieure uniquement, une limite de saut de plusieurs versions majeures pourrait concerner deux versions de production publiées, jamais deux branches. |
+| R124 | 27/12 | Active | Réutiliser les compilations Cargo du serveur et des tests à profil et architecture identiques. Limiter la recompilation au code modifié et à ses dépendants pour raccourcir les mises à jour. |
+| R120 | 27/12 | Active | Garder une base de production commune. Seul `APP_ENV=dev` ajoute les outils de développement. Isoler les tests et leurs bases jetables pour éviter les écarts entre développement et production. Lire les paramètres dans `.env` et ajouter les services facultatifs, notamment SSH et PostgreSQL, par leurs fichiers Compose respectifs. |
+| R121 | 27/12 | Active | Le dépôt a migré sur GitHub. Maintenir l’intégration continue dans GitHub Actions et retirer l’ancienne configuration GitLab CI. |
 | R025 | 12/10 | Adaptée | Pendant les retouches front, vérifier le rendu et cibler les contrôles sur le comportement modifié. Ne pas relancer toutes les suites à chaque ajustement. |
 
 ## Documentation
@@ -214,7 +218,7 @@ et [les aperçus](../../../../front/browser-tests/attachment-previews.spec.mjs).
 | R098 | 24/08 | Active | Ouvrir la discussion sur les derniers messages. Préserver la position de lecture pendant la consultation de l’historique. |
 | R099 | 21/08 · 24/09 | Adaptée | Réserver la surcharge de sujet au prochain envoi puis la vider. Reprendre le sujet du message humain pour sa réponse. Préserver le classement des entrées et les choix explicites. |
 | R100 | 22/08 | Active | Réserver la lecture vocale des messages aux agents qui disposent de la synthèse vocale. |
-| R101 | 14/12 | Active | Réutiliser le [sélecteur de ressources](../../../../front/resourcePicker.vue) pour les pièces jointes internes. |
+| R101 | 14/12 | Active | Réutiliser le [sélecteur de ressources](../../../../front/core/util/composition/resources/resourcePicker.vue) pour les pièces jointes internes. |
 | R102 | 10/09 | Active | Afficher sous le document les pièces jointes absentes de son contenu pour permettre leur consultation et, si autorisé, leur retrait. |
 | R103 | 06/09 | Active | Préserver les aperçus et le plein écran des formats 3D pris en charge dans les différents lecteurs. |
 | R104 | 23/12 | Active | Maintenir téléchargement et ouverture dans un onglet quand le format les permet. Exclure les URL de bibliothèques CDN de la liste des pièces jointes. |
@@ -231,6 +235,7 @@ et [la palette Solaire](../../../../docs/fr/dev/palette-solaire.md).
 |---|---|---|---|
 | R108 | 20/06 · 22/08 · 27/11 | Active | Afficher le dollar sous la forme `$` dans toutes les langues avec [formatDollars](../../../../front/core/util/dollars.ts). |
 | R109 | 22/07 | Active | Fermer les modales au clic sur le fond. Utiliser les paramètres de pagination partagés pour les listes paginées. |
+| R122 | 27/12 | Active | Ranger le code frontend commun dans `front/core/util/` afin de garder la racine de `front/` pour la configuration et les points d’entrée. |
 | R110 | 19/11 | Active | Ouvrir la modale au-dessus de la vue d’origine et préserver son état, y compris pour les détails d’un Work ou d’un tour de conversation. |
 | R111 | 01/08 · 02/08 · 17/09 | Active | Adapter les tableaux et listes aux petites largeurs. Permettre le retour à la ligne pour éviter le défilement horizontal de la page. |
 | R112 | 27/11 | Active | Réserver le coin supérieur droit du titre au menu utilisateur. Placer les actions sous le titre ou près du contenu concerné. |

@@ -12,6 +12,7 @@ mod files;
 mod keys;
 mod legacy;
 mod manager;
+pub(crate) use manager::embedded_enabled;
 mod models;
 mod native;
 mod privileges;

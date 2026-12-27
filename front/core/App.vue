@@ -5,7 +5,7 @@
 <script setup>
 import { onMounted } from 'vue'
 import { useMeta } from 'quasar'
-import { useBrowserTheme } from '../quasar-user-options'
+import { useBrowserTheme } from './util/composition/quasar-user-options'
 import { provideContextHelp, provideSignedInAvatar } from './user/facade'
 import { MainLayout } from '@/app/index'
 import { useAuthStore } from './user/facade'

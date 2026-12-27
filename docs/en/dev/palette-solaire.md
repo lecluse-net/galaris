@@ -149,5 +149,5 @@ The “Toggle button groups” section includes exclusive choices, independent s
 and the actual skill authorization buttons in active, blocked, unselected and disabled states.
 Consult this page before a visual change to compare elements, then check the affected consumer in the
 application. Its interactions stay local; it does not load personal user icons. Domain
-components are composed in `front/graphicReferenceContributions.ts`, following the existing
+components are composed in `front/core/util/composition/graphicReferenceContributions.ts`, following the existing
 frontend composition root pattern.

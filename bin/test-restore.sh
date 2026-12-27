@@ -7,7 +7,7 @@ root=$(mktemp -d -t "galaris-restore.XXXXXX")
 project="galaris-restore-$$"
 export GALARIS_RUST_TEST_NETWORK="$project"
 built_image=false
-compose=(docker compose --env-file /dev/null -p "$project" -f compose.restore.yaml)
+compose=(docker compose --env-file /dev/null -p "$project" --project-directory "$PWD" -f tooling/compose/restore.yaml)
 export RESTORE_TEST_USER="$(id -u):$(id -g)"
 export RESTORE_TEST_DATA="$root/source/data" RESTORE_TEST_DATABASE=rust_test
 export RESTORE_TEST_KEY="synthetic restore master key $$"

@@ -1,0 +1,13 @@
+# The gateway owns the published port while two frontends run together.
+services:
+  frontend:
+    container_name: !reset null
+    ports: !reset []
+  back:
+    environment:
+      GALARIS_ROLLOUT: "1"
+    volumes:
+      - ./artifacts/online/control:/run/galaris-rollout:ro
+  browser-executor:
+    environment:
+      GALARIS_ROLLOUT: "1"

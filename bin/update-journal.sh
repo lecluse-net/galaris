@@ -25,7 +25,7 @@ update_render_storage_overlay() (
     fi
     draft=$(mktemp "$destination.XXXXXX") || return
     trap 'rm -f -- "$draft"' EXIT
-    docker compose "$@" config --format json |
+    docker compose "$@" --profile offline config --format json |
         docker compose "$@" run --rm --no-deps -T --pull never \
             --entrypoint /usr/local/bin/galaris-backend back "$command" "$identity" >"$draft" || return
     if [[ ! -s "$draft" ]]; then
@@ -33,14 +33,6 @@ update_render_storage_overlay() (
         return 2
     fi
     docker compose "$@" -f "$draft" config --quiet || return
-    if [[ "${application_state:-}" == running ]]; then
-        # A refused candidate must not replace the live installation's mounts.
-        if [[ -L "$destination" ]] || ! cmp -s "$draft" "$destination"; then
-            echo 'Installed storage configuration differs. Schedule make stop followed by make update.' >&2
-            return 2
-        fi
-        return 0
-    fi
     mv -fT -- "$draft" "$destination"
 )
 
@@ -136,6 +128,16 @@ update_check_fence() {
     fi
 }
 
+# Old Code containers inherited their mounts from SSH. Detach them once
+# before removing that service so Docker can mount the same root directly.
+update_executor_mounts() {
+    local code inherited
+    code=$(docker compose "$@" ps --all --quiet code-executor) || return
+    [[ -n "$code" ]] || return 0
+    inherited=$(docker inspect --format '{{if .HostConfig.VolumesFrom}}true{{else}}false{{end}}' "$code") || return
+    if [[ "$inherited" == true ]]; then docker compose "$@" rm --force code-executor || return; fi
+}
+
 update_converge_application() {
     local -a dependency_args=()
     update_stage backend-stop
@@ -175,6 +177,7 @@ update_converge_application() {
             --pull never --entrypoint /usr/local/bin/galaris-backend back dbadmin verify-internal-secrets || return
     fi
     update_stage backend-reset
+    update_journal_command executor-mounts update_executor_mounts "$@" || return
     if [[ "${python_upgrade:-false}" == true ]]; then
         python_replace_server "$@" || return
     elif [[ -n "${previous_server:-}" ]]; then

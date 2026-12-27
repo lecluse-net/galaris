@@ -1,12 +1,11 @@
 # Sourced by the source updater under its maintenance lock and update journal.
-source bin/init-rust-guards.sh
-runtime=("${base[@]}" -f compose.rust-only.yaml)
+source bin/initial-storage.sh
 update_stage initial-preflight
 update_journal_command new-source-installation new_project
 update_stage pull
-update_journal_command compose-pull "${runtime[@]}" pull --ignore-buildable
+update_journal_command compose-pull "${base[@]}" pull --ignore-buildable
 update_stage build
-build=("${base[@]}" --profile provision -f compose.rust-only.yaml build)
+build=("${base[@]}" --profile provision build)
 if [[ "${APP_ENV:-prod}" != dev ]]; then build+=(--pull); fi
 update_journal_command compose-build "${build[@]}"
 
@@ -34,14 +33,14 @@ generate_mounts() {
         echo 'A non-root data owner is required.' >&2
         return 2
     fi
-    "${base[@]}" config --format json | "${validator[@]}" storage-compose "$identity" >"$stage/dbadmin.json" || return
-    "${base[@]}" config --format json | "${validator[@]}" storage-compose-standalone "$identity" >"$stage/standalone.json" || return
+    "${base[@]}" --profile offline config --format json | "${validator[@]}" storage-compose "$identity" >"$stage/dbadmin.json" || return
+    "${base[@]}" --profile offline config --format json | "${validator[@]}" storage-compose-standalone "$identity" >"$stage/standalone.json" || return
     [[ -s "$stage/dbadmin.json" && -s "$stage/standalone.json" ]]
 }
 update_stage storage-mounts
 update_journal_command fresh-layout fresh_layout
 update_journal_command storage-compose generate_mounts
-standalone=("${base[@]}" -f "$stage/standalone.json" -f compose.rust-only.yaml)
+standalone=("${base[@]}" -f "$stage/standalone.json")
 update_stage database-target
 update_journal_command compose-database-target validate_target "$@" -f "$stage/dbadmin.json"
 # Probe the database without mounting uninitialized storage subpaths.
@@ -58,7 +57,7 @@ update_stage initial-storage
 update_journal_command dbadmin-fence mkdir -m 700 -- "$update_dbadmin_pending"
 update_journal_command install-companion-mounts mv -T -- "$stage/dbadmin.json" "$update_storage_file"
 update_journal_command install-standalone-mounts mv -T -- "$stage/standalone.json" "$standalone_storage_file"
-standalone=("${base[@]}" -f "$standalone_storage_file" -f compose.rust-only.yaml)
+standalone=("${base[@]}" -f "$standalone_storage_file")
 if [[ "$(<"$stage/database")" == embedded ]]; then
     update_journal_command start-postgres "${base[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 180 postgres
 fi

@@ -1,0 +1,13 @@
+# Read the data root declared by older operator overrides. Only the offline
+# Compose model includes this entry. No application container uses it.
+services:
+    backend:
+        profiles: [offline]
+        image: ${APP_NAME:-galaris}-back
+        pull_policy: never
+        entrypoint: ["/bin/false"]
+        env_file: [.env]
+        environment:
+            APP_ENV: ${APP_ENV-prod}
+        volumes:
+            - galaris_data:/data

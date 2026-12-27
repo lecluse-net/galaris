@@ -26,7 +26,7 @@ for (const width of [1440, 390]) test(`internal file picker keeps multiple selec
     expect(new URL(route.request().url()).searchParams.get('query')).toBe('Search')
     return route.fulfill({ json: { hits: [{ resource: entry('file://search', 'Search.txt') }], truncated: false, next_cursor: null } })
   })
-  await mount(page, 'resourcePicker.vue', { route: '/chat', browserHistory: true, props: { modelValue: true, agentId: 7 } })
+  await mount(page, 'core/util/composition/resources/resourcePicker.vue', { route: '/chat', browserHistory: true, props: { modelValue: true, agentId: 7 } })
   if (width < 1024) await page.getByRole('button', { name: 'Show locations', exact: true }).click()
   await page.locator('.file-scheme-label').filter({ hasText: /^Managed files$/ }).click()
   const main = page.locator('.file-main')
@@ -79,7 +79,7 @@ test('the picker drops protected selections and locations when privileges change
   }))
   await page.route('**/api/file-share/browser/thumbnail?*', route => route.fulfill({ status: 404 }))
   await jsonRoute(page, '**/api/file-share/browser/entries?*', listing([entry('file://report', 'Protected report.txt')]))
-  await mount(page, 'resourcePicker.vue', {
+  await mount(page, 'core/util/composition/resources/resourcePicker.vue', {
     props: { modelValue: true, agentId: 7 }, privileges: ['FILE_ACCESS', 'FILE_EDIT'],
   })
   const main = page.getByRole('main')
@@ -110,7 +110,7 @@ test('managed file search refreshes only the visible results and reloads an inva
   await page.route('**/api/file-share/browser/search?*', route => route.fulfill({
     json: { hits: [{ resource: entry('file://sample', `Sample ${++searches}.txt`) }], truncated: false, next_cursor: null },
   }))
-  await mount(page, 'resourcePicker.vue', { props: { modelValue: true, agentId: 7 } })
+  await mount(page, 'core/util/composition/resources/resourcePicker.vue', { props: { modelValue: true, agentId: 7 } })
   const main = page.getByRole('main')
   const query = page.getByRole('textbox', { name: 'Search this location', exact: true })
   const file = name => main.getByRole('button', { name: `Select ${name}.txt`, exact: true })
@@ -148,7 +148,7 @@ test('a search pauses managed file pagination and resumes from the last successf
     if (delayed) await pending.promise
     return route.fulfill({ json: listing([entry('file://last', delayed ? 'Stale.txt' : 'Last.txt')]) })
   })
-  await mount(page, 'resourcePicker.vue', { props: { modelValue: true, agentId: 7 } })
+  await mount(page, 'core/util/composition/resources/resourcePicker.vue', { props: { modelValue: true, agentId: 7 } })
   const main = page.getByRole('main')
   const query = page.getByRole('textbox', { name: 'Search this location', exact: true })
   await main.getByRole('button', { name: 'Open Managed files', exact: true }).click()
@@ -193,7 +193,7 @@ test('a Document still selects normally and only its granted collection offers a
     return route.fulfill({ status: 404 })
   })
 
-  await mount(page, 'resourcePicker.vue', { props: { modelValue: true, agentId: 7 } })
+  await mount(page, 'core/util/composition/resources/resourcePicker.vue', { props: { modelValue: true, agentId: 7 } })
   const picker = page.getByRole('dialog')
   const main = picker.getByRole('main')
   await main.getByRole('button', { name: 'Open Documents', exact: true }).click()

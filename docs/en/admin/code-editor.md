@@ -152,7 +152,7 @@ and reopen the repository as the authorized user. Reopening rechecks the grants 
 
 `make tests-code` checks mounts, consultation, worktrees and Git against a synthetic SSH
 forge. Backend Code tests use `make tests` and ephemeral PostgreSQL. Pane tests use real
-components with explicit fixtures; native scenarios in `compose.code-tests.yaml` use actual
+components with explicit fixtures; native scenarios in `tooling/compose/code.yaml` use actual
 code-server. They do not deploy or modify an existing installation.
 
 The browser qualification exercises actual source saving through the gateway in Chromium,

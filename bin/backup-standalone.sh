@@ -13,11 +13,11 @@ verify_backup_release() {
     [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || return 2
     [[ "$(awk -v tag="galaris-release-rust-back:$revision" '$2 == tag { print $1 }' "$directory/IMAGE_IDS")" == "$image" ]] || return 2
     [[ "$(docker image inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$image")" == back ]] || return 2
-    docker compose "$@" config --format json |
+    docker compose "$@" --profile offline config --format json |
         docker run --rm --pull never --network none --read-only -i --user "$(id -u):$(id -g)" \
             --mount "type=bind,source=$directory,target=/evidence,readonly" \
             --entrypoint /usr/local/bin/galaris-backend "$image" \
-            release promote /evidence --installed-rust "$image" --compose-config
+            release promote /evidence --compose-config
 }
 
 # Use the exact installed binary with no application entrypoint or dependencies.
@@ -25,9 +25,11 @@ standalone_backup() {
     local rust witness project validation network root installed_root pinned_root running provenance
     local -a details run_binding=()
     rust=$(docker compose "$@" ps --all --quiet back)
-    witness=$(docker compose "$@" ps --all --quiet ssh-executor)
+    local executor=ssh-executor
+    if [[ ${SSH_EXECUTOR_ENABLED:-true} == false ]]; then executor=code-executor; fi
+    witness=$(docker compose "$@" ps --all --quiet "$executor")
     if [[ ! "$rust" =~ ^[0-9a-f]{64}$ || ! "$witness" =~ ^[0-9a-f]{64}$ ]]; then
-        echo 'Standalone backup requires one installed Rust server and its SSH executor sharing /data.' >&2
+        echo "Standalone backup requires one installed Rust server and its $executor sharing /data." >&2
         exit 2
     fi
     project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$rust")
@@ -57,13 +59,13 @@ standalone_backup() {
     fi
     [[ ! -e artifacts/online/pending ]] || { echo 'Resume make update before backup.' >&2; exit 2; }
     compose=(docker compose "$@" -f "$standalone_storage_file")
-    if [[ -d artifacts/online ]]; then compose+=(-f compose.online.yaml -f artifacts/online/compose.json); fi
-    compose+=(-f compose.rust-only.yaml)
+    if [[ -d artifacts/online ]]; then compose+=(--profile online -f tooling/compose/ports.yaml -f artifacts/online/compose.json); fi
+
     # Stream resolved settings directly to an isolated validator. Never journal
     # credentials or store the rendered Compose configuration on the host.
     validation=$({
         printf '['
-        docker compose "$@" config --format json || exit
+        docker compose "$@" --profile offline config --format json || exit
         printf ','
         "${compose[@]}" config --format json || exit
         printf ','

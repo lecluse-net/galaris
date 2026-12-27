@@ -252,7 +252,7 @@ La production et la vérification des preuves se font entièrement en Rust.
 | `record-upgrade` | Après la migration et la restauration de test, `make tests-upgrade` enregistre les identités des images et la provenance des tests dans `UPGRADE_QUALIFICATION.json`. Toute qualification antérieure du lot devient caduque. |
 | `check-upgrade` | Avant ses essais, `make tests-release` vérifie les résultats de convergence et de restauration ainsi que les identités des images requises par le format du lot. |
 | `qualify` | Après les essais du serveur autonome, les parcours navigateur et les contrôles d’images, `make tests-release` lie `QUALIFICATION.json` aux images testées et à l’empreinte de la preuve de migration. |
-| `promote` | Le déploiement, la sauvegarde et la restauration vérifient les preuves, les images installées et la configuration Compose effective. |
+| `promote` | Vérifier les images candidates, les preuves de test et la configuration Compose effective. |
 
 Les tests de `back/core/release/tests.rs` couvrent notamment le rejet
 d’une preuve modifiée après qualification, d’une image remplacée et d’une
@@ -582,8 +582,8 @@ Pour qualifier un bundle, ajouter `UPGRADE_EVIDENCE_DIR=<bundle>` au lancement d
 `make tests-upgrade` avec les images précédente/candidate immuables. Ce passage produit
 `UPGRADE_QUALIFICATION.json` seulement après convergence et restauration réussies.
 `make tests-release` exige cette preuve et produit `QUALIFICATION.json`, lié à toutes les
-identités d'images et à l'empreinte de la preuve d'upgrade. La promotion compare aussi l'image
-backend installée à l'ancienne image qualifiée (ou au candidat pour une relance idempotente).
+identités d'images et à l'empreinte de la preuve d'upgrade. L’image de référence
+identifie le scénario testé. Les sites qui utilisent une autre version peuvent déployer ce même lot.
 Une nouvelle qualification d'upgrade invalide les anciens marqueurs. Pour une première
 installation sans backend existant, les tests d'initialisation du bundle restent requis.
 

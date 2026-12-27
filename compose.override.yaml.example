@@ -6,9 +6,10 @@ services:
     ports:
       - "8484:8484"
 
-  backend:
-    volumes:
-      - galaris_data:/data
+  # Optional custom data mounts for the storage initializer.
+  # backend:
+  #   volumes:
+  #     - galaris_data:/data
       # Optional dedicated file disk. Prepare the existing host directory first;
       # mount it before the first upgrade that migrates internal attachments.
       # - type: bind
@@ -16,10 +17,6 @@ services:
       #   target: /data/files
       #   bind:
       #     create_host_path: false
-
-  ssh-executor:
-    volumes:
-      - galaris_data:/data
 
 volumes:
   galaris_data:

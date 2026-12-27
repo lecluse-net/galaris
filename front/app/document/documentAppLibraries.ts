@@ -1,6 +1,6 @@
 import type { AnyNode, ImportDeclaration, ImportExpression, Program, parse } from 'acorn'
 import type { DocumentApp } from './documentApps'
-import { threeAddons } from '@/threeAddons'
+import { threeAddons } from '@/core/util/interface'
 
 const threeReference = /\bTHREE\b/
 const executableScriptType = /^(?:|module|(?:application|text)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/i

@@ -1,4 +1,4 @@
-# Sourced by bin/test-back-rust.sh in its disposable stack. The database starts
+# Sourced by bin/test-back.sh in its disposable stack. The database starts
 # with DbAdmin seed data and no users. Inputs and credentials are synthetic.
 auth_origin=http://127.0.0.1:8000/api
 auth_http() {

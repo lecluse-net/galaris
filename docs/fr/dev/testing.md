@@ -230,17 +230,9 @@ fournisseur. Consulter les [paramètres des fournisseurs](provider-parameters.md
 les contrats des modèles. Une qualification externe reste liée à la version et au
 compte réellement testés.
 
-## Activation sur GitLab
+## GitHub Actions
 
-Le distant `perso/genial` utilise GitLab. `.gitlab-ci.yml` fournit les contrôles de typage/build,
-tests, sécurité, restauration et upgrade. Il exige un runner Shell dédié portant le tag
-`galaris-quality`, avec Docker Compose, Make, Bash, Git et jq ; Python et Node restent dans
-Docker. Une planification GitLab ajoute les essais de charge. La qualification manuelle d'une
-release exige l'image précédemment déployée et ne déploie rien. Les workflows GitHub restent
-utilisables pour un miroir.
-
-Un Maintainer doit activer `only_allow_merge_if_pipeline_succeeds`, refuser les pipelines
-ignorés et réserver les changements de `main` aux fusions validées. Le 11 septembre 2026, la
-lecture distante montrait ce premier réglage désactivé et les pushes Maintainer autorisés.
-GitLab a validé la syntaxe ; le compte Developer ne peut pas activer ces réglages ni simuler
-un pipeline sur `main`. La présence du YAML ne vaut pas activation.
+Sur les pull requests et les pushs vers `main`, **Quality** lance les contrôles rapides
+et **Security** analyse les sources et les images Docker. Pour inclure les tests
+fonctionnels, les navigateurs et la restauration, lancer **Quality** manuellement
+avec l’option `full`.

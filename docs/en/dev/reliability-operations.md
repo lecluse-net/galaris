@@ -233,7 +233,7 @@ disabled. Rust handles all evidence generation and verification.
 | `record-upgrade` | After the migration and restore rehearsal, `make tests-upgrade` records image identities and test provenance in `UPGRADE_QUALIFICATION.json`. This invalidates any previous qualification of the bundle. |
 | `check-upgrade` | Before running tests, `make tests-release` verifies convergence and restoration results and checks the image identities required by the bundle format. |
 | `qualify` | After standalone server checks, browser workflows and image checks, `make tests-release` binds `QUALIFICATION.json` to the tested images and the digest of the upgrade evidence. |
-| `promote` | Deployment, backup and restore verify the evidence, installed images and effective Compose configuration. |
+| `promote` | Verify the candidate images, test evidence and effective Compose configuration. |
 
 Tests in `back/core/release/tests.rs` cover rejection of evidence changed
 after qualification, replaced images and inconsistent Compose settings.
@@ -520,8 +520,8 @@ reservations on disposable PostgreSQL.
 Set `UPGRADE_EVIDENCE_DIR=<bundle>` when running `make tests-upgrade` with immutable previous
 and candidate images. Successful convergence and coordinated restoration produce
 `UPGRADE_QUALIFICATION.json`. `make tests-release` requires it and writes `QUALIFICATION.json`,
-bound to all image identities and the upgrade proof's digest. Promotion compares the installed
-backend with the qualified previous image (or candidate for idempotent redeployment).
+bound to all image identities and the upgrade proof's digest. The reference image
+identifies the test scenario. Sites running other versions can deploy the same bundle.
 A new upgrade rehearsal invalidates old qualification markers. Fresh installations still
 require the bundle's initialization tests.
 

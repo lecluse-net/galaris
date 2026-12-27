@@ -42,7 +42,7 @@ case " $* " in
     *" dbadmin verify-internal-secrets "*)
         if [[ "$failure" == secrets ]]; then exit 33; fi ;;
     *" up "*)
-        [[ " $* " == *" compose.rust-only.yaml "* || " $* " == *" --no-deps "*" postgres " ]] || exit 34 ;;
+        [[ " $* " == *" artifacts/online/compose.json "* || " $* " == *" --no-deps "*" postgres " ]] || exit 34 ;;
     *"frontend wget "*)
         if [[ "$failure" == proxy ]]; then exit 35; fi ;;
     *" documentation revision "*) printf '%064d\n' 1 ;;
@@ -54,7 +54,7 @@ prepare() {
     mkdir -p "$site/bin" "$site/data/search"
     cp "$repo/Makefile" "$site/"
     cp "$repo/bin/"{online-update,maintenance-json}.sh "$site/bin/"
-    cp "$repo/bin/"{start-rust-only,init-rust-*,update-journal,init-data-volume,finalize-internal-secrets}.sh "$repo/bin/redact-update-log.awk" "$site/bin/"
+    cp "$repo/bin/"{update,runtime,initialize,initial-storage,update-journal,init-data-volume,finalize-internal-secrets}.sh "$repo/bin/redact-update-log.awk" "$site/bin/"
     touch "$site/data/search/settings.yml" "$site/data/search/limiter.toml" "$site/compose.override.yaml"
     printf 'APP_NAME=test\nAPP_ENV=prod\nPOSTGRES_MODE=%s\nWEBRTC_TURN_MODE=disabled\n' "$mode" >"$site/.env"
 }
@@ -65,7 +65,7 @@ run_init() {
 }
 refuse() {
     if run_init "$1"; then echo "Unexpected initial deployment: $1" >&2; exit 1; fi
-    if grep -Eq 'compose.rust-only.yaml up ' "$TRACE"; then exit 1; fi
+    if grep -Eq 'artifacts/online/compose.json up ' "$TRACE"; then exit 1; fi
 }
 mode=external
 for failure in installed network volume bind target database; do
@@ -98,11 +98,11 @@ for mode in embedded external; do
         if grep -q ' up -d .* postgres$' "$TRACE"; then exit 1; fi
         grep -q 'dbadmin empty-database --compose$' "$TRACE"
     fi
-    grep -q -- '--profile provision -f compose.rust-only.yaml build --pull$' "$TRACE"
+    grep -q -- '--profile provision build --pull$' "$TRACE"
     test -s "$site/artifacts/online/compose.json"
-    grep -q 'compose.online.yaml .*compose.rust-only.yaml up -d' "$TRACE"
+    grep -q 'tooling/compose/ports.yaml .*artifacts/online/compose.json up -d' "$TRACE"
     grep -q ' nginx -s reload ' "$TRACE"
-    grep -q ' compose.rust-only.yaml pull --ignore-buildable$' "$TRACE"
+    grep -q ' pull --ignore-buildable$' "$TRACE"
     grep -q ' run --rm --no-deps .* browser-secrets$' "$TRACE"
     grep -q ' run --rm --no-deps .* code-secrets$' "$TRACE"
     grep -q ' --user 0:0 back dbadmin init-data-volume$' "$TRACE"
@@ -110,7 +110,7 @@ for mode in embedded external; do
     awk '
       / dbadmin synchronize$/ { schema=NR }
       / dbadmin verify-internal-secrets$/ { secrets=NR }
-      /compose.rust-only.yaml up -d/ { start=NR }
+      /compose.json up -d/ { start=NR }
       /frontend wget .*api\/health\/ready/ { ready=NR }
       /documentation refresh --expected-revision/ { docs=NR }
       END { exit !(schema && schema < secrets && secrets < start && start < ready && ready < docs) }

@@ -1,7 +1,7 @@
 import type { Component } from 'vue'
 import { defineAsyncView } from './asyncView'
 
-const providers = import.meta.glob<{ default: Component }>('../../resourceEmbeds.vue')
+const providers = import.meta.glob<{ default: Component }>('./composition/resources/resourceEmbeds.vue')
 export const ResourceEmbed = defineAsyncView(async () => {
   const provider = Object.values(providers)[0]
   if (!provider) throw new Error('Resource embed provider unavailable')

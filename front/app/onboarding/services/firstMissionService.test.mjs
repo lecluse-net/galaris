@@ -13,7 +13,7 @@ test('first mission keeps active recipients and repeats their identity within ea
       if (url === '/chat/recipients') return { data: { agents: recipients } }
       assert.fail(`Unexpected request ${url}`)
     } } },
-    '@/personMemberships': { readDialogueAgentMemberships: async () => {
+    '@/core/util/composition/people/personMemberships': { readDialogueAgentMemberships: async () => {
       if (unavailable) throw Error('offline')
       return [{ id: 7, teams: [support, research] }, { id: 8, teams: [support] }, { id: 9, teams: [] }]
     } },

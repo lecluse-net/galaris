@@ -94,34 +94,32 @@ fn native_release_requires_a_rust_predecessor_and_native_browser_evidence() {
     promote(&previous).unwrap();
     promote(&candidate).unwrap();
     promote("").unwrap();
-    assert!(promote(&digest('f')).is_err());
+    promote(&digest('f')).unwrap();
     record(&digest('b'), &candidate).unwrap();
     assert!(promote(&candidate).is_err());
 }
 
 #[test]
-fn promotion_binds_installed_image_and_exact_tested_upgrade() {
+fn promotion_checks_the_tested_bundle_without_an_installed_image() {
     let bundle = Bundle::new();
-    let promote = |r: &str| bundle.command("promote", &["--installed-rust", r]);
+    let promote = || bundle.command("promote", &[]);
     bundle.command("check-upgrade", &[]).unwrap();
     assert!(bundle.command("qualify", &[]).is_err());
-    assert!(promote("").is_err());
+    assert!(promote().is_err());
     bundle.qualify();
-    promote(&digest('e')).unwrap();
-    promote(&digest('a')).unwrap();
-    assert!(promote(&digest('f')).is_err());
+    promote().unwrap();
     let path = bundle.0.join(UPGRADE);
     let mut bytes = fs::read(&path).unwrap();
     bytes.push(b' ');
     fs::write(&path, bytes).unwrap();
-    assert!(promote(&digest('a')).is_err());
+    assert!(promote().is_err());
     fs::write(bundle.0.join("TESTED_IMAGE_IDS"), "old").unwrap();
     bundle.record();
     assert!(!bundle.0.join("TESTED_IMAGE_IDS").exists());
     assert!(!bundle.0.join(QUALIFICATION).exists());
     bundle.qualify();
     fs::write(bundle.0.join("SOURCE_COMMIT"), "uncommitted").unwrap();
-    assert!(promote("").is_err());
+    assert!(promote().is_err());
 }
 #[test]
 fn qualification_rejects_replaced_images_and_failed_rehearsals() {

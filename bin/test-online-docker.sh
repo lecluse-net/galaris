@@ -24,7 +24,7 @@ case " $* " in
             *) printf '{"Service":"back","State":"%s"}\n' "${TEST_APPLICATION_STATE:-exited}" ;;
         esac
         exit 0 ;;
-    *"compose.rust-only.yaml config --format json "*)
+    *"compose.storage.standalone.json config --format json "*)
         printf '{"name":"test","services":{"frontend":{"ports":[{"target":8484,"published":"8484","protocol":"tcp"}]},"back":{"image":"%s"}}}\n' "${rust_image:-test-back}"
         exit 0 ;;
     " image inspect --format {{.Id}} "*)
@@ -36,7 +36,7 @@ case " $* " in
     *" --entrypoint cat "*" /etc/nginx/conf.d/default.conf "*|*" exec "*" cat /etc/nginx/conf.d/default.conf "*)
         printf '%s\n' 'set $api_backend back:8000;' 'root /usr/share/nginx/html;'
         exit 0 ;;
-    *"compose.online.yaml "*" ps -q "*)
+    *"artifacts/online/compose.json ps -q "*)
         case "${!#}" in
             back) printf '%064d\n' 3; exit 0 ;;
             frontend) printf '%064d\n' 4; exit 0 ;;

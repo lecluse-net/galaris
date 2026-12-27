@@ -9,9 +9,9 @@ repo=$PWD
 project="galaris-online-$UID-$$"
 source bin/test-network.sh
 test_networks=()
-export APP_ENV=test RELEASE_DIR=''
+export APP_ENV=prod RELEASE_DIR=''
 base=(docker compose --env-file /dev/null -p "$project" -f compose.yaml)
-standalone=("${base[@]}" -f compose.rust-only.yaml)
+standalone=("${base[@]}")
 cleanup() {
     local rc=$?
     if [[ -n "${probe:-}" ]]; then kill "$probe" 2>/dev/null || true; fi
@@ -46,7 +46,10 @@ fi
 export ONLINE_TEST_IMAGE
 docker image inspect "$ONLINE_TEST_IMAGE" >/dev/null
 work=$(mktemp -d "$TMPDIR/online.XXXXXXXX")
-cp compose.online.yaml compose.postgres.yaml front/nginx.conf "$work/"
+mkdir -p "$work/tooling/compose"
+cp tooling/compose/ports.yaml "$work/tooling/compose/"
+cp compose.yaml "$work/application.yaml"
+cp front/nginx.conf "$work/"
 mkdir "$work/bin"
 cp bin/redact-update-log.awk "$work/bin/"
 source bin/update-journal.sh
@@ -59,6 +62,8 @@ printf 'POSTGRES_PASSWORD=%s\n' "$POSTGRES_PASSWORD" > .env
 trap cleanup EXIT
 cat > compose.yaml <<'YAML'
 services:
+  edge:
+    extends: {file: application.yaml, service: edge}
   postgres:
     image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
     environment: &db
@@ -73,9 +78,8 @@ services:
       retries: 20
   back:
     # Use the installed stack's startup and shutdown order with our disposable database.
-    extends:
-      file: compose.postgres.yaml
-      service: back
+    depends_on:
+      postgres: {condition: service_healthy}
     image: ${ONLINE_TEST_IMAGE}
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "http://127.0.0.1:8000/api/health/ready"]
@@ -103,7 +107,8 @@ services:
     networks: [galaris_net]
   browser-executor:
     image: nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
-    profiles: [unused]
+    environment:
+      TZ: UTC
     networks: [executor_net]
 volumes:
   files:
@@ -119,7 +124,6 @@ for network in "${project}_galaris_net" "${project}_executor_net"; do
     create_test_network "$network" --internal
     test_networks+=("$network")
 done
-printf 'services: {}\n' > compose.rust-only.yaml
 cat > Dockerfile <<'DOCKER'
 FROM nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 COPY nginx.conf /etc/nginx/conf.d/default.conf
@@ -165,11 +169,10 @@ YAML
     standalone+=(-f proxy.yaml)
     if APP_ENV=prod online_model "$image"; then echo 'Unpublished production gateway accepted.' >&2; exit 1; fi
     online_model "$image" > routing.json
-    "${standalone[@]}" -f compose.online.yaml -f routing.json config --format json |
+    "${standalone[@]}" --profile online -f tooling/compose/ports.yaml -f routing.json config --format json |
         jq -e --arg name "$project-front" '
-            .services.frontend.container_name == $name and
-            .services.frontend.environment.GALARIS_ROLLOUT == "1" and
-            (.services.frontend.networks | has("proxy")) and
+            .services.edge.container_name == $name and
+            (.services.edge.networks | has("proxy")) and
             all(.services.frontend, .services.edge, .services.back; (.ports | length) == 0)' >/dev/null
     printf 'services:\n  back:\n    ports: ["127.0.0.1::8000"]\n' > exposed.yaml
     standalone+=(-f exposed.yaml)
@@ -187,14 +190,26 @@ export DBADMIN_COMMAND_TIMEOUT_SECONDS=600 DB_LOCK_TIMEOUT_MS=10000
 "${base[@]}" run --rm --no-deps -T --pull never --user 0:0 --entrypoint chown back 65534:65534 /data/files
 "${base[@]}" run --rm --no-deps -T --pull never back dbadmin synchronize --mode test >/dev/null
 online_bootstrap
-# Existing installations recorded the synchronization timeout in the Compose digest.
-"${standalone[@]}" config --format json |
-    jq -Sce 'del(.services.frontend.image, .services.back.image) |
-        walk(if type == "object" then del(.build) else . end)' |
-    sha256sum | cut -d ' ' -f1 > "$online/settings"
+# A stale digest from a previous installation no longer affects updates.
+printf '%064d\n' 42 > "$online/settings"
 "${online_stack[@]}" up -d --pull never
 online_finish_bootstrap
-unset DBADMIN_COMMAND_TIMEOUT_SECONDS
+initial_browser=$(online_container browser-executor)
+unset DBADMIN_COMMAND_TIMEOUT_SECONDS DB_PROBE_TIMEOUT_SECONDS REMOTE_CONTROL_TIMEOUT_SECONDS BROWSER_RENDER_TIMEOUT_SECONDS
+# Upgrade a running site whose Compose file predates the new optional settings.
+standalone+=(-f changes.yaml)
+online_compose
+cat > changes.yaml <<'YAML'
+services:
+  back:
+    environment:
+      DB_PROBE_TIMEOUT_SECONDS: ${DB_PROBE_TIMEOUT_SECONDS-}
+      REMOTE_CONTROL_TIMEOUT_SECONDS: ${REMOTE_CONTROL_TIMEOUT_SECONDS-}
+      BROWSER_RENDER_TIMEOUT_SECONDS: ${BROWSER_RENDER_TIMEOUT_SECONDS-}
+  browser-executor:
+    environment:
+      BROWSER_RENDER_TIMEOUT_SECONDS: ${BROWSER_RENDER_TIMEOUT_SECONDS-30}
+YAML
 # Exercise the same inventory check on a host with only Docker in PATH.
 mkdir "$work/docker-only"
 ln -s "$(command -v docker)" "$work/docker-only/docker"
@@ -221,8 +236,7 @@ authenticated() {
 }
 authenticated -X PUT "$api/auth/me/help-dismissals/before" >/dev/null
 export ONLINE_TEST_IMAGE="$project-backend:after"
-if DB_LOCK_TIMEOUT_MS=20000 online_update; then echo 'Changed runtime lock timeout accepted.' >&2; exit 1; fi
-[[ ! -e "$pending" && $(online_container back) == "$initial" ]]
+export DB_LOCK_TIMEOUT_MS=20000
 export FRONT_IMAGE="$project-front:broken"
 if online_update; then echo 'Invalid proxy accepted.' >&2; exit 1; fi
 [[ ! -e "$pending" && $(online_container back) == "$initial" && $(fetch '') == a ]]
@@ -266,6 +280,18 @@ docker exec "$gateway" sh -ec '
         sleep 0.05
     done' >samples &
 probe=$!
+online_update
+[[ $(online_container back) != "$initial" && ! -e "$pending" ]]
+[[ $(docker exec "$(online_container back)" printenv DBADMIN_COMMAND_TIMEOUT_SECONDS) == 0 ]]
+[[ $(online_container browser-executor) == "$initial_browser" ]]
+docker inspect --format '{{json .Config.Env}}' "$(online_container back)" |
+    jq -e '(["DB_LOCK_TIMEOUT_MS=20000", "DB_PROBE_TIMEOUT_SECONDS=", "REMOTE_CONTROL_TIMEOUT_SECONDS=", "BROWSER_RENDER_TIMEOUT_SECONDS="] - .) == []' >/dev/null
+[[ $(fetch '') == b && $(fetch assets/a.js) == a && $(fetch assets/b.js) == b ]]
+online_proxy active
+authenticated "$api/auth/me/help-dismissals" | jq -e 'sort==["before","rollback"]' >/dev/null
+export FRONT_IMAGE="$project-front:a"
+# Use the new server for this probe. Older servers reject an idle handshake
+# before the delayed candidate frontend is ready, independently of nginx.
 # Keep a raw WebSocket open before authentication. Socket.IO cannot close it.
 # The controller must disconnect it without waiting for the client to leave.
 docker run --rm -i --pull never --network "${project}_galaris_net" --read-only \
@@ -284,22 +310,15 @@ until grep -q '^connected$' stream-result; do
     kill -0 "$transfer" || exit 1
     sleep 0.1
 done
-online_update
-wait "$transfer"
-unset transfer
-grep -q '^disconnected$' stream-result
-authenticated -X PUT "$api/auth/me/help-dismissals/stream" >/dev/null
-[[ $(online_container back) != "$initial" && ! -e "$pending" ]]
-[[ $(docker exec "$(online_container back)" printenv DBADMIN_COMMAND_TIMEOUT_SECONDS) == 0 ]]
-[[ $(fetch '') == b && $(fetch assets/a.js) == a && $(fetch assets/b.js) == b ]]
-online_proxy active
-authenticated "$api/auth/me/help-dismissals" | jq -e 'sort==["before","rollback","stream"]' >/dev/null
-export FRONT_IMAGE="$project-front:a"
 # Interrupt the controller after a real route switch, before worker handoff.
 pause_after_routing
 [[ $(fetch '') == a ]]
 authenticated -X PUT "$api/auth/me/help-dismissals/during" >/dev/null
 online_resume
+wait "$transfer"
+unset transfer
+grep -q '^disconnected$' stream-result
+authenticated -X PUT "$api/auth/me/help-dismissals/stream" >/dev/null
 [[ ! -e "$pending" && $(online_container back) == "$candidate" ]]
 [[ $(fetch '') == a && $(online_container edge) == "$gateway" ]]
 online_proxy active
@@ -320,13 +339,13 @@ count=$(wc -l <samples)
 (( count >= 10 ))
 printf 'Two handovers, %s successful HTTP probe pairs, zero failures.\n' "$count"
 
-# In development the published Vite process must keep serving its original
-# port while the proxy switches the backend. Run Vite with the actual proxy.
+# Development uses the same gateway and replaces both containers too.
 "${online_stack[@]}" rm -s -f edge back frontend
 export APP_ENV=dev APP_NAME=$project FRONT_IMAGE="$project-front:dev"
-standalone=("${base[@]}" -f compose.rust-only.yaml)
+standalone=("${base[@]}")
 mkdir front
-cp "$repo/front/"{Dockerfile,package.json,package-lock.json,backendProxy.ts,nginx.conf} front/
+cp "$repo/front/"{Dockerfile,package.json,package-lock.json,nginx.conf} front/
+cp "$repo/front/core/util/composition/vite/backendProxy.ts" front/
 echo 'dev fixture' > front/index.html
 echo "import { backendProxy } from './backendProxy'; export default {server: {proxy: backendProxy}}" > front/vite.config.ts
 cat front/Dockerfile - <<'DOCKER' | docker build -q -t "$FRONT_IMAGE" --target fixture -f - front
@@ -335,28 +354,25 @@ COPY index.html backendProxy.ts vite.config.ts ./
 DOCKER
 online_bootstrap
 "${online_stack[@]}" config --format json | jq -e '
-    .services.frontend.ports[0].host_ip == "127.0.0.1" and
-    .services.frontend.ports[0].target == 8484 and
-    (.services.edge.ports | length) == 0' >/dev/null
+    .services.edge.ports[0].host_ip == "127.0.0.1" and
+    .services.edge.ports[0].target == 8484 and
+    (.services.frontend.ports | length) == 0' >/dev/null
 "${online_stack[@]}" up -d --pull never
 online_finish_bootstrap
 gateway=$(online_container edge)
 initial=$(online_container back)
 vite=$(online_container frontend)
 docker exec "$vite" sh -ec 'test "$(id -un)" = node && test -w /app/node_modules'
-binding=$("${online_stack[@]}" port frontend 8484)
+binding=$("${online_stack[@]}" port edge 8484)
 printf 'FROM %s\nLABEL fixture=next\n' "$ONLINE_TEST_IMAGE" |
     docker build --network none -q -t "$project-backend:next" -
 export ONLINE_TEST_IMAGE="$project-backend:next"
 online_before_update "${base[@]:2}"
 [[ "$application_state" == running ]]
 echo ' ' >> front/package-lock.json
-if online_update; then echo 'Outdated Vite dependencies accepted.' >&2; exit 1; fi
-[[ $(online_container back) == "$initial" && $(online_container frontend) == "$vite" ]]
-online_proxy active
-cp "$repo/front/package-lock.json" front/
 online_update
 online_proxy active
-[[ $(online_container back) != "$initial" && $(online_container frontend) == "$vite" ]]
-[[ $(online_container edge) == "$gateway" && $("${online_stack[@]}" port frontend 8484) == "$binding" ]]
-echo 'Development handover preserved Vite and its published port.'
+[[ $(online_container back) != "$initial" && $(online_container frontend) != "$vite" ]]
+[[ $(online_container edge) == "$gateway" && $("${online_stack[@]}" port edge 8484) == "$binding" ]]
+fetch '' | grep -q 'dev fixture'
+echo 'Development handover replaced Vite and the API on the same gateway port.'

@@ -201,7 +201,11 @@ async fn create(
         ).await?);
     }
     crate::app::memory::stage_agent_profiles(&mut db, &[id]).await?;
-    let console = crate::app::connection::reserve_initial_console(&mut db, id).await?;
+    let console = if crate::app::console::embedded_enabled() {
+        crate::app::connection::reserve_initial_console(&mut db, id).await?
+    } else {
+        None
+    };
     let profile = profile_in(&mut db, actor.user.id, global, id)
         .await?
         .ok_or_else(ApiError::internal)?;

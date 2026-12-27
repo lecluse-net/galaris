@@ -30,7 +30,7 @@
       </div>
     </div>
 
-    <div v-if="selectedTool?.code === 'console'" class="q-mt-md">
+    <div v-if="selectedTool?.code === 'console' && embeddedEnabled" class="q-mt-md">
       <div class="text-subtitle2 q-mb-sm">{{ t('connection.console.targetTitle') }}</div>
       <div class="row q-col-gutter-md">
         <div v-for="target in consoleTargets" :key="target.value" class="col-12 col-sm-6">
@@ -316,7 +316,7 @@ import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import { connectionParamLabel, connectionParamMessageKey, sortedConnectionParamEntries } from '@/app/services/facade'
 import { ConnectionParamInput, ServiceFilterSelect, type ConnectionParamDef, type ServiceIcon } from '@/app/services'
-import WorkspaceUserSelect from '@/WorkspaceUserSelect.vue'
+import WorkspaceUserSelect from '@/core/util/composition/workspace/WorkspaceUserSelect.vue'
 import { AgentSelect } from '@/app/agent'
 import { consoleService } from '@/app/console/facade'
 import { mailService } from '@/app/connection/services/mailService'
@@ -360,6 +360,7 @@ interface Service {
   can_disable?: boolean
   has_mcp?: boolean
   desktop_mcp_relay?: boolean
+  embedded_ssh_enabled?: boolean
   mcp_config?: { type?: string, auth?: { type?: string } } | null
   connection_schema?: {
     params?: Record<string, Partial<ConnectionParamDef>>
@@ -445,7 +446,7 @@ type ConsoleTarget = 'embedded' | 'external'
 
 const consoleAction = ref<'embedded' | 'scan' | 'key' | 'install' | 'uninstall' | null>(null)
 let consoleContext = 0
-const consoleTarget = ref<ConsoleTarget>('embedded')
+const requestedTarget = ref<ConsoleTarget>('embedded')
 const generatedPublicKey = ref('')
 const newlyConfiguredParams = ref(new Set<string>())
 const showHostKeyConfirmation = ref(false)
@@ -465,6 +466,11 @@ const selectableTools = computed(() => props.serviceOptions.map(option => {
 const selectedTool = computed(() =>
   form.value.service_id ? props.tools.find(t => t.id === form.value.service_id) ?? null : null
 )
+const embeddedEnabled = computed(() => selectedTool.value?.embedded_ssh_enabled !== false)
+const consoleTarget = computed<ConsoleTarget>({
+  get: () => embeddedEnabled.value ? requestedTarget.value : 'external',
+  set: target => { requestedTarget.value = target },
+})
 const isSystemConnection = computed(() => props.connection != null && selectedTool.value?.can_disable === false)
 
 const selectedAgent = computed(() =>

@@ -301,7 +301,7 @@ test('an object remains selectable while a debounced search starts during the cl
     if (new URL(route.request().url()).searchParams.get('q') === 'another search') { started = true; await gate }
     await route.fulfill({ json: { items: [topic] } })
   })
-  await mount(page, 'BusinessReferencePicker.vue', { containerStyle: { height: '100vh', display: 'flex', flexDirection: 'column' } })
+  await mount(page, 'core/util/components/BusinessReferencePicker.vue', { containerStyle: { height: '100vh', display: 'flex', flexDirection: 'column' } })
   const item = page.getByRole('button').filter({ has: page.getByText(topic.title, { exact: true }) })
   await expect(item).toBeVisible()
   const bounds = await item.boundingBox()

@@ -2,7 +2,8 @@
 
 # Exécuteur SSH embarqué
 
-Ce service Debian fournit l'environnement Linux persistant standard des agents `internal`.
+Ce service fournit un environnement Linux persistant aux agents utilisant le harnais
+interne ou Claude Agent embarqué.
 Il n'expose aucun port sur l'hôte : le backend y accède via le réseau Docker privé pour SSH/SFTP
 et via un socket Unix privé pour les seules opérations de management autorisées.
 
@@ -14,12 +15,14 @@ Les données de la Console embarquée sont regroupées sans montage supplémenta
 - `/data/ssh-executor/run` porte le socket privé partagé avec le backend.
 
 Le montage `/data` de ce service est déclaré avec celui du backend dans `compose.override.yaml`.
-Le service lui-même est toujours défini et démarré par le `compose.yaml` standard, afin que chaque
-installation puisse proposer la Console locale sans migration d’infrastructure ultérieure. Les
-connexions Console vers des hôtes SSH externes restent également disponibles.
+La Console locale est activée par défaut. Pour utiliser uniquement des serveurs SSH
+externes, réglez `SSH_EXECUTOR_ENABLED=false` dans `.env` en suivant le
+[guide d’installation](../admin/installation.md). Les données locales sont conservées.
 
-Un compte n'est créé qu'au provisionnement explicite d'un agent depuis la page Console. Son login
-est exactement `Agent.code`; un code incompatible avec Debian est refusé sans transformation.
+Quand le service est activé, Galaris tente de créer un compte à la création d’un agent
+compatible. Vous pouvez également activer sa Console locale dans **Connexions**.
+Son identifiant correspond exactement à `Agent.code`. Un code incompatible avec le
+système est refusé sans transformation.
 Les mots de passe SSH sont désactivés et les clés publiques, contrôlées par root, restent hors du
 home. La clé privée correspondante demeure chiffrée dans Galaris.
 

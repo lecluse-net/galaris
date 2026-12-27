@@ -6,7 +6,7 @@ interface PersonMembershipProvider {
   readMemberships(kind: string, signal: AbortSignal): Promise<MemberTeams[]>
 }
 // Application composition follows the resource-detail and resource-topic providers.
-const providers = import.meta.glob<PersonMembershipProvider>('../../personMemberships.ts')
+const providers = import.meta.glob<PersonMembershipProvider>('./composition/people/personMemberships.ts')
 
 export function usePersonMemberships(kind: string) {
   const members = ref<MemberTeams[]>([])

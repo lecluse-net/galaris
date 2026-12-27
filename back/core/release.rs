@@ -83,13 +83,7 @@ fn provenance(proof: &Value) -> Result<()> {
     Ok(())
 }
 
-fn promote(
-    dir: &Path,
-    images: &Images,
-    proof: &Value,
-    hash: &str,
-    rust: &str,
-) -> Result<()> {
+fn promote(dir: &Path, images: &Images, proof: &Value, hash: &str) -> Result<()> {
     if !hex_id(fs::read_to_string(dir.join("SOURCE_COMMIT"))?.trim(), 40) {
         return Err("A working tree is not a committed release".into());
     }
@@ -101,10 +95,6 @@ fn promote(
         || qualification["browser_workflows"] != "rust-chat-work"
     {
         return Err("Standalone qualification does not match images or upgrade evidence".into());
-    }
-    let previous = proof["previous_rust_image"].as_str().unwrap_or_default();
-    if !rust.is_empty() && rust != previous && proof["candidate_rust_image"] != rust {
-        return Err("Installed images differ from the qualified upgrade".into());
     }
     Ok(())
 }
@@ -173,6 +163,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         let value = match (mode.as_str(), flag) {
             ("qualify", "--standalone-tested" | "--native-browser-tested")
             | ("promote", "--compose-config") => "true",
+            // Older callers pass the installed digest. It does not constrain promotion.
             ("promote", "--installed-rust")
             | ("record-upgrade", "--previous-rust" | "--candidate-rust")
             | ("record-upgrade" | "qualify", "--tests-commit" | "--tests-sha256") => {
@@ -204,13 +195,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     match mode.as_str() {
         "check-upgrade" => Ok(()),
         "promote" => {
-            promote(
-                dir,
-                &images,
-                &proof,
-                &hash,
-                get("--installed-rust"),
-            )?;
+            promote(dir, &images, &proof, &hash)?;
             if options.contains_key("--compose-config") {
                 let config = serde_json::from_reader(io::stdin().lock())
                     .map_err(|_| "Invalid effective Compose JSON")?;

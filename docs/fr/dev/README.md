@@ -148,8 +148,8 @@ historiques restent à qualifier.
 Le binaire `galaris-backend` prépare les volumes, vérifie les secrets internes et
 fournit la commande de maintenance des éditeurs Console. `make save` et `make restore`
 exécutent sa commande `backup` avec les clients PostgreSQL de l’image Rust
-installée. Gardez cette image et le conteneur `ssh-executor` avec sa racine
-partagée `/data`.
+installée. Gardez cette image et le conteneur qui partage la racine `/data`
+(`ssh-executor` par défaut, `code-executor` si `SSH_EXECUTOR_ENABLED=false`).
 
 Pour un lot qualifié, gardez le dossier `RELEASE_DIR` complet à son emplacement
 initial et les images qualifiées. La CLI Rust `galaris-backend release` de

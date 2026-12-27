@@ -7,23 +7,6 @@ fail() {
     exit 1
 }
 
-require_update_target() {
-    # Never hand an installed database to an incompatible updater.
-    if ! git grep -Eq 'io\.galaris\.deployment: rust-only-v[0-9]+' "$1" -- compose.yaml; then
-        fail 'This reference predates Rust-only database upgrades. Restore the matching offline backup before starting an older release separately.'
-    fi
-    # Require standalone operation after switching sources.
-    local file
-    for file in Makefile compose.rust-only.yaml bin/start-rust-only.sh bin/init-rust-runtime.sh bin/update-journal.sh bin/redact-update-log.awk compose.online.yaml bin/online-update.sh; do
-        [[ "$(git ls-tree "$1" -- "$file")" == 100* ]] || fail "Standalone update requires $file in the selected reference."
-    done
-    if ! git grep -Eq '^_update-backend:' "$1" -- Makefile ||
-       ! git grep -Eq '^[[:space:]]+backend:[[:space:]]+!reset[[:space:]]+null' "$1" -- compose.rust-only.yaml ||
-       ! git grep -Eq 'io\.galaris\.deployment: rust-only-v1' "$1" -- compose.rust-only.yaml; then
-        fail 'The selected reference does not support standalone updates.'
-    fi
-}
-
 source_git() {
     update_journal_command "git-$1" git "$@"
 }
@@ -50,11 +33,10 @@ main() {
         return
     fi
     [[ -n "$version" ]] || return 0
-    [[ "${1:-}" == --rust-only ]] || fail 'Use make update VERSION=... for standalone source selection.'
-    shift
+    (( $# )) || fail 'Use make update VERSION=... to select a version for this installation.'
     source bin/update-journal.sh
     update_journal_start
-    update_stage rust-source-preflight
+    update_stage source-preflight
     if [[ ! -e .git ]]; then
         fail 'VERSION requires a Git checkout in this installation.'
     fi
@@ -70,20 +52,21 @@ main() {
     remote=$(git config --get "branch.$branch.remote") || remote=origin
     [[ "$remote" != . ]] || remote=origin
     git remote get-url "$remote" >/dev/null || fail 'No usable Git remote configured.'
-    update_journal_command rust-installation bash bin/start-rust-only.sh --check-installation "$@"
-    update_stage rust-source-selection
+    update_check_fence
+    if [[ -e artifacts/online/pending || -d "$update_dbadmin_pending" ]]; then
+        fail 'Resume the interrupted update with make update before changing sources.'
+    fi
+    update_stage source-selection
     # Explicit heads also support clones initially limited to a single branch.
     source_git fetch --prune --tags "$remote" "+refs/heads/*:refs/remotes/$remote/*"
 
     target="refs/tags/$version"
     if git show-ref --verify --quiet "$target"; then
-        require_update_target "$target"
         source_git checkout --detach --no-overwrite-ignore "$target"
         return
     fi
     target="refs/remotes/$remote/$version"
     git show-ref --verify --quiet "$target" || fail "No tag or remote branch named '$version'."
-    require_update_target "$target"
     local_ref="refs/heads/$version"
     if git show-ref --verify --quiet "$local_ref"; then
         git merge-base --is-ancestor "$local_ref" "$target" || \

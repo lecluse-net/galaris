@@ -63,6 +63,17 @@ TZ=Europe/Paris
 - **`TZ`** : votre fuseau horaire.
 - Gardez les autres valeurs par défaut, notamment `POSTGRES_MODE=embedded`, et les secrets générés.
 
+La Console SSH locale est activée par défaut. Si vous utilisez uniquement des serveurs
+SSH externes, ajoutez `SSH_EXECUTOR_ENABLED=false` dans `.env` avant le premier
+`make update`. Sur une installation existante, lancez `make stop`, modifiez `.env`,
+puis lancez `make update`. Pour réactiver la Console locale, retirez la ligne ou
+remettez la valeur `true` en suivant les mêmes étapes.
+
+Quand l’exécuteur est désactivé, Galaris ne crée plus de compte local pour les
+nouveaux agents. Dans **Connexions**, renseignez directement le serveur SSH externe.
+Les comptes et fichiers locaux existants sont conservés. Les connexions locales
+restent indisponibles jusqu’à la réactivation.
+
 Par défaut, `compose.postgres.yaml` fournit PostgreSQL 19 avec pgvector. Le volume
 `postgres_data` est monté sur `/var/lib/postgresql`. Pour une base interne 17 ou 18
 sur le volume standard, la mise à jour en ligne demande un arrêt planifié.
@@ -210,7 +221,12 @@ Pour construire et déployer le checkout courant :
 make update
 ```
 
-Pour récupérer et déployer un tag ou une branche, indépendamment de `APP_ENV` :
+Si l’ancienne commande `make update VERSION=…` exige encore `compose.rust-only.yaml`,
+récupérer la nouvelle version avec Git dans le même répertoire, puis lancer
+`make update`. L’ancien sélecteur refuse les versions qui ont supprimé ce fichier.
+
+Pour les mises à jour suivantes, choisir directement un tag ou une branche,
+quel que soit `APP_ENV`.
 
 ```bash
 make update VERSION=<branche-ou-tag>
@@ -231,9 +247,10 @@ locaux. Un checkout Git et l’accès au dépôt distant sont nécessaires.
 
 Sur un projet neuf, la première exécution de `make update`
 met en place la passerelle Nginx. Elle reprend les ports publiés du frontend vers 8484.
-En développement, Vite conserve ces ports et transmet les requêtes à la passerelle interne.
-Si un proxy inverse atteint déjà Vite sur un réseau Docker externe en développement,
-le frontend peut conserver son nom de conteneur sans publier de port sur l’hôte.
+En développement comme en production, la passerelle conserve le port pendant le
+remplacement du frontend et de l’API. Seul le développement utilise Vite pour le
+rechargement à chaud. Sur un réseau Docker externe, un proxy de développement peut
+joindre la passerelle sous le nom du frontend sans publier de port sur l’hôte.
 Conservez `artifacts/online/` avec l’installation et prévoyez assez de mémoire et de
 connexions PostgreSQL pour deux instances du serveur Rust pendant la bascule.
 
@@ -248,8 +265,7 @@ Les ressources web de la version précédente restent disponibles.
 - Sur une ancienne installation sans passerelle ou si un changement est incompatible,
   la commande refuse la mise à jour et laisse le site en service. Planifiez une interruption,
   sauvegardez la base, les fichiers et les clés, puis lancez `make stop` suivi de `make update`.
-  Conservez `RELEASE_DIR=<dossier>` pour les images qualifiées. En développement, procédez
-  de même pour reconstruire les dépendances de Vite.
+  Conservez `RELEASE_DIR=<dossier>` pour les images qualifiées.
 - En cas d’interruption, consultez le dernier journal dans `artifacts/updates/` et relancez
   `make update` avec les mêmes sources ou le même lot, sans changer de version. Gardez
   les deux conteneurs et le fichier `artifacts/online/pending` jusqu’à la reprise.
@@ -322,8 +338,9 @@ symboliques sont conservés sans suivre leur cible. Les sockets ne sont pas des 
 persistants et ne sont pas archivés. L'archive contient des secrets ; ses droits sont `0600`.
 Elle n'est pas chiffrée et doit être stockée dans un emplacement protégé.
 
-Conservez l’image installée de `back` et le conteneur `ssh-executor` avec
-sa racine partagée `/data`. La sauvegarde et la restauration exécutent le binaire
+Conservez l’image installée de `back` et le conteneur qui partage la racine
+`/data` (`ssh-executor` par défaut, `code-executor` si la Console locale
+est désactivée). La sauvegarde et la restauration exécutent le binaire
 Rust et ses clients PostgreSQL (`pg_dump`, `pg_restore`, `psql`) dans un conteneur
 temporaire.
 

@@ -109,14 +109,15 @@ export function useWorkspaceAccounts({ files, enabled, selfOnly = false }: { fil
   }
   watch([owner, canView, canManage, managementScope, canBrowse, active, session, () => enabled?.value, () => files?.value,
     () => files?.value && access.hasPrivilege(privileges.FILE_EDIT)], reload, { immediate: true, flush: 'sync' })
+  const onConnectionsChanged = () => { void reload() }
   onMounted(() => {
     window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, reset)
-    window.addEventListener(CONNECTIONS_CHANGED_EVENT, reload)
+    window.addEventListener(CONNECTIONS_CHANGED_EVENT, onConnectionsChanged)
   })
   onBeforeUnmount(() => {
     pending?.abort()
     window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, reset)
-    window.removeEventListener(CONNECTIONS_CHANGED_EVENT, reload)
+    window.removeEventListener(CONNECTIONS_CHANGED_EVENT, onConnectionsChanged)
   })
   return { accounts, services, users, managementScope, fileAccounts, canManage, canView, canBrowse, owner, session, loading, failed, reload }
 }

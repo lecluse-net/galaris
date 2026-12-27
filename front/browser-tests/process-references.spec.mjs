@@ -80,7 +80,7 @@ test('the internal picker inserts Process and Run title links without attachment
   await previewRoute(page)
   await jsonRoute(page, '**/api/file-share/browser/schemes?*', [{ scheme: 'galaris', label: 'Galaris', capabilities: ['list'], native: true }])
   await jsonRoute(page, '**/api/file-share/browser/entries?*', { entries: [processUri, runUri].map(uri => ({ uri, name: uri === processUri ? 'Synthetic process' : 'Synthetic execution', is_collection: false, media_type: 'application/json', size: null, capabilities: ['read'], metadata: { service_code: 'galaris' } })), truncated: false, next_cursor: null })
-  await mount(page, 'documentResourceReferences.vue', { props: { documentId: 'synthetic-document', agentId: 7, editable: true, pickerOpen: true } })
+  await mount(page, 'core/util/composition/resources/documentResourceReferences.vue', { props: { documentId: 'synthetic-document', agentId: 7, editable: true, pickerOpen: true } })
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: 'Open Galaris', exact: true }).click()
   await dialog.getByRole('button', { name: 'Select Synthetic process', exact: true }).click()

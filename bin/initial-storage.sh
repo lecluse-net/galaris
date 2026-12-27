@@ -13,7 +13,6 @@ new_project() {
         return 2
     }
     "${base[@]}" config --quiet || return
-    "${base[@]}" -f compose.rust-only.yaml config --quiet || return
     for resource in container volume network; do
         local -a list=(docker "$resource" ls -q)
         if [[ "$resource" == container ]]; then list+=(--all); fi
@@ -41,7 +40,7 @@ source_image() {
 # can be initialized. The configuration stream carries secrets. Never log it.
 fresh_layout() {
     local resources kind name existing resolved
-    resources=$("${base[@]}" config --format json | "${validator[@]}" dbadmin fresh-layout "$APP_NAME") || return
+    resources=$("${base[@]}" --profile offline config --format json | "${validator[@]}" dbadmin fresh-layout "$APP_NAME") || return
     local volumes networks
     volumes=$(docker volume ls --format '{{.Name}}') || return
     networks=$(docker network ls --format '{{.Name}}') || return
@@ -71,7 +70,7 @@ fresh_layout() {
 empty_database() {
     if [[ "${1:-}" == external ]]; then
         # Probe before creating project networks, volumes or the update fence.
-        "${base[@]}" config --format json |
+        "${base[@]}" --profile offline config --format json |
             docker run --rm --pull never --read-only -i --add-host host.docker.internal:host-gateway \
                 --entrypoint /usr/local/bin/galaris-backend "$rust" dbadmin empty-database --compose
     else

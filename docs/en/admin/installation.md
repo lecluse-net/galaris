@@ -63,6 +63,16 @@ TZ=Europe/Paris
 - **`TZ`**: your time zone.
 - Keep other defaults, including `POSTGRES_MODE=embedded`, and the generated secrets.
 
+The local SSH Console is enabled by default. If you only use external SSH servers,
+add `SSH_EXECUTOR_ENABLED=false` to `.env` before the first `make update`.
+On an existing installation, run `make stop`, edit `.env`, then run `make update`.
+To re-enable the local Console, follow the same steps and remove the line or
+set the value to `true`.
+
+With the executor disabled, Galaris skips local account creation for new agents.
+Enter your external SSH host directly in **Connections**. Existing local accounts
+and files are preserved. Local connections remain unavailable until reactivation.
+
 By default, `compose.postgres.yaml` provides PostgreSQL 19 with pgvector. The
 `postgres_data` volume mounts at `/var/lib/postgresql`. For embedded PostgreSQL 17 or 18 on the standard
 volume, an online update requests scheduled downtime. Verify your backup and allow space
@@ -202,7 +212,11 @@ To build and deploy the current checkout:
 make update
 ```
 
-To fetch and deploy a tag or branch, independently of `APP_ENV`:
+If the old `make update VERSION=…` command requires `compose.rust-only.yaml`,
+use Git to select the new revision in the same directory, then run `make update`.
+The old selector rejects revisions that have removed this file.
+
+For subsequent updates, choose a tag or branch directly, regardless of `APP_ENV`.
 
 ```bash
 make update VERSION=<branch-or-tag>
@@ -221,9 +235,10 @@ works before `make install` or with local changes. A Git checkout and remote acc
 ### Online updates
 
 On a new installation, `make update` sets up the nginx gateway on the published frontend ports targeting 8484.
-In development Vite keeps those ports and proxies requests through the internal gateway.
-If a reverse proxy already reaches Vite on an external Docker network in development,
-the frontend can keep its container name without publishing a host port.
+The same gateway serves production and development. Both environments start the new
+frontend and API before switching traffic. Only development uses Vite for hot reload.
+A development proxy on an external network can reach the gateway under the original
+frontend name without publishing a host port.
 Keep `artifacts/online/` with the installation. Reserve enough memory and PostgreSQL
 connections for two Rust instances during the switch.
 
@@ -237,8 +252,7 @@ server finishes protected work. The previous version’s web assets remain avail
 - For a legacy installation without a gateway or an incompatible change, the updater
   refuses the switch and leaves the site running. Schedule an interruption, back up
   the database, files and keys, then run `make stop` followed by `make update`.
-  Retain `RELEASE_DIR=<directory>` for qualified images. In development use the
-  same sequence to rebuild Vite dependencies.
+  Retain `RELEASE_DIR=<directory>` for qualified images.
 - After an interruption inspect the latest journal under `artifacts/updates/` and retry
   `make update` with the same sources or bundle, without switching revisions.
   Keep both containers and `artifacts/online/pending` until recovery completes.
@@ -307,8 +321,9 @@ configuration, recovery keys, a manifest and SHA-256 checksums. Symlinks are pre
 following their targets. Sockets are transient and are not archived. Archives contain secrets,
 use mode `0600`, are not encrypted and must remain in protected storage.
 
-Keep the installed `back` image and the `ssh-executor` container sharing
-its `/data` root. Backup and restore use the installed Rust binary and its
+Keep the installed `back` image and the container sharing the `/data` root
+(`ssh-executor` by default, `code-executor` when local SSH is disabled).
+Backup and restore use the installed Rust binary and its
 PostgreSQL clients (`pg_dump`, `pg_restore`, `psql`) in a temporary container.
 
 For an image deployment, retain the complete `RELEASE_DIR` at its original

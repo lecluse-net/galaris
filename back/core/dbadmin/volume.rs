@@ -224,7 +224,10 @@ fn layout(config: &Value, project: &str) -> Check<String> {
         out.push_str("database external\n");
     }
     let data = root(backend, "/data")?;
-    if data != root(&services["ssh-executor"], "/data")? || catalogue(config)? != CATALOGUE {
+    let ssh_disabled = services["back"]["environment"]["SSH_EXECUTOR_ENABLED"] == "false";
+    if (!ssh_disabled && data != root(&services["ssh-executor"], "/data")?)
+        || catalogue(config)? != CATALOGUE
+    {
         return Err("Inconsistent application storage layout");
     }
     for mount in mounts(backend)? {

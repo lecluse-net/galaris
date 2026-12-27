@@ -201,7 +201,7 @@
 import { WorkingDocumentIcon as DocumentIcon } from '@/core/util'
 import { navigationIcon } from '@/core/navigation'
 import { usePrivilegeStore } from '@/core/authorize'
-import { topicSections } from '@/topicContributions'
+import { topicSections } from '@/core/util/composition/topicContributions'
 import { computed, defineComponent, h, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'

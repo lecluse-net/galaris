@@ -18,6 +18,11 @@ pub(crate) fn standalone_storage_overlay(
         })
         .ok_or("Missing Chat mount")?;
     chat["read_only"] = Value::Bool(false);
+    // Code uses the same data root whether or not the local SSH service runs.
+    if config["services"].get("code-executor").is_some() {
+        overlay["services"]["code-executor"]["volumes"] =
+            serde_json::json!([super::mount(config, "/data")?]);
+    }
     Ok(overlay)
 }
 
@@ -28,14 +33,14 @@ const REQUIRED: &[&str] = &[
     "POSTGRES_DB",
     "POSTGRES_USER",
     "ENCRYPTION_MASTER_KEY",
-    "WEBRTC_TURN_MODE",
-    "WEBRTC_TURN_PORT",
-    "WEBRTC_TURN_TTL_SECONDS",
 ];
 const MAY_BE_EMPTY: &[&str] = &[
     "POSTGRES_PASSWORD",
     "APP_ENV",
     "APP_HOST",
+    "WEBRTC_TURN_MODE",
+    "WEBRTC_TURN_PORT",
+    "WEBRTC_TURN_TTL_SECONDS",
     "WEBRTC_ICE_URLS",
     "WEBRTC_TURN_HOST",
     "WEBRTC_TURN_RELAY_IP_RESOLVED",
@@ -46,10 +51,8 @@ pub(crate) fn validate_standalone_compose([base, standalone]: [Value; 2]) -> Res
     let services = &standalone["services"];
     let rust = &services["back"];
     if services.get("backend").is_some()
+        || !services["frontend"].is_object()
         || !rust["command"].as_array().is_some_and(Vec::is_empty)
-        || ["back", "frontend"]
-            .iter()
-            .any(|name| services[*name]["labels"]["io.galaris.deployment"] != "rust-only-v1")
     {
         return Err("Expected only the configured Rust API and frontend".into());
     }
@@ -95,8 +98,7 @@ pub(crate) fn validate_backend_environment(
 ) -> Result<(), String> {
     for &name in REQUIRED.iter().chain(MAY_BE_EMPTY) {
         let expected = reference[name].as_str();
-        if expected.is_none()
-            || (expected == Some("") && REQUIRED.contains(&name))
+        if (expected.is_none_or(str::is_empty) && REQUIRED.contains(&name))
             || runtime[name] != reference[name]
         {
             return Err(format!(
@@ -132,7 +134,6 @@ mod tests {
             env[*key] = json!("");
         }
         env["ENCRYPTION_MASTER_KEY"] = json!("synthetic fixture with at least 32 characters");
-        let labels = json!({"io.galaris.deployment":"rust-only-v1"});
         let mut base = json!({"services":{"backend":{"environment":env,"volumes":[{"type":"volume","target":"/data","source":"app"}]}}});
         let mut companion = super::super::storage_overlay(&base, "123:456").unwrap();
         let mut overlay = standalone_storage_overlay(&base, "123:456").unwrap();
@@ -140,10 +141,29 @@ mod tests {
         base["services"]["back"] = companion["services"]["back"].clone();
         let rust = &mut overlay["services"]["back"];
         rust["environment"] = env;
-        rust["labels"] = labels.clone();
         rust["command"] = json!([]);
-        overlay["services"]["frontend"] = json!({"labels":labels});
+        overlay["services"]["frontend"] = json!({});
         [base, overlay]
+    }
+
+    #[test]
+    fn standalone_without_ssh_gives_code_only_the_original_data_root() {
+        let [mut base, default] = models();
+        assert!(default["services"].get("code-executor").is_none());
+        base["services"]["code-executor"] = json!({});
+        let enabled = standalone_storage_overlay(&base, "123:456").unwrap();
+        assert_eq!(enabled["services"]["code-executor"]["volumes"][0]["source"], "app");
+        base["services"]["back"]["environment"]["SSH_EXECUTOR_ENABLED"] = json!("false");
+        for root in [
+            json!({"type":"volume","target":"/data","source":"app","volume":{"subpath":"tenant","nocopy":true}}),
+            json!({"type":"bind","target":"/data","source":"/srv/app","bind":{"create_host_path":false}}),
+        ] {
+            base["services"]["backend"]["volumes"] = json!([
+                root, {"type":"bind","target":"/data/files","source":"/srv/files"}
+            ]);
+            let overlay = standalone_storage_overlay(&base, "123:456").unwrap();
+            assert_eq!(overlay["services"]["code-executor"]["volumes"], json!([root]));
+        }
     }
 
     #[test]
@@ -208,10 +228,7 @@ mod tests {
                 "/services/back/volumes/6/volume/subpath",
                 json!("files"),
             ),
-            (
-                "/services/frontend/labels/io.galaris.deployment",
-                json!("coexistence-v1"),
-            ),
+            ("/services/frontend", Value::Null),
         ] {
             let mut pair = models();
             *pair[1].pointer_mut(path).unwrap() = value;

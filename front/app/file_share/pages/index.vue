@@ -49,8 +49,8 @@ import { PageHeader } from '@/core/util'
 import { sessionGeneration } from '@/core/api'
 import { onReadSessionChanged } from '@/core/util/facade'
 import AgentFileBrowser from '../components/AgentFileBrowser.vue'
-import WorkspaceAccountPicker from '@/WorkspaceAccountPicker.vue'
-import { useWorkspaceAccounts, type WorkspaceAccount } from '@/workspaceAccounts'
+import WorkspaceAccountPicker from '@/core/util/composition/workspace/WorkspaceAccountPicker.vue'
+import { useWorkspaceAccounts, type WorkspaceAccount } from '@/core/util/composition/workspace/workspaceAccounts'
 import PersonalFileBrowser from '../components/PersonalFileBrowser.vue'
 
 const { t } = useI18n()

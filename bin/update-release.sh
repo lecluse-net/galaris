@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source bin/update-journal.sh
-source bin/init-rust-runtime.sh
+source bin/runtime.sh
 update_journal_start
 update_stage release-qualification
 [[ -z "${VERSION:-}" ]] || { echo 'VERSION and RELEASE_DIR cannot be combined.' >&2; exit 2; }
@@ -21,51 +21,37 @@ release_compose=("$@" -f "$release_directory/compose.release.yaml")
 source bin/online-update.sh
 online_before_update "${release_compose[@]}"
 update_stage release-qualification
-installed_image() {
-  local service=$1 container
-  shift
-  container=$(docker compose "$@" ps --all --quiet "$service") || return
-  if [[ -n "$container" ]]; then
-    docker inspect --format '{{.Image}}' "$container"
-  fi
-}
 extra=$(docker compose "$@" ps --all --quiet backend)
 if [[ -n "$extra" ]]; then
   echo 'Only a standalone installation can receive this release.' >&2
   exit 2
 fi
-installed_rust_id=$(installed_image back "$@")
-if [[ -n "$installed_rust_id" ]]; then
-  installed_container=$(docker compose "$@" ps --all --quiet back)
+installed_container=$(docker compose "$@" ps --all --quiet back)
+if [[ -n "$installed_container" ]]; then
   if [[ ! -s artifacts/online/compose.json ]]; then
     installed_files=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$installed_container")
-    if [[ ",$installed_files," == *'/compose.online.yaml,'* ]]; then
+    if [[ ",$installed_files," == *'/artifacts/online/compose.json,'* ]]; then
       echo 'Missing online configuration. Restore artifacts/online before updating.' >&2
       exit 2
     fi
-  fi
-  if [[ "$(docker inspect --format '{{index .Config.Labels "io.galaris.deployment"}}' "$installed_container")" != rust-only-v1 ]]; then
-    echo 'Incomplete previous deployment. Restore the standalone installation.' >&2
-    exit 2
   fi
 fi
 # Check the effective Compose model before touching application containers.
 # Pass it directly to the checker, never to the journal or console.
 qualify_release_compose() {
   local resolved
-  resolved=$(docker compose "${release_compose[@]}" config --format json) || return
+  resolved=$(docker compose "${release_compose[@]}" --profile offline --profile provision config --format json) || return
   docker run --rm --interactive --pull never --network none --read-only --user "$(id -u):$(id -g)" \
     -v "$release_directory:/evidence:ro" "$candidate_rust_id" \
-    release promote /evidence --installed-rust "$installed_rust_id" --compose-config \
+    release promote /evidence --compose-config \
     <<< "$resolved"
 }
 update_journal_command release-compose-qualification qualify_release_compose
 expected_docs=$(docker run --rm --network none --pull never "$candidate_rust_id" documentation revision)
 [[ "$expected_docs" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid release documentation revision' >&2; exit 1; }
-update_stage storage-mounts
 release_storage() {
   local identity=1000:1000
-  if [[ -n "$installed_rust_id" ]]; then
+  if [[ -n "$installed_container" ]]; then
     identity=$(docker inspect --format '{{.Config.User}}' "$installed_container") || return
   fi
   if [[ ! "$identity" =~ ^[1-9][0-9]*:[1-9][0-9]*$ || "$identity" == 65534:* ]]; then
@@ -75,19 +61,18 @@ release_storage() {
   update_storage_overlay_for_identity "$identity" "$@" || return
   update_render_storage_overlay "$standalone_storage_file" storage-compose-standalone "$identity" "$@"
 }
-update_journal_command storage-compose release_storage "${release_compose[@]}"
-standalone=(docker compose "${release_compose[@]}" -f "$standalone_storage_file" -f compose.rust-only.yaml)
-validator=(docker compose "${release_compose[@]}" run --rm --no-deps -T --pull never \
-  --entrypoint /usr/local/bin/galaris-backend back)
-release_compose+=(-f "$update_storage_file")
-update_stage database-target
-update_journal_command compose-database-target validate_target "${release_compose[@]}"
 if [[ "$application_state" == running ]]; then
-  online_compose
-  update_stage online-handover
-  update_journal_command deploy-online online_update
-  standalone=("${online_stack[@]}")
+  deploy_online "${release_compose[@]}"
+  release_compose+=(-f "$update_storage_file")
 else
+  update_stage storage-mounts
+  update_journal_command storage-compose release_storage "${release_compose[@]}"
+  standalone=(docker compose "${release_compose[@]}" -f "$standalone_storage_file")
+  validator=(docker compose "${release_compose[@]}" run --rm --no-deps -T --pull never \
+    --entrypoint /usr/local/bin/galaris-backend back)
+  release_compose+=(-f "$update_storage_file")
+  update_stage database-target
+  update_journal_command compose-database-target validate_target "${release_compose[@]}"
   update_journal_command confirm-offline online_require_stopped "${release_compose[@]}"
   update_stage data-volume
   update_journal_command initialize-data-volume bash bin/init-data-volume.sh "${release_compose[@]}"
@@ -96,8 +81,8 @@ else
   update_converge_application "${release_compose[@]}"
   update_stage readiness
   update_journal_watch_backend "${release_compose[@]}"
-  update_journal_command rust-only-readiness "${standalone[@]}" up -d --no-build --pull never --wait --wait-timeout 300
-  update_journal_command rust-only-proxy "${standalone[@]}" exec -T frontend \
+  update_journal_command readiness "${standalone[@]}" up -d --no-build --pull never --wait --wait-timeout 300
+  update_journal_command proxy "${standalone[@]}" exec -T frontend \
     wget -q -O /dev/null http://127.0.0.1:8484/api/health/ready
   update_journal_collect_backend
   update_journal_command pin-edge online_finish_bootstrap

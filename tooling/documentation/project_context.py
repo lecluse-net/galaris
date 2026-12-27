@@ -18,6 +18,9 @@ from rust_inventory import backend_modules, rust_inventory
 
 
 Layer = Literal["core", "app", "bridge"]
+# Application wiring used to live at the frontend root. Keep it separate
+# from module dependencies. The eager import graph covers both.
+FRONTEND_COMPOSITION = Path("core/util/composition")
 FRONTEND_CAPABILITIES = (
     "pages",
     "components",
@@ -219,7 +222,7 @@ def frontend_modules(root: Path) -> tuple[list[FrontendModule], list[FrontendPag
 
 
 def production_frontend_files(root: Path) -> list[Path]:
-    """Return statically analyzable Vue and TypeScript production files."""
+    """Return Vue and TypeScript sources owned by the frontend modules."""
 
     files: list[Path] = []
     for layer in ("core", "app", "bridge"):
@@ -227,6 +230,8 @@ def production_frontend_files(root: Path) -> list[Path]:
         if not layer_root.exists():
             continue
         for path in layer_root.rglob("*"):
+            if path.is_relative_to(root / "front" / FRONTEND_COMPOSITION):
+                continue
             if path.is_file() and path.suffix in {".ts", ".vue"}:
                 files.append(path)
     return sorted(files)
@@ -274,6 +279,8 @@ def resolve_frontend_import(
     else:
         return None
 
+    if relative_target.is_relative_to(FRONTEND_COMPOSITION):
+        return None
     parts = relative_target.parts
     if len(parts) < 2 or parts[0] not in {"core", "app", "bridge"}:
         return None

@@ -138,7 +138,7 @@ function confirmLink() {
 }
 watch([link, authorizedAgent], () => {
   resetLink()
-  if (open.value && link.value.trim()) timer = setTimeout(verify, 250)
+  if (open.value && link.value.trim()) timer = setTimeout(() => { void verify() }, 250)
 }, { flush: 'sync' })
 onBeforeUnmount(resetLink)
 watch(authorizedAgent, () => { selected.value = []; previewing.value = false; query.value = '' })

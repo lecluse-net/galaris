@@ -214,11 +214,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
 import { useQuasar } from 'quasar'
 import { isAxiosError } from 'axios'
-import { watchMailbox } from '@/mailWorkspace'
+import { watchMailbox } from '@/core/util/composition/workspace/mailWorkspace'
 import { useI18n } from 'vue-i18n'
 import { DialogHeader, showConfirmationDialog, startVisiblePolling, type ContextAction } from '@/core/util'
 import { createVisiblePoller, isCatalogueAccessDenied } from '@/core/util/facade'
-import WorkspaceSharingDialog from '@/WorkspaceSharingDialog.vue'
+import WorkspaceSharingDialog from '@/core/util/composition/workspace/WorkspaceSharingDialog.vue'
 import { webmail, type Change, type Draft, type DraftRow, type Folder, type Grant, type MailAccount,
   type Message, type Mode, type Search, type Summary } from '../../services/webmail'
 import MailFolders from './MailFolders.vue'

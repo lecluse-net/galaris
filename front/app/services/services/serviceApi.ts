@@ -210,6 +210,7 @@ export interface Service {
     can_edit: boolean
     can_disable: boolean
     desktop_mcp_relay?: boolean
+    embedded_ssh_enabled?: boolean
     mcp_config?: McpConfig | null
     file_share_config?: FileShareConfig | null
     messenger_config?: MessengerConfig | null

@@ -143,7 +143,7 @@ import UserAdminForm from './UserAdminForm.vue'
 import UserAvatar from './UserAvatar.vue'
 import UserMembershipLabels from './UserMembershipLabels.vue'
 import { userTeams } from '../userTeamAccess'
-import { observeUserAvatarChanges } from '@/userAvatarEvents'
+import { observeUserAvatarChanges } from '@/core/util/composition/people/userAvatarEvents'
 
 const $q = useQuasar()
 const { t, locale } = useI18n()

@@ -1,4 +1,4 @@
-# Sourced in a fresh, private project by bin/test-back-rust.sh --process-python.
+# Sourced in a fresh, private project by bin/test-back.sh --process-python.
 source bin/process-sandbox-fixture.sh
 docker build --target sandbox --tag "$project-sandbox" process-runner
 docker build --target calculation --tag "$project-calculation" process-runner

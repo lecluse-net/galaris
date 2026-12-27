@@ -193,6 +193,23 @@ for (const [locale, label, choice, globalButton, save] of [
 }
 
 for (const mobile of [false, true]) {
+  test(`Console saves an external SSH host directly when local SSH is disabled (${mobile ? 'mobile' : 'desktop'})`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: mobile ? 390 : 1400, height: 950 })
+    await jsonRoute(page, '**/api/agents?*', [{ id: 7, first_name: 'Synthetic', last_name: 'Agent', agent_driver: 'internal' }])
+    await mount(page, 'app/connection/components/ConnectionForm.vue', { privileges, props: {
+      defaultAgentId: 7, defaultToolId: 81,
+      agentOptions: [{ value: 7, label: 'Synthetic Agent', agentDriver: 'internal' }], serviceOptions: [{ id: 81, label: 'Console' }],
+      tools: [{ ...tool, code: 'console', embedded_ssh_enabled: false,
+        connection_schema: { params: { host: { type: 'string', label: 'SSH host', required: true } } } }],
+    } })
+    await expect(page.getByText('Local Galaris console', { exact: true })).toHaveCount(0)
+    await page.getByRole('textbox').last().fill('external.example.test')
+    await page.screenshot({ path: testInfo.outputPath('external-ssh.png'), animations: 'disabled', fullPage: true })
+    await page.getByRole('button', { name: 'Create', exact: true }).click()
+    await expect.poll(() => page.evaluate(() => window.testApp.events.find(event => event.name === 'submit')?.value.params))
+      .toEqual({ host: 'external.example.test' })
+  })
+
   test(`Embedded Console saves its standard parameter override and retains a failed draft (${mobile ? 'mobile' : 'desktop'})`, async ({ page }) => {
     await page.setViewportSize({ width: mobile ? 390 : 1400, height: 950 })
     await jsonRoute(page, '**/api/agents?*', [{ id: 7, first_name: 'Synthetic', last_name: 'Agent', agent_driver: 'internal' }])

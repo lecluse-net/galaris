@@ -37,7 +37,7 @@ async function setup(t, service, canCall = false, listeners = new Map()) {
     '@/core/authorize': authorize,
     '@/core/api': api,
     '@/core/util/facade': sessionResources(api, sessionReadCache(window), window),
-    '@/userAvatarEvents': { observeUserAvatarChanges(refresh) {
+    '@/core/util/composition/people/userAvatarEvents': { observeUserAvatarChanges(refresh) {
       listeners.set('user_avatar.changed', () => refresh(() => true))
       return () => listeners.delete('user_avatar.changed')
     } },

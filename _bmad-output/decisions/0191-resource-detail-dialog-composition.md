@@ -12,8 +12,13 @@ l’affectation : les importer en retour depuis Topics créerait des cycles supp
 
 `core.util` expose `ResourceDetailDialog` et un contrat de cible limité au type,
 à l’identifiant, au titre et au contexte d’agent éventuel. Il charge à la demande le
-point de composition applicatif `front/resourceDetails.vue`, découvert comme fournisseur
-sans importer les domaines dans Core.
+point de composition applicatif `front/core/util/composition/resources/resourceDetails.vue`.
+
+Depuis le 27 décembre 2026, `front/core/util/` regroupe le code commun. Les fichiers
+qui relient plusieurs modules se trouvent dans `composition/`. Comme à leur ancien
+emplacement à la racine, ils restent distincts des dépendances propres à chaque
+module dans la cartographie. Le contrôle des cycles de chargement analyse aussi
+les imports de ces fichiers.
 
 Les runs internes ouverts depuis le Chat utilisent cette même composition avec la cible
 `process_run` et le composant public de suivi natif de Process. Le diagramme figé, les

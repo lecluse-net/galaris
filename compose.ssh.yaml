@@ -1,0 +1,40 @@
+services:
+    ssh-executor:
+        profiles: [ssh]
+        container_name: ${APP_NAME:-galaris}-ssh-executor
+        volumes:
+            - executor_control:/data/ssh-executor/run
+            - galaris_data:/data
+        build:
+            context: ./ssh-executor
+        restart: unless-stopped
+        environment:
+            - TZ=${TZ:-UTC}
+        networks:
+            - executor_net
+            - browser_egress
+        cap_drop:
+            - ALL
+        cap_add:
+            - CHOWN
+            - DAC_OVERRIDE
+            - FOWNER
+            - KILL
+            - NET_BIND_SERVICE
+            - SETGID
+            - SETUID
+            - SYS_CHROOT
+        security_opt:
+            - no-new-privileges:true
+        pids_limit: 2048
+        cpus: ${SSH_EXECUTOR_CPUS:-4.0}
+        mem_limit: ${SSH_EXECUTOR_MEMORY_LIMIT:-8g}
+        healthcheck:
+            test: ["CMD", "python3", "/opt/galaris-executor/executord.py", "healthcheck"]
+            interval: 30s
+            timeout: 5s
+            retries: 3
+            start_period: 10s
+
+volumes:
+    galaris_data:

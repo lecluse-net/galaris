@@ -217,17 +217,8 @@ outgoing requests and durable effects, including after a provider rejection. Con
 [provider parameters](provider-parameters.md) for model contracts. External qualification
 remains specific to the version and account exercised.
 
-## GitLab activation
+## GitHub Actions
 
-The `perso/genial` remote uses GitLab. `.gitlab-ci.yml` provides typing/build, testing,
-security, restoration and upgrade gates. It requires a dedicated Shell runner tagged
-`galaris-quality`, with Docker Compose, Make, Bash, Git and jq; Python and Node remain
-inside Docker. A GitLab schedule adds load tests. Manual release qualification requires the
-previously deployed image and does not deploy anything. GitHub workflows remain usable
-for a mirror.
-
-A Maintainer must enable `only_allow_merge_if_pipeline_succeeds`, reject skipped pipelines
-and restrict `main` changes to validated merges. On September 11, 2026, remote inspection
-showed the first setting disabled and Maintainer pushes allowed. GitLab validated the syntax;
-the Developer account cannot enable these settings or simulate a pipeline on `main`.
-Versioned YAML alone does not mean the gates are active.
+On pull requests and pushes to `main`, **Quality** runs quick checks and **Security**
+scans the source and Docker images. To include functional, browser and recovery tests,
+run **Quality** manually with the `full` option.

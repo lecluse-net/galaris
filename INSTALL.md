@@ -15,6 +15,13 @@ make install
 > now if you need to customize the public URL, ports, database or other settings.
 > Otherwise, keep the defaults: embedded PostgreSQL 19 and port **8484**.
 
+Make includes `compose.ssh.yaml` by default. If you only use external SSH servers,
+set `SSH_EXECUTOR_ENABLED=false` in `.env` before the first `make update`.
+On an existing site, run `make stop`, change the setting, then run `make update`.
+Set it to `true` or remove the line to re-enable the local executor.
+Existing local accounts and data are retained. Local connections remain unavailable
+while the executor is off. Configure external hosts in **Connections**.
+
 **Upgrading an existing installation?** Read [Migration checks](#migration-checks)
 before running `make start`, `make restart` or `make update`.
 
@@ -42,23 +49,29 @@ is needed after account creation.
 
 ## UPDATE
 
-On an installed source stack, `make update` builds and deploys the current compatible checkout.
+On an installed source stack, `make update` builds and deploys the current checkout.
 
 ```bash
 make update
 ```
 
-List available tags and branches, then deploy your chosen reference:
+If your current updater requires `compose.rust-only.yaml`, use Git to fetch and
+select the new revision in the same directory, then run `make update`. The old
+`VERSION` selector rejects revisions that have removed this file.
+
+Subsequent updates can select a branch or tag directly.
 
 ```bash
 make update VERSIONS
 make update VERSION=<reference>
 ```
 
-`APP_ENV` selects application behavior and Compose configuration; it never restricts Git
-branches or source deployment. After configuration changes, run `make update`.
+Git selects the requested tag or branch without comparing versions or checking for
+specific files in that revision. The selected revision then runs its own update.
+`APP_ENV` selects application behavior and Compose configuration. After configuration changes, run `make update`.
 Outside development, `make update RELEASE_DIR=<directory>` deploys a qualified
-bundle without rebuilding. Use it separately from `VERSION`. The release
+bundle without rebuilding. The installed image can differ from the starting image
+used in the bundle's migration test. Use this command separately from `VERSION`. The release
 runs the Rust server’s integrated Console editor update command. Follow the [image qualification workflow](docs/en/dev/reliability-operations.md).
 
 ### Online application updates
@@ -66,13 +79,14 @@ runs the Rust server’s integrated Console editor update command. Follow the [i
 Run `make update` without a mode parameter. New installations include the gateway
 from the first `make update`. Keep `artifacts/online/` with the installation.
 Allow capacity for two Rust instances and their PostgreSQL pools during updates.
-In development Vite keeps the published port and proxies API traffic through the gateway.
+The gateway keeps the published port in both environments. Compose starts the new API
+and frontend alongside the existing containers. Once both respond, the gateway sends
+new requests to them. Development uses Vite for hot reload.
 
 On a running site the updater checks compatibility and refuses any change that
 would require stopping traffic. Older sites without a gateway need one planned
 interruption. Back up the database, files and keys, run `make stop`, then run
-`make update`. Follow the same sequence for incompatible migrations and Vite
-dependency changes. Keep the usual `RELEASE_DIR` argument for qualified images.
+`make update`. Follow the same sequence for incompatible migrations. Keep the usual `RELEASE_DIR` argument for qualified images.
 See the [operator guide](docs/en/admin/installation.md) for recovery.
 
 ### Updating a stopped installation
@@ -85,8 +99,7 @@ the same checkout. Both `make start` and `make restart` refuse to start while a
 migration is pending. Keep the pending marker in place and review the redacted journal
 in `artifacts/updates/` if the problem persists. To go back,
 restore the pre-upgrade backup and matching files before starting the previous version.
-Never connect an older release to the migrated database. The source updater
-checks that the target supports standalone Rust before checkout. For a source
+Never connect an older release to the migrated database. For a source
 installation still named `rust-backend`, run `make stop` with the previous
 Compose files before switching revisions. Rename the service in local overrides
 to `back`, then run `make update` from the new sources. Keep the stopped container
@@ -109,9 +122,7 @@ can move directly to the new sources during a planned outage.
 2. Run `make stop` with the previous version. Keep the stopped containers.
    Preserve the checkout directory, Compose project, `APP_ENV`, database settings,
    encryption key and mounts. Leave the `backend` volume override in place.
-3. Select the new sources and run `make update`. From the old Git checkout,
-   `make update VERSION=<reference>` can perform both steps once the target
-   contains this migration. Use the source path for this transition.
+3. Use Git to select the new sources in the same directory and run `make update`.
 4. If convergence fails, review `artifacts/updates/` and retry `make update`
    from the same sources. Keep the stopped containers and pending marker.
    For rollback, restore the original database and files together before
@@ -131,8 +142,9 @@ recovery. Never remove the DbAdmin fence to bypass a failed initialization.
 
 ## BACKUP AND RESTORE
 
-Keep the installed `back` image and the SSH executor sharing its `/data`
-root. Backup and restore use the installed Rust binary and its PostgreSQL
+Keep the installed `back` image and the container sharing the `/data` root
+(`ssh-executor` by default, `code-executor` when local SSH is disabled).
+Backup and restore use the installed Rust binary and its PostgreSQL
 clients (`pg_dump`, `pg_restore`, `psql`) in a temporary container.
 
 For a release, retain the complete `RELEASE_DIR` at its original path and the

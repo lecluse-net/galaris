@@ -26,18 +26,16 @@ RUN --network=none --mount=type=cache,id=galaris-check-${TARGETARCH},target=/bui
 
 FROM builder AS release
 ARG CARGO_BUILD_JOBS
-ARG CARGO_INCREMENTAL
+ARG CARGO_INCREMENTAL=1
 ARG SERVER_PROFILE=release
 ARG TARGETARCH
+ENV CARGO_TARGET_DIR=/build/local-cache
 # Cargo uses mtimes. Recheck the root even when switching to older sources.
 RUN --network=none --mount=type=cache,id=galaris-${SERVER_PROFILE}-${TARGETARCH},target=/build/local-cache,sharing=locked \
     set -eu; CARGO_BUILD_JOBS=$(bash cargo-jobs.sh); export CARGO_BUILD_JOBS; \
     echo "Building server (profile=$SERVER_PROFILE, jobs=$CARGO_BUILD_JOBS)"; \
-    case "$SERVER_PROFILE" in \
-        local) export CARGO_TARGET_DIR=/build/local-cache; touch main.rs ;; \
-        release) export CARGO_TARGET_DIR=/build/target ;; \
-        *) echo "Invalid server profile" >&2; exit 2 ;; \
-    esac; \
+    case "$SERVER_PROFILE" in local|release) ;; *) echo "Invalid server profile" >&2; exit 2 ;; esac; \
+    touch main.rs; \
     bash cargo-progress.sh build --profile "$SERVER_PROFILE" --locked --offline; \
     cp "$CARGO_TARGET_DIR/$SERVER_PROFILE/galaris-backend" /build/galaris-backend; \
     if [ -r /sys/fs/cgroup/memory.peak ]; then echo "Build memory peak (bytes): $(cat /sys/fs/cgroup/memory.peak)"; fi
@@ -123,7 +121,8 @@ COPY --from=skills_source . /opt/galaris/skills
 COPY --from=service_catalog_source . /opt/galaris/service-catalog
 COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/
 COPY tests/build-rust-tests.sh ./
-RUN --network=none bash ./build-rust-tests.sh release
+RUN --network=none --mount=type=cache,id=galaris-${SERVER_PROFILE}-${TARGETARCH},target=/build/local-cache,sharing=locked \
+    bash ./build-rust-tests.sh release
 COPY tests/rust-suites.sh ./
 CMD ["bash", "-eo", "pipefail", "-c", "source ./rust-suites.sh; check_ignored_inventory; test_batch; test_batch ::official_cli_ --ignored --test-threads=1"]
 

@@ -162,7 +162,7 @@ Conservez ces archives privées sur un stockage sauvegardé. Relancez ensuite
 `make tests-code` vérifie les montages, la consultation, les worktrees et le cycle Git sur
 une forge SSH synthétique. Les tests backend Code utilisent la base PostgreSQL éphémère
 de `make tests`. Les parcours du panneau utilisent les composants réels avec des fixtures
-explicites ; les essais natifs de `compose.code-tests.yaml` utilisent code-server réel.
+explicites ; les essais natifs de `tooling/compose/code.yaml` utilisent code-server réel.
 Ces tests ne déploient aucune installation existante.
 
 La qualification navigateur exerce la sauvegarde réelle à travers la passerelle dans

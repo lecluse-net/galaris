@@ -4,7 +4,7 @@ import {
   hasStoreCatalogueRead, hasStoreCatalogueReader, invalidateStoreCatalogue, loadStoreCatalogue,
   onSessionReadInvalidation, retainStoreCatalogue, withSessionScope,
 } from '@/core/util/facade'
-import { observeUserAvatarChanges } from '@/userAvatarEvents'
+import { observeUserAvatarChanges } from '@/core/util/composition/people/userAvatarEvents'
 import { teamService, type Team, type TeamWrite } from '../services/teamService'
 
 type TeamOption = Pick<Team, 'id' | 'name' | 'order'>

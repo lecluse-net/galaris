@@ -43,7 +43,7 @@ function administration(t) {
   const teams = load('../team/stores/teamStore.ts', {
     '@/core/authorize/facade': access,
     '../services/teamService': load('../team/services/teamService.ts'),
-    '@/userAvatarEvents': { observeUserAvatarChanges: refresh => { state.avatar = refresh; return () => {} } },
+    '@/core/util/composition/people/userAvatarEvents': { observeUserAvatarChanges: refresh => { state.avatar = refresh; return () => {} } },
   }).useTeamStore(instance)
   t.after(() => { teams.$dispose(); roles.$dispose() })
   const open = () => Promise.all([teams.load(), roles.loadRoleOptions()])
