@@ -4696,6 +4696,7 @@
           "back/app/process/human_requests.rs",
           "back/app/process/message_flows.rs",
           "back/app/process/rest_activities.rs",
+          "back/app/process/scheduled_worker/schedule.rs",
           "back/app/process/signal_deliveries.rs",
           "back/app/process/signal_starts.rs"
         ],
@@ -4773,8 +4774,7 @@
       },
       {
         "files": [
-          "back/app/process/external_worker.rs",
-          "back/app/process/scheduled_worker/schedule.rs"
+          "back/app/process/external_worker.rs"
         ],
         "source": "app.process",
         "target": "core.health"
@@ -4864,8 +4864,7 @@
           "back/app/process/rest_activities.rs",
           "back/app/process/rest_activities/scheduled.rs",
           "back/app/process/run_events.rs",
-          "back/app/process/scheduled_control.rs",
-          "back/app/process/scheduled_worker/schedule.rs"
+          "back/app/process/scheduled_control.rs"
         ],
         "source": "app.process",
         "target": "core.websocket"
@@ -5760,7 +5759,8 @@
       },
       {
         "files": [
-          "back/app/voice/browser.rs"
+          "back/app/voice/browser.rs",
+          "back/app/voice/listeners/talk.rs"
         ],
         "source": "app.voice",
         "target": "core.params"

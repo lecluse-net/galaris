@@ -3,6 +3,7 @@ import type { SettingField } from './settingsTypes'
 export const systemFields: SettingField[] = [
     { name: 'ALLOW_USER_REGISTRATION', labelKey: 'systemSettings.allowRegistration', descriptionKey: 'systemSettings.allowRegistrationHint', input: 'boolean' },
     { name: 'HTTP_RATE_LIMIT_PER_MINUTE', labelKey: 'systemSettings.rateLimit', descriptionKey: 'systemSettings.rateLimitHint', input: 'integer', min: 1 },
+    { name: 'REMOTE_FINALIZATION_TIMEOUT_SECONDS', labelKey: 'systemSettings.finalizationTimeout', descriptionKey: 'systemSettings.finalizationTimeoutHint', input: 'integer', min: 0 },
     { name: 'LOGFIRE_TOKEN', labelKey: 'observabilitySettings.token', descriptionKey: 'observabilitySettings.tokenHint', input: 'secret' },
 ]
 

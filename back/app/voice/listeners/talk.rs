@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
 mod hpb;
@@ -16,9 +16,20 @@ mod tests;
 mod wire;
 
 // Do not let two opted-in accounts pick up each other's ringing calls.
-static LISTENERS: LazyLock<Mutex<HashMap<i32, String>>> = LazyLock::new(Default::default);
+static LISTENERS: LazyLock<Mutex<HashMap<i32, (String, String)>>> = LazyLock::new(Default::default);
 
 struct Registration(i32);
+
+// Remote teardown must not hold the local call, microphone or listener open.
+fn finalize(timeout: Duration, cleanup: impl Future<Output = ()> + Send + 'static) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        if timeout.is_zero() {
+            cleanup.await;
+        } else if tokio::time::timeout(timeout, cleanup).await.is_err() {
+            tracing::warn!("Talk remote cleanup timed out");
+        }
+    })
+}
 
 impl Drop for Registration {
     fn drop(&mut self) {
@@ -35,16 +46,25 @@ pub(super) async fn listen(
     let Some(login) = account.value("login") else {
         return;
     };
-    LISTENERS.lock().unwrap().insert(scope.connection_id, login);
+    LISTENERS
+        .lock()
+        .unwrap()
+        .insert(scope.connection_id, (account.base.clone(), login));
     let _registration = Registration(scope.connection_id);
     let mut handled = HashSet::new();
+    let mut calls = tokio::task::JoinSet::new();
     let mut ticks = interval(Duration::from_secs(5));
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        tokio::select! {biased;_=stop.cancelled()=>return,_=ticks.tick()=>{}}
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => break,
+            _ = calls.join_next(), if !calls.is_empty() => continue,
+            _ = ticks.tick() => {}
+        }
         let rings = tokio::select! {
             biased;
-            _=stop.cancelled()=>return,
+            _=stop.cancelled()=>break,
             result=ocs::ringing(&account)=>match result{Ok(r)=>r,Err(())=>continue}
         };
         handled.retain(|id| rings.iter().any(|r| &r.external == id));
@@ -54,12 +74,12 @@ pub(super) async fn listen(
                     .lock()
                     .unwrap()
                     .values()
-                    .any(|actor| actor == &ring.remote)
+                    .any(|(base, actor)| base == &account.base && actor == &ring.remote)
             {
                 continue;
             }
             if stop.is_cancelled() {
-                return;
+                break;
             }
             let Some(mut call) = Call::start(
                 &state,
@@ -75,11 +95,14 @@ pub(super) async fn listen(
                 continue;
             };
             handled.insert(ring.external.clone());
-            let failed = connect(&state, scope, &account, &stop, &ring, &mut call, None).await;
-            call.finish(failed).await;
-            break;
+            let (state, account, stop) = (state.clone(), account.clone(), stop.clone());
+            calls.spawn(async move {
+                let failed = connect(&state, scope, &account, &stop, &ring, &mut call, None).await;
+                call.finish(failed).await;
+            });
         }
     }
+    while calls.join_next().await.is_some() {}
 }
 
 async fn connect(
@@ -105,10 +128,15 @@ async fn connect(
     if !authorized().await || stop.is_cancelled() {
         return false;
     }
-    // Do not cancel a partially completed active-session POST. join handles
-    // its own timeout and rollback, then we own the cleanup on every exit.
-    let Ok(mut joined) = ocs::join(account, &ring.room, &ring.remote, direction).await else {
-        return true;
+    let timeout = crate::core::params::remote_finalization_timeout(&state.pool).await;
+    let joined = ocs::join(account, &ring.room, &ring.remote, direction, timeout, async {
+        tokio::select! { _ = stop.cancelled() => {}, _ = call.revoked() => {} }
+    })
+    .await;
+    let mut joined = match joined {
+        Ok(Some(joined)) => joined,
+        Ok(None) => return false,
+        Err(()) => return true,
     };
     let settings = std::mem::take(&mut joined.settings);
     let setup = async {
@@ -149,7 +177,7 @@ async fn connect(
         biased;
         _=stop.cancelled()=>Ok(None),
         _=call.revoked()=>Ok(None),
-        result=timeout(Duration::from_secs(45),setup)=>result.unwrap_or(Err(())).map(Some),
+        result=setup=>result.map(Some),
     };
     let failed = match established {
         Err(()) => true,
@@ -171,11 +199,11 @@ async fn connect(
                 _=link.monitor()=>false,
                 failed=call.run(&publisher,audio)=>failed,
             };
-            link.close().await;
+            link.close(timeout).await;
             failed
         }
     };
-    ocs::leave(&joined).await;
+    ocs::leave(joined, timeout);
     failed
 }
 

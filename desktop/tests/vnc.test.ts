@@ -1,10 +1,77 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
+import { once } from 'node:events'
+import { WebSocketServer, type WebSocket as Peer } from 'ws'
+import { openDesktopSocket } from '../src/vnc/socket.ts'
 import { DesktopTools } from '../src/vnc/tools.ts'
 import { sendInput, type InputClient } from '../src/vnc/input.ts'
 import { imageGeometry } from '../src/vnc/geometry.ts'
 import { waitForFrame } from '../renderer/vnc.ts'
+
+test('the socket releases cancelled reads and never sends input for late geometry', { timeout: 5000 }, async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  const grant = new AbortController()
+  try {
+    await once(server, 'listening')
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    const owner = 'a'.repeat(64)
+    const geometry = imageGeometry(800, 600, 1)
+    let hold = false
+    let clicks = 0
+    let resume!: () => void
+    let started!: () => void
+    const waiting = new Promise<void>(resolve => { started = resolve })
+    const blocked = new Promise<void>(resolve => { resume = resolve })
+    const connected = once(server, 'connection')
+    const ready = openDesktopSocket('http://127.0.0.1:' + address.port, grant,
+      { relay: randomUUID(), token: 'test', access: 'test' }, async ({ signal }) =>
+        new DesktopTools(signal, async () => ({
+          geometry: async () => {
+            if (hold) { started(); await blocked }
+            return geometry
+          },
+          capture: async () => ({ geometry, image: new ArrayBuffer(16), capturedAt: 'test', refreshed: true }),
+          input: { keyEvent() {}, pointerEvent() { clicks++ } }, close() {}
+        }), owner))
+    const peer = (await connected)[0] as Peer
+    const read = async () => JSON.parse(String((await once(peer, 'message'))[0]))
+    const send = (data: object) => peer.send(JSON.stringify(data))
+    assert.equal((await read()).cancellation, true)
+    send({ service_id: 1, owner: null })
+    assert.equal((await read()).ready, true)
+    assert.equal(await ready, '')
+    const call = (name: string, args: object) => {
+      const request = randomUUID()
+      send({ request, session: randomUUID(), message: { method: 'tools/call',
+        params: { name, arguments: args, _meta: { 'galaris.desktop/v1': owner } } } })
+      return request
+    }
+    call('open', {})
+    const { session_id } = JSON.parse((await read()).response.result.content[0].text)
+    call('screenshot', { session_id })
+    const { frame, geometry_generation } = JSON.parse((await read()).response.result.content[0].text)
+    hold = true
+    const cancel = call('mouse', { session_id, frame, geometry_generation, action: 'click', x: 1, y: 1 })
+    await waiting
+    send({ cancel })
+    hold = false
+    const next = call('status', { session_id })
+    const reply = await read()
+    assert.equal(reply.request, next)
+    assert.equal(reply.response.result.isError, false)
+    resume()
+    send({ ping: true })
+    assert.deepEqual(await read(), { pong: true })
+    assert.equal(clicks, 0)
+    assert.equal(grant.signal.aborted, false)
+  } finally {
+    grant.abort()
+    for (const peer of server.clients) peer.terminate()
+    server.close()
+  }
+})
 
 function fixture(viewOnly = false, client?: InputClient) {
   const grant = new AbortController()

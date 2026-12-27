@@ -60,6 +60,19 @@ fn is_dev() -> bool {
 
 pub use store::stored_value;
 
+/// Applies only to remote cleanup and result delivery. Zero disables the deadline.
+pub(crate) async fn remote_finalization_timeout(pool: &PgPool) -> std::time::Duration {
+    const KEY: &str = "REMOTE_FINALIZATION_TIMEOUT_SECONDS";
+    let stored = stored_value(pool, KEY).await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "Using default remote finalization timeout");
+        None
+    });
+    let seconds = normalized_runtime_value(KEY, stored.as_deref())
+        .and_then(|value| value.parse().ok())
+        .expect("integer remote finalization timeout in parameter catalogue");
+    std::time::Duration::from_secs(seconds)
+}
+
 /// Bypass the runtime store for transaction-local or authoritative reads.
 pub(crate) async fn stored_value_in<'e>(
     database: impl PgExecutor<'e>,

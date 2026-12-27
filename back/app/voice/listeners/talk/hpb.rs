@@ -277,8 +277,9 @@ impl<'a> Link<'a> {
         }
     }
 
-    pub(super) async fn close(mut self) {
-        let _ = timeout(Duration::from_secs(1), self.ws.close(None)).await;
+    pub(super) async fn close(mut self, timeout: Duration) {
+        let mut ws = self.ws;
+        super::finalize(timeout, async move { let _ = ws.close(None).await; });
         tokio::join!(self.publisher.close(), async {
             if let Some((_, peer, _)) = self.subscriber.take() {
                 peer.close().await;

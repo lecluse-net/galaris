@@ -670,6 +670,55 @@ async fn search(
     Ok(Json(result))
 }
 
+/// Read an explicitly selected input. A scheduled agent can use only its
+/// own resources. A human selection also has the normal browser dispatch,
+/// with the same role, account and capabilities as any interactive read.
+#[cfg(target_os = "linux")]
+pub(crate) async fn process_descriptor(
+    state: &AppState,
+    actor: Option<&Actor>,
+    agent: i32,
+    uri: &str,
+) -> Result<Value, ApiError> {
+    let headers = HeaderMap::new();
+    let info: Value = if let Some(actor) = actor.filter(|_| {
+        super::managed::file_id(uri).is_none() && !uri.starts_with("galaris://processes/runs/")
+    }) {
+        reads::describe(state, actor, agent, uri, true).await?
+    } else {
+        let response =
+            agent_resource(state.pool.begin().await?, agent, uri, None, &headers).await?;
+        let data = crate::core::http::read_body(response.into_body()).await?;
+        serde_json::from_slice(&data).map_err(|_| invalid(&headers))?
+    };
+    if !attachable(&info) || info["is_collection"] == true {
+        return Err(unavailable(&headers));
+    }
+    Ok(info)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn process_source(
+    state: &AppState,
+    actor: Option<&Actor>,
+    agent: i32,
+    uri: &str,
+) -> Result<(Value, Response), ApiError> {
+    let headers = HeaderMap::new();
+    let info = process_descriptor(state, actor, agent, uri).await?;
+    let response = if let Some(actor) = actor.filter(|_| {
+        super::managed::file_id(uri).is_none() && !uri.starts_with("galaris://processes/runs/")
+    }) {
+        reads::load(state, actor, agent, uri, true).await?
+    } else {
+        agent_resource(state.pool.begin().await?, agent, uri, Some(false), &headers).await?
+    };
+    if response.status() != StatusCode::OK {
+        return Err(unavailable(&headers));
+    }
+    Ok((info, response))
+}
+
 /// Read through the same provider and permissions as a selection in the file
 /// browser. Never forward the caller's range or cache headers to the provider.
 pub(crate) async fn import_resource(

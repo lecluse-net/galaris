@@ -4,7 +4,6 @@ use reqwest::Method;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
-use tokio::time::timeout;
 
 mod transport;
 use transport::Ocs;
@@ -139,16 +138,35 @@ pub(super) async fn join(
     room: &str,
     remote: &str,
     direction: Direction,
-) -> Result<Joined, ()> {
-    open(Ocs::new(account)?, room, remote, direction).await
+    timeout: Duration,
+    cancelled: impl Future<Output = ()>,
+) -> Result<Option<Joined>, ()> {
+    open_until(Ocs::new(account)?, room, remote, direction, timeout, cancelled).await
 }
 
-async fn open(mut api: Ocs, room: &str, remote: &str, direction: Direction) -> Result<Joined, ()> {
+#[cfg(test)]
+async fn open(api: Ocs, room: &str, remote: &str, direction: Direction) -> Result<Joined, ()> {
+    open_until(api, room, remote, direction, Duration::ZERO, std::future::pending())
+        .await?
+        .ok_or(())
+}
+
+async fn open_until(
+    mut api: Ocs,
+    room: &str,
+    remote: &str,
+    direction: Direction,
+    timeout: Duration,
+    cancelled: impl Future<Output = ()>,
+) -> Result<Option<Joined>, ()> {
     if !token(room) || remote.trim().is_empty() {
         return Err(());
     }
     let mut active = false;
-    let result = timeout(Duration::from_secs(6), async {
+    let result = tokio::select! {
+        biased;
+        _ = cancelled => None,
+        result = async {
         api.login_web().await;
         if direction == Direction::Outgoing {
             outgoing_room(&api, room, remote).await?;
@@ -184,15 +202,16 @@ async fn open(mut api: Ocs, room: &str, remote: &str, direction: Direction) -> R
             return Err(());
         }
         Ok((settings, session, local))
-    })
-    .await;
-    let Ok(Ok((settings, session, user))) = result else {
-        if active {
-            let _ = timeout(Duration::from_secs(2), api.deactivate(room)).await;
-        }
-        return Err(());
+        } => Some(result),
     };
-    Ok(Joined {
+    let Some(Ok((settings, session, user))) = result else {
+        // Only a successful activation authorizes us to close the session.
+        if active {
+            cleanup(api, room.to_owned(), false, timeout);
+        }
+        return if result.is_none() { Ok(None) } else { Err(()) };
+    };
+    Ok(Some(Joined {
         entry_attempted: false,
         direction,
         settings,
@@ -201,7 +220,7 @@ async fn open(mut api: Ocs, room: &str, remote: &str, direction: Direction) -> R
         room: room.into(),
         remote: remote.into(),
         api,
-    })
+    }))
 }
 
 async fn check(api: &Ocs, room: &str, local: &str, remote: &str) -> Result<(), ()> {
@@ -235,16 +254,21 @@ pub(super) async fn enter(joined: &mut Joined) -> Result<(), ()> {
         .await
 }
 
-pub(super) async fn leave(joined: &Joined) {
-    // Cleanup is independent: a failed call DELETE must not strand the active session.
-    if joined.entry_attempted {
-        let _ = timeout(
-            Duration::from_secs(3),
-            joined.api.call(Method::DELETE, &joined.room),
-        )
-        .await;
-    }
-    let _ = timeout(Duration::from_secs(3), joined.api.deactivate(&joined.room)).await;
+pub(super) fn leave(joined: Joined, timeout: Duration) -> tokio::task::JoinHandle<()> {
+    cleanup(joined.api, joined.room, joined.entry_attempted, timeout)
+}
+
+fn cleanup(api: Ocs, room: String, entered: bool, timeout: Duration) -> tokio::task::JoinHandle<()> {
+    super::finalize(timeout, async move {
+        // Use only this call's HTTP session. A stalled call DELETE must not
+        // prevent the active participant from being released.
+        let drop_call = async {
+            if entered {
+                let _ = api.call(Method::DELETE, &room).await;
+            }
+        };
+        let (_, _) = tokio::join!(drop_call, api.deactivate(&room));
+    })
 }
 
 async fn outgoing_room(api: &Ocs, room: &str, remote: &str) -> Result<String, ()> {

@@ -63,19 +63,25 @@ export class DesktopSharing {
       let source = control ? undefined : await observation(session, signal, stop)
       signal.throwIfAborted()
       let pending: Promise<DesktopFrame | null> | undefined
-      const capture = (): Promise<DesktopFrame | null> => {
+      const capture = (request?: AbortSignal): Promise<DesktopFrame | null> => {
         signal.throwIfAborted()
         if (!source) throw new Error('Desktop not ready')
         // A Chat request may already be encoding a frame presented before
         // this caller arrived. Share the bytes without claiming a new frame.
         if (pending) return pending.then(frame => frame && { ...frame, refreshed: false })
-        pending = source.capture().then((frame: DesktopFrame | null) => {
+        const clear = () => { if (pending === frameRequest) pending = undefined }
+        const frameRequest = source.capture().then((frame: DesktopFrame | null) => {
           signal.throwIfAborted()
           if (frame === null) return null
           if (typeof frame.refreshed !== 'boolean' || !(frame.image instanceof ArrayBuffer)
             || !frame.image.byteLength || frame.image.byteLength > 375_000) throw new Error('Invalid desktop frame')
           return frame
-        }).catch(error => { stop(); throw error }).finally(() => { pending = undefined })
+        }).catch(error => { stop(); throw error }).finally(() => {
+          request?.removeEventListener('abort', clear)
+          clear()
+        })
+        pending = frameRequest
+        request?.addEventListener('abort', clear, { once: true })
         return pending
       }
       let connected: Observation | undefined

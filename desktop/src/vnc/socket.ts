@@ -9,7 +9,6 @@ export interface Observation {
 }
 export type Prepare = (observation: Observation, owner?: string) => Promise<DesktopTools | null>
 type Failure = LocalMcpState['error'] | 'shareDenied'
-const limit = 1024 * 1024
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 
 // This socket belongs to the main process. Never give the remote browser a
@@ -23,11 +22,12 @@ export function openDesktopSocket(origin: string, grant: AbortController, hello:
   return new Promise(resolve => {
     let tools: DesktopTools | null = null
     let admitted = false
-    let busy = false
+    let active: { request: string; abort: AbortController } | undefined
     let ended = false
     const stop = (error: Failure = 'mcpServerError') => {
       if (ended) return
       ended = true
+      active?.abort.abort()
       clearTimeout(watchdog)
       socket.close()
       resolve(error)
@@ -37,7 +37,7 @@ export function openDesktopSocket(origin: string, grant: AbortController, hello:
     signal.addEventListener('abort', () => stop('shareDenied'), { once: true })
     socket.onerror = socket.onclose = () => stop()
     socket.onopen = () => {
-      if (!ended) socket.send(JSON.stringify(hello))
+      if (!ended) socket.send(JSON.stringify({ ...hello, cancellation: true }))
     }
     const tabs = new Map<string, { ready: (ok: boolean) => void; capture: () => Promise<ArrayBuffer | null> }>()
     const observation: Observation = {
@@ -59,7 +59,7 @@ export function openDesktopSocket(origin: string, grant: AbortController, hello:
     }
     const receive = async (text: unknown) => {
       if (ended) return
-      if (typeof text !== 'string' || Buffer.byteLength(text) > limit) return stop()
+      if (typeof text !== 'string') return stop()
       const data = JSON.parse(text)
       if (data.error) {
         if (data.error === 401) return stop('mcpSignIn')
@@ -97,14 +97,21 @@ export function openDesktopSocket(origin: string, grant: AbortController, hello:
         }
         return
       }
-      if (!tools || busy || !uuid.test(data.request) || !uuid.test(data.session)) return stop()
-      busy = true
-      const response = await tools.handle(data)
-      if (ended || signal.aborted) return
+      if (uuid.test(data.cancel)) {
+        if (active && active.request === data.cancel) {
+          active.abort.abort()
+          active = undefined
+        }
+        return
+      }
+      if (!tools || active || !uuid.test(data.request) || !uuid.test(data.session)) return stop()
+      const job = { request: data.request, abort: new AbortController() }
+      active = job
+      const response = await tools.handle(data, job.abort.signal)
+      if (ended || signal.aborted || active !== job) return
       const reply = JSON.stringify({ request: data.request, response })
-      if (Buffer.byteLength(reply) > limit || socket.bufferedAmount > limit) return stop()
       socket.send(reply)
-      busy = false
+      active = undefined
       if (tools.ended) stop()
     }
     socket.onmessage = event => { void receive(event.data).catch(() => stop()) }

@@ -6,7 +6,42 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { parseMcpFile } from '../src/mcpDiscovery.ts'
+import { deliver } from '../src/mcpDelivery.ts'
 import { checkLocalMcpAuthentication, LocalMcpSessions } from '../src/mcpSession.ts'
+
+test('a lost completion retries only the frozen response, never the local operation', async () => {
+  const bodies: string[] = []
+  let executions = 0
+  const sessions = { async handle() { return { result: { index: ++executions } } } }
+  const job = { request: 'synthetic', session: 'session', message: {}, completion_timeout_seconds: 0 }
+  const delivered = await deliver(sessions, job, new AbortController().signal, async body => {
+    bodies.push(body)
+    if (bodies.length === 1) throw new Error('Dropped acknowledgement')
+    return new Response(null, { status: 204 })
+  })
+  assert.equal(delivered, true)
+  assert.equal(executions, 1)
+  assert.equal(bodies.length, 2)
+  assert.equal(bodies[0], bodies[1])
+})
+
+test('a stalled completion reports uncertainty and grant revocation interrupts retries', async () => {
+  const job = { request: 'synthetic', session: 'session', message: {}, completion_timeout_seconds: 1 }
+  const grant = new AbortController()
+  const sessions = { async handle() { return { result: {} } } }
+  const stalled = (_: string, signal: AbortSignal) => new Promise<Response>((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  })
+  assert.equal(await deliver(sessions, job, grant.signal, stalled), false)
+  assert.equal(grant.signal.aborted, false)
+  let attempts = 0
+  assert.equal(await deliver(sessions, job, grant.signal, async () => {
+    attempts++
+    grant.abort()
+    return new Response(null, { status: 503 })
+  }), false)
+  assert.equal(attempts, 1)
+})
 
 for (const [transport, protectedEndpoint] of [
   ['http', false], ['http', true], ['sse', false], ['sse', true],

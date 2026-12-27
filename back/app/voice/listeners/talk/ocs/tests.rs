@@ -125,6 +125,11 @@ async fn mock(
         }
         (Method::DELETE, "v4/call/test?all=false") => {
             state.dropped += 1;
+            if state.dropped == 1 {
+                return Response::new(axum::body::Body::from_stream(
+                    futures_util::stream::pending::<Result<axum::body::Bytes, std::io::Error>>(),
+                ));
+            }
             return Json(json!({"ocs":{"meta":{"status":"failure","statuscode":403},"data":[]}}))
                 .into_response();
         }
@@ -173,7 +178,13 @@ async fn talk_ocs_rechecks_peer_and_permission_and_closes_partial_sessions() {
     state.lock().unwrap().stranger = true;
     assert!(ping(&joined).await.is_err());
     assert!(enter(&mut joined).await.is_err());
-    leave(&joined).await;
+    let cleanup = leave(joined, Duration::from_secs(2));
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while state.lock().unwrap().closed == 0 {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    assert!(!cleanup.is_finished(), "the call DELETE is still stalled");
     assert!(
         open(api(), "test", "human", Direction::Incoming)
             .await
@@ -192,6 +203,11 @@ async fn talk_ocs_rechecks_peer_and_permission_and_closes_partial_sessions() {
             .await
             .is_err()
     );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while state.lock().unwrap().closed < 4 {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
     assert_eq!(state.lock().unwrap().closed, 4);
     state.lock().unwrap().partial = false;
     state.lock().unwrap().conflict = true;
@@ -217,7 +233,7 @@ async fn talk_ocs_rechecks_peer_and_permission_and_closes_partial_sessions() {
         .unwrap();
     state.lock().unwrap().stranger = true;
     assert!(enter(&mut dial).await.is_err());
-    leave(&dial).await;
+    leave(dial, Duration::ZERO).await.unwrap();
     assert_eq!(state.lock().unwrap().dropped, 1);
     state.lock().unwrap().stranger = false;
     let mut dial = open(api(), "test", "human", Direction::Outgoing)
@@ -230,7 +246,8 @@ async fn talk_ocs_rechecks_peer_and_permission_and_closes_partial_sessions() {
     notify_until_answer(&dial).await.unwrap();
     state.lock().unwrap().stranger = true;
     assert!(notify_if_waiting(&dial).await.is_err());
-    leave(&dial).await;
+    leave(dial, Duration::ZERO).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), cleanup).await.unwrap().unwrap();
     assert_eq!(state.lock().unwrap().notified, 1);
     task.abort();
     let summary = state.lock().unwrap();

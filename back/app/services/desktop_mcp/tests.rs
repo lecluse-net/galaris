@@ -258,6 +258,8 @@ async fn postgres_services_desktop_mcp_retries_and_independent_credentials() {
     );
 
     let receive = |token: &str| client.post(&poll).header(DESKTOP, token).send();
+    sqlx::query("INSERT INTO params(name,value) VALUES('REMOTE_FINALIZATION_TIMEOUT_SECONDS','17')
+        ON CONFLICT(name) DO UPDATE SET value=excluded.value").execute(&pool).await.unwrap();
     let waiting = tokio::spawn(receive(&device));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !sqlx::query_scalar::<_, bool>(
@@ -282,6 +284,7 @@ async fn postgres_services_desktop_mcp_retries_and_independent_credentials() {
         .await
         .unwrap();
     assert_eq!(job["message"], init);
+    assert_eq!(job["completion_timeout_seconds"], 17);
     // Bring the current lease close to expiry and observe the caller
     // renewing the existing claim instead of losing or replaying it.
     let request_id = Uuid::parse_str(job["request"].as_str().unwrap()).unwrap();
@@ -367,6 +370,17 @@ async fn postgres_services_desktop_mcp_retries_and_independent_credentials() {
         204
     );
     assert_eq!(close.await.unwrap().unwrap().status(), 204);
+    // A broken completion route cannot leave a claimed request renewing
+    // forever while the same device successfully polls for the next job.
+    let lost = tokio::spawn(initialize(&access).send());
+    let claimed = receive(&device).await.unwrap().json::<Value>().await.unwrap();
+    let report = format!("{poll}?unconfirmed={}", claimed["request"].as_str().unwrap());
+    assert_eq!(client.post(&report).header(DESKTOP, &access).send().await.unwrap().status(), 403);
+    let waiting = tokio::spawn(client.post(report).header(DESKTOP, &device).send());
+    let uncertain = tokio::time::timeout(std::time::Duration::from_secs(6), lost)
+        .await.unwrap().unwrap().unwrap().json::<Value>().await.unwrap();
+    assert_eq!(uncertain["error"]["code"], -32000);
+    assert_eq!(uncertain["id"], 42);
     sqlx::query(
         "INSERT INTO desktop_mcp_requests(id,relay_id,session_key,claimed,expires_at)
         SELECT gen_random_uuid(),$1,gen_random_uuid(),true,clock_timestamp()+interval '20 seconds'
@@ -377,9 +391,7 @@ async fn postgres_services_desktop_mcp_retries_and_independent_credentials() {
     .await
     .unwrap();
     let extra = tokio::spawn(initialize(&access).send());
-    let job = receive(&device)
-        .await
-        .unwrap()
+    let job = waiting.await.unwrap().unwrap()
         .json::<Value>()
         .await
         .unwrap();

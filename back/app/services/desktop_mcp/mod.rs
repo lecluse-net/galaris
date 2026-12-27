@@ -71,6 +71,7 @@ pub(super) fn verifies_device(headers: &HeaderMap, stored: &str) -> bool {
 #[derive(Deserialize)]
 struct Presence {
     offline: Option<String>,
+    unconfirmed: Option<Uuid>,
 }
 
 async fn poll(
@@ -95,7 +96,15 @@ async fn poll(
             ));
         }
     };
-    queue::poll(&state, relay, &credential(&headers, DESKTOP)?, offline)
+    let token = credential(&headers, DESKTOP)?;
+    if let Some(request) = data.unconfirmed {
+        // The reply path failed but presence still works. A previously
+        // committed result always wins, even if its acknowledgement was lost.
+        let error = json!({"code":-32000,"message":"Desktop result unconfirmed. Do not repeat the operation."});
+        let response = Map::from_iter([("error".to_owned(), error)]);
+        queue::complete(&state, relay, &token, Completion { request, response }).await?;
+    }
+    queue::poll(&state, relay, &token, offline)
         .await
         .map(Json)
 }

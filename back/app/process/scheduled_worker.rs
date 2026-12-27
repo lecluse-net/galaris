@@ -2,6 +2,7 @@
 //! Each transition commits the marking and its journal together.
 
 mod activities;
+mod imports;
 mod python;
 mod schedule;
 mod wait;
@@ -54,6 +55,7 @@ pub(crate) use schedule::serve_with_key;
 // Returned only after committing the transaction. A released run is either
 // terminal or waiting for a durable event (Work, model, human, debugger, REST).
 enum Next {
+    Import(Box<Run>, usize),
     Ready,
     After(Duration),
     Release,
@@ -63,7 +65,11 @@ const ELIGIBLE: &str = "FROM public.process_runs r WHERE r.status IN ('queued','
            AND r.engine_code='galaris' AND (r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
                 OR r.launch_snapshot->>'event_dispatch_runtime'='rust'
                 OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust' OR r.launch_snapshot->>'http_dispatch_runtime'='rust')
-           AND r.engine_metadata#>>'{native,execution_profile}'=$1
+           AND (r.engine_metadata#>>'{native,execution_profile}'=$1
+             OR CASE WHEN r.launch_snapshot->'native_import'='true'::jsonb
+                     THEN jsonb_array_length(r.launch_snapshot->'files') >
+                        coalesce((r.engine_metadata#>>'{native,imported}')::bigint,0)
+                     ELSE false END)
            AND r.engine_metadata#>>'{native,wait_refresh_at}' IS DISTINCT FROM 'infinity'
            AND (r.engine_metadata#>'{native,cancel_requested}') IS DISTINCT FROM 'true'::jsonb
            AND ((r.engine_metadata#>'{native,paused}') IS DISTINCT FROM 'true'::jsonb
@@ -101,7 +107,13 @@ pub(super) async fn step_selected(
     key: Option<&Encryption>,
     selected: Option<Uuid>,
 ) -> Result<bool, sqlx::Error> {
-    Ok(transition(pool, key, selected).await?.is_some())
+    match transition(pool, key, selected).await? {
+        Some(Next::Import(run, position)) => {
+            Box::pin(imports::import(pool, key, run, position, CancellationToken::new())).await?;
+            Ok(true)
+        }
+        next => Ok(next.is_some()),
+    }
 }
 
 async fn transition(
@@ -124,6 +136,10 @@ async fn transition(
          ORDER BY r.updated_at NULLS FIRST,r.created_at,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED"
     )).bind(PROFILE).bind(selected).fetch_optional(&mut *tx).await?;
     if let Some(run) = run {
+        if let Some(position) = imports::pending(&run) {
+            tx.commit().await?;
+            return Ok(Some(Next::Import(Box::new(run), position)));
+        }
         let job = &run.engine_metadata["native"]["python"];
         if job.is_object() && job["stopped"] != true {
             return Box::pin(python::poll(tx, pool, run)).await.map(Some);
@@ -161,7 +177,7 @@ async fn advance(
         return fail(tx, run.id, "process_unavailable").await;
     }
     if plan.has_file_inputs()
-        && (!interactive
+        && (!(interactive || run.launch_snapshot["native_import"] == true)
             || !plan.files_unchanged(&run.launch_snapshot["input"], &run.input)
             || !plan.files_unchanged(&run.input, &run.data)
             || !files_available(tx, &run).await?)

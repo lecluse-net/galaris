@@ -19,7 +19,7 @@ type Peer = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream
 
 async fn connect(access: &str, relay: Uuid, token: &str, control: Value) -> (Peer, Value) {
     let (mut socket, _) = connect_async("ws://127.0.0.1:8000/ws/desktop-vnc").await.unwrap();
-    let hello = json!({"access":access,"relay":relay,"token":token,"control":control});
+    let hello = json!({"access":access,"relay":relay,"token":token,"control":control,"cancellation":true});
     socket.send(Message::Text(hello.to_string().into())).await.unwrap();
     let reply = socket.next().await.unwrap().unwrap();
     (socket, serde_json::from_slice(&reply.into_data()).unwrap())
@@ -128,19 +128,24 @@ async fn request_click(frame: &Value) -> Value {
     Value::Object(arguments.clone())
 }
 
+async fn next_command(socket: &mut Peer) -> Value {
+    loop {
+        let frame = socket.next().await.unwrap().unwrap();
+        let job: Value = serde_json::from_slice(&frame.into_data()).unwrap();
+        if job["ping"] != true {
+            return job;
+        }
+        socket.send(Message::Text(json!({"pong":true}).to_string().into())).await.unwrap();
+    }
+}
+
 async fn desktop(mut socket: Peer) {
-    socket.send(Message::Text(json!({"ready":true}).to_string().into())).await.unwrap();
     let mut session = Uuid::new_v4();
     let mut owner = None;
     let mut calls = Vec::new();
     let mut clicked = false;
     loop {
-        let frame = socket.next().await.unwrap().unwrap();
-        let job: Value = serde_json::from_slice(&frame.into_data()).unwrap();
-        if job["ping"] == true {
-            socket.send(Message::Text(json!({"pong":true}).to_string().into())).await.unwrap();
-            continue;
-        }
+        let job = next_command(&mut socket).await;
         let message = &job["message"];
         let params = &message["params"];
         let result = match message["method"].as_str().unwrap() {
@@ -217,13 +222,14 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
     let key = Arc::new(Encryption::from_master_key(Some(&master), false)?);
     let editor = web_actor(&pool, &params::auth_key(&pool, &key).await?, "SERVICE_EDIT").await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
+    let state = AppState {
+        pool: pool.clone(),
+        encryption: Some(key.clone()),
+        secure_cookies: false,
+        shutdown: CancellationToken::new(),
+    };
     let app = routes().merge(mcp::routes("http://localhost", Snapshots::new(false)))
-        .with_state(AppState {
-            pool: pool.clone(),
-            encryption: Some(key.clone()),
-            secure_cookies: false,
-            shutdown: CancellationToken::new(),
-        });
+        .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     crate::core::tls::install_default();
     let client = Client::builder()
@@ -232,7 +238,7 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
         .build()?;
     let relay = Uuid::new_v4();
     let device = "d".repeat(43);
-    let (socket, registered) = connect(&editor, relay, &device, Value::Null).await;
+    let (mut socket, registered) = connect(&editor, relay, &device, Value::Null).await;
     assert_eq!(connect(&editor, relay, &"x".repeat(43), Value::Null).await.1["error"], 403);
     let service = registered["service_id"].as_i64().unwrap() as i32;
     let code = format!("vnc-{}", relay.simple());
@@ -257,7 +263,7 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
         .bind(agent).fetch_one(&pool).await?;
     let mut headers = HeaderMap::new();
     headers.insert("x-desktop-mcp-token", device.parse()?);
-    let peer = tokio::spawn(desktop(socket));
+    socket.send(Message::Text(json!({"ready":true}).to_string().into())).await?;
     tokio::time::timeout(Duration::from_secs(5), async {
         while !sqlx::query_scalar::<_, bool>(
             "SELECT last_seen_at IS NOT NULL FROM desktop_mcp_relays WHERE id=$1",
@@ -265,23 +271,58 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }).await?;
+    let service_digest: String = sqlx::query_scalar("SELECT service_digest FROM desktop_mcp_relays WHERE id=$1")
+        .bind(relay).fetch_one(&pool).await?;
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let request = || queue::request(&state, relay, &service_digest, Uuid::new_v4(), None);
+        let mut stalled = Box::pin(request());
+        let old = tokio::select! {
+            _ = &mut stalled => panic!("missing pending command"),
+            job = next_command(&mut socket) => job["request"].clone(),
+        };
+        assert!(old.is_string());
+        drop(stalled);
+        let next = async {
+            assert_eq!(next_command(&mut socket).await, json!({"cancel":old}));
+            let new = next_command(&mut socket).await;
+            assert_ne!(new["request"], old);
+            for (id, value) in [(old, "late"), (new["request"].clone(), "current")] {
+                let reply = json!({"request":id,"response":{"result":value}});
+                socket.send(Message::Text(reply.to_string().into())).await.unwrap();
+            }
+        };
+        let (answer, ()) = tokio::join!(request(), next);
+        assert_eq!(answer.unwrap()["result"], "current");
+    }).await?;
+    let peer = tokio::spawn(desktop(socket));
     let endpoint = || {
         client.post(format!("{BASE}/mcp/{code}")).bearer_auth(&token)
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", "2025-11-25")
     };
     let check_inventory = async |visible: bool| {
-        let request = endpoint().json(&json!({
-            "jsonrpc":"2.0","id":0,"method":"tools/list","params":{}
-        }));
-        let reply = mcp::test_response(request, StatusCode::OK).await;
-        let tools = reply["result"]["tools"].as_array().unwrap();
-        for name in ["vnc_open", "vnc_screenshot", "vnc_close"] {
-            assert_eq!(tools.iter().any(|tool| tool["name"] == name), visible, "{name}");
+        // The public catalogue can finish before remote discovery. Wait only
+        // for first publication. Revocation and private input must be immediate.
+        loop {
+            let request = endpoint().json(&json!({
+                "jsonrpc":"2.0","id":0,"method":"tools/list","params":{}
+            }));
+            let reply = mcp::test_response(request, StatusCode::OK).await;
+            let tools = reply["result"]["tools"].as_array().unwrap();
+            let listed = |name: &str| tools.iter().any(|tool| tool["name"] == name);
+            assert!(!listed("vnc_mouse"));
+            let names = ["vnc_open", "vnc_screenshot", "vnc_close"];
+            if visible && !names.iter().any(|name| listed(name)) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
+            for name in names {
+                assert_eq!(listed(name), visible, "{name}");
+            }
+            break;
         }
-        assert!(!tools.iter().any(|tool| tool["name"] == "vnc_mouse"));
     };
-    check_inventory(true).await;
+    tokio::time::timeout(Duration::from_secs(10), check_inventory(true)).await?;
     let call = async |name: &str, arguments: Value, operation: Uuid| {
         let request = endpoint()
             .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{

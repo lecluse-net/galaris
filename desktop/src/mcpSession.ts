@@ -5,7 +5,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { InitializeRequestSchema, LATEST_PROTOCOL_VERSION, ReadResourceRequestSchema, RequestSchema, ResultSchema, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js'
 import type { LocalMcp } from './mcpDiscovery.ts'
 
-export interface RelayDelivery { request: string; session: string; message: unknown }
+export interface RelayDelivery { request: string; session: string; message: unknown; completion_timeout_seconds?: number }
 export type RelayReply = { result: Record<string, unknown> } | { missing: true } | { error: { code: number; message: string } }
 const methodNotFound = { error: { code: -32601, message: 'MCP method unavailable through desktop relay' } }
 const localFailure = { error: { code: -32000, message: 'Local MCP request failed' } }

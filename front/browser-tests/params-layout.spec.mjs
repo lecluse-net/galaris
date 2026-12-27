@@ -91,6 +91,7 @@ test('a catalogue refresh updates untouched fields and preserves a conflicting s
 })
 
 for (const [section, name, label, initial, saved, rejected, tab = 'internal', scale = 1] of [
+  ['system', 'REMOTE_FINALIZATION_TIMEOUT_SECONDS', 'Remote finalization timeout (seconds)', '30', '0', '15'],
   ['messaging', 'MESSENGER_MAX_INLINE_MB', 'Maximum inline attachment size (MB)', '3.814697265625', '7.62939453125', '15.2587890625', 'internal', 1.048576],
   ['harnesses', 'PYDANTIC_AI_BINARY_INPUT_MAX_BYTES', 'Maximum binary file size sent to the model (MB)', '20000000', '40000000', '80000000', 'internal', 0.000001],
   ['work_items', 'WORK_PLAN_MAX_DEPTH', 'Maximum plan depth', '3', '4', '5'],

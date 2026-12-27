@@ -38,7 +38,7 @@ export interface DesktopFrame {
 
 export interface Desktop {
   geometry(): Promise<Geometry>
-  capture(): Promise<DesktopFrame | null>
+  capture(signal?: AbortSignal): Promise<DesktopFrame | null>
   input?: InputClient
   close(): void
 }
@@ -79,7 +79,7 @@ export class DesktopTools {
   private session?: { owner: string; id: string; screen: Desktop; frame: number; observed?: Geometry }
   private lastClosed?: { owner: string; id: string }
   private sending?: { controller: AbortController; done: Promise<void> }
-  private busy = false
+  private busy?: AbortSignal
   private stopped = false
   private readonly viewOnly: boolean
   private readonly catalogue: typeof tools
@@ -123,7 +123,7 @@ export class DesktopTools {
     this.idle.unref()
   }
 
-  async handle({ message }: RelayDelivery): Promise<RelayReply> {
+  async handle({ message }: RelayDelivery, signal = this.grant.signal): Promise<RelayReply> {
     if (!message) return { result: {} }
     const init = InitializeRequestSchema.safeParse(message)
     if (init.success) {
@@ -141,7 +141,7 @@ export class DesktopTools {
     if (typeof owner !== 'string' || !/^[a-f0-9]{64}$/.test(owner) || !schema
       || Object.keys(args).some(key => !Object.hasOwn(schema.properties, key))
       || schema.required.some(key => !Object.hasOwn(args, key))) return result('Invalid desktop request.')
-    if (this.stopped) return result('Desktop unavailable. Do not repeat an input.')
+    if (this.stopped || signal.aborted) return result('Desktop unavailable. Do not repeat an input.')
     // Close also interrupts a pending capture or geometry check before any input is sent.
     if (name === 'close') {
       if (this.lastClosed?.owner === owner && this.lastClosed.id === args.session_id) return result({ closed: true })
@@ -159,21 +159,29 @@ export class DesktopTools {
       this.lastClosed = { owner, id: current.id }
       return result({ closed: true })
     }
-    if (this.busy) return result('Desktop unavailable. Do not repeat an input.')
-    this.busy = true
+    if (this.sending || (this.busy && !this.busy.aborted)) return result('Desktop unavailable. Do not repeat an input.')
+    this.busy = signal
+    let opening: Desktop | undefined
+    let inputStarted = false
+    const cancel = () => {
+      if (opening && this.session?.screen === opening) this.release()
+      if (this.busy === signal) this.sending?.controller.abort()
+    }
+    signal.addEventListener('abort', cancel, { once: true })
     try {
       if (name === 'open') {
         if (this.session) return result('Desktop already in use.')
-        const screen = await this.open(this.grant.signal)
-        if (this.stopped) { screen.close(); return result('Desktop access ended.') }
+        const screen = await this.open(AbortSignal.any([this.grant.signal, signal]))
+        if (this.stopped || signal.aborted) { screen.close(); return result('Desktop access ended.') }
+        opening = screen
         this.session = { owner, screen, id: randomUUID(), frame: 0 }
       }
       const s = this.session
       if (!s || s.owner !== owner || (name !== 'open' && s.id !== args.session_id)) return result('Session unavailable.')
       if (name === 'screenshot') {
         s.observed = undefined
-        const frame = await s.screen.capture()
-        if (this.session !== s || !frame || !frame.image.byteLength || frame.image.byteLength > 375_000) {
+        const frame = await s.screen.capture(signal)
+        if (signal.aborted || this.session !== s || !frame || !frame.image.byteLength || frame.image.byteLength > 375_000) {
           return result('Capture unavailable. Take a new screenshot.')
         }
         if (frame.refreshed) s.observed = frame.geometry
@@ -182,7 +190,7 @@ export class DesktopTools {
           refreshed: frame.refreshed, uri: null }, Buffer.from(frame.image))
       }
       const current = await s.screen.geometry()
-      if (this.session !== s) return result('Session unavailable.')
+      if (signal.aborted || this.session !== s) return result('Session unavailable.')
       if (s.observed && !sameGeometry(s.observed, current)) s.observed = undefined
       if (name === 'open' || name === 'status') {
         if (name === 'open') this.refresh()
@@ -195,8 +203,7 @@ export class DesktopTools {
       s.observed = undefined
       const controller = new AbortController()
       const client = s.screen.input
-      // The server's external MCP request expires after eight seconds. Leave
-      // time for releasing keys and returning an uncertain outcome to the relay.
+      // Keep the driver's existing safeguard for releasing keys and buttons.
       const timeout = new Error('Desktop input timed out')
       const deadline = setTimeout(() => controller.abort(timeout), 5000)
       const done = Promise.resolve().then(() => sendInput(client, input, controller.signal))
@@ -213,13 +220,18 @@ export class DesktopTools {
           if (this.session !== s) s.screen.close()
         })
       this.sending = { controller, done }
+      inputStarted = true
       await done
-      if (this.session !== s) return result('Input outcome uncertain. Do not repeat.')
+      if (signal.aborted || this.session !== s) return result('Input outcome uncertain. Do not repeat.')
       this.refresh()
       return result({ sent: true, next: 'screenshot' })
     } catch {
+      if (signal.aborted && !inputStarted) return result('Desktop request cancelled.')
       this.stop()
       return result('Desktop session ended. Input outcome uncertain. Do not repeat.')
-    } finally { this.busy = false }
+    } finally {
+      signal.removeEventListener('abort', cancel)
+      if (this.busy === signal) this.busy = undefined
+    }
   }
 }

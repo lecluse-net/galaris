@@ -75,6 +75,19 @@ pub(crate) struct Create<'a> {
     pub content: Vec<u8>,
 }
 
+// File metadata is not the payload. Infer a missing or unusable MIME type
+// instead of losing the file. The storage column holds 255 characters.
+pub(crate) fn usable_media_type(value: &str) -> Option<&str> {
+    let media = value.split(';').next()?.trim();
+    let (kind, subtype) = media.split_once('/')?;
+    let token = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+    };
+    (media.len() <= 255 && token(kind) && token(subtype)).then_some(media)
+}
+
 /// A domain that already holds effect authority can publish a private file.
 /// File Share owns the registry and alias in the same transaction as the caller's receipt.
 pub(crate) async fn create(

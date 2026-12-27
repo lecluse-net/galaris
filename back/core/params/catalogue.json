@@ -1540,6 +1540,18 @@
     }
   },
   {
+    "name": "REMOTE_FINALIZATION_TIMEOUT_SECONDS",
+    "default": "30",
+    "privileges": [
+      "PARAMS_ACCESS",
+      "PARAMS_EDIT"
+    ],
+    "runtime": {
+      "kind": "integer",
+      "ge": 0
+    }
+  },
+  {
     "name": "SEARCH_DEFAULT_LANGUAGE",
     "default": "en",
     "privileges": [

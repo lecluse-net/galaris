@@ -155,7 +155,7 @@ async fn talk_hpb_negotiates_two_real_media_legs_and_honors_hangup() {
                 .unwrap();
         }
         let _ = link.monitor().await;
-        link.close().await;
+        link.close(Duration::ZERO).await;
     };
     tokio::time::timeout(Duration::from_secs(18), async {
         tokio::join!(server, client);

@@ -17,7 +17,9 @@ let screen: { room: string; key: string; requests: string[]; results: Buffer[]; 
 const desktopRoute = '/api/services/desktop-mcp'
 let relay: {
   id: string; token: string; registrations: number; polls: number; stopped: boolean
-  jobs: { request: string; session: string; message: unknown }[]
+  jobs: { request: string; session: string; message: unknown; completion_timeout_seconds?: number }[]
+  dropReply?: string
+  stallReply?: string
   replies: Map<string, unknown>
 } | undefined
 
@@ -78,11 +80,18 @@ test.beforeAll(async () => {
           if (request.url.endsWith('/poll?offline=true')) {
             state.stopped = true
             response.end('null')
-          } else if (request.url.endsWith('/poll')) {
+          } else if (request.url.endsWith('/poll') || request.url.includes('/poll?unconfirmed=')) {
             state.polls++
+            const failed = new URL(request.url, origin).searchParams.get('unconfirmed')
+            if (failed) state.replies.set(failed, 'unconfirmed')
             setTimeout(() => response.end(JSON.stringify(state.jobs.shift() ?? null)), 40)
           } else {
             const { request: id, response: reply } = JSON.parse(text)
+            if (state.stallReply === id) return
+            if (state.dropReply === id) {
+              state.dropReply = undefined
+              return response.destroy()
+            }
             state.replies.set(id, reply)
             response.writeHead(204).end()
           }
@@ -537,7 +546,7 @@ test('shares a local MCP directly from its switch and resumes no partial share a
       relay: priorRelay, token, fingerprint: partial!.fingerprint, summary: partial!.summary, enabled: true, tools: ['inventory'],
     } } } },
   }))
-  const state = { id: priorRelay, token, registrations: 0, polls: 0, stopped: false,
+  const state: NonNullable<typeof relay> = { id: priorRelay, token, registrations: 0, polls: 0, stopped: false,
     jobs: [] as NonNullable<typeof relay>['jobs'], replies: new Map<string, unknown>() }
   relay = state
   const launcher = await launch()
@@ -574,6 +583,7 @@ test('shares a local MCP directly from its switch and resumes no partial share a
   await expect.poll(() => state.replies.get(initialized)).toMatchObject({ result: { serverInfo: { name: 'Synthetic inventory' } } })
   const send = async (method: string, params?: Record<string, unknown>) => {
     const request = randomUUID()
+    if (method === 'tools/call') state.dropReply = request
     state.jobs.push({ request, session, message: { method, params } })
     await expect.poll(() => state.replies.get(request)).toBeDefined()
     return state.replies.get(request)
@@ -586,8 +596,12 @@ test('shares a local MCP directly from its switch and resumes no partial share a
   expect(await send('resources/read', { uri: 'ui://inventory/table' })).toMatchObject({
     result: { contents: [{ text: '<p>Synthetic stock</p>' }] },
   })
+  state.stallReply = randomUUID()
+  state.jobs.push({ request: state.stallReply, session, completion_timeout_seconds: 1,
+    message: { method: 'tools/call', params: { name: 'stock_count', arguments: {} } } })
+  await expect.poll(() => state.replies.get(state.stallReply!)).toBe('unconfirmed')
   expect((await readFile(received, 'utf8')).trim().split('\n')).toEqual([
-    'initialize', 'tools/list', 'tools/call', 'resources/read',
+    'initialize', 'tools/list', 'tools/call', 'resources/read', 'tools/call',
   ])
   await writeFile(config, configuration([fixture, 'changed']))
   await launcher.getByRole('button', { name: 'Discover', exact: true }).click()

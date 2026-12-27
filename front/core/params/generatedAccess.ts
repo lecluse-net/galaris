@@ -476,6 +476,10 @@ export const parameterAccess: Record<string, readonly string[]> = {
     "HARNESS_CONFIG_ACCESS",
     "HARNESS_CONFIG_EDIT"
   ],
+  "REMOTE_FINALIZATION_TIMEOUT_SECONDS": [
+    "PARAMS_ACCESS",
+    "PARAMS_EDIT"
+  ],
   "SEARCH_DEFAULT_LANGUAGE": [
     "SEARCH_CONFIG_ACCESS",
     "SEARCH_CONFIG_EDIT"

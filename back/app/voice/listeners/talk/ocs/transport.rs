@@ -1,7 +1,7 @@
 use crate::app::messenger::remote::{Account, response_json};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, header};
 use serde_json::Value;
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 use url::Url;
 
 pub(super) struct Ocs {
@@ -91,10 +91,7 @@ impl Ocs {
 
     pub(super) async fn login_web(&mut self) {
         // App passwords may only support Basic Auth. Never retry a call mutation.
-        self.web = matches!(
-            tokio::time::timeout(Duration::from_secs(2), self.login_page()).await,
-            Ok(Ok(()))
-        );
+        self.web = self.login_page().await.is_ok();
         if !self.web {
             self.cookies.clear();
         }
@@ -180,7 +177,6 @@ impl Ocs {
                 method.clone(),
                 format!("{}/ocs/v2.php/apps/spreed/api/{path}", self.base),
             )
-            .timeout(Duration::from_secs(3))
             .header("OCS-APIRequest", "true")
             .header(header::ACCEPT, "application/json");
         if !self.web {
@@ -203,7 +199,7 @@ impl Ocs {
             .send(Method::POST, &format!("v4/room/{room}/participants/active"))
             .await?;
         // A successful POST may have opened a session even if reading the
-        // response body later times out. Never evict a conflicting session (409).
+        // response body later fails. Never evict a conflicting session (409).
         *active = response.status().is_success();
         self.remember(&response);
         data(response).await

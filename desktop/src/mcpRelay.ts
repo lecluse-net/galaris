@@ -5,7 +5,8 @@ import path from 'node:path'
 import { net, safeStorage } from 'electron'
 import { discoverLocalMcp, type LocalMcp } from './mcpDiscovery.ts'
 import type { LocalMcpState, LocalMcpSummary } from './contracts.ts'
-import { checkLocalMcpAuthentication, LocalMcpSessions, type RelayDelivery, type RelayReply } from './mcpSession.ts'
+import { checkLocalMcpAuthentication, LocalMcpSessions, type RelayDelivery } from './mcpSession.ts'
+import { backoff, deliver } from './mcpDelivery.ts'
 
 const route = '/api/services/desktop-mcp'
 const desktopHeader = 'X-Desktop-MCP-Token'
@@ -14,7 +15,6 @@ const keyPattern = /^[A-Za-z0-9_-]{43}$/
 const digestPattern = /^[0-9a-f]{64}$/
 const maxShared = 8
 const maxImports = 16
-const maxMessage = 1024 * 1024
 const registrationErrors: Partial<Record<number, LocalMcpState['error']>> = {
   401: 'mcpSignIn',
   403: 'mcpPermission',
@@ -298,16 +298,16 @@ export class DesktopMcpRelay {
   private async run(id: string, saved: Credential, link: Link, url: string,
     sessions: LocalMcpSessions): Promise<void> {
     const signal = link.abort.signal
-    const active = new Set<Promise<void>>()
+    const unconfirmed = new Set<string>()
     let failures = 0
     const update = (status: Link['status']) => {
       if (!signal.aborted && link.status !== status) { link.status = status; this.publish() }
     }
     while (!signal.aborted) {
-      if (active.size >= 4) await Promise.race(active)
-      if (signal.aborted) break
       try {
-        const response = await post(url + '/poll', saved.token, AbortSignal.any([signal, AbortSignal.timeout(12000)]))
+        const failed = unconfirmed.values().next().value
+        const poll = url + '/poll' + (failed ? '?unconfirmed=' + failed : '')
+        const response = await post(poll, saved.token, AbortSignal.any([signal, AbortSignal.timeout(12000)]))
         if (signal.aborted) { await response.body?.cancel(); break }
         if (response.status === 403 || response.status === 404) {
           await response.body?.cancel()
@@ -320,28 +320,22 @@ export class DesktopMcpRelay {
         }
         if (!response.ok) { await response.body?.cancel(); throw new Error('Polling failed') }
         const delivery = await response.json() as RelayDelivery | null
+        if (failed) unconfirmed.delete(failed)
         failures = 0
         update('mcpOnline')
         if (delivery && uuidPattern.test(delivery.request) && uuidPattern.test(delivery.session) && !signal.aborted) {
-          const task = sessions.handle(delivery)
-            .then(reply => this.reply(url, saved.token, delivery.request, reply, signal))
-            .catch(() => {}).finally(() => active.delete(task))
-          active.add(task)
+          // Long-running calls must not suspend the relay's presence poll.
+          // All in-flight sessions share the grant's abort signal.
+          void deliver(sessions, delivery, signal, (body, attempt) => post(url + '/complete', saved.token, attempt, body))
+            .then(confirmed => {
+              if (!confirmed && !signal.aborted) unconfirmed.add(delivery.request)
+            })
         }
       } catch {
         failures++
         update('mcpOffline')
-        await delay(Math.min(15_000, 1000 * 2 ** Math.min(4, failures)), signal)
+        await delay(backoff(failures), signal)
       }
     }
-  }
-
-  private async reply(url: string, token: string, request: string, response: RelayReply, signal: AbortSignal): Promise<void> {
-    if (signal.aborted) return
-    let data = JSON.stringify({ request, response })
-    if (Buffer.byteLength(data) > maxMessage) data = JSON.stringify({ request, response: { error: { code: -32000, message: 'MCP response is too large' } } })
-    const result = await post(url + '/complete', token, AbortSignal.any([signal, AbortSignal.timeout(4000)]), data)
-    await result.body?.cancel()
-    if (!result.ok) throw new Error('Desktop completion rejected')
   }
 }
