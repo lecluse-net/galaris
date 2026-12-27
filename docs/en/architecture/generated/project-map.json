@@ -5354,6 +5354,14 @@
       },
       {
         "files": [
+          "back/app/skill/archives.rs",
+          "back/app/skill/router.rs"
+        ],
+        "source": "app.skill",
+        "target": "core.buffers"
+      },
+      {
+        "files": [
           "back/app/skill/migration.rs",
           "back/app/skill/models.rs",
           "back/app/skill/seed.rs"
@@ -6658,6 +6666,13 @@
         ],
         "source": "core.editorial",
         "target": "core.decimal_digit"
+      },
+      {
+        "files": [
+          "back/core/http/body.rs"
+        ],
+        "source": "core.http",
+        "target": "core.buffers"
       },
       {
         "files": [

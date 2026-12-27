@@ -510,6 +510,10 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::llm::embedded_anthropic::routes())
             .merge(bridge::mail::routes())
             .merge(bridge::n8n::routes(settings.app_host.clone()))
+            // Extractors otherwise reject valid JSON and forms at Axum's
+            // default 2 MiB, before the operation can apply its actual rules.
+            .layer(axum::extract::DefaultBodyLimit::disable())
+            .layer(axum::middleware::from_fn(core::http::body::meter))
             .layer(installation_assistant::OBSERVER)
             .with_state(state.clone()),
     );

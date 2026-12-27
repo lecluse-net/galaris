@@ -1,4 +1,5 @@
 pub(crate) mod backup_validation;
+pub(crate) mod buffers;
 pub mod authorize;
 pub mod database;
 pub mod dbadmin;

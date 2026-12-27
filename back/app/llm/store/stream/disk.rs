@@ -216,7 +216,7 @@ pub(super) fn append(
         ends[position] = data.len();
     }
     // Reserve the entire batch before creating either companion file.
-    dir.reserve(data.len() as u64 + count as u64 * ENTRY)?;
+    let _space = dir.reserve(data.len() as u64 + count as u64 * ENTRY)?;
     let mut journal = Journal::open(&dir, key.attempt, true)?.ok_or_else(StoreError::storage)?;
     if journal.count == 0 {
         dir.sync()?;

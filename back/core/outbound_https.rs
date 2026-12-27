@@ -107,7 +107,24 @@ pub(crate) async fn send(
     overall: Duration,
 ) -> Result<Response, Error> {
     let client = pinned_client(&url, connect, overall).await?;
-    request(&client, method, url, headers, body).await
+    request(&client, method, url, headers, body).await.map_err(|_| Error::Unavailable)
+}
+
+/// A delivery with no response after connection is ambiguous. Only failures
+/// known to precede transmission can safely go back into the delivery queue.
+pub(crate) async fn deliver_once(
+    url: Url,
+    headers: HeaderMap,
+    body: Vec<u8>,
+    connect: Duration,
+    overall: Duration,
+) -> Result<Option<Response>, Error> {
+    let client = pinned_client(&url, connect, overall).await?;
+    match request(&client, Method::POST, url, headers, Some(body)).await {
+        Ok(response) => Ok(Some(response)),
+        Err(error) if error.is_connect() => Err(Error::Unavailable),
+        Err(_) => Ok(None),
+    }
 }
 
 async fn request(
@@ -116,7 +133,7 @@ async fn request(
     url: Url,
     mut headers: HeaderMap,
     body: Option<Vec<u8>>,
-) -> Result<Response, Error> {
+) -> Result<Response, reqwest::Error> {
     // The pinned URL owns routing. Preserve destination credentials (VAPID),
     // but never send proxy credentials or caller-selected routing/framing.
     for name in [
@@ -133,7 +150,7 @@ async fn request(
     if let Some(body) = body {
         request = request.body(body);
     }
-    request.send().await.map_err(|_| Error::Unavailable)
+    request.send().await
 }
 
 #[cfg(test)]

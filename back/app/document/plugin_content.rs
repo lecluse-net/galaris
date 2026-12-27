@@ -86,7 +86,15 @@ impl Upload {
     }
 
     pub(super) async fn commit(self, tx: Tx<'_>, fact: Fact) -> Result<(), ApiError> {
-        events::commit_with(tx, vec![fact], move |tx| {
+        self.commit_with_facts(tx, vec![fact]).await
+    }
+
+    pub(super) async fn commit_with_facts(
+        self,
+        tx: Tx<'_>,
+        facts: Vec<Fact>,
+    ) -> Result<(), ApiError> {
+        events::commit_with(tx, facts, move |tx| {
             StagedFile::commit_uploads(tx, [(self.stage, self.disk, self.file)], storage_error)
         })
         .await

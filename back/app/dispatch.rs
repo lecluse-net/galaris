@@ -204,9 +204,7 @@ pub(crate) struct WorkConstraints<'a> {
 #[derive(Default)]
 pub(crate) struct ConversationConstraints<'a> {
     pub sender_is_ai: bool,
-    /// Ordered journal messages ending with the current input. Never
-    /// populate this field from a client's untrusted OpenAI transcript.
-    pub history: &'a [Value],
+    pub peer_stop: Option<DispatchReason>,
     pub ai_gate_enabled: bool,
     pub dispatcher_model_available: bool,
     pub objective: &'a str,
@@ -300,44 +298,36 @@ pub(crate) fn work_dispatch(
     }
 }
 
-fn peer_limits(history: &[Value]) -> (usize, bool) {
-    let timestamp = |row: &Value| {
-        row.get("time")
-            .or_else(|| row.get("timestamp"))
-            .and_then(Value::as_f64)
-            .map(|t| t as i64)
-            .filter(|&t| t != 0)
-    };
-    let is_peer = |row: &Value| match row.get("sender").and_then(Value::as_object) {
-        Some(sender) => sender.get("agent_id").is_some_and(Value::is_i64),
-        None => row["sender_is_ai"] == true,
-    };
-    // Missing times count towards both guards. A long pause ends the
-    // current thread. Burst uses the last timestamp, not adjacent gaps.
-    let recent = history.iter().rev().take_while(|row| is_peer(row));
-    let mut previous: Option<i64> = None;
-    let depth = recent
-        .clone()
-        .take(AI_EXCHANGE_MAX_DEPTH)
-        .take_while(|row| {
-            let current = timestamp(row);
-            let gap = previous.zip(current).is_some_and(|(later, earlier)| {
-                later.saturating_sub(earlier) > AI_EXCHANGE_GAP_SECONDS
-            });
-            previous = current.or(previous);
-            !gap
-        })
-        .count();
-    let anchor = history.iter().rev().find_map(timestamp);
-    let burst = recent
-        .take(AI_BURST_MAX)
-        .take_while(|row| {
-            anchor.zip(timestamp(row)).is_none_or(|(later, earlier)| {
-                later.saturating_sub(earlier) <= AI_BURST_WINDOW_SECONDS
-            })
-        })
-        .count();
-    (depth.max(1), burst >= AI_BURST_MAX)
+/// Several consecutive messages from one peer are a single turn. Stop a
+/// reply loop only when this recipient has actually participated in it.
+pub(crate) fn peer_stop(
+    recipient: i32,
+    history: &[(Option<i32>, i64)],
+) -> Option<DispatchReason> {
+    let &(_, anchor) = history.first()?;
+    let mut previous = anchor;
+    let mut last = None;
+    let mut turns = 0;
+    let mut replied = false;
+    for (index, &(agent, time)) in history.iter().enumerate() {
+        let agent = agent?;
+        if previous.saturating_sub(time) > AI_EXCHANGE_GAP_SECONDS {
+            break;
+        }
+        previous = time;
+        if last != Some(agent) {
+            turns += 1;
+            last = Some(agent);
+        }
+        replied |= agent == recipient;
+        if replied && turns >= AI_EXCHANGE_MAX_DEPTH {
+            return Some(DispatchReason::ExchangeDepthCap);
+        }
+        if replied && index + 1 >= AI_BURST_MAX && anchor.saturating_sub(time) <= AI_BURST_WINDOW_SECONDS {
+            return Some(DispatchReason::BurstCap);
+        }
+    }
+    None
 }
 
 pub(crate) fn conversation_dispatch(constraints: ConversationConstraints<'_>) -> DispatchSelection {
@@ -350,22 +340,8 @@ pub(crate) fn conversation_dispatch(constraints: ConversationConstraints<'_>) ->
             tags(constraints.objective).route(),
         );
     }
-    let (depth, burst_limited) = peer_limits(constraints.history);
-    if depth >= AI_EXCHANGE_MAX_DEPTH {
-        return fixed(
-            DispatchChoice::END_STANDARD,
-            Language::En,
-            DispatchReason::ExchangeDepthCap,
-            None,
-        );
-    }
-    if burst_limited {
-        return fixed(
-            DispatchChoice::END_STANDARD,
-            Language::En,
-            DispatchReason::BurstCap,
-            None,
-        );
+    if let Some(reason) = constraints.peer_stop {
+        return fixed(DispatchChoice::END_STANDARD, language, reason, None);
     }
     if !constraints.ai_gate_enabled {
         return fixed(

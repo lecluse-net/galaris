@@ -151,14 +151,15 @@ pub(crate) async fn dispatch_anchor(
 }
 
 impl DispatchAnchor {
+    /// Only persisted senders, newest first. Include human rows so they
+    /// terminate the autonomous chain, even when dispatch runs late.
     pub(crate) async fn recent_senders(
         &self,
         db: &mut PgConnection,
         limit: i64,
-    ) -> Result<Vec<serde_json::Value>, sqlx::Error> {
-        let mut rows = sqlx::query_scalar(
-            "SELECT jsonb_build_object('sender',jsonb_build_object('agent_id',s.agent_id),
-                                       'time',trunc(extract(epoch FROM m.created_at)))
+    ) -> Result<Vec<(Option<i32>, i64)>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT s.agent_id, floor(extract(epoch FROM m.created_at))::bigint
                FROM public.messenger_messages m
                JOIN public.messenger_users s ON s.id=m.sender_messenger_user_id AND s.service_id=m.service_id
               WHERE m.messenger_room_id=$1 AND m.connection_id=$2 AND m.service_id=$3
@@ -166,8 +167,8 @@ impl DispatchAnchor {
                 AND ((m.direction='inbound' AND m.status='admitted') OR
                      (m.direction='outbound' AND m.status IN ('accepted','sent')))
               ORDER BY m.journal_position DESC LIMIT $5",
-        ).bind(self.room).bind(self.connection).bind(self.service).bind(self.position).bind(limit).fetch_all(db).await?;
-        rows.reverse();
-        Ok(rows)
+        )
+        .bind(self.room).bind(self.connection).bind(self.service).bind(self.position).bind(limit)
+        .fetch_all(db).await
     }
 }

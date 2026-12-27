@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use chrono::Utc;
 use futures_util::{StreamExt, future::BoxFuture, stream};
-use reqwest::{Method, StatusCode};
+use reqwest::StatusCode;
 use serde_json::json;
 use socketioxide::SocketIo;
 use sqlx::PgPool;
@@ -77,6 +77,7 @@ impl Worker {
                                 if shutdown.is_cancelled() {
                                     return;
                                 }
+                                // Do not abandon the receipt of a request already sent.
                                 if let Err(error) =
                                     worker.process(&claim, displayed, &HttpsTransport).await
                                 {
@@ -110,7 +111,7 @@ impl Worker {
         transport: &impl Transport,
     ) -> Result<(), sqlx::Error> {
         // Keep the device, active scope, and membership fenced until this
-        // single bounded provider request has a result. An old claim cannot
+        // provider request has a result. An old claim cannot
         // send after device reassignment or settle somebody else's attempt.
         let mut db = self.pool.begin().await?;
         let outcome = match push_delivery::prepare(&mut db, claim).await? {
@@ -130,25 +131,46 @@ impl Worker {
                     .await?
                     .unwrap_or_else(|| DEFAULT_SUBJECT.to_owned());
                 let unread = inbox_router::unread(&mut db, dispatch.user_id).await?;
-                let payload = notification(&dispatch, unread);
-                match push_wire::envelope(
-                    &dispatch,
-                    &self.encryption,
-                    &identity,
-                    &subject,
-                    Utc::now().timestamp(),
-                    &payload,
-                ) {
-                    Ok(request) if !displayed(dispatch.user_id, dispatch.room_id) => {
-                        tokio::time::timeout(SEND_TIMEOUT, transport.send(request))
-                            .await
-                            .unwrap_or(Outcome::Retryable)
+                // Both payloads share the same lock window. Never start a
+                // replacement when the first request may have been accepted.
+                let deadline = tokio::time::Instant::now() + SEND_TIMEOUT;
+                let mut compact = false;
+                loop {
+                    let payload = notice(&dispatch, unread, compact);
+                    let request = match push_wire::envelope(
+                        &dispatch,
+                        &self.encryption,
+                        &identity,
+                        &subject,
+                        Utc::now().timestamp(),
+                        &payload,
+                    ) {
+                        Ok(request) => request,
+                        Err(push_wire::Error::InvalidDevice) => break Outcome::Rejected,
+                        Err(push_wire::Error::PayloadTooLarge) if !compact => {
+                            compact = true;
+                            continue;
+                        }
+                        Err(push_wire::Error::PayloadTooLarge) => break Outcome::Rejected,
+                        Err(_) => break Outcome::Retryable,
+                    };
+                    if displayed(dispatch.user_id, dispatch.room_id) {
+                        break Outcome::Cancelled;
                     }
-                    Ok(_) => Outcome::Cancelled,
-                    Err(push_wire::Error::InvalidDevice | push_wire::Error::PayloadTooLarge) => {
-                        Outcome::Rejected
+                    if tokio::time::Instant::now() >= deadline {
+                        break Outcome::Retryable;
                     }
-                    Err(_) => Outcome::Retryable,
+                    let result = tokio::time::timeout_at(deadline, transport.send(request)).await;
+                    match result.unwrap_or(Outcome::Unknown) {
+                        // Only an explicit refusal permits a smaller replacement.
+                        Outcome::TooLarge
+                            if !compact
+                                && notice(&dispatch, unread, true).len() < payload.len() =>
+                        {
+                            compact = true
+                        }
+                        outcome => break outcome,
+                    }
                 }
             }
             _ => Outcome::Cancelled,
@@ -167,17 +189,17 @@ struct HttpsTransport;
 impl Transport for HttpsTransport {
     fn send(&self, request: Envelope) -> BoxFuture<'_, Outcome> {
         Box::pin(async move {
-            let outcome = outbound_https::send(
-                Method::POST,
+            let outcome = outbound_https::deliver_once(
                 request.endpoint,
                 request.headers,
-                Some(request.body),
+                request.body,
                 CONNECT_TIMEOUT,
                 SEND_TIMEOUT,
             )
             .await;
             match outcome {
-                Ok(response) => classify(response.status()),
+                Ok(Some(response)) => classify(response.status()),
+                Ok(None) => Outcome::Unknown,
                 Err(outbound_https::Error::Refused) => Outcome::Rejected,
                 Err(outbound_https::Error::Unavailable) => Outcome::Retryable,
             }
@@ -188,6 +210,7 @@ impl Transport for HttpsTransport {
 fn classify(status: StatusCode) -> Outcome {
     match status {
         StatusCode::NOT_FOUND | StatusCode::GONE => Outcome::Gone,
+        StatusCode::PAYLOAD_TOO_LARGE => Outcome::TooLarge,
         StatusCode::TOO_MANY_REQUESTS => Outcome::Retryable,
         status if status.is_success() => Outcome::Sent,
         status if status.is_server_error() => Outcome::Retryable,
@@ -195,15 +218,15 @@ fn classify(status: StatusCode) -> Outcome {
     }
 }
 
-fn notification(
+fn notice(
     dispatch: &Dispatch,
     unread: i64,
+    compact: bool,
 ) -> p256::elliptic_curve::zeroize::Zeroizing<Vec<u8>> {
-    fn label(value: &str, max: usize) -> String {
+    fn label(value: &str) -> String {
         value
             .trim()
             .chars()
-            .take(max)
             .map(|character| {
                 if character.is_control() {
                     ' '
@@ -213,15 +236,24 @@ fn notification(
             })
             .collect()
     }
-    let title = label(&dispatch.label, 200);
-    let title = if title.is_empty() { "Galaris" } else { &title };
+    let title = label(&dispatch.label);
+    let title = if compact || title.is_empty() {
+        "Galaris"
+    } else {
+        &title
+    };
     let name = dispatch
         .sender
         .as_deref()
-        .map(|value| label(value, 160))
+        .filter(|_| !compact)
+        .map(label)
         .filter(|value| !value.is_empty());
-    let text = if dispatch.show_preview {
-        label(&visible_message_text(&dispatch.text), 180)
+    let text = if dispatch.show_preview && !compact {
+        // Preserve the established lock-screen preview scope.
+        label(&visible_message_text(&dispatch.text))
+            .chars()
+            .take(180)
+            .collect()
     } else {
         String::new()
     };

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SessionPool } from "./sessions.mjs";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { RenderQueue, SessionPool } from "./sessions.mjs";
 
 function gate() {
   let resolve;
@@ -10,6 +12,50 @@ function gate() {
 function session(id = "one") {
   return { id, touchedAt: 0, idleTtlMs: 500, context: { close: async () => {} } };
 }
+
+test("queued renders defer reading, skip disconnects and reuse slots after failure", async () => {
+  const queue = new RenderQueue();
+  const ready = gate();
+  const reads = [];
+  const first = queue.run(new EventEmitter(), () => ready.promise);
+  const second = queue.run(new EventEmitter(), () => ready.promise);
+  const client = new EventEmitter();
+  const cancelled = queue.run(client, () => reads.push("cancelled"));
+  const third = queue.run(new EventEmitter(), () => { reads.push("third"); throw Error("invalid JSON"); });
+  const fourth = queue.run(new EventEmitter(), () => reads.push("fourth"));
+  client.emit("close");
+  await cancelled;
+  assert.deepEqual(reads, []);
+  assert.equal(queue.busy, true);
+  ready.resolve();
+  await Promise.all([first, second, assert.rejects(third, /invalid JSON/), fourth]);
+  assert.deepEqual(reads, ["third", "fourth"]);
+  assert.equal(queue.busy, false);
+});
+
+test("incomplete uploads yield to a ready render and preserve split UTF-8", async () => {
+  const queue = new RenderQueue();
+  const source = Buffer.from("a📄b");
+  const uploads = [new PassThrough(), new PassThrough()];
+  const completed = [];
+  const pending = uploads.map(request => {
+    request.write(source.subarray(0, 3));
+    return queue.receive(request, new EventEmitter(), text => completed.push(text));
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const next = new PassThrough();
+  next.complete = true;
+  next.end("ready");
+  await queue.receive(next, new EventEmitter(), text => completed.push(text));
+  assert.deepEqual(completed, ["ready"]);
+  for (const request of uploads) {
+    request.complete = true;
+    request.end(source.subarray(3));
+  }
+  await Promise.all(pending);
+  assert.deepEqual(completed, ["ready", "a📄b", "a📄b"]);
+  assert.equal(queue.busy, false);
+});
 
 test("pending creations reserve capacity and release it on failure", async () => {
   const pool = new SessionPool(1);

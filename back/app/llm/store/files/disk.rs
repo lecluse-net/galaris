@@ -10,6 +10,7 @@ use std::{
         unix::fs::{DirBuilderExt, MetadataExt},
     },
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -22,6 +23,31 @@ const BENEATH: u64 = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_XDEV;
 pub(super) const MAX_FILES: usize = 2048;
 pub(super) const RUN_BYTES: u64 = 128 * 1024 * 1024;
 const DISK_RESERVE: u64 = 128 * 1024 * 1024;
+// All runs share the same mount. Account for other pending writes without
+// holding a cross-run lock over file I/O or sync.
+static PENDING: Mutex<u64> = Mutex::new(0);
+
+pub(crate) struct Reservation(u64);
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        *PENDING.lock().unwrap_or_else(|e| e.into_inner()) -= self.0;
+    }
+}
+
+fn fits(total: u64, free: u64, pending: u64, extra: u64) -> bool {
+    free.checked_sub(pending)
+        .and_then(|left| left.checked_sub(extra))
+        .is_some_and(|left| left >= DISK_RESERVE.min(total / 20))
+}
+
+#[test]
+fn disk_reserve_tracks_pending_writes_and_scales_to_small_volumes() {
+    assert!(fits(1000, 100, 25, 25));
+    assert!(!fits(1000, 100, 25, 26));
+    assert!(fits(u64::MAX, DISK_RESERVE * 3, 0, DISK_RESERVE * 2));
+    assert!(!fits(u64::MAX, u64::MAX, 1, u64::MAX));
+}
 
 pub(super) fn root() -> Result<File, StoreError> {
     let root = open_root(Path::new("/data/runs")).map_err(|_| StoreError::storage())?;
@@ -147,7 +173,7 @@ impl RunDir {
     /// Include journals and earlier attempts. Recount under the lock so
     /// another process or a crash cannot leave a stale allowance. Leave
     /// space for other services even on small, dedicated volumes.
-    pub(crate) fn reserve(&self, extra: u64) -> Result<(), StoreError> {
+    pub(crate) fn reserve(&self, extra: u64) -> Result<Reservation, StoreError> {
         let mut available = RUN_BYTES
             .checked_sub(extra)
             .ok_or_else(StoreError::storage)?;
@@ -165,6 +191,7 @@ impl RunDir {
                 .checked_sub(meta.len())
                 .ok_or_else(StoreError::storage)?;
         }
+        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
         // SAFETY: the live directory descriptor backs this volume. Only a
         // successful call initializes the statvfs record.
@@ -174,14 +201,15 @@ impl RunDir {
         let stat = unsafe { stat.assume_init() };
         let total = stat.f_blocks.saturating_mul(stat.f_frsize);
         let free = stat.f_bavail.saturating_mul(stat.f_frsize);
-        if free < extra + DISK_RESERVE.min(total / 20) {
+        if !fits(total, free, *pending, extra) {
             return Err(StoreError::storage());
         }
-        Ok(())
+        *pending += extra;
+        Ok(Reservation(extra))
     }
 
     pub(super) fn publish(&self, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
-        self.reserve(bytes.len() as u64)?;
+        let _space = self.reserve(bytes.len() as u64)?;
         let mut staged = open_path(
             self.0.as_raw_fd(),
             b".",

@@ -23,18 +23,19 @@ pub(crate) async fn decide(
         .map_err(|_| InferenceError::Storage)?
         .filter(|s| s.requester == requester)
         .ok_or(InferenceError::Forbidden)?;
-    let history = if source.peer.is_some() {
-        source
+    let peer_stop = if source.peer.is_some() {
+        let history = source
             .recent_senders(db, dispatch::AI_BURST_MAX as i64)
             .await
-            .map_err(|_| InferenceError::Storage)?
+            .map_err(|_| InferenceError::Storage)?;
+        dispatch::peer_stop(recipient, &history)
     } else {
-        Vec::new()
+        None
     };
     let select = |ai_gate_enabled, dispatcher_model_available| {
         dispatch::conversation_dispatch(ConversationConstraints {
             sender_is_ai: source.peer.is_some(),
-            history: &history,
+            peer_stop,
             ai_gate_enabled,
             dispatcher_model_available,
             objective: &source.objective,
@@ -81,7 +82,7 @@ fn human_decision(
         work_route_directive,
     } = dispatch::conversation_dispatch(ConversationConstraints {
         sender_is_ai: false,
-        history: &[],
+        peer_stop: None,
         ai_gate_enabled: true,
         dispatcher_model_available: false,
         objective,

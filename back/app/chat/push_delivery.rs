@@ -191,7 +191,9 @@ pub(super) enum Outcome {
     Sent,
     Gone,
     Retryable,
+    Unknown,
     Rejected,
+    TooLarge,
 }
 
 pub(super) async fn finish(
@@ -203,7 +205,8 @@ pub(super) async fn finish(
         Outcome::Cancelled => ("cancelled", None, 0),
         Outcome::Sent => ("sent", None, 0),
         Outcome::Gone => ("cancelled", Some("Web Push device is gone"), 0),
-        Outcome::Rejected => ("failed", Some("Web Push rejected"), 0),
+        Outcome::Unknown => ("failed", Some("Web Push delivery outcome unknown"), 0),
+        Outcome::TooLarge | Outcome::Rejected => ("failed", Some("Web Push rejected"), 0),
         Outcome::Retryable if claim.attempts < MAX_ATTEMPTS => (
             "pending",
             Some("Web Push delivery temporarily unavailable"),
@@ -230,9 +233,9 @@ pub(super) async fn finish(
         Outcome::Sent => "UPDATE public.chat_push_subscriptions SET failure_count=0,
              last_success_at=statement_timestamp(),last_failure_at=NULL WHERE id=$1 AND user_id=$2",
         Outcome::Gone => "UPDATE public.chat_push_subscriptions SET enabled=false,
-             failure_count=failure_count+1,last_failure_at=statement_timestamp() WHERE id=$1 AND user_id=$2",
-        Outcome::Retryable | Outcome::Rejected => "UPDATE public.chat_push_subscriptions
-             SET failure_count=failure_count+1,last_failure_at=statement_timestamp() WHERE id=$1 AND user_id=$2",
+             failure_count=least(failure_count::bigint+1,2147483647)::integer,last_failure_at=statement_timestamp() WHERE id=$1 AND user_id=$2",
+        Outcome::Retryable | Outcome::Unknown | Outcome::TooLarge | Outcome::Rejected => "UPDATE public.chat_push_subscriptions
+             SET failure_count=least(failure_count::bigint+1,2147483647)::integer,last_failure_at=statement_timestamp() WHERE id=$1 AND user_id=$2",
     };
     sqlx::query(update)
         .bind(device)

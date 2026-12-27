@@ -32,7 +32,8 @@ async fn postgres_chat_journal_dispatch() {
         .await
         .unwrap();
     let mut ids = Vec::new();
-    for seconds in [0, 1, 2, 3, 603, 1204] {
+    // A series from one sender is not a reply loop.
+    for seconds in [0, 1, 2, 3, 603].into_iter().chain(1204..=1224) {
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO messenger_messages(id,connection_id,service_id,platform,remote_message_id,direction,messenger_room_id,sender_messenger_user_id,status,metadata,created_at,text)
         VALUES($1,$2,$3,'internal',$4,'inbound',$5,$6,'admitted',$7,now()+make_interval(secs=>$8),'@plan')")
@@ -46,7 +47,7 @@ async fn postgres_chat_journal_dispatch() {
             .await
             .is_err()
     );
-    for id in [ids[0], ids[5]] {
+    for id in [ids[0], ids[4], ids[5], ids[25]] {
         let DispatchSelection::Infer(choices) =
             decide(&mut db, room, agent, id, None, "fr").await.unwrap()
         else {
@@ -61,18 +62,25 @@ async fn postgres_chat_journal_dispatch() {
         .execute(&mut *db)
         .await
         .unwrap();
-    for (id, why, route) in [
-        (ids[4], DispatchReason::ExchangeDepthCap, Route::End),
-        (ids[5], DispatchReason::GateDisabled, Route::Exec),
-    ] {
+    for id in [ids[4], ids[5], ids[25]] {
         let DispatchSelection::Deterministic {
             reason, decision, ..
         } = decide(&mut db, room, agent, id, None, "fr").await.unwrap()
         else {
             panic!("unexpected vote")
         };
-        assert_eq!((reason, decision.choice.route), (why, route));
+        assert_eq!(reason, DispatchReason::GateDisabled);
+        assert_eq!(decision.choice.route, Route::Exec);
     }
+    sqlx::query("UPDATE messenger_messages SET direction='outbound',status='sent',
+        sender_messenger_user_id=(SELECT id FROM messenger_users WHERE service_id=$1 AND agent_id=$2)
+        WHERE id=ANY($3)")
+        .bind(service).bind(agent).bind([ids[1], ids[3]].as_slice())
+        .execute(&mut *db).await.unwrap();
+    assert!(matches!(
+        decide(&mut db, room, agent, ids[4], None, "fr").await.unwrap(),
+        DispatchSelection::Deterministic { reason: DispatchReason::ExchangeDepthCap, .. }
+    ));
     sqlx::query("UPDATE params SET value='on' WHERE name='messenger.ai-contribution-gate'")
         .execute(&mut *db)
         .await

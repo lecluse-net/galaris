@@ -425,7 +425,7 @@ struct Install {
     label: String,
     category: Option<i32>,
     overwrite: bool,
-    files: archives::Files,
+    files: archives::Upload,
 }
 
 impl Install {
@@ -488,6 +488,7 @@ impl Install {
         .await?;
         let row = record(&mut db, id).await?;
         let (change, skill) = io(move || {
+            let archives::Upload { files, memory: _memory } = files;
             let change = library.publish(&code, None, files, overwrite)?;
             Ok((change, row.inspect(&library)))
         })
@@ -520,7 +521,7 @@ async fn create(
         label,
         category: payload.category_id,
         overwrite: false,
-        files,
+        files: archives::Upload { files, memory: Default::default() },
     }
     .save(db, library, actor.user.id)
     .await?;
@@ -538,6 +539,7 @@ async fn import(
     // while the request body arrives. Recheck both grants before extraction.
     authorize::require_all(&state.pool, &actor, &headers, &[EDIT, MANAGE_ALL].concat()).await?;
     let mut upload = None;
+    let mut memory = crate::core::buffers::Reservation::default();
     let mut requested_code = None;
     let mut requested_label = None;
     let mut overwrite = None;
@@ -555,11 +557,11 @@ async fn import(
                     .await
                     .map_err(|_| invalid("Fichier téléversé invalide"))?
                 {
-                    if (data.len() + chunk.len()) as u64 > storage::MAX_UPLOAD {
-                        return Err(invalid(
-                            "Le fichier téléversé dépasse la taille maximale de 50 Mio",
-                        ));
+                    if !memory.grow(chunk.len()) {
+                        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Insufficient buffer memory"));
                     }
+                    data.try_reserve(chunk.len())
+                        .map_err(|_| invalid("Skill upload cannot fit in memory"))?;
                     data.extend_from_slice(&chunk);
                 }
                 upload = Some((filename, data));
@@ -597,7 +599,7 @@ async fn import(
     let (filename, data) = upload.ok_or_else(|| invalid("Fichier téléversé absent"))?;
     let db = global_edit(&state, &actor, &headers).await?;
     let (files, metadata_code) = io(move || {
-        let files = archives::read_upload(&filename, data)?;
+        let files = archives::unpack(&filename, data, memory)?;
         let markdown = std::str::from_utf8(
             files
                 .get("SKILL.md")

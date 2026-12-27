@@ -18,12 +18,13 @@ use url::Url;
 use super::{push_delivery::Dispatch, push_service};
 use crate::core::params::{crypto::Encryption, web_push::Identity};
 
-const MAX_BODY_BYTES: usize = 4096;
+// RFC 8030 §7.2 guarantees support up to this size. Providers may accept more.
+#[cfg(test)]
+const GUARANTEED_BODY_BYTES: usize = 4096;
 const RECORD_SIZE: u32 = 4096;
 const SALT_LEN: usize = 16;
 const POINT_LEN: usize = 65;
 const HEADER_LEN: usize = SALT_LEN + 4 + 1 + POINT_LEN;
-const MAX_PLAINTEXT_BYTES: usize = MAX_BODY_BYTES - HEADER_LEN - 1 - aead::MAX_TAG_LEN;
 const VAPID_VALID_FOR_SECONDS: i64 = 12 * 60 * 60;
 const VAPID_JOSE_HEADER: &[u8] = br#"{"alg":"ES256","typ":"JWT"}"#;
 const LEGACY_BASE64: GeneralPurpose = GeneralPurpose::new(
@@ -119,9 +120,6 @@ fn decode(value: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
 }
 
 fn encrypt(payload: &[u8], client_public: &[u8], auth: &[u8]) -> Result<Vec<u8>, Error> {
-    if payload.len() > MAX_PLAINTEXT_BYTES {
-        return Err(Error::PayloadTooLarge);
-    }
     if client_public.len() != POINT_LEN || client_public[0] != 4 || auth.len() != 16 {
         return Err(Error::InvalidDevice);
     }
@@ -149,6 +147,13 @@ fn encode_record(
     server_public: &[u8; POINT_LEN],
     salt: &[u8; SALT_LEN],
 ) -> Result<Vec<u8>, Error> {
+    // RFC 8291 requires one record. The final ciphertext must be shorter than rs.
+    let record_size = payload
+        .len()
+        .checked_add(2 + aead::MAX_TAG_LEN)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or(Error::PayloadTooLarge)?
+        .max(RECORD_SIZE);
     let first = hkdf::Salt::new(hkdf::HKDF_SHA256, auth).extract(shared);
     let ikm = expand::<32>(&first, &[b"WebPush: info\0", client_public, server_public])?;
     let second = hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(&ikm[..]);
@@ -168,7 +173,7 @@ fn encode_record(
     .map_err(|_| Error::Encryption)?;
     let mut body = Vec::with_capacity(HEADER_LEN + record.len());
     body.extend_from_slice(salt);
-    body.extend_from_slice(&RECORD_SIZE.to_be_bytes());
+    body.extend_from_slice(&record_size.to_be_bytes());
     body.push(POINT_LEN as u8);
     body.extend_from_slice(server_public);
     body.extend_from_slice(&record);

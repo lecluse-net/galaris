@@ -302,7 +302,7 @@ impl Session {
                     db.commit().await?;
                     Ok::<_, ApiError>(target)
                 };
-                if !matches!(timeout(Duration::from_secs(5),check).await,Ok(Ok(pair)) if pair==expected)
+                if !matches!(timeout(ownership::DATABASE_TIMEOUT, check).await, Ok(Ok(pair)) if pair == expected)
                 {
                     return;
                 }

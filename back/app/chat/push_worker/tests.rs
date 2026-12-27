@@ -33,7 +33,6 @@ impl Transport for PushFixture {
             );
             assert!(request.headers[header::CONTENT_ENCODING] == "aes128gcm");
             assert!(request.body.len() > 86);
-            assert!(request.body.len() <= 4096);
             assert!(
                 !request
                     .body
@@ -41,13 +40,17 @@ impl Transport for PushFixture {
                     .any(|bytes| bytes == b"Synthetic confidential text")
             );
             self.calls.fetch_add(1, Ordering::SeqCst);
-            classify(
-                self.statuses
-                    .lock()
-                    .unwrap()
-                    .pop_front()
-                    .expect("unexpected extra push attempt"),
-            )
+            let status = self
+                .statuses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected extra push attempt");
+            assert_eq!(
+                request.body.len() > 4096,
+                status == StatusCode::PAYLOAD_TOO_LARGE
+            );
+            classify(status)
         })
     }
 }
@@ -70,11 +73,18 @@ fn notification_preserves_deep_link_badge_and_current_preview_preference() {
     let expected = json!({"title":"Room","body":"Agent","icon":"/pwa/icon-192.png","badge":"/pwa/icon-192.png",
         "tag":format!("chat-message-{}",dispatch.message_id), "unreadCount":3,
         "data":{"url":format!("/chat?room={}",dispatch.room_id),"roomId":dispatch.room_id,"messageId":dispatch.message_id}});
-    let value: Value = serde_json::from_slice(&notification(&dispatch, 3)).unwrap();
+    let value: Value = serde_json::from_slice(&notice(&dispatch, 3, false)).unwrap();
     assert_eq!(value, expected);
     dispatch.show_preview = true;
-    let value: Value = serde_json::from_slice(&notification(&dispatch, 3)).unwrap();
+    let value: Value = serde_json::from_slice(&notice(&dispatch, 3, false)).unwrap();
     assert_eq!(value["body"], "Agent: Reply secret");
+    let compact: Value = serde_json::from_slice(&notice(&dispatch, 3, true)).unwrap();
+    assert_eq!(compact["data"], expected["data"]);
+    assert_eq!(compact["body"], "Galaris");
+    assert!(matches!(
+        classify(StatusCode::PAYLOAD_TOO_LARGE),
+        Outcome::TooLarge
+    ));
     assert!(matches!(
         classify(StatusCode::TEMPORARY_REDIRECT),
         Outcome::Rejected
@@ -102,6 +112,8 @@ async fn postgres_chat_push_worker_checks_presence_and_authority_and_settles_one
     let transport = PushFixture {
         statuses: Mutex::new(VecDeque::from([
             StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::CREATED,
+            StatusCode::PAYLOAD_TOO_LARGE,
             StatusCode::CREATED,
             StatusCode::GONE,
         ])),
@@ -172,6 +184,22 @@ async fn postgres_chat_push_worker_checks_presence_and_authority_and_settles_one
     fixture.grant("CHAT_ACCESS", true).await;
     assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
 
+    struct Stalled(AtomicUsize);
+    impl Transport for Stalled {
+        fn send(&self, _: Envelope) -> BoxFuture<'_, Outcome> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        }
+    }
+    let stalled = Stalled(AtomicUsize::new(0));
+    let ambiguous = fixture.next().await;
+    tokio::time::timeout(SEND_TIMEOUT + Duration::from_secs(3), async {
+        worker.process(&ambiguous, &absent, &stalled).await.unwrap();
+        worker.process(&ambiguous, &absent, &stalled).await.unwrap();
+    }).await.unwrap();
+    assert_eq!(stalled.0.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.state(ambiguous.id).await.0, "failed");
+
     let first = fixture.next().await;
     worker.process(&first, &absent, &transport).await.unwrap();
     assert_eq!(
@@ -189,6 +217,35 @@ async fn postgres_chat_push_worker_checks_presence_and_authority_and_settles_one
     worker.process(&retry, &absent, &transport).await.unwrap();
     assert_eq!(fixture.state(first.id).await, delivered);
 
+    // A provider can accept more than the RFC minimum. Try the full notice
+    // first and replace it only after an explicit refusal.
+    sqlx::query("UPDATE messenger_rooms SET label=repeat('🌱',500) WHERE id=$1")
+        .bind(fixture.room)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE messenger_users SET display_name=repeat('🌱',500) WHERE id=$1")
+        .bind(fixture.sender)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let large = fixture.next().await;
+    worker.process(&large, &absent, &transport).await.unwrap();
+    worker.process(&large, &absent, &transport).await.unwrap();
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 4);
+    let delivered = fixture.state(large.id).await;
+    assert_eq!((delivered.0.as_str(), delivered.1), ("sent", 1));
+    sqlx::query("UPDATE messenger_rooms SET label='Synthetic Push room' WHERE id=$1")
+        .bind(fixture.room)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE messenger_users SET display_name='' WHERE id=$1")
+        .bind(fixture.sender)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     let gone = fixture.next().await;
     assert!(matches!(classify(StatusCode::NOT_FOUND), Outcome::Gone));
     worker.process(&gone, &absent, &transport).await.unwrap();
@@ -201,7 +258,7 @@ async fn postgres_chat_push_worker_checks_presence_and_authority_and_settles_one
             .await
             .unwrap();
     assert!(!enabled);
-    assert_eq!(transport.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 5);
     assert!(transport.statuses.lock().unwrap().is_empty());
 }
 

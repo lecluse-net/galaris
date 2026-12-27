@@ -34,6 +34,27 @@ static WORK_FIXTURE: Registry = Registry {
     notification_subjects: &[],
 };
 
+#[test]
+fn subscriptions_and_room_names_are_authorized_without_size_quotas() {
+    let name = format!("TaskRunRoom:{}", "a".repeat(513));
+    assert!(WORK_FIXTURE.room(&name).is_some());
+    assert!(WORK_FIXTURE.room("TaskRunRoom:").is_none());
+    let events = (0..129)
+        .map(|i| json!(format!("{SUBJECT}.event_{i}")))
+        .collect();
+    assert_eq!(
+        WORK_FIXTURE
+            .subscriptions(&Value::Array(events))
+            .unwrap()
+            .len(),
+        129
+    );
+    let overhead = encode_notice(EVENT, None, json!("")).unwrap().len();
+    let data = "x".repeat(7999 - overhead);
+    assert_eq!(encode_notice(EVENT, None, json!(data)).unwrap().len(), 7999);
+    assert!(encode_notice(EVENT, None, json!(data + "x")).is_err());
+}
+
 fn can_read_work<'a>(
     pool: &'a PgPool,
     actor: &'a Actor,
@@ -213,7 +234,7 @@ async fn postgres_websocket_long_work_projection_uses_a_bounded_notice_and_live_
     let room = format!("TaskRunRoom:{work}");
     let run = Uuid::new_v4();
     // Four messages at the historical cumulative snapshot cap exceed the PG
-    // notification limit as well as the max incoming frame.
+    // notification limit.
     let chunk = "界".repeat(4_000);
     let messages: Vec<_> = (0..4)
         .map(|_| json!({"type":"text","content":chunk}))

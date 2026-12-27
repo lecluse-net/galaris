@@ -830,6 +830,22 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
     let per_revision = projections().await - before_edit;
     assert!(per_revision > 0);
     receive(edit(image.get_ref()), StatusCode::CONFLICT).await;
+    for update in [
+        json!({"title":"Unversioned change"}),
+        json!({"keywords":["unversioned"],"expected_revision":2}),
+        json!({"expected_revision":2,"title":"Combined change",
+               "payload":{"base64":STANDARD.encode(image.get_ref())}}),
+    ] {
+        receive(
+            client.patch(&url).bearer_auth(&editor)
+                .header("x-editorial-profile-version", "1").json(&update),
+            StatusCode::CONFLICT,
+        ).await;
+    }
+    receive(
+        client.patch(&url).bearer_auth(&editor).json(&json!({"title":"Synthetic drawing"})),
+        StatusCode::OK,
+    ).await;
     let rename = || {
         client.patch(&url).bearer_auth(&editor).json(
             &json!({"expected_lock_version":2,"title":"Updated drawing","keywords":["drawing"]}),

@@ -158,36 +158,57 @@ async fn save(
         {
             return Err(conflict("The document changed while it was being edited."));
         }
-        if edit.payload.is_none() && edit.media_type.is_none() && edit.content_type.is_none() {
-            use crate::core::events::Fact;
-            if edit.expected_lock_version.is_none() {
-                return Err(conflict("Read the current document before editing metadata."));
-            }
-            let title = edit.title.as_deref().map(super::super::text_edit::title).transpose()?
-                .filter(|value| current["title"] != *value);
-            let keywords = edit.keywords.map(normalize_keywords).transpose()?
-                .map(|values| json!(values)).filter(|values| current["keywords"] != *values);
-            let mut facts = Vec::new();
-            if title.is_some() || keywords.is_some() {
-                if current["deletion_protected"] == true {
-                    return Err(forbidden("Protected document metadata."));
-                }
-                sqlx::query("UPDATE public.documents SET title=coalesce($2,title),
-                    keywords=coalesce($3,keywords),updated_at=now(),updated_by=$4,
-                    lock_version=lock_version+1 WHERE id=$1")
-                    .bind(id).bind(title).bind(&keywords).bind(editor.user)
-                    .execute(&mut *tx).await?;
-                facts.extend([Fact::DocumentUpdated, Fact::DocumentMetadataChanged]);
-                if title.is_some() { facts.push(Fact::DocumentRenamed); }
-                if keywords.is_some() { facts.push(Fact::DocumentKeywordsChanged); }
-            }
-            return finish(&state,tx,&editor,id,facts).await;
-        }
-        if edit.title.is_some() || edit.keywords.is_some()
-            || !matches!(edit.media_type.as_deref(), None | Some("image/png"))
+        if !matches!(edit.media_type.as_deref(), None | Some("image/png"))
             || !matches!(edit.content_type.as_deref(), None | Some("binary"))
         {
             return Err(invalid("Expected a binary PNG edit."));
+        }
+        use crate::core::events::Fact;
+        let title = edit
+            .title
+            .as_deref()
+            .map(super::super::text_edit::title)
+            .transpose()?
+            .filter(|value| current["title"] != *value);
+        let keywords = edit
+            .keywords
+            .map(normalize_keywords)
+            .transpose()?
+            .map(|values| json!(values))
+            .filter(|values| current["keywords"] != *values);
+        let mut facts = Vec::new();
+        if (title.is_some() || keywords.is_some()) && current["deletion_protected"] == true {
+            return Err(forbidden("Protected document metadata."));
+        }
+        if title.is_some() || keywords.is_some() {
+            if edit.expected_lock_version.is_none() {
+                return Err(conflict(
+                    "Reload the document and supply expected_lock_version to change its metadata.",
+                ));
+            }
+            // A binary revision increments the lock version itself and seals the new title.
+            sqlx::query(
+                "UPDATE public.documents SET title=coalesce($2,title),
+                keywords=coalesce($3,keywords),updated_at=now(),updated_by=$4,
+                lock_version=lock_version+$5 WHERE id=$1",
+            )
+            .bind(id)
+            .bind(title)
+            .bind(&keywords)
+            .bind(editor.user)
+            .bind(i32::from(edit.payload.is_none()))
+            .execute(&mut *tx)
+            .await?;
+            facts.extend([Fact::DocumentUpdated, Fact::DocumentMetadataChanged]);
+            if title.is_some() {
+                facts.push(Fact::DocumentRenamed);
+            }
+            if keywords.is_some() {
+                facts.push(Fact::DocumentKeywordsChanged);
+            }
+        }
+        if edit.payload.is_none() {
+            return finish(&state, tx, &editor, id, facts).await;
         }
         let Some(Payload { base64: Some(data), text: None }) = edit.payload else {
             return Err(invalid("Expected base64 document content."));
@@ -197,7 +218,8 @@ async fn save(
             &mut tx, id, editor.user, editor.selected, &head.document_format, bytes,
         ).await?;
         let output = editor.public(&mut tx, id).await?;
-        upload.commit(tx, crate::core::events::Fact::DocumentContentRevised).await?;
+        facts.push(Fact::DocumentContentRevised);
+        upload.commit_with_facts(tx, facts).await?;
         super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
         return Ok(Json(output));
     }

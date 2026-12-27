@@ -8,7 +8,7 @@ use tokio::time::{interval, timeout};
 use uuid::Uuid;
 
 const RECHECK_INTERVAL: Duration = Duration::from_millis(250);
-const DATABASE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const DATABASE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn lock_key(session: Uuid) -> i64 {
     // Same digest size and signed big-endian wire order as Python hashlib.

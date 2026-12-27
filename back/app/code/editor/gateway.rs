@@ -109,7 +109,7 @@ impl Gate {
             source,
             id: self.id,
             digest: self.cookie.clone(),
-            revoked: self.recheck().boxed().shared(),
+            revoked: self.recheck(Duration::from_secs(10)).boxed().shared(),
         });
         // Match the SSH stream budget. Additional streams still check their
         // own lease without enlarging the process-wide registry.
@@ -126,22 +126,21 @@ impl Gate {
         watch.revoked.clone().await;
     }
 
-    async fn recheck(self) {
-        const INTERVAL: Duration = Duration::from_secs(10);
+    async fn recheck(self, interval: Duration) {
         let checks = async {
-            let mut next = tokio::time::Instant::now() + INTERVAL;
+            let mut next = tokio::time::Instant::now() + interval;
             loop {
                 // Joining a check already in flight must not add the duration
                 // of that query to the next stream's revocation interval.
                 tokio::time::sleep_until(next).await;
-                next = tokio::time::Instant::now() + INTERVAL;
+                next = tokio::time::Instant::now() + interval;
                 let check = async {
                     let mut tx = self.state.pool.begin().await?;
                     self.authorize(&mut tx).await?;
                     tx.commit().await?;
                     Ok::<_, ApiError>(())
                 };
-                if !matches!(timeout(INTERVAL, check).await, Ok(Ok(()))) {
+                if !matches!(timeout(interval, check).await, Ok(Ok(()))) {
                     return;
                 }
             }

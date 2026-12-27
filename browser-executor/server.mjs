@@ -7,11 +7,11 @@ import { operationSettings } from './settings.mjs';
 import { readCredential } from './credential.mjs';
 
 import { chromium } from "playwright";
-import { SessionPool } from "./sessions.mjs";
+import { RenderQueue, SessionPool } from "./sessions.mjs";
 import { BrowserLifecycle } from "./browser-lifecycle.mjs";
-import { PDF_HTML_MAX_BYTES, renderStaticPdf } from "./pdf.mjs";
-import { MODEL_MAX_BYTES, renderModelThumbnail } from './model-thumbnail.mjs';
-import { SVG_MAX_BYTES, renderSvgThumbnail } from './svg-thumbnail.mjs';
+import { renderStaticPdf } from "./pdf.mjs";
+import { renderModelThumbnail } from './model-thumbnail.mjs';
+import { renderSvgThumbnail } from './svg-thumbnail.mjs';
 import { qualifyPluginModule } from './plugin-module.mjs';
 
 import {
@@ -37,7 +37,7 @@ const browsers = new BrowserLifecycle(
     void shutdown(1);
   },
 );
-let isolatedRenderJobs = 0;
+const renderers = new RenderQueue();
 
 function sendJson(response, status, payload) {
   const body = Buffer.from(JSON.stringify(payload));
@@ -75,8 +75,12 @@ async function readBody(request, maxBytes = 1_048_576) {
     }
     chunks.push(chunk);
   }
+  return parseBody(Buffer.concat(chunks).toString("utf8"));
+}
+
+function parseBody(source) {
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    return JSON.parse(source || "{}");
   } catch {
     throw new BrowserRequestError("invalid_json", "The request body is invalid.");
   }
@@ -455,27 +459,15 @@ async function route(request, response) {
   if (request.method !== "POST") {
     throw new BrowserRequestError("not_found", "Not found.", 404);
   }
-  const body = await readBody(request, request.url === '/v1/render-model-thumbnail' ? 2 * MODEL_MAX_BYTES
-    : request.url === '/v1/render-svg-thumbnail' ? 2 * SVG_MAX_BYTES
-    : request.url === '/v1/render-pdf' ? 2 * PDF_HTML_MAX_BYTES : 1_048_576);
-  body.settings = operationSettings(body.settings);
-  if (request.url === "/v1/open") {
-    sendJson(response, 200, await open(body));
-  } else if (request.url === "/v1/render-html") {
-    sendJson(response, 200, await renderHtml(body));
-  } else if (request.url === '/v1/qualify-plugin-module') {
-    if (isolatedRenderJobs >= 2) throw new BrowserRequestError('capacity_reached', 'Renderer capacity has been reached.', 503);
-    isolatedRenderJobs += 1;
-    try {
-      await qualifyPluginModule(await browsers.get(), body.source_base64);
-      sendJson(response, 200, { qualified: true });
-    } finally {
-      isolatedRenderJobs -= 1;
-    }
-  } else if (['/v1/render-pdf', '/v1/render-model-thumbnail', '/v1/render-svg-thumbnail'].includes(request.url)) {
-    if (isolatedRenderJobs >= 2) throw new BrowserRequestError('capacity_reached', 'PDF capacity has been reached.', 503);
-    isolatedRenderJobs += 1;
-    try {
+  if (["/v1/qualify-plugin-module", "/v1/render-pdf", "/v1/render-model-thumbnail", "/v1/render-svg-thumbnail"].includes(request.url)) {
+    return renderers.receive(request, response, async source => {
+      const body = parseBody(source);
+      body.settings = operationSettings(body.settings);
+      if (request.url === "/v1/qualify-plugin-module") {
+        await qualifyPluginModule(await browsers.get(), body.source_base64);
+        sendJson(response, 200, { qualified: true });
+        return;
+      }
       const model = request.url === '/v1/render-model-thumbnail';
       const svg = request.url === '/v1/render-svg-thumbnail';
       const result = svg ? await renderSvgThumbnail(await browsers.get(), body)
@@ -483,9 +475,14 @@ async function route(request, response) {
         : await renderStaticPdf(await browsers.get(), body.html, { firstPageOnly: body.first_page_only === true });
       response.writeHead(200, { 'content-type': model || svg ? 'image/png' : 'application/pdf', 'content-length': result.length, 'cache-control': 'no-store' });
       response.end(result);
-    } finally {
-      isolatedRenderJobs -= 1;
-    }
+    });
+  }
+  const body = await readBody(request);
+  body.settings = operationSettings(body.settings);
+  if (request.url === "/v1/open") {
+    sendJson(response, 200, await open(body));
+  } else if (request.url === "/v1/render-html") {
+    sendJson(response, 200, await renderHtml(body));
   } else if (request.url === "/v1/action") {
     sendJson(response, 200, await performAction(body));
   } else if (request.url === "/v1/close") {
@@ -519,7 +516,7 @@ const server = http.createServer((request, response) => {
 
 const sweeper = setInterval(() => {
   void sessions.sweep(Date.now())
-    .then(() => browsers.closeIfIdle(sessions.occupied > 0 || isolatedRenderJobs > 0))
+    .then(() => browsers.closeIfIdle(sessions.occupied > 0 || renderers.busy))
     .catch(() => console.error("browser session cleanup failed"));
 }, 10_000);
 sweeper.unref();

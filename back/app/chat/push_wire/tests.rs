@@ -42,20 +42,20 @@ fn rfc_8291_record_matches_the_published_example() {
 }
 
 #[test]
-fn encrypted_body_is_bounded_and_rejects_bad_device_keys() {
+fn encrypted_body_uses_one_record_and_rejects_bad_device_keys() {
     let device = receiver();
     let valid = device.public_key().to_encoded_point(false);
     let auth = [0xa3; 16];
-    assert_eq!(
-        encrypt(&vec![0; MAX_PLAINTEXT_BYTES], valid.as_bytes(), &auth)
-            .unwrap()
-            .len(),
-        MAX_BODY_BYTES
-    );
-    assert_eq!(
-        encrypt(&vec![0; MAX_PLAINTEXT_BYTES + 1], valid.as_bytes(), &auth),
-        Err(Error::PayloadTooLarge)
-    );
+    for n in [
+        GUARANTEED_BODY_BYTES - HEADER_LEN - 1 - aead::MAX_TAG_LEN,
+        4097,
+        8192,
+    ] {
+        let wire = encrypt(&vec![0; n], valid.as_bytes(), &auth).unwrap();
+        let size = u32::from_be_bytes(wire[SALT_LEN..SALT_LEN + 4].try_into().unwrap()) as usize;
+        assert!(size > wire.len() - HEADER_LEN);
+        assert_eq!(wire.len(), HEADER_LEN + n + 1 + aead::MAX_TAG_LEN);
+    }
     assert_eq!(
         encrypt(b"synthetic", valid.as_bytes(), b"short secret"),
         Err(Error::InvalidDevice)

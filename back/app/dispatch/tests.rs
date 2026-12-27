@@ -242,68 +242,58 @@ fn work_message_tags_are_bounded_by_human_authority_and_driver_capabilities() {
 }
 
 #[test]
-fn conversation_reply_gate_protects_peer_limits_and_human_directness() {
-    let mut burst = vec![json!({"time":1,"sender":{"agent_id":4}}); 20];
-    let mut distinct = burst.clone();
-    distinct[17] = json!({"sender":{},"sender_is_ai":true});
-    assert_eq!(peer_limits(&distinct), (2, false));
-    distinct[17] = json!({"sender_is_ai":true,"timestamp":-599});
-    assert_eq!(peer_limits(&distinct), (5, false));
-    distinct[17]["timestamp"] = json!(-600);
-    assert_eq!(peer_limits(&distinct), (2, false));
-    assert_eq!(peer_limits(&burst), (5, true));
-    let depth_limited = burst.clone();
-    // A skewed timestamp may end the adjacent thread before its depth
-    // limit, but must not defeat the independent recent-message cap.
-    burst[18]["time"] = json!(1000);
-    assert_eq!(peer_limits(&burst), (2, true));
-    let options = |sender_is_ai, history, ai_gate_enabled, dispatcher_model_available| {
+fn peer_replies_stop_loops_but_allow_followups_and_new_turns() {
+    let mut rows = vec![(Some(2), 1000); AI_BURST_MAX];
+    assert_eq!(peer_stop(1, &rows), None);
+    rows[1].0 = Some(1);
+    assert_eq!(peer_stop(1, &rows), Some(DispatchReason::BurstCap));
+    rows[3].0 = Some(1);
+    assert_eq!(peer_stop(1, &rows), Some(DispatchReason::ExchangeDepthCap));
+    rows[3].1 = 399;
+    assert_eq!(peer_stop(1, &rows), None);
+    rows[3] = (None, 1000);
+    assert_eq!(peer_stop(1, &rows), None);
+    for sender_is_ai in [false, true] {
+        let (decision, _, _) = deterministic(conversation_dispatch(ConversationConstraints {
+            sender_is_ai,
+            peer_stop: Some(DispatchReason::ExchangeDepthCap),
+            ..Default::default()
+        }));
+        assert_eq!(decision.choice.route, if sender_is_ai { Route::End } else { Route::Exec });
+    }
+}
+
+#[test]
+fn conversation_reply_gate_preserves_peer_policy_and_human_directness() {
+    let options = |sender_is_ai, ai_gate_enabled, dispatcher_model_available| {
         ConversationConstraints {
             sender_is_ai,
-            history,
+            peer_stop: None,
             ai_gate_enabled,
             dispatcher_model_available,
             language: "fr",
             objective: "@plan Charge autorisée.",
         }
     };
-    let (human, reason, work_directive) = deterministic(conversation_dispatch(options(
-        false,
-        depth_limited.as_slice(),
-        true,
-        true,
-    )));
+    let (human, reason, work_directive) =
+        deterministic(conversation_dispatch(options(false, true, true)));
     assert_eq!(human.choice, DispatchChoice::EXEC_STANDARD);
     assert_eq!(work_directive, Some(Route::Plan));
     assert_eq!(reason, DispatchReason::HumanSender);
-    for (input, reason, expected) in [
+    for (input, reason) in [
+        (options(true, false, true), DispatchReason::GateDisabled),
+        (options(true, false, false), DispatchReason::GateDisabled),
         (
-            options(true, &depth_limited, false, false),
-            DispatchReason::ExchangeDepthCap,
-            DispatchChoice::END_STANDARD,
-        ),
-        (
-            options(true, &burst, false, false),
-            DispatchReason::BurstCap,
-            DispatchChoice::END_STANDARD,
-        ),
-        (
-            options(true, &distinct, false, true),
-            DispatchReason::GateDisabled,
-            DispatchChoice::EXEC_STANDARD,
-        ),
-        (
-            options(true, &distinct, true, false),
+            options(true, true, false),
             DispatchReason::NoDispatcherModel,
-            DispatchChoice::EXEC_STANDARD,
         ),
     ] {
         let (decision, actual, directive) = deterministic(conversation_dispatch(input));
-        assert_eq!(decision.choice, expected);
+        assert_eq!(decision.choice, DispatchChoice::EXEC_STANDARD);
         assert_eq!(actual, reason);
         assert!(directive.is_none());
     }
-    let peer = inferred(conversation_dispatch(options(true, &distinct, true, true)));
+    let peer = inferred(conversation_dispatch(options(true, true, true)));
     assert_eq!(
         peer.choices(),
         [DispatchChoice::EXEC_STANDARD, DispatchChoice::END_STANDARD]

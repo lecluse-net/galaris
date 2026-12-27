@@ -11,7 +11,7 @@ tests remain authoritative for behavior.
 
 - 76 declared backend modules;
 - 39 declared frontend modules;
-- 742 backend dependency edges;
+- 744 backend dependency edges;
 - 239 frontend dependency edges;
 - 455 edges between `app`/`bridge` domains;
 - 116 directly bidirectional domain pairs;
@@ -724,6 +724,7 @@ tests remain authoritative for behavior.
 | `app.skill` | `app.services` | `back/app/skill/files.rs`, `back/app/skill/router/generation.rs` |
 | `app.skill` | `app.work` | `back/app/skill/router/generation.rs` |
 | `app.skill` | `core.authorize` | `back/app/skill/change.rs`, `back/app/skill/mcp/administration.rs` |
+| `app.skill` | `core.buffers` | `back/app/skill/archives.rs`, `back/app/skill/router.rs` |
 | `app.skill` | `core.dbadmin` | `back/app/skill/migration.rs`, `back/app/skill/models.rs`, `back/app/skill/seed.rs` |
 | `app.skill` | `core.editorial` | `back/app/skill/learning.rs` |
 | `app.skill` | `core.events` | `back/app/skill/router/policy.rs` |
@@ -876,6 +877,7 @@ tests remain authoritative for behavior.
 | `core.dbadmin` | `core.settings` | `back/core/dbadmin/driver/postgresql/connection.rs` |
 | `core.dbadmin` | `core.store` | `back/core/dbadmin/dataset.rs`, `back/core/dbadmin/mod.rs`, `back/core/dbadmin/table.rs`, `back/core/dbadmin/table/load.rs` |
 | `core.editorial` | `core.decimal_digit` | `back/core/editorial/fragment/attributes.rs`, `back/core/editorial/fragment/normalize.rs` |
+| `core.http` | `core.buffers` | `back/core/http/body.rs` |
 | `core.outbound_https` | `core.tls` | `back/core/outbound_https.rs` |
 | `core.params` | `core.dbadmin` | `back/core/params/mod.rs`, `back/core/params/models.rs` |
 | `core.params` | `core.events` | `back/core/params/routes.rs` |

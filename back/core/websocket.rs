@@ -34,8 +34,12 @@ use super::{authorize, http::AppState, user::Actor};
 pub(crate) mod tests;
 
 pub(crate) const CHANNEL: &str = "galaris_realtime";
-const MAX_TOKEN_LENGTH: usize = 8192;
-const MAX_NOTICE_BYTES: usize = 7900;
+// This channel carries authentication, room and subscription controls.
+// Enforce the same wire envelope before Engine.IO assembles polling packets,
+// fragmented messages or a frame allocation from an untrusted header.
+const CONTROL_BYTES: usize = 32 * 1024;
+// pg_notify on the bundled PostgreSQL server requires fewer than 8000 bytes.
+const MAX_NOTICE_BYTES: usize = 7999;
 const MAX_PENDING_NOTICES: usize = 64;
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_CONCURRENT_CHECKS: usize = 8;
@@ -85,7 +89,7 @@ impl Registry {
 
     fn room<'n>(&self, name: &'n str) -> Option<(&RoomPolicy, &'n str)> {
         let (kind, resource) = name.split_once(':')?;
-        if resource.is_empty() || resource.len() > 512 || resource.contains('\0') {
+        if resource.is_empty() || resource.contains('\0') {
             return None;
         }
         Some((self.rooms.iter().find(|room| room.kind == kind)?, resource))
@@ -97,9 +101,6 @@ impl Registry {
 
     pub(crate) fn subscriptions(&self, raw: &Value) -> Option<BTreeSet<String>> {
         let names = raw.as_array()?;
-        if names.len() > 128 {
-            return None;
-        }
         names
             .iter()
             .map(|name| {
@@ -116,8 +117,7 @@ impl Registry {
 
 fn event_name(name: &str) -> Option<(&str, &str)> {
     let (subject, action) = name.split_once('.')?;
-    (name.len() <= 128
-        && action.bytes().any(|c| c.is_ascii_alphanumeric())
+    (action.bytes().any(|c| c.is_ascii_alphanumeric())
         && action
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_'))
@@ -280,9 +280,9 @@ pub(crate) fn attach_with_wakeups(
         wakeups,
     };
     let (layer, io) = SocketIo::builder()
-        .max_payload(32 * 1024)
-        .ws_max_message_size(32 * 1024)
-        .ws_max_frame_size(32 * 1024)
+        .max_payload(CONTROL_BYTES as u64)
+        .ws_max_message_size(CONTROL_BYTES)
+        .ws_max_frame_size(CONTROL_BYTES)
         .max_buffer_size(64)
         .with_state(context.clone())
         .build_layer();
@@ -298,7 +298,7 @@ pub(crate) fn attach_with_wakeups(
 
 async fn guard_origin(
     HttpState(allowed): HttpState<Option<HeaderValue>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let path = request.uri().path();
@@ -333,6 +333,13 @@ async fn guard_origin(
         );
         response
     } else {
+        // Engine.IO keeps the opening request's parts for the socket lifetime.
+        // Reserve its input buffer before an upgrade can read frame headers.
+        let mut memory = super::buffers::Reservation::default();
+        if !memory.grow(CONTROL_BYTES) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        request.extensions_mut().insert(Arc::new(memory));
         next.run(request).await
     };
     if let Some(origin) = origin {
@@ -357,7 +364,7 @@ async fn handshake(
         .get("token")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|token| !token.is_empty() && token.len() <= MAX_TOKEN_LENGTH)
+        .filter(|token| !token.is_empty())
         .ok_or("Connection refused")?;
     let subscriptions = auth
         .get("events")

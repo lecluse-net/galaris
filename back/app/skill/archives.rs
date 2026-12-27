@@ -1,105 +1,132 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{Cursor, Read, Write},
+    io::{Cursor, Read},
 };
 
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{
+    CompressionMethod, ZipReadOptions, ZipWriter, unstable::read::ZipIterable,
+    write::SimpleFileOptions,
+};
 
-use super::storage::{Error, MAX_EXPANDED, MAX_FILE_COUNT, MAX_UPLOAD, Package, check_relative};
+use super::storage::{Error, Package, check_relative};
+use crate::core::buffers::Reservation;
 
-const MAX_COMPRESSION_RATIO: u64 = 250;
 pub(super) type Files = BTreeMap<String, Vec<u8>>;
+
+pub(super) struct Upload {
+    pub files: Files,
+    pub memory: Reservation,
+}
+
+impl std::ops::Deref for Upload {
+    type Target = Files;
+
+    fn deref(&self) -> &Files {
+        &self.files
+    }
+}
 
 fn invalid_zip<T>(_: T) -> Error {
     Error::Invalid("Le fichier ZIP est invalide")
 }
 
-pub(super) fn read_upload(filename: &str, data: Vec<u8>) -> Result<Files, Error> {
-    if data.len() as u64 > MAX_UPLOAD {
-        return Err(Error::Invalid(
-            "Le fichier téléversé dépasse la taille maximale de 50 Mio",
-        ));
-    }
+#[cfg(test)]
+pub(super) fn read_upload(filename: &str, data: Vec<u8>) -> Result<Upload, Error> {
+    let mut memory = Reservation::default();
+    assert!(memory.grow(data.len()));
+    unpack(filename, data, memory)
+}
+
+pub(super) fn unpack(filename: &str, data: Vec<u8>, mut memory: Reservation) -> Result<Upload, Error> {
+    const MEMORY: Error = Error::Invalid("Skill files cannot fit in memory");
     let filename = filename.to_ascii_lowercase();
     if filename.ends_with(".md") || filename.ends_with(".markdown") {
-        return Ok(Files::from([("SKILL.md".to_string(), data)]));
+        return Ok(Upload { files: Files::from([("SKILL.md".to_string(), data)]), memory });
     }
     if !filename.ends_with(".zip") {
         return Err(Error::Invalid(
             "Seuls les fichiers ZIP et Markdown sont acceptés",
         ));
     }
-    let mut archive = ZipArchive::new(Cursor::new(data)).map_err(invalid_zip)?;
-    if archive.len() > MAX_FILE_COUNT * 2 || archive.has_duplicate_names() {
-        return Err(Error::Invalid(
-            "L’archive contient trop d’entrées ou des noms répétés",
-        ));
-    }
-    let mut total = 0_u64;
-    let mut file_count = 0;
+    // ZipArchive indexes by name and loses earlier duplicates. Inspect
+    // every central-directory record, coalescing only byte-identical copies.
+    let mut archive = ZipIterable::try_new(Cursor::new(data.as_slice()), Default::default())
+        .map_err(invalid_zip)?;
+    let mut entries = archive
+        .files_with_cloned_reader(ZipReadOptions::new())
+        .map_err(invalid_zip)?;
     let mut files = Files::new();
     let mut dirs = BTreeSet::<String>::new();
-    for index in 0..archive.len() {
-        let file = archive.by_index(index).map_err(invalid_zip)?;
+    while let Some(file) = entries.next() {
+        let file = file.map_err(invalid_zip)?;
         let name = file.name().map_err(invalid_zip)?;
-        let path = name.strip_suffix('/').unwrap_or(&name);
-        check_relative(path)?;
-        let expected_type = if file.is_dir() {
-            libc::S_IFDIR
-        } else {
-            libc::S_IFREG
-        };
+        if name.starts_with('/') || name.contains(['\\', '\0']) {
+            return Err(Error::Invalid("Invalid path in skill archive"));
+        }
+        let path = name
+            .split('/')
+            .filter(|part| !matches!(*part, "" | "."))
+            .collect::<Vec<_>>()
+            .join("/");
+        let kind = file.unix_mode().unwrap_or_default() & libc::S_IFMT;
         if file.encrypted()
             || file.is_symlink()
-            || file.unix_mode().is_some_and(|mode| {
-                let mode = mode & libc::S_IFMT;
-                mode != 0 && mode != expected_type
-            })
+            || !matches!(kind, 0 | libc::S_IFDIR | libc::S_IFREG)
         {
-            return Err(Error::Invalid(
-                "L’archive contient une entrée non ordinaire ou chiffrée",
-            ));
+            return Err(Error::Invalid("Encrypted or special file in skill archive"));
         }
-        let path = path.to_owned();
-        if file.is_dir() {
-            dirs.insert(path);
+        if file.is_dir() || kind == libc::S_IFDIR {
+            if path.is_empty() {
+                continue;
+            }
+            check_relative(&path)?;
+            if !dirs.contains(&path) {
+                if !memory.grow(path.capacity() + size_of::<String>()) {
+                    return Err(MEMORY);
+                }
+                dirs.insert(path);
+            }
             continue;
         }
-        file_count += 1;
-        let size = file.size();
-        total = total.saturating_add(size);
-        if file_count > MAX_FILE_COUNT || total > MAX_EXPANDED {
-            return Err(Error::Invalid(
-                "La taille décompressée ou le nombre de fichiers est excessif",
-            ));
-        }
-        if size > file.compressed_size().saturating_mul(MAX_COMPRESSION_RATIO)
-            || !matches!(
-                file.compression(),
-                CompressionMethod::Stored | CompressionMethod::Deflated
-            )
-        {
-            return Err(Error::Invalid(
-                "Compression de fichier ZIP non prise en charge",
-            ));
-        }
+        check_relative(&path)?;
         if path.split('/').any(|part| part == "__MACOSX")
             || path.rsplit('/').next() == Some(".DS_Store")
         {
             continue;
         }
+        let size = usize::try_from(file.size()).map_err(|_| MEMORY)?;
+        if let Some(previous) = files.get(&path) {
+            // Compare duplicates in place. A second full copy could be as
+            // large as all the memory used by this archive so far.
+            let mut reader = file.take((size as u64).saturating_add(1));
+            let mut chunk = [0; 8192];
+            for expected in previous.chunks(chunk.len()) {
+                reader.read_exact(&mut chunk[..expected.len()]).map_err(invalid_zip)?;
+                if *expected != chunk[..expected.len()] {
+                    return Err(Error::Invalid("Conflicting copies of a file in skill archive"));
+                }
+            }
+            if size != previous.len() || reader.read(&mut chunk).map_err(invalid_zip)? != 0 {
+                return Err(Error::Invalid("Conflicting copies of a file in skill archive"));
+            }
+            continue;
+        }
+        let capacity = size.checked_add(1).ok_or(MEMORY)?;
+        if !memory.grow(capacity) {
+            return Err(MEMORY);
+        }
         let mut bytes = Vec::new();
-        file.take(size + 1)
+        bytes.try_reserve_exact(capacity).map_err(|_| MEMORY)?;
+        file.take(capacity as u64)
             .read_to_end(&mut bytes)
             .map_err(invalid_zip)?;
-        if bytes.len() as u64 != size {
-            return Err(Error::Invalid(
-                "Taille décompressée du fichier ZIP incohérente",
-            ));
+        if bytes.len() != size {
+            return Err(Error::Invalid("Inconsistent ZIP entry size"));
         }
-        if files.insert(path, bytes).is_some() {
-            return Err(Error::Invalid("L’archive contient des chemins répétés"));
+        if !memory.grow(path.capacity() + size_of::<(String, Vec<u8>)>()) {
+            return Err(MEMORY);
         }
+        files.insert(path, bytes);
     }
     for name in files.keys() {
         if dirs.contains(name)
@@ -112,8 +139,9 @@ pub(super) fn read_upload(filename: &str, data: Vec<u8>) -> Result<Files, Error>
             ));
         }
     }
+    memory.release(data.len());
     if files.contains_key("SKILL.md") {
-        return Ok(files);
+        return Ok(Upload { files, memory });
     }
     let wrapper = files
         .first_key_value()
@@ -130,23 +158,22 @@ pub(super) fn read_upload(filename: &str, data: Vec<u8>) -> Result<Files, Error>
             "Le ZIP doit contenir exactement une compétence avec un SKILL.md à sa racine",
         ));
     }
-    Ok(files
+    let files = files
         .into_iter()
         .map(|(path, bytes)| (path[prefix.len()..].to_string(), bytes))
-        .collect())
+        .collect();
+    Ok(Upload { files, memory })
 }
 
 pub(super) fn make_download(code: &str, package: &Package) -> Result<Vec<u8>, Error> {
-    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new())).set_auto_large_file();
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let mut remaining = MAX_EXPANDED;
     for entry in package.list()? {
-        let bytes = package.read_limit(&entry.path, remaining)?;
-        remaining -= bytes.len() as u64;
+        let mut source = package.open_file(&entry.path)?;
         writer
             .start_file(format!("{code}/{}", entry.path), options)
             .map_err(invalid_zip)?;
-        writer.write_all(&bytes)?;
+        std::io::copy(&mut source, &mut writer)?;
     }
     Ok(writer.finish().map_err(invalid_zip)?.into_inner())
 }
@@ -154,6 +181,7 @@ pub(super) fn make_download(code: &str, package: &Package) -> Result<Vec<u8>, Er
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -186,8 +214,40 @@ mod tests {
     }
 
     #[test]
-    fn archive_rejects_noncanonical_and_conflicting_paths() {
-        for path in ["./extra", "dir//extra", "nested/../extra", "dir\\filename"] {
+    fn identical_copies_and_large_compressible_files_survive_import() {
+        let zip_with_duplicates = |second: &'static [u8]| {
+            let mut bytes = zip(&[
+                ("SKILL.md", b"text"),
+                ("copy-A.dat", b"one"),
+                ("copy-B.dat", second),
+            ]);
+            // The test writer itself requires unique names. Use identical
+            // length names in the local and central records for this fixture.
+            for index in 0..bytes.len() - b"copy-B.dat".len() {
+                if bytes[index..].starts_with(b"copy-B.dat") {
+                    bytes[index + 5] = b'A';
+                }
+            }
+            bytes
+        };
+        let one = read_upload("skill.zip", zip_with_duplicates(b"one")).unwrap();
+        assert_eq!(one["copy-A.dat"], b"one");
+        assert!(read_upload("skill.zip", zip_with_duplicates(b"two")).is_err());
+        let data = vec![b'x'; 2_097_153];
+        let packed = zip(&[
+            ("./SKILL.md", b"content"),
+            ("extra//sample.txt", &data),
+            ("./extra/sample.txt", &data),
+        ]);
+        assert!(packed.len() * 250 < data.len());
+        let files = read_upload("sample.zip", packed).unwrap();
+        assert_eq!(files["extra/sample.txt"], data);
+        assert_eq!(files.len(), 2);
+    }
+
+    #[test]
+    fn archive_rejects_escaping_and_conflicting_paths() {
+        for path in ["/extra", "dir/../extra", "nested/../extra", "dir\\filename"] {
             assert!(
                 read_upload("sample.zip", zip(&[("SKILL.md", b"text"), (path, b"text")])).is_err()
             );
