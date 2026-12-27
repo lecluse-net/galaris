@@ -71,10 +71,10 @@ async fn lock(
                     AND ((t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
                       AND t.message_platform IS NULL AND t.message_group_id IS NULL
                       AND previous.chat IS NOT TRUE AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id))
-                     OR (previous.chat AND t.message_platform='internal' AND t.attempt_count=2
+                     OR (previous.chat AND t.message_platform='internal'
                          AND previous.dispatched AND t.project_task_id IS NULL AND t.requester_user_id=a.user_id
-                         AND ((previous.children IS NOT NULL AND t.status='DISPATCH')
-                           OR (previous.interrupted_tools AND previous.status='ERROR'
+                         AND ((t.attempt_count=2 AND previous.children IS NOT NULL AND t.status='DISPATCH')
+                           OR ((previous.interrupted_tools OR previous.failed_without_tools) AND previous.status='ERROR'
                                AND (t.status='ERROR' OR (t.status='DISPATCH'
                                  AND t.data#>'{native_retry,previous_attempt}'=to_jsonb(previous.id)))))))
                     AND (t.messages IS NULL OR t.messages='[]'::jsonb)
@@ -101,18 +101,28 @@ async fn lock(
                     (p.data->'native_text_only'='true'::jsonb
                      AND p.data#>'{agent_run,native_text_only}'='true'::jsonb) AS text_only,
                     (i.status='interrupted' OR p.status='CANCELLED') AND p.data ? 'native_tools' AS interrupted_tools,
+                    recovery.failed_without_tools,
                     CASE WHEN p.status='WAITING_APPROVAL' THEN p.data->'native_wait' END AS waiting,
                     CASE WHEN p.status='WAITING_CHILDREN' THEN p.data->'native_children' END AS children,
                     CASE WHEN p.status IN ('CANCELLED','WAITING_APPROVAL','WAITING_CHILDREN')
-                           OR (i.status='interrupted' AND p.data ? 'native_tools')
+                           OR (i.status='interrupted' AND p.data ? 'native_tools') OR recovery.failed_without_tools
                            OR i.authority->'manual_driver'='true'::jsonb THEN i.request END AS paused_request,
                     CASE WHEN p.status IN ('CANCELLED','WAITING_APPROVAL','WAITING_CHILDREN')
-                           OR (i.status='interrupted' AND p.data ? 'native_tools')
+                           OR (i.status='interrupted' AND p.data ? 'native_tools') OR recovery.failed_without_tools
                            OR i.authority->'manual_driver'='true'::jsonb THEN p.data#>'{native_text,claim}' END AS paused_claim
                 FROM public.work_attempts p JOIN public.llm_inferences i
                    ON i.id=CASE WHEN pg_input_is_valid(p.data#>>'{native_text,inference_id}','uuid')
                                  THEN (p.data#>>'{native_text,inference_id}')::uuid END
                    AND to_jsonb(i.id)=p.data#>'{native_text,inference_id}'
+                CROSS JOIN LATERAL (
+                    SELECT p.data ? 'native_chat_work_link' AND p.status='ERROR'
+                       AND i.status IN ('failed','interrupted') AND i.requester_user_id=t.requester_user_id
+                       AND NOT p.data ?| ARRAY['agent_checkpoint','native_tools','native_wait','native_mutations',
+                                              'native_children','native_synthesis_children','native_restore_from']
+                       AND NOT EXISTS (SELECT FROM public.llm_calls c WHERE c.work_attempt_id=p.id
+                         AND (c.status='running' OR c.tool_calls<>'[]'::jsonb
+                              OR c.finish_reason IN ('tool_use','pause_turn'))) AS failed_without_tools
+                ) recovery
                 WHERE p.work_id=t.id AND p.attempt_number=t.attempt_count AND p.attempt_number>=2
                     AND NOT p.data ? 'native_pending_effect'
                     AND p.worker_id=$4 AND p.phase='DISPATCH' AND p.finished_at IS NOT NULL
@@ -120,7 +130,7 @@ async fn lock(
                        NOT (p.data ?| ARRAY['native_exec_forced','native_text_only','native_wait'])
                        AND t.dispatch_result @> '{"success":true,"driver_code":"internal","decision":{"route":"EXEC"}}'::jsonb
                        AND (t.dispatch_result#>>'{decision,organization}'='direct' OR
-                            (p.data ? 'native_chat_work_link' AND i.status='interrupted' AND p.status='ERROR'
+                            (p.data ? 'native_chat_work_link' AND p.status='ERROR'
                              AND t.dispatch_result#>>'{decision,organization}'='tracked' AND t.data->>'organization'='tracked'))
                        AND t.dispatch_result#>'{decision,effort}'=to_jsonb(t.effort)
                        AND t.dispatch_result#>'{decision,language}'=t.data->'language'
@@ -164,7 +174,8 @@ async fn lock(
                             AND t.requester_user_id=a.user_id AND t.project_task_id IS NULL
                             AND i.requester_user_id=t.requester_user_id
                             AND NOT (p.data ?| ARRAY['agent_checkpoint','native_wait','native_text_only'])
-                            AND ((p.status='CANCELLED' AND p.data ? 'native_pause_by'
+                            AND (recovery.failed_without_tools
+                              OR (p.status='CANCELLED' AND p.data ? 'native_pause_by'
                                 AND NOT (p.data ?| ARRAY['native_children','native_chat_work_link','native_synthesis_children'])
                                 AND (NOT p.data ? 'native_exec_forced' OR t.dispatch_result->>'driver_code'='claude_embedded'))
                               OR (p.status='ERROR' AND NOT p.data ? 'native_mutations' AND p.data->'native_exec_forced'='true'::jsonb
@@ -235,7 +246,8 @@ impl Candidate {
         let fields = data.as_object_mut().ok_or(LaunchError::Unsupported)?;
         let organization = fields.remove("organization");
         if organization != Some(json!("direct"))
-            && !(self.chat && self.interrupted_tools && organization == Some(json!("tracked")))
+            && !(self.chat && self.previous_status.as_deref() == Some("ERROR")
+                && organization == Some(json!("tracked")))
         {
             return Err(LaunchError::Unsupported);
         }
@@ -557,7 +569,7 @@ async fn reserve(
     if data.get("native_service_skill").is_some() {
         skill_admission::configure(tx, work.agent_id, &mut request, data["language"].as_str().unwrap_or("en")).await?;
     }
-    if work.chat && work.interrupted_tools {
+    if work.chat && work.previous_status.as_deref() == Some("ERROR") {
         if work.data.as_ref().is_some_and(|d| d["organization"] == "tracked") {
             request.system_prompt.push_str(TRACKED_CONTEXT);
         }
@@ -614,6 +626,36 @@ async fn reserve(
             },
         )
         .await?;
+        if work.chat && work.previous_status.as_deref() == Some("ERROR") {
+            let linked = sqlx::query(
+                "UPDATE public.work_attempts a SET data=a.data||jsonb_build_object(
+                     'native_chat_work_link',p.data->'native_chat_work_link',
+                     'native_chat_work_role_id',p.data->'native_chat_work_role_id')
+                 FROM public.work_attempts p WHERE a.id=$1 AND p.id=$2 AND p.work_id=a.work_id
+                   AND a.data->'native_retry_of'=to_jsonb(p.id) AND p.attempt_number=a.attempt_number-1
+                   AND p.data ?& ARRAY['native_chat_work_link','native_chat_work_role_id']",
+            )
+            .bind(run.claim.attempt_id)
+            .bind(previous)
+            .execute(&mut *admission)
+            .await?;
+            if linked.rows_affected() != 1 {
+                return Err(LaunchError::Forbidden);
+            }
+            // The previous error stays in the room. Its acknowledgement
+            // belongs to that attempt, not the new execution.
+            sqlx::query(
+                "UPDATE public.conversation_work_links l SET notification_state='IDLE',
+                     notification_message_id=NULL,notification_work_attempt_count=NULL
+                 FROM public.work_attempts p WHERE p.id=$1 AND p.work_id=l.work_id
+                   AND p.data->'native_chat_work_link'=to_jsonb(l.id)
+                   AND l.notification_state='DELIVERED' AND l.notification_work_attempt_count=p.attempt_number
+                   AND l.notification_lease_token IS NULL AND l.notification_lease_expires_at IS NULL",
+            )
+            .bind(previous)
+            .execute(&mut *admission)
+            .await?;
+        }
         if work.interrupted_tools {
             if encryption.is_none() || work.owner!=requester {
                 return Err(LaunchError::Forbidden)
@@ -626,9 +668,6 @@ async fn reserve(
                        'effects',p.data#>'{native_tools,effects}',
                        'record','restore:v1:'||encode(sha256(convert_to((p.data->'native_tools')::text,'UTF8')),'hex'),
                        'recovery','restore:v1:'||p.id::text))
-                    || CASE WHEN p.data ? 'native_chat_work_link' THEN jsonb_build_object(
-                       'native_chat_work_link',p.data->'native_chat_work_link',
-                       'native_chat_work_role_id',p.data->'native_chat_work_role_id') ELSE '{}'::jsonb END
                 FROM public.work_attempts p WHERE a.id=$1 AND a.lease_token=$2 AND a.work_id=p.work_id
                  AND p.id=$3 AND a.data->'native_retry_of'=to_jsonb(p.id) AND (p.status='ERROR' OR (p.status='CANCELLED' AND p.data ? 'native_pause_by'))
                  AND p.attempt_number=a.attempt_number-1 AND p.finished_at IS NOT NULL

@@ -489,6 +489,9 @@ async fn has_bare_dispatch_proof(
     let contributed=terminal.phase=="DISPATCH" && terminal.attempt_count==3 &&
         crate::app::work::native_text::delegation::synthesis(db,terminal.work_id,terminal.attempt_id,true)
         .await.map_err(storage)?;
+    let retried = terminal.phase == "DISPATCH" && terminal.attempt_count > 2 && !contributed
+        && crate::app::work::inference::valid_chat_retry_in(db, terminal.work_id, terminal.attempt_id)
+            .await.map_err(storage)?;
     sqlx::query_scalar(
         r#"SELECT EXISTS (
            SELECT FROM public.work t
@@ -533,7 +536,8 @@ async fn has_bare_dispatch_proof(
                            "disposition":"completed","metadata":{"stage":"dispatch"}}'::jsonb
                        AND t.execution_result#>'{metadata,dispatch_inference_id}'=frozen.inference_id)))
                  OR
-                 (a.phase='DISPATCH' AND a.attempt_number=dispatch.attempt_number+CASE WHEN $3 THEN 2 ELSE 1 END AND dispatch.status='SUCCESS'
+                 (a.phase='DISPATCH' AND ($4 OR a.attempt_number=dispatch.attempt_number+CASE WHEN $3 THEN 2 ELSE 1 END)
+                  AND dispatch.status='SUCCESS'
                   AND receipts.dispatch->'run_id'=frozen.run_id AND receipts.dispatch->>'status'='completed'
                   AND t.dispatch_result @> '{"success":true,"driver_code":"internal",
                       "decision":{"route":"EXEC","clarification_questions":[]}}'::jsonb
@@ -570,7 +574,7 @@ async fn has_bare_dispatch_proof(
                   AND a.data#>'{native_text,claim,work_id}'=to_jsonb(t.id)
                   AND a.data#>'{native_text,claim,attempt_id}'=to_jsonb(a.id)
                   AND a.data#>'{native_text,claim,agent_id}'=to_jsonb(t.agent_id)
-                  AND ($3 OR (t.effort='standard' AND a.data#>>'{agent_run,executor_profile_effort}'='standard'
+                  AND ($3 OR $4 OR (t.effort='standard' AND a.data#>>'{agent_run,executor_profile_effort}'='standard'
                         AND (a.data#>'{native_text,claim}'=frozen.executor->'executor_claim'
                           -- Older dispatchers bound the driver at handoff.
                           OR (a.data#>>'{native_text,claim,driver}'='claude_embedded'
@@ -599,6 +603,7 @@ async fn has_bare_dispatch_proof(
     .bind(terminal.work_id)
     .bind(terminal.attempt_id)
     .bind(contributed)
+    .bind(retried)
     .fetch_one(&mut **db)
     .await
     .map_err(storage)

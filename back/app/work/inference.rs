@@ -222,6 +222,7 @@ pub(super) fn has_output_correction(request: &InferenceRequest) -> bool {
 
 #[derive(FromRow)]
 struct ActiveAttempt {
+    chat_retry: bool,
     agent_manager: i32,
     messenger_connection_id: Option<i32>,
     has_checkpoint: bool,
@@ -655,6 +656,8 @@ pub(super) async fn authorize_step_in(
     };
     let mut active = sqlx::query_as::<_, ActiveAttempt>(
         r#"SELECT work.agent_id, work.requester_user_id, attempt.lease_token,
+                (attempt.data ?& ARRAY['native_chat_work_link','native_retry_of']
+                 AND NOT attempt.data ?| ARRAY['native_exec_forced','native_synthesis_children']) IS TRUE AS chat_retry,
                 agent.user_id AS agent_manager, work.messenger_connection_id,
                 (COALESCE(work.message_platform='openai' OR work.data ? 'native_openai',false)
                   OR (work.parent_id IS NOT NULL AND EXISTS (SELECT FROM public.work root
@@ -730,21 +733,8 @@ pub(super) async fn authorize_step_in(
                   AND cycle.status='RUNNING' AND cycle.verdict IS NULL AND to_jsonb(cycle.id)=work.data->'goal_cycle_id'))
              OR ($4='execute' AND attempt.phase='DISPATCH' AND attempt.attempt_number=3
                  AND attempt.data ?& ARRAY['native_synthesis_children','native_chat_work_link'])
-             OR ($4='execute' AND attempt.phase='DISPATCH' AND attempt.attempt_number=3
-                 AND work.message_platform='internal' AND work.requester_user_id=agent.user_id
-                 AND work.project_task_id IS NULL AND work.goal_id IS NULL AND work.source_work_id IS NULL
-                 AND attempt.data#>'{agent_run,retry_dispatch}'=work.dispatch_result#>'{decision_inference,inference_id}'
-                 AND EXISTS (SELECT FROM public.work_attempts prior
-                   JOIN public.llm_inferences old_run ON prior.data#>'{native_text,inference_id}'=to_jsonb(old_run.id)
-                   WHERE prior.work_id=work.id AND prior.attempt_number=2 AND prior.worker_id=$5
-                     AND prior.phase='DISPATCH' AND prior.status='ERROR' AND prior.finished_at IS NOT NULL
-                     AND old_run.status='interrupted' AND NOT prior.data ? 'native_pending_effect'
-                     AND prior.data->'native_chat_work_link'=attempt.data->'native_chat_work_link'
-                     AND prior.data->'native_chat_work_role_id'=attempt.data->'native_chat_work_role_id'
-                     AND to_jsonb(prior.id)=attempt.data->'native_retry_of'
-                     AND to_jsonb(prior.id)=attempt.data->'native_restore_from'
-                     AND prior.data#>'{native_text,claim,run_id}'=attempt.data#>'{native_text,claim,run_id}'
-                     AND attempt.data#>'{native_tools,effects}' @> (prior.data#>'{native_tools,effects}')))
+             OR ($4='execute' AND attempt.phase='DISPATCH' AND attempt.data ? 'native_chat_work_link'
+                 AND NOT attempt.data ? 'native_synthesis_children')
              OR (
                $4='execute' AND attempt.phase='DISPATCH' AND work.lease_owner=$5 AND attempt.worker_id=$5
                AND work.parent_id IS NULL AND work.source_work_id IS NULL AND work.goal_id IS NULL
@@ -948,6 +938,11 @@ pub(super) async fn authorize_step_in(
                 return Err(InferenceError::Forbidden);
             }
         }
+    }
+    if active.chat_retry && !valid_chat_retry_in(transaction, claim.work_id, claim.attempt_id)
+        .await.map_err(|_| InferenceError::Storage)?
+    {
+        return Err(InferenceError::Forbidden);
     }
     if active.chat_linked
         && (!valid_chat_work_source_in(transaction, claim.work_id, claim.attempt_id)
@@ -1191,6 +1186,51 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
     }
 }
 
+/// Admission and Chat delivery must agree on the failed attempt being retried.
+/// A tool journal can only continue from its sealed recovery, never a fresh turn.
+pub(crate) async fn valid_chat_retry_in(
+    transaction: &mut Transaction<'_, Postgres>,
+    work_id: Uuid,
+    attempt_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+            SELECT FROM public.work w JOIN public.agents agent ON agent.id=w.agent_id
+            JOIN public.work_attempts a ON a.work_id=w.id AND a.attempt_number=w.attempt_count
+            JOIN public.work_attempts p ON p.work_id=w.id AND p.attempt_number=a.attempt_number-1
+            JOIN public.llm_inferences i ON i.id=CASE WHEN pg_input_is_valid(p.data#>>'{native_text,inference_id}','uuid')
+                THEN (p.data#>>'{native_text,inference_id}')::uuid END
+            WHERE w.id=$1 AND a.id=$2 AND a.worker_id=$3 AND a.phase='DISPATCH'
+              AND w.message_platform='internal' AND w.requester_user_id=agent.user_id
+              AND w.project_task_id IS NULL AND w.goal_id IS NULL AND w.source_work_id IS NULL
+              AND a.data#>'{agent_run,retry_dispatch}'=w.dispatch_result#>'{decision_inference,inference_id}'
+              AND p.worker_id=$3 AND p.phase='DISPATCH' AND p.status='ERROR' AND p.finished_at IS NOT NULL
+              AND p.data->'native_chat_work_link'=a.data->'native_chat_work_link'
+              AND p.data->'native_chat_work_role_id'=a.data->'native_chat_work_role_id'
+              AND p.data#>'{native_text,claim,run_id}'=a.data#>'{native_text,claim,run_id}'
+              AND p.data#>'{native_text,claim,driver}'=a.data#>'{native_text,claim,driver}'
+              AND to_jsonb(p.id)=a.data->'native_retry_of' AND NOT p.data ? 'native_pending_effect'
+              AND i.authority#>'{origin_claim,claim}'=p.data#>'{native_text,claim}'
+              AND i.authority#>'{origin_claim,lease_token}'=to_jsonb(p.lease_token)
+              AND p.data #> ARRAY['agent_inference_receipts',i.id::text]=jsonb_build_object(
+                   'run_id',i.request->'run_id','status',i.status)
+              AND ((i.status='interrupted' AND to_jsonb(p.id)=a.data->'native_restore_from'
+                    AND a.data#>'{native_tools,effects}' @> (p.data#>'{native_tools,effects}'))
+                OR (i.status IN ('failed','interrupted') AND NOT a.data ? 'native_restore_from'
+                    AND NOT p.data ?| ARRAY['agent_checkpoint','native_tools','native_wait','native_mutations',
+                                           'native_children','native_synthesis_children','native_restore_from']
+                    AND NOT EXISTS (SELECT FROM public.llm_calls c WHERE c.work_attempt_id=p.id
+                      AND (c.status='running' OR c.tool_calls<>'[]'::jsonb
+                           OR c.finish_reason IN ('tool_use','pause_turn')))))
+        )"#,
+    )
+    .bind(work_id)
+    .bind(attempt_id)
+    .bind(NATIVE_TEXT_WORKER)
+    .fetch_one(&mut **transaction)
+    .await
+}
+
 /// A bare Chat Work reserves a real CREATE dispatch. Execution or planning
 /// binds to that acknowledged decision under its own attempt and lease.
 async fn valid_chat_dispatch_in(
@@ -1222,7 +1262,10 @@ async fn valid_chat_dispatch_in(
                  AND (($4='dispatch' AND to_jsonb(a.attempt_number)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
                     AND a.phase='CREATE' AND t.dispatch_result IS NULL
                     AND a.data#>'{native_text,inference_id}'=a.data#>'{agent_run,dispatch_inference_id}')
-                   OR (to_jsonb(a.attempt_number-CASE WHEN ($4='planning' AND a.data ? 'native_planner_resume') OR ($4='execute' AND a.data ?| ARRAY['native_synthesis_children','native_restore_from']) THEN 2 ELSE 1 END)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
+                   OR ((($4='execute' AND a.data ? 'native_retry_of' AND NOT a.data ? 'native_synthesis_children')
+                        OR to_jsonb(a.attempt_number-CASE WHEN ($4='planning' AND a.data ? 'native_planner_resume')
+                             OR ($4='execute' AND a.data ? 'native_synthesis_children') THEN 2 ELSE 1 END)
+                           =COALESCE(t.data->'native_dispatch_number','1'::jsonb))
                        AND a.data#>'{agent_run,effort}'=to_jsonb(t.effort)
                        AND (($4='execute' AND a.phase='DISPATCH' AND t.effort IN ('standard','high')
                              AND t.dispatch_result#>'{decision,route}'='"EXEC"'::jsonb
@@ -1236,7 +1279,8 @@ async fn valid_chat_dispatch_in(
                        AND t.dispatch_result#>'{decision,clarification_questions}'='[]'::jsonb
                        AND EXISTS (
                            SELECT FROM public.work_attempts dispatch
-                           WHERE dispatch.work_id=t.id AND dispatch.attempt_number=a.attempt_number-CASE WHEN ($4='planning' AND a.data ? 'native_planner_resume') OR ($4='execute' AND a.data ?| ARRAY['native_synthesis_children','native_restore_from']) THEN 2 ELSE 1 END AND dispatch.worker_id=$3
+                           WHERE dispatch.work_id=t.id AND dispatch.worker_id=$3
+                             AND to_jsonb(dispatch.attempt_number)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
                              AND dispatch.phase='CREATE' AND dispatch.status='SUCCESS'
                              AND dispatch.finished_at IS NOT NULL AND NOT dispatch.retryable
                              AND dispatch.data->'native_chat_work_link'=a.data->'native_chat_work_link'

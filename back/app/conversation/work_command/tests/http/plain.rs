@@ -4,6 +4,7 @@ mod clarification;
 mod codex;
 mod delegation;
 mod executor;
+mod retry;
 
 const LOW_MODEL: &str = "fixture-chat-work-dispatcher";
 const PLANNER_MODEL: &str = "fixture-chat-work-planner";
@@ -43,6 +44,7 @@ enum Phase {
 }
 
 struct DispatcherFixture {
+    retry: bool,
     interrupt: bool,
     held: bool,
     high_quota: bool,
@@ -113,6 +115,7 @@ async fn postgres_chat_http_plain_work_run_blocks_changed_predecessor() {
 }
 
 enum Journey {
+    Retry,
     Codex(codex::Scenario),
     Direct,
     Submit,
@@ -154,6 +157,7 @@ async fn serve_journey(journey: Journey) {
 
 async fn exercise_journey(pool: PgPool, journey: Journey) {
     let fixture = Arc::new(DispatcherFixture {
+        retry: matches!(journey, Journey::Retry),
         interrupt: matches!(journey, Journey::Codex(codex::Scenario::Interrupted)),
         held: matches!(journey, Journey::Held),
         high_quota: matches!(journey, Journey::Codex(codex::Scenario::HighQuota)),
@@ -216,6 +220,10 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     crate::app::llm::embedded_anthropic::fixture::configure(
         &pool, source.model, Some(high), &upstream_url, &encryption,
     ).await;
+    if fixture.retry {
+        sqlx::query("UPDATE llm_profiles SET text_high_llm_id=$2 WHERE id=(SELECT profile_id FROM agents WHERE id=$1)")
+            .bind(source.agent).bind(high).execute(&pool).await.unwrap();
+    }
     let _codex = if let Journey::Codex(scenario) = journey {
         Some(codex::configure(&pool, &source, low, &upstream_url, &encryption, scenario).await)
     } else {
@@ -248,7 +256,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         .merge(crate::app::llm::call_router::routes())
         .merge(crate::app::conversation::rounds::routes())
         .merge(crate::app::work::native_router::routes())
-        .merge(crate::app::llm::embedded_anthropic::routes())
+        .merge(retry::gateway(&fixture))
         .with_state(state);
     let server = tokio::spawn(async move {
         axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
@@ -811,6 +819,9 @@ async fn submit_work(
     let (status, receipt) = send(client, &endpoint, &sender, &request).await;
     assert_eq!(status, StatusCode::CREATED, "{receipt}");
     let input = serde_json::from_value(receipt["id"].clone()).unwrap();
+    if fixture.retry {
+        return retry::exercise(&pool, &source, client, &endpoint, &sender, &fixture, input).await;
+    }
     if let Journey::Codex(scenario) = journey {
         if inspect_chat {
             tokio::time::timeout(Duration::from_secs(20), fixture.started.acquire())
@@ -1527,12 +1538,11 @@ async fn model(
                 assert_eq!(result["created"], true);
                 assert_eq!(result["queued"], true);
             }
-            (
-                Phase::Submit,
-                Some(
-                    json!({"label":"Synthetic shell","objective":format!("<p>{PREPARED_CONTEXT}"),"mode":"exec"}),
-                ),
-            )
+            let mut fields = json!({"label":"Synthetic shell","objective":format!("<p>{PREPARED_CONTEXT}")});
+            if !fixture.retry {
+                fields["mode"] = json!("exec");
+            }
+            (Phase::Submit, Some(fields))
         } else if last_id == "submit_again" {
             let result: Value = serde_json::from_str(prompt).expect(prompt);
             assert_eq!(result["created"], false);
@@ -1586,7 +1596,7 @@ async fn model(
             ("EXEC", "standard")
         } else if prompt.contains(PLAN_DEMAND) || prompt.contains(PLANNED_DEMAND) {
             ("PLAN", "high")
-        } else if prompt.contains(HIGH_DEMAND) {
+        } else if prompt.contains(HIGH_DEMAND) || fixture.retry {
             ("EXEC", "high")
         } else {
             assert!(
@@ -1599,7 +1609,7 @@ async fn model(
         };
         let mut decision =
             json!({"route":route,"effort":effort,"organization":"direct","language":"en"});
-        if prompt.contains(clarification::DETAIL) {
+        if prompt.contains(clarification::DETAIL) || fixture.retry {
             decision["organization"] = json!("tracked");
         }
         if prompt.contains(clarification::DEMAND) && !prompt.contains(clarification::FINAL_ANSWER) {

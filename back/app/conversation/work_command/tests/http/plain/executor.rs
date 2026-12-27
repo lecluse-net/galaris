@@ -48,6 +48,11 @@ pub(super) async fn reply(
             .filter_map(|tool| tool["name"].as_str()?.strip_prefix("mcp__galaris__"))
             .collect::<Vec<_>>();
         delegation::answer(&tools, prompt, result.is_some(), peer)
+    } else if fixture.retry {
+        assert_eq!(model, PLANNER);
+        assert_objective(prompt, false);
+        assert!(request.to_string().contains("Organization: tracked"));
+        (Phase::Execute, None)
     } else if model == PLANNER && structured {
         assert!(prompt.contains(PLANNED_DEMAND), "{prompt}");
         let mut plan = json!({
