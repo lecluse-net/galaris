@@ -6877,7 +6877,9 @@
       },
       {
         "files": [
-          "back/core/dbadmin/driver/postgresql/connection.rs"
+          "back/core/dbadmin/backup/postgres.rs",
+          "back/core/dbadmin/driver/postgresql/connection.rs",
+          "back/core/dbadmin/volume.rs"
         ],
         "source": "core.dbadmin",
         "target": "core.settings"
@@ -6902,10 +6904,24 @@
       },
       {
         "files": [
+          "back/core/health.rs"
+        ],
+        "source": "core.health",
+        "target": "core.settings"
+      },
+      {
+        "files": [
           "back/core/http/body.rs"
         ],
         "source": "core.http",
         "target": "core.buffers"
+      },
+      {
+        "files": [
+          "back/core/http/rate_limit.rs"
+        ],
+        "source": "core.http",
+        "target": "core.settings"
       },
       {
         "files": [
@@ -7033,6 +7049,7 @@
       },
       {
         "files": [
+          "back/core/user/login.rs",
           "back/core/user/session_reads.rs",
           "back/core/user/smtp/kerberos.rs"
         ],
@@ -26839,6 +26856,7 @@
       "BACK_ALLOWED_HOSTS",
       "BROWSER_EXECUTOR_CPUS",
       "BROWSER_EXECUTOR_MEMORY_LIMIT",
+      "BROWSER_RENDER_TIMEOUT_SECONDS",
       "CLAUDE_MAX_PROCESSES",
       "CONVERSATION_WORKER_CONCURRENCY",
       "DBADMIN_COMMAND_TIMEOUT_SECONDS",
@@ -26848,6 +26866,7 @@
       "DB_POOL_RECYCLE",
       "DB_POOL_SIZE",
       "DB_POOL_TIMEOUT",
+      "DB_PROBE_TIMEOUT_SECONDS",
       "DB_STATEMENT_TIMEOUT_MS",
       "DEV_DEBUGPY_PORT",
       "DEV_HOST_USER_ID",
@@ -26889,8 +26908,10 @@
       "BACK_ALLOWED_HOSTS",
       "BROWSER_EXECUTOR_CPUS",
       "BROWSER_EXECUTOR_MEMORY_LIMIT",
+      "BROWSER_RENDER_TIMEOUT_SECONDS",
       "CLAUDE_MAX_PROCESSES",
       "CONVERSATION_WORKER_CONCURRENCY",
+      "DB_PROBE_TIMEOUT_SECONDS",
       "DEV_DEBUGPY_PORT",
       "DEV_HOST_USER_ID",
       "PLUGIN_CATALOG_DIRECTORY",

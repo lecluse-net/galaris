@@ -372,6 +372,7 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_login_payloads_are_rejected_before_credentials_are_checked() {
+        crate::core::tls::install_default();
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://test:test@127.0.0.1/synthetic").unwrap();
         pool.close().await;

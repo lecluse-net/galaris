@@ -11,7 +11,7 @@ tests remain authoritative for behavior.
 
 - 76 declared backend modules;
 - 39 declared frontend modules;
-- 768 backend dependency edges;
+- 770 backend dependency edges;
 - 239 frontend dependency edges;
 - 463 edges between `app`/`bridge` domains;
 - 121 directly bidirectional domain pairs;
@@ -898,10 +898,12 @@ tests remain authoritative for behavior.
 | `core.authorize` | `core.user` | `back/core/authorize/audience.rs`, `back/core/authorize/mod.rs` |
 | `core.dbadmin` | `core.backup_validation` | `back/core/dbadmin/volume/python.rs` |
 | `core.dbadmin` | `core.params` | `back/core/dbadmin/volume.rs` |
-| `core.dbadmin` | `core.settings` | `back/core/dbadmin/driver/postgresql/connection.rs` |
+| `core.dbadmin` | `core.settings` | `back/core/dbadmin/backup/postgres.rs`, `back/core/dbadmin/driver/postgresql/connection.rs`, `back/core/dbadmin/volume.rs` |
 | `core.dbadmin` | `core.store` | `back/core/dbadmin/dataset.rs`, `back/core/dbadmin/mod.rs`, `back/core/dbadmin/table.rs`, `back/core/dbadmin/table/load.rs` |
 | `core.editorial` | `core.decimal_digit` | `back/core/editorial/fragment/attributes.rs`, `back/core/editorial/fragment/normalize.rs` |
+| `core.health` | `core.settings` | `back/core/health.rs` |
 | `core.http` | `core.buffers` | `back/core/http/body.rs` |
+| `core.http` | `core.settings` | `back/core/http/rate_limit.rs` |
 | `core.outbound_https` | `core.tls` | `back/core/outbound_https.rs` |
 | `core.params` | `core.dbadmin` | `back/core/params/mod.rs`, `back/core/params/models.rs` |
 | `core.params` | `core.events` | `back/core/params/routes.rs` |
@@ -918,7 +920,7 @@ tests remain authoritative for behavior.
 | `core.user` | `core.events` | `back/core/user/accounts.rs`, `back/core/user/avatars.rs`, `back/core/user/invitations.rs` |
 | `core.user` | `core.http` | `back/core/user/avatars.rs`, `back/core/user/bearer.rs`, `back/core/user/login.rs`, `back/core/user/mod.rs`, `back/core/user/password.rs`, `back/core/user/tokens.rs` |
 | `core.user` | `core.team` | `back/core/user/accounts.rs` |
-| `core.user` | `core.tls` | `back/core/user/session_reads.rs`, `back/core/user/smtp/kerberos.rs` |
+| `core.user` | `core.tls` | `back/core/user/login.rs`, `back/core/user/session_reads.rs`, `back/core/user/smtp/kerberos.rs` |
 
 ## Inter-module Frontend Dependencies
 
@@ -3129,6 +3131,6 @@ No cyclic component detected.
 ## Configuration
 
 - Declared settings: 26.
-- Variables in `.env.example`: 51.
+- Variables in `.env.example`: 53.
 - Settings without an `.env.example` entry: `CRITICAL`, `DEBUG`, `ERROR`, `GALARIS_MEMORY_ROOT`, `INFO`, `SUCCESS`, `TRACE`, `WARNING`.
-- `.env.example` entries without a direct `Settings` field: `AGENT_MCP_CONVERSATION_MOUNT_CONCURRENCY`, `AGENT_MCP_MOUNT_CONCURRENCY`, `BACK_ALLOWED_HOSTS`, `BROWSER_EXECUTOR_CPUS`, `BROWSER_EXECUTOR_MEMORY_LIMIT`, `CLAUDE_MAX_PROCESSES`, `CONVERSATION_WORKER_CONCURRENCY`, `DEV_DEBUGPY_PORT`, `DEV_HOST_USER_ID`, `PLUGIN_CATALOG_DIRECTORY`, `PLUGIN_CATALOG_REMOTE_PUBLIC_KEY`, `PLUGIN_CATALOG_REMOTE_URL`, `PLUGIN_EXECUTABLE_PUBLISHERS`, `PLUGIN_TRUSTED_PUBLISHERS`, `POSTGRES_MODE`, `PROCESS_PYTHON_RUNNER_TOKEN`, `PROCESS_PYTHON_RUNNER_URL`, `SSH_EXECUTOR_CPUS`, `SSH_EXECUTOR_MEMORY_LIMIT`, `TZ`, `WEBRTC_ICE_URLS`, `WEBRTC_TURN_CPUS`, `WEBRTC_TURN_HOST`, `WEBRTC_TURN_IMAGE`, `WEBRTC_TURN_MAX_PORT`, `WEBRTC_TURN_MEMORY_LIMIT`, `WEBRTC_TURN_MIN_PORT`, `WEBRTC_TURN_MODE`, `WEBRTC_TURN_PORT`, `WEBRTC_TURN_RELAY_IP`, `WEBRTC_TURN_RELAY_IP_RESOLVED`, `WEBRTC_TURN_SHARED_SECRET`, `WEBRTC_TURN_TTL_SECONDS`.
+- `.env.example` entries without a direct `Settings` field: `AGENT_MCP_CONVERSATION_MOUNT_CONCURRENCY`, `AGENT_MCP_MOUNT_CONCURRENCY`, `BACK_ALLOWED_HOSTS`, `BROWSER_EXECUTOR_CPUS`, `BROWSER_EXECUTOR_MEMORY_LIMIT`, `BROWSER_RENDER_TIMEOUT_SECONDS`, `CLAUDE_MAX_PROCESSES`, `CONVERSATION_WORKER_CONCURRENCY`, `DB_PROBE_TIMEOUT_SECONDS`, `DEV_DEBUGPY_PORT`, `DEV_HOST_USER_ID`, `PLUGIN_CATALOG_DIRECTORY`, `PLUGIN_CATALOG_REMOTE_PUBLIC_KEY`, `PLUGIN_CATALOG_REMOTE_URL`, `PLUGIN_EXECUTABLE_PUBLISHERS`, `PLUGIN_TRUSTED_PUBLISHERS`, `POSTGRES_MODE`, `PROCESS_PYTHON_RUNNER_TOKEN`, `PROCESS_PYTHON_RUNNER_URL`, `SSH_EXECUTOR_CPUS`, `SSH_EXECUTOR_MEMORY_LIMIT`, `TZ`, `WEBRTC_ICE_URLS`, `WEBRTC_TURN_CPUS`, `WEBRTC_TURN_HOST`, `WEBRTC_TURN_IMAGE`, `WEBRTC_TURN_MAX_PORT`, `WEBRTC_TURN_MEMORY_LIMIT`, `WEBRTC_TURN_MIN_PORT`, `WEBRTC_TURN_MODE`, `WEBRTC_TURN_PORT`, `WEBRTC_TURN_RELAY_IP`, `WEBRTC_TURN_RELAY_IP_RESOLVED`, `WEBRTC_TURN_SHARED_SECRET`, `WEBRTC_TURN_TTL_SECONDS`.
