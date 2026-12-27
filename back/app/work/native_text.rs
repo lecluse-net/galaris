@@ -314,14 +314,7 @@ pub(super) async fn launch_draft_in(
             let fields=data.as_object_mut().ok_or(LaunchError::InvalidInput)?;
             for k in ["process_run_id","process_node_run_id","native_process_activity"]{fields.remove(k);}
         }
-        Some(ScheduledSource::Calendar(trigger)) => {
-            if data.get("calendar_trigger_id") != Some(&json!(trigger)) {
-                return Err(LaunchError::Conflict);
-            }
-            data.as_object_mut()
-                .ok_or(LaunchError::InvalidInput)?
-                .remove("calendar_trigger_id");
-        }
+        Some(ScheduledSource::Automatic) => {}
         Some(ScheduledSource::Goal { goal, cycle }) => {
             review = crate::app::goal::lock_work_context(tx, goal, draft.agent_id).await?;
             if data.get("native_goal_admission")
@@ -598,7 +591,7 @@ pub(super) async fn launch_draft_in(
 #[derive(Clone, Copy)]
 pub(super) enum ScheduledSource {
     OpenAi(i32),
-    Calendar(Uuid),
+    Automatic,
     Process{run:Uuid,node:Uuid},
     Goal { goal: Uuid, cycle: Uuid },
 }
@@ -1097,10 +1090,9 @@ async fn read_draft(
     manage_all: bool,
     scheduled: Option<ScheduledSource>,
 ) -> Result<WorkDraft, LaunchError> {
-    let (calendar, goal, cycle) = match scheduled {
-        None | Some(ScheduledSource::OpenAi(_)) | Some(ScheduledSource::Process{..}) => (None, None, None),
-        Some(ScheduledSource::Calendar(trigger)) => (Some(trigger), None, None),
-        Some(ScheduledSource::Goal { goal, cycle }) => (None, Some(goal), Some(cycle)),
+    let (goal, cycle) = match scheduled {
+        Some(ScheduledSource::Goal { goal, cycle }) => (Some(goal), Some(cycle)),
+        _ => (None, None),
     };
     sqlx::query_as(
         "SELECT a.agent_driver,t.agent_id, a.user_id AS owner_id, t.requester_user_id AS requester,
@@ -1115,14 +1107,13 @@ async fn read_draft(
                  AND NOT EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=t.id)
                  AND NOT EXISTS (SELECT FROM public.work_amendments m WHERE m.work_id=t.id)
                 ) AS unstarted,
-                ((($5::uuid IS NULL AND $6::uuid IS NULL AND NOT t.ai AND t.goal_id IS NULL)
+                ((($6::uuid IS NULL AND t.ai=$5 AND t.goal_id IS NULL
+                       AND (NOT $5 OR (t.lease_owner=$4 AND t.requester_user_id=$2)))
                   OR ($9 AND t.ai AND t.goal_id IS NULL AND t.lease_owner=$4
                        AND t.requester_agent_id IS NOT NULL AND t.data->'native_process_activity'='true'::jsonb
                        AND t.forced_route='EXEC' AND t.forced_effort='standard' AND NOT t.paused)
                   OR ($8 AND t.ai AND t.goal_id IS NULL AND t.lease_owner=$4
                      AND t.message_platform='openai' AND t.data ? 'native_openai')
-                  OR ($5::uuid IS NOT NULL AND t.ai AND t.goal_id IS NULL
-                        AND t.lease_owner=$4 AND t.data->>'calendar_trigger_id'=$5::text)
                   OR ($6::uuid IS NOT NULL AND t.goal_id=$6 AND t.ai AND t.lease_owner=$4
                         AND t.data->'goal_cycle_id'=to_jsonb($7::uuid)
                         AND t.forced_route IS NULL AND t.forced_effort IS NULL))
@@ -1133,7 +1124,7 @@ async fn read_draft(
                  AND t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
                  AND ($8 OR t.message_platform IS NULL) AND t.message_group_id IS NULL
                  AND (COALESCE(t.forced_route='EXEC' AND t.forced_effort='standard',false)
-                      OR COALESCE(t.lease_owner=$4 AND ($8 OR NOT t.ai) AND
+                      OR COALESCE(t.lease_owner=$4 AND
                          ((t.forced_route IS NULL AND t.forced_effort IN ('standard','high'))
                          OR (t.forced_route='EXEC' AND t.forced_effort IS NULL)),false)
                       OR COALESCE(t.lease_owner=$4 AND t.forced_route='EXEC'
@@ -1153,7 +1144,7 @@ async fn read_draft(
     .bind(actor_id)
     .bind(manage_all)
     .bind(WORKER)
-    .bind(calendar)
+    .bind(matches!(scheduled, Some(ScheduledSource::Automatic)))
     .bind(goal)
     .bind(cycle)
     .bind(matches!(scheduled, Some(ScheduledSource::OpenAi(_))))
@@ -1414,7 +1405,7 @@ async fn persist_claim(
            AND NOT paused AND NOT cancel_requested AND deleted_at IS NULL
            AND ((NOT $4 AND (forced_route='EXEC' OR (forced_route IS NULL AND $3='standard')) AND forced_effort=$3)
                 OR ($4 AND (forced_route IS NULL OR forced_route='EXEC') AND coalesce(forced_effort,'standard')=$3
-                    AND goal_id IS NULL AND (NOT ai OR (message_platform='openai' AND data ? 'native_openai'))
+                    AND goal_id IS NULL
                     AND NOT auto_approve
                     AND jsonb_typeof(data#>'{execution_scope,grants}')='array'))
          RETURNING attempt_count+2",

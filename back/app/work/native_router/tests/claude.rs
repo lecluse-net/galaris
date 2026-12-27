@@ -4,6 +4,7 @@ use crate::app::llm::embedded_anthropic;
 
 use super::*;
 mod calendar;
+mod dispatch;
 mod console;
 mod documents;
 mod lab;
@@ -15,6 +16,7 @@ enum Journey {
     Text,
     Translated,
     Calendar,
+    Dispatched,
     Console,
     Documents,
     Lab,
@@ -103,10 +105,11 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let slot = Arc::new(std::sync::Mutex::new(String::new()));
     let directory = journey == Journey::Text && effort == "high";
-    let translated = journey == Journey::Translated;
+    let translated = matches!(journey, Journey::Translated | Journey::Dispatched);
     let upstream = match journey {
-        Journey::Translated => Router::new()
+        Journey::Translated | Journey::Dispatched => Router::new()
             .route("/v1/responses", post(translated_message))
+            .route("/api/alpha/decisions", post(dispatch::decide))
             .with_state(calls.clone()),
         Journey::Lab => Router::new().route("/v1/messages", post(lab::serve)).with_state((pool.clone(), calls.clone(), slot.clone())),
         Journey::Writes => Router::new().route("/v1/messages", post(writes::serve)).with_state(slot.clone()),
@@ -146,7 +149,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
          VALUES($1,$4,$2,$3,1) RETURNING id",
     )
     .bind(format!("Synthetic Work Claude {fixture}"))
-    .bind(upstream_url)
+    .bind(&upstream_url)
     .bind(encryption.encrypt(SECRET))
     .bind(if translated { "fireworks" } else { "anthropic-api" })
     .fetch_one(&mut *tx)
@@ -172,10 +175,13 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     .bind(format!("claude-work-profile-{fixture}"))
     .bind(llm)
     .bind(effort == "high")
-    .bind(translated.then_some("xhigh"))
+    .bind((journey == Journey::Translated).then_some("xhigh"))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
+    if journey == Journey::Dispatched {
+        dispatch::configure(&mut tx, profile, &upstream_url).await;
+    }
     let title: i32 = sqlx::query_scalar(
         "INSERT INTO public.titles(label,gender) VALUES('Synthetic Work Claude','F') RETURNING id",
     )
@@ -248,8 +254,10 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
         crate::core::user::Actor::authenticate(&state, &axum::http::HeaderMap::new(), &bearer)
             .await
             .unwrap();
+    let reject = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let gateway = match journey {
         Journey::Documents => documents::gateway(slot.clone()),
+        Journey::Dispatched => dispatch::gateway(reject.clone()),
         _ => embedded_anthropic::routes(),
     };
     let server = routes()
@@ -291,6 +299,10 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
             }
             Journey::Writes => Box::pin(writes::journey(&pool,client,base,agent,&bearer,slot,owner,role,&encryption)).await,
             Journey::Calendar => Box::pin(calendar::journey(&pool,client,base,agent,&bearer,slot)).await,
+            Journey::Dispatched => {
+                Box::pin(dispatch::journey(&pool, client, base, agent, &bearer, &encryption, &reject)).await;
+                assert_eq!(calls.load(Ordering::SeqCst), 4);
+            }
             Journey::Console => Box::pin(console::journey(&pool,client,base,agent,&bearer,&encryption,slot)).await,
             Journey::Documents => Box::pin(documents::journey(&pool,client,base,agent,&bearer,slot)).await,
             Journey::Text | Journey::Translated => unreachable!(),

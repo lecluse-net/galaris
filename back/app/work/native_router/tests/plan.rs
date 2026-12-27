@@ -203,7 +203,7 @@ async fn exercise(pool: PgPool, scenario: Scenario) {
     ));
     let inference_worker = tokio::spawn(worker::serve(
         pool.clone(),
-        Some(encryption),
+        Some(encryption.clone()),
         shutdown.clone(),
     ));
     let transport = provider_transport().unwrap();
@@ -270,26 +270,7 @@ async fn exercise(pool: PgPool, scenario: Scenario) {
         let status = response.status();
         let body = response.text().await.unwrap();
         assert_eq!(status, StatusCode::OK, "{body}");
-        tokio::time::timeout(Duration::from_secs(45), async {
-            loop {
-                let response = client
-                    .get(format!("{base}/{id}/full"))
-                    .bearer_auth(&token)
-                    .send()
-                    .await
-                    .unwrap();
-                let status = response.status();
-                let body = response.text().await.unwrap();
-                assert_eq!(status, StatusCode::OK, "{body}");
-                let work: Value = serde_json::from_str(&body).unwrap();
-                if matches!(work["status"].as_str(), Some("SUCCESS" | "ERROR")) {
-                    break (id, work);
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .expect("Work reached its durable terminal result")
+        (id, terminal_work(client, &format!("{base}/{id}"), &token).await)
     };
     let former_limit: Option<Option<String>> =
         sqlx::query_scalar("SELECT value FROM public.params WHERE name='WORK_PLAN_MAX_LEAVES'")
@@ -411,6 +392,13 @@ async fn exercise(pool: PgPool, scenario: Scenario) {
             );
             assert!(calls[3]["tools"].is_null() || calls[3]["tools"] == json!([]));
         }
+        let scheduled = start_agentic_work(
+            &pool, &encryption, agent, "<p>Complete the synthetic plan.</p>", true,
+        ).await;
+        let result = terminal_work(client, &format!("{base}/{scheduled}"), &work_token()).await;
+        assert_eq!(result["status"], "SUCCESS", "{result}");
+        assert_eq!(result["dispatch_result"]["decision"]["route"], "PLAN");
+        assert_eq!(result["execution_result"]["result"], "Synthetic plan final answer");
         for prompt in [
             "<p>Grouped method fixture.</p>",
             "<p>Unavailable method fixture.</p>",

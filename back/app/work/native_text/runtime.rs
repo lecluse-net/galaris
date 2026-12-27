@@ -1434,15 +1434,9 @@ async fn handoff_dispatch(
         let system = request.system_prompt.strip_suffix(&previous_suffix).ok_or(InferenceError::Forbidden)?;
         request.system_prompt = format!("{system}\nWork language: {language}");
     }
-    if projected["decision"]["organization"]=="tracked" {
-        request.system_prompt.push_str(super::TRACKED_CONTEXT);
-    }
-    if let Some(user) = work.requester_user_id
-        && projected.get("related").is_some()
-    {
-        super::context::append_live(tx, work.agent_id, user, work.work_id, &request.prompt,
-            projected.get("related"), &mut request.system_prompt).await.map_err(storage)?;
-    }
+    super::context::append_execution(tx, claim, work.requester_user_id, &mut request,
+        projected["decision"]["organization"] == "tracked", projected.get("related"))
+        .await.map_err(storage)?;
     let chat_link = work.chat_link()?;
     if claim.work_id != work.work_id
         || claim.agent_id != work.agent_id

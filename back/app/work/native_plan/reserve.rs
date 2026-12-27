@@ -159,7 +159,7 @@ async fn reserve_locked(
                AND t.data->'_replacement'->>'action_key'=replacement.action_key)))
            AND ((t.contact_memory_item_id IS NULL) OR a.data ? 'native_chat_work_link') AND t.requester_agent_id IS NULL
            AND ((t.ai AND t.message_platform='openai' AND t.data ? 'native_openai')
-                OR (NOT t.ai AND t.messages IS NULL AND
+                OR (t.messages IS NULL AND
                 ((COALESCE(a.data ?| ARRAY['native_chat_work_link','native_chat_work_role_id'],false))
                 OR (t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
                     AND t.message_platform IS NULL AND t.message_group_id IS NULL

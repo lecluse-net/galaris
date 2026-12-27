@@ -732,16 +732,16 @@ pub(super) async fn authorize_step_in(
                   AND cycle.status='RUNNING' AND cycle.verdict IS NULL AND to_jsonb(cycle.id)=work.data->'goal_cycle_id'))
              OR ($4='execute' AND attempt.phase='DISPATCH' AND attempt.attempt_number=3
                  AND attempt.data ?& ARRAY['native_synthesis_children','native_chat_work_link'])
-             OR ($4='execute' AND attempt.phase='DISPATCH' AND attempt.data ? 'native_chat_work_link'
-                 AND NOT attempt.data ? 'native_synthesis_children')
              OR (
                $4='execute' AND attempt.phase='DISPATCH' AND work.lease_owner=$5 AND attempt.worker_id=$5
                AND work.parent_id IS NULL AND work.source_work_id IS NULL AND work.goal_id IS NULL
-               AND work.plan IS NULL AND NOT work.ai AND NOT work.auto_approve AND work.execution_result IS NULL
+               AND work.plan IS NULL AND NOT work.auto_approve AND work.execution_result IS NULL
                AND work.requester_user_id IS NOT NULL AND work.requester_agent_id IS NULL
-               AND work.message_platform IS NULL AND jsonb_typeof(work.data#>'{execution_scope,grants}')='array'
-               AND attempt.attempt_number=work.attempt_count AND work.data->>'organization'='direct'
-               AND work.dispatch_result @> '{"success":true,"driver_code":"internal","decision":{"route":"EXEC","organization":"direct"}}'::jsonb
+               AND (work.message_platform IS NULL OR attempt.data ? 'native_chat_work_link')
+               AND jsonb_typeof(work.data#>'{execution_scope,grants}')='array'
+               AND attempt.attempt_number=work.attempt_count AND work.data->>'organization' IN ('direct','tracked')
+               AND work.dispatch_result @> '{"success":true,"driver_code":"internal","decision":{"route":"EXEC"}}'::jsonb
+               AND work.dispatch_result#>'{decision,organization}'=work.data->'organization'
                AND work.dispatch_result#>'{decision,effort}'=to_jsonb(work.effort)
                AND attempt.data#>'{agent_run,effort}'=to_jsonb(work.effort)
                AND attempt.data#>'{agent_run,retry_dispatch}'=work.dispatch_result#>'{decision_inference,inference_id}'
@@ -754,11 +754,11 @@ pub(super) async fn authorize_step_in(
                   AND to_jsonb(earlier.id)=attempt.data->'native_retry_of'
                   AND NOT (earlier.data ?| ARRAY['native_wait','native_exec_forced'])
                   AND (((earlier.status='ERROR' OR (earlier.status='CANCELLED' AND earlier.data ? 'native_pause_by'))
-                         AND NOT (earlier.data ?| ARRAY['native_tools','agent_checkpoint','native_mutations']))
-                    OR ((earlier.status='ERROR' OR (earlier.status='CANCELLED' AND earlier.data ? 'native_pause_by'))
-                         AND NOT (earlier.data ?| ARRAY['agent_checkpoint','native_children','native_chat_work_link'])
+                         AND NOT earlier.data ? 'agent_checkpoint'
+                         AND (NOT (earlier.data ?| ARRAY['native_tools','native_mutations'])
+                          OR (NOT earlier.data ? 'native_children'
                          AND work.requester_user_id=agent.user_id AND work.project_task_id IS NULL
-                         AND work.contact_memory_item_id IS NULL
+                         AND (work.contact_memory_item_id IS NULL OR attempt.data ? 'native_chat_work_link')
                          AND attempt.data->'native_restore_from'=to_jsonb(earlier.id)
                          AND attempt.data#>'{native_text,claim,run_id}'=earlier.data#>'{native_text,claim,run_id}'
                          AND ((attempt.data#>'{native_tools,effects}'=earlier.data#>'{native_tools,effects}'
@@ -766,7 +766,7 @@ pub(super) async fn authorize_step_in(
                            OR (earlier.status='CANCELLED' AND earlier.data ? 'native_pause_by'
                                AND earlier.data#>>'{native_text,claim,driver}'='claude_embedded'
                                AND (earlier.data#>'{native_text,claim}')-'attempt_id'=(attempt.data#>'{native_text,claim}')-'attempt_id'
-                               AND attempt.data#>'{native_tools,effects}' @> (earlier.data#>'{native_tools,effects}'))))
+                               AND attempt.data#>'{native_tools,effects}' @> (earlier.data#>'{native_tools,effects}'))))))
                     OR (earlier.status='WAITING_CHILDREN' AND earlier.attempt_number=2
                          AND NOT earlier.data ? 'native_mutations'
                          AND earlier.data ? 'native_tools' AND work.requester_user_id=agent.user_id
@@ -784,7 +784,7 @@ pub(super) async fn authorize_step_in(
                          (attempt.data ? 'native_chat_work_link' AND work.data->'_replacement'->>'state'='confirmed')) AND work.goal_id IS NULL
                     AND ((work.contact_memory_item_id IS NULL) OR attempt.data ? 'native_chat_work_link')
                     AND ((work.ai AND work.message_platform='openai' AND work.data ? 'native_openai')
-                         OR (NOT work.ai AND work.messages IS NULL AND
+                         OR (work.messages IS NULL AND
                          ((work.messenger_connection_id IS NULL AND work.messenger_message_id IS NULL
                           AND work.message_platform IS NULL AND work.message_group_id IS NULL)
                          OR EXISTS (SELECT FROM public.conversation_work_links link WHERE link.work_id=work.id))))
@@ -1405,7 +1405,7 @@ async fn valid_forced_dispatch_in(
               AND ((t.ai AND t.data->'native_process_activity'='true' AND t.requester_agent_id IS NOT NULL
                     AND t.message_platform IS NULL AND t.messenger_message_id IS NULL AND t.messenger_connection_id IS NULL AND NOT $5)
                  OR (t.requester_agent_id IS NULL AND ((t.ai AND t.message_platform='openai' AND t.data ? 'native_openai' AND NOT $5)
-                   OR (NOT t.ai AND ($5 OR (t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
+                   OR (($5 OR (t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
                     AND t.message_platform IS NULL AND t.message_group_id IS NULL
                     AND NOT (a.data ?| ARRAY['native_chat_work_link','native_chat_work_role_id'])))
                    AND (t.messages IS NULL OR t.messages='[]'::jsonb)))))

@@ -134,6 +134,25 @@ impl Hints {
     }
 }
 
+/// Initial execution and retry use the same decision and current permissions.
+pub(super) async fn append_execution(
+    tx: &mut Tx<'_>,
+    claim: &WorkClaim,
+    requester: Option<i32>,
+    request: &mut InferenceRequest,
+    tracked: bool,
+    related: Option<&Value>,
+) -> Result<(), sqlx::Error> {
+    if tracked {
+        request.system_prompt.push_str(TRACKED_CONTEXT);
+    }
+    if let (Some(user), Some(selection)) = (requester, related) {
+        append_live(tx, claim.agent_id, user, claim.work_id, &request.prompt,
+            Some(selection), &mut request.system_prompt).await?;
+    }
+    Ok(())
+}
+
 pub(in crate::app::work) async fn append_live(
     tx: &mut Tx<'_>,
     agent: i32,

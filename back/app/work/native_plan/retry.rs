@@ -102,7 +102,7 @@ pub(in crate::app::work) async fn enqueue(
          JOIN public.work c ON c.parent_id=t.id AND c.data->'plan_step'=t.plan->'cursor'
          JOIN public.work_attempts a ON a.work_id=c.id AND a.attempt_number=c.attempt_count
          WHERE t.id=$1 AND t.deleted_at IS NULL AND (g.user_id=$2 OR $3)
-           AND t.status='ERROR' AND NOT t.paused AND NOT t.ai AND NOT t.cancel_requested
+           AND t.status='ERROR' AND NOT t.paused AND NOT t.cancel_requested
            AND t.parent_id IS NULL AND t.lease_token IS NULL AND t.lease_expires_at IS NULL
            AND t.message_platform IS NULL AND t.requester_user_id=$2
            AND t.plan ? 'failure_work_id' AND t.plan ? 'accounted_child_cost'

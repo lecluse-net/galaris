@@ -65,7 +65,7 @@ async fn lock(
                   previous.claude IS TRUE AS claude,
                   previous.chat IS TRUE AS chat,t.dispatch_result->'related' AS related,
                   COALESCE((t.lease_token IS NULL AND t.lease_expires_at IS NULL AND NOT t.cancel_requested
-                    AND NOT t.ai AND NOT t.auto_approve AND t.goal_id IS NULL AND t.plan IS NULL
+                    AND NOT t.auto_approve AND t.goal_id IS NULL AND t.plan IS NULL
                     AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.requester_agent_id IS NULL
                     AND ((t.contact_memory_item_id IS NULL) OR previous.chat)
                     AND ((t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
@@ -107,15 +107,13 @@ async fn lock(
                     CASE WHEN p.status IN ('CANCELLED','WAITING_APPROVAL','WAITING_CHILDREN')
                            OR (i.status='interrupted' AND p.data ? 'native_tools') OR recovery.failed_without_tools
                            OR i.authority->'manual_driver'='true'::jsonb THEN i.request END AS paused_request,
-                    CASE WHEN p.status IN ('CANCELLED','WAITING_APPROVAL','WAITING_CHILDREN')
-                           OR (i.status='interrupted' AND p.data ? 'native_tools') OR recovery.failed_without_tools
-                           OR i.authority->'manual_driver'='true'::jsonb THEN p.data#>'{native_text,claim}' END AS paused_claim
+                    p.data#>'{native_text,claim}' AS paused_claim
                 FROM public.work_attempts p JOIN public.llm_inferences i
                    ON i.id=CASE WHEN pg_input_is_valid(p.data#>>'{native_text,inference_id}','uuid')
                                  THEN (p.data#>>'{native_text,inference_id}')::uuid END
                    AND to_jsonb(i.id)=p.data#>'{native_text,inference_id}'
                 CROSS JOIN LATERAL (
-                    SELECT p.data ? 'native_chat_work_link' AND p.status='ERROR'
+                    SELECT p.status='ERROR' AND NOT p.data ? 'native_exec_forced'
                        AND i.status IN ('failed','interrupted') AND i.requester_user_id=t.requester_user_id
                        AND NOT p.data ?| ARRAY['agent_checkpoint','native_tools','native_wait','native_mutations',
                                               'native_children','native_synthesis_children','native_restore_from']
@@ -129,9 +127,7 @@ async fn lock(
                     AND (p.data->'native_exec_forced'='true'::jsonb OR (
                        NOT (p.data ?| ARRAY['native_exec_forced','native_text_only','native_wait'])
                        AND t.dispatch_result @> '{"success":true,"driver_code":"internal","decision":{"route":"EXEC"}}'::jsonb
-                       AND (t.dispatch_result#>>'{decision,organization}'='direct' OR
-                            (p.data ? 'native_chat_work_link' AND p.status='ERROR'
-                             AND t.dispatch_result#>>'{decision,organization}'='tracked' AND t.data->>'organization'='tracked'))
+                       AND t.dispatch_result#>'{decision,organization}'=t.data->'organization'
                        AND t.dispatch_result#>'{decision,effort}'=to_jsonb(t.effort)
                        AND t.dispatch_result#>'{decision,language}'=t.data->'language'
                        AND t.dispatch_result#>'{decision_inference,inference_id}' IS NOT NULL
@@ -246,7 +242,7 @@ impl Candidate {
         let fields = data.as_object_mut().ok_or(LaunchError::Unsupported)?;
         let organization = fields.remove("organization");
         if organization != Some(json!("direct"))
-            && !(self.chat && self.previous_status.as_deref() == Some("ERROR")
+            && !(self.dispatched && self.previous_status.as_deref() == Some("ERROR")
                 && organization == Some(json!("tracked")))
         {
             return Err(LaunchError::Unsupported);
@@ -255,6 +251,9 @@ impl Candidate {
         if self.children.is_some() {
             fields.remove("collab_context");
             fields.remove("collab_rounds");
+        }
+        if !self.cost.is_finite() || self.cost < 0.0 {
+            return Err(LaunchError::Unsupported);
         }
         if self.chat {
             // Replay only the frozen prompt admitted under the linked
@@ -265,13 +264,7 @@ impl Candidate {
                 .and_then(|r| r["prompt"].as_str())
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(LaunchError::Forbidden)?;
-            if !self.cost.is_finite() || self.cost < 0.0 {
-                return Err(LaunchError::Unsupported);
-            }
             return Ok((previous, effort, objective.to_owned(), data));
-        }
-        if !self.cost.is_finite() || self.cost < 0.0 {
-            return Err(LaunchError::Unsupported);
         }
         if data.get("native_service_skill").is_some() {
             if self.children.is_some()
@@ -569,14 +562,9 @@ async fn reserve(
     if data.get("native_service_skill").is_some() {
         skill_admission::configure(tx, work.agent_id, &mut request, data["language"].as_str().unwrap_or("en")).await?;
     }
-    if work.chat && work.previous_status.as_deref() == Some("ERROR") {
-        if work.data.as_ref().is_some_and(|d| d["organization"] == "tracked") {
-            request.system_prompt.push_str(TRACKED_CONTEXT);
-        }
-        if let Some(related) = &work.related {
-            context::append_live(tx, work.agent_id, requester, id, &request.prompt,
-                Some(related), &mut request.system_prompt).await?;
-        }
+    if work.dispatched && work.previous_status.as_deref() == Some("ERROR") {
+        context::append_execution(tx, &run.claim, Some(requester), &mut request,
+            work.data.as_ref().is_some_and(|d| d["organization"] == "tracked"), work.related.as_ref()).await?;
     }
     if let Some(frozen) = work.paused_request {
         // A continuation retains its model and request budget. Only the

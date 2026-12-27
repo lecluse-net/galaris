@@ -98,8 +98,8 @@ fn empty_legacy_fields<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(),
     Ok(())
 }
 
-/// Keep client annotations separate from authority, workflow state and receipts.
-/// These fields are set exclusively by their owning transitions.
+/// Passive metadata has no effect on a running Work. Service-owned annotations
+/// are still excluded from client input at creation.
 pub(super) fn is_annotation(key: &str) -> bool {
     !key.starts_with('_')
         && ![
@@ -136,7 +136,6 @@ pub(super) fn is_annotation(key: &str) -> bool {
                 | "language"
                 | "objective_is_standalone"
                 | "objective_blocker"
-                | "calendar_trigger_id"
                 | "awaiting_reply"
                 | "resolves_await"
                 | "connection_id"
@@ -288,7 +287,7 @@ pub(super) async fn create_in(
     if let Some(fields) = body.data {
         data.as_object_mut()
             .expect("work metadata")
-            .extend(fields.into_iter().filter(|(key, _)| is_annotation(key)));
+            .extend(fields.into_iter().filter(|(key, _)| key != "calendar_trigger_id" && is_annotation(key)));
     }
     if body.paused {
         data["pause_reasons"] = json!(["user"]);

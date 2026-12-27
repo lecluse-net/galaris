@@ -30,6 +30,58 @@ mod openai;
 mod plan;
 mod plan_sequence;
 
+/// Run the Work stack directly. Only the provenance changes between fixtures.
+async fn start_agentic_work(
+    pool: &PgPool,
+    key: &Encryption,
+    agent: i32,
+    objective: &str,
+    automatic: bool,
+) -> Uuid {
+    let id = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    let mut data = json!({"language":"en","_original_demand":objective,
+        "execution_scope":native_create::draft_scope(id, objective, 1)});
+    if automatic {
+        data["calendar_trigger_id"] = json!(Uuid::new_v4());
+    }
+    let owner = sqlx::query_scalar(
+        "INSERT INTO work(id,label,objective,objective_media_type,status,ai,cost,effort,
+                          agent_id,requester_user_id,lease_owner,data)
+         SELECT $1,'Synthetic Work',$2,'text/html','CREATE',$3,0,'standard',id,user_id,$4,$5
+         FROM agents WHERE id=$6 RETURNING requester_user_id",
+    )
+    .bind(id)
+    .bind(objective)
+    .bind(automatic)
+    .bind(native_text::WORKER)
+    .bind(data)
+    .bind(agent)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let source = automatic.then_some(native_text::ScheduledSource::Automatic);
+    native_text::launch_draft_in(pool, &mut tx, id, (owner, None), false, source, Some(key))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    id
+}
+
+async fn terminal_work(client: &reqwest::Client, url: &str, bearer: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let full = response(client.get(format!("{url}/full")).bearer_auth(bearer), StatusCode::OK).await;
+            if matches!(full["status"].as_str(), Some("ERROR" | "SUCCESS")) {
+                break full;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Work reached its durable terminal result")
+}
+
 async fn response(request: reqwest::RequestBuilder, expected: StatusCode) -> Value {
     let response = request.send().await.unwrap();
     let status = response.status();

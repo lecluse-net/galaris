@@ -234,7 +234,7 @@ pub(super) async fn hold_target(
           AND w.parent_id IS NULL AND w.goal_id IS NULL AND w.source_work_id IS NULL
           AND w.project_task_id IS NULL AND w.topic_id IS NULL AND w.contact_memory_item_id IS NULL
           AND w.requester_user_id=(SELECT user_id FROM public.agents WHERE id=w.agent_id AND deleted_at IS NULL)
-          AND w.requester_agent_id IS NULL AND NOT w.ai AND NOT w.auto_approve AND w.plan IS NULL
+          AND w.requester_agent_id IS NULL AND NOT w.auto_approve AND w.plan IS NULL
           AND w.messenger_connection_id IS NULL AND w.message_platform IS NULL
           AND w.messenger_message_id IS NULL AND w.message_group_id IS NULL
           AND (w.messages IS NULL OR w.messages='[]')
@@ -286,7 +286,8 @@ pub(super) async fn hold_target(
     let mut eligible=format!("{ACTIVE}
         AND w.parent_id IS NULL AND w.goal_id IS NULL AND w.source_work_id IS NULL
         AND w.requester_user_id IS NOT NULL AND w.requester_agent_id IS NULL
-        AND NOT w.ai AND NOT w.auto_approve AND w.plan IS NULL AND w.messenger_connection_id IS NULL
+        AND NOT w.auto_approve AND w.plan IS NULL AND w.messenger_connection_id IS NULL
+        AND w.message_platform IS NULL
         AND w.messenger_message_id IS NULL AND w.data->>'organization'='direct'
         AND (NOT (a.data ?| ARRAY['native_tools','native_mutations']) OR (
             NOT (a.data ? 'native_text_only') AND (a.data->'native_exec_forced'='true'

@@ -138,6 +138,7 @@ et [le cycle du Work](../../../../_bmad-output/decisions/0336-work-domain.md).
 | R060 | 24/08 | Active | Réserver le champ de réponse finale au texte terminé. Garder les fragments provisoires dans le suivi du flux. |
 | R061 | 23/11 | Adaptée | Conserver l’enregistrement de l’appel et sa comptabilité. Distinguer cet historique de la [rétention des traces détaillées](../../../../back/app/llm/trace_retention/tests.rs). |
 | R062 | 25/09 | Active | L’[agent proposé à l’initialisation](../../../../back/app/agent/defaults/tests.rs) reste modifiable et supprimable. Ne pas le rétablir lors d’une synchronisation ultérieure. |
+| R125 | 27/12 | Active | Tester la pile agentique directement avec des tests dédiés. À demande, droits et état identiques, la provenance du Work peut fournir du contexte au prompt, mais ne doit modifier ni l’exécution ni la reprise. Cette règle évite qu’un même échec soit récupérable selon le seul point d’entrée. |
 
 ## Services
 

@@ -91,7 +91,7 @@ pub(crate) async fn lock_source(
         -- Claude catalogue. Invocation always passes false and stays direct-only.
         AND (w.data->>'organization'='direct' OR ($5 AND w.data->>'organization'='tracked'
             AND a.data#>'{native_tools,effects}' @> '[{\"tool_name\":\"work_update\",\"rejected\":false}]'::jsonb))
-        AND NOT w.ai AND NOT w.auto_approve
+        AND w.parent_id IS NULL AND w.requester_agent_id IS NULL AND w.goal_id IS NULL AND NOT w.auto_approve
         AND w.topic_id IS NULL AND w.contact_memory_item_id IS NULL AND w.agent_id=$4
         AND NOT EXISTS(SELECT FROM public.work c WHERE c.parent_id=w.id OR c.source_work_id=w.id)
         FOR SHARE OF a,w",

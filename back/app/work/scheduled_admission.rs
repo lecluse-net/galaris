@@ -270,7 +270,7 @@ pub(crate) async fn admit_calendar(
         id,
         (owner, None),
         false,
-        Some(ScheduledSource::Calendar(draft.trigger)),
+        Some(ScheduledSource::Automatic),
         Some(key),
     )
     .await?;
