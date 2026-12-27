@@ -1,5 +1,4 @@
-//! One read-only IDLE subscription. Only connect/login uses foreground admission.
-//! The caller separately caps sleeping sockets and renews them before 29 minutes.
+//! One read-only IDLE subscription. The caller renews it before 29 minutes.
 use super::*;
 use std::net::Shutdown;
 use tokio::sync::mpsc;
@@ -21,13 +20,14 @@ pub(in crate::bridge::mail) async fn open(settings: Settings) -> Result<Option<S
     let trust = fixture::trust();
     #[cfg(not(test))]
     let trust = system_client().await?;
+    let operation_timeout = settings.operation_timeout;
     let username = quoted(&settings.username)?;
     let password = quoted(&settings.password)?;
     let security = settings.security;
-    let Some((mut wire, mut budget)) = bounded(settings, trust, move |socket, tls| {
-        let (mut wire, mut budget) = login(socket, tls, security, username, password)?;
+    let Some(mut wire) = bounded(settings, trust, move |socket, tls| {
+        let mut wire = login(socket, tls, security, username, password)?;
         let mut supported = false;
-        command(&mut wire, &mut budget, "I1", "CAPABILITY", |line, _| {
+        command(&mut wire, "I1", "CAPABILITY", |line, _| {
             let upper = line.to_ascii_uppercase();
             if let Some(list) = upper.strip_prefix(b"* CAPABILITY ") {
                 supported |= list.split(u8::is_ascii_whitespace).any(|s| s == b"IDLE");
@@ -38,23 +38,24 @@ pub(in crate::bridge::mail) async fn open(settings: Settings) -> Result<Option<S
             let _ = write_command(&mut wire, "A4", "LOGOUT");
             return Ok(None);
         }
-        command(&mut wire, &mut budget, "I2", "EXAMINE INBOX", |_, _| Ok(()))?;
+        command(&mut wire, "I2", "EXAMINE INBOX", |_, _| Ok(()))?;
         write_command(&mut wire, "I3", "IDLE")?;
         loop {
-            let line = read_line(&mut wire, &mut budget)?;
+            let line = read_line(&mut wire)?;
             if line.starts_with(b"+") { break }
             if !line.starts_with(b"* ") || line.to_ascii_uppercase().starts_with(b"* BYE") {
                 return Err(Failure::Unavailable)
             }
         }
-        Ok(Some((wire, budget)))
+        Ok(Some(wire))
     }).await? else { return Ok(None) };
 
     let stop = wire.get_ref().sock.socket.try_clone()?;
     wire.get_mut().sock.deadline = Instant::now() + Duration::from_secs(26 * 60);
     let (tx, events) = mpsc::channel(1);
-    tokio::task::spawn_blocking(move || {
-        while let Ok(line) = read_line(&mut wire, &mut budget) {
+    // Do not monopolize Tokio's blocking pool with sleeping sockets.
+    std::thread::Builder::new().spawn(move || {
+        while let Ok(line) = read_line(&mut wire) {
             let upper = line.to_ascii_uppercase();
             let Some(fields) = upper.strip_prefix(b"* ") else { break };
             if fields.starts_with(b"BYE") { break }
@@ -66,9 +67,11 @@ pub(in crate::bridge::mail) async fn open(settings: Settings) -> Result<Option<S
                 if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(()) { break }
             }
         }
-        wire.get_mut().sock.deadline = Instant::now() + Duration::from_secs(2);
+        if let Some(deadline) = Instant::now().checked_add(operation_timeout) {
+            wire.get_mut().sock.deadline = deadline;
+        }
         let _ = wire.get_mut().write_all(b"DONE\r\n");
         let _ = wire.get_mut().flush();
-    });
+    })?;
     Ok(Some(Subscription { stop, events }))
 }

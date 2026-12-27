@@ -47,7 +47,6 @@ mod pause;
 
 const TICK: Duration = Duration::from_secs(1);
 const CLOSED_ATTEMPT_SWEEP: Duration = Duration::from_secs(5);
-const MAX_ACTIVE_CLAUDE: usize = 8;
 const DISPATCH_EXPIRED: &str =
     "The native Work dispatch lease expired before execution was reserved.";
 const DISPATCH_CANCELLED: &str =
@@ -82,6 +81,7 @@ struct OwnedWork {
     resumed_execution: bool,
     synthesis: bool,
     waiting_for_tool: Option<Uuid>,
+    waiting_for_process: Option<Uuid>,
     tool_receipts: Option<Value>,
     tool_context: Option<Value>,
     has_mutations: bool,
@@ -250,7 +250,7 @@ pub(crate) async fn serve(
                     }
                     let permit = crate::core::health::rollout::enter();
                     let running = scheduled.values().any(|id| *id == work_id);
-                    let may_start = permit.is_some() && active.len() < MAX_ACTIVE_CLAUDE && !running;
+                    let may_start = permit.is_some() && !running;
                     if candidate.external {
                         if running {
                             continue;
@@ -551,6 +551,9 @@ async fn reconcile(
     if work.renewal_due {
         renew(&mut tx, &work).await?;
     }
+    if let Some(child) = work.waiting_for_process {
+        wake_process(&mut tx, store, &work, &run, child).await?;
+    }
     if let Some(result) =
         execution::record_outcome(store, &mut tx, run.inference_id, work.lease_token).await?
     {
@@ -580,6 +583,69 @@ async fn reconcile(
     Ok(resolution)
 }
 
+
+/// The upstream Work owns the original service receipt. A coordinator
+/// reaching a terminal state permits continuation, never a second launch.
+async fn wake_process(
+    tx: &mut Tx<'_>,
+    store: &InferenceStore,
+    work: &OwnedWork,
+    run: &NativeRun,
+    child: Uuid,
+) -> Result<(), InferenceError> {
+    let waiting = sqlx::query(
+        "SELECT id FROM public.work WHERE id=$1 AND parent_id=$2 AND source_work_id=$2
+           AND agent_id=$3 AND NOT ai AND data#>>'{awaiting_reply,kind}'='process'
+           AND status NOT IN ('SUCCESS','ERROR') AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(child)
+    .bind(work.work_id)
+    .bind(work.agent_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(storage)?;
+    if waiting.is_some() {
+        return Ok(());
+    }
+    let owner = work.requester_user_id.ok_or(InferenceError::Forbidden)?;
+    let values = crate::core::params::lock_stored_values(tx, super::SCHEDULER_PARAMS)
+        .await
+        .map_err(storage)?;
+    let policy = catalog::load_policy(tx, run.claim.driver.code())
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    match super::reserve_slot(
+        tx,
+        work.work_id,
+        work.agent_id,
+        owner,
+        policy.max_parallel_work_items,
+        &values,
+    )
+    .await
+    {
+        Ok(()) => (),
+        Err(LaunchError::Conflict) => return Ok(()),
+        Err(_) => return Err(InferenceError::Storage),
+    }
+    let update = sqlx::query(
+        "UPDATE public.work_attempts SET data=data-'native_process_wait'
+         WHERE id=$1 AND data->'native_process_wait'=to_jsonb($2::uuid)",
+    )
+    .bind(work.attempt_id)
+    .bind(child)
+    .execute(&mut **tx)
+    .await
+    .map_err(storage)?;
+    if update.rows_affected() != 1 {
+        return Err(InferenceError::Forbidden);
+    }
+    store
+        .wake_tool_in(tx, run.inference_id, child, false)
+        .await
+        .map_err(storage)
+}
+
 async fn lock_owned(tx: &mut Tx<'_>, work_id: Uuid) -> Result<Option<OwnedWork>, InferenceError> {
     lock_work_parent_in(tx, work_id).await?;
     sqlx::query_as(
@@ -606,6 +672,7 @@ async fn lock_owned(tx: &mut Tx<'_>, work_id: Uuid) -> Result<Option<OwnedWork>,
                 a.data ? 'native_retry_of' AS resumed_execution,
                 a.data ? 'native_synthesis_children' AS synthesis,
                 (a.data#>>'{native_wait,request_id}')::uuid AS waiting_for_tool,
+                (a.data->>'native_process_wait')::uuid AS waiting_for_process,
                 a.data->'native_tools' AS tool_receipts,
                 a.data->'native_context' AS tool_context,
                 EXISTS (SELECT FROM public.work_attempts m WHERE m.work_id=a.work_id AND m.data ? 'native_mutations'
@@ -2362,7 +2429,10 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Eight sends are in progress. Both admitted reservations behind
         // them reach their renewal deadline before any slot becomes free.
-        let ids = (0..MAX_ACTIVE_CLAUDE + 2).map(|_| Uuid::new_v4()).collect::<Vec<_>>();
+        const IN_FLIGHT: usize = 8;
+        let mut ids = (0..IN_FLIGHT + 2)
+            .map(|_| Uuid::new_v4())
+            .collect::<Vec<_>>();
         sqlx::query(
             "WITH jobs AS (
                INSERT INTO public.work
@@ -2383,7 +2453,7 @@ mod tests {
         .bind(agent)
         .bind(user)
         .bind(NATIVE_OWNER)
-        .bind(&ids[..MAX_ACTIVE_CLAUDE])
+        .bind(&ids[..IN_FLIGHT])
         .execute(pool)
         .await?;
         let pending = active::owned_work_items(pool).await?.into_iter()
@@ -2420,6 +2490,35 @@ mod tests {
         sqlx::query("UPDATE public.work_attempts SET data=data||jsonb_build_object('external_sent',true)
                      WHERE work_id=$1").bind(pending[1].id).execute(pool).await?;
         assert_eq!(active::renew_pending(pool, &pending).await?, 0);
+
+        // Process waits release their execution slot while retaining the
+        // parent lease. Live parents must never hide an expired transport.
+        let parked: Vec<Uuid> = sqlx::query_scalar(
+            "WITH parents AS (
+               INSERT INTO public.work
+                   (id,label,status,ai,cost,agent_id,requester_user_id,attempt_count,
+                    lease_owner,lease_token,lease_expires_at)
+               SELECT gen_random_uuid(),'Synthetic process wait','EXEC',false,0,$1,$2,1,
+                      $3,gen_random_uuid(),clock_timestamp()+interval '10 minutes'
+               FROM generate_series(1,101) RETURNING id,lease_token
+             )
+             INSERT INTO public.work_attempts
+                 (id,work_id,attempt_number,phase,status,worker_id,lease_token,data)
+             SELECT gen_random_uuid(),id,1,'EXEC','CLAIMED',$3,lease_token,
+                    jsonb_build_object('native_text',jsonb_build_object('inference_id',gen_random_uuid()),
+                                       'native_process_wait',gen_random_uuid())
+             FROM parents RETURNING work_id",
+        )
+        .bind(agent)
+        .bind(user)
+        .bind(NATIVE_OWNER)
+        .fetch_all(pool)
+        .await?;
+        let snapshot = active::owned_work_items(pool).await?;
+        assert_eq!(snapshot.iter().filter(|row| parked.contains(&row.id)).count(), 101);
+        assert!(snapshot.iter().any(|row| row.id == pending[0].id
+            && row.lease == pending[0].lease && row.expired && row.retired && row.urgent));
+        ids.extend(parked);
         sqlx::query("DELETE FROM public.work_attempts WHERE work_id=ANY($1)")
             .bind(&ids).execute(pool).await?;
         sqlx::query("DELETE FROM public.work WHERE id=ANY($1)").bind(&ids).execute(pool).await?;

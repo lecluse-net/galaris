@@ -226,6 +226,9 @@ async fn reconcile_one(
             reconcile_synthesis(&mut tx, store, &root, stage).await?;
         }
     } else if root.status == "PLAN" {
+        if super::super::process_origin::plan_waiting(&mut tx, root.id).await? {
+            return Ok(false);
+        }
         reconcile_parked(&mut tx, store, &root, &original, evidence, encryption).await?;
     } else {
         close_cancelled_suffix(&mut tx, &root, &original, evidence).await?;
@@ -580,8 +583,9 @@ async fn close_held_leaf(
         "SELECT objective FROM public.work t WHERE t.id=$1 AND t.parent_id=$2
            AND t.requester_user_id=$3 AND t.agent_id=$4 AND t.lease_owner=$5
            AND t.data->'plan_step'=$6 AND t.data->'execution_scope'=$7 AND t.data->'language'=$8
-           AND t.data @> '{\"plan_depth\":1,\"artifact_policy\":\"none\",
-                         \"delivery_policy\":\"forbidden\",\"pause_reasons\":[\"plan\"]}'::jsonb
+           AND t.data @> '{\"plan_depth\":1,\"pause_reasons\":[\"plan\"]}'::jsonb
+            AND ($9::text IS NULL OR (t.data->'artifact_policy'=$13 AND t.data->'delivery_policy'=$14
+                AND coalesce(t.data->'target_refs','[]'::jsonb)=$15))
            AND t.data->>'_original_demand'=t.objective AND t.effort IN ('standard','high') AND t.data->>'organization' IN ('direct','tracked')
            AND ($9::text IS NULL OR (t.label=$9 AND t.objective=$10 AND t.data->'organization'=$11 AND t.effort=$12))
            AND t.status='DISPATCH' AND t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
@@ -614,6 +618,9 @@ async fn close_held_leaf(
     .bind(expected.map(|step| step.objective.as_str()))
     .bind(expected.map(|step|json!(step.organization)))
     .bind(expected.map(|step|crate::app::work::native_text::effort_code(step.effort)))
+    .bind(expected.map(|step|json!(step.artifact_policy)))
+    .bind(expected.map(|step|json!(step.delivery_policy)))
+    .bind(expected.map(|step|json!(step.target_refs)))
     .fetch_optional(&mut **tx)
     .await?;
     let Some(objective) = objective else {
@@ -827,7 +834,7 @@ async fn fail_active(
     .bind(WORKER)
     .bind(root.revision)
     .bind(total)
-    .bind(reason.chars().take(4000).collect::<String>())
+    .bind(reason)
     .bind(output)
     .bind(attempt.number)
     .execute(&mut **tx)
@@ -849,7 +856,7 @@ async fn fail_active(
     .bind(WORKER)
     .bind(status)
     .bind(attempt_cost)
-    .bind(reason.chars().take(4000).collect::<String>())
+    .bind(reason)
     .execute(&mut **tx)
     .await?;
     if closed.rows_affected() != 1 {

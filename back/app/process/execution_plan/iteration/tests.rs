@@ -152,7 +152,7 @@ fn foreach_skips_empty_lists_and_checks_every_item_before_the_first_activity() {
 }
 
 #[test]
-fn nested_human_roles_require_their_verified_origin_and_agent_roles_cannot_switch_launchers() {
+fn nested_roles_keep_their_verified_origin_and_resolve_the_assigned_executor() {
     let mut args = inline("for", json!({"items":"input.lines"}));
     args["graph"]["actors"] = json!([{"id":"writer","name":"Writer","kind":"agent","agent_id":7}]);
     for role in ["_conversation_participant", "_agent_manager"] {
@@ -181,5 +181,13 @@ fn nested_human_roles_require_their_verified_origin_and_agent_roles_cannot_switc
             .unwrap()
             .has_agent_tasks()
     );
-    assert!(Plan::for_requester(&graph, 8, 42).is_none());
+    // An authenticated launch can resolve a distinct executor. Both
+    // managers' rights are checked by check_requester before admission.
+    assert_eq!(
+        Plan::for_requester(&graph, 8, 42)
+            .unwrap()
+            .executor("inc", 8),
+        7
+    );
+    assert!(Plan::launcher_tasks(&graph, 8).is_none());
 }

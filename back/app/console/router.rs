@@ -183,17 +183,7 @@ async fn software(
             if active.is_some() {
                 editor = Some(true);
             }
-            // Opening the connections page can trigger a probe per row.
-            // Bound the queue and the network phase under the same deadline.
-            static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-            let probe = async {
-                let _permit = PROBES.acquire().await.map_err(|_| sftp::ReadError::Busy)?;
-                transport::helper_version(credentials, active).await
-            };
-            let result = tokio::time::timeout(std::time::Duration::from_secs(12), probe)
-                .await
-                .unwrap_or(Err(sftp::ReadError::Timeout));
-            helper_status(host, result)
+            helper_status(host, transport::helper_version(credentials, active).await)
         }
         Err(_) => "unknown",
     };

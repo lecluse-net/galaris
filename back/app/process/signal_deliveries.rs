@@ -31,8 +31,8 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
         tokio::select! {
             biased;
             _=shutdown.cancelled()=>return,
-            result=tokio::time::timeout(Duration::from_secs(60),batch(&pool))=>{
-                if !matches!(result,Ok(Ok(()))){timer.retry(); tracing::warn!("Process signal delivery failed");}
+            result=batch(&pool)=>{
+                if result.is_err(){timer.retry(); tracing::warn!("Process signal delivery failed");}
             }
         }
     }
@@ -114,16 +114,13 @@ impl Delivery {
         let reference = &self.reference;
         if reference.as_object()?.len() != 2
             || !run_events::identifier(reference["id"].as_str()?, true)
-            || !(1..=2048).contains(&reference["namespace"].as_str()?.chars().count())
+            || reference["namespace"].as_str()?.is_empty()
         {
             return None;
         }
         let mut event = json!({"event_id":self.id,"signal_ref":reference});
         if let Some(payload) = self.payload.as_ref().filter(|v| !v.is_null()) {
-            let mut spaces = 0;
-            let mut remaining = 20_000;
-            if !call_profile::envelope(payload, 0, &mut remaining, &mut spaces)
-                || payload.to_string().len() + spaces > 2_000_000
+            if !call_profile::envelope(payload)
             {
                 return None;
             }

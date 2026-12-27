@@ -54,7 +54,7 @@ impl Entry {
     async fn current(&self, db: &mut PgConnection) -> Result<Option<Item>, sqlx::Error> {
         let Some(id) = self.node else { return Ok(None) };
         let current = sqlx::query_as::<_, Item>(
-            "SELECT id,title,metadata,content_hash,keywords,file_media_type,file_size_bytes FROM public.memory_items
+            "SELECT id,revision,title,metadata,content_hash,keywords,file_media_type,file_size_bytes FROM public.memory_items
              WHERE id=$1 AND owner_agent_id=$2 AND deleted_at IS NULL AND provider_code='native'
                AND managed_source_kind='file_catalogue' AND node_kind IN ('file','directory')
                AND (managed_source_ref=$3 OR (file_sha256=$4 AND node_kind='file'))
@@ -73,6 +73,7 @@ impl Entry {
 #[derive(sqlx::FromRow)]
 struct Item {
     id: Uuid,
+    revision: i32,
     title: String,
     metadata: Value,
     content_hash: String,
@@ -117,6 +118,53 @@ pub(crate) async fn project(
         write(db, &entry, title, current).await?
     };
     locations::associate(db, &entry, id, &entry.uri).await
+}
+
+/// Manual enrichment may replace an earlier generated description, but not
+/// a concurrent edit or content explicitly authored by the user.
+pub(crate) async fn describe(
+    db: &mut PgConnection,
+    entry_id: Uuid,
+    item: Uuid,
+    agent: i32,
+    revision: i32,
+    shared_hash: Option<&str>,
+    text: &str,
+) -> Result<bool, sqlx::Error> {
+    let mut entry = Entry::load(db, entry_id).await?;
+    if entry.node != Some(item) || entry.agent != agent || entry.descriptor["is_collection"] == true
+    {
+        return Ok(false);
+    }
+    let Some(mut current) = entry.current(db).await? else {
+        return Ok(false);
+    };
+    if current.revision != revision || text.trim().is_empty() || !safe_text(text) {
+        return Ok(false);
+    }
+    if let Some(sha) = shared_hash {
+        let metadata = current.metadata.as_object_mut().ok_or_else(invalid)?;
+        metadata.insert("file_summary_sha256".into(), json!(sha));
+        metadata.insert("file_summary".into(), json!(text));
+    }
+    sqlx::query(
+        "UPDATE public.file_catalog_entries e
+         SET enrichment_text=$2,enrichment_version=source_version
+         WHERE e.id=$1 OR (e.agent_id=$3 AND e.file_sha256=$4 AND EXISTS(
+           SELECT FROM public.memory_urls u WHERE u.id=e.memory_url_id AND u.memory_node_id=$5))",
+    )
+    .bind(entry.id)
+    .bind(text)
+    .bind(agent)
+    .bind(shared_hash)
+    .bind(item)
+    .execute(&mut *db)
+    .await?;
+    entry.enrichment_text = text.to_owned();
+    let title = current.title.clone();
+    let id = write(db, &entry, &title, Some(current)).await?;
+    locations::associate(db, &entry, id, &entry.uri).await?;
+    Ok(true)
 }
 
 async fn write(

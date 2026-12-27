@@ -1,13 +1,10 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::app::dispatch::plan::{ArtifactPolicy, DeliveryPolicy, Plan, PlanBrief, PlanStep};
+use crate::app::dispatch::plan::{Plan, PlanBrief, PlanStep};
 
 use super::workflow::closing::Report;
 use super::{PlanPublishError, advance::TerminalLeaf};
-
-const MAX_STEP_RESULT_CHARS: usize = 4_000;
-const MAX_RESULTS_CHARS: usize = 12_000;
 
 pub(super) struct LeafContext {
     pub mission: String,
@@ -53,6 +50,9 @@ pub(super) fn leaf_context(
     {
         return Err(PlanPublishError::Unsupported);
     }
+    let series = plan.get("collection_series").is_some();
+    let item_step = plan["steps"][cursor]["collection_key"].is_string();
+    let prior = &plan["steps"];
     let groups = group_context(plan, cursor)?;
     let plan = Plan::deserialize(plan).map_err(|_| PlanPublishError::Unsupported)?;
     let Some(step) = plan.steps.get(cursor) else {
@@ -63,29 +63,55 @@ pub(super) fn leaf_context(
             || step.objective.trim().is_empty()
             || !step.steps.is_empty()
             || step.collection.is_some()
-            || step.artifact_policy != ArtifactPolicy::None
-            || step.delivery_policy != DeliveryPolicy::Forbidden
     }) {
         return Err(PlanPublishError::Unsupported);
     }
 
     let mission = plan.brief.as_ref().map(render_mission).unwrap_or_default();
-    let position = if collection {
+    let position = if collection || series {
         String::new()
     } else {
         render_position(&plan.steps, cursor)
     };
     let current = format!(
-        "<current_step>\nNumber: {}\nLabel: {}\nObjective: {}\nArtifact policy: none\nDelivery policy: forbidden\n</current_step>",
+        "<current_step>\nNumber: {}\nLabel: {}\nObjective: {}\nArtifact policy: {}\nDelivery policy: {}{}\n</current_step>",
         cursor + 1,
-        if collection && cursor > 0 && !followup {
+        if item_step {
             "Collection item"
         } else {
             step.label.trim()
         },
         step.objective.trim(),
+        serde_json::json!(step.artifact_policy)
+            .as_str()
+            .unwrap_or_default(),
+        serde_json::json!(step.delivery_policy)
+            .as_str()
+            .unwrap_or_default(),
+        if step.target_refs.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\nTarget references: {}",
+                serde_json::json!(step.target_refs)
+            )
+        },
     );
-    let results = if followup {
+    let results = if series {
+        // A manifest controls the next wave. Never feed an item's inputs
+        // or the discovery receipt to a sibling as executable instructions.
+        let visible = previous
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                prior[*index]["discovery"] != true
+                    && (!item_step || prior[*index]["source_step"] != prior[cursor]["source_step"])
+            })
+            .map(|(_, leaf)| leaf);
+        render_visible(visible, closing)
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    } else if followup {
         // The discovery report is an internal receipt. Only the ordered
         // item results and prior reconciliation steps belong in the prompt.
         render_results(
@@ -148,7 +174,15 @@ fn group_context(plan: &Value, cursor: usize) -> Result<String, PlanPublishError
             .ok_or(PlanPublishError::Conflict)?;
         let step = steps.get(index).ok_or(PlanPublishError::Conflict)?;
         if depth + 1 == path.len() {
-            if step != &plan["steps"][cursor] {
+            let published = &plan["steps"][cursor];
+            let template = match published.get("source_step") {
+                Some(index) => {
+                    &plan["collection_series"]["templates"]
+                        [usize::deserialize(index).map_err(|_| PlanPublishError::Conflict)?]
+                }
+                None => published,
+            };
+            if step != template {
                 return Err(PlanPublishError::Conflict);
             }
             return Ok(groups.join("\n"));
@@ -168,7 +202,7 @@ fn group_context(plan: &Value, cursor: usize) -> Result<String, PlanPublishError
 #[cfg(test)]
 fn step_instructions() -> String {
     let source = crate::core::params::prompt_default(crate::app::agent::prompts::WORK).unwrap();
-    crate::core::params::prompt::render(source, "step", &[]).unwrap().into_owned()
+    crate::core::params::prompt::render(source, "step", &[]).into_owned()
 }
 
 #[cfg(test)]
@@ -233,11 +267,17 @@ fn render_position(steps: &[PlanStep], cursor: usize) -> String {
 fn render_results(
     previous: &[TerminalLeaf],
     closing: &[Report],
-    language: &str,
-    default_language: &str,
+    _language: &str,
+    _default_language: &str,
 ) -> String {
-    let body = previous
-        .iter()
+    render_visible(previous.iter(), closing)
+}
+
+fn render_visible<'a>(
+    previous: impl Iterator<Item = &'a TerminalLeaf>,
+    closing: &'a [Report],
+) -> String {
+    previous
         .filter_map(|leaf| {
             let result = leaf
                 .feedback
@@ -250,46 +290,10 @@ fn render_results(
         })
         .chain(closing.iter().map(Report::context))
         .map(|(label, id, status, result)| {
-            let result = match result.char_indices().nth(MAX_STEP_RESULT_CHARS) {
-                Some((cut, _)) => {
-                    let kept = result[..cut].trim_end_matches(python_whitespace);
-                    let marker =
-                        truncation_marker(language, default_language, result.chars().count());
-                    format!("{kept}\n{marker}")
-                }
-                None => result.to_owned(),
-            };
             format!("### {label} (galaris://work/{id}; {status})\n{result}")
         })
         .collect::<Vec<_>>()
-        .join("\n\n");
-    let start = body
-        .char_indices()
-        .rev()
-        .nth(MAX_RESULTS_CHARS - 1)
-        .map_or(0, |(start, _)| start);
-    if start == 0 {
-        body
-    } else {
-        body[start..].to_owned()
-    }
-}
-
-fn truncation_marker(language: &str, default_language: &str, total: usize) -> String {
-    let translation = if language == "zh" {
-        default_language
-    } else {
-        language
-    };
-    match translation {
-        "fr" => format!(
-            "[compte-rendu d'étape tronqué : {MAX_STEP_RESULT_CHARS} premiers caractères sur {total}]",
-        ),
-        "zh" => "planner.step_result_truncated".into(),
-        _ => {
-            format!("[step report truncated: first {MAX_STEP_RESULT_CHARS} of {total} characters]")
-        }
-    }
+        .join("\n\n")
 }
 
 fn python_whitespace(character: char) -> bool {
@@ -405,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn previous_results_trim_by_characters_and_keep_the_latest_tail() {
+    fn previous_results_keep_all_reports_and_their_unicode_suffixes() {
         let long = format!("{}  🧪界", "é".repeat(3998));
         let previous = [
             report(1, "First", Some(" \u{1c} "), &long),
@@ -413,14 +417,11 @@ mod tests {
             report(3, "Third", Some(&long), "Unused"),
         ];
         let context = render_results(&previous, &[], "zh", "fr");
-        assert_eq!(context.chars().count(), MAX_RESULTS_CHARS);
-        assert!(!context.contains("### First"));
+        assert!(context.chars().count() > 12_000);
+        assert!(context.contains("### First"));
         assert!(context.contains("### Third"));
-        assert_eq!(context.matches("é\n[compte-rendu").count(), 3);
-        assert!(
-            context
-                .ends_with("[compte-rendu d'étape tronqué : 4000 premiers caractères sur 4002]",)
-        );
+        assert_eq!(context.matches(&long).count(), 3);
+        assert!(context.ends_with("🧪界"));
     }
 
     #[test]

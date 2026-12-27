@@ -337,3 +337,50 @@ pub(crate) async fn mark_approval_batch(
         .await
         .map_err(|_| InferenceError::Storage)
 }
+
+/// A successful process_start is already a committed service effect. Park
+/// only on the exact coordinator created for it, never on a URI supplied
+/// by the model or an unrelated Work's pending request.
+pub(crate) async fn process_wait(
+    tx: &mut Tx<'_>,
+    claim: &WorkClaim,
+    receipt: &ToolReceipt,
+) -> Result<Option<Uuid>, InferenceError> {
+    if receipt.rejected
+        || receipt.call.tool_name != "process_start"
+        || receipt.call.arguments.get("wait_for_completion") != Some(&Value::Bool(true))
+    {
+        return Ok(None);
+    }
+    let content = match receipt.content.as_str() {
+        Some(text) => serde_json::from_str(text).map_err(|_| InferenceError::Storage)?,
+        None => receipt.content.clone(),
+    };
+    let run: Uuid =
+        serde_json::from_value(content["run_id"].clone()).map_err(|_| InferenceError::Storage)?;
+    let child: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM public.work WHERE parent_id=$1 AND source_work_id=$1
+           AND agent_id=$2 AND NOT ai AND data#>>'{awaiting_reply,kind}'='process'
+           AND data#>'{awaiting_reply,run_id}'=to_jsonb($3::uuid)
+           AND deleted_at IS NULL AND status NOT IN ('SUCCESS','ERROR') FOR SHARE",
+    )
+    .bind(claim.work_id)
+    .bind(claim.agent_id)
+    .bind(run)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    if let Some(id) = child {
+        let written = sqlx::query(
+            "UPDATE public.work_attempts SET data=data||jsonb_build_object('native_process_wait',$3::uuid)
+             WHERE id=$1 AND work_id=$2 AND status='CLAIMED' AND finished_at IS NULL
+               AND data#>'{native_tools,effects,-1,operation_id}'=to_jsonb($4::uuid)
+               AND NOT data ?| ARRAY['native_wait','native_process_wait']",
+        ).bind(claim.attempt_id).bind(claim.work_id).bind(id).bind(receipt.call.operation_id)
+            .execute(&mut **tx).await.map_err(|_| InferenceError::Storage)?;
+        if written.rows_affected() != 1 {
+            return Err(InferenceError::Forbidden);
+        }
+    }
+    Ok(child)
+}

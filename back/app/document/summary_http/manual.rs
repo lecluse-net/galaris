@@ -15,7 +15,7 @@ use crate::core::{
 use super::*;
 use crate::app::document::data_lifecycle::{
     native_edit::{Payload, normalize_keywords},
-    refresh_pending, request_limit, summary_min_chars,
+    refresh_pending, summary_min_chars,
 };
 
 #[derive(Deserialize)]
@@ -93,10 +93,9 @@ pub(super) async fn edit(
 ) -> Result<Json<Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
     let Query(query) = query.map_err(|_| invalid("Invalid agent identity"))?;
-    let limit = request_limit(&state.pool).await?;
-    let bytes = to_bytes(request.into_body(), limit)
+    let bytes = to_bytes(request.into_body(), usize::MAX)
         .await
-        .map_err(|_| invalid("Document summary request exceeds its byte limit"))?;
+        .map_err(|_| invalid("Unable to read the document summary request"))?;
     let raw: Value =
         serde_json::from_slice(&bytes).map_err(|_| invalid("Invalid document summary edit"))?;
     drop(bytes);

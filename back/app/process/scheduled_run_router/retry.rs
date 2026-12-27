@@ -47,7 +47,7 @@ fn activity_names(graph: &Value) -> HashMap<String, String> {
 }
 
 pub(in crate::app::process) fn linear_path(graph: &Value) -> Option<Vec<&Value>> {
-    if graph["schema_version"] != "galaris.bpmn/v2" || !graph["io_specification"].is_null() {
+    if graph["schema_version"] != "galaris.bpmn/v2" {
         return None;
     }
     let mut nodes = HashMap::new();
@@ -55,7 +55,11 @@ pub(in crate::app::process) fn linear_path(graph: &Value) -> Option<Vec<&Value>>
     for node in graph["nodes"].as_array()? {
         let kind = node["kind"].as_str()?;
         let key = node["id"].as_str()?;
-        if !(activity(kind) || matches!(kind, "start" | "end" | "event_none"))
+        if !(activity(kind)
+            || matches!(
+                kind,
+                "start" | "end" | "event_none" | "timer" | "event_wait"
+            ))
             || kind == "send_task"
             || node["instantiate"] == true
             || [
@@ -161,6 +165,7 @@ fn compatible(old: &Value, path: &[&Value], index: usize, current: &Value) -> bo
     let variables = |graph: &Value| graph["variables"].as_array().cloned().unwrap_or_default();
     replacement.len() > index
         && variables(old) == variables(current)
+        && old["io_specification"] == current["io_specification"]
         && replacement[index]["id"] == path[index]["id"]
         && replacement[index]["kind"] == path[index]["kind"]
         && path[..index]
@@ -174,7 +179,7 @@ pub(in crate::app::process) async fn checkpoint(
     run: Uuid,
     graph: &Value,
 ) -> Result<Value, sqlx::Error> {
-    let Some(path) = linear_path(graph).filter(|path| path.len() <= 500) else {
+    let Some(path) = linear_path(graph) else {
         return Ok(Value::Null);
     };
     let rows: Vec<Occurrence> = sqlx::query_as(
@@ -200,11 +205,13 @@ pub(in crate::app::process) async fn checkpoint(
          FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
          WHERE r.id=$1 AND r.engine_code='galaris' AND r.status='error' AND r.deleted_at IS NULL
            AND r.parent_run_id IS NULL AND r.work_id IS NULL AND r.error_code IS DISTINCT FROM 'effect_outcome_unknown'
+           AND r.error_code IS DISTINCT FROM 'remote_python_stop_unconfirmed'
+           AND r.engine_metadata#>'{native,python,uncertain}' IS DISTINCT FROM 'true'::jsonb
            AND d.deleted_at IS NULL AND NOT d.archived AND d.bpmn_xml IS NOT NULL
            AND d.code=r.launch_snapshot->>'workflow_id'
            AND NOT EXISTS(SELECT FROM public.process_run_files f WHERE f.run_id=r.id AND f.deleted_at IS NULL)
            AND NOT EXISTS(SELECT FROM jsonb_each(r.launch_snapshot) AS s(k,v)
-                          WHERE k IN ('files','bpmn_participant','start_message','start_signal',
+                          WHERE k IN ('files','start_message','start_signal',
                                       'parallel_start_receipts','called_process','compensation_source')
                             AND v NOT IN ('null','false','[]','{}','0','\"\"'))"
     ).bind(run).fetch_optional(db).await?;
@@ -236,7 +243,7 @@ pub(super) async fn read(
         let keys: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT node_key FROM public.process_node_runs
              WHERE run_id=$1 AND status='success' AND node_key=ANY($2::text[])
-             ORDER BY node_key LIMIT 20",
+             ORDER BY node_key",
         )
         .bind(run)
         .bind(names.keys().cloned().collect::<Vec<_>>())

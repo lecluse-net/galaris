@@ -1,13 +1,13 @@
 //! One negotiated Opus track per browser call. Keep network callbacks short and
 //! close the driver even if the request disappears mid-negotiation.
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use rtc::{
     ice::mdns::MulticastDnsMode,
     mdns::MulticastSocket,
     rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters, RtpCodecKind},
 };
-use tokio::{sync::mpsc, time::timeout};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use webrtc::{
     media_stream::track_remote::TrackRemote,
@@ -160,9 +160,7 @@ impl Peer {
             .map_err(|_| Error::Unavailable)?;
         tokio::select! {
             _ = self.0.events.stop.cancelled() => return Err(Error::Closed),
-            result = timeout(Duration::from_secs(10), self.0.events.gathered.cancelled()) => {
-                result.map_err(|_| Error::Unavailable)?;
-            }
+            _ = self.0.events.gathered.cancelled() => {}
         }
         let local = self
             .0
@@ -266,7 +264,6 @@ async fn open(
     tokio::spawn(async move {
         tokio::select! {
             _ = events.stop.cancelled() => {},
-            _ = tokio::time::sleep(Duration::from_secs(30)) => {},
             _ = events.connected.cancelled() => {
                 tokio::select! {
                     _ = events.stop.cancelled() => {},
@@ -276,7 +273,7 @@ async fn open(
             }
         }
         events.stop.cancel();
-        let _ = timeout(Duration::from_secs(3), pc.close()).await;
+        let _ = pc.close().await;
         events.closed.cancel();
     });
     match direction {

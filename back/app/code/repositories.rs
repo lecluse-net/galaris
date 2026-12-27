@@ -16,10 +16,12 @@ use crate::{
     app::{
         console::{BoundConsole, ConsoleError},
         file_share,
+        harness::contracts::InferenceError,
     },
     core::{
         authorize,
         http::{ApiError, AppState},
+        params::crypto::Encryption,
         user::Actor,
     },
 };
@@ -93,17 +95,8 @@ async fn register_for(
     body: &Repository,
     room: Option<rooms::Room<'_>>,
 ) -> Result<Json<Workspace>, ApiError> {
-    if body.uri.chars().count() > 4096
-        || !body.uri.starts_with("console://")
-        || body.uri[10..]
-            .split('/')
-            .next()
-            .is_some_and(|s| s.contains('@'))
-    {
-        return Err(invalid());
-    }
     let preview = room.is_some_and(|room| room.preview.is_some());
-    let path = file_share::console_path(&body.uri)
+    let path = console_directory(&body.uri)
         .ok_or_else(|| if preview { rooms::missing() } else { invalid() })?;
     let encryption = state.encryption.as_deref().ok_or_else(offline)?;
 
@@ -149,6 +142,58 @@ async fn register_for(
     }
     tx.commit().await?;
     Ok(Json(workspace))
+}
+
+pub(super) fn console_directory(reference: &str) -> Option<String> {
+    let (_, locator) = reference.trim().split_once("://")?;
+    if locator.split('/').next()?.contains('@') {
+        return None;
+    }
+    file_share::console_path(reference)
+}
+
+/// A Chat request can register the owner's checkout using the same operation
+/// as the human route. It cannot grant an outside requester a new repository.
+pub(super) async fn present_console(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    user: i32,
+    path: String,
+    key: &Encryption,
+) -> Result<Uuid, InferenceError> {
+    let selected = crate::app::console::SelectedConsole::for_agent(tx, agent, false)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)?;
+    let request = store::Registration::for_console(agent, user, &selected);
+    request.check_access(tx).await.map_err(presentation_error)?;
+    let console = selected.bind(key).map_err(|_| InferenceError::Forbidden)?;
+    let target = console
+        .discover_repository(path)
+        .await
+        .map_err(|error| match error {
+            ConsoleError::Storage => InferenceError::Storage,
+            ConsoleError::Transport => InferenceError::Unavailable("Console unavailable."),
+            ConsoleError::Configuration | ConsoleError::Changed => {
+                InferenceError::InvalidRequest("Use a Console directory inside a Git checkout.")
+            }
+            ConsoleError::Unavailable => InferenceError::Forbidden,
+        })?;
+    let workspace = request
+        .register(tx, &target, key)
+        .await
+        .map_err(presentation_error)?;
+    Ok(workspace.id)
+}
+
+fn presentation_error(error: ApiError) -> InferenceError {
+    match error.status() {
+        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => InferenceError::Forbidden,
+        StatusCode::UNPROCESSABLE_ENTITY => {
+            InferenceError::InvalidRequest("Use a Console directory inside a Git checkout.")
+        }
+        _ => InferenceError::Storage,
+    }
 }
 
 pub(super) fn label(home: &str, root: &str) -> Option<String> {

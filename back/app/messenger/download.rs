@@ -7,7 +7,6 @@ use crate::{
     core::http::AppState,
 };
 use sqlx::{Postgres, Transaction};
-use std::time::Duration;
 use tokio::{
     fs::File,
     io::{AsyncSeekExt, AsyncWriteExt},
@@ -30,15 +29,40 @@ pub(crate) struct Attachment {
     max_mb: Option<String>,
 }
 
+#[derive(PartialEq, serde::Serialize)]
+pub(crate) struct ArchiveSource<'a> {
+    connection: i32,
+    service: i32,
+    protocol: &'a str,
+    stamp: &'a str,
+    talk: Option<&'a str>,
+    one_bot: Option<&'a str>,
+    external: Option<&'a str>,
+    location: Option<&'a str>,
+}
+
 impl Attachment {
+    // The URI already binds the file UUID. Display metadata is not authority.
+    pub(crate) fn source(&self) -> ArchiveSource<'_> {
+        ArchiveSource {
+            connection: self.connection_id,
+            service: self.service_id,
+            protocol: &self.protocol,
+            stamp: &self.account_stamp,
+            talk: self.talk_account.as_deref(),
+            one_bot: self.one_bot_account.as_deref(),
+            external: self.external_identifier.as_deref(),
+            location: self.remote_url.as_deref(),
+        }
+    }
+
     fn limit(&self, requested: u64) -> Option<u64> {
-        let provider = match self.protocol.as_str() {
-            "telegram" => 20_000_000,
-            "one_bot" => one_bot::MAX_FILE_BYTES,
-            "matrix" | "whatsapp" => 100_000_000,
-            "nextcloud_talk" => requested,
-            _ => return None,
-        };
+        if !matches!(
+            self.protocol.as_str(),
+            "telegram" | "one_bot" | "matrix" | "whatsapp" | "nextcloud_talk"
+        ) {
+            return None;
+        }
         let configured = self
             .max_mb
             .as_deref()
@@ -48,7 +72,7 @@ impl Attachment {
         if !(1..=1000).contains(&configured) {
             return None;
         }
-        let limit = requested.min(provider).min(configured * 1_000_000);
+        let limit = requested.min(configured * 1_000_000);
         if limit == 0
             || self
                 .size_bytes
@@ -212,10 +236,10 @@ impl Attachment {
             .pool
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
             .await?;
-        if resolve(&mut tx, agent, Some(self.connection_id), uri)
-            .await?
-            .as_ref()
-            != Some(self)
+        let Some(live) = resolve(&mut tx, agent, Some(self.connection_id), uri).await? else {
+            return Ok(None);
+        };
+        if live.source() != self.source()
             || !super::check_archive(
                 &mut tx,
                 agent,
@@ -230,7 +254,7 @@ impl Attachment {
         }
         tx.commit().await?;
         Ok(Some(
-            serde_json::json!({"uri":uri,"name":self.name,"media_type":self.mime,"size":self.size_bytes,
+            serde_json::json!({"uri":uri,"name":live.name,"media_type":live.mime,"size":live.size_bytes,
             "is_collection":false,"capabilities":["info","read"]}),
         ))
     }
@@ -269,7 +293,7 @@ async fn download(
     let Some(item) = resolve(&mut tx, agent, connection, uri).await? else {
         return Ok(None);
     };
-    if expected.is_some_and(|snapshot| snapshot != &item) {
+    if expected.is_some_and(|snapshot| snapshot.source() != item.source()) {
         return Ok(None);
     }
     let connection = item.connection_id;
@@ -310,8 +334,8 @@ async fn download(
     };
     let (proof, file) = tokio::select! {
         _=state.shutdown.cancelled()=>return Ok(None),
-        result=tokio::time::timeout(Duration::from_secs(120),transfer)=>match result{
-            Ok(Some(result))=>result,
+        result = transfer => match result {
+            Some(result) => result,
             _=>return Ok(None),
         }
     };
@@ -329,11 +353,14 @@ async fn download(
             account.current(&mut tx, agent, key).await? == Some(connection)
         }
     };
+    let Some(live) = resolve(&mut tx, agent, Some(connection), uri).await? else {
+        return Ok(None);
+    };
+    let written = file.metadata().await.map_err(sqlx::Error::Io)?.len();
     if !current
-        || resolve(&mut tx, agent, Some(connection), uri)
-            .await?
-            .as_ref()
-            != Some(&item)
+        || live.source() != item.source()
+        || live.limit(max_bytes).is_none_or(|limit| written > limit)
+        || live.size_bytes.is_some_and(|size| size as u64 != written)
     {
         return Ok(None);
     }

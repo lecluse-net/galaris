@@ -99,6 +99,13 @@ async fn postgres_process_internal_retry_replays_command_and_refreshes_internal_
     }
     let key = Uuid::new_v4();
     let restart = || send(&bearer, Some(json!({"mode":"restart","command_key":key})));
+    for reason in ["remote_python_stop_unconfirmed", "effect_outcome_unknown"] {
+        sqlx::query("UPDATE public.process_runs SET error_code=$2 WHERE id=$1")
+            .bind(source).bind(reason).execute(&pool).await.unwrap();
+        assert_eq!(restart().await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    sqlx::query("UPDATE public.process_runs SET error_code=NULL WHERE id=$1")
+        .bind(source).execute(&pool).await.unwrap();
     let (first, second) = tokio::join!(restart(), restart());
     let mut results = Vec::new();
     for response in [first.unwrap(), second.unwrap()] {

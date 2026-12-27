@@ -11,13 +11,13 @@ use std::{collections::VecDeque, process::Stdio, time::Duration};
 use tokio::{
     io::AsyncWriteExt,
     process::Command,
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep_until},
 };
 use uuid::Uuid;
 
 const PAUSE: Duration = Duration::from_millis(600);
-const TURN_LIMIT: usize = SAMPLE_RATE as usize * 45;
-const REPLY_LIMIT: usize = SAMPLE_RATE as usize * 60;
+// RIFF stores 36 bytes of headers plus PCM in a 32-bit chunk length.
+const WAV_SAMPLES: usize = (u32::MAX as usize - 36) / size_of::<i16>();
 
 #[derive(Default)]
 struct Capture {
@@ -46,7 +46,7 @@ impl Capture {
         if self.end.is_none() && self.samples.len() > FRAME * 8 {
             self.samples.drain(..FRAME);
         }
-        if self.samples.len() >= TURN_LIMIT {
+        if self.samples.len() > WAV_SAMPLES - FRAME {
             self.end = Some(Instant::now());
         }
         let started = !self.confirmed && self.voiced >= 5;
@@ -89,8 +89,6 @@ async fn decode(bytes: Vec<u8>) -> Result<VecDeque<i16>, Error> {
             "1",
             "-ar",
             &SAMPLE_RATE.to_string(),
-            "-t",
-            "61",
             "-f",
             "s16le",
             "pipe:1",
@@ -102,16 +100,10 @@ async fn decode(bytes: Vec<u8>) -> Result<VecDeque<i16>, Error> {
         .spawn()
         .map_err(|_| Error::Unavailable)?;
     let mut input = child.stdin.take().ok_or(Error::Unavailable)?;
-    let output = timeout(Duration::from_secs(10), async move {
-        let write = async move { input.write_all(&bytes).await };
-        let (_, output) = tokio::try_join!(write, child.wait_with_output())?;
-        Ok::<_, std::io::Error>(output)
-    })
-    .await
-    .map_err(|_| Error::Unavailable)?
-    .map_err(|_| Error::Unavailable)?;
-    if !output.status.success() || output.stdout.is_empty() || output.stdout.len() > REPLY_LIMIT * 2
-    {
+    let write = async move { input.write_all(&bytes).await };
+    let (_, output) =
+        tokio::try_join!(write, child.wait_with_output()).map_err(|_| Error::Unavailable)?;
+    if !output.status.success() || output.stdout.is_empty() {
         return Err(Error::Protocol);
     }
     Ok(output
@@ -221,7 +213,6 @@ pub(in crate::app::chat::calls) async fn run(mut audio: Audio, ctx: Pipeline) ->
             _ = speaker.closed() => return Ok(()),
             _ = sleep_until(end.unwrap_or_else(Instant::now)), if end.is_some() => {
                 if let Some(wav) = capture.finish() {
-                    if turns.len() >= 4 { return Err(Error::Unavailable); }
                     turns.push_back(wav);
                 }
             }
@@ -256,6 +247,19 @@ pub(in crate::app::chat::calls) async fn run(mut audio: Audio, ctx: Pipeline) ->
             }
         }
     }
+}
+
+#[test]
+fn continuous_speech_is_not_cut_at_45_seconds() {
+    let mut capture = Capture::default();
+    for _ in 0..(50 * 46) {
+        capture.push(vec![1000; FRAME]).unwrap();
+    }
+    assert!(capture.end.is_some_and(|end| end > Instant::now()));
+    assert_eq!(
+        capture.finish().unwrap().len(),
+        44 + 46 * SAMPLE_RATE as usize * 2
+    );
 }
 
 #[test]

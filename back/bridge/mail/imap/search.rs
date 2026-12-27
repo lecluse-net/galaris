@@ -12,7 +12,7 @@ mod body;
 mod change;
 pub(in crate::bridge::mail) use change::Edit;
 mod query;
-pub(in crate::bridge::mail) use body::{Body, read, read_with};
+pub(in crate::bridge::mail) use body::{Body, detail, read, read_with};
 pub(in crate::bridge::mail) use query::Query;
 
 fn same(a: &str, b: &str) -> bool {
@@ -36,18 +36,18 @@ pub(in crate::bridge::mail) async fn sync_page(
     let trust = fixture::trust();
     #[cfg(not(test))]
     let trust = system_client().await?;
-    session(settings,trust,move|wire,budget|{
-        let validity=select(wire,budget,&q.mailbox)?;
+    session(settings,trust,move|wire|{
+        let validity=select(wire,&q.mailbox)?;
         let mut ids=BTreeSet::new();
         if let Some(query)=q.command(validity)? {
-            command(wire,budget,"A5",&query,|line,_|{
+            command(wire,"A5",&query,|line,_|{
                 let mut fields=line.split(u8::is_ascii_whitespace).filter(|s|!s.is_empty());
                 if fields.next()==Some(b"*".as_slice()) && fields.next().is_some_and(|s|s.eq_ignore_ascii_case(b"SEARCH")){
                     for field in fields{
                         let uid=number(field)?;
-                        if !q.contains(uid){return Err(Failure::Unavailable)}
+                        if !q.contains(uid) { continue; }
                         ids.insert(uid);
-                        if ids.len()>q.limit+1{ids.pop_first();}
+                        if ids.len()>q.limit.saturating_add(1){ids.pop_first();}
                     }
                 }
                 Ok(())
@@ -56,7 +56,7 @@ pub(in crate::bridge::mail) async fn sync_page(
         let truncated=ids.len()>q.limit;
         let ids = ids.into_iter().rev().take(q.limit).collect::<Vec<_>>();
         let next = if truncated { Some(q.next(validity, *ids.last().ok_or(Failure::Unavailable)?)?) } else { None };
-        let messages = page_rows(wire, budget, &q.mailbox, validity, ids, previous, previews)?;
+        let messages = page_rows(wire, &q.mailbox, validity, ids, previous, previews)?;
         Ok(json!({"mailbox":q.mailbox,"uid_validity":validity,"messages":messages,"next_cursor":next,"truncated":truncated}))
     }).await
 }
@@ -65,7 +65,7 @@ pub(in crate::bridge::mail) async fn sync_page(
 // membership (including expunges), FLAGS updates existing rows, and only
 // newly visible UIDs need headers and previews. Servers may reply out of order.
 fn page_rows(
-    wire: &mut Wire, budget: &mut usize, mailbox: &str, validity: u32,
+    wire: &mut Wire, mailbox: &str, validity: u32,
     ids: Vec<u32>, previous: Option<Value>, previews: bool,
 ) -> Result<Vec<Value>, Failure> {
     let mut known = BTreeMap::new();
@@ -83,7 +83,7 @@ fn page_rows(
     let mut results = BTreeMap::new();
     for (n, chunk) in existing.chunks(100).enumerate() {
         let cmd = format!("UID FETCH {} (UID FLAGS)", uid_set(chunk));
-        command(wire, budget, &format!("U{n}"), &cmd, |line, _| {
+        command(wire, &format!("U{n}"), &cmd, |line, _| {
             let upper = std::str::from_utf8(line).map_err(|_| Failure::Unavailable)?.to_ascii_uppercase();
             let Some((_, fields)) = upper.split_once(" FETCH (") else { return Ok(()) };
             if !fields.contains("UID ") { return Ok(()) }
@@ -92,7 +92,7 @@ fn page_rows(
                 let has = |flag: &str| flags.split_ascii_whitespace().any(|f| f == flag);
                 row["seen"] = json!(has("\\SEEN"));
                 row["flagged"] = json!(has("\\FLAGGED"));
-                row["labels"] = json!((1..=5).filter(|n| has(&format!("$LABEL{n}"))).collect::<Vec<_>>());
+                row["labels"] = json!(label_numbers(&flags));
                 results.insert(uid, row);
             }
             Ok(())
@@ -100,13 +100,13 @@ fn page_rows(
     }
     let mut added = Vec::new();
     for (n, chunk) in missing.chunks(100).enumerate() {
-        for (uid, (flags, bytes)) in fetch_many(wire, budget, &format!("F{n}"), chunk, None)? {
+        for (uid, (flags, bytes)) in fetch_many(wire, &format!("F{n}"), chunk, false)? {
             added.push(summary(&bytes, mailbox, validity, uid, &flags)?);
         }
     }
     if previews && !added.is_empty() {
         // Optional enrichment cannot invalidate a successful header page.
-        let _ = display::previews(wire, budget, &mut added);
+        let _ = display::previews(wire, &mut added);
     }
     for row in added {
         let uid = identity(row["ref"].as_str().ok_or(Failure::Unavailable)?)?.uid;
@@ -130,9 +130,16 @@ fn number(text: &[u8]) -> Result<u32, Failure> {
         .ok_or(Failure::Unavailable)
 }
 
-fn select(wire: &mut Wire, budget: &mut usize, mailbox: &str) -> Result<u32, Failure> {
+fn label_numbers(flags: &str) -> BTreeSet<u64> {
+    flags
+        .split_ascii_whitespace()
+        .filter_map(|s| s.to_ascii_uppercase().strip_prefix("$LABEL")?.parse().ok())
+        .collect()
+}
+
+fn select(wire: &mut Wire, mailbox: &str) -> Result<u32, Failure> {
     let mut found = false;
-    command(wire, budget, "A3", "LIST \"\" *", |line, literal| {
+    command(wire, "A3", "LIST \"\" *", |line, literal| {
         if let Some(item) = folder(line, literal)
             && same(&item.name, mailbox)
             && item.selectable
@@ -144,15 +151,14 @@ fn select(wire: &mut Wire, budget: &mut usize, mailbox: &str) -> Result<u32, Fai
     if !found {
         return Err(Failure::Configuration);
     }
-    open(wire, budget, mailbox, false)
+    open(wire, mailbox, false)
 }
 
-fn open(wire: &mut Wire, budget: &mut usize, mailbox: &str, write: bool) -> Result<u32, Failure> {
+fn open(wire: &mut Wire, mailbox: &str, write: bool) -> Result<u32, Failure> {
     let mode = if write { "SELECT" } else { "EXAMINE" };
     let mut validity = None;
     command(
         wire,
-        budget,
         "E1",
         &format!("{mode} {}", quoted(mailbox)?),
         |line, _| {
@@ -164,7 +170,11 @@ fn open(wire: &mut Wire, budget: &mut usize, mailbox: &str, write: bool) -> Resu
                     .iter()
                     .position(|c| *c == b']')
                     .ok_or(Failure::Unavailable)?;
-                if validity.replace(number(&rest[..end])?).is_some() {
+                let next = number(&rest[..end])?;
+                if validity
+                    .replace(next)
+                    .is_some_and(|previous| previous != next)
+                {
                     return Err(Failure::Unavailable);
                 }
             }
@@ -189,7 +199,6 @@ pub(in crate::bridge::mail) fn mailbox(reference: &str) -> Result<String, Failur
 fn identity(reference: &str) -> Result<Identity, Failure> {
     let encoded = reference
         .strip_prefix("m1_")
-        .filter(|s| s.len() <= 2045)
         .ok_or(Failure::Configuration)?;
     let raw = URL_SAFE_NO_PAD
         .decode(encoded)
@@ -204,12 +213,11 @@ fn identity(reference: &str) -> Result<Identity, Failure> {
 const HEADERS: &str = "HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE)";
 fn fetch(
     wire: &mut Wire,
-    budget: &mut usize,
     tag: &str,
     uid: u32,
-    body_size: Option<usize>,
+    body: bool,
 ) -> Result<(String, Vec<u8>), Failure> {
-    fetch_many(wire, budget, tag, &[uid], body_size)?.remove(&uid).ok_or(Failure::Unavailable)
+    fetch_many(wire, tag, &[uid], body)?.remove(&uid).ok_or(Failure::Unavailable)
 }
 
 fn uid_flags(fields: &str) -> Result<(u32, String), Failure> {
@@ -224,9 +232,12 @@ fn uid_flags(fields: &str) -> Result<(u32, String), Failure> {
 }
 
 fn fetch_many(
-    wire: &mut Wire, budget: &mut usize, tag: &str, ids: &[u32], body_size: Option<usize>,
+    wire: &mut Wire,
+    tag: &str,
+    ids: &[u32],
+    body: bool,
 ) -> Result<BTreeMap<u32, (String, Vec<u8>)>, Failure> {
-    let section = if body_size.is_some() { "" } else { HEADERS };
+    let section = if body { "" } else { HEADERS };
     write_command(
         wire,
         tag,
@@ -234,7 +245,7 @@ fn fetch_many(
     )?;
     let mut result = BTreeMap::new();
     loop {
-        let line = read_line(wire, budget)?;
+        let line = read_line(wire)?;
         if let Some(status) = tagged(&line, tag.as_bytes()) {
             if !status.eq_ignore_ascii_case(b"OK") {
                 return Err(Failure::Unavailable);
@@ -249,12 +260,6 @@ fn fetch_many(
         let Some((prefix, size)) = literal_size(&line) else {
             continue;
         };
-        if result.len() >= ids.len()
-            || size > *budget
-            || body_size.map_or(size > 256 * 1024, |expected| size != expected)
-        {
-            return Err(Failure::Unavailable);
-        }
         let metadata = std::str::from_utf8(prefix)
             .map_err(|_| Failure::Unavailable)?
             .to_ascii_uppercase();
@@ -266,18 +271,17 @@ fn fetch_many(
         let attributes = attributes
             .strip_suffix(&format!("BODY[{section}]"))
             .ok_or(Failure::Unavailable)?;
-        let mut bytes = vec![0; size];
-        *budget -= size;
-        wire.read_exact(&mut bytes)?;
-        let tail = read_line(wire, budget)?;
+        let bytes = read_literal(wire, size)?;
+        let tail = read_line(wire)?;
         let end = std::str::from_utf8(&tail)
             .ok()
             .and_then(|s| s.strip_suffix(')'))
             .ok_or(Failure::Unavailable)?;
         let fields = format!("{attributes} {}", end.to_ascii_uppercase());
         let (uid, flags) = uid_flags(&fields)?;
-        if !ids.contains(&uid) || result.insert(uid, (flags, bytes)).is_some() {
-            return Err(Failure::Unavailable);
+        // An unsolicited FETCH cannot replace or invalidate a requested UID.
+        if ids.contains(&uid) {
+            result.entry(uid).or_insert((flags, bytes));
         }
     }
 }
@@ -308,10 +312,9 @@ fn summary(
     let sender = message
         .from()
         .and_then(|v| v.iter().find(|a| a.address().is_some()));
-    let clean = |value: &str, limit| {
+    let clean = |value: &str| {
         value
             .chars()
-            .take(limit)
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect::<String>()
             .trim()
@@ -322,8 +325,7 @@ fn summary(
         .into_iter()
         .flat_map(|x| x.iter())
         .filter_map(|x| x.address())
-        .take(100)
-        .map(|s| clean(s, 320))
+        .map(clean)
         .collect::<Vec<_>>();
     let has_flag = |name: &str| {
         flags
@@ -332,14 +334,14 @@ fn summary(
     };
     Ok(json!({
         "ref":format!("m1_{}",URL_SAFE_NO_PAD.encode(payload)),
-        "subject":clean(message.subject().unwrap_or_default(),2000),
-        "from_name":clean(sender.and_then(|s|s.name()).unwrap_or_default(),2000),
-        "from_address":clean(sender.and_then(|s|s.address()).unwrap_or_default(),320),
+        "subject":clean(message.subject().unwrap_or_default()),
+        "from_name":clean(sender.and_then(|s|s.name()).unwrap_or_default()),
+        "from_address":clean(sender.and_then(|s|s.address()).unwrap_or_default()),
         "to_addresses":recipients,
-        "in_reply_to":message.header_raw("In-Reply-To").map(|s|clean(s,2000)),
-        "references":message.header_raw("References").unwrap_or_default().split_whitespace().take(100).map(|s|clean(s,512)).collect::<Vec<_>>(),
-        "labels":(1..=5).filter(|n|has_flag(&format!("$Label{n}"))).collect::<Vec<_>>(),
-        "message_id":message.header_raw("Message-ID").map(|s|clean(s,2000)).filter(|s|!s.is_empty()),
+        "in_reply_to":message.header_raw("In-Reply-To").map(|s|clean(s)),
+        "references":message.header_raw("References").unwrap_or_default().split_whitespace().map(clean).collect::<Vec<_>>(),
+        "labels":label_numbers(flags),
+        "message_id":message.header_raw("Message-ID").map(|s|clean(s)).filter(|s|!s.is_empty()),
         "date":message.date().filter(|d|d.is_valid()).map(|d|d.to_rfc3339()),
         "seen":has_flag("\\Seen"), "flagged":has_flag("\\Flagged"),
         "has_attachments":message.header_raw("Content-Type").is_some_and(|s|s.to_ascii_lowercase().contains("multipart/mixed"))
@@ -360,12 +362,12 @@ pub(in crate::bridge::mail) async fn header(
     let trust = fixture::trust();
     #[cfg(not(test))]
     let trust = system_client().await?;
-    session(settings, trust, move |wire, budget| {
-        let validity = select(wire, budget, &mailbox)?;
+    session(settings, trust, move |wire| {
+        let validity = select(wire, &mailbox)?;
         if validity != identity.uid_validity {
             return Err(Failure::Configuration);
         }
-        let (flags, bytes) = fetch(wire, budget, "F0", identity.uid, None)?;
+        let (flags, bytes) = fetch(wire, "F0", identity.uid, false)?;
         summary(&bytes, &mailbox, validity, identity.uid, &flags)
     }).await
 }

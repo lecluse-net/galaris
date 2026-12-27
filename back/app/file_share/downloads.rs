@@ -26,6 +26,18 @@ use crate::core::storage::{self, DiskError, DiskIdentity, FileLock, display_name
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 pub(super) mod thumbnail;
+
+/// Track the lifetime of a materialized preview by its open descriptor.
+/// Closing it (including on cancellation) releases all the temporary data.
+pub(super) fn scratch_file() -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_TMPFILE)
+        .open(std::env::temp_dir())
+}
 const READ: &[&str] = &["FILE_ACCESS", "FILE_EDIT"];
 
 pub(super) fn routes() -> Router<AppState> {
@@ -77,12 +89,6 @@ async fn serve(
     preview: bool,
 ) -> Result<Response, ApiError> {
     let file = resolve(state, actor, headers, agent, id, root).await?;
-    if preview && file.size > 512 * 1024 * 1024 {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Resource exceeds the size limit",
-        ));
-    }
     present(file, headers, preview).await
 }
 
@@ -341,17 +347,12 @@ pub(crate) async fn open(
     })
 }
 
-/// Read a persisted reference after the caller has authorized the exact agent.
-/// A Process attachment also needs its own live parent grant, even when the
-/// same bytes have a second alias that would be accessible independently.
-pub(super) async fn agent_file(
-    mut db: Transaction<'static, Postgres>,
+pub(super) async fn agent_source(
+    db: &mut Transaction<'_, Postgres>,
     agent: i32,
     uri: &str,
-    preview: Option<bool>,
     headers: &HeaderMap,
-) -> Result<Response, ApiError> {
-    use axum::response::IntoResponse;
+) -> Result<(Uuid, bool), ApiError> {
     let process = uri.starts_with("galaris://processes/runs/");
     let file = if process {
         static PROCESS_FILE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!(
@@ -365,18 +366,73 @@ pub(super) async fn agent_file(
         .bind(agent)
         .bind(uri)
         .bind(uri.rsplit('/').next().and_then(|id| id.parse::<Uuid>().ok()).ok_or_else(invalid)?)
-        .fetch_optional(&mut *db)
+        .fetch_optional(&mut **db)
         .await?
         .ok_or_else(|| unavailable(headers))?
     } else {
         managed::file_id(uri).ok_or_else(invalid)?
     };
+    Ok((file, process))
+}
+
+/// A connected request may copy only a file the agent can read and share.
+/// Keep the descriptor of the immutable object whose digest is bound to consent.
+pub(crate) async fn open_export(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    requester: i32,
+    uri: &str,
+) -> Result<ManagedDownload, crate::app::harness::contracts::InferenceError> {
+    use crate::app::harness::contracts::InferenceError::{Forbidden, Storage};
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    if !managed::allowed(db, agent, requester, false).await? {
+        return Err(Forbidden);
+    }
+    let (id, _) = agent_source(db, agent, uri, &HeaderMap::new())
+        .await
+        .map_err(|_| Forbidden)?;
+    if !super::can_reshare(db, id, None, None, Some(agent))
+        .await
+        .map_err(|_| Storage)?
+    {
+        return Err(Forbidden);
+    }
+    let root = configured_file_root().ok_or(Forbidden)?;
+    let mut source = open(db, &root, agent, id).await.map_err(|_| Forbidden)?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    let mut size = 0u64;
+    loop {
+        let n = source.file.read(&mut buffer).await.map_err(|_| Storage)?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buffer[..n]);
+        size += n as u64;
+    }
+    if size != source.size || hex::encode(digest.finalize()) != source.sha256 {
+        return Err(Storage);
+    }
+    source.file.rewind().await.map_err(|_| Storage)?;
+    Ok(source)
+}
+
+/// Read a persisted reference after the caller has authorized the exact agent.
+/// A Process attachment also needs its own live parent grant, even when the
+/// same bytes have a second alias that would be accessible independently.
+pub(super) async fn agent_file(
+    mut db: Transaction<'static, Postgres>,
+    agent: i32,
+    uri: &str,
+    preview: Option<bool>,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
+    use axum::response::IntoResponse;
+    let (file, process) = agent_source(&mut db, agent, uri, headers).await?;
     if let Some(preview) = preview {
         let root = configured_file_root().ok_or_else(|| unavailable(headers))?;
         let source = open(&mut db, &root, agent, file).await?;
-        if source.size > 512 * 1024 * 1024 {
-            return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Resource exceeds the size limit"));
-        }
         db.commit().await?;
         return present(source, headers, preview).await;
     }

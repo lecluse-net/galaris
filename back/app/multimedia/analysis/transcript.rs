@@ -1,10 +1,9 @@
-//! The Python transcript cache uses the field order below. URI and excerpt
-//! truncation belong to the response and must not enter the stored digest.
+//! The Python transcript cache uses the field order below. The URI and
+//! specialist context flag belong to the response, outside the stored digest.
 use super::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Transcript {
     source: String,
     status: String,
@@ -12,6 +11,32 @@ struct Transcript {
     language: String,
     truncated: bool,
     warnings: Vec<String>,
+}
+
+// Keep the same hints as the decoder. Other subtitle containers are probed
+// by FFmpeg and remain bound to the exact authorized file and digest.
+pub(super) fn subtitle_format(name: &str) -> Option<&'static str> {
+    let (_, extension) = name.rsplit_once('.')?;
+    if extension.eq_ignore_ascii_case("srt") {
+        Some("srt")
+    } else if extension.eq_ignore_ascii_case("vtt") {
+        Some("webvtt")
+    } else {
+        None
+    }
+}
+
+fn cached_transcript(raw: &str) -> Option<Transcript> {
+    let data: Transcript = serde_json::from_str(raw).ok()?;
+    if !matches!(data.status.as_str(), "available" | "partial") || data.text.trim().is_empty() {
+        return None;
+    }
+    // Historical summaries sometimes contain a partial transcription.
+    // Re-extract captions locally, but do not pay to repeat a speech call.
+    if (data.truncated || data.status == "partial") && data.source != "speech_to_text" {
+        return None;
+    }
+    Some(data)
 }
 
 impl Plan {
@@ -39,7 +64,11 @@ impl Plan {
     }
 
     pub(crate) fn needs_speech(&self) -> bool {
-        !self.speech_parts.is_empty() || self.long.as_ref().is_some_and(|s| s.summary.is_none())
+        !self.speech_parts.is_empty()
+            || self
+                .long
+                .as_ref()
+                .is_some_and(|s| !s.transcript_only && s.summary.is_none())
     }
 
     /// One physical call per fresh, authenticated admission. The visual call
@@ -81,8 +110,12 @@ impl Plan {
             Err(
                 error @ (InferenceError::Storage
                 | InferenceError::Cancelled
+                | InferenceError::ConnectionDenied
                 | InferenceError::Forbidden),
             ) => return Err(error),
+            // Silence or an unusable reply for one segment says nothing
+            // about speech later in this video.
+            Err(InferenceError::InvalidOutput(_)) => String::new(),
             Err(_) => {
                 self.speech_parts.clear();
                 String::new()
@@ -98,12 +131,11 @@ impl Plan {
     }
 
     fn transcript_cache(&self) -> Result<Analysis> {
-        let format = match self.subtitle.as_ref() {
-            None => "",
-            Some(sub) if sub.name.to_ascii_lowercase().ends_with(".srt") => "srt",
-            Some(sub) if sub.name.to_ascii_lowercase().ends_with(".vtt") => "webvtt",
-            _ => return Err(INVALID),
-        };
+        let format = self
+            .subtitle
+            .as_ref()
+            .and_then(|sub| subtitle_format(&sub.name))
+            .unwrap_or_default();
         Analysis::with_dependency(
             self.agent,
             "video_transcript",
@@ -167,19 +199,14 @@ impl Plan {
         let Some(raw) = self.transcript_cache()?.read(tx).await? else {
             return Ok(());
         };
-        let data: Transcript = serde_json::from_str(&raw).map_err(|_| INVALID)?;
+        let Some(data) = cached_transcript(&raw) else {
+            return Ok(());
+        };
         let uri = match data.source.as_str() {
             "external_subtitles" => &self.subtitle.as_ref().ok_or(DENIED)?.uri,
             "embedded_subtitles" | "speech_to_text" => &self.source.uri,
             _ => return Err(INVALID),
         };
-        if data.status != "available"
-            || data.truncated
-            || data.text.trim().is_empty()
-            || data.text.chars().count() > 120000
-        {
-            return Err(INVALID);
-        }
         let mut value = json!(data);
         value["uri"] = json!(uri);
         value["specialist_context_truncated"] = json!(super::codec::enrich(&self.prompt, &value).1);
@@ -222,7 +249,7 @@ impl Plan {
         for segment in segments {
             let start = segment["start_seconds"].as_f64().ok_or(INVALID)?;
             let end = segment["end_seconds"].as_f64().ok_or(INVALID)?;
-            if start < last || end <= start || end > 1201. {
+            if start < last || end <= start {
                 return Err(INVALID);
             }
             last = end;
@@ -238,12 +265,37 @@ impl Plan {
             return Ok(());
         }
         let text = excerpts.join("\n\n");
-        let truncated = text.chars().count() > 120000;
-        let mut value = json!({"source":"speech_to_text","status":if truncated||!warnings.is_empty(){"partial"}else{"available"},
-            "language":self.language,"uri":self.source.uri,"truncated":truncated,
-            "text":text.chars().take(120000).collect::<String>(),"warnings":warnings});
+        let mut value = json!({"source":"speech_to_text","status":if !warnings.is_empty(){"partial"}else{"available"},
+            "language":self.language,"uri":self.source.uri,"truncated":false,
+            "text":text,"warnings":warnings});
         value["specialist_context_truncated"] = json!(super::codec::enrich(&self.prompt, &value).1);
         self.transcript = Some(value);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caption_probe_and_cache_preserve_usable_evidence() {
+        assert_eq!(subtitle_format("dialogue.SRT"), Some("srt"));
+        assert_eq!(subtitle_format("dialogue.vtt"), Some("webvtt"));
+        assert_eq!(subtitle_format("dialogue.txt"), None);
+        let mut old = json!({
+            "source":"speech_to_text", "status":"partial", "text":"A retained passage",
+            "language":"en", "warnings":["Partial transcript"], "truncated":true
+        });
+        let transcript = cached_transcript(&old.to_string()).unwrap();
+        assert!(transcript.truncated);
+        assert_eq!(transcript.text, "A retained passage");
+        old["source"] = json!("external_subtitles");
+        assert!(cached_transcript(&old.to_string()).is_none());
+        old["status"] = json!("available");
+        old["truncated"] = json!(false);
+        assert!(cached_transcript(&old.to_string()).is_some());
+        old["text"] = json!("  ");
+        assert!(cached_transcript(&old.to_string()).is_none());
     }
 }

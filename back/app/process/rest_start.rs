@@ -30,6 +30,33 @@ fn node<'a>(graph: &'a Value, kind: &str) -> Option<&'a Value> {
         .find(|node| node["kind"] == kind)
 }
 
+/// Keep the synchronous first-intent contract for ordinary sequences.
+/// Other shapes use the normal scheduler and exactly the same dispatcher.
+pub(super) fn direct(graph: &Value) -> bool {
+    graph["execution_agent_id"].is_null()
+        && graph["io_specification"].is_null()
+        && graph["actors"].as_array().is_none_or(Vec::is_empty)
+        && !graph["variables"].as_array().is_some_and(|vars| {
+            vars.iter()
+                .any(|v| matches!(v["type"].as_str(), Some("File" | "Document")))
+        })
+        && super::scheduled_run_router::retry::linear_path(graph).is_some_and(|path| {
+            let [_, body @ .., _] = path.as_slice() else {
+                return false;
+            };
+            body.iter().any(|n| n["kind"] == "rest")
+                && body.iter().all(|n| {
+                    n["multi_instance"].is_null()
+                        && n["standard_loop"].is_null()
+                        && (n["kind"] == "rest" || n["kind"] == "task")
+                        && n["config"]["preprocess"].is_null()
+                        && n["config"]["postprocess"].is_null()
+                        && (n["config"]["actor"].is_null()
+                            || n["config"]["actor"] == "_launching_agent")
+                })
+        })
+}
+
 pub(super) fn inputs<'a>(
     graph: &'a Value,
     input: &Map<String, Value>,
@@ -37,11 +64,10 @@ pub(super) fn inputs<'a>(
     continuing: bool,
 ) -> Option<(&'a str, Map<String, Value>)> {
     let path = super::scheduled_run_router::retry::linear_path(graph)?;
-    if !(3..=500).contains(&path.len())
+    if path.len() < 3
         || (!continuing
             && path[1..path.len() - 1].iter().any(|n| n["kind"] != "rest")
             && super::execution_plan::Plan::mixed(graph).is_none())
-        || !graph["execution_agent_id"].is_null()
     {
         return None;
     }
@@ -206,7 +232,6 @@ pub(super) async fn admit(
     }
     if work_tail
         && (super::execution_plan::Plan::mixed(&graph).is_none()
-            || work.is_some()
             || !origin["native_work_requester"].is_number())
     {
         return Err(unsupported());

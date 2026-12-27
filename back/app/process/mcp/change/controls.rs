@@ -1,7 +1,9 @@
-//! Control only Process runs for which the local worker owns the entire marking.
+//! Control native runs under the current launch or administrative authority.
 use super::*;
 use crate::app::process::{
-    execution_plan::Plan, run_router, scheduled_admission::PROFILE, scheduled_control,
+    run_router,
+    scheduled_admission::{self, PROFILE},
+    scheduled_control,
 };
 
 pub(super) async fn snapshot(
@@ -12,23 +14,18 @@ pub(super) async fn snapshot(
     args: &Value,
 ) -> Result<Value, InferenceError> {
     let id = run_id(&args["run_id"])?;
-    let (definition,launcher,graph,state):(i32,Option<i32>,Value,Value)=sqlx::query_as(
-        "SELECT process_id,launcher_agent_id,coalesce(launch_snapshot#>'{definition,graph}','null'::jsonb),
+    let (definition,launcher,state):(i32,Option<i32>,Value)=sqlx::query_as(
+        "SELECT process_id,launcher_agent_id,
             jsonb_build_object('status',status,'updated_at',updated_at,'revision',engine_metadata#>'{native,debugger_revision}',
             'paused',engine_metadata#>'{native,paused}','plan',encode(sha256(convert_to(launch_snapshot::text,'UTF8')),'hex'))
          FROM public.process_runs WHERE id=$1 AND deleted_at IS NULL AND engine_code='galaris'
-           AND (launch_snapshot->>'calendar_dispatch_runtime'='rust' OR launch_snapshot->>'mcp_dispatch_runtime'='rust')
-           AND engine_metadata#>>'{native,execution_profile}'=$2 FOR UPDATE NOWAIT")
+           AND (launch_snapshot->>'calendar_dispatch_runtime'='rust' OR launch_snapshot->>'mcp_dispatch_runtime'='rust'
+           OR launch_snapshot->>'http_dispatch_runtime'='rust' OR launch_snapshot->>'event_dispatch_runtime'='rust')
+           AND engine_metadata#>>'{native,execution_profile}'=$2 FOR UPDATE")
         .bind(id).bind(PROFILE).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
-    if Plan::from_frozen(&graph).or_else(||Plan::mixed(&graph))
-        .filter(|p| p.is_local() || p.managed_tasks())
-        .is_none()
-    {
-        return Err(DENIED);
-    }
     let (owner, version): (Option<i32>, i32) = sqlx::query_as(
         "SELECT agent_id,lock_version FROM public.process_definitions
-         WHERE id=$1 AND deleted_at IS NULL AND code IS NOT NULL FOR SHARE NOWAIT",
+         WHERE id=$1 AND deleted_at IS NULL AND code IS NOT NULL FOR SHARE",
     )
     .bind(definition)
     .fetch_optional(&mut **tx)
@@ -45,13 +42,31 @@ pub(super) async fn snapshot(
                         .await?;
                 }
             }
-            "personal" if launcher == Some(agent) && owner == Some(agent) => {}
+            "personal"
+                if launcher == Some(agent)
+                    && (owner == Some(agent)
+                        || scheduled_admission::visible_definition(
+                            tx, agent, definition, false,
+                        )
+                        .await
+                        .map_err(database)?
+                        .is_some()) => {}
             _ => return Err(DENIED),
         }
-    } else if owner != Some(agent) {
+    } else if owner != Some(agent)
+        && (launcher != Some(agent)
+            || scheduled_admission::visible_definition(tx, agent, definition, false)
+                .await
+                .map_err(database)?
+                .is_none())
+    {
         return Err(DENIED);
     }
-    let eligible = matches!(state["status"].as_str(), Some("queued" | "running"));
+    let eligible = op != Change::Control
+        || matches!(
+            state["status"].as_str(),
+            Some("queued" | "running" | "waiting")
+        );
     Ok(
         json!({"eligible":eligible,"state":state,"id":id,"agent":agent,"launcher":launcher,"level":level,
       "definition":definition,"version":version,"owner":owner}),

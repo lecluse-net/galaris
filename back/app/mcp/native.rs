@@ -277,7 +277,12 @@ impl Context {
                 })
             }
             Self::Work { claim, lease_token } => {
-                let active = authorize_work(tx, claim).await?;
+                use crate::app::work::inference::process_operation;
+                let active = if process_operation::scoped(claim) {
+                    process_operation::authorize(tx,claim).await?
+                } else {
+                    authorize_work(tx, claim).await?
+                };
                 if active.lease_token != *lease_token {
                     return Err(InferenceError::Forbidden);
                 }
@@ -574,7 +579,7 @@ pub(crate) async fn create_file(
 }
 
 fn file_creation_schema() -> Value {
-    serde_json::json!({"type":"object","properties":{"path":{"type":"string","maxLength":4224,"description":"Exact create_path returned by file_schemes, file_info or file_list."},"content":{"type":"string"},"name":{"type":"string"},"document_format":{"type":"string","enum":["text","data","dataset"]},"encoding":{"type":"string","enum":["utf-8","base64"]}},"required":["path","content"],"additionalProperties":false})
+    serde_json::json!({"type":"object","properties":{"path":{"type":"string","description":"Exact create_path returned by file_schemes, file_info or file_list."},"content":{"type":"string"},"name":{"type":"string"},"document_format":{"type":"string","enum":["text","data","dataset","mindmap"]},"encoding":{"type":"string","enum":["utf-8","base64"]}},"required":["path","content"],"additionalProperties":false})
 }
 
 impl Tool {
@@ -2002,6 +2007,10 @@ async fn admit(
     call: &EffectCall,
 ) -> Result<(Definition, Permit), InferenceError> {
     let access = context.lock(tx).await?;
+    if let Context::Work{claim,..}=context
+        && crate::app::work::inference::process_operation::scoped(claim) {
+        crate::app::work::inference::process_operation::check_call(tx,claim,call).await?;
+    }
     if (access.activity || access.review || access.leaf().is_some() || access.service_skill.is_some()) && binding.skill.is_some() {
         return Err(InferenceError::Forbidden);
     }
@@ -2806,11 +2815,9 @@ async fn dispatch_admitted(
                 Origin::Deep(claim.submission_id)
             } else {
                 let (claim, _) = context.work()?;
-                if let Some(leaf) = context.lock(tx).await?.leaf()
-                    && !plan::inventory_creation(tx, leaf.root, claim.work_id, call).await?
-                {
-                    return Ok(invalid());
-                }
+                // The live account must match the specific leaf's frozen grant.
+                // Discovery validates the chosen inventory separately at publication.
+                context.lock(tx).await?;
                 Origin::Work(claim.work_id)
             };
             match create_file(
@@ -3076,7 +3083,7 @@ async fn dispatch_admitted(
             }
         }
         Permit::Repository(scope) => {
-            Box::pin(repository::apply(tx,scope,call,None)).await?
+            Box::pin(repository::apply(tx,scope,call,None,encryption)).await?
         }
         #[cfg(target_os="linux")]
         Permit::AudioMessage(_)|Permit::Media(..)|Permit::SendFile(_)=>return Err(InferenceError::Forbidden),

@@ -42,9 +42,6 @@ pub(in crate::app::conversation) async fn check(
     target: &Target,
     key: Option<&Encryption>,
 ) -> Result<Endpoint, TextRejection> {
-    if target.topic_id.is_some() {
-        return Err(TextRejection::Unsupported);
-    }
     external::resolve(tx, target.agent_id, key)
         .await?
         .ok_or(TextRejection::Unsupported)
@@ -84,9 +81,6 @@ pub(in crate::app::conversation) async fn admit(
     key: Option<&Encryption>,
 ) -> Result<Uuid, TextRejection> {
     let endpoint = check(tx, target, key).await?;
-    if text_admission::ordinary_round_pending(tx, target.room_id).await? {
-        return Err(TextRejection::Busy);
-    }
     let pending = text_admission::deep_pending(tx, target.room_id).await?;
     let frozen = session_target(&endpoint);
     let active = sqlx::query_as::<_, (Uuid, bool, bool)>(
@@ -160,7 +154,14 @@ pub(in crate::app::conversation) async fn admit(
     let submission = Uuid::new_v4();
     let lease = Uuid::new_v4();
     let prompt = text_admission::reply_prompt(turn.text, turn.reply);
+    let (source, _, references) =
+        native_input::lock_deep_message(tx, turn.message_id, target.room_id, target.requester)
+            .await?
+            .ok_or(TextRejection::Inference(InferenceError::Forbidden))?;
+    let source = deep::command_argument(&source, "@deep").unwrap_or(&source);
+    let base = text_admission::reply_prompt(source, turn.reply);
     let admission = json!({"native_external":true,"call_id":Uuid::new_v4(),"claim":lease,"role_id":role,
+        "references":references,"journal_digest":digest(&system,&history,&base),
         "reply_id":turn.reply.map(native_input::Anchor::id),
         "history_format":2,"digest":digest(&system,&history,&prompt)});
     sqlx::query("INSERT INTO public.deep_submissions(id,session_id,message_id,state,last_sequence,lease_until,lease_token,inference_admission)
@@ -245,7 +246,6 @@ async fn validate(
     if !row.active
         || row.stopped
         || target.agent_id != row.agent
-        || target.topic_id.is_some()
         || admission["claim"] != json!(job.lease)
         || !authorize::lock_any(tx, job.user_id, role, &["CHAT_SEND"]).await?
         || !lock_human_dialogue_for_role(tx, row.agent, job.user_id, role).await?
@@ -260,7 +260,7 @@ async fn validate(
     if row.target != session_target(&endpoint) {
         return Ok(None);
     }
-    let Some((text, reply_to)) =
+    let Some((text, reply_to, references)) =
         native_input::lock_deep_message(tx, row.anchor, job.room, job.user_id).await?
     else {
         return Ok(None);
@@ -285,7 +285,13 @@ async fn validate(
     let system = instructions(tx, row.agent).await?;
     let legacy = admission.get("history_format").is_none();
     let history = deep::history(tx, job.room, row.session, legacy).await?;
-    if admission["digest"] != digest(&system, &history, &prompt) {
+    let base = digest(&system, &history, &prompt);
+    if let Some(recorded) = admission.get("journal_digest") {
+        if *recorded != base || admission["references"] != references {
+            return Ok(None);
+        }
+    } else if admission["digest"] != base || target.topic_id.is_some() {
+        // Legacy receipts never bound a topic or a contextual prompt.
         return Ok(None);
     }
     // Older single-send admissions only persisted the submission identity.
@@ -422,6 +428,31 @@ async fn transition(
                 .await
                 .map_err(|error| TextRejection::Inference(store_error(error)))?)
     {
+        // A contextual prompt can contain editor selections and published
+        // URIs absent from the message text. Only read the frozen inference
+        // file for the first send. Renewals still verify the journal above.
+        if !sent
+            && let Some(req) = &mut request
+            && row.admission.get("journal_digest").is_some()
+            && row.admission["journal_digest"] != row.admission["digest"]
+        {
+            let input: Value = sqlx::query_scalar(
+                "SELECT request FROM public.llm_inferences WHERE id=$1 FOR SHARE",
+            )
+            .bind(job.lease)
+            .fetch_one(&mut *tx)
+            .await?;
+            let frozen = crate::app::llm::store::hydrate_input(job.lease, input)
+                .await
+                .map_err(|error| TextRejection::Inference(store_error(error)))?;
+            let prompt = frozen["prompt"]
+                .as_str()
+                .ok_or(TextRejection::Inference(InferenceError::Forbidden))?;
+            if row.admission["digest"] != digest(&req.system, &req.history, prompt) {
+                return Err(TextRejection::Inference(InferenceError::Forbidden));
+            }
+            req.prompt = prompt.to_owned();
+        }
         let changed=sqlx::query("UPDATE public.deep_submissions SET inference_admission=inference_admission||'{\"sent\":true}',
             lease_until=clock_timestamp()+make_interval(secs=>$2) WHERE id=$1 AND lease_until>clock_timestamp()")
             .bind(job.id).bind(LEASE_SECONDS as f64).execute(&mut *tx).await?;

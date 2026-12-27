@@ -1,5 +1,7 @@
 //! Native File Sharing adapter for a Work turn.
 mod observation;
+mod content;
+pub(super) use content::Revision;
 pub(crate) use observation::authorize_observation;
 pub(crate) mod data;
 use crate::{
@@ -66,7 +68,7 @@ pub(crate) async fn sealed_text(
             ) candidate CROSS JOIN LATERAL ({}) acl
         ), sealed AS ({})
         SELECT metadata->>'content_hash',content,media_type FROM sealed WHERE allowed AND provider_code='native'
-            AND file_id IS NULL AND content_type='text' AND octet_length(content)<=8000000
+            AND file_id IS NULL AND content_type='text'
             AND encode(sha256(convert_to(content,'UTF8')),'hex')=metadata->>'content_hash'",
         super::live_acl::work_read_subquery(),
         include_str!("history-detail.sql").replace("$7", "$4")
@@ -100,7 +102,7 @@ async fn source_manager(
             WHERE d.id=$1 AND d.deleted_at IS NULL AND s.deleted_at IS NULL
               AND s.resource_kind='document' AND d.document_format='text'
               AND d.provider_code='native' AND d.storage_kind='text'
-              AND octet_length(d.content)<=8000000
+
               AND d.content_hash=encode(sha256(convert_to(d.content,'UTF8')),'hex')
               AND NOT (d.metadata ?| ARRAY['evidence_validator','source_evidence'])
               AND NOT EXISTS (SELECT FROM public.document_sources r WHERE r.document_id=d.id
@@ -161,6 +163,42 @@ pub(super) async fn require_document_access(tx: &mut Tx<'_>, requester: i32) -> 
     Ok(())
 }
 
+/// A Process reference is never itself a grant. Resolve the current
+/// identifier under the requesting role and both live resource ACLs.
+pub(crate) async fn process_metadata(
+    tx: &mut Tx<'_>,
+    user: i32,
+    role: Option<i32>,
+    agent: i32,
+    uri: &str,
+) -> Result<Option<Value>, sqlx::Error> {
+    let Some((scheme, path)) = uri.split_once("://") else {
+        return Ok(None);
+    };
+    let Ok(id) = uuid(path) else { return Ok(None) };
+    let required = match scheme {
+        "document" => &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
+        "data" => &["DATASET_READ", "DATASET_EDIT", "DATASET_ADMIN"],
+        _ => return Ok(None),
+    };
+    if !authorize::lock_any(tx, user, role, required).await? {
+        return Ok(None);
+    }
+    let sql = format!("SELECT jsonb_build_object('media_type',candidate.media_type,
+        'document_format',candidate.document_format,'checksum',candidate.content_hash,'revision',candidate.revision)
+        FROM (SELECT d.*,s.global_access,s.group_access,false AS orphan_process FROM public.documents d
+          JOIN public.share_configs s ON s.id=d.share_id AND s.deleted_at IS NULL AND s.resource_kind='document'
+          WHERE d.id=$1 AND d.deleted_at IS NULL AND (d.document_format='data')=$4
+          FOR SHARE OF d,s) candidate CROSS JOIN LATERAL ({}) acl WHERE acl.allowed",super::live_acl::work_read_subquery());
+    sqlx::query_scalar(&sql)
+        .bind(id)
+        .bind(user)
+        .bind(agent)
+        .bind(scheme == "data")
+        .fetch_optional(&mut **tx)
+        .await
+}
+
 pub(crate) async fn read(
     tx: &mut Tx<'_>,
     requester: i32,
@@ -184,17 +222,23 @@ pub(crate) async fn read(
         };
         return listing(tx, requester, agent, name, &input, id).await;
     }
-    if !matches!(name, "file_info" | "file_read") || input.selector.is_some() {
+    if !matches!(name, "file_info" | "file_read") || name == "file_info" && input.selector.is_some()
+    {
         return Err(INVALID);
     }
     let id = uuid(path)?;
+    if input.selector.is_some() {
+        super::mindmap_summary::selections::scope(tx, agent, id).await?;
+    }
     let sql=format!("SELECT candidate.title,candidate.media_type,candidate.revision,candidate.lock_version,
       candidate.content_hash,candidate.size_bytes,candidate.deletion_protected,to_jsonb(candidate.updated_at),candidate.temporal,
-      CASE WHEN $4 AND octet_length(candidate.content)<=8000000 THEN candidate.content END
+      CASE WHEN $4 THEN candidate.content END, candidate.document_format, candidate.file_id,
+      candidate.resource_id, candidate.content_profile_version
       FROM (SELECT d.*,s.global_access,s.group_access,false AS orphan_process FROM public.documents d
         JOIN public.share_configs s ON s.id=d.share_id AND s.deleted_at IS NULL AND s.resource_kind='document'
-        WHERE d.id=$1 AND d.deleted_at IS NULL AND d.document_format='text'
-        AND d.provider_code='native' AND d.storage_kind='text') candidate
+        WHERE d.id=$1 AND d.deleted_at IS NULL
+          AND (d.document_format IN ('text','mindmap') OR position('.' in d.document_format)>0)
+          AND d.provider_code='native' AND d.storage_kind IN ('text','file') FOR SHARE OF d,s) candidate
       CROSS JOIN LATERAL ({}) acl WHERE acl.allowed OR (candidate.owner_agent_id=$3 AND $5::text IS NOT NULL AND starts_with(candidate.creation_key,$5))",super::live_acl::work_read_subquery());
     type Row = (
         String,
@@ -207,8 +251,12 @@ pub(crate) async fn read(
         Option<Value>, // An unedited Document has no updated_at.
         Option<Value>,
         Option<String>,
+        String,
+        Option<Uuid>,
+        Option<String>,
+        Option<i32>,
     );
-    let (title, media, revision, lock_version, hash, size, protected, updated_at, temporal, body) =
+    let (title, media, revision, lock_version, hash, size, protected, updated_at, temporal, body, format, file, resource, profile_version) =
         sqlx::query_as::<_, Row>(&sql)
             .bind(id)
             .bind(requester)
@@ -222,7 +270,8 @@ pub(crate) async fn read(
             .await
             .map_err(|_| InferenceError::Storage)?
             .ok_or(InferenceError::Forbidden)?;
-    let profile = if protected { "rich-text" } else { "document" };
+    let profile = (format=="text" && profile_version == Some(1))
+        .then_some(if protected { "rich-text" } else { "document" });
     if name == "file_info" {
         if input.revision.is_some_and(|number| number != revision) {
             return Err(INVALID);
@@ -230,25 +279,40 @@ pub(crate) async fn read(
         return Ok(descriptor(
             json!({"uri":input.uri,"name":title,"is_collection":false,"media_type":media,"size":size,
             "modified_at":updated_at,"revision":revision,"lock_version":lock_version,"checksum":input.include_checksum.then_some(hash),
-            "capabilities":["info","read"],"metadata":{"document_format":"text","temporal":temporal,"content_profile":profile}}),
+            "capabilities":["info","read"],"metadata":{"document_format":format,"temporal":temporal,"content_profile":profile}}),
         ));
     }
     let selected = input.revision.unwrap_or(revision);
-    let (body, media) = if selected == revision {
-        let body = body.ok_or(INVALID)?;
-        if hex::encode(Sha256::digest(body.as_bytes())) != hash {
-            return Err(InferenceError::Forbidden);
+    let version = if selected == revision {
+        Revision {
+            metadata: json!({"content_hash":hash,"document_format":format,"content_profile_version":profile_version}),
+            content: body,
+            file_id: file,
+            resource_id: resource,
+            media_type: media,
         }
-        (body, media)
     } else {
         if selected < 1 || selected > revision {
             return Err(INVALID);
         }
-        let (_, body, media) = sealed_text(tx, requester, agent, id, selected).await?;
-        (body, media)
+        // The current resource and share are locked and authorized above.
+        let query = format!(
+            "WITH access AS (
+              SELECT id,document_format,true AS allowed FROM public.documents WHERE id=$1
+           ), sealed AS ({})
+           SELECT metadata,content,file_id,resource_id,media_type FROM sealed
+           WHERE metadata IS NOT NULL AND provider_code='native'",
+            include_str!("history-detail.sql").replace("$7", "$2")
+        );
+        sqlx::query_as::<_, Revision>(&query)
+            .bind(id)
+            .bind(selected)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|_| InferenceError::Storage)?
+            .ok_or(InferenceError::Forbidden)?
     };
-    let limit = input.max_chars.unwrap_or(20000).clamp(1, 2_000_000);
-    let mut result = page(&body, &media, profile, input.offset, limit)?;
+    let mut result = version.page(tx, &input, protected).await?;
     result["uri"] = json!(input.uri);
     result["revision"] = json!(selected);
     if record_access {
@@ -269,8 +333,22 @@ pub(crate) fn page(
     offset: usize,
     limit: usize,
 ) -> Result<Value, InferenceError> {
+    page_with_profile(body, media, Some(profile), offset, limit)
+}
+
+/// Only a versioned editorial profile defines HTML block offsets.
+/// Historical HTML is returned as UTF-8 data with character offsets.
+pub(crate) fn page_with_profile(
+    body: &str,
+    media: &str,
+    profile: Option<&str>,
+    offset: usize,
+    limit: usize,
+) -> Result<Value, InferenceError> {
     let mut result = json!({"indexing_status":"excluded","encoding":"utf-8","etag":null,"selector":null,"media_type":media});
-    let (start, end, total, content) = if media == "text/html" {
+    let (start, end, total, content) = if media == "text/html"
+        && let Some(profile) = profile
+    {
         let parsed = parse_fragment(body, Profile::Document).map_err(|_| INVALID)?;
         let mut total = 0;
         let mut content = String::new();
@@ -393,7 +471,6 @@ pub(super) async fn search_folder(
     let path = input["uri"].as_str().and_then(|u| u.strip_prefix("document://folders/")).ok_or(INVALID)?;
     let id = if path.is_empty() { None } else { Some(uuid(path.strip_suffix('/').unwrap_or(path))?) };
     let text = input["mode"] == "text";
-    if id.is_none() && text { return Err(INVALID); }
     let recursive = input["recursive"].as_bool().unwrap_or(true);
     folder_page(tx, permit.user, permit.agent, "file_search", id, offset, limit,
         Some((query, recursive, text))).await.map(|page| page.to_string())
@@ -476,7 +553,7 @@ pub(crate) async fn export_data(
         .ok_or(InferenceError::Forbidden)
 }
 
-/// Mail accepts up to twenty attachments. Keep their order, including repeated
+/// Keep attachments in order, including repeated
 /// URIs, without refetching or rehashing the same private source.
 pub(crate) async fn export_data_batch(
     tx: &mut Tx<'_>,
@@ -487,9 +564,6 @@ pub(crate) async fn export_data_batch(
 ) -> Result<Vec<(String, Vec<u8>)>, InferenceError> {
     if uris.is_empty() {
         return Ok(Vec::new());
-    }
-    if uris.len() > 20 {
-        return Err(InferenceError::Forbidden);
     }
     let ids = uris.iter()
         .map(|uri| uuid(uri.strip_prefix("data://").ok_or(INVALID)?))
@@ -506,11 +580,11 @@ pub(crate) async fn export_data_batch(
             continue;
         }
         let row = sources.remove(id).ok_or(InferenceError::Forbidden)?;
-        let mut name = crate::core::storage::display_name(&row.title).ok_or(INVALID)?;
+        let mut name = crate::core::storage::display_component(&row.title).ok_or(INVALID)?;
         if !name.to_ascii_lowercase().ends_with(".json") {
             name.push_str(".json");
         }
-        let name = crate::core::storage::display_name(&name).ok_or(INVALID)?;
+        let name = crate::core::storage::display_component(&name).ok_or(INVALID)?;
         result.push((name, row.verified_content()?.into_bytes()));
     }
     Ok(result)

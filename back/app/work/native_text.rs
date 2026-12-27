@@ -196,6 +196,7 @@ struct WorkDraft {
     requester: Option<i32>,
     project_task_id: Option<i32>,
     status: String,
+    label: String,
     objective: Option<String>,
     objective_media_type: String,
     forced_route: Option<String>,
@@ -389,12 +390,13 @@ pub(super) async fn launch_draft_in(
     }
     let objective = if service_skill {
         draft.objective.ok_or(LaunchError::Unsupported)?
+    } else if let Some(value) = draft.objective.as_deref().filter(|v| !v.trim().is_empty()) {
+        plain_objective(value, &draft.objective_media_type).ok_or(LaunchError::Unsupported)?
     } else {
-        plain_objective(
-            draft.objective.as_deref().unwrap_or_default(),
-            &draft.objective_media_type,
-        )
-        .ok_or(LaunchError::Unsupported)?
+        let value = super::native_create::label_demand(&draft.label);
+        sqlx::query("UPDATE public.work SET objective=$2,objective_media_type='text/html' WHERE id=$1")
+            .bind(work_id).bind(&value).execute(&mut **tx).await?;
+        plain_objective(&value, "text/html").ok_or(LaunchError::InvalidInput)?
     };
     let requester = draft.requester.ok_or(LaunchError::Unsupported)?;
     if crate::core::user::lock_active(tx, requester).await?.is_none() {
@@ -1102,7 +1104,7 @@ async fn read_draft(
     };
     sqlx::query_as(
         "SELECT a.agent_driver,t.agent_id, a.user_id AS owner_id, t.requester_user_id AS requester,
-                t.status::text, t.objective, t.objective_media_type, t.cost, t.project_task_id,
+                t.status::text, t.label, t.objective, t.objective_media_type, t.cost, t.project_task_id,
                 t.forced_route,t.forced_effort,t.reasoning_effort_override, t.data,
                 COALESCE(t.lease_owner=$4,false) AS owned_native,
                 ((NOT t.paused OR COALESCE(t.lease_owner=$4 AND t.data->'pause_reasons'='[\"user\"]',false))
@@ -1115,7 +1117,7 @@ async fn read_draft(
                 ) AS unstarted,
                 ((($5::uuid IS NULL AND $6::uuid IS NULL AND NOT t.ai AND t.goal_id IS NULL)
                   OR ($9 AND t.ai AND t.goal_id IS NULL AND t.lease_owner=$4
-                       AND t.requester_agent_id=t.agent_id AND t.data->'native_process_activity'='true'::jsonb
+                       AND t.requester_agent_id IS NOT NULL AND t.data->'native_process_activity'='true'::jsonb
                        AND t.forced_route='EXEC' AND t.forced_effort='standard' AND NOT t.paused)
                   OR ($8 AND t.ai AND t.goal_id IS NULL AND t.lease_owner=$4
                      AND t.message_platform='openai' AND t.data ? 'native_openai')
@@ -1126,8 +1128,8 @@ async fn read_draft(
                         AND t.forced_route IS NULL AND t.forced_effort IS NULL))
                  AND NOT t.auto_approve AND t.plan IS NULL
                  AND ($8 OR t.messages IS NULL OR t.messages='[]'::jsonb)
-                 AND t.topic_id IS NULL AND t.contact_memory_item_id IS NULL
-                 AND t.parent_id IS NULL AND t.source_work_id IS NULL AND ($9 OR t.requester_agent_id IS NULL)
+                 AND t.contact_memory_item_id IS NULL
+                 AND t.parent_id IS NULL AND ($9 OR (t.source_work_id IS NULL AND t.requester_agent_id IS NULL))
                  AND t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
                  AND ($8 OR t.message_platform IS NULL) AND t.message_group_id IS NULL
                  AND (COALESCE(t.forced_route='EXEC' AND t.forced_effort='standard',false)
@@ -1139,7 +1141,9 @@ async fn read_draft(
                       OR COALESCE(t.lease_owner=$4 AND t.forced_route='PLAN'
                           AND (t.forced_effort IS NULL OR t.forced_effort='high'),false)
                       OR (t.forced_route IS NULL AND t.forced_effort IS NULL))
-                 AND NOT EXISTS (SELECT FROM public.work c WHERE c.parent_id=t.id OR c.source_work_id=t.id)
+                 AND NOT EXISTS (SELECT FROM public.work c WHERE (c.parent_id=t.id OR c.source_work_id=t.id)
+                       AND NOT COALESCE(NOT c.ai AND c.parent_id=c.source_work_id
+                           AND NOT c.data ? 'plan_step' AND c.data#>>'{awaiting_reply,kind}'='process',false))
                 ) AS text_only
          FROM public.work t JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL
          WHERE t.id=$1 AND t.deleted_at IS NULL AND (a.user_id=$2 OR $3)
@@ -1252,7 +1256,21 @@ pub(super) async fn check_capacity(
 ) -> Result<(), LaunchError> {
     let keys = [SCHEDULER_PARAMS, crate::core::params::WORK_BUDGET_NAMES].concat();
     let values = crate::core::params::lock_stored_values(tx, &keys).await?;
-    let (concurrency, per_user) = scheduler_limits(&values)?;
+    reserve_slot(tx, work_id, agent_id, owner_id, agent_limit, &values).await?;
+    native_budget::admit_with_values(tx, work_id, &values).await
+}
+
+// A parked service call retains its Work lease, but has released the
+// inference slot. On return, reserve capacity without booking a new Work.
+async fn reserve_slot(
+    tx: &mut Tx<'_>,
+    work_id: Uuid,
+    agent_id: i32,
+    owner_id: i32,
+    agent_limit: Option<i64>,
+    values: &std::collections::BTreeMap<String, Option<String>>,
+) -> Result<(), LaunchError> {
+    let (concurrency, per_user) = scheduler_limits(values)?;
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtextextended('galaris.native-work-capacity', 0))",
     )
@@ -1276,7 +1294,9 @@ pub(super) async fn check_capacity(
                 count(*) FILTER (WHERE t.agent_id=$1 AND t.deleted_at IS NULL),
                 count(*) FILTER (WHERE a.user_id=$2)
          FROM public.work t JOIN public.agents a ON a.id=t.agent_id
-         WHERE t.id <> $4 AND t.lease_token IS NOT NULL AND (t.lease_expires_at IS NULL OR t.lease_expires_at>clock_timestamp())",
+         WHERE t.id <> $4 AND t.lease_token IS NOT NULL AND (t.lease_expires_at IS NULL OR t.lease_expires_at>clock_timestamp())
+           AND NOT EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=t.id AND p.lease_token=t.lease_token
+                    AND p.attempt_number=t.attempt_count AND p.status='CLAIMED' AND p.data ? 'native_process_wait')",
     )
     .bind(agent_id)
     .bind(owner_id)
@@ -1290,7 +1310,7 @@ pub(super) async fn check_capacity(
     {
         return Err(LaunchError::Conflict);
     }
-    native_budget::admit_with_values(tx, work_id, &values).await
+    Ok(())
 }
 
 fn run_identity(claim: &WorkClaim, step: WorkStep) -> Value {
@@ -1393,10 +1413,10 @@ async fn persist_claim(
            AND lease_token IS NULL AND lease_expires_at IS NULL
            AND NOT paused AND NOT cancel_requested AND deleted_at IS NULL
            AND ((NOT $4 AND (forced_route='EXEC' OR (forced_route IS NULL AND $3='standard')) AND forced_effort=$3)
-                OR ($4 AND (forced_route IS NULL OR forced_route='EXEC') AND forced_effort IS NULL
+                OR ($4 AND (forced_route IS NULL OR forced_route='EXEC') AND coalesce(forced_effort,'standard')=$3
                     AND goal_id IS NULL AND (NOT ai OR (message_platform='openai' AND data ? 'native_openai'))
                     AND NOT auto_approve
-                    AND data#>'{execution_scope,grants}'='[]'::jsonb))
+                    AND jsonb_typeof(data#>'{execution_scope,grants}')='array'))
          RETURNING attempt_count+2",
     )
     .bind(work_id)
@@ -1609,18 +1629,13 @@ async fn seed_legacy_claim(
 pub(super) fn text_metadata(data: &Value) -> bool {
     data.as_object().is_some_and(|data| {
         data.keys().all(|key| {
-            matches!(
-                key.as_str(),
-                "_original_demand"
-                    | "language"
-                    | "execution_scope"
-                    | "objective_is_standalone"
-                    | "native_initial"
-                    | "pause_reasons"
-            )
+            matches!(key.as_str(), "_original_demand" | "language" | "execution_scope"
+                | "objective_is_standalone" | "native_initial" | "pause_reasons")
+                || super::native_create::is_annotation(key)
         }) && data
             .get("execution_scope")
-            .is_none_or(|scope| scope["grants"].as_array().is_some_and(Vec::is_empty))
+            .is_none_or(|scope| scope["grants"].as_array().is_some_and(Vec::is_empty)
+                || super::native_create::inherited(scope).is_ok())
             && data
                 .get("pause_reasons")
                 .is_none_or(|reasons| *reasons == json!(["user"]))
@@ -1644,11 +1659,7 @@ pub(super) fn plain_objective(objective: &str, media_type: &str) -> Option<Strin
     if media_type == "text/html" && text.contains('<') {
         return crate::core::editorial::instruction_text(objective);
     }
-    if text.is_empty()
-        || text.chars().count() > 100_000
-        || text.contains(['<', '\0'])
-        || text.contains("![")
-    {
+    if text.is_empty() || text.contains('\0') {
         return None;
     }
     if media_type == "text/html" {

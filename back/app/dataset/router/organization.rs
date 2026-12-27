@@ -18,12 +18,11 @@ async fn input<T: DeserializeOwned>(
     actor: &Actor,
     headers: &HeaderMap,
     request: Request,
-    max_bytes: usize,
 ) -> Result<T, ApiError> {
     authorize::require_any(&state.pool, actor, headers, data::READ).await?;
-    let bytes = to_bytes(request.into_body(), max_bytes)
+    let bytes = to_bytes(request.into_body(), usize::MAX)
         .await
-        .map_err(|_| data::invalid("Dataset classification request exceeds its byte limit"))?;
+        .map_err(|_| data::invalid("Unable to read Dataset classification request"))?;
     serde_json::from_slice(&bytes)
         .map_err(|_| data::invalid("Invalid Dataset classification request"))
 }
@@ -42,7 +41,7 @@ async fn create(
     headers: HeaderMap,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let body: org::TagCreate = input(&state, &actor, &headers, request, 16 * 1024).await?;
+    let body: org::TagCreate = input(&state, &actor, &headers, request).await?;
     Ok(Json(org::create(&state, &actor, &headers, body).await?))
 }
 
@@ -53,8 +52,7 @@ async fn update(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<()>, ApiError> {
-    let body: org::TagUpdate =
-        input(&state, &actor, &headers, request, org::MAX_REQUEST_BYTES).await?;
+    let body: org::TagUpdate = input(&state, &actor, &headers, request).await?;
     org::update(&state, &actor, &headers, id, body).await?;
     Ok(Json(()))
 }
@@ -110,7 +108,7 @@ async fn move_placement(
     headers: HeaderMap,
     request: Request,
 ) -> Result<Json<()>, ApiError> {
-    let body: org::PlacementMove = input(&state, &actor, &headers, request, 16 * 1024).await?;
+    let body: org::PlacementMove = input(&state, &actor, &headers, request).await?;
     org::move_placement(&state, &actor, &headers, body).await?;
     Ok(Json(()))
 }
@@ -122,8 +120,7 @@ async fn classify(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<()>, ApiError> {
-    let body: org::Classification =
-        input(&state, &actor, &headers, request, org::MAX_REQUEST_BYTES).await?;
+    let body: org::Classification = input(&state, &actor, &headers, request).await?;
     org::classify(&state, &actor, &headers, id, body).await?;
     Ok(Json(()))
 }

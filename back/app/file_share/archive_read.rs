@@ -10,9 +10,6 @@ use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use tokio::io::AsyncReadExt;
 
-const BINARY_LIMIT: u64 = 1 << 20;
-const TEXT_LIMIT: u64 = 16 << 20;
-
 pub(crate) fn handles(args: &Map<String, Value>) -> bool {
     let Some((scheme, locator)) = args
         .get("uri")
@@ -117,6 +114,18 @@ impl Plan {
         if self.info { "file_info" } else { "file_read" }
     }
     pub(crate) fn signature(&self) -> [u8; 32] {
+        match &self.item {
+            Source::Archive(item) => self.sign(&item.source()),
+            Source::Connected(_) => self.sign(&self.item),
+        }
+    }
+
+    pub(crate) fn recognizes(&self, stamp: [u8; 32]) -> bool {
+        // Older sealed observations included mutable display metadata.
+        self.signature() == stamp || self.sign(&self.item) == stamp
+    }
+
+    fn sign(&self, source: &impl serde::Serialize) -> [u8; 32] {
         Sha256::digest(
             serde_json::to_vec(&(
                 self.agent,
@@ -124,7 +133,7 @@ impl Plan {
                 self.info,
                 self.offset,
                 self.count,
-                &self.item,
+                source,
             ))
             .expect("serializable attachment metadata"),
         )
@@ -152,39 +161,54 @@ impl Plan {
                 .map_err(|_| InferenceError::Storage)?
                 .ok_or(InferenceError::Forbidden);
         }
-        let (text, limit) = page_limits(&item.mime);
-        let file = item
-            .read(state, self.agent, &self.uri, limit)
+        let text = is_text(&item.mime);
+        let mut file = item
+            .read(state, self.agent, &self.uri, u64::MAX)
             .await
             .map_err(|_| InferenceError::Storage)?
             .ok_or(InferenceError::Forbidden)?;
         let mut bytes = Vec::new();
-        file.take(limit + 1)
-            .read_to_end(&mut bytes)
+        file.read_to_end(&mut bytes)
             .await
             .map_err(|_| InferenceError::Storage)?;
-        if bytes.len() as u64 > limit {
-            return Err(InferenceError::Forbidden);
-        }
         page(&self.uri, &item.mime, &bytes, text, self.offset, self.count)
     }
 }
 
-pub(super) fn page_limits(mime: &str) -> (bool, u64) {
+pub(super) fn fold(value: &str) -> String {
+    use caseless::Caseless;
+    value.chars().default_case_fold().collect()
+}
+
+pub(super) fn excerpt(data: &[u8], needle: &str) -> Option<String> {
+    let source = String::from_utf8_lossy(data);
+    let folded = fold(&source);
+    let byte = folded.find(needle)?;
+    let position = folded[..byte].chars().count();
+    let start = position.saturating_sub(80);
+    Some(
+        source
+            .chars()
+            .skip(start)
+            .take(position + 240.max(needle.chars().count()) - start)
+            .collect(),
+    )
+}
+
+pub(super) fn is_text(mime: &str) -> bool {
     let mime = mime
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    let text = mime.starts_with("text/")
+    mime.starts_with("text/")
         || matches!(
             mime.as_str(),
             "application/json" | "application/xml" | "application/javascript"
         )
         || mime.ends_with("+json")
-        || mime.ends_with("+xml");
-    (text, if text { TEXT_LIMIT } else { BINARY_LIMIT })
+        || mime.ends_with("+xml")
 }
 
 pub(super) fn page(
@@ -202,9 +226,6 @@ pub(super) fn page(
         return Ok(
             json!({"uri":uri,"media_type":mime,"encoding":"utf-8","content":content.chars().skip(start).take(count).collect::<String>(),"start":start,"end":end,"total":total,"next_offset":(end<total).then_some(end)}),
         );
-    }
-    if bytes.len() as u64 > BINARY_LIMIT {
-        return Err(InferenceError::InvalidRequest("Binary file exceeds 1 MiB."));
     }
     Ok(
         json!({"uri":uri,"media_type":mime,"encoding":"base64","content":STANDARD.encode(bytes),"start":0,"end":bytes.len(),"total":bytes.len(),"next_offset":null}),
@@ -224,15 +245,12 @@ fn attachment_pages_preserve_character_offsets_and_whole_binary_files() {
         page("fixture://room/item", "text/plain", &[255], true, 1, 1).unwrap()["content"],
         "/w=="
     );
-    assert!(
-        page(
-            "fixture://room/item",
-            "image/png",
-            &vec![0; BINARY_LIMIT as usize + 1],
-            false,
-            0,
-            1
-        )
-        .is_err()
+    let bytes = vec![0; (1 << 20) + 1];
+    let binary = page("fixture://room/item", "image/png", &bytes, false, 0, 1).unwrap();
+    assert_eq!(
+        STANDARD
+            .decode(binary["content"].as_str().unwrap())
+            .unwrap(),
+        bytes
     );
 }

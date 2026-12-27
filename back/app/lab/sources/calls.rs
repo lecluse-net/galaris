@@ -10,34 +10,6 @@ use regex::Regex;
 #[cfg(test)]
 mod tests;
 
-// Two full MCP pages and the next-row probe fit even with file-backed
-// calls. Neither a large offset nor unmatched prompts can grow this budget.
-const SCAN: ScanBudget = ScanBudget { calls: 1024, bytes: 128 * 1024 * 1024 };
-const EXHAUSTED: &str = "Lab source search exceeded the trace inspection limit";
-
-struct ScanBudget {
-    calls: usize,
-    bytes: u64,
-}
-
-enum SearchError {
-    Exhausted,
-    Storage(sqlx::Error),
-}
-
-impl From<sqlx::Error> for SearchError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Storage(error)
-    }
-}
-
-impl ScanBudget {
-    fn reserve(&mut self, bytes: u64) -> Result<(), SearchError> {
-        self.bytes = self.bytes.checked_sub(bytes).ok_or(SearchError::Exhausted)?;
-        Ok(())
-    }
-}
-
 #[derive(FromRow)]
 struct Evidence {
     id: Uuid,
@@ -58,12 +30,7 @@ pub(super) async fn read(
     pattern: &str,
     limit: i64,
 ) -> Result<Vec<Candidate>, ApiError> {
-    select(db, mechanism, pattern, limit, Listing::Http(owner), SCAN)
-        .await
-        .map_err(|e| match e {
-            SearchError::Exhausted => ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, EXHAUSTED),
-            SearchError::Storage(error) => error.into(),
-        })
+    Ok(select(db, mechanism, pattern, limit, Listing::Http(owner)).await?)
 }
 
 /// MCP already holds the global inspection grant. Its labels preserve
@@ -75,12 +42,9 @@ pub(in crate::app::lab) async fn sources(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<(Uuid, DateTime<Utc>, String)>, InferenceError> {
-    let rows = select(db, mechanism, search.unwrap_or("%%"), limit, Listing::Mcp(offset), SCAN)
+    let rows = select(db, mechanism, search.unwrap_or("%%"), limit, Listing::Mcp(offset))
         .await
-        .map_err(|e| match e {
-            SearchError::Exhausted => InferenceError::InvalidRequest(EXHAUSTED),
-            SearchError::Storage(_) => InferenceError::Storage,
-        })?;
+        .map_err(|_| InferenceError::Storage)?;
     Ok(rows.into_iter().map(|r| (r.source_id, r.created_at, r.input_preview)).collect())
 }
 
@@ -117,8 +81,7 @@ async fn select(
     pattern: &str,
     limit: i64,
     listing: Listing,
-    mut files: ScanBudget,
-) -> Result<Vec<Candidate>, SearchError> {
+) -> Result<Vec<Candidate>, sqlx::Error> {
     let (owner, mut skip, direction, next) = match listing {
         Listing::Http(owner) => (owner, 0, "DESC", "<"),
         Listing::Mcp(offset) => (None, offset, "ASC", ">"),
@@ -156,7 +119,6 @@ async fn select(
     );
     let mut cursor: Option<(DateTime<Utc>, Uuid)> = None;
     let mut rows = Vec::new();
-    let mut budget = (4 * limit).min(500);
     loop {
         let keys = sqlx::query_as::<_, (Uuid, DateTime<Utc>, bool)>(&scope)
             .bind(markers(mechanism))
@@ -192,14 +154,9 @@ async fn select(
         .bind(pattern)
         .fetch(&mut *db);
         while let Some(mut call) = evidence.try_next().await? {
-            if http && budget == 0 {
-                return Ok(rows);
-            }
             let reference = references.remove(&call.id);
             if call.compact {
                 let Some(entry) = &reference else { continue };
-                files.calls = files.calls.checked_sub(1).ok_or(SearchError::Exhausted)?;
-                files.reserve(entry.prompt_bytes().await?)?;
                 let (prompt, system) = entry.prompts().await?;
                 if !trace::matches_system(&system, markers(mechanism))
                     || (!(http && call.matches_model)
@@ -214,14 +171,12 @@ async fn select(
                 continue;
             }
             if http {
-                budget -= 1;
                 if !matches!(mechanism, "planner" | "goal_tracking")
                     && trace::structured(&call.prompt).is_none()
                 {
                     continue;
                 }
                 let output = if let Some(entry) = reference {
-                    files.reserve(entry.result_bytes().await?)?;
                     let Some(mut result) = entry.result().await? else { continue };
                     if result["success"] != true {
                         continue;

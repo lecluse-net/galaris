@@ -28,7 +28,17 @@ pub(super) use access::{authorize_launch, check_plan, check_requester, still_all
 /// Only interactive, user-authorized launches can request human answers,
 /// execute calculations or delegate Work on the requester's behalf.
 pub(super) fn interactive(snapshot: &Value) -> bool {
-    snapshot["http_dispatch_runtime"] == "rust" || conversation(snapshot)
+    snapshot["http_dispatch_runtime"] == "rust" || conversation(snapshot) || delegated(snapshot)
+}
+
+pub(super) fn delegated(snapshot: &Value) -> bool {
+    snapshot["native_work_requester"].is_i64()
+        && (snapshot["mcp_dispatch_runtime"] == "rust"
+            && snapshot["mcp_request"].is_string()
+            && snapshot["native_mcp_requester"] == snapshot["native_work_requester"]
+            || (snapshot["calendar_dispatch_runtime"] == "rust"
+                || snapshot["event_dispatch_runtime"] == "rust")
+                && snapshot["native_scheduled_requester"] == snapshot["native_work_requester"])
 }
 
 pub(super) fn conversation(snapshot: &Value) -> bool {
@@ -69,6 +79,69 @@ fn invalid(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
+/// Resolve only roles declared in the frozen graph. Authorization of each
+/// resulting executor or recipient is separate from selecting its identity.
+pub(super) fn assign(graph: &mut Value, assignments: Option<&Map<String, Value>>) -> Option<()> {
+    for (role, requested) in assignments.into_iter().flatten() {
+        let id = i32::try_from(requested.as_i64()?).ok().filter(|n| *n > 0)?;
+        let actor = graph["actors"]
+            .as_array_mut()?
+            .iter_mut()
+            .find(|actor| actor["id"] == role.as_str())?;
+        let key = match actor["kind"].as_str()? {
+            "agent" => "agent_id",
+            "human" => "user_id",
+            _ => return None,
+        };
+        if !actor[key].is_null() && actor[key] != id {
+            return None;
+        }
+        actor[key] = json!(id);
+    }
+    Some(())
+}
+
+/// Keep internal replay keys disjoint from user input, while respecting the
+/// existing varchar(255) and preserving ordinary keys already in the database.
+pub(super) fn public_key(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let prefixes = [
+        "lab-process-case:",
+        "retry:",
+        "calendar-trigger:",
+        "bpmn-message:",
+        "bpmn-signal:",
+        "bpmn-parallel-start:",
+        "goal-cycle:",
+        "conversation-preparation:",
+        "request-sha256:",
+    ];
+    if key.chars().count() > 255
+        || key.contains('\0')
+        || prefixes.iter().any(|prefix| key.starts_with(*prefix))
+    {
+        format!("request-sha256:{:x}", Sha256::digest(key.as_bytes()))
+    } else {
+        key.to_owned()
+    }
+}
+
+pub(super) async fn check_participant(
+    tx: &mut Tx<'_>,
+    definition: i32,
+    row: &Definition,
+    selection: &Value,
+) -> Result<(), ApiError> {
+    let sources = sqlx::query_scalar::<_, Option<Value>>(
+        "SELECT bpmn_sources FROM public.process_definition_revisions WHERE process_id=$1 AND revision=$2",
+    ).bind(definition).bind(row.revision).fetch_optional(&mut **tx).await?.flatten();
+    let xml = row
+        .xml
+        .as_deref()
+        .ok_or_else(|| invalid("Missing Process definition"))?;
+    super::collaborations::check_participant(xml, sources.as_ref(), selection)
+}
+
 async fn launch(
     State(state): State<AppState>,
     actor: Actor,
@@ -78,21 +151,13 @@ async fn launch(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, LAUNCH).await?;
     let Json(req) = body.map_err(|_| invalid("Invalid Process launch"))?;
-    if req
+    let key = req
         .idempotency_key
         .as_deref()
-        .is_some_and(|s| s.trim().starts_with("lab-process-case:"))
-    {
-        return Err(invalid("Reserved Process invocation identity"));
-    }
-    if req.agent_id <= 0
-        || req.input.len() > 500
-        || !req.files.is_empty()
-        || req.actor_assignments.as_ref().is_some_and(|roles|
-            roles.len() > 1024 || roles.values().any(|id| id != req.agent_id))
-        || req.bpmn_participant.is_some()
-    {
-        return Err(invalid("Unsupported Process launch options"));
+        .map(str::trim)
+        .map(public_key);
+    if req.agent_id <= 0 {
+        return Err(invalid("Invalid launching agent"));
     }
     let mut tx = state.pool.begin().await?;
     actor.lock_identity(&mut tx, &headers).await?;
@@ -106,13 +171,15 @@ async fn launch(
         id,
         row,
         &req.input,
-        req.idempotency_key.as_deref(),
+        key.as_deref(),
         req.start_event_id.as_deref(),
         None,
         archived,
         Some(&state),
         None,
         req.actor_assignments.as_ref().filter(|roles| !roles.is_empty()),
+        &req.files,
+        req.bpmn_participant.as_ref(),
     )
     .await?;
     tx.commit().await?;
@@ -163,6 +230,7 @@ async fn replay(
     retry: Option<Uuid>,
     revision: Option<i64>,
     assignments: Option<&Map<String, Value>>,
+    participant: Option<&Value>,
 ) -> Result<Option<Receipt>, ApiError> {
     let window = if fingerprint.is_some() {
         const NAME: &str = "PROCESS_IDEMPOTENCY_WINDOW_SECONDS";
@@ -185,6 +253,7 @@ async fn replay(
          coalesce(deleted_at IS NULL AND engine_code='galaris' AND requester_user_id=$3
            AND launch_snapshot->>'http_dispatch_runtime'='rust'
            AND (launch_snapshot->'http_actor_assignments') IS NOT DISTINCT FROM $9::jsonb
+           AND (launch_snapshot->'bpmn_participant') IS NOT DISTINCT FROM $10::jsonb
            AND (launch_snapshot->>'http_retry_source') IS NOT DISTINCT FROM $7::text
            AND (launch_snapshot#>>'{retry_checkpoint,revision}') IS NOT DISTINCT FROM $8::text,false) AS owned
          FROM public.process_runs WHERE launcher_agent_id=$1 AND process_id=$2
@@ -196,7 +265,7 @@ async fn replay(
          ORDER BY created_at DESC,id DESC LIMIT 1"
     ).bind(agent).bind(definition).bind(user).bind(key).bind(fingerprint).bind(window)
         .bind(retry.map(|id|id.to_string())).bind(revision.map(|n|n.to_string()))
-        .bind(assignments.map(sqlx::types::Json)).fetch_optional(&mut **tx).await?;
+        .bind(assignments.map(sqlx::types::Json)).bind(participant).fetch_optional(&mut **tx).await?;
     if prior.as_ref().is_some_and(|receipt| !receipt.owned) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -206,30 +275,12 @@ async fn replay(
     Ok(prior)
 }
 
-pub(super) async fn admit(
-    tx: &mut Tx<'_>,
-    actor: &Actor,
-    agent: i32,
-    definition: i32,
-    row: Definition,
-    input: &Map<String, Value>,
-    key: Option<&str>,
-    start: Option<&str>,
-    retry: Option<Uuid>,
-    archived: bool,
-) -> Result<Receipt, ApiError> {
-    admit_in(
-        tx, actor, agent, definition, row, input, key, start, retry, archived, None, None, None,
-    )
-    .await
-}
-
 pub(super) async fn admit_in(
     tx: &mut Tx<'_>,
     actor: &Actor,
     agent: i32,
     definition: i32,
-    row: Definition,
+    mut row: Definition,
     input: &Map<String, Value>,
     key: Option<&str>,
     start: Option<&str>,
@@ -238,9 +289,11 @@ pub(super) async fn admit_in(
     http: Option<&AppState>,
     review: Option<super::native_retry::Review<'_>>,
     assignments: Option<&Map<String, Value>>,
+    requested_files: &[Value],
+    participant: Option<&Value>,
 ) -> Result<Receipt, ApiError> {
     if key.is_some_and(|s| s.chars().count() > 255 || s.contains('\0'))
-        || start.is_some_and(|s| !(1..=255).contains(&s.chars().count()))
+        || start.is_some_and(|s| s.trim().is_empty())
     {
         return Err(invalid("Invalid Process invocation"));
     }
@@ -274,6 +327,7 @@ pub(super) async fn admit_in(
             retry,
             revision,
             assignments,
+            participant,
         )
         .await?
     {
@@ -290,42 +344,47 @@ pub(super) async fn admit_in(
             "This process is archived",
         ));
     }
+    let mut context = if let Some(id) = retry {
+        let source: Value = sqlx::query_scalar("SELECT launch_snapshot FROM public.process_runs
+            WHERE id=$1 AND process_id=$2 AND launcher_agent_id=$3 AND deleted_at IS NULL FOR SHARE")
+            .bind(id).bind(definition).bind(agent).fetch_one(&mut **tx).await?;
+        super::native_retry::restart_context(&source)
+    } else {
+        json!({})
+    };
+    super::native_retry::restore_entry(&mut row, &mut context)
+        .ok_or_else(|| invalid("The original entry no longer exists in this revision"))?;
     let xml = row
         .xml
         .as_deref()
         .ok_or_else(|| invalid("Missing Process definition"))?;
-    let unsupported = || invalid("Unsupported native Process plan");
-    let mut graph =
-        super::bpmn_linear_compiler::compile_for_execution(xml).ok_or_else(unsupported)?;
-    if let Some(roles) = assignments {
-        for (role, requested) in roles {
-            if requested != agent || !graph["nodes"].as_array().is_some_and(|nodes| {
-                nodes.iter().any(|n| n["kind"] == "task" && n["config"]["actor"] == role.as_str())
-            }) {
-                return Err(unsupported());
-            }
-            let actor = graph["actors"].as_array_mut()
-                .and_then(|actors| actors.iter_mut().find(|a| a["id"] == role.as_str()))
-                .ok_or_else(unsupported)?;
-            if actor["kind"] != "agent" || !actor["agent_id"].is_null() && actor["agent_id"] != agent {
-                return Err(unsupported());
-            }
-            actor["agent_id"] = json!(agent);
-        }
+    if let Some(participant) = participant {
+        check_participant(tx, definition, &row, participant).await?;
     }
+    let unsupported = || invalid("Unsupported native Process plan");
+    // Only a caller-selected URI can authorize a copy from their file
+    // browser. A definition default or event value is checked as an
+    // ordinary resource under the agent and user grants instead.
+    let requested_input = input;
+    let selected_entry = super::signal_starts::projection::select(xml, start, &context)
+        .map_err(|_| invalid("Unknown or ambiguous Process Start Event"))?;
+    let mut graph = selected_entry.graph().ok_or_else(unsupported)?;
+    let input = if selected_entry.supplied.is_empty() {
+        input
+    } else {
+        &selected_entry.supplied
+    };
+    assign(&mut graph, assignments).ok_or_else(unsupported)?;
     let checkpoint = if let Some(review) = review {
         Some(review.checkpoint(tx, &graph).await?)
     } else {
         None
     };
-    let plan = if checkpoint.is_some() {
+    let plan = if http.is_some() && super::rest_start::direct(&graph) {
         None
     } else {
         Plan::for_requester(&graph, agent, actor.user.id)
     };
-    if assignments.is_some() && !plan.as_ref().is_some_and(Plan::managed_tasks) {
-        return Err(unsupported());
-    }
     let (selected, supplied) = if let Some(plan) = &plan {
         if key.is_some_and(|k| k.starts_with("lab-process-case:"))
             && plan.human_assignees().next().is_some()
@@ -333,7 +392,7 @@ pub(super) async fn admit_in(
             return Err(invalid("Lab cannot dispatch human requests"));
         }
         (plan.start.as_str(), plan.input(input).map_err(invalid)?)
-    } else if http.is_some() {
+    } else if http.is_some() && super::rest_start::direct(&graph) {
         if let Some(tail) = Plan::mixed(&graph) {
             check_plan(tx, actor, agent, &tail).await?;
         }
@@ -345,7 +404,12 @@ pub(super) async fn admit_in(
     if start.is_some_and(|s| s != selected) {
         return Err(invalid("Invalid Process Start Event"));
     }
-    let mut data = json!({"process_id":definition,"input":supplied,"files":[]});
+    let files = super::launch_files::requests(requested_files, requested_input)
+        .ok_or_else(|| invalid("Invalid Process file reference"))?;
+    let mut data = json!({"process_id":definition,"input":supplied,"files":files});
+    if let Some(participant) = participant {
+        data["bpmn_participant"] = participant.clone();
+    }
     if let Some(roles) = assignments {
         data["actor_assignments"] = json!(roles);
     }
@@ -368,6 +432,7 @@ pub(super) async fn admit_in(
             retry,
             revision,
             assignments,
+            participant,
         )
         .await?
     {
@@ -375,10 +440,23 @@ pub(super) async fn admit_in(
     }
     let mut origin = json!({"http_dispatch_runtime":"rust","http_role_id":actor.role_id,
         "native_work_requester":actor.user.id});
+    if let Some(participant) = participant {
+        origin["bpmn_participant"] = participant.clone();
+    }
     if let Some(roles) = assignments {
         origin["http_actor_assignments"] = json!(roles);
     }
+    if !files.is_empty() {
+        origin["files"] = Value::Array(files);
+        origin["native_import"] = json!(true);
+    }
     if let Some(source) = retry {
+        if let Value::Object(fields) = context {
+            origin
+                .as_object_mut()
+                .ok_or_else(unsupported)?
+                .extend(fields);
+        }
         origin["http_retry_source"] = json!(source);
     }
     if let Some(checkpoint) = checkpoint {

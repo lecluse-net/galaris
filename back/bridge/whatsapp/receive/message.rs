@@ -5,33 +5,70 @@ use serde_json::Value;
 
 use super::external_ingress::{ObservedText, RoomKind, push::Media};
 
-fn phone(raw: &str) -> String {
-    raw.chars().filter(char::is_ascii_digit).collect()
+pub(in crate::bridge::whatsapp) fn identifier(raw: &Value) -> Option<String> {
+    match raw {
+        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        Value::Number(n) => n.as_u64().map(|value| value.to_string()),
+        _ => None,
+    }
+}
+
+pub(in crate::bridge::whatsapp) fn scoped_id(raw: &str) -> bool {
+    let Some((country, value)) = raw.split_once('.') else {
+        return false;
+    };
+    let id = value.strip_prefix("ENT.").unwrap_or(value);
+    country.len() == 2
+        && country.bytes().all(|c| c.is_ascii_alphabetic())
+        && !id.is_empty()
+        && id.bytes().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn address(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if scoped_id(raw) {
+        return Some(raw.to_owned());
+    }
+    // A provider-scoped user ID must never collapse to a different user's
+    // phone number when matching the configured list or the delivery proof.
+    if raw.chars().any(|c| c.is_alphabetic()) {
+        return None;
+    }
+    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+    (!digits.is_empty()).then_some(digits)
+}
+
+fn peer(number: &Value, scoped: &Value) -> Option<String> {
+    if let Some(raw) = identifier(number) {
+        address(&raw)
+    } else {
+        scoped.as_str().filter(|s| scoped_id(s)).map(str::to_owned)
+    }
 }
 
 pub(super) fn contacts(value: &Value) -> BTreeMap<String, &str> {
     value["contacts"].as_array().into_iter().flatten().filter_map(|item| {
-        Some((phone(item["wa_id"].as_str()?), item["profile"]["name"].as_str()?))
+        Some((peer(&item["wa_id"], &item["user_id"])?, item["profile"]["name"].as_str()?))
     }).collect()
 }
 
-pub(super) struct Observation<'a> {
+pub(super) struct Observation {
     sender: String,
-    id: &'a str,
-    text: &'a str,
-    reply: Option<&'a str>,
+    id: String,
+    text: String,
+    reply: Option<String>,
     time: DateTime<Utc>,
     media: Option<Media>,
 }
 
-impl Observation<'_> {
+impl Observation {
     pub(super) fn observed<'a>(
         &'a mut self,
         number: &'a str,
         contacts: &'a BTreeMap<String, &str>,
     ) -> (ObservedText<'a>, Option<Media>) {
         (ObservedText {
-            remote_id: self.id,
+            remote_id: &self.id,
             room_id: &self.sender,
             room_label: "",
             room_kind: RoomKind::Direct,
@@ -40,8 +77,8 @@ impl Observation<'_> {
             sender_profile: &Value::Null,
             recipient_id: number,
             recipient_label: "",
-            text: self.text,
-            reply_to: self.reply,
+            text: &self.text,
+            reply_to: self.reply.as_deref(),
             observed_at: self.time,
         }, self.media.take())
     }
@@ -65,22 +102,32 @@ fn kind(mime: &str) -> &'static str {
 }
 
 pub(super) fn allowed(sender: &str, list: &str) -> bool {
-    !sender.is_empty() && sender.bytes().all(|b| b.is_ascii_digit())
-        && (list.trim().is_empty() || list.split([',', ';', '\n']).any(|s| phone(s) == sender))
+    address(sender).as_deref() == Some(sender)
+        && (list.trim().is_empty()
+            || list
+                .split([',', ';', '\n'])
+                .any(|s| address(s).as_deref() == Some(sender)))
 }
 
-pub(super) fn parse<'a>(raw: &'a Value, allowed: &str) -> Option<Observation<'a>> {
-    let id = raw["id"].as_str().filter(|v| !v.is_empty())?;
-    let sender = phone(raw["from"].as_str()?);
+pub(super) fn parse(raw: &Value, allowed: &str) -> Option<Observation> {
+    let id = identifier(&raw["id"])?;
+    let sender = peer(&raw["from"], &raw["from_user_id"])?;
     if !self::allowed(&sender, allowed) {
         return None;
     }
     let ty = raw["type"].as_str()?;
     let (text, media) = match ty {
-        "text" => (raw["text"]["body"].as_str().filter(|v| !v.trim().is_empty())?, None),
+        "text" => (
+            match &raw["text"]["body"] {
+                Value::String(s) if !s.trim().is_empty() => s.clone(),
+                value @ (Value::Number(_) | Value::Bool(_)) => value.to_string(),
+                _ => return None,
+            },
+            None,
+        ),
         "image" | "document" | "video" | "audio" => {
             let item = &raw[ty];
-            let external = item["id"].as_str().filter(|v| !v.is_empty())?;
+            let external = identifier(&item["id"])?;
             let mime = item["mime_type"].as_str().filter(|s| !s.is_empty()).unwrap_or("application/octet-stream");
             let name = item["filename"].as_str().filter(|v| !v.is_empty()).map(str::to_owned).unwrap_or_else(|| {
                 let base: String = external.chars().take(12).collect();
@@ -92,8 +139,8 @@ pub(super) fn parse<'a>(raw: &'a Value, allowed: &str) -> Option<Observation<'a>
                 };
                 format!("{ty}-{base}{suffix}")
             });
-            (item["caption"].as_str().unwrap_or_default(), Some(Media {
-                id: external.to_owned(), name, mime: mime.to_owned(), kind: kind(mime),
+            (item["caption"].as_str().unwrap_or_default().to_owned(), Some(Media {
+                id: external, name, mime: mime.to_owned(), kind: kind(mime),
             }))
         }
         _ => return None,
@@ -105,6 +152,6 @@ pub(super) fn parse<'a>(raw: &'a Value, allowed: &str) -> Option<Observation<'a>
         .unwrap_or_else(Utc::now);
     Some(Observation {
         id, sender, text, media, time,
-        reply: raw["context"]["id"].as_str().filter(|v| !v.is_empty()),
+        reply: identifier(&raw["context"]["id"]),
     })
 }

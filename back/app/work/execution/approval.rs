@@ -151,11 +151,11 @@ pub(crate) async fn parked_tool(
     request_id: Uuid,
     for_update: bool,
 ) -> Result<Option<(WorkClaim, i32, Binding, EffectCall)>, InferenceError> {
-    Ok(
-        waiting_tool(tx, encryption, work_id, request_id, for_update)
-            .await?
-            .map(|held| (held.claim, held.requester, held.binding, held.call)),
-    )
+    if let Some(held) = waiting_tool(tx, encryption, work_id, request_id, for_update).await? {
+        return Ok(Some((held.claim, held.requester, held.binding, held.call)));
+    }
+    crate::app::work::inference::process_operation::parked(tx, encryption, work_id, request_id)
+        .await
 }
 
 use crate::app::mcp::native::ToolReceipt;
@@ -254,7 +254,8 @@ pub(crate) async fn suspend_for_tool(
          FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id AND a.lease_token=w.lease_token
          WHERE w.id=$1 AND a.id=$2 AND a.attempt_number=w.attempt_count AND a.phase='DISPATCH'
            AND w.lease_owner=$3 AND a.worker_id=$3
-           AND w.parent_id IS NULL AND (w.goal_id IS NULL OR ($6 AND w.ai AND w.data ? 'native_goal_admission' AND w.attempt_count=2)) AND w.source_work_id IS NULL
+           AND w.parent_id IS NULL AND (w.goal_id IS NULL OR ($6 AND w.ai AND w.data ? 'native_goal_admission' AND w.attempt_count=2))
+             AND (w.source_work_id IS NULL OR ($6 AND w.ai AND w.data->'native_process_activity'='true'))
            AND w.data->>'organization'='direct'
            AND ((a.data->'native_exec_forced'='true' AND w.messenger_connection_id IS NULL AND NOT (a.data ? 'native_chat_work_link')
               AND (w.forced_route='EXEC' OR (w.forced_route IS NULL AND w.forced_effort='standard')))

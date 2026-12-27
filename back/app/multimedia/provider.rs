@@ -1,5 +1,4 @@
 //! Paid provider requests are never automatically repeated.
-use std::time::Duration;
 
 use serde_json::Value;
 use url::Url;
@@ -15,9 +14,6 @@ pub(crate) struct Transport {
 
 impl Transport {
     pub(crate) fn new(base: &str, credential: String) -> Result<Self, ExchangeError> {
-        if credential.trim().is_empty() {
-            return Err(ExchangeError::InvalidRequest);
-        }
         let base =
             provider_resources::safe_endpoint(base).map_err(|_| ExchangeError::InvalidRequest)?;
         let client = provider_resources::client().map_err(|_| ExchangeError::Unavailable)?;
@@ -54,11 +50,10 @@ impl Transport {
         body: Option<Value>,
         xi: bool,
         accept: &str,
-        limit: usize,
     ) -> Result<Vec<u8>, ExchangeError> {
         let post = body.is_some();
         let response = self.request(path, query, body, xi, accept).await?;
-        bounded(response, limit)
+        read_body(response)
             .await
             .map_err(|error| match (post, error) {
                 (true, ExchangeError::Unavailable) => ExchangeError::UncertainSubmission,
@@ -97,14 +92,15 @@ impl Transport {
         } else {
             self.client.get(endpoint)
         };
-        let request = if xi {
+        let request = if self.credential.trim().is_empty() {
+            request
+        } else if xi {
             request.header("xi-api-key", &self.credential)
         } else {
             request.bearer_auth(&self.credential)
         };
         let response = request
             .header("Accept", accept)
-            .timeout(Duration::from_secs(if post { 600 } else { 30 }))
             .send()
             .await
             .map_err(|_| {
@@ -129,34 +125,26 @@ impl Transport {
     }
 }
 
-pub(crate) async fn bounded(
-    mut response: reqwest::Response,
-    limit: usize,
-) -> Result<Vec<u8>, ExchangeError> {
-    if response.content_length().is_some_and(|n| n > limit as u64) {
-        return Err(ExchangeError::InvalidOutput);
-    }
+pub(crate) async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>, ExchangeError> {
     let mut buffer = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|_| ExchangeError::Unavailable)?
     {
-        if chunk.len() > limit - buffer.len() {
-            return Err(ExchangeError::InvalidOutput);
-        }
+        buffer
+            .try_reserve(chunk.len())
+            .map_err(|_| ExchangeError::Unavailable)?;
         buffer.extend_from_slice(&chunk);
     }
     Ok(buffer)
 }
 
 pub(crate) fn identifier(raw: &Value) -> Option<&str> {
-    raw.as_str().filter(|id| {
-        !id.is_empty()
-            && id.chars().count() <= 255
-            && !id.chars().any(char::is_control)
-            && !matches!(*id, "." | "..")
-    })
+    // The provider task id is a URL query value and lives in JSONB. It is
+    // distinct from the varchar(255) track id of an output receipt.
+    raw.as_str()
+        .filter(|id| !id.is_empty() && !id.contains('\0'))
 }
 
 pub(crate) fn cost(value: &Value) -> Option<f64> {
@@ -174,18 +162,16 @@ pub(crate) fn public_artifact(value: &Value) -> Result<ArtifactSource, ExchangeE
 // operation/provider pair already checked by specialist::select_in.
 pub(crate) fn supported_model(operation: &str, provider: &str, model: &str) -> bool {
     match (operation, provider) {
-        ("audio_listen" | "video_read", "openrouter" | "mammouth") => true,
-        ("music_generate", "openrouter") => matches!(
-            model,
-            "google/lyria-3-pro-preview" | "google/lyria-3-clip-preview"
-        ),
-        ("music_generate", "elevenlabs") => matches!(model, "music_v1" | "music_v2" | "music_v2_5"),
-        ("music_generate", "sunoapi") => matches!(
-            model,
-            "V4" | "V4_5" | "V4_5PLUS" | "V4_5ALL" | "V5" | "V5_5"
-        ),
-        ("sound_generate", "sunoapi") => model == "sound:V5",
-        ("sound_generate", "elevenlabs") => model == "eleven_text_to_sound_v2",
+        ("audio_listen" | "video_read", code) => {
+            super::analysis_transport::Driver::for_provider(code).is_some()
+        }
+        ("music_generate", "openrouter") => !model.is_empty(),
+        ("music_generate", "elevenlabs") => model.starts_with("music_"),
+        ("music_generate", "sunoapi") => bridge::sunoapi::generation::model_supported(model),
+        ("sound_generate", "sunoapi") => model
+            .strip_prefix("sound:")
+            .is_some_and(bridge::sunoapi::generation::model_supported),
+        ("sound_generate", "elevenlabs") => model.starts_with("eleven_text_to_sound"),
         _ => false,
     }
 }
@@ -329,6 +315,14 @@ mod tests {
         assert_eq!(artifacts.len(), 2);
         assert_eq!(artifacts[0].external_id, "first");
         assert_eq!(artifacts[1].external_id, "1");
+        assert!(supported_model("sound_generate", "sunoapi", "sound:V6"));
+        assert!(supported_model("music_generate", "sunoapi", "V6_1_WILD"));
+        assert!(supported_model(
+            "audio_listen",
+            "openai_compatible",
+            "synthetic"
+        ));
+        assert_eq!(identifier(&json!(".".repeat(300))).unwrap().len(), 300);
         service.abort();
     }
 

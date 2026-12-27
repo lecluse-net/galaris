@@ -18,12 +18,12 @@ pub(crate) async fn resume(
     let input =
         json!({"question_id":id,"question":question["question"],"response":question["response"]})
             .to_string();
-    let (previous,cost,claim,inference,frozen,paused,decision):(Uuid,f64,Value,Uuid,Value,bool,Option<Uuid>)=sqlx::query_as(
- "SELECT p.id,w.cost,p.data#>'{native_text,claim}',i.id,i.request,w.paused,CASE WHEN w.goal_id IS NOT NULL THEN (w.dispatch_result#>>'{decision_inference,inference_id}')::uuid END FROM public.work w
+    let (previous,cost,claim,inference,frozen,paused,decision,attempt):(Uuid,f64,Value,Uuid,Value,bool,Option<Uuid>,i32)=sqlx::query_as(
+ "SELECT p.id,w.cost,p.data#>'{native_text,claim}',i.id,i.request,w.paused,CASE WHEN w.goal_id IS NOT NULL THEN (w.dispatch_result#>>'{decision_inference,inference_id}')::uuid END,w.attempt_count FROM public.work w
  JOIN public.work_attempts p ON p.work_id=w.id AND p.attempt_number=w.attempt_count AND p.status='SUCCESS' AND p.data ? 'native_input'
  JOIN public.llm_inferences i ON to_jsonb(i.id)=p.data#>'{native_text,inference_id}' AND i.status='paused'
  AND i.authority#>'{origin_claim,claim}'=p.data#>'{native_text,claim}' AND i.authority#>'{origin_claim,lease_token}'=to_jsonb(p.lease_token)
- WHERE w.id=$1 AND w.status='DISPATCH' AND w.attempt_count=2 AND w.agent_id=$2 AND w.requester_user_id=$3
+ WHERE w.id=$1 AND w.status='DISPATCH' AND (w.goal_id IS NULL OR w.attempt_count=2) AND w.agent_id=$2 AND w.requester_user_id=$3
  AND w.lease_owner=$4 AND p.worker_id=$4 AND w.lease_token IS NULL AND NOT w.cancel_requested AND w.deleted_at IS NULL
  AND ((w.goal_id IS NULL AND w.data->'native_process_activity'='true' AND p.data#>>'{native_tools,effects,-1,tool_name}'='process_activity_question')
    OR (w.goal_id IS NOT NULL AND p.data#>>'{native_tools,effects,-1,tool_name}'='goal_ask_referrer'
@@ -119,7 +119,7 @@ pub(crate) async fn resume(
         lease,
         user,
         ExecutionStart::Retry {
-            number: 3,
+            number: attempt.checked_add(1).ok_or(LaunchError::Conflict)?,
             previous,
             effort: Effort::Standard,
             text_only: decision.is_some(),
@@ -146,6 +146,7 @@ pub(crate) async fn assert_answered_run(
     pool: &PgPool,
     work: Uuid,
     execution_calls: i64,
+    answered_attempts: i64,
 ) -> Result<(), sqlx::Error> {
     let (calls, attempts, runs, models, budget, cost, billed): (i64, i64, i64, i64, i64, f64, f64) =
         sqlx::query_as(
@@ -164,7 +165,7 @@ pub(crate) async fn assert_answered_run(
         .await?;
     assert_eq!(
         (calls, attempts, runs, models, budget),
-        (execution_calls, 2, 1, 1, 1)
+        (execution_calls, answered_attempts, 1, 1, 1)
     );
     assert!(
         billed > 0.0 && (cost - billed).abs() < 1e-8,

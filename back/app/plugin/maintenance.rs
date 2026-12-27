@@ -50,7 +50,7 @@ pub(crate) async fn serve_catalogue(pool: PgPool, shutdown: CancellationToken) {
 pub(super) async fn refresh(
     pool: &PgPool,
     policy: &ProviderPolicy,
-    fetch: impl AsyncFn(String, usize) -> Option<Vec<u8>>,
+    fetch: impl AsyncFn(String, Option<usize>) -> Option<Vec<u8>>,
 ) -> Result<(), registry::Error> {
     // Networking and signature verification occur outside any database lock.
     // Reopen the accepted watermark for publication: a concurrent HTTP refresh

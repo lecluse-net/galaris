@@ -42,6 +42,7 @@ async fn validate_files(
     tx: &mut Tx<'_>,
     actor: &Actor,
     run: Uuid,
+    agent: i32,
     snapshot: &mut Value,
     variables: &[Value],
     selected: &mut Map<String, Value>,
@@ -52,8 +53,6 @@ async fn validate_files(
     let mut live = if dossier {
         let room =
             serde_json::from_value(snapshot["native_room"].clone()).map_err(|_| unavailable())?;
-        let agent = serde_json::from_value(snapshot["participant_agents"][0].clone())
-            .map_err(|_| unavailable())?;
         collection::sources(
             tx,
             room,
@@ -69,7 +68,15 @@ async fn validate_files(
             _ => unavailable(),
         })?
     } else {
-        attachments(tx, run, &collection::references(variables, selected)).await?
+        resource_sources(
+            tx,
+            run,
+            agent,
+            actor.user.id,
+            actor.role_id,
+            &collection::references(variables, selected),
+        )
+        .await?
     };
     collection::validate_sources(
         variables,
@@ -122,7 +129,30 @@ impl Draft {
                     if matches!(variable["type"].as_str(), Some("File" | "Document"))
                         && !default["value"].is_null()
                     {
-                        return Err(unsupported());
+                        let refs = collection::references(
+                            std::slice::from_ref(variable),
+                            &Map::from_iter([(name.into(), default.clone())]),
+                        );
+                        let live = resource_sources(
+                            tx,
+                            run.id,
+                            run.launcher_agent_id,
+                            actor.user.id,
+                            actor.role_id,
+                            &refs,
+                        )
+                        .await?;
+                        let mut checked = Map::from_iter([(
+                            name.to_owned(),
+                            normalized(variable, default, true)?,
+                        )]);
+                        collection::validate_sources(
+                            std::slice::from_ref(variable),
+                            &mut checked,
+                            &live,
+                            None,
+                            &mut issues,
+                        );
                     }
                     data.insert(name.into(), default.clone());
                 }
@@ -146,6 +176,7 @@ impl Draft {
             tx,
             actor,
             run.id,
+            run.launcher_agent_id,
             &mut run.launch_snapshot,
             &self.variables,
             &mut selected,
@@ -198,15 +229,12 @@ impl Draft {
             run.launch_snapshot["http_dispatch_runtime"] = json!("rust");
             run.launch_snapshot["http_role_id"] = json!(actor.role_id);
             run.launch_snapshot["native_work_requester"] = json!(actor.user.id);
-            run.launch_snapshot["participant_agents"] = json!([run.launcher_agent_id]);
+            run.launch_snapshot["participant_agents"] =
+                json!(plan.participants(run.launcher_agent_id));
             preparation["human_start"] = json!(receipt);
             run.status = "queued".into();
         }
         let data = Value::Object(data);
-        let encoded = data.to_string();
-        if encoded.len() > 2_000_000 {
-            return Err(bad("Invalid Process input size or text"));
-        }
         if run.data != data || self.changed || !patch.is_empty() && issues != previous {
             run.data_revision = run.data_revision.checked_add(1).ok_or_else(unsupported)?;
         }
@@ -225,8 +253,10 @@ impl Draft {
         preparation["missing"] = json!(missing);
         preparation["question"] = json!("");
         if release {
-            run.engine_metadata["native"] =
-                json!({"status":"queued","execution_profile":PROFILE,"initialized":false})
+            let native = &mut run.engine_metadata["native"];
+            native["status"] = json!("queued");
+            native["execution_profile"] = json!(PROFILE);
+            native["initialized"] = json!(false);
         }
         run.launch_snapshot["input"] = data.clone();
         run.data = data;

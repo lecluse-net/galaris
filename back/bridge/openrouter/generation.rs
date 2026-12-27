@@ -1,6 +1,6 @@
 use crate::app::multimedia::{
     contracts::{
-        Artifact, ArtifactSource, ExchangeError, MAX_OUTPUT_BYTES, MediaType,
+        Artifact, ArtifactSource, ExchangeError, MediaType,
         Observation, Operation, Request,
     },
     provider::{Transport, cost},
@@ -15,14 +15,7 @@ pub(crate) async fn submit(
     if input.operation != Operation::MusicGenerate || input.composition.is_some() {
         return Err(ExchangeError::InvalidRequest);
     }
-    let maximum = match input.model.as_str() {
-        "google/lyria-3-clip-preview" => 30,
-        "google/lyria-3-pro-preview" => 180,
-        _ => return Err(ExchangeError::InvalidRequest),
-    };
-    if input.duration.is_some_and(|n| n > maximum) {
-        return Err(ExchangeError::InvalidRequest);
-    }
+    // Duration is an instruction in the prompt, never a transport field.
     let mut instructions = vec![input.prompt.clone(), input.style.clone()];
     if input.instrumental {
         instructions.push("Create instrumental music without singing or speech.".into());
@@ -35,7 +28,7 @@ pub(crate) async fn submit(
     let wire=transport.binary(&["chat","completions"],&[],Some(json!({
         "model":input.model,"stream":true,"modalities":["text","audio"],"audio":{"format":"wav"},
         "messages":[{"role":"user","content":instructions.join("\n")}],
-    })),false,"text/event-stream",MAX_OUTPUT_BYTES*4/3+1_000_000).await?;
+    })),false,"text/event-stream").await?;
     let (content, cost) = music_result(&wire)?;
     Ok(Observation::Complete {
         external_id: None,
@@ -76,12 +69,23 @@ fn music_result(wire: &[u8]) -> Result<(Vec<u8>, Option<f64>), ExchangeError> {
             encoded.push_str(audio);
         }
     }
-    if !done || encoded.is_empty() {
+    if encoded.is_empty() {
         return Err(ExchangeError::InvalidOutput);
     }
     let audio = STANDARD
         .decode(encoded)
         .map_err(|_| ExchangeError::InvalidOutput)?;
+    // An interrupted stream can still contain the entire WAV. A partial
+    // RIFF frame without a terminal marker remains ambiguous.
+    if !done {
+        let size = audio
+            .get(4..8)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_le_bytes);
+        if !size.is_some_and(|n| u64::from(n) + 8 == audio.len() as u64) {
+            return Err(ExchangeError::InvalidOutput);
+        }
+    }
     if !MediaType::Wav.valid(&audio) {
         return Err(ExchangeError::InvalidOutput);
     }

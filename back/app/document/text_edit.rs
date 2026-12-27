@@ -51,7 +51,7 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn verify(&self, edit: &Edit) -> Result<(), ApiError> {
+    fn verify(&self, edit: &Edit, writing_content: bool) -> Result<(), ApiError> {
         if !self.can_write {
             return Err(error(
                 StatusCode::FORBIDDEN,
@@ -67,20 +67,26 @@ impl Snapshot {
         {
             return Err(error(StatusCode::CONFLICT, CONFLICT));
         }
-        if self.provider_code != "native"
+        if writing_content && (self.provider_code != "native"
             || self.storage_kind != "text"
             || self.content_type != "text"
             || self.media_type != "text/html"
             || self.format_version != 1
-            || self.content_profile_version != Some(1)
+            || self.content_profile_version != Some(1))
         {
             return Err(error(
                 StatusCode::CONFLICT,
                 "This document format version requires a compatible editor",
             ));
         }
-        if !matches!(edit.content_type.as_deref(), None | Some("text"))
-            || !matches!(edit.media_type.as_deref(), None | Some("text/html"))
+        if edit
+            .content_type
+            .as_deref()
+            .is_some_and(|kind| kind != self.content_type)
+            || edit
+                .media_type
+                .as_deref()
+                .is_some_and(|media| media != self.media_type)
         {
             return Err(error(
                 StatusCode::CONFLICT,
@@ -138,7 +144,7 @@ pub(super) async fn prepare(
         super::source::require_agent(&mut db, actor, agent, global).await?;
     }
     drop(db);
-    snapshot.verify(edit)?;
+    snapshot.verify(edit, edit.payload.is_some())?;
     let protected = snapshot.deletion_protected;
     let goal_managed = snapshot.goal_managed;
     let profile = snapshot.profile();
@@ -175,6 +181,19 @@ pub(super) async fn prepare_creation(
     Ok((parsed.html, parsed.search_text))
 }
 
+pub(super) fn mindmap_body(
+    source: String,
+    quota: usize,
+    existing: Option<(Uuid, &Value)>,
+) -> Result<String, ApiError> {
+    let parsed = prepare_content(source, quota, Profile::Document)?;
+    if !parsed.images.is_empty() {
+        let (id, metadata) = existing.ok_or_else(|| invalid(attachments::FORBIDDEN))?;
+        attachments::reconcile(id, metadata, &parsed.images).map_err(invalid)?;
+    }
+    Ok(parsed.html)
+}
+
 fn prepare_content(
     source: String,
     quota: usize,
@@ -189,7 +208,7 @@ fn prepare_content(
         ));
     }
     let fragment = parse_fragment(&html, profile).map_err(invalid)?;
-    applications::validate(&fragment, &html, profile == Profile::RichText).map_err(invalid)?;
+    applications::validate(&fragment, profile == Profile::RichText).map_err(invalid)?;
     let search_text = fragment.visible_text().map_err(invalid)?;
     let images = fragment.image_references().map_err(invalid)?;
     let digest = hex::encode(Sha256::digest(html.as_bytes()));
@@ -360,15 +379,18 @@ pub(super) async fn publish_tool(
     append: bool,
 ) -> Result<(), ApiError> {
     let agent = editor.selected.ok_or_else(|| invalid("Missing agent"))?;
+    let policy = snapshot(db, document, editor.user, editor.selected, editor.global)
+        .await?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Document not found."))?;
     let content = if let Some(source) = source {
         let quota = source_limit(stored_value_in(&mut *db, "MEMORY_RESOURCE_MAX_BYTES").await?);
-        Some(prepare_content(source, quota, Profile::Document)?)
+        Some(prepare_content(source, quota, policy.profile())?)
     } else {
         None
     };
     let prepared = Prepared {
-        protected: false,
-        goal_managed: false,
+        protected: policy.deletion_protected,
+        goal_managed: policy.goal_managed,
         content,
     };
     if publish_editor(
@@ -409,7 +431,7 @@ async fn publish_editor(
     let snapshot = snapshot(db, document, editor.user, editor.selected, editor.global)
         .await?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Document not found."))?;
-    snapshot.verify(&edit)?;
+    snapshot.verify(&edit, prepared.content.is_some())?;
     if snapshot.deletion_protected != prepared.protected
         || snapshot.goal_managed != prepared.goal_managed
     {
@@ -507,8 +529,8 @@ async fn publish_editor(
     websocket::notify(db, "document.update", None, json!({
         "id":document,"node_kind":"document","owner_agent_id":head.owner_agent_id,
         "owner_user_id":head.owner_user_id,"revision":revision,"lock_version":lock_version,
-        "media_type":"text/html","content_profile":if snapshot.deletion_protected { "rich-text" } else { "document" },
-        "content_profile_version":1,
+        "media_type":snapshot.media_type,"content_profile":if snapshot.deletion_protected { "rich-text" } else { "document" },
+        "content_profile_version":snapshot.content_profile_version,
     })).await?;
     Ok(true)
 }

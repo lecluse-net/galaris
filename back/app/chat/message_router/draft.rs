@@ -35,7 +35,7 @@ pub(super) fn routes() -> Router<AppState> {
     let routes = routes.merge(files::routes()).route(
         "/api/chat/rooms/{room_id}/attachments",
         axum::routing::post(upload::direct)
-            .layer(axum::extract::DefaultBodyLimit::max(1_001_300_000)),
+            .layer(axum::extract::DefaultBodyLimit::disable()),
     );
     routes
 }
@@ -61,27 +61,12 @@ fn default_effort() -> u8 {
 }
 
 impl Content {
-    fn validate(&self) -> Result<(), Rejection> {
-        if self.text.chars().count() > 100_000
-            || self.effort > 5
-            || self.files.len() > 20
-            || self.resources.len() > 20
-            || self
-                .files
-                .iter()
-                .enumerate()
-                .any(|(i, file)| self.files[..i].iter().any(|f| f.key == file.key))
-            || self
-                .files
-                .iter()
-                .any(|file| file.name.chars().count() > 512 || file.mime.chars().count() > 255)
-            || self.resources.iter().any(|resource| {
-                resource.uri.chars().count() > 8192 || resource.name.chars().count() > 512
-            })
-        {
-            return Err(Rejection::Invalid("Invalid Chat draft content."));
-        }
-        Ok(())
+    fn normalize(&mut self) {
+        let mut keys = std::collections::HashSet::new();
+        self.files.retain(|file| keys.insert(file.key));
+        let mut uris = std::collections::HashSet::new();
+        self.resources
+            .retain(|resource| uris.insert(resource.uri.clone()));
     }
 }
 
@@ -266,15 +251,15 @@ fn snapshot(row: Option<&Draft>) -> Result<Snapshot, Rejection> {
 async fn save(
     db: &mut Tx<'_>,
     scope: Scope<'_>,
-    input: Update,
+    mut input: Update,
     retired: &mut Vec<Uuid>,
     facts: &mut Vec<crate::core::events::Fact>,
 ) -> Result<Snapshot, Rejection> {
     if input.expected_revision < 0 {
         return Err(Rejection::Invalid("A valid draft revision is required."));
     }
-    if let Some(content) = &input.content {
-        content.validate()?;
+    if let Some(content) = &mut input.content {
+        content.normalize();
     }
     let row = lock_draft(db, scope).await?;
     if row
@@ -295,15 +280,20 @@ async fn save(
         ));
     }
     let old = current.content.as_ref();
-    let new = input.content.as_ref();
     let previous = old.map(|item| item.files.as_slice()).unwrap_or_default();
-    let selected = new.map(|item| item.files.as_slice()).unwrap_or_default();
+    let selected = input
+        .content
+        .as_mut()
+        .map(|item| item.files.as_mut_slice())
+        .unwrap_or_default();
     if previous != selected {
         #[cfg(target_os = "linux")]
         files::reconcile(db, scope, previous, selected, retired).await?;
         #[cfg(not(target_os = "linux"))]
         return Err(Rejection::Unsupported);
     }
+    let new = input.content.as_ref();
+    let selected = new.map(|item| item.files.as_slice()).unwrap_or_default();
     use crate::core::events::Fact;
     if old != new {
         facts.push(if new.is_some() { Fact::ChatDraftSaved } else { Fact::ChatDraftCleared });
@@ -572,4 +562,55 @@ pub(super) async fn verify(
         return Err(Rejection::DraftConflict(CONFLICT));
     }
     Ok((Completion::Clear(saved.id), selected_files))
+}
+
+#[test]
+fn large_drafts_preserve_order_and_coalesce_duplicate_keys() {
+    let keys: Vec<_> = (0..21).map(|_| Uuid::new_v4()).collect();
+    let uris: Vec<_> = (0..21)
+        .map(|i| format!("test://{i}/{}", "x".repeat(8193)))
+        .collect();
+    let mut draft = Content {
+        client_message_id: Uuid::new_v4(),
+        text: "x".repeat(100_001),
+        files: keys
+            .iter()
+            .chain(keys.iter())
+            .map(|key| File {
+                key: *key,
+                name: "file".to_owned(),
+                size: 0,
+                mime: "text/plain".to_owned(),
+                uploaded: false,
+            })
+            .collect(),
+        resources: uris
+            .iter()
+            .chain(uris.iter())
+            .map(|uri| Resource {
+                uri: uri.clone(),
+                name: "r".repeat(513),
+            })
+            .collect(),
+        effort: 2,
+        topic_id: None,
+        reply_to_message_id: None,
+    };
+    draft.normalize();
+    assert_eq!(draft.text.len(), 100_001);
+    assert_eq!(draft.files.iter().map(|f| f.key).collect::<Vec<_>>(), keys);
+    assert!(draft.resources.iter().map(|r| &r.uri).eq(&uris));
+
+    let mut body = MessageCreate {
+        client_message_id: draft.client_message_id,
+        text: draft.text,
+        draft_file_keys: Some(keys.repeat(2)),
+        resource_uris: uris.iter().chain(uris.iter()).cloned().collect(),
+        context_text: Some("x".repeat(200_001)),
+        ..Default::default()
+    };
+    body.normalize();
+    assert!(body.validate(false).is_ok());
+    assert_eq!(body.resource_uris, uris);
+    assert_eq!(body.draft_file_keys, Some(keys));
 }

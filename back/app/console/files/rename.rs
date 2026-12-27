@@ -4,7 +4,6 @@
 use std::{
     io::{Read, Write},
     path::Path,
-    time::Instant,
 };
 
 use ssh2::{Channel, Session};
@@ -12,12 +11,11 @@ use ssh2::{Channel, Session};
 use super::{FileError, ReadError, sftp};
 
 const EXTENSION: &[u8] = b"posix-rename@openssh.com";
-const MAX_PACKET: usize = 32 * 1024;
 const REQUEST_ID: u32 = 1;
 
 pub(super) fn replace(
     session: &Session,
-    deadline: Instant,
+    deadline: sftp::Deadline,
     from: &Path,
     to: &Path,
 ) -> Result<(), FileError> {
@@ -70,11 +68,12 @@ pub(super) fn replace(
 }
 
 fn send(channel: &mut Channel, packet: &[u8]) -> Result<(), ReadError> {
-    if packet.is_empty() || packet.len() > MAX_PACKET {
+    let size = u32::try_from(packet.len()).map_err(|_| ReadError::TooLarge)?;
+    if packet.is_empty() {
         return Err(ReadError::TooLarge);
     }
     channel
-        .write_all(&(packet.len() as u32).to_be_bytes())
+        .write_all(&size.to_be_bytes())
         .map_err(|_| ReadError::Transport)?;
     channel.write_all(packet).map_err(|_| ReadError::Transport)
 }
@@ -85,13 +84,15 @@ fn receive(channel: &mut Channel) -> Result<Vec<u8>, ReadError> {
         .read_exact(&mut size)
         .map_err(|_| ReadError::Transport)?;
     let size = u32::from_be_bytes(size) as usize;
-    if !(1..=MAX_PACKET).contains(&size) {
-        return Err(ReadError::TooLarge);
-    }
-    let mut packet = vec![0; size];
+    // Do not allocate an advertised length before receiving the bytes.
+    let mut packet = Vec::new();
     channel
-        .read_exact(&mut packet)
+        .take(size as u64)
+        .read_to_end(&mut packet)
         .map_err(|_| ReadError::Transport)?;
+    if packet.is_empty() || packet.len() != size {
+        return Err(ReadError::InvalidText);
+    }
     Ok(packet)
 }
 

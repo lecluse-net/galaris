@@ -12,7 +12,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use tokio::{sync::mpsc, task::JoinSet, time::timeout};
+use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
@@ -20,14 +20,14 @@ use uuid::Uuid;
 fn key(value: &Value) -> Option<&str> {
     value
         .as_str()
-        .filter(|s| !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
+        .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
 }
 
 fn millis(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_str()?.parse().ok())
 }
 
-fn valid(event: &Value, local: &str, now: i64) -> bool {
+pub(super) fn valid(event: &Value, local: &str, now: i64) -> bool {
     let content = &event["content"];
     let Some(sender) = key(&event["sender"]) else {
         return false;
@@ -53,7 +53,7 @@ fn valid(event: &Value, local: &str, now: i64) -> bool {
         && content["offer"]["type"] == "offer"
         && content["offer"]["sdp"]
             .as_str()
-            .is_some_and(|s| !s.is_empty() && s.len() <= 1_000_000)
+            .is_some_and(|s| !s.is_empty())
         && lifetime > 0
         && age.max(now.saturating_sub(origin)) <= lifetime
 }
@@ -171,11 +171,7 @@ impl Invite<'_> {
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
             if !self.live_identity()
-                || timeout(Duration::from_secs(5), self.direct())
-                    .await
-                    .ok()
-                    .flatten()
-                    != Some(true)
+                || self.direct().await != Some(true)
             {
                 return;
             }
@@ -258,11 +254,10 @@ impl Invite<'_> {
         peer.close().await;
         call.finish(failed).await;
         if !remote_ended {
-            let _ = timeout(
-                Duration::from_secs(3),
-                self.emit("m.call.hangup", json!({"reason":"user_hangup"})),
-            )
-            .await;
+            tokio::select! {
+                _ = self.state.shutdown.cancelled() => {},
+                _ = self.emit("m.call.hangup", json!({"reason":"user_hangup"})) => {},
+            }
         }
         Some(())
     }
@@ -270,10 +265,21 @@ impl Invite<'_> {
 
 pub(super) async fn direct_room(
     client: &reqwest::Client,
+    room: Url,
+    token: &str,
+    local: &str,
+    remote: &str,
+) -> Option<bool> {
+    joined_room(client, room, token, local, remote, true).await
+}
+
+pub(super) async fn joined_room(
+    client: &reqwest::Client,
     mut room: Url,
     token: &str,
     local: &str,
     remote: &str,
+    direct: bool,
 ) -> Option<bool> {
     let mut encryption = room.clone();
     encryption
@@ -292,7 +298,11 @@ pub(super) async fn direct_room(
     room.path_segments_mut().ok()?.push("joined_members");
     let response = json_response(client.get(room).bearer_auth(token)).await?;
     let members = response["joined"].as_object()?;
-    Some(members.len() == 2 && members.contains_key(local) && members.contains_key(remote))
+    Some(
+        (!direct || members.len() == 2)
+            && members.contains_key(local)
+            && members.contains_key(remote),
+    )
 }
 
 async fn apply_candidates(peer: &Peer, content: &Value) {
@@ -300,11 +310,10 @@ async fn apply_candidates(peer: &Peer, content: &Value) {
         .as_array()
         .into_iter()
         .flatten()
-        .take(128)
     {
         let Some(value) = raw["candidate"]
             .as_str()
-            .filter(|v| !v.is_empty() && v.len() <= 4096)
+            .filter(|v| !v.is_empty())
         else {
             continue;
         };
@@ -346,40 +355,46 @@ pub(crate) async fn listen(
     let mut events = super::subscribe(scope.connection_id);
     let drain = stop.child_token();
     let mut jobs = JoinSet::new();
-    let mut rooms = HashMap::<String, (String, mpsc::Sender<Value>, CancellationToken)>::new();
+    let mut calls = HashMap::<(String, String), mpsc::Sender<Value>>::new();
     loop {
         let (room, event) = tokio::select! {
             biased;
             _=stop.cancelled()=>break,
             Some(done)=jobs.join_next(),if !jobs.is_empty()=>{
-                if let Ok(Some(room))=done{rooms.remove(&room);}
+                if let Ok(id) = done { calls.remove(&id); }
                 continue;
             }
-            event=events.recv()=>match event{Ok(event)=>event,Err(_)=>break},
+            event=events.recv()=>match event{Some(event)=>event,None=>break},
         };
-        if !room.starts_with('!') || room.len() > 512 {
+        if !room.starts_with('!') {
             continue;
         }
+        let Some(id) = key(&event["content"]["call_id"]) else {
+            continue;
+        };
+        let identity = (room.clone(), id.to_owned());
         if event["type"] != "m.call.invite" {
-            if let Some((id, sender, stop)) = rooms.get(&room)
-                && event["content"]["call_id"] == id.as_str()
-                && sender.try_send(event).is_err()
-            {
-                stop.cancel();
+            if let Some(sender) = calls.get(&identity) {
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = sender.send(event) => {},
+                }
             }
             continue;
         }
         let Some((local, token)) = super::active_identity(scope.connection_id, &account) else {
             continue;
         };
-        if !valid(&event, &local, chrono::Utc::now().timestamp_millis()) || jobs.len() >= 16 {
+        if !valid(&event, &local, chrono::Utc::now().timestamp_millis())
+            || calls.contains_key(&identity)
+        {
             continue;
         }
         let content = &event["content"];
         let invite = Invite {
             outgoing: None,
             room: room.clone(),
-            id: content["call_id"].as_str().unwrap().into(),
+            id: id.to_owned(),
             local,
             token,
             remote: event["sender"].as_str().unwrap().into(),
@@ -389,27 +404,13 @@ pub(crate) async fn listen(
             account: account.clone(),
             state: state.clone(),
         };
-        if let Some((id, _, _)) = rooms.get(&room) {
-            if id == &invite.id {
-                continue;
-            }
-            jobs.spawn(async move {
-                if invite.direct().await == Some(true) {
-                    let _ = invite
-                        .emit("m.call.reject", json!({"reason":"user_busy"}))
-                        .await;
-                }
-                None
-            });
-        } else {
-            let (send, recv) = mpsc::channel(64);
-            let stop = drain.child_token();
-            rooms.insert(room.clone(), (invite.id.clone(), send, stop.clone()));
-            jobs.spawn(async move {
-                let _ = invite.answer(event, recv, stop).await;
-                Some(room)
-            });
-        }
+        let (send, recv) = mpsc::channel(64);
+        let stop = drain.child_token();
+        calls.insert(identity.clone(), send);
+        jobs.spawn(async move {
+            let _ = invite.answer(event, recv, stop).await;
+            identity
+        });
     }
     drain.cancel();
     while jobs.join_next().await.is_some() {}
@@ -469,6 +470,11 @@ mod tests {
             "unsigned":{"age":2},"content":{"invitee":local,"version":"1","lifetime":100,"call_id":"c",
                 "offer":{"type":"offer","sdp":"v=0"}}});
         assert!(valid(&event, local, 1100));
+        let mut large = event.clone();
+        large["content"]["party_id"] = json!("é".repeat(513));
+        large["content"]["offer"]["sdp"] = json!("a".repeat(1_000_001));
+        assert!(key(&large["content"]["party_id"]).is_some());
+        assert!(valid(&large, local, 1100));
         assert!(!valid(&event, local, 1101));
         for (path, value) in [
             ("/unsigned/age", json!(101)),

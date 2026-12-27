@@ -69,7 +69,11 @@ impl Proposal {
             agent,
             self.operation(),
             input,
-            DeliveryScope { work: self.attachment_work, expected: self.delivery },
+            DeliveryScope {
+                work: self.attachment_work,
+                expected: self.delivery,
+                observe_missing: false,
+            },
         ))
         .await?;
         if current.proposal().as_ref() != Some(self) {

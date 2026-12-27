@@ -47,30 +47,25 @@ pub(super) async fn enqueue_in(tx: &mut PgConnection, source: &Source) -> Result
     if !enabled(tx).await? {
         return Ok(0);
     }
-    let mut messages = source.messages.as_slice();
-    let mut length = 2
-        + messages.len().saturating_sub(1) * 2
-        + messages
-            .iter()
-            .map(|m| canonical(m).chars().count())
-            .sum::<usize>();
-    while length > 32000 && messages.len() > 1 {
-        length -= canonical(&messages[0]).chars().count() + 2;
-        messages = &messages[1..];
-    }
+    let context = json!({"history":source.messages,"current":source.current_text});
     let text_hash = digest(&source.current_text);
     let chars = source.current_text.chars().collect::<Vec<_>>();
     let mut inserted = 0;
     for chunk in source.coordinates.chunks(100) {
         let mut records = Vec::with_capacity(chunk.len());
         for coordinate in chunk.iter().cloned() {
-            let info: Observation = serde_json::from_value(coordinate)?;
-            let key = info.key(&NativePhone).map_err(|_| Failure::Invalid)?;
+            // An ungrounded observation must not poison the other entries.
+            let Ok(info) = serde_json::from_value::<Observation>(coordinate) else {
+                continue;
+            };
+            let Ok(key) = info.key(&NativePhone) else {
+                continue;
+            };
             if chars
                 .get(info.start..info.end)
                 .is_none_or(|v| v.iter().copied().ne(info.value.chars()))
             {
-                return Err(Failure::Invalid);
+                continue;
             }
             let hash = digest(&canonical(&json!([
                 source.source_kind,
@@ -78,25 +73,19 @@ pub(super) async fn enqueue_in(tx: &mut PgConnection, source: &Source) -> Result
                 text_hash,
                 [key.kind, key.platform, key.value]
             ])));
-            let current = if chars.len() > 32000 {
-                chars[info.start.saturating_sub(8000)..(info.end + 8000).min(chars.len())]
-                    .iter()
-                    .collect::<String>()
-            } else {
-                source.current_text.clone()
-            };
-            records.push(
-                json!({"key":hash,"coordinate":info,"context":{"history":messages,"current":current}}),
-            );
+            records.push(json!({"key":hash,"coordinate":info}));
+        }
+        if records.is_empty() {
+            continue;
         }
         inserted += sqlx::query(
             "INSERT INTO public.contact_discovery_jobs
                 (id,agent_id,source_kind,source_ref,observation_key,coordinate,context,status)
-             SELECT gen_random_uuid(),$1,$2,$3,entry->>'key',entry->'coordinate',entry->'context','pending'
+             SELECT gen_random_uuid(),$1,$2,$3,entry->>'key',entry->'coordinate',$5,'pending'
              FROM jsonb_array_elements($4) entry
              ON CONFLICT ON CONSTRAINT uq_contact_discovery_observation DO NOTHING"
         ).bind(source.agent_id).bind(&source.source_kind).bind(&source.source_ref)
-            .bind(json!(records)).execute(&mut *tx).await?.rows_affected();
+            .bind(json!(records)).bind(&context).execute(&mut *tx).await?.rows_affected();
     }
     if inserted > 0 {
         wake(tx).await?;
@@ -113,7 +102,7 @@ pub(crate) async fn next_due(pool: &PgPool) -> Result<Option<chrono::DateTime<ch
     sqlx::query_scalar(
         "SELECT min(CASE WHEN status='running' THEN lease_expires_at ELSE available_at END)
          FROM public.contact_discovery_jobs WHERE deleted_at IS NULL
-           AND (status='running' OR (attempts<5 AND status IN ('pending','retry')))"
+           AND status IN ('running','pending','retry')"
     ).fetch_one(pool).await
 }
 
@@ -124,17 +113,12 @@ pub(super) async fn claim(pool: &PgPool, provider: &impl Provider) -> Result<Opt
     }
     let job = sqlx::query_as::<_, Job>(
         "SELECT id,agent_id,source_kind,source_ref,coordinate,context,prepared,gen_random_uuid() AS token
-         FROM public.contact_discovery_jobs WHERE attempts<5 AND deleted_at IS NULL
+         FROM public.contact_discovery_jobs WHERE deleted_at IS NULL
            AND ((status IN ('pending','retry') AND available_at<=clock_timestamp())
              OR (status='running' AND lease_expires_at<=clock_timestamp()))
          ORDER BY available_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED"
     ).fetch_optional(&mut *tx).await?;
     let Some(job) = job else {
-        sqlx::query(
-            "UPDATE public.contact_discovery_jobs SET status='error',lease_token=NULL,lease_expires_at=NULL,
-                last_error='Contact attempt budget exhausted after lease recovery.'
-             WHERE deleted_at IS NULL AND status='running' AND attempts>=5 AND lease_expires_at<=clock_timestamp()"
-        ).execute(&mut *tx).await?;
         tx.commit().await?;
         return Ok(None);
     };
@@ -147,7 +131,7 @@ pub(super) async fn claim(pool: &PgPool, provider: &impl Provider) -> Result<Opt
         return Ok(None);
     }
     sqlx::query(
-        "UPDATE public.contact_discovery_jobs SET status='running',attempts=attempts+1,
+        "UPDATE public.contact_discovery_jobs SET status='running',attempts=least(attempts::bigint+1,2147483647)::integer,
             lease_token=$2,lease_expires_at=clock_timestamp()+interval '300 seconds' WHERE id=$1",
     )
     .bind(job.id)
@@ -156,6 +140,34 @@ pub(super) async fn claim(pool: &PgPool, provider: &impl Provider) -> Result<Opt
     .await?;
     tx.commit().await?;
     Ok(Some(job))
+}
+
+/// The lease recovers abandoned claims. Slow inference keeps ownership as
+/// long as this worker is alive, including while it waits for an LLM slot.
+impl Job {
+    pub(in crate::app::contact) async fn renew(&self, pool: &PgPool) -> Result<(), Failure> {
+        let extended = sqlx::query(
+            "UPDATE public.contact_discovery_jobs
+                SET lease_expires_at=clock_timestamp()+interval '300 seconds'
+              WHERE id=$1 AND lease_token=$2 AND status='running'
+                AND deleted_at IS NULL AND lease_expires_at>clock_timestamp()",
+        )
+        .bind(self.id)
+        .bind(self.token)
+        .execute(pool)
+        .await?;
+        if extended.rows_affected() != 1 {
+            return Err(Failure::LostLease);
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn maintain(pool: &PgPool, job: &Job) -> Result<(), Failure> {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        job.renew(pool).await?;
+    }
 }
 
 pub(super) async fn checkpoint(
@@ -184,19 +196,18 @@ pub(super) async fn release(pool: &PgPool, job: &Job, error: Failure) -> Result<
         Failure::Provider => "ProviderError",
         Failure::Budget => "BudgetUnavailable",
         Failure::Interrupted => "Interrupted",
-        Failure::Timeout => "TimeoutError",
         Failure::Storage => "StorageError",
         Failure::LostLease => return Ok(()),
     };
     let mut tx = pool.begin().await?;
     let retry = sqlx::query_scalar::<_, bool>(
         "UPDATE public.contact_discovery_jobs SET lease_token=NULL,lease_expires_at=NULL,last_error=$3,
-          status=CASE WHEN attempts>=5 AND NOT $4 THEN 'error' ELSE 'retry' END,
+          status=CASE WHEN $3='ValueError' THEN 'error' ELSE 'retry' END,
           attempts=greatest(0,attempts-CASE WHEN $4 THEN 1 ELSE 0 END),
           available_at=clock_timestamp()+interval '1 second' *
-            CASE WHEN $3='Interrupted' THEN 0 WHEN $3='BudgetUnavailable' THEN 60 ELSE power(2,attempts) END
+            CASE WHEN $3='Interrupted' THEN 0 WHEN $3='BudgetUnavailable' THEN 60 ELSE power(2,least(attempts,5)) END
          WHERE id=$1 AND status='running' AND lease_token=$2 AND deleted_at IS NULL
-         RETURNING status='retry' AND attempts<5"
+         RETURNING status='retry'"
     ).bind(job.id).bind(job.token).bind(code).bind(matches!(error, Failure::Interrupted | Failure::Budget))
         .fetch_optional(&mut *tx).await?;
     if retry == Some(true) {

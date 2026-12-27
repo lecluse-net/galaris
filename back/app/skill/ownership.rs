@@ -10,8 +10,6 @@ use super::{
     },
 };
 
-const MAX_PERSONAL_PACKAGES: usize = 100;
-
 #[derive(Debug)]
 pub(super) enum Error {
     Database(sqlx::Error),
@@ -323,19 +321,6 @@ pub(super) async fn stage(
     if duplicated {
         return Err(Error::Conflict("Une compétence utilise déjà ce code"));
     }
-    let siblings: Vec<String> = if let Some(owner) = target_owner {
-        sqlx::query_scalar(
-            "SELECT code FROM public.skills WHERE owner_agent_id=$1 AND deleted_at IS NULL",
-        )
-        .bind(owner)
-        .fetch_all(&mut *db)
-        .await?
-    } else {
-        Vec::new()
-    };
-    if siblings.len() >= MAX_PERSONAL_PACKAGES {
-        return Err(Error::Invalid("Personal skill package budget exceeded"));
-    }
     let owner = target_owner
         .or(record.owner_agent_id)
         .ok_or(Error::WrongKind)?;
@@ -383,19 +368,7 @@ pub(super) async fn stage(
         let files = library
             .package(&marker.code, marker.original_owner())?
             .snapshot()?;
-        let used = siblings.iter().try_fold(0_u64, |total, code| {
-            let size = match library.package(code, target_owner) {
-                Ok(package) => package
-                    .list()?
-                    .iter()
-                    .fold(0_u64, |sum, file| sum.saturating_add(file.size)),
-                Err(storage::Error::Missing) => 0,
-                Err(error) => return Err(error),
-            };
-            Ok(total.saturating_add(size))
-        })?;
-        let budget = storage::MAX_EXPANDED.saturating_sub(used);
-        library.prepare_ownership(marker, files, budget)
+        library.prepare_ownership(marker, files)
     })
     .await?;
     Ok(Staged {

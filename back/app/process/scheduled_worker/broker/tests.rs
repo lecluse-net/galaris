@@ -1,6 +1,16 @@
 use super::super::python::can_submit;
 use super::*;
 
+#[test]
+fn sandbox_stop_does_not_confirm_a_pending_service_effect() {
+    let mut job = json!({"stop":"cancelled","broker":{"staged":true}});
+    assert!(!unresolved(&job));
+    job["broker"]["started"] = json!(true);
+    assert!(unresolved(&job));
+    finish(&mut job, Ok(json!({"saved":true})));
+    assert!(!unresolved(&job));
+}
+
 fn graph(operations: Value) -> Value {
     json!({
         "schema_version":"galaris.bpmn/v2","token_semantics":"galaris",

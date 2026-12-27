@@ -151,9 +151,6 @@ fn model_elements(
     let mut fields = data.as_object()?.clone();
     let nodes: Vec<InputNode> = serde_json::from_value(fields.remove("nodes")?).ok()?;
     let flows: Vec<InputFlow> = serde_json::from_value(fields.remove("flows")?).ok()?;
-    if nodes.len() > 1024 || flows.len() > 2048 {
-        return None;
-    }
     let settings = text("workflow", &Value::Object(fields));
     let mut elements = Vec::new();
     for node in nodes {
@@ -265,9 +262,6 @@ fn model_elements(
 
 pub(in crate::app::process) fn validate(data: &Value) -> Option<Value> {
     let model = if !data["graph"].is_null() {
-        if data["graph"].to_string().len() > 2_000_000 {
-            return None;
-        }
         if let Some(xml) = timer_cycle::write("preview", &data["graph"], None)
             .or_else(|| complex_error::write("preview", &data["graph"], None))
         {
@@ -276,14 +270,8 @@ pub(in crate::app::process) fn validate(data: &Value) -> Option<Value> {
         }
         graph(&data["graph"])?
     } else {
-        let xml = data["xml"].as_str()?;
-        if let Some(id) = data["process_ref"].as_str() {
-            let root = tree(xml)?;
-            let mut processes = root.items.iter().filter(|e| e.is(BPMN, "process"));
-            if processes.next()?.id()? != id || processes.next().is_some() {
-                return None;
-            }
-        }
+        let selected = select_xml(data["xml"].as_str()?, data["process_ref"].as_str())?;
+        let xml = selected.as_str();
         if let Some(graph) = event_graph(xml) {
             return Some(json!({"valid":true,"diagnostics":[],"graph":graph}));
         }
@@ -328,10 +316,7 @@ fn editable(model: &Workflow) -> Option<Value> {
             node.entry(key).or_insert(json!([]));
         }
         let body = match &source.body {
-            Some(body) if body.execution_agent_id.is_none() && body.actors.is_empty() => {
-                editable(body)?
-            }
-            Some(_) => return None,
+            Some(body) => editable(body)?,
             None => Value::Null,
         };
         node.insert("body".into(), body);

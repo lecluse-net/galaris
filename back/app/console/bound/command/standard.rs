@@ -1,12 +1,11 @@
-//! A standard SSH server has no durable supervisor. Drain both streams even
-//! when the returned prefix is full, and never retry a missing exit receipt.
+//! A standard SSH server has no durable supervisor. Drain both streams
+//! to completion, and never retry a missing exit receipt.
 use super::*;
 use std::io::{ErrorKind, Read};
 
 #[derive(Default)]
 struct Output {
     bytes: Vec<u8>,
-    truncated: bool,
 }
 
 impl Output {
@@ -15,9 +14,7 @@ impl Output {
         match stream.read(&mut buf) {
             Ok(0) => Ok(false),
             Ok(count) => {
-                let take = count.min(OUTPUT_LIMIT - self.bytes.len());
-                self.bytes.extend_from_slice(&buf[..take]);
-                self.truncated |= take < count;
+                self.bytes.extend_from_slice(&buf[..count]);
                 Ok(true)
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(false),
@@ -48,7 +45,8 @@ impl Remote<'_> {
             .channel_session()
             .map_err(|e| sftp::transport_error(&e))?;
         let started = Instant::now();
-        let end = self.deadline.min(started + timeout);
+        let end = started.checked_add(timeout);
+        sftp::set_timeout(session, end)?;
         if self.cancelled.is_cancelled() {
             return Err(ReadError::Timeout);
         }
@@ -62,7 +60,7 @@ impl Remote<'_> {
         let mut err = channel.stderr();
         session.set_blocking(false);
         loop {
-            if self.cancelled.is_cancelled() || Instant::now() >= end {
+            if self.cancelled.is_cancelled() || started.elapsed() >= timeout {
                 let _ = channel.close();
                 return Err(ReadError::Timeout);
             }
@@ -94,7 +92,7 @@ impl Remote<'_> {
             "status": if status == 0 { "completed" } else { "failed" },
             "exit_code":status, "run_id":null, "cursor":0,
             "stdout":String::from_utf8_lossy(&stdout.bytes), "stderr":String::from_utf8_lossy(&stderr.bytes),
-            "stdout_truncated":stdout.truncated, "stderr_truncated":stderr.truncated,
+            "stdout_truncated":false, "stderr_truncated":false,
             "duration_ms":started.elapsed().as_millis() as u64,
             "cwd":if cwd.is_empty() { "." } else { cwd }, "files":[],
         }))

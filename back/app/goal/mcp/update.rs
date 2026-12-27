@@ -15,8 +15,7 @@ pub(super) async fn apply(
         .await
         .map_err(storage)?
         .ok_or(DENIED)?;
-    if !row.managed_mode()
-        || row.agent_id != integer(&state["agent"])?
+    if row.agent_id != integer(&state["agent"])?
         || integer(&args["expected_revision"])? != row.revision
     {
         return Err(DENIED);

@@ -147,21 +147,24 @@ impl Lease {
     }
 }
 
-/// Consume a one-use ticket only after rechecking the lease following the SSH
-/// round trip. The original lease has held the session row lock throughout.
+/// The one-use ticket was presented before its deadline under this same
+/// row lock. Recheck the live lease and user rights after SSH without
+/// counting the server's discovery time against the client's submission.
 pub(super) async fn launch(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
+    presented: &str,
     cookie: &str,
 ) -> Result<(), ApiError> {
     Permit::lock(tx, id, false).await?;
     let changed = sqlx::query(
         "UPDATE public.code_sessions SET ticket_digest=NULL,ticket_expires_at=NULL,cookie_digest=$2
-         WHERE id=$1 AND ticket_expires_at>clock_timestamp() AND expires_at>clock_timestamp()
+         WHERE id=$1 AND ticket_digest=$3 AND expires_at>clock_timestamp()
            AND created_at + interval '1 day'>clock_timestamp()",
     )
     .bind(id)
     .bind(digest(cookie))
+    .bind(presented)
     .execute(&mut **tx)
     .await?;
     if changed.rows_affected() != 1 {
@@ -227,7 +230,7 @@ pub(super) async fn pending(pool: &PgPool) -> Result<(Vec<Uuid>, bool), sqlx::Er
 }
 
 /// Skip a session undergoing an external operation. All ordinary batches fit
-/// in a scan, so healthy leases only rotate when there is a backlog or timeout.
+/// in a scan, so healthy leases only rotate if a backlog or failure occurred.
 pub(in crate::app::code) async fn transition(
     state: &AppState,
     id: Uuid,

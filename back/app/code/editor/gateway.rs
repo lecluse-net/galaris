@@ -71,7 +71,7 @@ impl Gate {
             .flat_map(|line| line.split(';'))
             .filter_map(|pair| pair.trim().strip_prefix("galaris_code="));
         let raw = cookies.next().filter(|v| !v.is_empty()).ok_or_else(unavailable)?;
-        if cookies.next().is_some() {
+        if cookies.any(|other| other != raw) {
             return Err(unavailable());
         }
         Ok(Self { state, id, cookie: digest(raw) })
@@ -111,11 +111,7 @@ impl Gate {
             digest: self.cookie.clone(),
             revoked: self.recheck(Duration::from_secs(10)).boxed().shared(),
         });
-        // Match the SSH stream budget. Additional streams still check their
-        // own lease without enlarging the process-wide registry.
-        if watches.len() < 128 {
-            watches.push(Arc::downgrade(&watch));
-        }
+        watches.push(Arc::downgrade(&watch));
         watch
     }
 
@@ -172,7 +168,8 @@ fn encode_path(path: &str) -> Result<String, ApiError> {
         }
     }
     for value in [bytes, decoded.as_slice()] {
-        if value.starts_with(b"/") || value.iter().any(|b| *b == b'\\' || b.is_ascii_control())
+        if value.starts_with(b"/")
+            || value.iter().any(|b| *b == b'\\' || *b < b' ')
             || value.split(|b| *b == b'/').any(|part| part == b"..")
         {
             return Err(unavailable());
@@ -238,8 +235,10 @@ async fn relay(
     }
     let headers = forwarding(&origin, endpoint.credential.as_deref())?;
     let host = endpoint.host.clone();
-    let stream = timeout(Duration::from_secs(20), endpoint.connect())
-        .await.map_err(|_| disconnected())?.map_err(|_| disconnected())?;
+    let stream = tokio::select! {
+        _ = gate.state.shutdown.cancelled() => return Err(disconnected()),
+        channel = endpoint.connect() => channel.map_err(|_| disconnected())?,
+    };
     let upstream = Upstream {
         id: route.id,
         origin,

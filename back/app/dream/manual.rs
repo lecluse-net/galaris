@@ -22,14 +22,14 @@ use sqlx::{Acquire, PgConnection};
 use uuid::Uuid;
 
 pub(super) async fn budget_seconds(db: &mut PgConnection) -> Result<f64, ApiError> {
-    let names = ["DREAM_CLAIM_TIMEOUT_SECONDS", "DREAM_LEASE_SECONDS"];
+    let names = ["DREAM_CLAIM_TIMEOUT_SECONDS"];
     let values = params::stored_values_in(db, &names).await?;
     let read = |name: &str| {
         params::normalized_runtime_value(name, values.get(name).and_then(|v| v.as_deref()))
             .and_then(|v| v.parse::<f64>().ok())
             .ok_or_else(ApiError::internal)
     };
-    Ok(read(names[0])?.min((read(names[1])? - 60.0).max(5.0)))
+    read(names[0])
 }
 
 pub(super) async fn run(
@@ -50,7 +50,12 @@ pub(super) async fn run(
     let id = Uuid::parse_str(&item).map_err(|_| invalid())?;
     let Query(target) = query.map_err(|_| invalid())?;
     let agent = target.agent_id;
-    if agent < 1 || !matches!(action.as_str(), "findings" | "structure" | "thumbnail") {
+    if agent < 1
+        || !matches!(
+            action.as_str(),
+            "findings" | "structure" | "thumbnail" | "describe" | "read_document"
+        )
+    {
         return Err(invalid());
     }
     let snapshot = if !body.is_empty() {
@@ -58,7 +63,7 @@ pub(super) async fn run(
         if !value.is_null()
             && (!value["html"]
                 .as_str()
-                .is_some_and(|s| (1..=12_000_000).contains(&s.chars().count()))
+                .is_some_and(|s| !s.is_empty())
                 || ["revision", "lock_version"]
                     .iter()
                     .any(|key| value[*key].as_i64().unwrap_or_default() < 1))
@@ -89,6 +94,7 @@ pub(super) async fn run(
             node.source_managed
         ),
         ("thumbnail", "attachment" | "document" | "file", _)
+            | ("describe" | "read_document", "attachment" | "file", _)
             | ("findings", "memory", false)
             | ("structure", "folder" | "document", _)
     ) {
@@ -104,6 +110,23 @@ pub(super) async fn run(
     let request = request.ok_or_else(busy)?;
     if request.busy(&mut tx).await? {
         return Err(busy());
+    }
+    if matches!(action.as_str(), "describe" | "read_document") {
+        return super::media::run(
+            super::thumbnail::Request {
+                state,
+                actor,
+                headers,
+                agent,
+                id,
+            },
+            request,
+            tx,
+            node,
+            action,
+            context,
+        )
+        .await;
     }
     if action == "thumbnail" {
         return super::thumbnail::run(

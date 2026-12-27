@@ -5,9 +5,8 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    time::Duration,
 };
-use tokio::{fs, io::AsyncReadExt, sync::Mutex};
+use tokio::{fs, sync::Mutex};
 
 use super::{definitions, management};
 use crate::core::{
@@ -18,7 +17,6 @@ use crate::core::{
 
 const BUNDLE: &str = "/opt/galaris/service-catalog";
 const CACHE: &str = "/data/service-catalog/snapshot.json";
-const MAX: usize = 524288;
 static REFRESH: Mutex<()> = Mutex::const_new(());
 type Entries = BTreeMap<String, Value>;
 
@@ -29,14 +27,19 @@ fn revision(sha: &str) -> bool {
             .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
 }
 
-fn yaml(data: &str) -> Result<Value, ()> {
-    if data.len() > MAX {
-        return Err(());
-    }
+pub(crate) fn yaml(data: &str) -> Result<Value, ()> {
     serde_saphyr::from_str_with_options(
         data,
         serde_saphyr::options! {
-            budget: serde_saphyr::budget!{max_documents:1,max_events:65536},
+            // One definition per file. Keep the parser's stack and alias
+            // expansion protections independent of the size of flat catalogues.
+            budget: serde_saphyr::budget! {
+                max_documents: 1,
+                max_reader_input_bytes: None,
+                max_events: usize::MAX,
+                max_nodes: usize::MAX,
+                max_total_scalar_bytes: usize::MAX,
+            },
         },
     )
     .map_err(|_| ())
@@ -45,7 +48,7 @@ fn yaml(data: &str) -> Result<Value, ()> {
 fn filenames(data: &str) -> Result<Vec<String>, ()> {
     let index = yaml(data)?;
     let names = index["services"].as_array().ok_or(())?;
-    if index["format_version"] != 1 || !(1..=100).contains(&names.len()) {
+    if index["format_version"] != 1 || names.is_empty() {
         return Err(());
     }
     let mut seen = BTreeSet::new();
@@ -171,26 +174,15 @@ fn insert(entries: &mut Entries, raw: Value, protocols: &[String]) -> Result<(),
     Ok(())
 }
 
-async fn file(path: &Path, max: usize) -> Result<String, ()> {
-    let mut text = String::new();
-    fs::File::open(path)
-        .await
-        .map_err(|_| ())?
-        .take(max as u64 + 1)
-        .read_to_string(&mut text)
-        .await
-        .map_err(|_| ())?;
-    if text.len() > max {
-        return Err(());
-    }
-    Ok(text)
+async fn file(path: &Path) -> Result<String, ()> {
+    fs::read_to_string(path).await.map_err(|_| ())
 }
 
 async fn cached(path: &Path, protocols: &[String]) -> Result<(String, Entries), ()> {
-    let raw: Value = serde_json::from_str(&file(path, MAX * 100).await?).map_err(|_| ())?;
+    let raw: Value = serde_json::from_str(&file(path).await?).map_err(|_| ())?;
     let sha = raw["revision"].as_str().filter(|s| revision(s)).ok_or(())?;
     let items = raw["entries"].as_array().ok_or(())?;
-    if raw["source"] != "github" || !(1..=100).contains(&items.len()) {
+    if raw["source"] != "github" || items.is_empty() {
         return Err(());
     }
     let mut entries = Entries::new();
@@ -218,10 +210,10 @@ async fn load(
     protocols: &[String],
 ) -> Result<Value, ()> {
     let mut entries = Entries::new();
-    for name in filenames(&file(&bundle.join("index.yaml"), MAX).await?)? {
+    for name in filenames(&file(&bundle.join("index.yaml")).await?)? {
         insert(
             &mut entries,
-            yaml(&file(&bundle.join(name), MAX).await?)?,
+            yaml(&file(&bundle.join(name)).await?)?,
             protocols,
         )?;
     }
@@ -244,9 +236,6 @@ async fn fetch(client: &reqwest::Client, url: &str) -> Result<String, ()> {
     }
     let mut data = Vec::new();
     while let Some(bytes) = response.chunk().await.map_err(|_| ())? {
-        if data.len() + bytes.len() > MAX {
-            return Err(());
-        }
         data.extend_from_slice(&bytes);
     }
     String::from_utf8(data).map_err(|_| ())
@@ -255,7 +244,6 @@ async fn fetch(client: &reqwest::Client, url: &str) -> Result<String, ()> {
 async fn download() -> Result<Value, ()> {
     let client = reqwest::Client::builder()
         .user_agent("Galaris-service-catalog")
-        .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| ())?;
@@ -288,9 +276,6 @@ async fn download() -> Result<Value, ()> {
 
 async fn save(path: &Path, data: Value) -> Result<(), ()> {
     let bytes = serde_json::to_vec(&data).map_err(|_| ())?;
-    if bytes.len() > MAX * 100 {
-        return Err(());
-    }
     fs::create_dir_all(path.parent().ok_or(())?)
         .await
         .map_err(|_| ())?;
@@ -319,8 +304,8 @@ pub(super) async fn refresh(
     authorize::require_any(&state.pool, &actor, &headers, &["SERVICE_EDIT"]).await?;
     let _guard = REFRESH.lock().await;
     let cache = Path::new(CACHE);
-    let failed = match tokio::time::timeout(Duration::from_secs(60), download()).await {
-        Ok(Ok(snapshot)) => save(cache, snapshot).await.is_err(),
+    let failed = match download().await {
+        Ok(snapshot) => save(cache, snapshot).await.is_err(),
         _ => true,
     };
     compose(&state.pool, failed).await
@@ -377,6 +362,14 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn service_catalogue_revalidates_cache_and_rejects_unsafe_presets() {
+        let large = format!(
+            "summary: {}\nitems: [{}]",
+            "x".repeat(524_289),
+            "1,".repeat(65_537)
+        );
+        let parsed = yaml(&large).unwrap();
+        assert_eq!(parsed["items"].as_array().unwrap().len(), 65_537);
+        assert!(yaml("code: first\n---\ncode: second\n").is_err());
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&dir).await.unwrap();
         let cache = dir.join("snapshot.json");

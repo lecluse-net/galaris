@@ -66,28 +66,6 @@ fn digest<T: serde::Serialize>(value: T) -> Result<String, InferenceError> {
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
-/// A discovery leaf can only contribute one inventory to its parked plan.
-pub(crate) async fn can_create_inventory(
-    tx: &mut Transaction<'_, Postgres>,
-    root: Uuid,
-    leaf: Uuid,
-) -> Result<bool, InferenceError> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.work w
-         JOIN public.work discovery ON discovery.parent_id=w.id
-         WHERE w.id=$1 AND w.status='PLAN' AND w.paused AND w.plan ? 'collection'
-           AND w.plan->'cursor'='0' AND discovery.id=$2 AND discovery.data->'plan_step'='0'
-           AND NOT EXISTS(SELECT FROM jsonb_array_elements(w.data#>'{working_set,resources}') item
-             WHERE item->'producer_work_id'=to_jsonb(discovery.id)
-               AND item#>>'{metadata,last_operation}'='file_create'))",
-    )
-    .bind(root)
-    .bind(leaf)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|_| InferenceError::Storage)
-}
-
 pub(crate) async fn reserve(
     tx: &mut Transaction<'_, Postgres>,
     claim: &WorkClaim,
@@ -359,8 +337,8 @@ pub(crate) async fn room_access(
           AND w.parent_id IS NULL AND w.source_work_id IS NULL AND w.goal_id IS NULL
           AND w.project_task_id IS NULL AND w.plan IS NULL AND w.deleted_at IS NULL
           AND (w.contact_memory_item_id IS NULL OR $5)
-          AND ((w.topic_id IS NULL AND (w.contact_memory_item_id IS NULL OR
-              (w.message_group_id IS NULL AND w.messenger_message_id IS NULL AND w.message_platform IS NULL))) OR EXISTS(
+          AND (((w.topic_id IS NULL AND w.contact_memory_item_id IS NULL) OR
+              (w.message_group_id IS NULL AND w.messenger_message_id IS NULL AND w.message_platform IS NULL)) OR EXISTS(
               SELECT FROM public.conversation_work_links l
               JOIN public.conversation_rounds r ON r.id=l.round_id
               JOIN public.messenger_rooms room ON room.id=r.room_id

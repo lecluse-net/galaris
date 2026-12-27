@@ -1,26 +1,18 @@
-//! Render a single physical PDF page in a bounded child without named files.
+//! Render a single physical PDF page in a cancellable child without named files.
 
 use std::{
     fs::File,
     io::{Seek, SeekFrom},
     process::Stdio,
-    time::Duration,
 };
 
 use image::{ImageFormat, ImageReader};
-use tokio::{
-    io::AsyncReadExt,
-    process::Command,
-    time::{Instant, timeout_at},
-};
+use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
-use super::{Error, MAX_PDF, MAX_PNG};
+use super::Error;
 
-const MAX_SIDE: u32 = 3000;
-const METADATA_LIMIT: usize = 256_000;
 const PDF_DPI: u32 = 144;
-const WALL_TIME: Duration = Duration::from_secs(60);
 
 pub(super) struct Rendered {
     pub png: Vec<u8>,
@@ -32,7 +24,7 @@ pub(super) struct Rendered {
 /// A sealed anonymous descriptor gives Poppler a seekable snapshot without
 /// letting it reopen the original file or making caller paths CLI arguments.
 fn snapshot(bytes: &[u8]) -> Result<File, Error> {
-    if bytes.len() > MAX_PDF as usize || !bytes.starts_with(b"%PDF-") {
+    if !bytes.starts_with(b"%PDF-") {
         return Err(Error::InvalidPdf);
     }
     crate::core::storage::sealed_file(bytes).map_err(|_|Error::Unavailable)
@@ -48,7 +40,6 @@ pub(crate) async fn extract_text(
         _=cancel.cancelled()=>return Err(Error::Cancelled),
         slot=super::ACTIVE_RENDERERS.acquire()=>slot.map_err(|_|Error::Unavailable)?,
     };
-    let deadline = Instant::now() + WALL_TIME;
     let mut source = tokio::task::spawn_blocking(move || snapshot(&bytes))
         .await
         .map_err(|_| Error::Unavailable)??;
@@ -56,21 +47,14 @@ pub(crate) async fn extract_text(
         &mut source,
         "/usr/bin/pdfinfo",
         &["-f", "1", "-l", "1", "/proc/self/fd/0"],
-        METADATA_LIMIT,
-        deadline,
         cancel,
     )
     .await?;
-    let (pages, _) = page_metadata(&meta, 1)?;
-    if pages > 4096 {
-        return Err(Error::OutputTooLarge);
-    }
+    let (pages, _, _) = page_metadata(&meta, 1)?;
     let raw = execute(
         &mut source,
         "/usr/bin/pdftotext",
         &["-enc", "UTF-8", "-eol", "unix", "/proc/self/fd/0", "-"],
-        8_000_000,
-        deadline,
         cancel,
     )
     .await?;
@@ -80,6 +64,23 @@ pub(crate) async fn extract_text(
         return Err(Error::InvalidPdf);
     }
     Ok(body.split('\x0c').map(|s| s.trim().to_owned()).collect())
+}
+
+/// Read the physical page count without copying or rendering a page.
+pub(crate) async fn page_count(bytes: &[u8]) -> Result<u32, Error> {
+    let _slot = super::ACTIVE_RENDERERS
+        .acquire()
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    let mut source = snapshot(bytes)?;
+    let meta = execute(
+        &mut source,
+        "/usr/bin/pdfinfo",
+        &["-f", "1", "-l", "1", "/proc/self/fd/0"],
+        &CancellationToken::new(),
+    )
+    .await?;
+    page_metadata(&meta, 1).map(|(count, _, _)| count)
 }
 
 pub(super) async fn page(
@@ -93,7 +94,6 @@ pub(super) async fn page(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let deadline = Instant::now() + WALL_TIME;
     let mut source = tokio::task::spawn_blocking(move || snapshot(&bytes))
         .await
         .map_err(|_| Error::Unavailable)??;
@@ -102,8 +102,6 @@ pub(super) async fn page(
         &mut source,
         "/usr/bin/pdfinfo",
         &["-f", &number_arg, "-l", &number_arg, "/proc/self/fd/0"],
-        METADATA_LIMIT,
-        deadline,
         cancel,
     )
     .await;
@@ -115,12 +113,10 @@ pub(super) async fn page(
                 &mut source,
                 "/usr/bin/pdfinfo",
                 &["-f", "1", "-l", "1", "/proc/self/fd/0"],
-                METADATA_LIMIT,
-                deadline,
                 cancel,
             )
             .await?;
-            let (pages, _) = page_metadata(&first, 1)?;
+            let (pages, _, _) = page_metadata(&first, 1)?;
             return Err(if number > pages {
                 Error::PageOutsideDocument(pages)
             } else {
@@ -129,9 +125,15 @@ pub(super) async fn page(
         }
         result => result?,
     };
-    let (pages, longest_points) = page_metadata(&metadata, number)?;
+    let (pages, width, height) = page_metadata(&metadata, number)?;
     let dpi = PDF_DPI.to_string();
-    let side = MAX_SIDE.to_string();
+    let side;
+    // Poppler needs an RGB raster with signed integer dimensions. Only
+    // rescale if even the uncompressed pixels could not fit in memory.
+    let scale = f64::from(PDF_DPI) / 72.0;
+    let longest = (width.max(height) * scale).ceil();
+    let area = (width * scale).ceil() * (height * scale).ceil();
+    let pixels = (crate::core::allocation_capacity() / 3) as f64;
     let mut args = vec![
         "-f",
         &number_arg,
@@ -141,7 +143,9 @@ pub(super) async fn page(
         "-singlefile",
         "-cropbox",
     ];
-    if longest_points * (f64::from(PDF_DPI) / 72.0) > f64::from(MAX_SIDE) {
+    if area > pixels || longest > f64::from(i32::MAX) {
+        let fit = (longest * (pixels / area).sqrt()).min(f64::from(i32::MAX));
+        side = (fit.floor().max(1.0) as u32).to_string();
         args.extend(["-scale-to", &side]);
     } else {
         args.extend(["-r", &dpi]);
@@ -152,8 +156,6 @@ pub(super) async fn page(
         &mut source,
         "/usr/bin/pdftoppm",
         &args,
-        MAX_PNG,
-        deadline,
         cancel,
     )
     .await?;
@@ -163,7 +165,7 @@ pub(super) async fn page(
     let (width, height) = ImageReader::with_format(std::io::Cursor::new(&png), ImageFormat::Png)
         .into_dimensions()
         .map_err(|_| Error::InvalidPdf)?;
-    if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
+    if width == 0 || height == 0 {
         return Err(Error::InvalidPdf);
     }
     Ok(Rendered {
@@ -174,7 +176,7 @@ pub(super) async fn page(
     })
 }
 
-fn page_metadata(raw: &[u8], number: u32) -> Result<(u32, f64), Error> {
+fn page_metadata(raw: &[u8], number: u32) -> Result<(u32, f64, f64), Error> {
     let text = std::str::from_utf8(raw).map_err(|_| Error::InvalidPdf)?;
     let mut counts = text.lines().filter_map(|line| line.strip_prefix("Pages:"));
     let pages = counts
@@ -209,7 +211,7 @@ fn page_metadata(raw: &[u8], number: u32) -> Result<(u32, f64), Error> {
     let point = |value: Option<&str>| {
         value
             .and_then(|number| number.parse::<f64>().ok())
-            .filter(|value| 0.0 < *value && *value <= 1_000_000.0)
+            .filter(|value| 0.0 < *value && value.is_finite())
             .ok_or(Error::InvalidPdf)
     };
     let width = point(words.next())?;
@@ -220,69 +222,37 @@ fn page_metadata(raw: &[u8], number: u32) -> Result<(u32, f64), Error> {
     if words.next() != Some("pts") || sizes.next().is_some() {
         return Err(Error::InvalidPdf);
     }
-    Ok((pages, width.max(height)))
+    Ok((pages, width, height))
 }
 
 async fn execute(
     source: &mut File,
     executable: &str,
     arguments: &[&str],
-    maximum: usize,
-    deadline: Instant,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, Error> {
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    if Instant::now() >= deadline {
-        return Err(Error::Timeout);
-    }
     source
         .seek(SeekFrom::Start(0))
         .map_err(|_| Error::Unavailable)?;
     let input = source.try_clone().map_err(|_| Error::Unavailable)?;
-    let mut command = Command::new(executable);
+    let mut command = crate::app::audio::codec_command(executable);
     command
         .args(arguments)
-        .env_clear()
         .env("LC_ALL", "C")
         .current_dir("/")
         .stdin(Stdio::from(input))
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true);
-    // SAFETY: before exec the hook only invokes setrlimit/errno. Resource limits
-    // constrain malformed and very large PDFs without burdening the server.
-    unsafe {
-        command.pre_exec(|| {
-            for (resource, maximum) in [
-                (libc::RLIMIT_AS, 2 * 1024 * 1024 * 1024),
-                (libc::RLIMIT_CPU, 30),
-                (libc::RLIMIT_FSIZE, MAX_PNG as libc::rlim_t),
-            ] {
-                let limit = libc::rlimit {
-                    rlim_cur: maximum,
-                    rlim_max: maximum,
-                };
-                if libc::setrlimit(resource, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        });
-    }
+        .stdout(Stdio::piped());
     let mut child = command.spawn().map_err(|_| Error::Unavailable)?;
-    let stdout = child.stdout.take().ok_or(Error::Unavailable)?;
+    let mut stdout = child.stdout.take().ok_or(Error::Unavailable)?;
     let read = async {
         let mut bytes = Vec::new();
         stdout
-            .take(maximum as u64 + 1)
             .read_to_end(&mut bytes)
             .await
             .map_err(|_| Error::Unavailable)?;
-        if bytes.len() > maximum {
-            return Err(Error::OutputTooLarge);
-        }
         if !child
             .wait()
             .await
@@ -296,7 +266,7 @@ async fn execute(
     let result = tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(Error::Cancelled),
-        result = timeout_at(deadline, read) => result.unwrap_or(Err(Error::Timeout)),
+        result = read => result,
     };
     if result.is_err() && child.id().is_some() {
         // Explicit cancellation does not return until the child is reaped.
@@ -311,34 +281,28 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn subprocess_output_and_duration_are_bounded() {
+    async fn subprocess_preserves_output_and_reaps_on_cancellation() {
         let token = CancellationToken::new();
-        let mut input = snapshot(b"%PDF-1.4\nbounded synthetic input").unwrap();
+        let data = b"%PDF-1.4\nsynthetic input";
+        let mut input = snapshot(data).unwrap();
         assert_eq!(
-            execute(
-                &mut input,
-                "/usr/bin/head",
-                &["-c", "6"],
-                5,
-                Instant::now() + Duration::from_secs(2),
-                &token,
-            )
-            .await,
-            Err(Error::OutputTooLarge),
+            execute(&mut input, "/usr/bin/cat", &[], &token)
+                .await
+                .unwrap(),
+            data,
         );
-        let start = Instant::now();
-        assert_eq!(
-            execute(
-                &mut input,
-                "/usr/bin/sleep",
-                &["20"],
-                64,
-                start + Duration::from_millis(100),
-                &token,
-            )
-            .await,
-            Err(Error::Timeout),
-        );
-        assert!(start.elapsed() < Duration::from_secs(5));
+        let cancel = async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            token.cancel();
+        };
+        let child = execute(&mut input, "/usr/bin/sleep", &["20"], &token);
+        // A cancelled reader must reap the child without waiting for a
+        // natural exit. Only the test has a wall-clock deadline.
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(child, cancel)
+        })
+        .await
+        .expect("cancellation did not reap the child");
+        assert_eq!(result, Err(Error::Cancelled));
     }
 }

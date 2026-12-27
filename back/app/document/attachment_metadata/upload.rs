@@ -15,7 +15,7 @@ use image::{ImageFormat, ImageReader, Limits};
 use serde_json::json;
 use std::{
     fs::File,
-    io::{BufReader, Seek},
+    io::BufReader,
 };
 
 mod pasted;
@@ -90,16 +90,13 @@ impl Destination<'_> {
             actor.lock_identity(&mut tx, headers).await?;
         }
         let mut metadata = writable(&mut tx, actor, document, agent, pasted).await?;
-        let manifest = metadata
+        metadata
             .as_object_mut()
             .ok_or_else(manifest_error)?
             .entry("document_attachments")
             .or_insert_with(|| json!([]))
             .as_array()
             .ok_or_else(manifest_error)?;
-        if manifest.len() >= 50 {
-            return Err(invalid("A document accepts at most 50 attachments."));
-        }
         let root = configured_file_root().ok_or_else(|| storage_error(DiskError::Unavailable))?;
         let (disk, quota) = DiskIdentity::select_with_limit(&mut tx, &root)
             .await
@@ -156,12 +153,16 @@ async fn add(
     let (tx, _, disk, limit) = destination.admit().await?;
     tx.commit().await?;
     let bad_file = || invalid("Expected one uploaded file.");
-    let mut field = input
-        .next_field()
-        .await
-        .map_err(|_| bad_file())?
-        .filter(|f| f.name() == Some("file") && f.file_name().is_some())
-        .ok_or_else(bad_file)?;
+    let mut field = loop {
+        let field = input
+            .next_field()
+            .await
+            .map_err(|_| bad_file())?
+            .ok_or_else(bad_file)?;
+        if field.name() == Some("file") && field.file_name().is_some() {
+            break field;
+        }
+    };
     let id = Uuid::new_v4();
     let raw = field
         .file_name()
@@ -172,8 +173,7 @@ async fn add(
     let name = if raw.trim().is_empty() {
         id.to_string()
     } else {
-        let short: String = raw.trim().chars().take(500).collect();
-        display_name(&short).ok_or_else(|| invalid("Invalid file name."))?
+        display_name(&raw).ok_or_else(|| invalid("Invalid file name."))?
     };
     let declared = field.content_type().unwrap_or_default().to_owned();
     let mut staged = disk.stage(limit).await.map_err(storage_error)?;
@@ -186,9 +186,7 @@ async fn add(
         staged.write(&bytes).await.map_err(storage_error)?;
     }
     drop(field);
-    if input.next_field().await.map_err(|_| bad_file())?.is_some() {
-        return Err(bad_file());
-    }
+    while input.next_field().await.map_err(|_| bad_file())?.is_some() {}
     let media_type = media(&name, &declared, &prefix, &mut staged).await?;
     let entry = Entry {
         id,
@@ -297,6 +295,10 @@ pub(crate) async fn media(name: &str, declared: &str, prefix: &[u8], staged: &mu
     }
     if mime.starts_with("image/") {
         let reader = staged.reader().await.map_err(storage_error)?;
+        if matches!(mime, "image/tiff" | "image/x-tiff") {
+            validate_tiff(reader).await?;
+            return Ok("image/tiff".to_owned());
+        }
         let mime = mime.to_owned();
         return tokio::task::spawn_blocking(move || {
             validate_raster(reader, &mime)?;
@@ -306,35 +308,124 @@ pub(crate) async fn media(name: &str, declared: &str, prefix: &[u8], staged: &mu
     Ok(mime.to_owned())
 }
 
-fn validate_raster(mut file: File, mime: &str) -> Result<(), ApiError> {
-    let unsupported = || invalid("Invalid or unsupported raster attachment.");
-    let dimensions = |w: u32, h: u32| {
-        if w.max(h) > 16_000 || u64::from(w) * u64::from(h) > 40_000_000 {
-            return Err(unsupported());
-        }
-        Ok(())
-    };
+fn unsupported_raster() -> ApiError {
+    invalid("Invalid or unsupported raster attachment.")
+}
+
+// The installed TIFF decoder receives the staged descriptor alone. Forbid
+// nested protocols and require an actual decoded frame, even for an empty file.
+async fn validate_tiff(file: File) -> Result<(), ApiError> {
+    use std::process::Stdio;
+    let status = crate::app::audio::codec_command("/usr/bin/ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-abort_on",
+            "empty_output",
+            "-protocol_whitelist",
+            "fd",
+            "-f",
+            "tiff_pipe",
+            "-i",
+            "fd:",
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-f",
+            "null",
+            "-",
+        ])
+        .stdin(file)
+        .stdout(Stdio::null())
+        .status()
+        .await
+        .map_err(|_| ApiError::internal())?;
+    if !status.success() {
+        return Err(unsupported_raster());
+    }
+    Ok(())
+}
+
+fn validate_raster(file: File, mime: &str) -> Result<(), ApiError> {
+    let capacity = crate::core::allocation_capacity() as u64;
     if mime == "image/gif" {
-        let mut reader = gif::DecodeOptions::new().read_info(BufReader::new(file))
-            .map_err(|_| unsupported())?;
-        dimensions(reader.width().into(), reader.height().into())?;
-        reader.read_next_frame().map_err(|_| unsupported())?.ok_or_else(unsupported)?;
+        let mut options = gif::DecodeOptions::new();
+        options.set_memory_limit(gif::MemoryLimit::Bytes(
+            capacity.try_into().map_err(|_| unsupported_raster())?,
+        ));
+        let mut reader = options
+            .read_info(BufReader::new(file))
+            .map_err(|_| unsupported_raster())?;
+        reader
+            .read_next_frame()
+            .map_err(|_| unsupported_raster())?
+            .ok_or_else(unsupported_raster)?;
         return Ok(());
     }
     let format = match mime {
         "image/png" => ImageFormat::Png,
         "image/jpeg" => ImageFormat::Jpeg,
         "image/webp" => ImageFormat::WebP,
-        _ => return Err(unsupported()),
+        "image/bmp" | "image/x-ms-bmp" => ImageFormat::Bmp,
+        _ => return Err(unsupported_raster()),
     };
-    let (width, height) = ImageReader::with_format(BufReader::new(&mut file), format)
-        .into_dimensions().map_err(|_| unsupported())?;
-    dimensions(width, height)?;
-    file.rewind().map_err(|_| unsupported())?;
     let mut reader = ImageReader::with_format(BufReader::new(file), format);
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(160_000_000);
+    let mut limits = Limits::no_limits();
+    limits.max_alloc = Some(capacity);
     reader.limits(limits);
-    reader.decode().map_err(|_| unsupported())?;
+    reader.decode().map_err(|_| unsupported_raster())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::storage::sealed_file;
+
+    #[test]
+    fn wide_rasters_still_require_valid_image_data() {
+        let mut bytes = Vec::new();
+        {
+            let encoder = png::Encoder::new(&mut bytes, 16_001, 1);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&vec![42; 16_001]).unwrap();
+        }
+        assert!(validate_raster(sealed_file(&bytes).unwrap(), "image/png").is_ok());
+        assert!(validate_raster(sealed_file(&bytes[..22]).unwrap(), "image/png").is_err());
+    }
+
+    #[tokio::test]
+    async fn tiff_requires_a_decodable_frame() {
+        let mut image = b"II*\0\x08\0\0\0".to_vec();
+        // One 8-bit grey pixel, in a single uncompressed strip following the IFD.
+        let fields = [
+            (256u16, 4u16, 1u32),
+            (257, 4, 1),
+            (258, 3, 8),
+            (259, 3, 1),
+            (262, 3, 1),
+            (273, 4, 122),
+            (277, 3, 1),
+            (278, 4, 1),
+            (279, 4, 1),
+        ];
+        image.extend((fields.len() as u16).to_le_bytes());
+        for (tag, kind, value) in fields {
+            image.extend(tag.to_le_bytes());
+            image.extend(kind.to_le_bytes());
+            image.extend(1u32.to_le_bytes());
+            image.extend(value.to_le_bytes());
+        }
+        image.extend(0u32.to_le_bytes());
+        image.push(42);
+        assert!(validate_tiff(sealed_file(&image).unwrap()).await.is_ok());
+        assert!(
+            validate_tiff(sealed_file(&image[..10]).unwrap())
+                .await
+                .is_err()
+        );
+    }
 }

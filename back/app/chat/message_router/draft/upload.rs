@@ -57,14 +57,18 @@ fn media(name: &str, declared: &str, bytes: &[u8]) -> Result<String, Error> {
         "image/svg+xml" | "application/x-msdownload"
     ) || matches!(guessed, Some("image/svg+xml" | "application/x-msdownload"))
         || matches!(extension.as_str(), "svg" | "svgz" | "exe" | "dll")
-        || declared.len() > 255
-        || declared.chars().any(char::is_control)
     {
         return Err(rejection(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "This active or executable file type is not accepted.",
         ));
     }
+    // Only the canonical media type is stored in files.media_type (varchar(255)).
+    let declared = if declared.chars().count() > 255 || declared.chars().any(char::is_control) {
+        String::from("application/octet-stream")
+    } else {
+        declared
+    };
     let prefix = bytes.trim_ascii_start().to_ascii_lowercase();
     if source_code(name, "") {
         return Ok(guessed.filter(|mime| {
@@ -77,18 +81,30 @@ fn media(name: &str, declared: &str, bytes: &[u8]) -> Result<String, Error> {
     if prefix.starts_with(b"#!") {
         return Ok("text/plain".into());
     }
-    if prefix.starts_with(b"<svg")
+    // HTML documents can start with inline SVG. Keep that markup in the
+    // document path. Never treat it as a raster image or serve it as SVG.
+    let html = matches!(declared.as_str(), "text/html" | "application/xhtml+xml")
+        || matches!(extension.as_str(), "html" | "htm" | "xhtml");
+    if !html && (prefix.starts_with(b"<svg")
         || (prefix.starts_with(b"<?xml") && prefix.windows(4).any(|s| s == b"<svg"))
-        || (!matches!(declared.as_str(), "text/html" | "application/xhtml+xml")
-            && !matches!(extension.as_str(), "html" | "htm" | "xhtml")
-            && (prefix.starts_with(b"<!doctype html")
-                || prefix.starts_with(b"<html")
-                || prefix.starts_with(b"<script")))
+        || prefix.starts_with(b"<!doctype html")
+        || prefix.starts_with(b"<html")
+        || prefix.starts_with(b"<script"))
     {
         return Err(rejection(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "This active or executable file content is not accepted.",
         ));
+    }
+    if html {
+        return Ok(
+            if matches!(declared.as_str(), "application/xhtml+xml") || extension == "xhtml" {
+                "application/xhtml+xml"
+            } else {
+                "text/html"
+            }
+            .into(),
+        );
     }
     if declared.is_empty() || declared == "application/octet-stream" {
         return Ok(match extension.as_str() {
@@ -211,21 +227,17 @@ impl Incoming {
         root: std::path::PathBuf,
     ) -> Result<File, Error> {
         lock_draft(&mut db, scope).await?;
-        // Serialize the per-session count and key claim.
+        // Serialize the per-session key claim.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
             .bind(format!("draft-files:{}:{}", scope.user, scope.room))
             .execute(&mut *db)
             .await?;
         lock_capacity(&mut db).await?;
         let key = self.item.key;
-        let (occupied, count) = sqlx::query_as::<_, (bool, i64)>(
-            "SELECT EXISTS(SELECT FROM public.chat_draft_files WHERE id=$1), count(*)
-             FROM public.chat_draft_files WHERE user_id=$2 AND room_id=$3 AND session_key=$4",
+        let occupied = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.chat_draft_files WHERE id=$1)",
         )
         .bind(key)
-        .bind(scope.user)
-        .bind(scope.room)
-        .bind(scope.family)
         .fetch_one(&mut *db)
         .await?;
         if occupied {
@@ -234,9 +246,6 @@ impl Incoming {
             let item = files::lookup(&mut db, scope, key).await?.ok_or(Rejection::Denied)?;
             db.commit().await?;
             return Ok(item);
-        }
-        if count >= 20 {
-            return Err(Rejection::Invalid("A draft accepts at most 20 attachments").into());
         }
         let mut limits = capacity(&mut db).await?;
         let disk = DiskIdentity::select(&mut db, &root).await.map_err(disk_error)?;
@@ -398,36 +407,20 @@ pub(super) async fn direct(
     let mut incoming = Vec::new();
     let mut keys = Vec::new();
     let mut values = Map::new();
-    let mut remaining = 1_200_000;
     while let Some(mut field) = input.next_field().await.map_err(multipart)? {
         let name = field.name().unwrap_or_default().to_owned();
         if name == "files" {
-            if incoming.len() + keys.len() >= 20 {
-                return Err(Rejection::Invalid("A message accepts at most 20 attachments.").into());
-            }
             incoming.push(Incoming::read(field, disk.clone(), Uuid::new_v4(), limits).await?);
             continue;
         }
-        if name.len() > 64 || values.len() >= 24 || field.file_name().is_some() {
-            return Err(Rejection::Invalid("Invalid attachment fields.").into());
-        }
         let mut bytes = Vec::new();
         while let Some(chunk) = field.chunk().await.map_err(multipart)? {
-            if chunk.len() > remaining {
-                return Err(too_large(1_200_000));
-            }
-            remaining -= chunk.len();
             bytes.extend_from_slice(&chunk);
         }
         let text =
             String::from_utf8(bytes).map_err(|_| Rejection::Invalid("Invalid attachment text."))?;
         let (target, value) = match name.as_str() {
             "draft_file_keys" => {
-                if incoming.len() + keys.len() >= 20 {
-                    return Err(
-                        Rejection::Invalid("A message accepts at most 20 attachments.").into(),
-                    );
-                }
                 keys.push(
                     Uuid::parse_str(&text)
                         .map_err(|_| Rejection::Invalid("Invalid attachment key."))?,
@@ -447,23 +440,26 @@ pub(super) async fn direct(
                 ),
             ),
             "expected_deep" | "work_requested" | "draft_revision" | "document_editor"
-            | "project_task_id" => (
+            | "project_task_id" | "document_focus" | "process_editor_context" => (
                 name.as_str(),
                 serde_json::from_str(&text)
                     .map_err(|_| Rejection::Invalid("Invalid attachment field."))?,
             ),
             _ => (name.as_str(), Value::String(text)),
         };
-        if values.insert(target.to_owned(), value).is_some() {
-            return Err(Rejection::Invalid("Duplicate attachment field.").into());
+        if target == "resource_uris"
+            && let Some(Value::Array(current)) = values.get_mut(target)
+            && let Value::Array(mut more) = value
+        {
+            current.append(&mut more);
+            continue;
         }
+        values.insert(target.to_owned(), value);
     }
     let mut body: MessageCreate = serde_json::from_value(Value::Object(values))
         .map_err(|_| Rejection::Invalid("Invalid attachment fields."))?;
     body.draft_file_keys = Some(keys);
-    if incoming.is_empty() {
-        return Err(Rejection::Invalid("Missing attachment.").into());
-    }
+    body.normalize();
     let receipt = super::super::submit(
         &state,
         &actor,
@@ -475,6 +471,21 @@ pub(super) async fn direct(
     )
     .await?;
     Ok((StatusCode::CREATED, Json(receipt)).into_response())
+}
+
+#[test]
+fn accepts_inline_svg_as_html_but_not_as_a_raster_image() {
+    for doc in [b"<svg/>".as_slice(), b"<?xml version=\"1.0\"?><svg/>"] {
+        assert_eq!(
+            media("diagram.html", "text/html", doc).ok().as_deref(),
+            Some("text/html")
+        );
+        assert_eq!(
+            media("diagram.xhtml", "", doc).ok().as_deref(),
+            Some("application/xhtml+xml")
+        );
+        assert!(media("picture.png", "image/png", doc).is_err());
+    }
 }
 
 #[test]

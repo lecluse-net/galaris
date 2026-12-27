@@ -1,9 +1,7 @@
 //! Consent is checked by the owner before opening the connection. Fetch one
-//! matching UID only, with the read-only flag and a preflight byte limit.
+//! matching UID only, with the read-only flag and an exact IMAP literal.
 use super::*;
 use mail_parser::{MessageParser, MimeHeaders, PartType};
-
-static LARGE_MESSAGE: Semaphore = Semaphore::const_new(1);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(in crate::bridge::mail) struct Body {
@@ -13,7 +11,6 @@ pub(in crate::bridge::mail) struct Body {
     uid: u32,
     start: usize,
     limit: usize,
-    maximum: usize,
     max_attachment: usize,
     prefix: String,
     webmail: bool,
@@ -67,30 +64,23 @@ impl Body {
         let input: Request = serde_json::from_value(args).map_err(|_| Failure::Configuration)?;
         let id = identity(&input.message_ref)?;
         if id.mailbox.is_empty()
-            || id.mailbox.chars().count() > 512
             || id.mailbox.chars().any(char::is_control)
         {
             return Err(Failure::Configuration);
         }
-        let megabytes = |name: &str, default: u64, limit: u64| match &settings[name] {
-            Value::Null => Ok(default),
-            Value::String(s) if s.trim().is_empty() => Ok(default),
-            v => v
-                .as_u64()
-                .or_else(|| v.as_str()?.trim().parse().ok())
-                .filter(|n| (1..=limit).contains(n))
-                .ok_or(Failure::Configuration),
-        };
         Ok(Self {
             reference: input.message_ref,
             mailbox: id.mailbox,
             validity: id.uid_validity,
             uid: id.uid,
             start: input.body_offset.unwrap_or(0).max(0) as usize,
-            limit: input.body_limit.unwrap_or(20000).clamp(1, 50000) as usize,
-            maximum: megabytes("max_total_attachment_mb", 20, 50)? as usize * 1024 * 1024
-                + 1_000_000,
-            max_attachment: megabytes("max_attachment_mb", 10, 25)? as usize * 1024 * 1024,
+            limit: input.body_limit.unwrap_or(20000).max(1) as usize,
+            max_attachment: crate::bridge::mail::agent::attachment_limit(
+                settings,
+                "max_attachment_mb",
+                10,
+            )
+            .map_err(|_| Failure::Configuration)?,
             prefix,
             webmail: false,
         })
@@ -116,52 +106,13 @@ pub(in crate::bridge::mail) async fn read_with<T: Send + 'static>(
     let trust = fixture::trust();
     #[cfg(not(test))]
     let trust = system_client().await?;
-    let permit = timeout(TOTAL_TIMEOUT, LARGE_MESSAGE.acquire())
-        .await
-        .map_err(|_| Failure::Timeout)?
-        .map_err(|_| Failure::Unavailable)?;
-    session(settings, trust, move |wire, budget| {
-        let _hold = permit;
-        if select(wire, budget, &body.mailbox)? != body.validity {
+    session(settings, trust, move |wire| {
+        if select(wire, &body.mailbox)? != body.validity {
             return Err(Failure::Unavailable);
         }
-        let mut size = None;
-        command(
-            wire,
-            budget,
-            "S1",
-            &format!("UID FETCH {} (UID RFC822.SIZE)", body.uid),
-            |line, _| {
-                let text = std::str::from_utf8(line)
-                    .map_err(|_| Failure::Unavailable)?
-                    .to_ascii_uppercase();
-                if !text.contains("RFC822.SIZE") {
-                    return Ok(());
-                }
-                let fields = text
-                    .split_once(" FETCH (")
-                    .and_then(|(_, s)| s.strip_suffix(')'))
-                    .ok_or(Failure::Unavailable)?;
-                let fields = fields.split_ascii_whitespace().collect::<Vec<_>>();
-                let (uid, bytes) = match fields.as_slice() {
-                    ["UID", uid, "RFC822.SIZE", bytes] | ["RFC822.SIZE", bytes, "UID", uid] => {
-                        (uid, bytes)
-                    }
-                    _ => return Err(Failure::Unavailable),
-                };
-                let n = number(bytes.as_bytes())? as usize;
-                if number(uid.as_bytes())? != body.uid
-                    || n > body.maximum
-                    || size.replace(n).is_some()
-                {
-                    return Err(Failure::Unavailable);
-                }
-                Ok(())
-            },
-        )?;
-        let size = size.ok_or(Failure::Unavailable)?;
-        *budget += size;
-        let (flags, bytes) = fetch(wire, budget, "B1", body.uid, Some(size))?;
+        // The literal length frames the exact data returned by BODY.PEEK.
+        // No size probe or attachment quota should gate reading the text.
+        let (flags, bytes) = fetch(wire, "B1", body.uid, true)?;
         decode(&body, &flags, bytes)
     })
     .await
@@ -177,19 +128,12 @@ fn attachment(bytes: &[u8], part: &str, maximum: usize) -> Result<Vec<u8>, Failu
     let message = MessageParser::default()
         .parse(bytes)
         .ok_or(Failure::Unavailable)?;
-    if message.parts.len() > 500
-        || message
-            .parts
-            .iter()
-            .any(|p| matches!(&p.body, PartType::Message(_)))
-    {
-        return Err(Failure::Unavailable);
-    }
     let item = message.parts.get(index).ok_or(Failure::Configuration)?;
     if matches!(&item.body, PartType::Multipart(_))
         || !(item
             .content_disposition()
             .is_some_and(|c| c.is_attachment())
+            || matches!(&item.body, PartType::Message(_))
             || item.attachment_name().is_some()
             || item.content_id().is_some() && item.content_type().is_some_and(|t| t.ctype().eq_ignore_ascii_case("image")))
         || item.contents().len() > maximum
@@ -199,22 +143,21 @@ fn attachment(bytes: &[u8], part: &str, maximum: usize) -> Result<Vec<u8>, Failu
     Ok(item.contents().to_vec())
 }
 
-fn detail(body: &Body, flags: &str, bytes: &[u8]) -> Result<Value, Failure> {
+pub(in crate::bridge::mail) fn detail(
+    body: &Body,
+    flags: &str,
+    bytes: &[u8],
+) -> Result<Value, Failure> {
     let message = MessageParser::default()
         .parse(bytes)
         .ok_or(Failure::Unavailable)?;
-    if message.parts.len() > 500 {
-        return Err(Failure::Unavailable);
-    }
     let mut result = summary(bytes, &body.mailbox, body.validity, body.uid, flags)?;
     let mut plain = Vec::new();
     let mut html = Vec::new();
     let mut attachments = Vec::new();
     for (index, part) in message.parts.iter().enumerate() {
-        match &part.body {
-            PartType::Multipart(_) => continue,
-            PartType::Message(_) => return Err(Failure::Unavailable),
-            _ => {}
+        if matches!(&part.body, PartType::Multipart(_)) {
+            continue;
         }
         let mime = part
             .content_type()
@@ -224,6 +167,7 @@ fn detail(body: &Body, flags: &str, bytes: &[u8]) -> Result<Value, Failure> {
         if part
             .content_disposition()
             .is_some_and(|c| c.is_attachment())
+            || matches!(&part.body, PartType::Message(_))
             || part.attachment_name().is_some()
             || body.webmail && mime.starts_with("image/") && part.content_id().is_some()
         {
@@ -233,7 +177,6 @@ fn detail(body: &Body, flags: &str, bytes: &[u8]) -> Result<Value, Failure> {
                 .unwrap_or_default()
                 .trim()
                 .chars()
-                .take(255)
                 .map(|c| {
                     if c.is_control() || matches!(c, '/' | '\\') {
                         '_'
@@ -243,7 +186,11 @@ fn detail(body: &Body, flags: &str, bytes: &[u8]) -> Result<Value, Failure> {
                 })
                 .collect::<String>();
             let filename = if matches!(name.as_str(), "" | "." | "..") {
-                format!("{id}.bin")
+                if matches!(&part.body, PartType::Message(_)) {
+                    format!("{id}.eml")
+                } else {
+                    format!("{id}.bin")
+                }
             } else {
                 name
             };
@@ -271,7 +218,6 @@ fn detail(body: &Body, flags: &str, bytes: &[u8]) -> Result<Value, Failure> {
     }
     // Never project raw HTML to agent tools or to file summaries.
     if body.webmail && body.start == 0 && !html.is_empty()
-        && html.iter().map(|s| s.len()).sum::<usize>() <= 2_000_000
     {
         result["html_body"] = Value::String(html.join("\n"));
     }
@@ -286,7 +232,7 @@ fn detail(body: &Body, flags: &str, bytes: &[u8]) -> Result<Value, Failure> {
     let text = text.trim();
     let total = text.chars().count();
     let start = body.start.min(total);
-    let end = (start + body.limit).min(total);
+    let end = start.saturating_add(body.limit).min(total);
     let page = text
         .chars()
         .skip(start)
@@ -294,7 +240,6 @@ fn detail(body: &Body, flags: &str, bytes: &[u8]) -> Result<Value, Failure> {
         .collect::<String>();
     let safe = |s: &str| {
         s.chars()
-            .take(2000)
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect::<String>()
             .trim()
@@ -305,8 +250,7 @@ fn detail(body: &Body, flags: &str, bytes: &[u8]) -> Result<Value, Failure> {
             .into_iter()
             .flat_map(|x| x.iter())
             .filter_map(|x| x.address())
-            .take(100)
-            .map(|s| safe(s).chars().take(320).collect::<String>())
+            .map(safe)
             .collect::<Vec<_>>()
     };
     let references = safe(message.header_raw("References").unwrap_or_default());
@@ -315,7 +259,7 @@ fn detail(body: &Body, flags: &str, bytes: &[u8]) -> Result<Value, Failure> {
         "next_body_offset":(end<total).then_some(end),"untrusted_content":true,
         "cc_addresses":recipients(message.cc()),"reply_to_addresses":recipients(message.reply_to()),
         "in_reply_to":message.header_raw("In-Reply-To").map(safe).filter(|s|!s.is_empty()),
-        "references":references.split_whitespace().take(100).collect::<Vec<_>>()});
+        "references":references.split_whitespace().collect::<Vec<_>>()});
     result
         .as_object_mut()
         .ok_or(Failure::Unavailable)?
@@ -325,9 +269,6 @@ fn detail(body: &Body, flags: &str, bytes: &[u8]) -> Result<Value, Failure> {
 
 fn html_text(html: &str) -> Result<String, Failure> {
     use scraper::{Html, Node};
-    if html.len() > 2_000_000 {
-        return Err(Failure::Unavailable);
-    }
     let document = Html::parse_fragment(html);
     let mut stack = vec![(document.tree.root(), false)];
     let mut text = String::new();

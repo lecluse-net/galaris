@@ -4,7 +4,7 @@ pub(crate) use endpoint::{EditorEndpoint, EditorStream};
 
 use std::{
     io::{Read, Write},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -98,9 +98,8 @@ impl BoundConsole {
         if self.embedded() {
             return embedded(request, endpoint.credential.as_deref().ok_or(REJECTED)?).await;
         }
-        sftp::with_session_for(
+        sftp::with_session(
             self.credentials.clone(),
-            Duration::from_secs(110),
             move |session, deadline| {
                 if let Some(key) = endpoint.key {
                     signed(session, deadline, key, request)
@@ -114,6 +113,14 @@ impl BoundConsole {
         .await
         .map_err(|_| EXTERNAL)?
     }
+}
+
+// The Python broker compares ASCII strings, and credentials enter a
+// single HTTP field. Spaces inside a credential are preserved.
+fn valid_control_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.is_ascii()
+        && reqwest::header::HeaderValue::from_bytes(token.as_bytes()).is_ok()
 }
 
 fn broker_result(status: u16, text: &str) -> Outcome {
@@ -141,7 +148,6 @@ async fn embedded(request: Control, token: &str) -> Outcome {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(60))
         .build().map_err(|_| EMBEDDED)?;
     let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| UNAVAILABLE)?;
     let mut response = client.request(method, format!("http://code-executor:8766{path}"))
@@ -155,9 +161,6 @@ async fn embedded(request: Control, token: &str) -> Outcome {
     }
     let mut message = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| EMBEDDED)? {
-        if message.len() + chunk.len() > 1024 {
-            return Err(UNAVAILABLE);
-        }
         message.extend_from_slice(&chunk);
     }
     broker_result(status.as_u16(), std::str::from_utf8(&message).unwrap_or(""))
@@ -166,9 +169,13 @@ async fn embedded(request: Control, token: &str) -> Outcome {
 // Fixed HTTP/1.0 requests over a dedicated SSH channel. Never listen on a
 // local port or send the account credential outside that channel.
 fn legacy_request(
-    session: &Session, deadline: Instant, port: u16, token: &str, request: Control,
+    session: &Session,
+    deadline: sftp::Deadline,
+    port: u16,
+    token: &str,
+    request: Control,
 ) -> Result<Outcome, ReadError> {
-    if token.is_empty() || !token.bytes().all(|c| c.is_ascii_graphic()) {
+    if !valid_control_token(token) {
         return Ok(Err(REJECTED));
     }
     sftp::set_timeout(session, deadline)?;
@@ -179,18 +186,16 @@ fn legacy_request(
         "{method} {path} HTTP/1.0\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len(),
     );
-    session.set_timeout(60_000);
     channel.write_all(headers.as_bytes()).map_err(|_| ReadError::Transport)?;
     channel.write_all(&body).map_err(|_| ReadError::Transport)?;
     http_result(channel)
 }
 
-fn http_result(channel: impl Read) -> Result<Outcome, ReadError> {
+fn http_result(mut channel: impl Read) -> Result<Outcome, ReadError> {
     let mut raw = Vec::new();
-    channel.take(16_385).read_to_end(&mut raw).map_err(|_| ReadError::Transport)?;
-    if raw.len() > 16_384 {
-        return Err(ReadError::TooLarge);
-    }
+    channel
+        .read_to_end(&mut raw)
+        .map_err(|_| ReadError::Transport)?;
     let text = std::str::from_utf8(&raw).map_err(|_| ReadError::InvalidText)?;
     let (headers, body) = text.split_once("\r\n\r\n").ok_or(ReadError::InvalidText)?;
     let mut line = headers.lines().next().unwrap_or("").split_ascii_whitespace();
@@ -202,20 +207,23 @@ fn http_result(channel: impl Read) -> Result<Outcome, ReadError> {
 }
 
 fn signed(
-    session: &Session, deadline: Instant, key: native::Installation, request: Control,
+    session: &Session,
+    deadline: sftp::Deadline,
+    key: native::Installation,
+    request: Control,
 ) -> Result<Outcome, ReadError> {
     let files = session.sftp().map_err(|e| sftp::transport_error(&e))?;
     let home = sftp::home(session, &files, deadline)?;
     let executable = key.executable(&home);
     let id = request.id.to_string();
-    let command = |action: &str, data: &[u8], seconds: u64| {
+    let command = |action: &str, data: &[u8]| {
         key.authenticated_channel(
-            session, &files, &home, deadline.min(Instant::now() + Duration::from_secs(seconds)),
+            session, &files, &home, deadline,
             &executable, &["editor", action, &id], data,
         ).and_then(native::Installation::receipt)
     };
     let start = request.action == "start";
-    let (exit, raw) = command(request.action, &request.signed_payload(), if start { 45 } else { 15 })?;
+    let (exit, raw) = command(request.action, &request.signed_payload())?;
     if exit != 0 {
         let reason = std::str::from_utf8(&raw).unwrap_or("").trim();
         return Ok(match reason {
@@ -239,20 +247,37 @@ fn signed(
     if receipt != json!({"state":"starting"}) {
         return Ok(Err(START_FAILED));
     }
-    let until = deadline.min(Instant::now() + Duration::from_secs(45));
-    while Instant::now() < until {
-        let attempt = until.min(Instant::now() + Duration::from_secs(5));
+    loop {
+        // The helper waits for its socket before acknowledging startup.
+        // Retry only while the same editor supervisor still holds its lease.
         let channel = key.authenticated_channel(
-            session, &files, &home, attempt, &executable, &["editor", "proxy", &id], b"",
-        );
-        if channel.and_then(health).is_ok() {
-            return Ok(Ok(()));
+            session,
+            &files,
+            &home,
+            deadline,
+            &executable,
+            &["editor", "proxy", &id],
+            b"",
+        )?;
+        match health(channel) {
+            Ok(()) => return Ok(Ok(())),
+            Err(ReadError::Transport) => {}
+            Err(error) => return Err(error),
+        }
+        // Do not renew a lease merely because a failed health check was
+        // retried. The supervisor removes it on exit or cancellation.
+        let lease = key
+            .directory(&home)
+            .join("sessions")
+            .join(&id)
+            .join("lease");
+        match files.lstat(&lease) {
+            Ok(stat) if stat.is_file() => {}
+            Err(error) if !sftp::missing(&error) => return Err(sftp::transport_error(&error)),
+            _ => return Ok(Err(START_FAILED)),
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    // Keep the profile for a subsequent attempt, but release this lease.
-    let _ = command("stop", b"false", 15);
-    Ok(Err(START_FAILED))
 }
 
 fn health(mut channel: Channel) -> Result<(), ReadError> {
@@ -268,7 +293,7 @@ fn health(mut channel: Channel) -> Result<(), ReadError> {
     if &response == b"HTTP/1.1 200 " || &response == b"HTTP/1.0 200 " {
         Ok(())
     } else {
-        Err(ReadError::Transport)
+        Err(ReadError::InvalidText)
     }
 }
 
@@ -304,6 +329,8 @@ mod tests {
 
     #[test]
     fn broker_uses_only_known_errors_and_bounds_untrusted_responses() {
+        assert!(valid_control_token("synthetic broker token"));
+        assert!(!valid_control_token("unsafe\r\nAuthorization: synthetic"));
         for (status, body, result) in [
             (204, "", Ok(())),
             (410, "expired", Err("gone")),
@@ -313,6 +340,11 @@ mod tests {
             let response = format!("HTTP/1.0 {status} Response\r\n\r\n{body}");
             assert_eq!(http_result(response.as_bytes()), Ok(result));
         }
-        assert_eq!(http_result(&[b'x'; 16_385][..]), Err(ReadError::TooLarge));
+        assert_eq!(
+            http_result(&[b'x'; 16_385][..]),
+            Err(ReadError::InvalidText)
+        );
+        let long = format!("HTTP/1.1 200 OK\r\n\r\n{}", "x".repeat(16_385));
+        assert_eq!(http_result(long.as_bytes()), Ok(Ok(())));
     }
 }

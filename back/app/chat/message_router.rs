@@ -65,7 +65,6 @@ impl ComposerFormat {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct MessageCreate {
     client_message_id: Uuid,
     #[serde(default)]
@@ -95,22 +94,62 @@ struct MessageCreate {
 }
 
 impl MessageCreate {
-    fn prompt<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
-        if self.object_uri.is_some() || self.context_text.is_some() {
-            let mut prompt = text.to_owned();
-            if let Some(uri) = &self.object_uri {
-                prompt.push_str(&format!("\n\n[Current object: {uri}]"));
-            }
-            if let Some(context) = &self.context_text {
-                prompt.push_str("\n\n");
-                prompt.push_str(context);
-            }
-            return prompt.into();
+    fn normalize(&mut self) {
+        let mut uris = std::collections::HashSet::new();
+        self.resource_uris.retain(|uri| !uri.is_empty() && uris.insert(uri.clone()));
+        if let Some(keys) = self.draft_file_keys.as_mut() {
+            let mut ids = std::collections::HashSet::new();
+            keys.retain(|key| ids.insert(*key));
         }
-        match self.project_task_id {
-            Some(id) => format!("{text}\n\n[Project task: galaris://task/{id}]").into(),
-            None => text.into(),
+    }
+
+    // Treat editor selections like the other user-supplied context. They
+    // are not grants to read a document, modify a process or mount a repo.
+    fn editor_context(&self) -> Option<Value> {
+        (self.displayed_document_id.is_some() || self.document_focus.is_some()
+            || self.process_editor_context.is_some() || self.document_editor)
+            .then(|| json!({
+                "displayed_document_id": self.displayed_document_id,
+                "document_focus": self.document_focus,
+                "process_editor_context": self.process_editor_context,
+                "document_editor": self.document_editor,
+            }))
+    }
+
+    fn context_hash(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let editor = self.editor_context();
+        if self.object_uri.is_none() && self.context_text.is_none() && editor.is_none() {
+            return None;
         }
+        // Keep receipts from before editor support replayable.
+        let mut context = vec![json!(self.object_uri), json!(self.context_text)];
+        context.extend(editor);
+        Some(hex::encode(Sha256::digest(Value::Array(context).to_string())))
+    }
+
+    fn prompt(&self, text: &str) -> String {
+        let mut prompt = text.to_owned();
+        if let Some(uri) = &self.object_uri {
+            prompt.push_str(&format!("\n\n[Current object: {uri}]"));
+        }
+        if let Some(context) = &self.context_text {
+            prompt.push_str("\n\n");
+            prompt.push_str(context);
+        }
+        if let Some(id) = self.project_task_id {
+            prompt.push_str(&format!("\n\n[Project task: galaris://task/{id}]"));
+        }
+        if let Some(id) = self.displayed_repository_id {
+            prompt.push_str(&format!("\n\n[Displayed repository: galaris://code/{id}]"));
+        }
+        if let Some(id) = self.displayed_document_id {
+            prompt.push_str(&format!("\n\n[Displayed document: document://{id}]"));
+        }
+        if let Some(editor) = self.editor_context() {
+            prompt.push_str(&format!("\n\n[User-provided editor context: {editor}]"));
+        }
+        prompt
     }
 
     fn standard_text(&self) -> std::borrow::Cow<'_, str> {
@@ -145,42 +184,17 @@ impl MessageCreate {
             && self.draft_revision.is_none()
             && !multipart)
             || self.text.contains('\0')
-            || self.text.chars().count() > 100_000
-            || self.language.chars().count() > 10
             || self.draft_revision.is_some_and(|r| r >= i32::MAX as u32)
         {
             return Err(Rejection::Invalid("A valid text message is required."));
         }
-        if self.object_uri.as_ref().is_some_and(|uri| uri.len() > 512 || uri.chars().any(char::is_control))
-            || self.context_text.as_ref().is_some_and(|text| text.len() > 200_000 || text.contains('\0'))
-            || (self.project_task_id.is_some() && (self.object_uri.is_some() || self.context_text.is_some()))
+        if self.object_uri.as_ref().is_some_and(|uri| uri.contains('\0'))
+            || self.context_text.as_ref().is_some_and(|text| text.contains('\0'))
         {
             return Err(Rejection::Invalid("Invalid conversation context."));
         }
-        if self.project_task_id.is_some_and(|id| id <= 0 || self.displayed_repository_id.is_some()) {
-            return Err(Rejection::Invalid("Invalid project task context."));
-        }
-        let keys = self.draft_file_keys.as_deref().unwrap_or_default();
-        if self.resource_uris.len() + keys.len() > 20
-            || self.resource_uris.iter().enumerate().any(|(i, uri)| {
-                uri.is_empty()
-                    || uri.chars().count() > 4096
-                    || uri.chars().any(char::is_control)
-                    || self.resource_uris[..i].contains(uri)
-            })
-            || keys
-                .iter()
-                .enumerate()
-                .any(|(i, key)| keys[..i].contains(key))
-        {
+        if self.resource_uris.iter().any(|uri| uri.contains('\0')) {
             return Err(Rejection::Invalid("Invalid attachment selection."));
-        }
-        if self.displayed_document_id.is_some()
-            || self.document_focus.is_some()
-            || self.process_editor_context.is_some()
-            || self.document_editor
-        {
-            return Err(Rejection::Unsupported);
         }
         Ok(())
     }
@@ -320,11 +334,12 @@ async fn create(
     actor: Actor,
     Path(room_id): Path<Uuid>,
     headers: HeaderMap,
-    Json(body): Json<MessageCreate>,
+    Json(mut body): Json<MessageCreate>,
 ) -> Response {
     if let Err(error) = authorize::require_any(&state.pool, &actor, &headers, &[SEND]).await {
         return error.into_response();
     }
+    body.normalize();
     match submit(
         &state,
         &actor,
@@ -372,7 +387,6 @@ async fn check_references(
         .is_some();
     db.commit().await?;
     if !replay {
-        tokio::time::timeout(std::time::Duration::from_secs(30), async {
             for uri in body.resource_uris.iter().filter(|uri| !native_file(uri)) {
                 if !crate::app::file_share::can_attach_in_chat(state, actor, target.agent_id, uri)
                     .await
@@ -380,10 +394,7 @@ async fn check_references(
                     return Err(Rejection::Denied);
                 }
             }
-            Ok(())
-        })
-        .await
-        .map_err(|_| Rejection::Unavailable)??;
+
     }
     Ok(Some((target.agent_id, replay)))
 }
@@ -477,11 +488,6 @@ async fn submit(
     } else {
         draft::verify(&mut db, actor, room_id, body, &uploads).await?
     };
-    if selection.len() + body.resource_uris.len() > 20 {
-        return Err(Rejection::Invalid(
-            "A message accepts at most 20 attachments.",
-        ));
-    }
 
     // Bind retries to the request, even if a concurrent draft upload supplied
     // the actual file. A replay no longer has access to consumed private keys.
@@ -540,10 +546,7 @@ async fn submit(
     };
     resources.extend(body.resource_uris.iter().cloned());
     // Bind retries to the same context without copying editor text into the journal.
-    let context_hash = (body.object_uri.is_some() || body.context_text.is_some()).then(|| {
-        use sha2::{Digest, Sha256};
-        hex::encode(Sha256::digest(json!([body.object_uri, body.context_text]).to_string()))
-    });
+    let context_hash = body.context_hash();
     let raw = TextInput {
         client_id: body.client_message_id,
         text: &body.text,
@@ -556,7 +559,9 @@ async fn submit(
         project_task_id: body.project_task_id,
         context_hash: context_hash.as_deref(),
         context_service: body.object_uri.as_deref().and_then(super::context::service)
-            .or(body.project_task_id.map(|_| "project")),
+            .or(body.project_task_id.map(|_| "project"))
+            .or(body.displayed_document_id.map(|_| "document"))
+            .or(body.process_editor_context.as_ref().map(|_| "process")),
     };
     let standard_text = body.standard_text();
     let standard = TextInput {
@@ -585,7 +590,7 @@ async fn submit(
         }
         target.topic_id = Some(topic);
     }
-    let mode = deep::mode(
+    let mut mode = deep::mode(
         &mut db,
         room_id,
         raw.text,
@@ -593,10 +598,17 @@ async fn submit(
         !raw.resource_uris.is_empty(),
     )
     .await?;
+    // An explicit Work targets the Work engine even if the room also has
+    // a persistent Deep session. Do not change the room preference.
+    let explicit = work.requested() || crate::app::dispatch::directives(&standard_text)
+        .any(|(_, tag)| tag.eq_ignore_ascii_case("work"));
+    if explicit && !reply.as_ref().is_some_and(|anchor| anchor.clarification) {
+        mode = Mode::Standard;
+    }
     let separate_request = work.requested()
         || !raw.resource_uris.is_empty()
         || contains_directive(standard.text);
-    let pending = if matches!(mode, Mode::Standard) {
+    let mut pending = if matches!(mode, Mode::Standard) {
         if standard.text.trim().is_empty() && resources.is_empty() {
             return Err(Rejection::Invalid("A valid text message is required."));
         }
@@ -606,9 +618,6 @@ async fn submit(
     } else {
         None
     };
-    if matches!(pending, Some(PendingInteraction::Unresolved)) {
-        return Err(Rejection::QuestionConflict(language));
-    }
     // Only an actual upload answering one unambiguous file request may
     // accompany a pending interaction. References and commands stay separate.
     let process_reply = match &pending {
@@ -618,38 +627,36 @@ async fn submit(
         {
             Some((*request, actor.role_id.ok_or(Rejection::Denied)?))
         }
-        Some(_) if separate_request => return Err(Rejection::Unsupported),
+        Some(_) if separate_request => {
+            // A separate command or attachment must never answer an
+            // unrelated outstanding question or approve a pending effect.
+            if reply.as_ref().is_some_and(|anchor| anchor.clarification) {
+                return Err(Rejection::QuestionConflict(language));
+            }
+            pending = None;
+            None
+        }
         _ => None,
     };
-    if raw.displayed_repository.is_some() && !matches!(mode, Mode::Deep { .. }) {
-        return Err(Rejection::Unsupported);
+    if matches!(pending, Some(PendingInteraction::Unresolved)) {
+        return Err(Rejection::QuestionConflict(language));
     }
     let input = if matches!(mode, Mode::Standard) {
         &standard
     } else {
         &raw
     };
-    let direct_work =
-        if matches!(mode, Mode::Standard) && (work.requested() || contains_directive(input.text)) {
-            if reply.is_some() || !input.resource_uris.is_empty() {
-                return Err(Rejection::Unsupported);
-            }
-            let command = work_command::parse_directive(input.text, work.requested())
-                .ok_or(Rejection::Unsupported)?;
-            if !crate::app::work::chat_admission::valid_source_text(input.text) {
-                return Err(Rejection::Unsupported);
-            }
-            Some(command)
-        } else if work.requested() {
-            return Err(Rejection::Unsupported);
-        } else {
-            None
-        };
+    // Unrecognized or conflicting markers in a user message remain text.
+    let direct_work = if matches!(mode, Mode::Standard)
+        && (work.requested() || contains_directive(input.text))
+        && crate::app::work::chat_admission::valid_source_text(input.text)
+    {
+        work_command::parse_directive(input.text, work.requested())
+    } else {
+        None
+    };
     let mut image = None;
     if !resources.is_empty() {
-        if !matches!(mode, Mode::Standard | Mode::Deep { .. }) {
-            return Err(Rejection::Unsupported);
-        }
         let role_id = actor.role_id.ok_or(Rejection::Denied)?;
         let native: Vec<_> = body.resource_uris.iter()
             .filter(|uri| native_file(uri)).cloned().collect();
@@ -670,14 +677,21 @@ async fn submit(
         if process_reply.is_none() && resources.len() == 1 && let Some(file_id) = publication.image {
             image = Some(journal::ImageBinding { file_id, role_id });
         }
-        if image.is_some() && crate::core::storage::configured_image_root().is_none() {
-            return Err(Rejection::Unsupported);
+        if image.is_some() && (direct_work.is_some()
+            || matches!(mode, Mode::Redirect { .. })
+            || crate::core::storage::configured_image_root().is_none()
+            || matches!(mode, Mode::Deep { .. })
+                && crate::app::harnesses::external::selected(&mut db, target.agent_id).await?
+            || !text_admission::can_embed_image(&mut db, &target, matches!(mode, Mode::Deep { .. })).await?) {
+            // A text-only engine receives the published reference, never
+            // implicit access to the underlying bytes or a local checkout.
+            image = None;
         }
     }
     let source = super::desktop_screen::live_source(&mut db, actor, desktop).await?;
     let message_id =
         journal::insert_with_work(
-            &mut db, &target, input, image.as_ref(), direct_work.is_some().then_some(work), source,
+            &mut db, &target, input, image.as_ref(), (direct_work.is_some() || work.requested()).then_some(work), source,
         )
             .await
             .map_err(Rejection::Inference)?
@@ -721,7 +735,7 @@ async fn submit(
     }
     let image_uri = image.as_ref().map(|_| resources[0].as_str());
     let message_prompt = |text: &str| {
-        let mut prompt = body.prompt(text).into_owned();
+        let mut prompt = body.prompt(text);
         if image_uri.is_none() && !resources.is_empty() {
             prompt.push_str(&format!("\n\n[Attached resources: {}]", json!(resources)));
         }
@@ -769,7 +783,7 @@ async fn submit(
                 work_admission::Command {
                     message_id,
                     raw: input.text,
-                    demand: &body.prompt(&demand),
+                    demand: &text_admission::reply_prompt(&message_prompt(&demand), reply.as_ref()),
                     language,
                     effort,
                     reasoning_effort_override: work.reasoning_effort_override,
@@ -830,7 +844,7 @@ async fn submit(
                 &store,
                 &target,
                 message_id,
-                &body.prompt(prompt),
+                &message_prompt(prompt),
                 reply.as_ref(),
                 language,
                 encryption,

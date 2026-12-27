@@ -14,15 +14,13 @@ use uuid::Uuid;
 use crate::app::file_share::{
     ManagedDownload, lock_operation_memos,
     managed::{self, ManagedError},
-    open_managed_file, read_operation_memo, store_conversion_memo,
+    read_operation_memo, store_conversion_memo,
 };
 
 pub(crate) mod approval;
 mod render;
-pub(crate) use render::extract_text;
+pub(crate) use render::{extract_text, page_count};
 
-const MAX_PDF: u64 = 64_000_000;
-const MAX_PNG: usize = 32_000_000;
 const PNG_MIME: &str = "image/png";
 static ACTIVE_RENDERERS: Semaphore = Semaphore::const_new(2);
 #[cfg(test)]
@@ -35,13 +33,11 @@ pub(crate) enum Error {
     InvalidPage,
     PageOutsideDocument(u32),
     InvalidPdf,
-    OutputTooLarge,
     Unavailable,
     Denied,
     ChangedSource,
     UnsupportedResource,
     Cancelled,
-    Timeout,
 }
 
 impl fmt::Display for Error {
@@ -52,7 +48,6 @@ impl fmt::Display for Error {
                 write!(out, "Select a physical page between 1 and {pages}")
             }
             Self::InvalidPdf => out.write_str("The source could not be rendered as a PDF"),
-            Self::OutputTooLarge => out.write_str("Rendered image exceeds the 32 MB limit"),
             Self::Unavailable => out.write_str("The authorized image resource is unavailable"),
             Self::Denied => out.write_str("Multimedia conversion is not authorized"),
             Self::ChangedSource => out.write_str("The PDF changed before publication"),
@@ -60,7 +55,6 @@ impl fmt::Display for Error {
                 out.write_str("Use a readable File Share PDF and the file:// collection")
             }
             Self::Cancelled => out.write_str("PDF conversion was cancelled"),
-            Self::Timeout => out.write_str("PDF conversion exceeded its time budget"),
         }
     }
 }
@@ -201,9 +195,8 @@ async fn cached(
         || receipt.page_count < receipt.page
         || receipt.media_type != PNG_MIME
         || receipt.size == 0
-        || receipt.size > MAX_PNG
-        || !(1..=3000).contains(&receipt.width)
-        || !(1..=3000).contains(&receipt.height)
+        || receipt.width == 0
+        || receipt.height == 0
         || hex::decode_to_slice(checksum, &mut digest).is_err()
     {
         return Ok(None);
@@ -231,20 +224,20 @@ async fn source_in<A: Authority>(
     auth: &A,
     context: Context<'_>,
     request: Request<'_>,
-    id: Uuid,
 ) -> Result<ManagedDownload, Error> {
     if !auth.revalidate(db, context, request).await? {
         return Err(Error::Denied);
     }
-    let file = open_managed_file(db, root, context.agent_id, id).await.map_err(|_| Error::Unavailable)?;
-    if file.size == 0 || file.size > MAX_PDF {
+    let (_, file) = managed::conversion_source(db, root, context.agent_id, request.source)
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    if file.size == 0 {
         return Err(Error::InvalidPdf);
     }
     Ok(file)
 }
 
-/// Native managed-file slice. Other canonical providers need their File Share
-/// adapters before this tool can advertise them; raw host paths are never valid.
+/// Resolve through File Share and revalidate the exact source at publication.
 pub(crate) async fn convert_owned_pdf<A: Authority>(
     pool: &PgPool,
     root: &Path,
@@ -256,7 +249,6 @@ pub(crate) async fn convert_owned_pdf<A: Authority>(
     if request.page == 0 || request.page > i32::MAX as u32 {
         return Err(Error::InvalidPage);
     }
-    let id = managed::file_id(request.source).ok_or(Error::UnsupportedResource)?;
     if request.destination != "file://" {
         return Err(Error::UnsupportedResource);
     }
@@ -266,12 +258,12 @@ pub(crate) async fn convert_owned_pdf<A: Authority>(
         slot = ACTIVE_RENDERERS.acquire() => slot.map_err(|_| Error::Unavailable)?,
     };
     let mut read = pool.begin().await?;
-    let file = source_in(&mut read, root, auth, context, request, id).await?;
+    let file = source_in(&mut read, root, auth, context, request).await?;
     let source = Source::from(&file);
     read.commit().await?;
 
     let mut bytes = Vec::new();
-    let mut limited = file.file.take(source.size + 1);
+    let mut limited = file.file.take(source.size.saturating_add(1));
     tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(Error::Cancelled),
@@ -284,7 +276,7 @@ pub(crate) async fn convert_owned_pdf<A: Authority>(
     }
     let key = operation_key(context, request, &source);
     let mut lookup = pool.begin().await?;
-    let current = source_in(&mut lookup, root, auth, context, request, id).await?;
+    let current = source_in(&mut lookup, root, auth, context, request).await?;
     if Source::from(&current) != source {
         return Err(Error::ChangedSource);
     }
@@ -313,7 +305,7 @@ pub(crate) async fn convert_owned_pdf<A: Authority>(
     }
     // The operation lock may have waited while another publisher was active.
     // Prove the current authority and source again after that wait.
-    let current = source_in(&mut write, root, auth, context, request, id).await?;
+    let current = source_in(&mut write, root, auth, context, request).await?;
     if Source::from(&current) != source {
         return Err(Error::ChangedSource);
     }

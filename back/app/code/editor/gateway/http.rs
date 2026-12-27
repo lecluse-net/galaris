@@ -107,7 +107,9 @@ pub(super) async fn proxy(
         if headers.remove(header::CONTENT_ENCODING).is_some_and(|v| v != "identity") {
             return Err(disconnected());
         }
-        let bytes = axum::body::to_bytes(incoming, 2 * 1024 * 1024).await.map_err(|_| disconnected())?;
+        let bytes = crate::core::http::read_body(incoming)
+            .await
+            .map_err(|_| disconnected())?;
         let html = std::str::from_utf8(&bytes).map_err(|_| disconnected())?;
         Body::from(bootstrap_page(html, id, &origin))
     } else {

@@ -84,10 +84,19 @@ impl Specialty {
             ),
             Self::Transcription => matches!(
                 provider,
-                "openrouter" | "openai_compatible" | "openai" | "elevenlabs"
+                "openrouter"
+                    | "openai_compatible"
+                    | "openai"
+                    | "openai-api"
+                    | "huggingface"
+                    | "groq"
+                    | "elevenlabs"
             ),
             Self::ImageRead | Self::AudioRead | Self::VideoRead => {
-                matches!(provider, "openrouter" | "mammouth")
+                matches!(
+                    provider,
+                    "openrouter" | "mammouth" | "openai-api" | "openai" | "openai_compatible"
+                )
             }
             Self::MusicGenerate => matches!(provider, "openrouter" | "elevenlabs" | "sunoapi"),
             Self::SoundGenerate => matches!(provider, "elevenlabs" | "sunoapi"),
@@ -99,9 +108,19 @@ impl Specialty {
                     | "openrouter"
                     | "gemini"
                     | "huggingface"
+                    | "mammouth"
+                    | "fireworks"
             ),
         }
     }
+}
+
+#[test]
+fn specialist_selection_keeps_the_available_catalogue_transports() {
+    assert!(Specialty::Transcription.supports("groq"));
+    assert!(Specialty::Transcription.supports("huggingface"));
+    assert!(Specialty::ImageGenerate.supports("mammouth"));
+    assert!(!Specialty::Transcription.supports("mammouth"));
 }
 
 /// Frozen provider identity. It intentionally contains no secret or request content.
@@ -161,6 +180,21 @@ pub(crate) async fn select_in(
         .await?
         .ok_or(MISSING)?;
     select_profile_in(tx, encryption, profile, requester, specialty, frozen).await
+}
+
+/// Human-owned attachments use the configured default profile. An agent
+/// chosen for browsing does not supply another owner's model credentials.
+pub(crate) async fn select_dream_in(
+    tx: &mut Transaction<'_, Postgres>,
+    encryption: Option<&Encryption>,
+    owner: Option<i32>,
+    requester: i32,
+    specialty: Specialty,
+) -> Result<Model, AdmissionError> {
+    match owner {
+        Some(agent) => select_in(tx, encryption, agent, Some(requester), specialty, None).await,
+        None => select_profile_in(tx, encryption, None, Some(requester), specialty, None).await,
+    }
 }
 
 async fn select_profile_in(
@@ -299,9 +333,6 @@ fn checked_model(
     }
     let credential = provider_credential(model.api_key.as_deref(), encryption)
         .map_err(AdmissionError::Inference)?;
-    if credential.trim().is_empty() {
-        return Err(MISSING);
-    }
     Ok(Model {
         specialty,
         pricing_snapshot: selected.pricing_snapshot,
@@ -343,7 +374,7 @@ impl Model {
     ) -> Result<(String, Option<f64>), crate::app::harness::contracts::InferenceError> {
         use super::super::audio_transport::{AudioFormat, Dictation, TranscriptionDriver};
         let code = self.binding.provider_code.as_str();
-        let kind = if code == "openai" {
+        let kind = if matches!(code, "openai" | "openai-api" | "groq") {
             "openai_compatible"
         } else {
             code

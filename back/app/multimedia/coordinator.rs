@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
-use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::{
@@ -13,8 +12,6 @@ use super::{
     provider::{Provider, Transport},
     store::{self, Delivery, Identity, Lease, Next, RunError, WorkerScope},
 };
-
-static MEDIA_TURN: Mutex<()> = Mutex::const_new(());
 
 pub(crate) struct AuthorizedProvider {
     pub provider: Provider,
@@ -62,7 +59,6 @@ pub(crate) trait Effects {
 
 #[cfg(test)]
 pub(crate) async fn turn(pool: &PgPool, id: Uuid, effects: &impl Effects) -> Result<(), RunError> {
-    let _budget = MEDIA_TURN.lock().await;
     let Some(lease) = store::claim(pool, id).await? else {
         return Ok(());
     };
@@ -75,7 +71,6 @@ pub(super) async fn turn_next(
     effects: &impl Effects,
     scope: WorkerScope,
 ) -> Result<Option<Uuid>, RunError> {
-    let _budget = MEDIA_TURN.lock().await;
     let Some(lease) = store::claim_next(pool, scope).await? else {
         return Ok(None);
     };
@@ -89,7 +84,7 @@ async fn run_leased(
     effects: &impl Effects,
     scheduled: bool,
 ) -> Result<(), RunError> {
-    let outcome = tokio::time::timeout(Duration::from_secs(900), async {
+    let action = async {
         // A crash between the terminal transition and settlement leaves a
         // receipt to close. Ordinary active rows have nothing to settle yet.
         if Status::parse(&lease.status).is_some_and(|s| s.terminal() || s == Status::Unknown)
@@ -115,9 +110,22 @@ async fn run_leased(
             result => result?,
         }
         settle(pool, lease, effects, scheduled).await
-    })
-    .await
-    .unwrap_or(Err(RunError::TimedOut));
+    };
+    // The persistent lease controls recovery after worker loss, never the
+    // duration of an inference, download or external publication.
+    let maintain = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(store::LEASE_SECONDS as u64 / 3)).await;
+            if let Err(error) = store::renew(pool, lease).await {
+                return Err(error);
+            }
+        }
+    };
+    let outcome = tokio::select! {
+        biased;
+        result = action => result,
+        error = maintain => error,
+    };
     match outcome {
         Ok(true) => Ok(()),
         Ok(false) => store::release(pool, lease, scheduled, false).await,
@@ -188,13 +196,8 @@ async fn advance(pool: &PgPool, lease: &Lease, effects: &impl Effects) -> Result
                     }
                 }
             }
-            let uri = match tokio::time::timeout(
-                Duration::from_secs(660),
-                effects.create_file(lease, &delivery),
-            )
-            .await
-            {
-                Ok(Ok(uri)) => uri,
+            let uri = match effects.create_file(lease, &delivery).await {
+                Ok(uri) => uri,
                 _ => return store::delivery_uncertain(pool, lease).await,
             };
             store::confirm_delivery(pool, lease, &delivery, &uri).await?;

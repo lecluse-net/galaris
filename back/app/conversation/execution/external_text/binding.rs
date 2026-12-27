@@ -152,8 +152,7 @@ pub(super) async fn capture(
         );
         prompts.push(row.text());
     }
-    let count = text_admission::recent_prompt_count(prompts.iter().copied());
-    let prompt = prompts[prompts.len() - count..].join("\n\n");
+    let prompt = prompts.join("\n\n");
     if prompt.trim().is_empty() {
         return Err(DENIED);
     }

@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    audio_transport::{AUDIO_DEADLINE, AudioFormat, Dictation, Transcript, primary_language},
+    audio_transport::{AudioFormat, Dictation, Transcript, primary_language},
     inference_router::map_store_error,
     model_admission::{
         AdmissionError,
@@ -45,18 +45,16 @@ use crate::{
 
 mod editorial;
 
-const MAX_UPLOAD: usize = 20 * 1024 * 1024;
-const MAX_LANGUAGE: usize = 20;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route(
             "/api/llm/me/transcription",
-            post(transcription).layer(DefaultBodyLimit::max(MAX_UPLOAD + 64 * 1024)),
+            post(transcription).layer(DefaultBodyLimit::disable()),
         )
         .route(
             "/api/llm/me/speech",
-            post(speech).layer(DefaultBodyLimit::max(editorial::MAX_HTML * 4 + 64 * 1024)),
+            post(speech).layer(DefaultBodyLimit::disable()),
         )
 }
 
@@ -100,14 +98,6 @@ async fn speech(
     let (text, next, done) =
         editorial::speech_chunk(&input.html, input.offset).map_err(|error| {
             let (status, messages) = match error {
-                editorial::InvalidChunk::Oversized => (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    [
-                        "The document is too long.",
-                        "Le document est trop long.",
-                        "文档过长。",
-                    ],
-                ),
                 editorial::InvalidChunk::Empty => (
                     StatusCode::BAD_REQUEST,
                     [
@@ -305,8 +295,7 @@ where
             biased;
             _=stop.cancelled()=>Err(InferenceError::Cancelled),
             _=state.shutdown.cancelled()=>Err(InferenceError::Cancelled),
-            reply=tokio::time::timeout(AUDIO_DEADLINE,perform(model.driver))=>
-                reply.unwrap_or(Err(InferenceError::Deadline)),
+            reply=perform(model.driver)=>reply,
         };
         let mut result = AIResult {
             prompt: String::new(),
@@ -391,17 +380,6 @@ async fn parse_dictation(
             ],
         )
     };
-    let too_large = || {
-        audio_error(
-            headers,
-            StatusCode::PAYLOAD_TOO_LARGE,
-            [
-                "Audio cannot exceed 20 MB.",
-                "L’audio ne doit pas dépasser 20 Mo.",
-                "音频不得超过 20 MB。",
-            ],
-        )
-    };
     let invalid = || {
         audio_error(
             headers,
@@ -424,13 +402,7 @@ async fn parse_dictation(
             ],
         )
     };
-    let parse_error = |error: MultipartError| {
-        if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            too_large()
-        } else {
-            malformed()
-        }
-    };
+    let parse_error = |_: MultipartError| malformed();
     let mut form = multipart.map_err(|_| malformed())?;
     let mut audio = None;
     let mut language = None;
@@ -446,9 +418,9 @@ async fn parse_dictation(
                     .ok_or_else(invalid)?;
                 let mut bytes = Vec::new();
                 while let Some(chunk) = part.chunk().await.map_err(parse_error)? {
-                    if chunk.len() > MAX_UPLOAD - bytes.len() {
-                        return Err(too_large());
-                    }
+                    bytes
+                        .try_reserve(chunk.len())
+                        .map_err(|_| ApiError::internal())?;
                     bytes.extend_from_slice(&chunk);
                 }
                 if bytes.is_empty() {
@@ -462,13 +434,13 @@ async fn parse_dictation(
                 }
                 let mut bytes = Vec::new();
                 while let Some(chunk) = part.chunk().await.map_err(parse_error)? {
-                    if chunk.len() > MAX_LANGUAGE * 4 - bytes.len() {
-                        return Err(invalid_language());
-                    }
+                    bytes
+                        .try_reserve(chunk.len())
+                        .map_err(|_| ApiError::internal())?;
                     bytes.extend_from_slice(&chunk);
                 }
                 let raw = std::str::from_utf8(&bytes).map_err(|_| invalid_language())?;
-                if raw.chars().count() > MAX_LANGUAGE || raw.chars().any(char::is_control) {
+                if raw.chars().any(char::is_control) {
                     return Err(invalid_language());
                 }
                 language = Some(primary_language(raw));

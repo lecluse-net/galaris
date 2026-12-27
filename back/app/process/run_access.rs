@@ -209,6 +209,7 @@ macro_rules! native_acl {
 pub(super) const NATIVE_ACL: &str = native_acl!("", "");
 pub(super) const NATIVE_WRITE_ACL: &str = native_acl!(" AND e.can_write", "");
 
+pub(super) const LOCKED_NATIVE_WRITE_ACL: &str = native_acl!(" AND e.can_write", " FOR SHARE OF e");
 pub(super) const LOCKED_NATIVE_ACL: &str = native_acl!("", " FOR SHARE OF e");
 
 /// Apply only after authorizing the exact run. Administrative and delegated

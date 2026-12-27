@@ -3,49 +3,54 @@
 use super::Error;
 use serde_json::Value;
 
+// Indices keep parsing, binding, evaluation and destruction independent of
+// the native thread stack. Every operand precedes its consumer in the arena.
+pub(super) type Id = usize;
+pub(super) struct Program {
+    pub nodes: Vec<Expr>,
+    pub root: Id,
+}
+
 pub(super) enum Expr {
     Constant(Value),
     Name(String),
-    Access(Box<Self>, Box<Self>, bool),
-    Array(Vec<Self>),
-    Object(Vec<(Self, Self)>),
-    Unary(String, Box<Self>),
-    Binary(Box<Self>, String, Box<Self>),
-    Compare(Box<Self>, Vec<(String, Self)>),
-    Logic(String, Vec<Self>),
+    Input(String),
+    Access(Id, Id, bool),
+    Array(Vec<Id>),
+    Object(Vec<(Id, Id)>),
+    Unary(&'static str, Id),
+    Binary(Id, &'static str, Id),
+    Compare(Id, Vec<(&'static str, Id)>),
 }
 
 const INVALID: &str = "Invalid expression";
-const COMPLEX: &str = "Expression exceeds the parser complexity limit";
 const UNSUPPORTED: &str = "Unsupported expression syntax";
 
-pub(super) fn parse(text: &str) -> Result<Expr, Error> {
-    if text.chars().count() > 10_000 {
-        return Err("Expression exceeds the parser size limit");
-    }
+pub(super) fn parse(text: &str) -> Result<Program, Error> {
     let mut parser = Parser {
         text: text.trim_end(),
-        nodes: 1,
+        nodes: Vec::new(),
     };
-    let expr = parser.expression(0, 0)?;
+    let root = parser.expression()?;
     if !parser.text.is_empty() {
         return Err(UNSUPPORTED);
     }
-    Ok(expr)
+    Ok(Program {
+        nodes: parser.nodes,
+        root,
+    })
 }
 
 struct Parser<'a> {
     text: &'a str,
-    nodes: usize,
+    nodes: Vec<Expr>,
 }
 
 impl<'a> Parser<'a> {
-    fn count(&mut self, n: usize) -> Result<(), Error> {
-        self.nodes += n;
-        if self.nodes > 512 {
-            return Err(COMPLEX);
-        }
-        Ok(())
+    fn emit(&mut self, expr: Expr) -> Id {
+        let id = self.nodes.len();
+        self.nodes.push(expr);
+        id
     }
 
     fn take(&mut self, n: usize) -> &'a str {
@@ -125,148 +130,192 @@ impl<'a> Parser<'a> {
         Ok(name)
     }
 
-    fn expression(&mut self, min: u8, depth: usize) -> Result<Expr, Error> {
-        if depth >= 48 {
-            return Err(COMPLEX);
-        }
-        let mut left = if min <= 3 && self.eat("not") {
-            self.count(2)?;
-            Expr::Unary("not".into(), Box::new(self.expression(3, depth + 1)?))
-        } else if self.eat("-") {
-            self.count(2)?;
-            Expr::Unary("-".into(), Box::new(self.expression(7, depth + 1)?))
-        } else {
-            self.primary(depth + 1)?
-        };
-        // Comparisons chain, while and/or preserve their last evaluated operand.
-        for precedence in (min.max(1)..=6).rev() {
-            if precedence <= 2 {
-                let op = if precedence == 2 { "and" } else { "or" };
-                if self.eat(op) {
-                    self.count(2)?;
-                    let mut terms = vec![left];
-                    loop {
-                        terms.push(self.expression(precedence + 1, depth + 1)?);
-                        if !self.eat(op) {
-                            break;
-                        }
-                    }
-                    left = Expr::Logic(op.into(), terms);
+    fn operator(&mut self, min: u8) -> Result<Option<(&'static str, u8)>, Error> {
+        for (op, rank) in [
+            ("or", 1),
+            ("and", 2),
+            ("==", 4),
+            ("!=", 4),
+            ("<=", 4),
+            (">=", 4),
+            ("<", 4),
+            (">", 4),
+            ("in", 4),
+            ("not", 4),
+            ("+", 5),
+            ("-", 5),
+            ("*", 6),
+            ("/", 6),
+            ("%", 6),
+        ] {
+            if rank >= min && self.eat(op) {
+                if op == "not" {
+                    self.expect("in")?;
+                    return Ok(Some(("not in", rank)));
                 }
-            } else if precedence == 4 {
-                let mut tests = Vec::new();
-                while let Some(op) = ["==", "!=", "<=", ">=", "<", ">", "in", "not"]
-                    .into_iter()
-                    .find(|op| self.eat(op))
-                {
-                    self.count(if tests.is_empty() { 2 } else { 1 })?;
-                    let op = if op == "not" {
-                        self.expect("in")?;
-                        "not in"
-                    } else {
-                        op
-                    };
-                    tests.push((op.to_string(), self.expression(5, depth + 1)?));
-                }
-                if !tests.is_empty() {
-                    left = Expr::Compare(Box::new(left), tests);
-                }
-            } else if precedence >= 5 {
-                let operators: &[&str] = if precedence == 5 {
-                    &["+", "-"]
-                } else {
-                    &["*", "/", "%"]
-                };
-                while let Some(op) = operators.iter().find(|op| self.eat(op)) {
-                    self.count(2)?;
-                    left = Expr::Binary(
-                        Box::new(left),
-                        op.to_string(),
-                        Box::new(self.expression(precedence + 1, depth + 1)?),
-                    );
-                }
+                return Ok(Some((op, rank)));
             }
         }
-        Ok(left)
+        Ok(None)
     }
 
-    fn primary(&mut self, depth: usize) -> Result<Expr, Error> {
-        let mut left = if self.eat("{") {
-            self.count(1)?;
-            let mut items = Vec::new();
-            while !self.eat("}") {
-                let key = self.expression(0, depth)?;
-                self.expect(":")?;
-                items.push((key, self.expression(0, depth)?));
-                if !self.eat(",") {
-                    self.expect("}")?;
-                    break;
-                }
-            }
-            Expr::Object(items)
-        } else if self.starts("(") || self.starts("[") {
-            let end = if self.eat("(") {
-                ")"
-            } else {
-                self.expect("[")?;
-                "]"
-            };
-            let mut items = Vec::new();
-            let mut tuple = false;
-            while !self.eat(end) {
-                items.push(self.expression(0, depth)?);
-                if !self.eat(",") {
-                    self.expect(end)?;
-                    break;
-                }
-                tuple = true;
-            }
-            if end == ")" && !tuple && items.len() == 1 {
-                items.remove(0)
-            } else {
-                self.count(2)?;
-                Expr::Array(items)
-            }
-        } else if self.text.starts_with(['\'', '"']) {
-            self.count(1)?;
-            Expr::Constant(Value::String(self.string()?))
-        } else if self
-            .text
-            .starts_with(|c: char| c.is_ascii_digit() || c == '.')
-        {
-            self.count(1)?;
-            Expr::Constant(self.number()?)
-        } else {
-            let name = self.name()?;
-            self.count(1)?;
-            match name {
-                "True" => Expr::Constant(Value::Bool(true)),
-                "False" => Expr::Constant(Value::Bool(false)),
-                "None" => Expr::Constant(Value::Null),
-                _ => {
-                    self.count(1)?;
-                    Expr::Name(name.into())
-                }
-            }
-        };
-        while self.starts(".") || self.starts("[") {
-            self.count(2)?;
-            let attr = self.eat(".");
-            let key = if attr {
-                let name = self.name()?;
-                if matches!(name, "None" | "True" | "False") {
-                    return Err(INVALID);
-                }
-                Expr::Constant(Value::String(name.into()))
-            } else {
-                self.expect("[")?;
-                let key = self.expression(0, depth)?;
-                self.expect("]")?;
-                key
-            };
-            left = Expr::Access(Box::new(left), Box::new(key), attr);
+    fn expression(&mut self) -> Result<Id, Error> {
+        enum Parse {
+            Begin(u8),
+            Tail(u8),
+            Unary(&'static str),
+            Index(Id),
+            Postfix,
+            Binary(Id, &'static str),
+            Compare(Id, Vec<(&'static str, Id)>, &'static str),
+            List(&'static str, Vec<Id>),
+            Key(Vec<(Id, Id)>),
+            Value(Vec<(Id, Id)>, Id),
         }
-        Ok(left)
+        let mut pending = vec![Parse::Begin(0)];
+        let mut result = None;
+        while let Some(task) = pending.pop() {
+            if let Parse::Begin(min) = task {
+                pending.push(Parse::Tail(min));
+                if min <= 3 && self.eat("not") {
+                    pending.push(Parse::Unary("not"));
+                    pending.push(Parse::Begin(3));
+                    continue;
+                }
+                if self.eat("-") {
+                    pending.push(Parse::Unary("-"));
+                    pending.push(Parse::Begin(7));
+                    continue;
+                }
+                pending.push(Parse::Postfix);
+                let expr = if self.eat("{") {
+                    if !self.eat("}") {
+                        pending.push(Parse::Key(vec![]));
+                        pending.push(Parse::Begin(0));
+                        continue;
+                    }
+                    Expr::Object(vec![])
+                } else if self.starts("(") || self.starts("[") {
+                    let end = if self.eat("(") {
+                        ")"
+                    } else {
+                        self.expect("[")?;
+                        "]"
+                    };
+                    if !self.eat(end) {
+                        pending.push(Parse::List(end, vec![]));
+                        pending.push(Parse::Begin(0));
+                        continue;
+                    }
+                    Expr::Array(vec![])
+                } else if self.text.starts_with(['\'', '"']) {
+                    Expr::Constant(Value::String(self.string()?))
+                } else if self
+                    .text
+                    .starts_with(|c: char| c.is_ascii_digit() || c == '.')
+                {
+                    Expr::Constant(self.number()?)
+                } else {
+                    match self.name()? {
+                        "True" => Expr::Constant(Value::Bool(true)),
+                        "False" => Expr::Constant(Value::Bool(false)),
+                        "None" => Expr::Constant(Value::Null),
+                        name => Expr::Name(name.into()),
+                    }
+                };
+                result = Some(self.emit(expr));
+                continue;
+            }
+
+            let value = result.take().ok_or(INVALID)?;
+            let expr = match task {
+                Parse::Begin(_) => unreachable!(),
+                Parse::Tail(min) => {
+                    if let Some((op, rank)) = self.operator(min)? {
+                        pending.push(Parse::Tail(min));
+                        pending.push(if rank == 4 {
+                            Parse::Compare(value, vec![], op)
+                        } else {
+                            Parse::Binary(value, op)
+                        });
+                        pending.push(Parse::Begin(rank + 1));
+                    } else {
+                        result = Some(value);
+                    }
+                    continue;
+                }
+                Parse::Unary(op) => Expr::Unary(op, value),
+                Parse::Binary(left, op) => Expr::Binary(left, op, value),
+                Parse::Compare(left, mut tests, op) => {
+                    tests.push((op, value));
+                    if let Some((next, 4)) = self.operator(4)? {
+                        pending.push(Parse::Compare(left, tests, next));
+                        pending.push(Parse::Begin(5));
+                        continue;
+                    }
+                    Expr::Compare(left, tests)
+                }
+                Parse::Postfix => {
+                    if self.eat(".") {
+                        let name = self.name()?;
+                        if matches!(name, "None" | "True" | "False") {
+                            return Err(INVALID);
+                        }
+                        let key = self.emit(Expr::Constant(Value::String(name.into())));
+                        pending.push(Parse::Postfix);
+                        Expr::Access(value, key, true)
+                    } else if self.eat("[") {
+                        pending.push(Parse::Postfix);
+                        pending.push(Parse::Index(value));
+                        pending.push(Parse::Begin(0));
+                        continue;
+                    } else {
+                        result = Some(value);
+                        continue;
+                    }
+                }
+                Parse::Index(root) => {
+                    self.expect("]")?;
+                    Expr::Access(root, value, false)
+                }
+                Parse::List(end, mut items) => {
+                    if end == ")" && items.is_empty() && self.eat(")") {
+                        result = Some(value);
+                        continue;
+                    }
+                    items.push(value);
+                    if !self.eat(end) {
+                        self.expect(",")?;
+                        if !self.eat(end) {
+                            pending.push(Parse::List(end, items));
+                            pending.push(Parse::Begin(0));
+                            continue;
+                        }
+                    }
+                    Expr::Array(items)
+                }
+                Parse::Key(items) => {
+                    self.expect(":")?;
+                    pending.push(Parse::Value(items, value));
+                    pending.push(Parse::Begin(0));
+                    continue;
+                }
+                Parse::Value(mut items, key) => {
+                    items.push((key, value));
+                    if !self.eat("}") {
+                        self.expect(",")?;
+                        if !self.eat("}") {
+                            pending.push(Parse::Key(items));
+                            pending.push(Parse::Begin(0));
+                            continue;
+                        }
+                    }
+                    Expr::Object(items)
+                }
+            };
+            result = Some(self.emit(expr));
+        }
+        result.ok_or(INVALID)
     }
 
     fn string(&mut self) -> Result<String, Error> {
@@ -326,9 +375,6 @@ impl<'a> Parser<'a> {
         }
         let raw = self.take(n);
         if integer == n {
-            if n > 4300 {
-                return Err(INVALID);
-            }
             serde_json::from_str(raw).map_err(|_| INVALID)
         } else {
             let number = raw.parse::<f64>().map_err(|_| INVALID)?;

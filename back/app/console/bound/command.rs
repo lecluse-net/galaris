@@ -34,10 +34,6 @@ const INVALID: InferenceError =
 const UNKNOWN: InferenceError = InferenceError::Unavailable(
     "SSH command outcome unknown. Inspect the original operation before retrying.",
 );
-const OUTPUT_LIMIT: usize = 32 * 1024;
-// Two 32 KiB streams may contain JSON escapes for every byte.
-const RECEIPT_LIMIT: usize = 512 * 1024;
-
 #[derive(Clone)]
 pub(crate) enum CommandRequest {
     Launch {
@@ -69,32 +65,26 @@ impl CommandRequest {
         {
             return Err(INVALID);
         }
-        let text = |name: &str, limit: usize| {
-            input[name]
-                .as_str()
-                .filter(|s| !s.is_empty() && s.len() <= limit && !s.contains('\0'))
-                .ok_or(INVALID)
-        };
-        let target = || {
-            text("run_id", 36)?
-                .parse::<Uuid>()
-                .ok()
-                .filter(|id| !id.is_nil())
-                .ok_or(INVALID)
-        };
+        let text = |name: &str| input[name].as_str().ok_or(INVALID);
+        let target = || text("run_id")?.trim().parse::<Uuid>().map_err(|_| INVALID);
         Ok(match op {
             Operation::Exec | Operation::Start => {
-                let command = text("command", OUTPUT_LIMIT)?;
-                let cwd = if args.contains_key("cwd") {
-                    text("cwd", 4096)?
-                } else {
-                    "."
+                let command = text("command")?;
+                let cwd = match &input["cwd"] {
+                    Value::Null => ".".to_owned(),
+                    value => {
+                        let path = value.as_str().ok_or(INVALID)?;
+                        if path.trim().is_empty() {
+                            ".".to_owned()
+                        } else {
+                            path.replace('\\', "/")
+                        }
+                    }
                 };
                 if command.trim().is_empty()
-                    || cwd.trim().is_empty()
-                    || cwd.chars().any(char::is_control)
-                    || cwd.contains('\\')
-                    || Path::new(cwd)
+                    || command.contains('\0')
+                    || cwd.contains('\0')
+                    || Path::new(&cwd)
                         .components()
                         .any(|part| part == Component::ParentDir)
                 {
@@ -102,16 +92,17 @@ impl CommandRequest {
                 }
                 let timeout = match &input["timeout_s"] {
                     Value::Null => None,
-                    value => Some(Duration::from_secs_f64(
+                    value => Some(
                         value
                             .as_f64()
-                            .filter(|t| (1.0..=86_400.0).contains(t))
+                            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+                            .filter(|t| !t.is_zero())
                             .ok_or(INVALID)?,
-                    )),
+                    ),
                 };
                 Self::Launch {
                     command: command.into(),
-                    cwd: cwd.into(),
+                    cwd,
                     wait: op == Operation::Exec,
                     timeout,
                 }
@@ -120,13 +111,16 @@ impl CommandRequest {
                 run: target()?,
                 cursor: match args.get("cursor") {
                     None => 0,
-                    Some(value) => value.as_u64().ok_or(INVALID)?,
+                    Some(Value::Null) => 0,
+                    Some(value) if value.is_i64() || value.is_u64() => value.as_u64().unwrap_or(0),
+                    Some(value) => {
+                        value.as_f64().filter(|n| n.fract() == 0.0).ok_or(INVALID)? as u64
+                    }
                 },
             },
-            // Nonblocking writes to a Linux FIFO are atomic up to PIPE_BUF.
             Operation::Write => Self::Write {
                 run: target()?,
-                data: text("data", 4096)?.into(),
+                data: text("data")?.into(),
             },
             Operation::Stop => Self::Stop { run: target()? },
         })
@@ -205,12 +199,14 @@ impl CommandPlan {
             } => timeout.unwrap_or(self.account.command_timeout),
             _ => Duration::ZERO,
         };
-        let budget = self.account.connect_timeout + timeout + Duration::from_secs(12);
         let work = self.work;
         let operation = self.operation;
         let recover = self.request.target().is_none();
         let scope = native::scope(self.account.connection, &self.account.credentials);
-        let result = sftp::with_session_for(self.account.credentials.clone(), budget, {
+        // Keep the command worker's socket alive on owner cancellation. The
+        // drop guard above signals it to stop a confirmed launch on the same
+        // pinned session. Dropping the socket first would strand that process.
+        let result = tokio::spawn(sftp::with_session(self.account.credentials.clone(), {
             let installation = self.installation;
             let request = self.request;
             move |session, deadline| {
@@ -236,8 +232,9 @@ impl CommandPlan {
                 };
                 remote.execute(request, operation, timeout)
             }
-        })
-        .await;
+        }))
+        .await
+        .unwrap_or(Err(ReadError::Transport));
         if shutdown.is_cancelled() {
             return Err(InferenceError::Cancelled);
         }
@@ -276,7 +273,7 @@ struct Remote<'a> {
     client: Sftp,
     home: PathBuf,
     helper: Helper<'a>,
-    deadline: Instant,
+    deadline: sftp::Deadline,
     cancelled: CancellationToken,
     work: Uuid,
 }
@@ -301,11 +298,7 @@ impl Remote<'_> {
             Err(error) if sftp::missing(&error) => return Ok(None),
             Err(error) => return Err(sftp::transport_error(&error)),
         };
-        if !real.starts_with(&self.home)
-            || real
-                .to_str()
-                .is_none_or(|s| s.chars().any(char::is_control))
-        {
+        if !real.starts_with(&self.home) || real.to_str().is_none() {
             return Ok(None);
         }
         match self.client.stat(&real) {
@@ -342,8 +335,15 @@ impl Remote<'_> {
             )?;
             // Both helpers can launch a prepared intent on poll. A reader must
             // never turn a preparatory record into an execution authorization.
-            if state == "prepared" && !matches!(request, CommandRequest::Stop { .. }) {
-                return Ok(rejection("command_not_ready"));
+            if state == "prepared"
+                && let CommandRequest::Poll { cursor, .. } = &request
+            {
+                // Both helpers present the pending launch as running.
+                return Ok(json!({
+                    "run_id":run, "status":"running", "cursor":cursor, "exit_code":null,
+                    "stdout":"", "stderr":"", "stdout_truncated":false, "stderr_truncated":false,
+                    "duration_ms":0, "files":[]
+                }));
             }
             if matches!(request, CommandRequest::Write { .. }) && state != "running" {
                 return Ok(rejection("command_not_running"));
@@ -363,9 +363,9 @@ impl Remote<'_> {
                     return self.standard(&path, &command, timeout);
                 }
                 let mut result = self.call(operation, Action::Start(&path, &command))?;
-                let end = Instant::now() + timeout;
+                let started = Instant::now();
                 while result["status"] == "running" {
-                    if self.cancelled.is_cancelled() || wait && Instant::now() >= end {
+                    if self.cancelled.is_cancelled() || wait && started.elapsed() >= timeout {
                         result = self.call(operation, Action::Stop)?;
                         if result["status"] == "cancelled" {
                             result["status"] = json!("timed_out");
@@ -381,7 +381,7 @@ impl Remote<'_> {
                     result = match self.call(operation, Action::Poll(0)) {
                         // The async owner can be dropped while this blocking
                         // worker sleeps. Stop the accepted command on its
-                        // original connection before releasing the slot.
+                        // original connection before disconnecting.
                         Err(ReadError::Timeout) if self.cancelled.is_cancelled() => continue,
                         value => value?,
                     };
@@ -389,7 +389,21 @@ impl Remote<'_> {
                 Ok(result)
             }
             CommandRequest::Poll { run, cursor } => self.call(run, Action::Poll(cursor)),
-            CommandRequest::Write { run, data } => self.call(run, Action::Write(&data)),
+            CommandRequest::Write { run, data } => {
+                // Both helpers write to a nonblocking Linux FIFO. The older
+                // helper issues a single os.write and ignores partial writes.
+                // Keep each transfer atomic (PIPE_BUF), never cap the input
+                // or replay any preceding transfer after an uncertain result.
+                let mut chunks = data.as_bytes().chunks(libc::PIPE_BUF);
+                let mut reply = self.call(run, Action::Write(chunks.next().unwrap_or_default()))?;
+                for bytes in chunks {
+                    if reply["status"] != "running" {
+                        return Err(ReadError::Transport);
+                    }
+                    reply = self.call(run, Action::Write(bytes))?;
+                }
+                Ok(reply)
+            }
             CommandRequest::Stop { run } => self.call(run, Action::Stop),
         }
     }
@@ -398,7 +412,7 @@ impl Remote<'_> {
 enum Action<'a> {
     Start(&'a Path, &'a str),
     Poll(u64),
-    Write(&'a str),
+    Write(&'a [u8]),
     Stop,
 }
 
@@ -423,7 +437,7 @@ impl Remote<'_> {
         if self.cancelled.is_cancelled() && !matches!(action, Action::Stop) {
             return Err(ReadError::Timeout);
         }
-        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        let deadline = self.deadline;
         sftp::set_timeout(self.session, deadline)?;
         let channel = match self.helper {
             Helper::Signed(key) => {
@@ -437,12 +451,9 @@ impl Remote<'_> {
                         .into_bytes(),
                     ),
                     Action::Poll(cursor) => ("poll", cursor.to_string().into_bytes()),
-                    Action::Write(data) => ("write", data.as_bytes().to_vec()),
+                    Action::Write(data) => ("write", data.to_vec()),
                     Action::Stop => ("stop", Vec::new()),
                 };
-                if data.len() > 70 * 1024 {
-                    return Ok(rejection("command_too_large"));
-                }
                 key.authenticated_channel(
                     self.session,
                     &self.client,
@@ -479,42 +490,38 @@ impl Remote<'_> {
                     .map_err(|e| sftp::transport_error(&e))?;
                 if let Action::Write(data) = action {
                     channel
-                        .write_all(data.as_bytes())
+                        .write_all(data)
                         .map_err(|_| ReadError::Transport)?;
                 }
                 channel
             }
             Helper::Standard => return Err(ReadError::InvalidConfiguration),
         };
-        self.session.set_timeout(
-            deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .max(1) as u32,
-        );
-        let (exit, bytes) = native::Installation::bounded_receipt(channel, RECEIPT_LIMIT)?;
+        sftp::set_timeout(self.session, deadline)?;
+        let (exit, bytes) = native::Installation::receipt(channel)?;
         if exit != 0 {
             return Err(ReadError::Transport);
         }
-        let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| ReadError::InvalidText)?;
-        if reply.run_id != run
-            || !matches!(
-                reply.status.as_str(),
-                "running" | "completed" | "failed" | "cancelled" | "outcome_unknown"
-            )
-            || (reply.status == "completed" && reply.exit_code != Some(0))
-            || reply.stdout.len() > OUTPUT_LIMIT * 3
-            || reply.stderr.len() > OUTPUT_LIMIT * 3
-            || reply.cwd != "." && (!sftp::valid_relative(&reply.cwd) || reply.cwd.starts_with('/'))
-            || reply
-                .failure_code
-                .as_deref()
-                .is_some_and(|code| code != "cwd_not_found")
-        {
-            return Err(ReadError::InvalidText);
-        }
-        let mut value = json!(reply);
-        value["files"] = json!([]);
-        Ok(value)
+        decode_reply(&bytes, run, &self.home)
     }
+}
+
+fn decode_reply(bytes: &[u8], run: Uuid, home: &Path) -> Result<Value, ReadError> {
+    let mut reply: Reply = serde_json::from_slice(bytes).map_err(|_| ReadError::InvalidText)?;
+    if reply.run_id != run
+        || !matches!(
+            reply.status.as_str(),
+            "running" | "completed" | "failed" | "cancelled" | "outcome_unknown"
+        )
+    {
+        return Err(ReadError::InvalidText);
+    }
+    // A missing exit status does not invalidate otherwise usable output.
+    if reply.status == "completed" && reply.exit_code.is_some_and(|code| code != 0) {
+        reply.status = "failed".into();
+    }
+    reply.cwd = super::receipts::relative_directory(home, &reply.cwd)?;
+    let mut value = json!(reply);
+    value["files"] = json!([]);
+    Ok(value)
 }

@@ -1,11 +1,10 @@
-//! Pinned Console account diagnostics and bounded administrative probes.
+//! Pinned Console account diagnostics and administrative probes.
 
 use serde::Serialize;
 use ssh2::{ExtendedData, OpenFlags, OpenType, Session};
 use std::{
     io::{Read, Write},
     path::Path,
-    time::Instant,
 };
 use uuid::Uuid;
 
@@ -73,7 +72,21 @@ pub(super) fn credentials(
         })
         .transpose()?
         .unwrap_or(22);
+    let connect_timeout = values
+        .effective_value("connect_timeout_s", encryption)?
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            value
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|value| *value > 0.0)
+                .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok())
+                .ok_or("Invalid Console connection timeout")
+        })
+        .transpose()?;
     Ok(ConsoleCredentials {
+        connect_timeout,
         host: required("host", "Missing Console parameter: host")?,
         port,
         username: required("username", "Missing Console parameter: username")?,
@@ -86,13 +99,12 @@ pub(super) fn credentials(
     })
 }
 
-/// Read a fixed remote probe. Output is bounded and intentionally not included
+/// Read a fixed remote probe. Output is intentionally not included
 /// in errors. Callers must never substitute an untrusted shell fragment.
 pub(super) fn fixed_command(
     session: &Session,
-    deadline: Instant,
+    deadline: sftp::Deadline,
     command: &str,
-    limit: u64,
 ) -> Result<(i32, String), ReadError> {
     sftp::set_timeout(session, deadline)?;
     let mut channel = session
@@ -109,12 +121,8 @@ pub(super) fn fixed_command(
         .map_err(|error| sftp::transport_error(&error))?;
     let mut bytes = Vec::new();
     (&mut channel)
-        .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| ReadError::Transport)?;
-    if bytes.len() as u64 > limit {
-        return Err(ReadError::TooLarge);
-    }
     channel
         .wait_close()
         .map_err(|error| sftp::transport_error(&error))?;
@@ -125,18 +133,20 @@ pub(super) fn fixed_command(
     Ok((status, output))
 }
 
-pub(super) fn probe_helper(session: &Session, deadline: Instant) -> Result<Option<(String, &'static str)>, ReadError> {
+pub(super) fn probe_helper(
+    session: &Session,
+    deadline: sftp::Deadline,
+) -> Result<Option<(String, &'static str)>, ReadError> {
     // Both names are fixed. No path returned by the remote shell is executed.
     let mut observed = None;
     for (probe, executable) in [
         ("test -x \"$HOME/.galaris/bin/galaris-exec\" && \"$HOME/.galaris/bin/galaris-exec\" --version", "\"$HOME/.galaris/bin/galaris-exec\""),
         ("command -v galaris-exec >/dev/null 2>&1 && galaris-exec --version", "galaris-exec"),
     ] {
-        let (exit, value) = fixed_command(session, deadline, probe, 1024)?;
+        let (exit, value) = fixed_command(session, deadline, probe)?;
         if exit == 0
             && let Some(version) = value.trim().strip_prefix("galaris-exec ")
             && !version.is_empty()
-            && version.len() <= 64
             && version
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
@@ -197,7 +207,7 @@ pub(super) async fn status(
         if !(written && closed && removed) {
             return Err(ReadError::Transport);
         }
-        let (exit, tool_list) = fixed_command(session, deadline, COMMAND_PROBE, 1024)?;
+        let (exit, tool_list) = fixed_command(session, deadline, COMMAND_PROBE)?;
         let detected_commands = if exit == 0 {
             tool_list
                 .lines()

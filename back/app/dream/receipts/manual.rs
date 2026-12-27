@@ -17,6 +17,7 @@ pub(crate) struct Manual {
 
 pub(crate) enum ManualState {
     Thumbnail { seconds: f64 },
+    Analysis { seconds: f64 },
     Applied(i32),
     Failed,
 }
@@ -65,7 +66,9 @@ impl Manual {
     ) -> Result<Uuid, ApiError> {
         let id = Uuid::new_v4();
         let (status, count, error, lease) = match state {
-            ManualState::Thumbnail { seconds } => ("running", 0, None, Some(seconds + 30.0)),
+            ManualState::Thumbnail { seconds } | ManualState::Analysis { seconds } => {
+                ("running", 0, None, Some(seconds + 30.0))
+            }
             ManualState::Applied(count) => ("success", count, None, None),
             ManualState::Failed => ("error", 0, Some("MemoryMaintenanceError"), None),
         };
@@ -94,6 +97,30 @@ impl Manual {
         batch.run_fact(Fact::DreamManualRequested, id, id);
         batch.commit(tx).await?;
         Ok(id)
+    }
+
+    /// The caller commits a successful receipt in the same transaction as
+    /// the Memory revision. A late reply cannot overwrite a terminal result.
+    pub(crate) async fn finish_analysis(
+        db: &mut PgConnection,
+        receipt: Uuid,
+        success: bool,
+    ) -> Result<bool, sqlx::Error> {
+        let changed = sqlx::query(
+            "UPDATE public.dream_receipts SET status=CASE WHEN $2 THEN 'success' ELSE 'error' END,
+               result_count=CASE WHEN $2 THEN 1 ELSE 0 END,
+               last_error=CASE WHEN NOT $2 THEN 'MemoryAnalysisError' END,
+               cost=(SELECT coalesce(sum(cost),0) FROM public.llm_calls WHERE correlation_ref=$3),
+               updated_at=clock_timestamp(),lease_expires_at=NULL
+             WHERE id=$1 AND mechanism_key IN ('manual.memory.describe','manual.memory.read_document')
+               AND status='running' AND (NOT $2 OR lease_expires_at>clock_timestamp())",
+        )
+        .bind(receipt)
+        .bind(success)
+        .bind(format!("dream-receipt:{receipt}"))
+        .execute(db)
+        .await?;
+        Ok(changed.rows_affected() == 1)
     }
 
     pub(crate) async fn finish_thumbnail(

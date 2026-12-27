@@ -9,12 +9,11 @@ pub(crate) mod source;
 
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
-use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    comparison::{directory_fingerprint, fingerprint},
+    comparison::fingerprint,
     coordinates::{self, Coordinates, PhoneNumber, PostalAddress},
     directory::{self, Card},
     discovery::{self, contact_keys},
@@ -36,7 +35,6 @@ pub(crate) enum Failure {
     Budget,
     LostLease,
     Interrupted,
-    Timeout,
 }
 
 impl From<sqlx::Error> for Failure {
@@ -50,8 +48,12 @@ impl From<serde_json::Error> for Failure {
     }
 }
 impl From<crate::core::http::ApiError> for Failure {
-    fn from(_: crate::core::http::ApiError) -> Self {
-        Self::Storage
+    fn from(error: crate::core::http::ApiError) -> Self {
+        if error.status().is_client_error() {
+            Self::Invalid
+        } else {
+            Self::Storage
+        }
     }
 }
 
@@ -201,7 +203,7 @@ pub(super) async fn apply_in(
 }
 
 /// A concurrent exact match wins over a stale proposal. Keep at most one
-/// enrichment candidate, and collect directory digests only for creation.
+/// enrichment candidate. Changes to other cards do not invalidate a new entry.
 async fn recheck(
     db: &mut PgConnection,
     agent: i32,
@@ -210,7 +212,6 @@ async fn recheck(
     info: Observation,
 ) -> Result<(&'static str, Option<Uuid>), Failure> {
     let key = info.key(&NativePhone).map_err(|_| Failure::Invalid)?;
-    let mut hashes = Vec::new();
     let mut existing = None;
     let mut scan = directory::scan(agent);
     while let Some(page) = scan.next(db).await? {
@@ -218,9 +219,7 @@ async fn recheck(
             if contact_keys(&card, default)?.contains(&key) {
                 return Ok(("success", Some(card.memory_item_id)));
             }
-            if plan.action == Action::Create {
-                hashes.push(fingerprint(&card));
-            } else if plan.action == Action::Enrich && Some(card.memory_item_id) == plan.contact_item_id {
+            if plan.action == Action::Enrich && Some(card.memory_item_id) == plan.contact_item_id {
                 existing = Some(card);
             }
         }
@@ -228,11 +227,7 @@ async fn recheck(
     match plan.action {
         Action::Ignore => return Ok(("ignored", None)),
         Action::Unresolved => return Ok(("unresolved", None)),
-        Action::Create => {
-            if plan.expected_directory_fingerprint.as_deref() != Some(directory_fingerprint(hashes).as_str()) {
-                return Ok(("retry", None));
-            }
-        }
+        Action::Create => {}
         Action::Enrich => {
             if plan.contact_item_id.is_none() {
                 return Err(Failure::Invalid);
@@ -297,10 +292,11 @@ pub(crate) async fn process(
     let result = tokio::select! {
         biased;
         _ = stop.cancelled() => Err(Failure::Interrupted),
-        result = tokio::time::timeout(Duration::from_secs(120),async {
-            prepare(pool,&job,provider).await?;
-            apply(pool,&job).await
-        }) => result.unwrap_or(Err(Failure::Timeout)),
+        result = async {
+            prepare(pool, &job, provider).await?;
+            apply(pool, &job).await
+        } => result,
+        lease = queue::maintain(pool, &job) => lease,
     };
     if let Err(failure) = result {
         queue::release(pool, &job, failure).await?;
@@ -363,7 +359,7 @@ async fn observations_in(
         return Ok((0, Vec::new()));
     }
     let mut messages = Vec::new();
-    for message in history.iter().skip(history.len().saturating_sub(50)) {
+    for message in history {
         let (speaker, kind) = match message.role {
             PromptRole::User => (speakers.0, "human"),
             PromptRole::Assistant => (speakers.1, "AI"),
@@ -371,8 +367,7 @@ async fn observations_in(
         };
         let text = detection::visible(&message.content);
         if !text.trim().is_empty() {
-            messages.push(json!({"speaker":speaker.chars().take(500).collect::<String>(),"kind":kind,
-                "text":text.chars().skip(text.chars().count().saturating_sub(4000)).collect::<String>()}));
+            messages.push(json!({"speaker":speaker,"kind":kind,"text":text}));
         }
     }
     let source = Source {

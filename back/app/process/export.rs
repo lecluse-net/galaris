@@ -97,7 +97,7 @@ async fn export(
     let Query(page) = query.map_err(|_| invalid())?;
     let after = page.after_event.unwrap_or(0);
     let limit = page.page_size.unwrap_or(50);
-    if after < 0 || !matches!(limit, 10 | 20 | 50 | 100 | 500) {
+    if after < 0 || limit < 1 {
         return Err(invalid());
     }
     let mut tx = state
@@ -143,7 +143,7 @@ async fn export(
         )
         .bind(id)
         .bind(after)
-        .bind(limit + 1)
+        .bind(limit.saturating_add(1))
         .fetch(&mut *tx);
         while let Some(event) = rows.try_next().await? {
             if events.len() == limit as usize {
@@ -172,20 +172,13 @@ async fn export(
     Ok(Json(result))
 }
 
-const MAX_BYTES: usize = 65_536;
 const TRUNCATED: &str = "...(truncated)";
 
-fn redact(value: &mut Value, depth: usize, launch: bool, max_bytes: usize) {
-    if depth >= 10 {
-        *value = Value::String(TRUNCATED.into());
-        return;
-    }
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                redact(item, depth + 1, launch, max_bytes);
-            }
-        }
+fn redact(value: &mut Value, launch: bool, max_bytes: Option<usize>) {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+        Value::Array(items) => pending.extend(items),
         Value::Object(fields) => {
             for (key, child) in fields {
                 // Python str.strip also treats the ASCII information separators
@@ -216,15 +209,18 @@ fn redact(value: &mut Value, depth: usize, launch: bool, max_bytes: usize) {
                 {
                     *child = Value::String("***".into());
                 } else {
-                    redact(child, depth + 1, launch, max_bytes);
+                    pending.push(child);
                 }
             }
         }
-        Value::String(text) if text.len() > max_bytes => {
-            text.truncate(text.floor_char_boundary(max_bytes));
-            text.push_str(TRUNCATED);
+        Value::String(text) => {
+            if let Some(budget) = max_bytes.filter(|max| text.len() > *max) {
+                text.truncate(text.floor_char_boundary(budget));
+                text.push_str(TRUNCATED);
+            }
         }
         _ => {}
+        }
     }
 }
 
@@ -243,8 +239,9 @@ impl serde_json::ser::Formatter for ExportFormat {
     }
 }
 
-fn sanitize(value: Value, launch: bool) -> Result<Value, ApiError> {
-    sanitize_bounded(value, launch, MAX_BYTES)
+pub(super) fn sanitize(mut value: Value, launch: bool) -> Result<Value, ApiError> {
+    redact(&mut value, launch, None);
+    Ok(value)
 }
 
 pub(super) fn sanitize_bounded(
@@ -252,7 +249,7 @@ pub(super) fn sanitize_bounded(
     launch: bool,
     max_bytes: usize,
 ) -> Result<Value, ApiError> {
-    redact(&mut value, 0, launch, max_bytes);
+    redact(&mut value, launch, Some(max_bytes));
     let mut encoded = Vec::new();
     value
         .serialize(&mut serde_json::Serializer::with_formatter(
@@ -382,7 +379,11 @@ mod tests {
                 assert_eq!(get("").await.unwrap().status(), StatusCode::NOT_FOUND);
             }
         }
-        for invalid in ["?page_size=11", "?after_event=-1"] {
+        assert_eq!(
+            get("?page_size=501").await.unwrap().status(),
+            StatusCode::OK
+        );
+        for invalid in ["?page_size=0", "?after_event=-1"] {
             assert_eq!(
                 get(invalid).await.unwrap().status(),
                 StatusCode::UNPROCESSABLE_ENTITY
@@ -431,16 +432,15 @@ mod tests {
     }
 
     #[test]
-    fn diagnostic_preview_redacts_before_cutting_utf8() {
-        let cleaned = sanitize(
-            json!({"authorization":"hidden","message":"é".repeat(MAX_BYTES)}),
-            false,
-        )
-        .unwrap();
-        assert_eq!(cleaned["_truncated"], true);
-        let preview = cleaned["preview"].as_str().unwrap();
-        assert!(!preview.contains("hidden"));
-        assert!(preview.ends_with(TRUNCATED));
-        assert!(preview.len() <= MAX_BYTES + TRUNCATED.len());
+    fn diagnostic_export_redacts_at_any_depth_without_cutting_utf8() {
+        let detail = "é".repeat(65_537);
+        let source = (0..20).fold(
+            json!({"authorization":"hidden","message":detail}),
+            |value, _| json!([value]),
+        );
+        let clean = sanitize(source, false).unwrap();
+        let row = clean.pointer(&"/0".repeat(20)).unwrap();
+        assert_eq!(row["message"], detail);
+        assert_eq!(row["authorization"], "***");
     }
 }

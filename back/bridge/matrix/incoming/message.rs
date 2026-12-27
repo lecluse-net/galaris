@@ -115,7 +115,7 @@ pub(super) fn observe<'a>(
             .filter(|n| *n >= 0);
         Some(Media {
             id: id.to_owned(),
-            name: name.chars().take(255).collect(),
+            name: name.to_owned(),
             mime: mime.to_owned(),
             kind: kind(mime),
         })
@@ -124,16 +124,11 @@ pub(super) fn observe<'a>(
     };
     if (media.is_none() && text.trim().is_empty())
         || text.contains('\0')
-        || text.chars().count() > 100_000
     {
         return None;
     }
-    let observed_at = chrono::DateTime::from_timestamp(
-        raw["origin_server_ts"]
-            .as_i64()
-            .unwrap_or_default()
-            .div_euclid(1000),
-        0,
+    let observed_at = chrono::DateTime::from_timestamp_millis(
+        raw["origin_server_ts"].as_i64().unwrap_or_default(),
     )?;
     Some((
         ObservedText {

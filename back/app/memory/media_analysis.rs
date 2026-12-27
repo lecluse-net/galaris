@@ -7,6 +7,66 @@ use crate::core::editorial::{
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use uuid::Uuid;
+
+/// The caller holds the active Document attachment and its owner locks.
+/// A split transaction here would allow a removed reference to be revived.
+pub(crate) async fn describe_attachment(
+    db: &mut PgConnection,
+    item: Uuid,
+    revision: i32,
+    agent: Option<i32>,
+    user: Option<i32>,
+    text: &str,
+) -> Result<bool, sqlx::Error> {
+    if text.trim().is_empty() || !safe_text(text) {
+        return Ok(false);
+    }
+    let previous = sqlx::query_scalar::<_, String>(
+        "SELECT content_hash FROM public.memory_items WHERE id=$1 AND revision=$2
+         AND owner_agent_id IS NOT DISTINCT FROM $3 AND owner_user_id IS NOT DISTINCT FROM $4
+         AND node_kind='attachment' AND source_managed AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(item)
+    .bind(revision)
+    .bind(agent)
+    .bind(user)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some(previous) = previous else {
+        return Ok(false);
+    };
+    let content = text
+        .lines()
+        .map(|line| {
+            format!(
+                "<p>{}</p>",
+                crate::core::editorial::fragment::escape_text(line)
+            )
+        })
+        .collect::<String>();
+    let hash = super::projection::digest(&content);
+    if previous != hash {
+        sqlx::query(
+            "UPDATE public.memory_items SET provider_code='native',resource_id=gen_random_uuid()::text,
+               content=$2,content_hash=$3,size_bytes=$4,search_text=$5,
+               content_type='text',media_type='text/html',content_profile_version=1,
+               revision=revision+1,lock_version=lock_version+1,updated_at=clock_timestamp()
+             WHERE id=$1",
+        )
+        .bind(item)
+        .bind(&content)
+        .bind(hash)
+        .bind(content.len() as i64)
+        .bind(text)
+        .execute(&mut *db)
+        .await?;
+        super::projection::snapshot_revision(db, item, None).await?;
+        super::refresh_indexes(db, &[item]).await?;
+        super::realtime::projection_updated(db, item).await?;
+    }
+    Ok(true)
+}
 
 pub(crate) async fn read(
     db: &mut PgConnection,

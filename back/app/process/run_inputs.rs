@@ -171,46 +171,48 @@ async fn draft(
         &xml
     };
     let changed = revised && !conversation;
-    let (start, names, variables) = call_profile::inputs(xml).ok_or_else(unsupported)?;
+    let selection = super::signal_starts::projection::select(
+        xml,
+        snapshot["start_event_id"].as_str(),
+        snapshot,
+    )
+    .map_err(|_| unsupported())?;
+    let (start, names, variables) = call_profile::inputs(&selection.xml).ok_or_else(unsupported)?;
     if snapshot["start_event_id"]
         .as_str()
         .is_some_and(|id| id != start)
-        || snapshot["actor_assignments"]
-            .as_object()
-            .is_some_and(|a| !a.is_empty())
     {
         return Err(unsupported());
     }
-    let plan = if conversation {
-        let graph =
-            super::bpmn_linear_compiler::compile_for_execution(xml).ok_or_else(unsupported)?;
-        let plan = Plan::for_conversation(&graph, agent, actor.user.id).ok_or_else(unsupported)?;
+    let roles = snapshot["actor_assignments"]
+        .as_object()
+        .or_else(|| snapshot["http_actor_assignments"].as_object());
+    let mut graph = selection.graph();
+    if let Some(graph) = &mut graph {
+        native_launch::assign(graph, roles).ok_or_else(unsupported)?;
+    }
+    let plan = graph.as_ref().and_then(|graph| {
+        if conversation {
+            Plan::for_conversation(graph, agent, actor.user.id)
+        } else {
+            Plan::for_run_inputs(graph, run.id, agent, actor.user.id)
+        }
+    });
+    if let Some(plan) = &plan {
         if plan.start != start || names.iter().ne(plan.selected_inputs()) {
             return Err(unsupported());
         }
-        Some(plan)
-    } else if let Some((plan, graph)) = Plan::compile_with_files(xml, run.id) {
-        if graph["schema_version"] != "galaris.bpmn/v2"
-            || graph["actors"].as_array().is_some_and(|a| !a.is_empty())
-        {
-            return Err(unsupported());
-        }
-        snapshot["definition"] = json!({"xml":xml,"graph":graph,"revision":row.revision});
-        Some(plan)
-    } else {
-        // Collection may include a File in a historical run. Keep its exact
-        // graph and refuse release until the worker supports the whole plan.
-        if changed
-            || snapshot["definition"]["graph"]["variables"] != json!(variables)
-            || variables
-                .iter()
-                .any(|v| !matches!(v["type"].as_str(), Some("int" | "string" | "bool" | "File")))
-        {
-            return Err(unsupported());
-        }
-        None
-    };
+    } else if conversation {
+        return Err(unsupported());
+    }
+    // Typed contributions can be collected even when no worker can execute
+    // this revision yet. Release still requires a runnable, authorized plan.
     if !conversation {
+        if let Some(graph) = graph {
+            snapshot["definition"] = json!({"xml":xml,"graph":graph,"revision":row.revision});
+        } else if changed || snapshot["definition"]["graph"]["variables"] != json!(variables) {
+            return Err(unsupported());
+        }
         snapshot["process_label"] = json!(row.label);
     }
     Ok(Draft {
@@ -295,47 +297,81 @@ pub(super) fn media_matches(declaration: &Value, media: &str) -> bool {
     })
 }
 
-pub(super) async fn verify_files(
-    db: &mut sqlx::PgConnection,
+/// Resolve only references already selected by the caller or returned
+/// by an authorized activity. No remote I/O under the run lock.
+pub(super) async fn resource_sources(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     run: Uuid,
-    graph: &Value,
-    input: &Value,
-) -> Result<bool, sqlx::Error> {
-    let Some(variables) = graph["variables"].as_array() else {
-        return Ok(false);
-    };
-    let Some(inputs) = graph["nodes"]
-        .as_array()
-        .and_then(|nodes| nodes.iter().find(|node| node["kind"] == "start"))
-        .and_then(|node| node["inputs"].as_array())
-    else {
-        return Ok(false);
-    };
-    let mut files = Vec::new();
-    for declaration in variables {
-        if declaration["type"] != "File" || !inputs.contains(&declaration["name"]) {
-            continue;
-        }
-        let Some(name) = declaration["name"].as_str() else {
-            return Ok(false);
-        };
-        let value = &input[name];
-        if value["type"] != "File" {
-            return Ok(false);
-        }
-        if value["value"].is_null() && declaration["nullable"] == true {
-            continue;
-        }
-        let Some(uri) = value["value"].as_str() else {
-            return Ok(false);
-        };
-        files.push((uri, declaration));
+    agent: i32,
+    user: i32,
+    role: Option<i32>,
+    refs: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Value>, sqlx::Error> {
+    let mut live = attachments(tx, run, refs).await?;
+    if refs.len() == live.len() {
+        return Ok(live);
     }
-    let uris = files.iter().map(|(uri, _)| uri.to_string()).collect();
-    let live = attachments(db, run, &uris).await?;
-    Ok(files.iter().all(|(uri, field)| {
-        live.get(*uri)
-            .and_then(|info| info["media_type"].as_str())
-            .is_some_and(|media| media_matches(field, media))
-    }))
+    if crate::app::agent::lock_active_manager(tx, agent).await? != Some(user) {
+        return Ok(live);
+    }
+    for uri in refs
+        .iter()
+        .filter(|uri| !live.contains_key(*uri))
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        if let Some(info) =
+            crate::app::document::work_files::process_metadata(tx, user, role, agent, &uri).await?
+        {
+            live.insert(uri, info);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use crate::app::file_share;
+        let ids = refs
+            .iter()
+            .filter_map(|uri| file_share::managed::file_id(uri))
+            .collect::<Vec<_>>();
+        if !ids.is_empty() {
+            let metadata = file_share::managed_metadata(tx, agent, &ids)
+                .await
+                .map_err(|_| sqlx::Error::Protocol("Cannot resolve Process attachments".into()))?;
+            for uri in refs {
+                if let Some(file) = file_share::managed::file_id(uri)
+                    && let Some((_, media, _)) = metadata.get(&file)
+                {
+                    live.insert(uri.to_owned(), json!({"media_type":media}));
+                }
+            }
+        }
+    }
+    Ok(live)
+}
+
+pub(super) async fn verify_resources(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run: Uuid,
+    agent: i32,
+    fields: &[Value],
+    values: &Map<String, Value>,
+) -> Result<bool, sqlx::Error> {
+    use super::mcp::preparation::collection;
+    let refs = collection::references(fields, values);
+    if refs.is_empty() {
+        return Ok(true);
+    }
+    let owner:Option<(i32,Option<i32>)>=sqlx::query_as(
+        "SELECT coalesce(requester_user_id,(launch_snapshot->>'import_owner')::integer,
+           (launch_snapshot->>'native_work_requester')::integer, (launch_snapshot->>'native_participant')::integer),
+          (launch_snapshot->>'http_role_id')::integer FROM public.process_runs
+          WHERE id=$1 AND deleted_at IS NULL AND (requester_user_id IS NOT NULL OR launch_snapshot ?| ARRAY['import_owner','native_work_requester','native_participant']) FOR SHARE")
+        .bind(run).fetch_optional(&mut **tx).await?;
+    let Some((user, role)) = owner else {
+        return Ok(false);
+    };
+    let live = resource_sources(tx, run, agent, user, role, &refs).await?;
+    let mut issues = Map::new();
+    collection::validate_sources(fields, &mut values.clone(), &live, None, &mut issues);
+    Ok(issues.is_empty())
 }

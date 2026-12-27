@@ -55,7 +55,6 @@ const RUNTIME: &str = "internal";
 const SOURCE: &str = "mcp";
 const KIND: &str = "tool";
 const FINGERPRINT_DOMAIN: &[u8] = b"galaris-action-v1:";
-const OPEN: &[&str] = &["pending", "approved", "executing", "outcome_unknown"];
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -332,8 +331,8 @@ async fn lock_owner(db: &mut Tx<'_>, agent_id: i32) -> Result<Owner, InferenceEr
         .await
         .map_err(storage)?
         .ok_or(InferenceError::Forbidden)?;
-    // Serialize the per-user pending quota while allowing concurrent Chat readers.
-    lock_quota(db, user_id).await.map_err(storage)?;
+    // Serialize authorization writers while allowing concurrent Chat readers.
+    lock_owner_actions(db, user_id).await.map_err(storage)?;
     let active = crate::core::user::lock_active(db, user_id)
         .await
         .map_err(storage)?;
@@ -343,7 +342,7 @@ async fn lock_owner(db: &mut Tx<'_>, agent_id: i32) -> Result<Owner, InferenceEr
     Ok(Owner { user_id, authorization_version })
 }
 
-pub(in crate::app::services) async fn lock_quota(
+pub(in crate::app::services) async fn lock_owner_actions(
     db: &mut sqlx::PgConnection,
     owner: i32,
 ) -> Result<(), sqlx::Error> {
@@ -666,7 +665,7 @@ async fn snapshot_for(
     }
     // A Work can publish receipts while another agent of the same manager
     // lists shared resources. Pin the assignment and its version for that
-    // read, without taking a write lock on the agent or reserving quota.
+    // read, without taking a write lock on the agent or serializing unrelated readers.
     let checking_work = purpose == Purpose::VerifyReceipt
         && matches!(proposal.context, ApprovalContext::Work { .. });
     let mut owner = if checking_work {
@@ -694,13 +693,6 @@ async fn snapshot_for(
         // Only a signed SMTP snapshot may designate another reviewer.
         // The Work requester must still be the current agent owner above.
         if let Some(reviewer) = mail.delegate {
-            // A and B can review each other's submissions. Never wait for
-            // the opposite lock while holding the manager's quota lock.
-            if !checking_work && !sqlx::query_scalar::<_,bool>(
-                "SELECT pg_try_advisory_xact_lock(hashtextextended('galaris-service-approval-owner:' || $1::integer::text, 0))"
-            ).bind(reviewer).fetch_one(&mut **db).await.map_err(storage)? {
-                return Err(InferenceError::Unavailable("Mail approver is busy."));
-            }
             owner.user_id = reviewer;
         }
         configuration::AgentConfiguration{
@@ -1137,14 +1129,6 @@ async fn reserve_snapshot(
             proof: None,
         });
     }
-    let (agent_open, owner_open): (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM public.service_action_authorizations WHERE agent_id = $1 AND status = ANY($3)),
-                (SELECT count(*) FROM public.service_action_authorizations WHERE approver_user_id = $2 AND status = ANY($3))",
-    ).bind(proposal.agent_id).bind(snapshot.owner.user_id).bind(OPEN)
-     .fetch_one(&mut **db).await.map_err(storage)?;
-    if agent_open >= 50 || owner_open >= 200 {
-        return Err(InferenceError::BudgetExhausted);
-    }
     let id = Uuid::new_v4();
     let mut sealed = principal::sealed_arguments(proposal, &snapshot.arguments)?;
     if proposal.overwrite_copy() {
@@ -1195,7 +1179,6 @@ async fn reserve_snapshot(
     if let ApprovalContext::Work {work_id,requester_user_id,..}=proposal.context
         && requester_user_id==snapshot.owner.user_id
         && matches!(proposal.arguments,DirectoryApprovalInput::List(_)|DirectoryApprovalInput::Members(_)|DirectoryApprovalInput::Agents(_))
-        && snapshot.arguments.len()<=256
         && snapshot.arguments.bytes().all(|c| c.is_ascii_alphanumeric() || b"{}[]\":,_ -".contains(&c)) {
         let detail=format!("Work {work_id}\n{name} {}",snapshot.arguments);
         let room = crate::app::work::execution::approval_room(
@@ -1514,8 +1497,22 @@ async fn complete_locked(
         if let ApprovalContext::Work{work_id,..}=proposal.context
             && let crate::app::services::native_capabilities::ServiceChange::File(op)=change.op {
             let uri=data["uri"].as_str().ok_or(InferenceError::Storage)?;
-            let (title,revision)=crate::app::document::file_change::artifact(db,proposal.agent_id,work_id,uri).await?;
-            crate::app::work::inference::tool_effects::record_file(db,work_id,proposal.operation_id,uri,&title,op.tool().name,revision).await?;
+            // A shared document can change without becoming a product of this Work.
+            if let Some((title, revision)) =
+                crate::app::document::file_change::artifact(db, proposal.agent_id, work_id, uri)
+                    .await?
+            {
+                crate::app::work::inference::tool_effects::record_file(
+                    db,
+                    work_id,
+                    proposal.operation_id,
+                    uri,
+                    &title,
+                    op.tool().name,
+                    revision,
+                )
+                .await?;
+            }
         }
         DirectoryReadOutcome::Page(data.to_string())
     } else if let DirectoryApprovalInput::AgentAdmin(change) = &proposal.arguments {

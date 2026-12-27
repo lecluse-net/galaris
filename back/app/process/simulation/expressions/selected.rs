@@ -5,7 +5,7 @@ use super::*;
 use std::collections::BTreeSet;
 
 pub(in crate::app::process) struct Condition {
-    expression: Expr,
+    expression: Program,
     fields: BTreeSet<String>,
 }
 
@@ -18,7 +18,8 @@ impl Condition {
         let mut expression = syntax::parse(text.trim()).ok()?;
         let mut fields = BTreeSet::new();
         bind(&mut expression, selected, index, &mut fields)?;
-        if matches!(&expression, Expr::Constant(value) if !value.is_boolean()) {
+        if matches!(&expression.nodes[expression.root], Expr::Constant(value) if !value.is_boolean())
+        {
             return None;
         }
         Some(Self { expression, fields })
@@ -37,76 +38,50 @@ impl Condition {
             data: &typed,
             initial: &plain,
             results: &Value::Null,
+            result: &Value::Null,
             decision: &Value::Null,
             index: Some(&index),
-            remaining: Cell::new(WORKSPACE_BYTES),
         };
-        self.expression.visit(&workspace).ok()?.as_bool()
+        self.expression.evaluate(&workspace).ok()?.1
     }
 }
 
 fn bind(
-    expr: &mut Expr,
+    program: &mut Program,
     selected: &[String],
     index: bool,
     fields: &mut BTreeSet<String>,
 ) -> Option<()> {
-    let mut visit = |e: &mut Expr| bind(e, selected, index, fields);
-    match expr {
-        Expr::Constant(_) => (),
-        Expr::Name(name)
-            if matches!(name.as_str(), "true" | "false" | "null") || name == "index" && index =>
+    // A name used as the root of data.foo or input.foo is a namespace,
+    // never a request to expose the full plain or typed workspace.
+    let mut roots = BTreeSet::new();
+    for expr in &program.nodes {
+        if let Expr::Access(root, key, _) = expr
+            && matches!(&program.nodes[*root], Expr::Name(name) if matches!(name.as_str(), "data" | "input"))
         {
-            ()
-        }
-        Expr::Name(name) => {
+            let Expr::Constant(Value::String(name)) = &program.nodes[*key] else {
+                return None;
+            };
             if !selected.contains(name) {
                 return None;
             }
             fields.insert(name.clone());
-            *expr = Expr::Access(
-                Box::new(Expr::Name("input".into())),
-                Box::new(Expr::Constant(json!(name))),
-                true,
-            );
+            roots.insert(*root);
         }
-        Expr::Access(root, key, _) => {
-            if matches!(root.as_ref(),Expr::Name(name) if matches!(name.as_str(),"data" | "input"))
-            {
-                let Expr::Constant(Value::String(name)) = key.as_ref() else {
-                    return None;
-                };
-                if !selected.contains(name) {
-                    return None;
-                }
-                fields.insert(name.clone());
-            } else {
-                visit(root)?;
-                visit(key)?;
-            }
+    }
+    for (id, expr) in program.nodes.iter_mut().enumerate() {
+        let Expr::Name(name) = expr else { continue };
+        if roots.contains(&id)
+            || matches!(name.as_str(), "true" | "false" | "null")
+            || name == "index" && index
+        {
+            continue;
         }
-        Expr::Array(items) | Expr::Logic(_, items) => {
-            for item in items {
-                visit(item)?;
-            }
+        if !selected.contains(name) {
+            return None;
         }
-        Expr::Object(items) => {
-            for (key, value) in items {
-                visit(key)?;
-                visit(value)?;
-            }
-        }
-        Expr::Binary(left, _, right) => {
-            visit(left)?;
-            visit(right)?;
-        }
-        Expr::Compare(left, items) => {
-            visit(left)?;
-            for (_, right) in items {
-                visit(right)?;
-            }
-        }
-        Expr::Unary(_, value) => visit(value)?,
+        fields.insert(name.clone());
+        *expr = Expr::Input(std::mem::take(name));
     }
     Some(())
 }

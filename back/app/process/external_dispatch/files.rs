@@ -56,9 +56,6 @@ pub(super) async fn validate(
             app::{file_share, process::external_admission::external_resources},
             core::{params, storage},
         };
-        let Some(root) = storage::configured_file_root() else {
-            return Ok(false);
-        };
         if crate::app::agent::lock_active_manager(tx, agent).await?.is_none() {
             return Ok(false);
         }
@@ -66,13 +63,9 @@ pub(super) async fn validate(
         let base = external_resources::download_base(stored.as_deref());
         let mut slots = std::collections::HashSet::new();
         let mut ids = Vec::with_capacity(files.len());
-        let mut references = Vec::with_capacity(files.len());
         let mut deadline = DateTime::<Utc>::MAX_UTC;
         for value in files {
             let Ok(file) = Reference::deserialize(value) else {
-                return Ok(false);
-            };
-            let Some(id) = file_share::managed::file_id(file.uri) else {
                 return Ok(false);
             };
             if file.kind != default_kind()
@@ -85,30 +78,107 @@ pub(super) async fn validate(
                 return Ok(false);
             }
             deadline = deadline.min(file.expires_at);
-            ids.push(id);
-            references.push(file);
+            if value["provider_resource"] == true {
+                if file.uri.is_empty() || file_share::managed::file_id(file.uri).is_some() {
+                    return Ok(false);
+                }
+            } else if let Some(id) = file_share::managed::file_id(file.uri) {
+                ids.push(id);
+            } else {
+                return Ok(false);
+            }
         }
         // Each slot has a separate capability. The authoritative source
         // checks and descriptor open are shared only within this transaction.
+        if ids.is_empty() {
+            return Ok(deadline > Utc::now());
+        }
+        let Some(root) = storage::configured_file_root() else {
+            return Ok(false);
+        };
         let sources = match file_share::verified_manifests(tx, &root, agent, &ids).await {
             Ok(sources) => sources,
             Err(error) if error.status().is_client_error() => return Ok(false),
             Err(error) => return Err(error),
         };
-        for (file, id) in references.into_iter().zip(ids) {
-            let Some((name, media_type, size, _)) = sources.get(&id) else {
+        // The authorized identity is the managed file, not its mutable display label.
+        Ok(ids.iter().all(|id| sources.contains_key(id)) && deadline > Utc::now())
+    }
+}
+
+/// Resolve only metadata here. Bytes leave through the separately
+/// authenticated download route. Refresh the pre-delivery lease while
+/// a provider is responding, independently of its progress.
+pub(super) async fn describe(
+    state: &crate::core::http::AppState,
+    job: &mut super::Job,
+    attempt: i32,
+    files: &mut [Value],
+) -> Result<bool, crate::core::http::ApiError> {
+    if !files.iter().any(|f| f["provider_resource"] == true) {
+        return Ok(true);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (state, job, attempt);
+        Ok(false)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use crate::app::{file_share, process::external_admission::external_resources};
+        use crate::core::storage;
+        let mut tx = state.pool.begin().await?;
+        let actor =
+            match external_resources::actor(&mut tx, job.run_id, job.launcher_agent_id).await {
+                Ok(actor) => actor,
+                Err(error) if error.status().is_client_error() => return Ok(false),
+                Err(error) => return Err(error),
+            };
+        tx.commit().await?;
+        let mut beat = tokio::time::interval(std::time::Duration::from_secs(10));
+        beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        for file in files.iter_mut().filter(|v| v["provider_resource"] == true) {
+            let Some(uri) = file["uri"].as_str().map(str::to_owned) else {
                 return Ok(false);
             };
-            let media = external_resources::content_type(name, media_type);
-            if *size > external_resources::MAX_BYTES
-                || file.size != Some(*size)
-                || storage::display_name(name).as_deref() != Some(file.filename)
-                || file.content_type != media
-            {
-                return Ok(false);
-            }
+            let mut query = Box::pin(file_share::process_descriptor(
+                state,
+                Some(&actor),
+                job.launcher_agent_id,
+                &uri,
+            ));
+            let info = loop {
+                tokio::select! {
+                    result = &mut query => match result {
+                        Ok(info) => break info,
+                        Err(_) => return Ok(false),
+                    },
+                    _ = beat.tick() => {
+                        let stamp = sqlx::query_scalar(
+                            "UPDATE public.process_start_jobs j SET locked_at=clock_timestamp()
+                             FROM public.process_runs r WHERE r.id=j.run_id AND j.id=$1 AND j.run_id=$2
+                               AND j.status='pending' AND j.attempts=$3 AND j.locked_at=$4
+                               AND r.status='queued' AND r.deleted_at IS NULL RETURNING j.locked_at"
+                        ).bind(job.id).bind(job.run_id).bind(attempt).bind(job.locked_at)
+                            .fetch_optional(&state.pool).await?;
+                        if stamp.is_none() { return Ok(false); }
+                        job.locked_at = stamp;
+                    }
+                }
+            };
+            let name = info["name"]
+                .as_str()
+                .and_then(storage::display_name)
+                .unwrap_or_else(|| "attachment".to_owned());
+            let media = info["media_type"]
+                .as_str()
+                .and_then(file_share::managed::usable_media_type)
+                .unwrap_or_else(|| external_resources::content_type(&name, ""));
+            file["content_type"] = Value::String(media.to_owned());
+            file["filename"] = Value::String(name);
+            file["size"] = info["size"].as_u64().map(Into::into).unwrap_or(Value::Null);
         }
-        Ok(deadline > Utc::now())
+        Ok(true)
     }
 }
 

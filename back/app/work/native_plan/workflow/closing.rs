@@ -108,16 +108,25 @@ async fn settled(
     let Some((status, output)) = row else {
         return Ok(None);
     };
+    let unverified_discovery = publication.early_reports.is_some()
+        && if publication.series.is_some() {
+            source.plan.as_ref().is_some_and(|plan| {
+                let current = &plan["steps"][index];
+                current["discovery"] == true
+                    && plan["inventories"]
+                        .get(current["source_step"].to_string())
+                        .is_none()
+            })
+        } else {
+            index == 0 && publication.inventory_items.is_none()
+        };
     let (state, outcome) = if status == "ERROR" {
         (State::Failed, LeafOutcome::Failed)
     // Preserve already archived closing reports. A new successful step
     // remains successful even if its text reports a blocker.
     } else if include_success && output.as_deref().is_some_and(advance::reported_blocker) {
         (State::Blocked, LeafOutcome::Succeeded)
-    } else if index == 0
-        && publication.early_reports.is_some()
-        && publication.inventory_items.is_none()
-    {
+    } else if unverified_discovery {
         // A provider can finish while returning an invalid inventory. Retain
         // that exact successful receipt, but never trust or pass on its URI.
         (State::Failed, LeafOutcome::Succeeded)
@@ -130,11 +139,10 @@ async fn settled(
         advance::terminal_leaf_in(store, tx, source, publication, step, index, outcome).await?
     {
         let text = if state == State::Failed
-            && index == 0
-            && publication.early_reports.is_some()
+            && unverified_discovery
             && status == "SUCCESS"
         {
-            "The Data inventory could not be verified within the authorized collection limits."
+            "The Data inventory could not be verified against its authorized discovery receipt."
                 .to_owned()
         } else if state == State::Blocked {
             leaf.result.clone()
@@ -273,7 +281,7 @@ pub(super) async fn reconcile(
     if invalid_inventory {
         current.proof.state = State::Failed;
         current.text =
-            "The Data inventory could not be verified within the authorized collection limits."
+            "The Data inventory could not be verified against its authorized discovery receipt."
                 .to_owned();
     }
     let first = closing.first().unwrap_or(&current);
@@ -347,7 +355,7 @@ pub(super) async fn reconcile(
             &default_language,
         )
     };
-    let feedback = aggregate.chars().take(4000).collect::<String>();
+    let feedback = aggregate.clone();
     let error = if failed || source.data.get("blocked_recovery").is_some() {
         &feedback
     } else {

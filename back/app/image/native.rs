@@ -1,6 +1,6 @@
 //! Native image provider boundary. Callers must reserve and settle each
 //! physical attempt in the canonical LLM journal, including a fallback.
-use std::{io::Cursor, time::Duration};
+use std::io::Cursor;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits};
@@ -9,11 +9,6 @@ use url::Url;
 
 use super::dimensions::{Pixels, Selection};
 use crate::{app::llm::provider_resources, bridge};
-
-const MAX_IMAGE: usize = 32_000_000;
-const MAX_RESPONSE: usize = MAX_IMAGE.div_ceil(3) * 4 + 2_000_000;
-const MAX_SOURCE_TOTAL: usize = 64_000_000;
-const MAX_PIXELS: u64 = 33_554_432;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -30,6 +25,8 @@ pub(crate) enum Format {
     Png,
     Jpeg,
     Webp,
+    Gif,
+    Bmp,
 }
 impl Format {
     pub(crate) fn media_type(self) -> &'static str {
@@ -37,6 +34,8 @@ impl Format {
             Self::Png => "image/png",
             Self::Jpeg => "image/jpeg",
             Self::Webp => "image/webp",
+            Self::Gif => "image/gif",
+            Self::Bmp => "image/bmp",
         }
     }
     pub(crate) fn extension(self) -> &'static str {
@@ -44,6 +43,8 @@ impl Format {
             Self::Png => "png",
             Self::Jpeg => "jpg",
             Self::Webp => "webp",
+            Self::Gif => "gif",
+            Self::Bmp => "bmp",
         }
     }
 }
@@ -55,46 +56,47 @@ pub(crate) struct Source {
 }
 
 impl Source {
-    /// Call in the I/O/CPU budget after File Share authenticates and bounds the
-    /// source. The transport derives format from bytes, not URI metadata.
+    /// A generated file needs a genuine image and dimensions for publication.
+    /// Use the actual memory capacity of the process for decoder allocations.
     pub(crate) fn parse(bytes: Vec<u8>) -> Result<Self, Error> {
-        fn dimensions_allowed(width: u32, height: u32) -> bool {
-            width > 0
-                && height > 0
-                && width <= 8192
-                && height <= 8192
-                && u64::from(width) * u64::from(height) <= MAX_PIXELS
-        }
-        if bytes.is_empty() || bytes.len() > MAX_IMAGE {
-            return Err(Error::InvalidInput);
-        }
-        let image_format = image::guess_format(&bytes).map_err(|_| Error::InvalidInput)?;
-        let format = match image_format {
-            ImageFormat::Png => Format::Png,
-            ImageFormat::Jpeg => Format::Jpeg,
-            ImageFormat::WebP => Format::Webp,
-            _ => return Err(Error::Unsupported),
+        let kind = image::guess_format(&bytes).map_err(|_| Error::InvalidInput)?;
+        let capacity = crate::core::allocation_capacity() as u64;
+        let (format, pixels) = if kind == ImageFormat::Gif {
+            let mut options = gif::DecodeOptions::new();
+            options.set_memory_limit(gif::MemoryLimit::Bytes(
+                capacity.try_into().map_err(|_| Error::InvalidInput)?,
+            ));
+            let mut decoder = options
+                .read_info(Cursor::new(&bytes))
+                .map_err(|_| Error::InvalidInput)?;
+            let pixels = Pixels::new(decoder.width().into(), decoder.height().into());
+            decoder
+                .read_next_frame()
+                .map_err(|_| Error::InvalidInput)?
+                .ok_or(Error::InvalidInput)?;
+            (Format::Gif, pixels)
+        } else {
+            let format = match kind {
+                ImageFormat::Png => Format::Png,
+                ImageFormat::Jpeg => Format::Jpeg,
+                ImageFormat::WebP => Format::Webp,
+                ImageFormat::Bmp => Format::Bmp,
+                _ => return Err(Error::Unsupported),
+            };
+            let mut reader = ImageReader::with_format(Cursor::new(&bytes), kind);
+            let mut limits = Limits::no_limits();
+            limits.max_alloc = Some(capacity);
+            reader.limits(limits);
+            let decoded = reader.decode().map_err(|_| Error::InvalidInput)?;
+            (format, Pixels::new(decoded.width(), decoded.height()))
         };
-        let (width, height) = ImageReader::with_format(Cursor::new(&bytes), image_format)
-            .into_dimensions()
-            .map_err(|_| Error::InvalidInput)?;
-        if !dimensions_allowed(width, height) {
-            return Err(Error::InvalidInput);
-        }
-        let mut reader = ImageReader::with_format(Cursor::new(&bytes), image_format);
-        let mut limits = Limits::default();
-        limits.max_image_width = Some(8192);
-        limits.max_image_height = Some(8192);
-        limits.max_alloc = Some(192_000_000);
-        reader.limits(limits);
-        let decoded = reader.decode().map_err(|_| Error::InvalidInput)?;
-        if (decoded.width(), decoded.height()) != (width, height) {
+        if !pixels.valid() {
             return Err(Error::InvalidInput);
         }
         Ok(Self {
             bytes,
             format,
-            pixels: Pixels::new(width, height),
+            pixels,
         })
     }
 
@@ -107,6 +109,65 @@ impl Source {
     pub(crate) fn into_bytes(self) -> Vec<u8> {
         self.bytes
     }
+}
+
+/// The provider consumes a reference as bytes. It can accept formats that
+/// the local decoder used for publishing generated files does not support.
+pub(crate) struct Reference {
+    bytes: Vec<u8>,
+    media: String,
+}
+
+impl Reference {
+    pub(crate) fn new(bytes: Vec<u8>, media: &str, name: &str) -> Result<Self, Error> {
+        if bytes.is_empty() {
+            return Err(Error::InvalidInput);
+        }
+        let detected = image::guess_format(&bytes)
+            .ok()
+            .map(|kind| kind.to_mime_type());
+        let declared = media
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let inferred = mime_guess::from_path(name).first_raw();
+        let media = [detected, Some(declared.as_str()), inferred]
+            .into_iter()
+            .flatten()
+            .find(|mime| {
+                mime.strip_prefix("image/").is_some_and(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&c))
+                })
+            })
+            .ok_or(Error::InvalidInput)?;
+        Ok(Self {
+            bytes,
+            media: media.into(),
+        })
+    }
+
+    pub(crate) fn media_type(&self) -> &str {
+        &self.media
+    }
+
+    pub(crate) fn extension(&self) -> &str {
+        match self.media.as_str() {
+            "image/jpeg" => "jpg",
+            media => mime_guess::get_mime_extensions_str(media)
+                .and_then(|list| list.first().copied())
+                .unwrap_or("img"),
+        }
+    }
+
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
     pub(crate) fn base64(&self) -> String {
         STANDARD.encode(&self.bytes)
     }
@@ -119,7 +180,7 @@ pub(crate) struct Input {
     pub model: String,
     pub prompt: String,
     pub preferred: Option<Pixels>,
-    pub sources: Vec<Source>,
+    pub sources: Vec<Reference>,
 }
 
 pub(crate) struct Output {
@@ -133,6 +194,7 @@ pub(crate) enum Driver {
     OpenAi,
     OpenRouter,
     Gemini,
+    Mammouth,
     HuggingFace,
     Fireworks,
 }
@@ -142,6 +204,7 @@ impl Driver {
             "openai-api" | "openai" | "openai_compatible" => Some(Self::OpenAi),
             "openrouter" => Some(Self::OpenRouter),
             "gemini" => Some(Self::Gemini),
+            "mammouth" => Some(Self::Mammouth),
             "huggingface" => Some(Self::HuggingFace),
             "fireworks" => Some(Self::Fireworks),
             _ => None,
@@ -155,20 +218,10 @@ impl Driver {
         input: Input,
     ) -> Result<Attempt, Error> {
         if input.model.trim().is_empty()
-            || input.model.chars().count() > 255
             || input.model.chars().any(char::is_control)
             || input.prompt.trim().is_empty()
-            || input.prompt.len() > 64_000
             || input.prompt.contains('\0')
             || input.preferred.is_some_and(|p| !p.valid())
-            || input.sources.len() > 16
-            || input
-                .sources
-                .iter()
-                .map(|source| source.bytes.len())
-                .sum::<usize>()
-                > MAX_SOURCE_TOTAL
-            || credential.trim().is_empty()
         {
             return Err(Error::InvalidInput);
         }
@@ -178,6 +231,7 @@ impl Driver {
             Self::OpenAi => bridge::openai::native_image::prepare(base, input)?,
             Self::OpenRouter => bridge::openrouter::native_image::prepare(base, input)?,
             Self::Gemini => bridge::google::native_image::prepare(base, input)?,
+            Self::Mammouth => bridge::mammouth::native_image::prepare(base, input)?,
             Self::HuggingFace => bridge::huggingface::native_image::prepare(input)?,
             Self::Fireworks => bridge::fireworks::native_image::prepare(base, input)?,
         };
@@ -227,15 +281,12 @@ pub(crate) fn path(mut base: Url, segments: &[&str]) -> Result<Url, Error> {
     Ok(base)
 }
 
-async fn read_bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, Error> {
-    if response.content_length().is_some_and(|n| n > limit as u64) {
-        return Err(Error::InvalidOutput);
-    }
+async fn read_response(mut response: reqwest::Response) -> Result<Vec<u8>, Error> {
     let mut buffer = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| Error::Uncertain)? {
-        if chunk.len() > limit - buffer.len() {
-            return Err(Error::InvalidOutput);
-        }
+        buffer
+            .try_reserve(chunk.len())
+            .map_err(|_| Error::Unavailable)?;
         buffer.extend_from_slice(&chunk);
     }
     Ok(buffer)
@@ -245,7 +296,7 @@ fn response_id(headers: &reqwest::header::HeaderMap) -> Option<String> {
     headers
         .get("x-request-id")
         .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty() && v.len() <= 255)
+        .filter(|v| !v.is_empty() && v.chars().count() <= 300)
         .filter(|v| !v.chars().any(char::is_control))
         .map(str::to_owned)
 }
@@ -287,7 +338,9 @@ impl Attempt {
             ),
             Body::Multipart(endpoint, form) => (client.post(endpoint).multipart(form), None),
         };
-        let request = if driver == Driver::Gemini {
+        let request = if credential.trim().is_empty() {
+            request
+        } else if driver == Driver::Gemini {
             request.header("x-goog-api-key", &credential)
         } else {
             request.bearer_auth(&credential)
@@ -298,7 +351,6 @@ impl Attempt {
             request
         };
         let response = request
-            .timeout(Duration::from_secs(900))
             .send()
             .await
             .map_err(|_| Error::Uncertain)?;
@@ -310,8 +362,8 @@ impl Attempt {
                 && let Some((endpoint, mut body)) = original
                 && body.get("resolution").is_some()
             {
-                // Read bounded evidence only. Never return the provider error body.
-                let raw = read_bounded(response, 128_000).await?;
+                // Never return the provider error body.
+                let raw = read_response(response).await?;
                 if bridge::openrouter::native_image::resolution_rejected(&raw) {
                     body.as_object_mut()
                         .ok_or(Error::InvalidInput)?
@@ -336,30 +388,15 @@ impl Attempt {
             );
         }
         let id = response_id(response.headers());
-        let declared = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(';').next())
-            .map(str::trim)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let binary = matches!(driver, Driver::HuggingFace | Driver::Fireworks);
-        let limit = if binary {
-            MAX_IMAGE
-        } else {
-            MAX_RESPONSE
-        };
-        let raw = read_bounded(response, limit).await?;
-        let (bytes, usage) = if binary {
-            if !matches!(declared.as_str(), "image/png" | "image/jpeg" | "image/webp") {
-                return Err(Error::InvalidOutput);
-            }
+        let raw = read_response(response).await?;
+        let (bytes, usage) = if matches!(driver, Driver::HuggingFace | Driver::Fireworks) {
             (raw, json!({}))
         } else {
             let reply: Value = serde_json::from_slice(&raw).map_err(|_| Error::InvalidOutput)?;
             let (encoded, usage) = if driver == Driver::Gemini {
                 bridge::google::native_image::image_from_reply(&reply)?
+            } else if driver == Driver::Mammouth {
+                bridge::mammouth::native_image::image_from_reply(&reply)?
             } else {
                 let data = reply["data"][0]["b64_json"]
                     .as_str()

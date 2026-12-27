@@ -7,14 +7,63 @@ use uuid::Uuid;
 
 use crate::core::storage::{self, DiskError, DiskIdentity, FileRegistration, file_key};
 
-const MAX_BYTES: usize = 100_000_000;
 mod directory;
 pub(crate) use directory::{allowed, authorize_listing, authorize_observation, read, search_names};
 mod passages;
 mod semantic;
 pub(crate) use semantic::Search;
-pub(crate) use passages::{text_source,source_id};
+pub(crate) use passages::{source_id, text_source};
 pub(crate) use passages::search;
+
+/// Rebind each URI at admission and again before a derived file is published.
+/// An attachment requires its own live parent grant, even when its UUID also
+/// happens to appear in the agent's private files.
+pub(crate) async fn conversion_source(
+    db: &mut Transaction<'_, Postgres>,
+    root: &Path,
+    agent: i32,
+    uri: &str,
+) -> Result<(Uuid, ManagedDownload), ManagedError> {
+    if let Some(id) = file_id(uri) {
+        let file = super::downloads::open(db, root, agent, id)
+            .await
+            .map_err(|_| ManagedError::Unavailable)?;
+        return Ok((id, file));
+    }
+    let requester = crate::app::agent::lock_active_manager(db, agent)
+        .await?
+        .ok_or(ManagedError::Unavailable)?;
+    let (id, expected) = if let Some((parent, id)) = super::attachment_ids(uri) {
+        let (entry, digest) =
+            crate::app::document::readable_attachment(db, parent, id, agent, requester)
+                .await
+                .map_err(|_| ManagedError::Unavailable)?;
+        (id, Some((Some(entry.name), digest)))
+    } else if let Some((id, digest, _)) =
+        crate::app::messenger::native_resources::published_attachment(db, agent, requester, uri)
+            .await
+            .map_err(|_| ManagedError::Unavailable)?
+    {
+        (id, Some((None, digest)))
+    } else {
+        let (id, _) = super::downloads::agent_source(db, agent, uri, &axum::http::HeaderMap::new())
+            .await
+            .map_err(|_| ManagedError::Unavailable)?;
+        (id, None)
+    };
+    let mut file = super::downloads::open(db, root, agent, id)
+        .await
+        .map_err(|_| ManagedError::Unavailable)?;
+    if let Some((name, digest)) = expected {
+        if file.sha256 != digest {
+            return Err(ManagedError::Unavailable);
+        }
+        if let Some(name) = name {
+            file.name = name;
+        }
+    }
+    Ok((id, file))
+}
 
 #[derive(Debug)]
 pub(crate) enum ManagedError {
@@ -102,24 +151,11 @@ pub(crate) async fn create(
         media_type,
         content,
     } = input;
-    if name.is_empty()
-        || name.trim() != name
-        || name.chars().count() > 512
-        || name.contains(['/', '\\'])
-        || matches!(name, "." | "..")
-        || name.chars().any(char::is_control)
-        || media_type.len() > 255
-        || !media_type.split_once('/').is_some_and(|(first, second)| {
-            !first.is_empty()
-                && !second.is_empty()
-                && media_type
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-/".contains(&b))
-        })
-        || content.len() > MAX_BYTES
-    {
-        return Err(ManagedError::Invalid);
-    }
+    let name = storage::display_name(name).ok_or(ManagedError::Invalid)?;
+    let name = name.as_str();
+    let media_type = usable_media_type(media_type)
+        .or_else(|| mime_guess::from_path(name).first_raw())
+        .unwrap_or("application/octet-stream");
     let (disk, raw_limit) = DiskIdentity::select_with_limit(db, root).await?;
     if content.len() as i64 > storage::parse_resource_limit(raw_limit) {
         return Err(ManagedError::Invalid);
@@ -172,9 +208,6 @@ pub(crate) async fn prove_owned(
     digest: [u8; 32],
     media: &str,
 ) -> Result<bool, ManagedError> {
-    if size == 0 || size > MAX_BYTES {
-        return Ok(false);
-    }
     let Some(source) = owned_manifest(db, agent, file).await? else {
         return Ok(false);
     };
@@ -223,8 +256,7 @@ pub(crate) async fn verified_owned(
     let source = owned_manifest(db, agent, file).await?.ok_or(ManagedError::Unavailable)?;
     let size = usize::try_from(source.size_bytes).map_err(|_| ManagedError::Invalid)?;
     let mut digest = [0; 32];
-    if !(1..=MAX_BYTES).contains(&size)
-        || hex::decode_to_slice(&source.sha256, &mut digest).is_err()
+    if hex::decode_to_slice(&source.sha256, &mut digest).is_err()
         || source.sha256 != hex::encode(digest)
         || !DiskIdentity::select(db, root).await?.verify(file, size, digest).await?
     {
@@ -281,9 +313,7 @@ pub(crate) async fn owned_digest(
     db: &mut Transaction<'_, Postgres>,
     agent: i32,
     file: Uuid,
-    max: usize,
 ) -> Result<Option<String>, sqlx::Error> {
     Ok(owned_manifest(db, agent, file).await?
-        .filter(|file| (1..=max as i64).contains(&file.size_bytes))
         .map(|file| file.sha256))
 }

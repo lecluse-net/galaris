@@ -80,6 +80,36 @@ pub(crate) fn schema() -> Value {
     json!({"type":"object","properties":{"run_id":{"type":"string"}},"required":["run_id"],"additionalProperties":false})
 }
 
+/// Files and published attachments are immutable objects. Their URI and
+/// checksum pin the bytes. A revision selects content only for a document.
+#[cfg(target_os = "linux")]
+async fn immutable_source(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    hash: String,
+    media: &str,
+) -> Result<(String, Source), InferenceError> {
+    if media
+        .split(';')
+        .next()
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/pdf"))
+    {
+        return Ok((hash, Source::Pdf(id)));
+    }
+    let root = crate::core::storage::configured_file_root().ok_or(DENIED)?;
+    let bytes = crate::core::storage::read_immutable_file(tx, &root, id)
+        .await
+        .map_err(|_| DENIED)?;
+    if bytes.starts_with(b"%PDF-") {
+        return Ok((hash, Source::Pdf(id)));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| INVALID)?;
+    if text.contains('\0') || text.trim().is_empty() {
+        return Err(INVALID);
+    }
+    Ok((hash, Source::Text(text)))
+}
+
 impl Permit {
     async fn source(
         &self,
@@ -92,7 +122,6 @@ impl Permit {
         self.require_scope(tx, owner).await?;
         #[cfg(target_os = "linux")]
         if owner == self.agent
-            && revision.is_null()
             && let Some(id) = crate::app::file_share::managed::source_id(uri)
         {
             if let Some((parent,_))=crate::app::file_share::attachment_ids(uri)
@@ -101,29 +130,13 @@ impl Permit {
             {
                 self.require_scope(tx,target).await?;
             }
-            let root = crate::core::storage::configured_file_root().ok_or(DENIED)?;
             let file = crate::app::file_share::managed::text_source(tx, owner, self.requester, uri)
                 .await?;
-            match file.media_type.as_str() {
-                "application/pdf" if (1..=64 * 1024 * 1024).contains(&file.size) => {
-                    return Ok((file.sha256, Source::Pdf(id)));
-                }
-                "text/plain" if (1..=8_000_000).contains(&file.size) => {
-                    let bytes = crate::core::storage::read_immutable_file(tx, &root, id)
-                        .await
-                        .map_err(|_| DENIED)?;
-                    let text = String::from_utf8(bytes).map_err(|_| INVALID)?;
-                    if text.contains('\0') || text.trim().is_empty() {
-                        return Err(INVALID);
-                    }
-                    return Ok((file.sha256, Source::Text(text)));
-                }
-                _ => return Err(DENIED),
-            }
+            return immutable_source(tx, id, file.sha256, &file.media_type).await;
         }
         #[cfg(target_os = "linux")]
-        if owner == self.agent && revision.is_null() && uri.starts_with("chat://") {
-            let (id, hash) = crate::app::messenger::native_resources::published_pdf(
+        if owner == self.agent && uri.starts_with("chat://") {
+            let (id, hash, mime) = crate::app::messenger::native_resources::published_attachment(
                 tx,
                 self.agent,
                 self.requester,
@@ -131,7 +144,7 @@ impl Permit {
             )
             .await?
             .ok_or(DENIED)?;
-            return Ok((hash, Source::Pdf(id)));
+            return immutable_source(tx, id, hash, &mime).await;
         }
         let path = if let Some(path) = uri.strip_prefix("document://") {
             path
@@ -143,7 +156,7 @@ impl Permit {
         let source = Uuid::parse_str(path).map_err(|_| DENIED)?;
         let (source_owner,checksum,content):(Option<i32>,String,String)=sqlx::query_as(
             "SELECT owner_agent_id,encode(sha256(convert_to(content,'UTF8')),'hex'),content FROM public.documents
-             WHERE id=$1 AND deleted_at IS NULL AND content IS NOT NULL AND octet_length(content)<=8000000 FOR SHARE")
+             WHERE id=$1 AND deleted_at IS NULL AND content IS NOT NULL FOR SHARE")
             .bind(source).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         // The analysis owner is checked and locked once for this transaction.
         if let Some(target) = source_owner.filter(|&target| target != owner) {
@@ -213,7 +226,7 @@ impl Permit {
         }
         self.require_scope(tx, owner).await?;
         #[cfg(target_os = "linux")]
-        if owner == self.agent && revision.is_null() {
+        if owner == self.agent {
             if crate::app::file_share::managed::source_id(&uri).is_some() {
                 if let Some((parent, _)) = crate::app::file_share::attachment_ids(&uri) {
                     self.require_source_owner(tx, parent).await?;
@@ -222,7 +235,7 @@ impl Permit {
                     .await.map(drop);
             }
             if uri.starts_with("chat://") {
-                crate::app::messenger::native_resources::published_pdf(tx, owner, self.requester, &uri)
+                crate::app::messenger::native_resources::published_attachment(tx, owner, self.requester, &uri)
                     .await?.ok_or(DENIED)?;
                 return Ok(());
             }
@@ -285,7 +298,6 @@ impl Permit {
                AND (NOT coalesce(r.checkpoint ? 'evidence_digest',false)
                     OR (NOT coalesce(r.output ? 'answer',false)
                         AND (r.status<>'success' OR jsonb_typeof(r.output->'answer_digest')='string')))
-               AND coalesce(octet_length(r.output::text),0)+coalesce(octet_length(r.error::text),0)<=1000000
              FOR SHARE OF r,a").bind(id).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         let revision = revision.unwrap_or(Value::Null);
         let (checksum, _) = self.source(tx, owner, work, &uri, revision.clone()).await?;

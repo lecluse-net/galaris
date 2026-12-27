@@ -3,11 +3,7 @@
 use super::{ApiError, invalid};
 use crate::core::outbound_https;
 use reqwest::{Method, Response, header};
-use std::time::Duration;
 use url::Url;
-
-const TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_REDIRECTS: usize = 5;
 
 fn bad_url() -> ApiError {
     invalid("Document resources require a public HTTPS URL")
@@ -33,7 +29,7 @@ fn validate(url: &Url) -> Result<(), ApiError> {
 }
 
 pub(in crate::app::document) fn link_url(raw: &str) -> Result<Url, ApiError> {
-    if raw.chars().count() > 2048 || raw.contains('\\') || raw.chars().any(char::is_control) {
+    if raw.contains('\\') || raw.chars().any(char::is_control) {
         return Err(bad_url());
     }
     let raw = raw.trim();
@@ -49,8 +45,7 @@ pub(in crate::app::document) fn link_url(raw: &str) -> Result<Url, ApiError> {
 
 pub(in crate::app::document) async fn fetch_web(
     url: &Url,
-    limit: usize,
-    truncate: bool,
+    limit: Option<u64>,
 ) -> Result<(Url, String, Vec<u8>), ApiError> {
     let request = async |url: Url| {
         outbound_https::send(
@@ -58,8 +53,6 @@ pub(in crate::app::document) async fn fetch_web(
             url,
             header::HeaderMap::new(),
             None,
-            Duration::from_secs(10),
-            TIMEOUT,
         )
         .await
         .map_err(|error| match error {
@@ -67,18 +60,16 @@ pub(in crate::app::document) async fn fetch_web(
             _ => unavailable(),
         })
     };
-    tokio::time::timeout(TIMEOUT, read(url.clone(), limit, truncate, request))
-        .await
-        .map_err(|_| unavailable())?
+    read(url.clone(), limit, request).await
 }
 
 async fn read(
     mut url: Url,
-    limit: usize,
-    truncate: bool,
+    limit: Option<u64>,
     mut request: impl AsyncFnMut(Url) -> Result<Response, ApiError>,
 ) -> Result<(Url, String, Vec<u8>), ApiError> {
-    for _ in 0..=MAX_REDIRECTS {
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert(url.clone()) {
         validate(&url)?;
         let mut response = request(url.clone()).await?;
         if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
@@ -94,11 +85,10 @@ async fn read(
         if !response.status().is_success() {
             return Err(unavailable());
         }
-        let oversized = || invalid("HTTPS resource exceeds the requested preview size.");
-        if !truncate
-            && response
-                .content_length()
-                .is_some_and(|size| size > limit as u64)
+        let oversized = || invalid("HTTPS resource exceeds the configured file size.");
+        if limit
+            .zip(response.content_length())
+            .is_some_and(|(limit, size)| size > limit)
         {
             return Err(oversized());
         }
@@ -114,14 +104,11 @@ async fn read(
             .to_ascii_lowercase();
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-            let remaining = limit - body.len();
-            if chunk.len() > remaining {
-                if !truncate {
-                    return Err(oversized());
-                }
-                body.extend_from_slice(&chunk[..remaining]);
-                break;
+            if limit.is_some_and(|n| (body.len() as u64).saturating_add(chunk.len() as u64) > n) {
+                return Err(oversized());
             }
+            body.try_reserve(chunk.len())
+                .map_err(|_| ApiError::internal())?;
             body.extend_from_slice(&chunk);
         }
         return Ok((url, media_type, body));
@@ -137,7 +124,7 @@ mod tests {
     async fn document_web_reads_recheck_redirects_and_enforce_body_limits() {
         let url = link_url("https://images.example.invalid/gallery").unwrap();
         let mut calls = 0;
-        let redirected = read(url.clone(), 128, false, async |_: Url| {
+        let redirected = read(url.clone(), None, async |_: Url| {
             calls += 1;
             Ok(Http::builder()
                 .status(302)
@@ -160,10 +147,23 @@ mod tests {
                 .unwrap()
                 .into())
         }
-        assert!(read(url.clone(), 3, false, response).await.is_err());
-        let (target, mime, body) = read(url, 3, true, response).await.unwrap();
+        assert!(read(url.clone(), Some(3), response).await.is_err());
+        let (target, mime, body) = read(url.clone(), None, response).await.unwrap();
         assert_eq!(target.path(), "/image");
         assert_eq!(mime, "image/png");
-        assert_eq!(body, vec![1, 2, 3]);
+        assert_eq!(body, vec![1, 2, 3, 4]);
+        let mut hops = 0;
+        let result = read(url, None, async |_: Url| {
+            hops += 1;
+            Ok(Http::builder()
+                .status(302)
+                .header("Location", format!("/step/{}", hops.min(8)))
+                .body(Vec::<u8>::new())
+                .unwrap()
+                .into())
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(hops, 9);
     }
 }

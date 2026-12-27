@@ -24,7 +24,6 @@ use store::{Proposal, Protocol, find};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 type Response = Result<Json<Value>, ApiError>;
-const LIMIT: usize = 1024 * 1024;
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/services/runtime-authorizations", post(request))
@@ -126,10 +125,9 @@ impl Action {
         [&self.name, &self.callback_key, &self.session]
             .iter()
             .all(|v| {
-                !v.trim().is_empty() && !v.chars().any(char::is_control) && v.chars().count() <= 300
+                !v.trim().is_empty() && !v.chars().any(char::is_control)
             })
-            && self.name.len() <= 255
-            && json!(self.arguments).to_string().len() <= LIMIT
+            && self.name.chars().count() <= 2000
     }
     fn fingerprints(
         &self,
@@ -295,8 +293,7 @@ pub(super) async fn review(
     let fields = input
         .arguments
         .keys()
-        .filter(|s| s.len() <= 50 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-        .take(16)
+        .filter(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
         .cloned()
         .collect::<Vec<_>>()
         .join(", ");

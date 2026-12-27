@@ -1,4 +1,4 @@
-//! Bounded speech segments. Longer sources require an explicit prefix.
+//! Stream decoded samples into provider-sized segments until EOF or the requested prefix.
 use super::*;
 use axum::body::Bytes;
 use crate::app::file_share::{lock_operation_memos, read_operation_memo, store_conversion_memo};
@@ -20,16 +20,12 @@ impl Speech {
             n => Some(
                 n.as_f64()
                     .map(|m| m * 60.)
-                    .filter(|n| *n > 0. && *n <= 2. * LIMIT)
+                    .filter(|n| n.is_finite() && *n > 0.)
                     .ok_or(INVALID)?,
             ),
         };
-        let lang = args["language"].as_str().unwrap_or_default();
-        if args["destination"] != "file://"
-            || lang.len() > 32
-            || !lang
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        if !matches!(&args["destination"], Value::Null)
+            && !matches!(args["destination"].as_str(), Some("" | "file://"))
         {
             return Err(INVALID);
         }
@@ -48,49 +44,64 @@ impl Speech {
         &mut self,
         bytes: Vec<u8>,
     ) -> Result<std::collections::VecDeque<Segment>> {
-        let prefix = self.limit.unwrap_or(2. * LIMIT + 1.);
-        let pcm = pcm(bytes.into(), prefix, 2. * LIMIT).await?;
-        self.duration = pcm.len() as f64 / 2. / RATE;
-        encode_parts(pcm).await
+        let segments = decode_segments(bytes.into(), self.limit).await?;
+        self.duration = segments.back().ok_or(INVALID)?.end;
+        Ok(segments)
     }
 }
 
-async fn pcm(bytes: Bytes, prefix: f64, limit: f64) -> Result<Vec<u8>> {
-    let seconds = prefix.to_string();
-    let pcm = codec::decode(
-        bytes,
-        false,
-        &[
-            "-nostdin",
-            "-xerror",
-            "-threads",
-            "1",
-            "-i",
-            "fd:",
-            "-map",
-            "0:a:0",
-            "-vn",
-            "-sn",
-            "-dn",
-            "-map_metadata",
-            "-1",
-            "-t",
-            &seconds,
-            "-ac",
-            "1",
-            "-ar",
-            "32000",
-            "-f",
-            "s16le",
-            "pipe:1",
-        ],
-        (limit * RATE * 2.) as usize,
-    )
-    .await?;
-    if pcm.len() % 2 != 0 {
+async fn decode_segments(
+    input: Bytes,
+    prefix: Option<f64>,
+) -> Result<std::collections::VecDeque<Segment>> {
+    use tokio::io::AsyncReadExt;
+
+    let mut args = vec![
+        "-nostdin",
+        "-threads",
+        "1",
+        "-i",
+        "fd:",
+        "-map",
+        "0:a:0",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-map_metadata",
+        "-1",
+    ];
+    let seconds = prefix.map(|value| value.to_string());
+    if let Some(value) = seconds.as_deref() {
+        args.extend(["-t", value]);
+    }
+    args.extend(["-ac", "1", "-ar", "32000", "-f", "s16le", "pipe:1"]);
+    let mut child = codec::start(input, false, &args).await?;
+    let mut output = child.stdout.take().ok_or(STORAGE)?;
+    let mut segments = std::collections::VecDeque::new();
+    let chunk = (LIMIT * RATE * 2.) as u64;
+    let mut start = 0.;
+    loop {
+        let mut data = Vec::new();
+        (&mut output)
+            .take(chunk)
+            .read_to_end(&mut data)
+            .await
+            .map_err(|_| INVALID)?;
+        if data.is_empty() {
+            break;
+        }
+        if data.len() % 2 != 0 {
+            return Err(INVALID);
+        }
+        let end = start + data.len() as f64 / (2. * RATE);
+        let bytes = encode(data.into()).await?;
+        segments.push_back(Segment { start, end, bytes });
+        start = end;
+    }
+    if !child.wait().await.map_err(|_| STORAGE)?.success() {
         return Err(INVALID);
     }
-    Ok(pcm)
+    Ok(segments)
 }
 
 async fn encode(pcm: Bytes) -> Result<Vec<u8>> {
@@ -120,7 +131,6 @@ async fn encode(pcm: Bytes) -> Result<Vec<u8>> {
             "mp3",
             "pipe:1",
         ],
-        8_000_000,
     )
     .await
 }
@@ -132,22 +142,7 @@ pub(super) struct Segment {
 }
 
 pub(super) async fn segments(input: Bytes) -> Result<std::collections::VecDeque<Segment>> {
-    let pcm = pcm(input, 1201., 1200.).await?;
-    encode_parts(pcm).await
-}
-
-async fn encode_parts(pcm: Vec<u8>) -> Result<std::collections::VecDeque<Segment>> {
-    let mut segments = std::collections::VecDeque::new();
-    let mut pcm = Bytes::from(pcm);
-    let chunk = (LIMIT * RATE * 2.) as usize;
-    while !pcm.is_empty() {
-        let part = pcm.split_to(chunk.min(pcm.len()));
-        let start = segments.len() as f64 * LIMIT;
-        let end = start + part.len() as f64 / 2. / RATE;
-        let bytes = encode(part).await?;
-        segments.push_back(Segment { start, end, bytes });
-    }
-    Ok(segments)
+    decode_segments(input, None).await
 }
 
 impl Plan {
@@ -277,5 +272,35 @@ impl Plan {
             uri
         };
         Ok(uri)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn whole_recording_and_requested_prefix_cross_former_two_segment_limit() {
+        // Mono PCM at 8 kHz, unsigned 8-bit. No external fixtures.
+        let samples = 1_201 * 8_000u32;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + samples).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend_from_slice(&8_000u32.to_le_bytes());
+        wav.extend_from_slice(&8_000u32.to_le_bytes());
+        wav.extend_from_slice(b"\x01\0\x08\0data");
+        wav.extend_from_slice(&samples.to_le_bytes());
+        wav.resize(44 + samples as usize, 128);
+        let mut speech = Speech::new(&json!({"file":"audio"}), false).unwrap();
+        let all = speech.decode(wav.clone()).await.unwrap();
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().all(|part| !part.bytes.is_empty()));
+        assert_eq!((all[2].start, all[2].end), (1_200., 1_201.));
+        assert!(Speech::new(&json!({"minutes":21}), false).is_ok());
+        let mut short = Speech::new(&json!({"minutes":0.5}), false).unwrap();
+        let part = short.decode(wav).await.unwrap();
+        assert_eq!(part.len(), 1);
+        assert_eq!(part[0].end, 30.);
+        assert!(Speech::new(&json!({"minutes":0}), false).is_err());
     }
 }

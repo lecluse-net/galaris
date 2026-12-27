@@ -23,7 +23,7 @@ use super::{
     native_plan::{
         MAX_PUBLISHED_LEAVES, PlanningEvidence, RECEIPT_VERSION, Receipt,
         advance::SynthesisStage,
-        frozen_plan_limits, plan_schema,
+        frozen_plan_limits, known_plan_schema,
         progress::{matches_current, revision},
         reserve::valid_dispatch_source_in,
     },
@@ -37,11 +37,11 @@ use crate::app::harness::{
 };
 
 pub(crate) mod tool_effects;
+pub(crate) mod process_operation;
 
+#[cfg(test)]
 const DISPATCH_REQUEST_LIMIT: u32 = 3;
-pub(super) const PLANNING_REQUEST_LIMIT: u32 = 4;
 pub(super) const PLANNING_OUTPUT_RETRIES: u32 = 2;
-const SYNTHESIS_REQUEST_LIMIT: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -136,7 +136,6 @@ impl WorkAuthority {
 
 #[derive(Clone, Debug)]
 pub(crate) struct LeafTools {
-    pub(crate) root: Uuid,
     pub(crate) tracked: bool,
     pub(crate) tools: std::collections::BTreeMap<String, Value>,
 }
@@ -169,7 +168,7 @@ impl WorkClaim {
                 WorkStep::Synthesis => {
                     request.purpose == "agent.synthesis"
                         && self.driver == WorkDriver::Internal
-                        && self.request_limit == Some(SYNTHESIS_REQUEST_LIMIT)
+                        && self.request_limit.is_some_and(|n| n > 0)
                         && request.parameters.temperature == Some(0.2)
                         && request.parameters.max_output_tokens.is_none()
                         && request.history.is_empty()
@@ -193,7 +192,7 @@ impl WorkClaim {
                     request.purpose == "agent.planning_recovery"
                         && self.driver == WorkDriver::Internal
                         && self.executor_profile_effort.as_deref() == Some("high")
-                        && self.request_limit == Some(2)
+                        && self.request_limit.is_some_and(|n| n > 0)
                         && request.parameters.temperature == Some(0.0)
                         && matches!(&request.output,Output::ToolJson{name,schema} if name=="final_result"
                             && schema == super::native_plan::workflow::recovery::schema())
@@ -202,10 +201,10 @@ impl WorkClaim {
                     request.purpose == "agent.planning"
                         && self.driver == WorkDriver::Internal
                         && self.executor_profile_effort.as_deref() == Some("high")
-                        && self.request_limit == Some(PLANNING_REQUEST_LIMIT)
+                        && self.request_limit.is_some_and(|n| n > 0)
                         && request.parameters.temperature == Some(0.0)
                         && matches!(&request.output, Output::ToolJson { name, schema }
-                            if name == "final_result" && schema == plan_schema())
+                            if name == "final_result" && known_plan_schema(schema))
                 }
             }
     }
@@ -740,7 +739,7 @@ pub(super) async fn authorize_step_in(
                AND work.parent_id IS NULL AND work.source_work_id IS NULL AND work.goal_id IS NULL
                AND work.plan IS NULL AND NOT work.ai AND NOT work.auto_approve AND work.execution_result IS NULL
                AND work.requester_user_id IS NOT NULL AND work.requester_agent_id IS NULL
-               AND work.message_platform IS NULL AND work.data#>'{execution_scope,grants}'='[]'::jsonb
+               AND work.message_platform IS NULL AND jsonb_typeof(work.data#>'{execution_scope,grants}')='array'
                AND attempt.attempt_number=work.attempt_count AND work.data->>'organization'='direct'
                AND work.dispatch_result @> '{"success":true,"driver_code":"internal","decision":{"route":"EXEC","organization":"direct"}}'::jsonb
                AND work.dispatch_result#>'{decision,effort}'=to_jsonb(work.effort)
@@ -759,7 +758,7 @@ pub(super) async fn authorize_step_in(
                     OR ((earlier.status='ERROR' OR (earlier.status='CANCELLED' AND earlier.data ? 'native_pause_by'))
                          AND NOT (earlier.data ?| ARRAY['agent_checkpoint','native_children','native_chat_work_link'])
                          AND work.requester_user_id=agent.user_id AND work.project_task_id IS NULL
-                         AND work.topic_id IS NULL AND work.contact_memory_item_id IS NULL
+                         AND work.contact_memory_item_id IS NULL
                          AND attempt.data->'native_restore_from'=to_jsonb(earlier.id)
                          AND attempt.data#>'{native_text,claim,run_id}'=earlier.data#>'{native_text,claim,run_id}'
                          AND ((attempt.data#>'{native_tools,effects}'=earlier.data#>'{native_tools,effects}'
@@ -771,7 +770,7 @@ pub(super) async fn authorize_step_in(
                     OR (earlier.status='WAITING_CHILDREN' AND earlier.attempt_number=2
                          AND NOT earlier.data ? 'native_mutations'
                          AND earlier.data ? 'native_tools' AND work.requester_user_id=agent.user_id
-                         AND work.project_task_id IS NULL AND ((work.topic_id IS NULL AND work.contact_memory_item_id IS NULL) OR attempt.data ? 'native_chat_work_link')
+                         AND work.project_task_id IS NULL AND ((work.contact_memory_item_id IS NULL) OR attempt.data ? 'native_chat_work_link')
                          AND earlier.data->'native_children'=attempt.data->'native_synthesis_children')))))
            AND (($4 = 'execute' AND work.status = 'EXEC')
                 OR ($4 = 'dispatch' AND work.status = 'CREATE' AND attempt.phase = 'CREATE'
@@ -783,14 +782,14 @@ pub(super) async fn authorize_step_in(
                     AND work.requester_user_id IS NOT NULL AND work.requester_agent_id IS NULL
                     AND work.parent_id IS NULL AND (work.source_work_id IS NULL OR
                          (attempt.data ? 'native_chat_work_link' AND work.data->'_replacement'->>'state'='confirmed')) AND work.goal_id IS NULL
-                    AND ((work.topic_id IS NULL AND work.contact_memory_item_id IS NULL) OR attempt.data ? 'native_chat_work_link')
+                    AND ((work.contact_memory_item_id IS NULL) OR attempt.data ? 'native_chat_work_link')
                     AND ((work.ai AND work.message_platform='openai' AND work.data ? 'native_openai')
                          OR (NOT work.ai AND work.messages IS NULL AND
                          ((work.messenger_connection_id IS NULL AND work.messenger_message_id IS NULL
                           AND work.message_platform IS NULL AND work.message_group_id IS NULL)
                          OR EXISTS (SELECT FROM public.conversation_work_links link WHERE link.work_id=work.id))))
                     AND work.data->'execution_scope'=attempt.data#>'{agent_run,execution_scope}'
-                    AND work.data#>'{execution_scope,grants}'='[]'::jsonb
+                    AND jsonb_typeof(work.data#>'{execution_scope,grants}')='array'
                     AND attempt.attempt_number=work.attempt_count
                     AND NOT EXISTS (SELECT FROM public.work_attempts newer WHERE newer.work_id=work.id
                                     AND newer.attempt_number>attempt.attempt_number))
@@ -800,7 +799,7 @@ pub(super) async fn authorize_step_in(
                          (attempt.data ? 'native_chat_work_link' AND work.data->'_replacement'->>'state'='confirmed'))
                     AND work.requester_user_id IS NOT NULL AND work.execution_result IS NULL
                     AND work.data->'execution_scope'=attempt.data#>'{agent_run,execution_scope}'
-                    AND work.data#>'{execution_scope,grants}'='[]'::jsonb
+                    AND jsonb_typeof(work.data#>'{execution_scope,grants}')='array'
                     AND work.data->'blocked_recovery'=attempt.data->'native_plan_recovery'
                     AND work.plan->'cursor'=attempt.data#>'{native_plan_recovery,cursor}'
                     AND attempt.data#>'{native_plan_recovery,inference_id}'=attempt.data#>'{agent_run,recovery_inference_id}'
@@ -819,7 +818,7 @@ pub(super) async fn authorize_step_in(
                          (attempt.data ? 'native_chat_work_link' AND work.data->'_replacement'->>'state'='confirmed'))
                     AND work.requester_user_id IS NOT NULL AND work.execution_result IS NULL
                     AND work.data->'execution_scope'=attempt.data#>'{agent_run,execution_scope}'
-                    AND work.data#>'{execution_scope,grants}'='[]'::jsonb
+                    AND jsonb_typeof(work.data#>'{execution_scope,grants}')='array'
                     AND attempt.data#>'{native_plan_synthesis,execution_scope}'=work.data->'execution_scope'
                     AND attempt.data#>'{native_plan_synthesis,parent_revision}'=to_jsonb(work.revision-1)
                     AND attempt.data#>'{native_plan_synthesis,attempt_id}'=to_jsonb(attempt.id)
@@ -981,7 +980,7 @@ pub(super) async fn authorize_step_in(
     } else {
         None
     };
-    let leaf = if let Some((root, proof)) = &parent {
+    let leaf = if let Some((root, _)) = &parent {
         let expected = active
             .identity
             .get("plan_tools")
@@ -991,7 +990,6 @@ pub(super) async fn authorize_step_in(
             return Err(InferenceError::Forbidden);
         }
         Some(LeafTools {
-            root: proof.evidence.work_id,
             tracked: root.tracked_leaf,
             tools: super::native_plan::reads::select(root.catalogue.as_ref(), &expected)?,
         })
@@ -1078,7 +1076,7 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
               AND a.data->'native_chat_work_link'=to_jsonb(l.id) AND a.data ? 'native_chat_work_role_id'
               AND t.data->>'conversation_action_key'=l.action_key
               AND t.data->'conversation_round_id'=to_jsonb(r.id) AND t.data->'message_id'=to_jsonb(m.id)
-              AND t.data->>'origin'='conversation' AND t.data#>'{execution_scope,grants}'='[]'::jsonb
+              AND t.data->>'origin'='conversation' AND jsonb_typeof(t.data#>'{execution_scope,grants}')='array'
               AND t.data#>'{execution_scope,source_work_id}'=to_jsonb(t.id)
               AND t.data#>'{execution_scope,delivery_owner_work_id}'=to_jsonb(t.id)
               AND t.parent_id IS NULL AND t.requester_agent_id IS NULL
@@ -1119,7 +1117,7 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
               AND room.kind='direct' AND room.conversation_type='text'
               AND r.requester_user_id=t.requester_user_id AND r.driver_code='internal'
               AND m.requester_user_id=t.requester_user_id AND m.platform='internal' AND m.direction='inbound'
-              AND m.status='admitted' AND m.deleted_at IS NULL AND m.reply_to IS NULL AND m.attachments='[]'::jsonb
+              AND m.status='admitted' AND m.deleted_at IS NULL
               AND sender.galaris_user_id=t.requester_user_id AND sender.service_id=c.service_id
               AND sender.id=m.messenger_user_id AND sender.external_id=m.user_id AND NOT sender.is_ai
               AND inference.status='completed' AND receipt.status='completed' AND receipt.completed_at IS NOT NULL
@@ -1155,7 +1153,7 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
                 AND t.data#>>'{native_chat_submission,route}' IS NOT DISTINCT FROM t.forced_route
                 AND t.forced_effort IS NOT DISTINCT FROM (CASE WHEN t.forced_route='PLAN' THEN 'high' END)
               ))
-              AND ((r.status='RUNNING' AND r.lease_owner=$4 AND NOT r.effect_started
+              AND ((r.status IN ('PREPARING','RUNNING') AND r.lease_owner=$4 AND NOT r.effect_started
                     AND r.lease_token=prepared.lease_token AND receipt.completed_at<r.lease_expires_at
                     AND r.control_action IS NULL AND prepared.status='CLAIMED' AND i.consumed_at IS NULL)
                    OR (r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND r.effect_started
@@ -1322,7 +1320,7 @@ async fn valid_forced_dispatch_in(
                    AND dispatch.data#>'{native_legacy_dispatch,user}'=to_jsonb(t.requester_user_id)
                    AND dispatch.data#>'{native_legacy_dispatch,agent}'=to_jsonb(t.agent_id)
                    AND dispatch.data#>'{native_legacy_dispatch,scope}'=t.data->'execution_scope'
-                   AND t.data#>'{execution_scope,grants}'='[]'::jsonb
+                   AND jsonb_typeof(t.data#>'{execution_scope,grants}')='array'
                    AND EXISTS (SELECT FROM public.work_attempts prior WHERE prior.work_id=t.id
                        AND prior.attempt_number=dispatch.attempt_number-1 AND prior.worker_id<>$3
                        AND prior.status IN ('SUCCESS','RETRY') AND prior.finished_at IS NOT NULL
@@ -1337,8 +1335,12 @@ async fn valid_forced_dispatch_in(
                               AND p.data->'native_children'=a.data->'native_synthesis_children'
                               AND p.data->>'native_parent_objective'=t.objective
                               AND p.data#>'{agent_run,request_run_id}'=a.data#>'{agent_run,request_run_id}')
-                            OR (p.status='SUCCESS' AND p.data ? 'native_input' AND t.data->'native_process_activity'='true' AND p.data->'native_input'=t.data#>'{input_request,key}'
-                              AND t.data#>>'{input_request,status}'='delivered' AND t.data#>'{input_request,consumed}'='true'
+                            OR (p.status='SUCCESS' AND p.data ? 'native_input' AND t.data->'native_process_activity'='true' AND (
+                              (p.data->'native_input'=t.data#>'{input_request,key}'
+                               AND t.data#>>'{input_request,status}'='delivered' AND t.data#>'{input_request,consumed}'='true')
+                              OR (p.data->'native_input'=t.data#>'{input_request,previous}'
+                               AND t.data#>>'{input_request,status}'='pending'
+                               AND t.data#>'{input_request,request_run_id}'=a.data#>'{agent_run,request_run_id}'))
                               AND p.data#>'{agent_run,request_run_id}'=a.data#>'{agent_run,request_run_id}')
                             OR (p.status='WAITING_APPROVAL' AND p.data ? 'native_wait' AND a.data ? 'native_approval_of'
                               AND p.data#>'{agent_run,request_run_id}'=a.data#>'{agent_run,request_run_id}')) AND p.finished_at IS NOT NULL AND p.phase='DISPATCH'
@@ -1354,7 +1356,8 @@ async fn valid_forced_dispatch_in(
                             -- driver. Its new tool receipt is written before the
                             -- next authority check. Never inherit an old effect.
                             OR (p.status='SUCCESS' AND t.data->'native_process_activity'='true'
-                              AND p.data->'native_input'=t.data#>'{input_request,key}'
+                              AND p.data->'native_input'=CASE WHEN t.data#>>'{input_request,status}'='pending'
+                                    THEN t.data#>'{input_request,previous}' ELSE t.data#>'{input_request,key}' END
                               AND p.data#>>'{native_tools,effects,-1,tool_name}'='process_activity_question'
                               AND p.data#>'{native_tools,effects,-1,rejected}'='false'
                               AND NOT (a.data ?| ARRAY['native_restore_from','native_synthesis_children'])
@@ -1386,19 +1389,20 @@ async fn valid_forced_dispatch_in(
                     AND t.forced_effort IN ('standard','high')
                     AND t.effort=t.forced_effort AND NOT (dispatch.data ? 'native_text_only')
                     AND NOT (a.data ? 'native_text_only' OR (a.data->'agent_run') ? 'native_text_only'))
-                 OR ($4 IN ('internal','claude_embedded') AND (t.forced_route IS NULL OR t.forced_route='EXEC') AND t.forced_effort IS NULL
-                    AND t.effort='standard'
-                    AND t.data#>'{execution_scope,grants}'='[]'::jsonb
+                 OR ($4 IN ('internal','claude_embedded') AND (t.forced_route IS NULL OR t.forced_route='EXEC')
+                    AND t.effort=coalesce(t.forced_effort,'standard')
+                    AND jsonb_typeof(t.data#>'{execution_scope,grants}')='array'
                     AND dispatch.data->'native_text_only'='true'::jsonb
                     AND a.data->'native_text_only'='true'::jsonb
                     AND a.data#>'{agent_run,native_text_only}'='true'::jsonb
                     AND t.dispatch_result->'policy_notes'='["Dispatcher model not configured"]'::jsonb))
               AND a.data#>'{agent_run,effort}'=to_jsonb(t.effort)
               AND NOT t.auto_approve AND t.parent_id IS NULL AND (t.source_work_id IS NULL
+                   OR (t.ai AND t.data->'native_process_activity'='true' AND NOT $5)
                  OR ($5 AND a.data ? 'native_chat_work_link' AND t.data->'_replacement'->>'state'='confirmed'))
-              AND t.goal_id IS NULL AND ((t.topic_id IS NULL AND t.contact_memory_item_id IS NULL) OR $5)
+              AND t.goal_id IS NULL AND ((t.contact_memory_item_id IS NULL) OR $5)
               AND t.requester_user_id IS NOT NULL
-              AND ((t.ai AND t.data->'native_process_activity'='true' AND t.requester_agent_id=t.agent_id
+              AND ((t.ai AND t.data->'native_process_activity'='true' AND t.requester_agent_id IS NOT NULL
                     AND t.message_platform IS NULL AND t.messenger_message_id IS NULL AND t.messenger_connection_id IS NULL AND NOT $5)
                  OR (t.requester_agent_id IS NULL AND ((t.ai AND t.message_platform='openai' AND t.data ? 'native_openai' AND NOT $5)
                    OR (NOT t.ai AND ($5 OR (t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
@@ -1414,11 +1418,12 @@ async fn valid_forced_dispatch_in(
                    -- from the embedded SDK to Rig. Its run and budget stay fixed.
                    OR ($4='internal' AND t.dispatch_result->>'driver_code'='claude_embedded'
                        AND t.ai AND t.data->'native_process_activity'='true' AND NOT $5
-                       AND a.attempt_number=3 AND NOT (a.data ? 'native_synthesis_children')
+                       AND NOT (a.data ? 'native_synthesis_children')
                        AND EXISTS (SELECT FROM public.work_attempts p
-                          WHERE p.work_id=t.id AND p.attempt_number=2 AND p.status='SUCCESS'
+                          WHERE p.work_id=t.id AND p.attempt_number=a.attempt_number-1 AND p.status='SUCCESS'
                             AND a.data->'native_retry_of'=to_jsonb(p.id)
-                            AND p.data->'native_input'=t.data#>'{input_request,key}'
+                            AND p.data->'native_input'=CASE WHEN t.data#>>'{input_request,status}'='pending'
+                                    THEN t.data#>'{input_request,previous}' ELSE t.data#>'{input_request,key}' END
                             AND p.data#>>'{native_tools,effects,-1,tool_name}'='process_activity_question'
                             AND p.data#>'{native_tools,effects,-1,rejected}'='false'
                             AND p.data#>>'{native_text,claim,driver}'='claude_embedded'
@@ -1540,8 +1545,8 @@ fn step_matches_identity(claim: &WorkClaim, identity: &Value, step: WorkStep) ->
                 && identity["work_step"] == "synthesis"
                 && identity["work_id"] == serde_json::json!(claim.work_id)
                 && identity["attempt_id"] == serde_json::json!(claim.attempt_id)
-                && identity["request_limit"].as_u64() == Some(u64::from(SYNTHESIS_REQUEST_LIMIT))
-                && claim.request_limit == Some(SYNTHESIS_REQUEST_LIMIT)
+                && claim.request_limit.is_some_and(|n| n > 0)
+                && identity["request_limit"] == json!(claim.request_limit)
                 && claim.executor_profile_effort.as_deref() == Some("high")
         }
         WorkStep::Dispatch => {
@@ -1549,12 +1554,13 @@ fn step_matches_identity(claim: &WorkClaim, identity: &Value, step: WorkStep) ->
                 && identity["work_step"].as_str() == Some("dispatch")
                 && identity["work_id"] == serde_json::json!(claim.work_id)
                 && identity["attempt_id"] == serde_json::json!(claim.attempt_id)
-                && identity["request_limit"].as_u64() == Some(u64::from(DISPATCH_REQUEST_LIMIT))
-                && claim.request_limit == Some(DISPATCH_REQUEST_LIMIT)
+                && claim.request_limit.is_some_and(|n| n > 0)
+                && identity["request_limit"] == json!(claim.request_limit)
         }
         WorkStep::PlanningRecovery => {
             claim.driver == WorkDriver::Internal
-                && claim.request_limit == Some(2)
+                && claim.request_limit.is_some_and(|n| n > 0)
+                && identity["request_limit"] == json!(claim.request_limit)
                 && claim.executor_profile_effort.as_deref() == Some("high")
                 && identity["work_step"] == "planning_recovery"
                 && identity["effort"] == "high"
@@ -1570,8 +1576,8 @@ fn step_matches_identity(claim: &WorkClaim, identity: &Value, step: WorkStep) ->
                 && identity["work_step"] == "planning"
                 && identity["work_id"] == serde_json::json!(claim.work_id)
                 && identity["attempt_id"] == serde_json::json!(claim.attempt_id)
-                && identity["request_limit"].as_u64() == Some(u64::from(PLANNING_REQUEST_LIMIT))
-                && claim.request_limit == Some(PLANNING_REQUEST_LIMIT)
+                && claim.request_limit.is_some_and(|n| n > 0)
+                && identity["request_limit"] == json!(claim.request_limit)
         }
     }
 }

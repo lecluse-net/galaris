@@ -1,7 +1,7 @@
 //! Goal's cycle identity is the only replay key. Stage in the scheduler transaction.
-use super::{Definition, Error, Plan, enqueue, event, visible_definition};
+use super::{Definition, Error, enqueue, event, visible_definition};
 use crate::app::process::{external_admission, realtime};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -23,7 +23,8 @@ pub(crate) async fn admit_goal(
     let engine = row.engine.clone();
     if let Some((id,bound)) = sqlx::query_as::<_,(Uuid,bool)>(
         "SELECT id,coalesce(deleted_at IS NULL AND engine_code=$4
-           AND launch_snapshot->'goal_cycle'='true'::jsonb AND requester_user_id IS NOT DISTINCT FROM $5,false)
+           AND launch_snapshot->'goal_cycle'='true'::jsonb AND (CASE WHEN launch_snapshot ? 'goal_requester'
+          THEN (launch_snapshot->>'goal_requester')::integer ELSE requester_user_id END) IS NOT DISTINCT FROM $5,false)
          FROM public.process_runs WHERE launcher_agent_id=$1 AND process_id=$2 AND idempotency_key=$3",
     ).bind(agent).bind(definition).bind(&key).bind(&engine).bind(requester)
         .fetch_optional(&mut *db).await? {
@@ -32,14 +33,14 @@ pub(crate) async fn admit_goal(
     let id = match engine.as_str() {
         "galaris" => {
             let xml = row.xml.as_deref().ok_or(Error::Unsupported)?;
-            let (plan, graph) = Plan::compile(xml).ok_or(Error::Unsupported)?;
-            if !plan.is_scheduled() || plan.has_agent_tasks() {
-                return Err(Error::Unsupported);
-            }
+            let graph =
+                crate::app::process::signal_starts::projection::select(xml, None, &Value::Null)?
+                    .graph()
+                    .ok_or(Error::Unsupported)?;
+            let mut origin = json!({"scheduled_definition_id":definition,"goal_cycle":true,
+                "calendar_dispatch_runtime":"rust","goal_requester":requester});
+            let plan = super::scheduled_plan(db, agent, requester, &graph, &mut origin).await?;
             let input = plan.input(&Map::new()).map_err(|_| Error::Unavailable)?;
-            // Share the native scheduler, not a calendar trigger or an interactive launch.
-            let origin = json!({"scheduled_definition_id":definition,"goal_cycle":true,
-                "calendar_dispatch_runtime":"rust"});
             let id = enqueue(
                 db,
                 agent,
@@ -63,19 +64,31 @@ pub(crate) async fn admit_goal(
             }
             id
         }
-        "n8n" => external(db, agent, definition, row, &key, requester).await?,
+        "n8n" => {
+            external(
+                db,
+                agent,
+                definition,
+                row,
+                &key,
+                requester,
+                json!({"goal_cycle":true,"goal_dispatch_runtime":"rust"}),
+            )
+            .await?
+        }
         _ => return Err(Error::Unsupported),
     };
     Ok((id, engine))
 }
 
-async fn external(
+pub(super) async fn external(
     db: &mut PgConnection,
     agent: i32,
     definition: i32,
     row: Definition,
     key: &str,
     requester: Option<i32>,
+    origin: Value,
 ) -> Result<Uuid, Error> {
     if !external_admission::eligible(db, agent, &row.workflow)
         .await?
@@ -84,10 +97,14 @@ async fn external(
         return Err(Error::Unavailable);
     }
     let id = Uuid::new_v4();
-    let snapshot = json!({"version":1,"workflow_id":row.workflow,"process_label":row.label,
-        "service_code":"n8n","input":{},"files":[],"goal_cycle":true,
-        "scheduled_definition_id":definition,"goal_dispatch_runtime":"rust",
+    let mut snapshot = json!({"version":1,"workflow_id":row.workflow,"process_label":row.label,
+        "service_code":"n8n","input":{},"files":[],
+        "scheduled_definition_id":definition,
         "external_dispatch_runtime":"rust","external_dispatch_role_id":null,"external_dispatch_work_id":null});
+    snapshot
+        .as_object_mut()
+        .ok_or(Error::Unavailable)?
+        .extend(origin.as_object().cloned().ok_or(Error::Unsupported)?);
     sqlx::query(
         "INSERT INTO public.process_runs (id,process_id,launcher_agent_id,requester_user_id,
          engine_code,correlation_id,callback_token,launch_snapshot,input,idempotency_key)

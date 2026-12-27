@@ -19,6 +19,7 @@ pub(in crate::app::document) fn routes() -> Router<AppState> {
         .route("/api/documents/{document_id}/app-permissions", get(permissions))
         .route("/api/documents/{document_id}/app-permissions/{app_key}/{alias}", put(set_permission))
         .route("/api/documents/{document_id}/apps/{app_id}/datasets/{alias}", post(dataset))
+        .layer(axum::extract::DefaultBodyLimit::disable())
 }
 
 struct Host {
@@ -79,7 +80,7 @@ impl Host {
             id,
             revision: row.revision,
             access: Access::manager(actor.user.id, all_agents, admin),
-            declarations: declarations(&fragment, &html, false).map_err(invalid)?,
+            declarations: declarations(&fragment, false).map_err(invalid)?,
         })
     }
 
@@ -281,20 +282,10 @@ async fn dataset(
         let value = request.value.as_deref().ok_or_else(|| invalid("Missing value"))?.get();
         let quota = source_limit(stored_value_in(&mut *tx, "MEMORY_RESOURCE_MAX_BYTES").await?);
         let content = encode(&data.content, request.operation, value, quota)?;
-        let changed = if data.content == content {
-            reserve_budget(&mut tx, actor.user.id, data.id, content.len() as i32).await.map(|_| false)
-        } else {
-            replace(&mut tx, &actor, &mut data, &content).await
-        };
-        match changed {
-            Ok(true) => notice(&mut tx, &data, false).await?,
-            Ok(false) => {}
-            Err(error) if error.status() == StatusCode::TOO_MANY_REQUESTS => {
-                let mut response = error.into_response();
-                response.headers_mut().insert("Retry-After", axum::http::HeaderValue::from_static("60"));
-                return Ok(response);
-            }
-            Err(error) => return Err(error),
+        if data.content == content {
+            record_write(&mut tx, actor.user.id, data.id, content.len() as i32).await?;
+        } else if replace(&mut tx, &actor, &mut data, &content).await? {
+            notice(&mut tx, &data, false).await?;
         }
     }
     let result = ResultData {

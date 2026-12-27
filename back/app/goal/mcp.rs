@@ -203,7 +203,7 @@ pub(crate) async fn snapshot(
         None
     };
     let (eligible, signature) = if let Some(row) = current {
-        if row.agent_id != agent || !row.managed_mode() {
+        if row.agent_id != agent {
             return Err(DENIED);
         }
         let tracking = crate::app::document::load_goal_tracking_for_judgement(
@@ -215,7 +215,7 @@ pub(crate) async fn snapshot(
         .await
         .map_err(storage)?
         .ok_or(DENIED)?;
-        if matches!(change, Change::Resume | Change::RunNow) {
+        if !row.is_weekly_retrospective && matches!(change, Change::Resume | Change::RunNow) {
             row.live_requester(tx)
                 .await
                 .map_err(storage)?
@@ -231,7 +231,7 @@ pub(crate) async fn snapshot(
         );
         (
             if change == Change::Delete {
-                delete::available(tx, id).await?
+                !row.is_weekly_retrospective && delete::available(tx, id).await?
             } else {
                 change != Change::Create && integer(&args["expected_revision"])? == row.revision
             },

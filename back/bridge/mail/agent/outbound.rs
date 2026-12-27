@@ -44,12 +44,12 @@ impl Delivery {
         configuration: [u8; 32],
         approver: &Value,
         operation: Read,
-        source: Option<&Origin>,
+        mut source: Option<&mut Origin>,
         scope: DeliveryScope,
         settings: &Value,
     ) -> Result<Self, InferenceError> {
-        let DeliveryScope { work, expected } = scope;
-        let (kind, mail) = match (operation, source) {
+        let DeliveryScope { work, expected, .. } = scope;
+        let (kind, mail) = match (operation, source.as_deref()) {
             (Read::Change(Change::Send), None) => ("send", Message::parse(filters, email)),
             (Read::Change(Change::Reply), Some(original)) => {
                 ("reply", original.compose(Change::Reply, filters, email))
@@ -71,6 +71,22 @@ impl Delivery {
         ))
         .await?;
         let attachment_work = work.filter(|_| !mail.attachments.is_empty());
+        let origin_reference = if let Some(original) = &mut source
+            && original.include_files
+        {
+            mail.attachments.append(&mut original.files);
+            let per_file = attachment_limit(settings, "max_attachment_mb", 10)?;
+            let mut remaining = attachment_limit(settings, "max_total_attachment_mb", 20)?;
+            for file in &mail.attachments {
+                if file.content.len() > per_file {
+                    return Err(DENY);
+                }
+                remaining = remaining.checked_sub(file.content.len()).ok_or(DENY)?;
+            }
+            Some(original.reference())
+        } else {
+            None
+        };
         let metadata = json!(
             mail.attachments
                 .iter()
@@ -112,6 +128,10 @@ impl Delivery {
             if let Some(work) = attachment_work {
                 encoded.extend_from_slice(work.as_bytes());
             }
+            if let Some(reference) = origin_reference {
+                encoded.extend_from_slice(b"forward-attachments:");
+                encoded.extend_from_slice(reference.as_bytes());
+            }
             Ok(hex::encode(
                 key.authenticate(b"galaris-smtp-submission/v1:", &encoded),
             ))
@@ -123,12 +143,8 @@ impl Delivery {
             None
         } else {
             let id = Uuid::new_v4();
-            let domain = mail.sender.rsplit_once('@').ok_or(DENY)?.1;
-            let message_id = format!("<galaris-{id}@{}>", &domain[..domain.len().min(200)]);
+            let message_id = mail.message_id(id);
             let mime = mail.build(&message_id);
-            if mime.len() > 66_000_000 {
-                return Err(DENY);
-            }
             let binding = sign(id, &message_id, &mime)?;
             let inserted = sqlx::query("INSERT INTO public.mail_outbound_deliveries(
                 id,agent_id,connection_id,agent_label,sender_address,delivery_kind,to_addresses,cc_addresses,bcc_addresses,
@@ -151,7 +167,7 @@ impl Delivery {
                 "SELECT id,rfc_message_id,raw_message,mcp_recovery_binding FROM public.mail_outbound_deliveries
                  WHERE agent_id=$1 AND connection_id=$2 AND idempotency_key=$3 AND payload_fingerprint=$4
                  AND sender_address=$5 AND approver_user_id=$6 AND mcp_recovery_binding IS NOT NULL
-                 AND delivery_kind=$14 AND raw_message IS NOT NULL AND octet_length(raw_message)<=66000000 AND attachment_metadata=$15
+                 AND delivery_kind=$14 AND raw_message IS NOT NULL AND attachment_metadata=$15
                  AND to_addresses=$7 AND cc_addresses=$8 AND bcc_addresses=$9 AND subject=$10 AND body=$11
                  AND html_body IS NOT DISTINCT FROM $12 AND ai_disclosure_version=$13
                  AND ($16::uuid IS NULL OR id=$16) FOR UPDATE")
@@ -164,7 +180,7 @@ impl Delivery {
             stored
         };
         let mut rendered = json!({"subject":mail.subject,"to":mail.to,"cc":mail.cc,"bcc":mail.bcc,"body":mail.body,"html_body":mail.html});
-        if attachment_work.is_some() {
+        if metadata.as_array().is_some_and(|files| !files.is_empty()) {
             rendered["attachments"] = metadata;
         }
         Ok(Self {
@@ -215,6 +231,13 @@ impl Delivery {
                     0,
                     0,
                     "The SMTP server rejected the message",
+                ),
+                Submission::UnsupportedUtf8 => (
+                    "error",
+                    None,
+                    0,
+                    0,
+                    "The SMTP server does not advertise SMTPUTF8",
                 ),
                 Submission::Uncertain => (
                     "uncertain",

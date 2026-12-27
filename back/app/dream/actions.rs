@@ -31,13 +31,22 @@ pub(super) struct Target {
 pub(super) struct Item {
     pub(super) node_kind: String,
     pub(super) source_managed: bool,
+    pub(super) revision: i32,
     pub(super) document_format: Option<String>,
     pub(super) descriptor: Option<Value>,
     owned: bool,
 }
 
 pub(super) fn media_actions(descriptor: &Value) -> Vec<&'static str> {
-    let mime = descriptor["media_type"].as_str().unwrap_or_default();
+    let normalized = descriptor["media_type"]
+        .as_str()
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let mime = normalized.as_str();
     let name = descriptor["name"].as_str().unwrap_or_default();
     let suffix = std::path::Path::new(name)
         .extension()
@@ -70,12 +79,6 @@ pub(super) fn media_actions(descriptor: &Value) -> Vec<&'static str> {
     if document && !audiovisual {
         actions.push("read_document");
     }
-    let normalized = mime
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
     if normalized.starts_with("image/")
         || normalized.starts_with("video/")
         || normalized.starts_with("text/")
@@ -182,6 +185,7 @@ pub(super) async fn inspect_authorized(
         let item = Item {
             node_kind: "memory".to_owned(),
             source_managed: false,
+            revision: 0, // Independent notes have no file snapshot.
             document_format: None,
             descriptor: None,
             owned: true,

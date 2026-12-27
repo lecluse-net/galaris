@@ -18,12 +18,21 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::sync::{Arc, LazyLock, OnceLock};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 mod codec;
 mod speech;
+
+/// Reuse the complete transcription path, including the final partial chunk.
+pub(crate) async fn speech_chunks(bytes: Vec<u8>) -> Result<Vec<Vec<u8>>> {
+    Ok(speech::segments(bytes.into())
+        .await?
+        .into_iter()
+        .map(|s| s.bytes)
+        .collect())
+}
 mod summary;
 mod transcript;
 mod work;
@@ -100,13 +109,13 @@ impl Read {
             return crate::app::image::analysis::schema();
         }
         let mut schema = json!({"type":"object","additionalProperties":false,"required":["uri"],"properties":{
-            "uri":{"type":"string","maxLength":256},
-            "prompt":{"type":"string","minLength":1,"maxLength":10000}
+            "uri":{"type":"string"},
+            "prompt":{"type":"string"}
         }});
         if self == Self::Video {
-            schema["properties"]["subtitles_uri"] = json!({"type":"string","maxLength":256});
+            schema["properties"]["subtitles_uri"] = json!({"type":"string"});
             schema["properties"]["language"] =
-                json!({"type":"string","maxLength":32,"pattern":"^[a-zA-Z0-9_-]*$"});
+                json!({"type":"string"});
         }
         schema
     }
@@ -166,13 +175,12 @@ struct Source {
     sha: String,
 }
 impl Source {
-    async fn lock(tx: &mut Tx<'_>, agent: i32, uri: &str, limit: u64) -> Result<Self> {
-        let id = managed::file_id(uri).ok_or(DENIED)?;
+    async fn lock(tx: &mut Tx<'_>, agent: i32, uri: &str) -> Result<Self> {
         let root = storage::configured_file_root().ok_or(DENIED)?;
-        let file = crate::app::file_share::open_managed_file(tx, &root, agent, id)
+        let (id, file) = managed::conversion_source(tx, &root, agent, uri)
             .await
             .map_err(|_| DENIED)?;
-        if !(1..=limit).contains(&file.size) {
+        if file.size == 0 {
             return Err(INVALID);
         }
         Ok(Self {
@@ -209,7 +217,7 @@ pub(crate) struct Plan {
     speech_model: Option<specialist::Binding>,
     rendered: Vec<Value>,
     long: Option<summary::Long>,
-    _slot: OwnedSemaphorePermit,
+    transport_media: Option<String>,
 }
 
 impl Plan {
@@ -229,10 +237,6 @@ impl Plan {
         let model = specialist::select_in(tx, key, agent, Some(grant.2), op.specialty(), None)
             .await
             .map_err(|_| DENIED)?;
-        let slot = SLOTS
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| InferenceError::Unavailable("Media preparation is busy."))?;
         let speech = if op == Read::Transcribe {
             Some(speech::Speech::new(&input, french)?)
         } else {
@@ -245,7 +249,7 @@ impl Plan {
         }]
         .as_str()
         .ok_or(INVALID)?;
-        let source = Source::lock(tx, agent, uri, 32_000_000).await?;
+        let source = Source::lock(tx, agent, uri).await?;
         let prompt = if op == Read::Image {
             crate::app::image::analysis::prompt(input.as_object().ok_or(INVALID)?)?
         } else {
@@ -265,7 +269,7 @@ impl Plan {
         };
         let (subtitle, captions) =
             if let Some(uri) = input["subtitles_uri"].as_str().filter(|s| !s.is_empty()) {
-                let sub = Source::lock(tx, agent, uri, 1_000_000).await?;
+                let sub = Source::lock(tx, agent, uri).await?;
                 let bytes = sub.bytes(tx).await?;
                 (Some(sub), Some(bytes))
             } else {
@@ -290,7 +294,7 @@ impl Plan {
             speech_model: None,
             rendered: Vec::new(),
             long: None,
-            _slot: slot,
+            transport_media: None,
         };
         plan.load_transcript(tx).await?;
         if op == Read::Video && plan.transcript.is_none() {
@@ -306,12 +310,12 @@ impl Plan {
     ) -> Result<(specialist::Model, Option<specialist::Model>)> {
         let access = self.op.access(tx, self.agent).await?;
         if access.source != self.grant
-            || Source::lock(tx, self.agent, &self.source.uri, 32_000_000).await? != self.source
+            || Source::lock(tx, self.agent, &self.source.uri).await? != self.source
         {
             return Err(DENIED);
         }
         if let Some(sub) = &self.subtitle
-            && Source::lock(tx, self.agent, &sub.uri, 1_000_000).await? != *sub
+            && Source::lock(tx, self.agent, &sub.uri).await? != *sub
         {
             return Err(DENIED);
         }
@@ -328,7 +332,14 @@ impl Plan {
         if model.binding != self.model {
             return Err(DENIED);
         }
-        if let Some(binding) = self.long.as_ref().and_then(|state| state.binding.as_ref()) {
+        // A summary has a separate binding. Check it before delivering the
+        // summary. Each synthesis step also verifies it before sending text.
+        if let Some(binding) = self
+            .long
+            .as_ref()
+            .filter(|state| state.summary.is_some())
+            .and_then(|state| state.binding.as_ref())
+        {
             let selected = specialist::select_in(
                 tx,
                 key,
@@ -447,7 +458,9 @@ impl Plan {
         let media = if self.op == Read::Audio {
             "audio/mpeg".to_owned()
         } else {
-            self.source.media.clone()
+            self.transport_media
+                .clone()
+                .unwrap_or_else(|| self.source.media.clone())
         };
         let bytes = std::mem::take(&mut self.bytes);
         let (text, cost) = call.dispatch(tx, pool, shutdown, move || async move {

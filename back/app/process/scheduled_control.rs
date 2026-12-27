@@ -18,7 +18,6 @@ use crate::core::{
 };
 
 use super::{
-    execution_plan::Plan,
     realtime::{self, Status},
     run_access::{NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG},
     scheduled_admission::PROFILE,
@@ -26,17 +25,9 @@ use super::{
 
 pub(super) const CONTROL: &[&str] = &["PROCESS_LAUNCH", "PROCESS_ADMIN"];
 
-// Only an unclaimed start or an already admitted local marking can be
-// stopped here. The native worker holds the run lock for each entire step.
-pub(super) const CAN_CANCEL: &str = "(r.engine_metadata#>>'{native,lease_until}' IS NULL
-      OR (r.engine_metadata#>>'{native,lease_until}')::timestamptz <= now())
-     AND (r.status='running' OR (r.status='waiting' AND r.launch_snapshot ? 'native_dossier'
-         AND r.engine_metadata#>>'{input_preparation,status}' IN ('collecting','ready')
-         AND NOT EXISTS(SELECT FROM public.process_start_jobs j WHERE j.run_id=r.id)
-         AND NOT EXISTS(SELECT FROM public.process_node_runs n WHERE n.run_id=r.id))
-      OR (r.status='queued' AND EXISTS (
-         SELECT FROM public.process_start_jobs j
-         WHERE j.run_id=r.id AND j.status='pending' AND j.locked_at IS NULL)))";
+// All native transitions serialize on the run row. A lease is not a
+// substitute for the run state, nor proof that a remote effect has stopped.
+pub(super) const CAN_CANCEL: &str = "r.status IN ('waiting','queued','running')";
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -123,7 +114,7 @@ async fn load(
          FROM public.process_runs
          WHERE id=$1 AND deleted_at IS NULL AND engine_code='galaris'
            AND (launch_snapshot->>'calendar_dispatch_runtime'='rust' OR launch_snapshot->>'mcp_dispatch_runtime'='rust'
-                OR launch_snapshot->>'http_dispatch_runtime'='rust')
+                OR launch_snapshot->>'http_dispatch_runtime'='rust' OR launch_snapshot->>'event_dispatch_runtime'='rust')
            AND engine_metadata#>>'{native,execution_profile}'=$2
          FOR UPDATE",
     )
@@ -150,7 +141,7 @@ async fn control(
         &mut tx,
         &actor,
         id,
-        matches!(command.action, Action::Breakpoints | Action::Step),
+        matches!(command.action, Action::Breakpoints),
     )
     .await?;
     let receipt = execute_control(&mut tx, id, command, run).await?;
@@ -189,6 +180,7 @@ async fn execute_control(
         return Ok(receipt);
     }
     let status = match run.status.as_str() {
+        "waiting" => Status::Waiting,
         "queued" => Status::Queued,
         "running" => Status::Running,
         "success" | "error" | "cancelled" => {
@@ -227,11 +219,6 @@ async fn execute_control(
                 if native.get("step_root").and_then(Value::as_str).is_some() {
                     return Err(invalid("The current step has not completed"));
                 }
-                run.snapshot
-                    .as_ref()
-                    .and_then(|snapshot| Plan::in_run(snapshot, id, run.launcher_agent_id))
-                    .filter(Plan::is_interactive)
-                    .ok_or_else(|| invalid("The frozen Process execution plan is invalid"))?;
             } else {
                 native.remove("step_root");
             }
@@ -243,13 +230,28 @@ async fn execute_control(
             }
         }
         Action::Breakpoints => {
-            let plan = run
+            let graph = run
                 .snapshot
                 .as_ref()
-                .and_then(|snapshot| Plan::in_run(snapshot, id, run.launcher_agent_id))
-                .filter(Plan::is_interactive)
-                .ok_or_else(|| invalid("The frozen Process execution plan is invalid"))?;
-            if command.nodes.iter().any(|key| !plan.contains_node(key)) {
+                .and_then(|snapshot| snapshot.pointer("/definition/graph"))
+                .ok_or_else(|| invalid("Missing Process graph"))?;
+            let mut scopes = vec![graph];
+            let mut nodes = std::collections::HashSet::new();
+            while let Some(scope) = scopes.pop() {
+                for node in scope["nodes"].as_array().into_iter().flatten() {
+                    if let Some(key) = node["id"].as_str() {
+                        nodes.insert(key);
+                    }
+                    if let Some(body) = node.get("body") {
+                        scopes.push(body);
+                    }
+                }
+            }
+            if command
+                .nodes
+                .iter()
+                .any(|key| !nodes.contains(key.as_str()))
+            {
                 return Err(invalid("Unknown breakpoint node"));
             }
             let mut seen = std::collections::HashSet::new();
@@ -308,7 +310,7 @@ async fn cancel(
 ) -> Result<Json<Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, CONTROL).await?;
     let mut tx = state.pool.begin().await?;
-    let run = locked_run(&mut tx, &actor, id, true).await?;
+    let run = locked_run(&mut tx, &actor, id, false).await?;
     let receipt = execute_cancel(&mut tx, id, run).await?;
     tx.commit().await?;
     Ok(Json(receipt))
@@ -322,7 +324,9 @@ pub(crate) async fn cancel_lab_run(
     id: Uuid,
     agent: i32,
 ) -> Result<Value, ApiError> {
-    let run = locked_run(tx, actor, id, true).await.map_err(lab_conflict)?;
+    let run = locked_run(tx, actor, id, false)
+        .await
+        .map_err(lab_conflict)?;
     if run.launcher_agent_id != agent {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Run access denied"));
     }
@@ -354,7 +358,7 @@ pub(super) async fn finish_python_cancel(
     id: Uuid,
 ) -> Result<(), sqlx::Error> {
     let error = |_| sqlx::Error::Protocol("Unable to confirm Python cancellation".into());
-    let run = load(tx, id, true).await.map_err(error)?;
+    let run = load(tx, id, false).await.map_err(error)?;
     execute_cancel(tx, id, run).await.map_err(error)?;
     Ok(())
 }
@@ -377,25 +381,8 @@ async fn execute_cancel(
             ));
         }
     };
-    run.snapshot
-        .as_ref()
-        .and_then(|snapshot| Plan::in_run(snapshot, id, run.launcher_agent_id))
-        .filter(Plan::is_interactive)
-        .ok_or_else(|| invalid("The frozen Process execution plan is invalid"))?;
-    let can_cancel: bool = sqlx::query_scalar(&format!(
-        "SELECT {CAN_CANCEL} FROM public.process_runs r WHERE r.id=$1"
-    ))
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !can_cancel {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "The local worker cannot confirm this stop",
-        ));
-    }
-
     let job = &run.engine_metadata["native"]["python"];
+    let unresolved = job["uncertain"] == true;
     if job.is_object() && job["stopped"] != true {
         // A DELETE also fences an in-flight PUT. Keep the occurrence live
         // until the original supervisor confirms physical removal.
@@ -438,7 +425,7 @@ async fn execute_cancel(
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    let remote = if let Some((node, attempt, inference)) = pending {
+    let mut remote = if let Some((node, attempt, inference)) = pending {
         let running =
             crate::app::llm::store::stop_process_decision(tx, id, node, attempt, inference)
                 .await
@@ -449,20 +436,33 @@ async fn execute_cancel(
     } else {
         stopping
     };
-    if queued {
-        let job = sqlx::query(
-            "UPDATE public.process_start_jobs SET status='cancelled'
-             WHERE run_id=$1 AND status='pending' AND locked_at IS NULL",
+    let in_flight: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.process_node_runs n
+        JOIN public.process_node_attempts a ON a.node_run_id=n.id
+        WHERE n.run_id=$1 AND n.status='waiting' AND a.status='started'
+        AND a.work_id IS NULL AND a.child_run_id IS NULL)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE public.process_node_attempts a SET status='cancelled',finished_at=clock_timestamp()
+        FROM public.process_node_runs n WHERE n.run_id=$1 AND n.id=a.node_run_id AND n.status='waiting'
+        AND a.status='rest_ready'")
+        .bind(id).execute(&mut *tx).await?;
+    remote |= unresolved || in_flight
+        || stopping
+        || run.engine_metadata["native"]["lease_until"]
+            .as_str()
+            .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+            .is_some_and(|until| until > chrono::Utc::now());
+    if queued || run.status == "waiting" {
+        sqlx::query(
+            "UPDATE public.process_start_jobs SET status='cancelled',locked_at=NULL
+             WHERE run_id=$1 AND status='pending'",
         )
         .bind(id)
         .execute(&mut *tx)
         .await?;
-        if job.rows_affected() != 1 {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "The Process start job is no longer pending",
-            ));
-        }
     }
     let mut metadata = run.engine_metadata;
     let native = metadata["native"]
@@ -498,12 +498,12 @@ async fn execute_cancel(
     sqlx::query(
         "WITH cancelled AS (
              UPDATE public.process_runs SET status='cancelled',finished_at=clock_timestamp(),
-                 updated_at=clock_timestamp(),engine_metadata=$2 WHERE id=$1
+                 updated_at=clock_timestamp(),engine_metadata=$2,
+                 error_code=CASE WHEN $6 THEN 'effect_outcome_unknown' ELSE error_code END WHERE id=$1
              RETURNING id,finished_at
          ), nodes AS (
              UPDATE public.process_node_runs n SET status='cancelled',finished_at=r.finished_at
-             FROM cancelled r WHERE n.run_id=r.id AND (n.status='ready' OR
-                 (n.status='waiting' AND n.context ?| ARRAY['native_work','pending_waits','native_human']))
+             FROM cancelled r WHERE n.run_id=r.id AND n.status IN ('ready','waiting')
          )
          INSERT INTO public.process_run_events(run_id,event_id,source,event_type,payload)
          SELECT r.id,e.key,'galaris',e.kind,e.payload FROM cancelled r CROSS JOIN (VALUES
@@ -518,6 +518,7 @@ async fn execute_cancel(
     .bind(requested)
     .bind(kind)
     .bind(json!({"from":from,"to":"cancelled","accepted":true,"remote_may_continue":remote}))
+    .bind(unresolved)
     .execute(&mut *tx)
     .await?;
     realtime::updated(tx, id, Status::Cancelled).await?;
@@ -569,7 +570,7 @@ pub(super) async fn delegated(
     id: Uuid,
     command: Option<&Value>,
 ) -> Result<Value, ApiError> {
-    let run = load(tx, id, true).await?;
+    let run = load(tx, id, command.is_some()).await?;
     if let Some(args) = command {
         let receipt = execute_control(tx, id, delegated_command(args)?, run).await?;
         serde_json::to_value(receipt).map_err(|_| ApiError::internal())

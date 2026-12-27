@@ -124,6 +124,34 @@ impl InferenceStore {
         if input||child {
             return Err(StoreError::LostLease);
         }
+        self.queue_wait(tx, lease, request, ready).await
+    }
+
+    /// The approved effect and its encrypted continuation are already
+    /// available. The process coordinator will wake this same generation.
+    pub(crate) async fn park_process_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        lease: &Lease,
+        child: Uuid,
+    ) -> Result<(), StoreError> {
+        let (op, _) = verify_lease(tx, lease).await?;
+        if op.status != InferenceState::Running
+            || op.authority["approval_batch"]["settled"] != true
+            || op.authority["approval_batch"]["attempt"] != json!(lease.attempt_id)
+        {
+            return Err(StoreError::LostLease);
+        }
+        self.queue_wait(tx, lease, child, false).await
+    }
+
+    async fn queue_wait(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        lease: &Lease,
+        request: Uuid,
+        ready: bool,
+    ) -> Result<(), StoreError> {
         sqlx::query("UPDATE llm_inference_attempts SET status='queued',lease_token=NULL,lease_expires_at=NULL WHERE id=$1")
             .bind(lease.attempt_id).execute(&mut **tx).await?;
         sqlx::query(

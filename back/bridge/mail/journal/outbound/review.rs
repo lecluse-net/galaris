@@ -39,7 +39,7 @@ async fn reject(
     Path(id): Path<Uuid>,
     Json(review): Json<Rejection>,
 ) -> Result<Json<Value>, ApiError> {
-    if review.reason.chars().count() > 2000 || review.reason.contains('\0') {
+    if review.reason.contains('\0') {
         return Err(invalid(&headers));
     }
     decide(
@@ -294,7 +294,6 @@ async fn decide(
                  reviewed_by_user_id=$2,reviewed_at=now(),rejection_reason=nullif($3,''),
                  updated_at=now(),approval_notification_after=NULL
              WHERE id=$1 AND status='pending_approval' AND authorization_id IS NULL
-               AND ($3 IS NOT NULL OR coalesce(octet_length(raw_message),0)<=75000000)
              RETURNING CASE WHEN $3 IS NULL THEN raw_message END,
                        CASE WHEN $3 IS NULL THEN to_addresses || cc_addresses || bcc_addresses
                             ELSE '[]'::jsonb END",
@@ -388,6 +387,13 @@ impl Prepared {
             ),
             Rejected(code) => (
                 "error", Some(i32::from(code)), 0, 0, "The SMTP server definitively rejected the message",
+            ),
+            UnsupportedUtf8 => (
+                "error",
+                None,
+                0,
+                0,
+                "The SMTP server does not advertise SMTPUTF8",
             ),
             Uncertain => (
                 "uncertain", None, 0, 0, "SMTP submission outcome is uncertain; it was not retried",

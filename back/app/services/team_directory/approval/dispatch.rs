@@ -553,7 +553,6 @@ impl Claim {
         shutdown: CancellationToken,
         ids: Vec<i32>,
     ) -> Result<Value, InferenceError> {
-        use tokio::time::{Duration, Instant, timeout_at};
         let state = crate::core::http::AppState {
             pool: pool.clone(),
             encryption: Some(std::sync::Arc::new(key.clone())),
@@ -561,19 +560,19 @@ impl Claim {
             shutdown,
         };
         let mut batch = crate::app::connection::CatalogueRefresh::default();
-        let deadline = Instant::now() + Duration::from_secs(20);
         for (index, &id) in ids.iter().enumerate() {
-            let attempt = async {
-                let mut tx = pool.begin().await.map_err(storage)?;
-                self.recheck(&mut tx, key).await?;
-                tx.commit().await.map_err(storage)?;
-                Ok::<_, InferenceError>(batch.agent(&state, id).await)
-            };
-            match timeout_at(deadline, attempt).await {
-                Ok(Ok(Ok(()))) => (),
-                Ok(Err(error)) => return Err(error),
-                Ok(Ok(Err(_))) => return Ok(batch.outcome(&ids[index..], Some("catalog_refresh_failed"))),
-                Err(_) => return Ok(batch.outcome(&ids[index..], Some("catalog_refresh_timeout"))),
+            let mut tx = pool.begin().await.map_err(storage)?;
+            self.recheck(&mut tx, key).await?;
+            tx.commit().await.map_err(storage)?;
+            tokio::select! {
+                result = batch.agent(&state, id) => {
+                    if result.is_err() {
+                        return Ok(batch.outcome(&ids[index..], Some("catalog_refresh_failed")));
+                    }
+                }
+                _ = state.shutdown.cancelled() => {
+                    return Ok(batch.outcome(&ids[index..], Some("catalog_refresh_cancelled")));
+                }
             }
         }
         Ok(batch.outcome(&[], None))

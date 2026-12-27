@@ -5,49 +5,79 @@ pub(crate) fn render<'a>(
     source: &'a str,
     stage: &str,
     services: &[String],
-) -> Result<Cow<'a, str>, &'static str> {
-    if !source.contains("{{#if") && !source.contains("{{/if") {
-        return Ok(Cow::Borrowed(source));
+) -> Cow<'a, str> {
+    if !source.contains("{{#if") {
+        return Cow::Borrowed(source);
     }
-    let mut output = String::new();
-    let mut parents = Vec::new();
-    let mut visible = true;
-    for line in source.split_inclusive('\n') {
+
+    // Pair complete directives first. Keep unmatched delimiters, examples
+    // and unfamiliar template syntax as ordinary user text.
+    let mut stack = Vec::new();
+    let mut pairs = std::collections::HashMap::new();
+    for (index, line) in source.split_inclusive('\n').enumerate() {
         let tag = line.trim();
         if tag == "{{/if}}" {
-            visible = parents.pop().ok_or("Unexpected closing prompt tag")?;
-        } else if tag.starts_with("{{#if") {
-            let (kind, value) = tag.strip_prefix("{{#if ")
-                .and_then(|s| s.strip_suffix("}}"))
-                .and_then(|s| s.split_once(':'))
-                .filter(|(_, s)| !s.is_empty() && !s.contains(['{', '}']) && !s.contains(char::is_whitespace))
-                .ok_or("Invalid prompt condition. Expected {{#if service:code}} or {{#if stage:name}}")?;
-            parents.push(visible);
-            visible &= match kind {
-                "stage" => value == stage,
-                "service" => services.iter().any(|code| code == value),
-                _ => return Err("Unknown prompt condition"),
-            };
-        } else if tag.contains("{{#if") || tag.contains("{{/if") {
-            return Err("Prompt tags must be on separate lines");
-        } else if visible {
+            if let Some((start, Some(include))) = stack.pop() {
+                pairs.insert(start, (index, include));
+            }
+        } else if let Some(value) = tag
+            .strip_prefix("{{#if ")
+            .and_then(|s| s.strip_suffix("}}"))
+        {
+            let include = value.split_once(':').and_then(|(kind, name)| {
+                if name.is_empty()
+                    || name.contains(['{', '}'])
+                    || name.contains(char::is_whitespace)
+                {
+                    return None;
+                }
+                match kind {
+                    "stage" => Some(name == stage),
+                    "service" => Some(services.iter().any(|code| code == name)),
+                    _ => None,
+                }
+            });
+            stack.push((index, include));
+        }
+    }
+    if pairs.is_empty() {
+        return Cow::Borrowed(source);
+    }
+    let mut output = String::new();
+    let mut ends = Vec::new();
+    let mut skip_to = None;
+    for (index, line) in source.split_inclusive('\n').enumerate() {
+        if skip_to.is_some_and(|end| index <= end) {
+            continue;
+        }
+        if ends.last() == Some(&index) {
+            ends.pop();
+        } else if let Some(&(end, include)) = pairs.get(&index) {
+            if include {
+                ends.push(end);
+            } else {
+                skip_to = Some(end);
+            }
+        } else {
             output.push_str(line);
         }
     }
-    if !parents.is_empty() {
-        return Err("Missing {{/if}} in prompt");
-    }
-    Ok(Cow::Owned(output))
+    Cow::Owned(output)
 }
 
 #[test]
-fn conditional_prompt_keeps_only_matching_blocks_and_rejects_unbalanced_tags() {
+fn conditional_prompt_evaluates_only_matching_blocks_and_preserves_literal_text() {
     let source = "A\n{{#if stage:chat}}\nB\n{{#if service:calendar}}\nC\n{{/if}}\n{{/if}}\nD";
     let active = ["calendar".to_owned()];
-    assert_eq!(render(source, "chat", &active).unwrap(), "A\nB\nC\nD");
-    assert_eq!(render(source, "chat", &[]).unwrap(), "A\nB\nD");
-    assert_eq!(render(source, "work", &active).unwrap(), "A\nD");
-    for invalid in ["{{/if}}", "{{#if service:calendar}}", "{{#if unknown:case}}\n{{/if}}"] {
-        assert!(render(invalid, "chat", &[]).is_err());
+    assert_eq!(render(source, "chat", &active), "A\nB\nC\nD");
+    assert_eq!(render(source, "chat", &[]), "A\nB\nD");
+    assert_eq!(render(source, "work", &active), "A\nD");
+    for literal in [
+        "Inline {{#if tag}} word",
+        "{{/if}}",
+        "{{#if service:calendar}}",
+        "{{#if unknown:case}}\n{{/if}}",
+    ] {
+        assert_eq!(render(literal, "chat", &[]), literal);
     }
 }

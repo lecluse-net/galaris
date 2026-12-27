@@ -13,7 +13,7 @@ pub(in crate::app::file_share::console_browser) async fn playback(
 ) -> Result<Response, ApiError> {
     authorize(state, actor, agent, headers).await?;
     let resource = Resource::parse(uri, None)?;
-    let reply = bounded(resource.request(Method::HEAD, None)).await?;
+    let reply = resource.request(Method::HEAD, None).await?;
     let media = media_type(reply.headers()).to_ascii_lowercase();
     let size = size(reply.headers())
         .filter(|_| media.starts_with("video/"))
@@ -24,14 +24,11 @@ pub(in crate::app::file_share::console_browser) async fn playback(
     let body = if head || span.length == 0 {
         Body::empty()
     } else {
-        bounded(async {
-            let end = span.first + span.length - 1;
-            let source = resource
-                .request(Method::GET, Some((span.first, end)))
-                .await?;
-            selected(source, span, size).await
-        })
-        .await?
+        let end = span.first + span.length - 1;
+        let source = resource
+            .request(Method::GET, Some((span.first, end)))
+            .await?;
+        selected(source, span, size).await?
     };
     authorize(state, actor, agent, headers).await?;
     span.response(&media, None, body)

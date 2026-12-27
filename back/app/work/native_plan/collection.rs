@@ -5,10 +5,11 @@ use super::{advance::LeafOutcome, progress::VerifiedParked, *};
 use crate::app::{
     dispatch::plan::{
         StepOrganization,
-        collection::{Inventory, MAX_CHARS, inventory_uri},
+        collection::{Inventory, inventory_uri},
     },
     document::work_files,
 };
+pub(super) mod series;
 const KEY: &str = "native_plan_inventory";
 
 /// Convert a single independent collection into its discovery leaf. Keep
@@ -28,15 +29,7 @@ pub(super) fn prepare(steps: &mut [PlanStep]) -> Result<Option<PlanStep>, PlanPu
         }
         next.objective = validate::canonical_objective(&next.objective)?;
     }
-    if step.tools.iter().any(|name| name == "file_create")
-        || step.run_after_failure
-        || step
-            .tools
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            != step.tools.len()
-    {
+    if step.run_after_failure {
         return Err(PlanPublishError::Unsupported);
     }
     let item = PlanStep {
@@ -50,6 +43,15 @@ pub(super) fn prepare(steps: &mut [PlanStep]) -> Result<Option<PlanStep>, PlanPu
     step.organization = StepOrganization::Direct;
     step.effort = crate::app::dispatch::Effort::Standard;
     Ok(Some(item))
+}
+
+/// A report can become a Work during either normal expansion or early
+/// closure. Match the varchar(400) column in both paths and on recovery,
+/// without truncating the source step in the plan.
+fn followup(raw: &Value) -> Result<PlanStep, PlanPublishError> {
+    let mut step = PlanStep::deserialize(raw).map_err(|_| PlanPublishError::Conflict)?;
+    step.label = step.label.chars().take(400).collect();
+    Ok(step)
 }
 
 fn expand(
@@ -95,7 +97,15 @@ fn expand(
         .ok_or(PlanPublishError::Conflict)?
     {
         let step = PlanStep {
-            label: item.label.clone(),
+            label: item
+                .label
+                .trim()
+                .is_empty()
+                .then_some(&item.key)
+                .unwrap_or(&item.label)
+                .chars()
+                .take(400)
+                .collect(),
             ..template.clone()
         };
         let mut raw = json!(step);
@@ -108,9 +118,8 @@ fn expand(
         .take(allocated.saturating_sub(inventory.len()))
         .skip(previous.saturating_sub(inventory.len()))
     {
-        let step = PlanStep::deserialize(raw).map_err(|_| PlanPublishError::Conflict)?;
         steps.push(raw.clone());
-        plan.leaves.push(step);
+        plan.leaves.push(followup(raw)?);
     }
     for key in ["inventory", "inventory_uri", "inventory_revision"] {
         plan.plan[key] = record[key].clone();
@@ -123,6 +132,9 @@ pub(super) fn restore(
     source: &Source,
     root: Uuid,
 ) -> Result<(), PlanPublishError> {
+    if plan.plan.get("collection_series").is_some() {
+        return series::restore(plan, source, root);
+    }
     if let Some(record) = source.attempt_data.get(KEY) {
         let publication = Receipt::deserialize(&source.attempt_data["native_plan_publication"])
             .map_err(|_| PlanPublishError::Conflict)?;
@@ -177,8 +189,7 @@ fn append_reports(plan: &mut PreparedPlan) -> Result<usize, PlanPublishError> {
         return Ok(0);
     }
     for raw in &reports {
-        let step = PlanStep::deserialize(raw).map_err(|_| PlanPublishError::Conflict)?;
-        plan.leaves.push(step);
+        plan.leaves.push(followup(raw)?);
     }
     plan.plan["early_reports_start"] = json!(first);
     plan.plan["steps"]
@@ -195,6 +206,9 @@ pub(super) async fn close_early(
     parked: &VerifiedParked,
 ) -> Result<bool, PlanPublishError> {
     let mut publication = parked.publication.clone();
+    if publication.series.is_some() {
+        return series::close_early(tx, parked).await;
+    }
     if publication.early_reports.is_some() || parked.plan.plan.get("collection_followups").is_none()
     {
         return Ok(false);
@@ -240,13 +254,13 @@ async fn freeze(
     let resources = source.data["working_set"]["resources"]
         .as_array()
         .ok_or(InferenceError::Forbidden)?;
-    let mut created = resources.iter().filter(|r| {
-        r["producer_work_id"] == json!(leaf.work_id)
+    let entry = resources.iter().find(|r| {
+        r["reference"] == uri
+            && r["producer_work_id"] == json!(leaf.work_id)
             && r["metadata"]["last_operation"] == "file_create"
             && r["metadata"]["produced"] == true
-    });
-    let entry = created.next().ok_or(InferenceError::Forbidden)?;
-    if created.next().is_some() || entry["reference"] != uri || !crate::app::work::file_links::active(entry) {
+    }).ok_or(InferenceError::Forbidden)?;
+    if !crate::app::work::file_links::active(entry) {
         return Err(InferenceError::Forbidden);
     }
     let operation = Uuid::deserialize(&entry["metadata"]["operation_id"])
@@ -267,11 +281,14 @@ async fn freeze(
         source.agent_id,
         leaf.work_id,
         "file_read",
-        json!({"uri":uri,"revision":1,"max_chars":MAX_CHARS}),
+        json!({"uri":uri}),
         false,
     )
     .await?;
-    if data["uri"] != uri || data["revision"] != 1 || !data["next_offset"].is_null() {
+    if data["uri"] != uri
+        || data["revision"].as_i64().is_none_or(|v| v < 1)
+        || !data["next_offset"].is_null()
+    {
         return Err(InferenceError::Forbidden);
     }
     let parsed = data["content"]
@@ -296,6 +313,9 @@ pub(super) async fn publish(
     parked: &VerifiedParked,
 ) -> Result<Discovery, PlanPublishError> {
     let source = &parked.source;
+    if parked.publication.series.is_some() {
+        return series::publish(store, tx, parked).await;
+    }
     if parked.plan.plan.get("collection").is_none() || parked.publication.early_reports.is_some() {
         return Ok(Discovery::Pending);
     }
@@ -362,6 +382,35 @@ pub(super) async fn publish(
     Ok(Discovery::Published)
 }
 
+#[test]
+fn long_collection_report_keeps_its_label_in_the_plan_on_both_paths() {
+    let root = Uuid::new_v4();
+    let label = "あ".repeat(401);
+    let discovery = json!({"objective":"<p>Discover</p>","label":"Inventory"});
+    let report = json!({"objective":"<p>Summarize</p>","label":label,"run_after_failure":true});
+    let prepared = || PreparedPlan {
+        plan: json!({"collection":{"objective":"<p>Apply</p>"},
+            "steps":[discovery],"collection_followups":[report]}),
+        leaves: vec![PlanStep::deserialize(&discovery).unwrap()],
+    };
+    let mut normal = prepared();
+    let mut early = prepared();
+    let record = json!({"inventory":{"schema_version":"galaris.collection/v1",
+        "collection_work":format!("galaris://work/{root}"),"complete":true,
+        "item_count":0,"items":[]},"allocated":1});
+    let limits = PlanLimits {
+        max_depth: 2,
+        max_leaves: 2,
+        parent_depth: 0,
+    };
+    expand(&mut normal, root, &record, limits).unwrap();
+    assert_eq!(append_reports(&mut early).unwrap(), 1);
+    for prepared in [normal, early] {
+        assert_eq!(prepared.plan["steps"][1]["label"], label);
+        assert_eq!(prepared.leaves[1].label, "あ".repeat(400));
+    }
+}
+
 /// Supply the server's receipt contract separately from the model-written
 /// objective. Inventory identifiers are data, never target grants.
 pub(super) fn append_context(
@@ -370,6 +419,9 @@ pub(super) fn append_context(
     root: Uuid,
     cursor: usize,
 ) -> Result<(), PlanPublishError> {
+    if plan.get("collection_series").is_some() {
+        return series::append_context(context, plan, root, cursor);
+    }
     if plan.get("collection").is_none() {
         return Ok(());
     }

@@ -4,7 +4,6 @@ use std::{
     fs::File,
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 
 use axum::http::{HeaderMap, StatusCode};
@@ -30,8 +29,6 @@ use super::{
     transport,
 };
 
-const BUNDLE_LIMIT: u64 = 512 * 1024 * 1024;
-const HELPER_LIMIT: u64 = 64 * 1024 * 1024;
 mod update;
 pub(crate) use update::update_editors;
 
@@ -199,9 +196,8 @@ async fn install_as(
         target.recheck(releases.active.as_ref())?;
     }
     progress.stage("deploy and activate signed release");
-    let (active, path) = sftp::with_session_for(
+    let (active, path) = sftp::with_session(
         ssh.clone(),
-        Duration::from_secs(1200),
         move |session, deadline| {
             let path = deploy(&active, session, deadline)?;
             Ok((active, path))
@@ -233,9 +229,8 @@ async fn install_as(
         ));
     }
     progress.stage("prune previous releases");
-    let active = sftp::with_session_for(
+    let active = sftp::with_session(
         ssh.clone(),
-        Duration::from_secs(90),
         move |session, deadline| {
             let sftp = session
                 .sftp()
@@ -342,7 +337,7 @@ pub(super) async fn remove(
         tx.commit().await?;
         return Ok(());
     }
-    sftp::with_session_for(ssh, Duration::from_secs(90), move |session, deadline| {
+    sftp::with_session(ssh, move |session, deadline| {
         let sftp = session
             .sftp()
             .map_err(|error| sftp::transport_error(&error))?;
@@ -406,8 +401,12 @@ pub(super) fn home_uid(sftp: &Sftp, home: &Path) -> Result<u32, ReadError> {
     stat.uid.ok_or(ReadError::UnsafePath)
 }
 
-fn deploy(key: &Installation, session: &Session, deadline: Instant) -> Result<String, ReadError> {
-    let (exit, machine) = transport::fixed_command(session, deadline, "uname -sm", 128)?;
+fn deploy(
+    key: &Installation,
+    session: &Session,
+    deadline: sftp::Deadline,
+) -> Result<String, ReadError> {
+    let (exit, machine) = transport::fixed_command(session, deadline, "uname -sm")?;
     let architecture = match (exit, machine.trim()) {
         (0, "Linux x86_64") => "amd64",
         (0, "Linux aarch64") => "arm64",
@@ -416,18 +415,17 @@ fn deploy(key: &Installation, session: &Session, deadline: Instant) -> Result<St
     let mut binary = Vec::new();
     File::open(Path::new("/opt/galaris-exec").join(architecture))
         .map_err(|_| ReadError::InvalidConfiguration)?
-        .take(HELPER_LIMIT + 1)
         .read_to_end(&mut binary)
         .map_err(|_| ReadError::Transport)?;
-    if !binary.starts_with(b"\x7fELF") || binary.len() as u64 > HELPER_LIMIT {
+    if !binary.starts_with(b"\x7fELF") {
         return Err(ReadError::InvalidConfiguration);
     }
     let archive_path =
         Path::new("/opt/galaris-editor-runtime").join(format!("{architecture}.tar.gz"));
     let archive = File::open(archive_path).map_err(|_| ReadError::InvalidConfiguration)?;
     let size = archive.metadata().map_err(|_| ReadError::Transport)?.len();
-    if !(1..=BUNDLE_LIMIT).contains(&size) {
-        return Err(ReadError::TooLarge);
+    if size == 0 {
+        return Err(ReadError::InvalidConfiguration);
     }
 
     let sftp = session
@@ -538,7 +536,7 @@ impl Package {
         mut consume: impl FnMut(&[u8]) -> Result<(), ReadError>,
     ) -> Result<[u8; 32], ReadError> {
         consume(&self.binary)?;
-        let mut source = self.archive.take(self.size + 1);
+        let mut source = self.archive.take(self.size.saturating_add(1));
         let mut copied = 0;
         let mut buffer = vec![0; 128 * 1024];
         let mut hash = Sha256::new();
@@ -571,10 +569,14 @@ fn stage(
     home: &Path,
     path: &Path,
     blob: Package,
-    deadline: Instant,
+    deadline: sftp::Deadline,
 ) -> Result<[u8; 32], ReadError> {
     sftp::set_timeout(session, deadline)?;
-    let size = blob.binary.len() as u64 + blob.size + 16 + blob.identity.len() as u64;
+    let size = blob
+        .size
+        .checked_add(blob.binary.len() as u64)
+        .and_then(|bytes| bytes.checked_add(16 + blob.identity.len() as u64))
+        .ok_or(ReadError::TooLarge)?;
     let receipt = json!({"installation":key.id});
     match sftp.lstat(path) {
         Ok(stat) => {
@@ -589,7 +591,7 @@ fn stage(
             let mut source = sftp
                 .open(path)
                 .map_err(|error| sftp::transport_error(&error))?
-                .take(size + 1);
+                .take(size.saturating_add(1));
             let mut buffer = Vec::new();
             let digest = blob.stream(|expected| {
                 sftp::set_timeout(session, deadline)?;
@@ -648,7 +650,7 @@ fn read_marker(
     sftp: &Sftp,
     path: &Path,
     uid: u32,
-    deadline: Instant,
+    deadline: sftp::Deadline,
 ) -> Result<Option<String>, ReadError> {
     sftp::set_timeout(session, deadline)?;
     let stat = match sftp.lstat(path) {
@@ -685,7 +687,7 @@ fn publish_marker(
     sftp: &Sftp,
     marker: &Path,
     id: &str,
-    deadline: Instant,
+    deadline: sftp::Deadline,
 ) -> Result<(), ReadError> {
     publish(session, sftp, marker, deadline, |_, mut file| {
         writeln!(file, "{id}").map_err(|_| ReadError::Transport)?;
@@ -698,7 +700,7 @@ fn publish<T>(
     session: &Session,
     sftp: &Sftp,
     destination: &Path,
-    deadline: Instant,
+    deadline: sftp::Deadline,
     write: impl FnOnce(&Path, ssh2::File) -> Result<T, ReadError>,
 ) -> Result<T, ReadError> {
     let temporary: PathBuf = destination.with_file_name(format!(".staged-{}", Uuid::new_v4()));
@@ -718,7 +720,6 @@ fn publish<T>(
         Ok(value)
     });
     if result.is_err() {
-        session.set_timeout(2_000);
         if let Err(error) = sftp.unlink(&temporary)
             && !sftp::missing(&error)
         {

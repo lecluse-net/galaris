@@ -110,9 +110,7 @@ async fn postgres_process_signal_delivery_preserves_scope_deadline_order_and_one
     tx.rollback().await
 }
 
-#[test]
-fn signal_scope_edit_preserves_namespace_and_requires_an_interrupting_handler() {
-    let source = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+const SIGNAL_SCOPE: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
         xmlns:p="urn:synthetic:alarm" targetNamespace="urn:synthetic:alarm">
         <signal id="Proceed" name="Proceed"/>
         <process id="monitor" isExecutable="true">
@@ -130,8 +128,15 @@ fn signal_scope_edit_preserves_namespace_and_requires_an_interrupting_handler() 
           <sequenceFlow id="normal" sourceRef="pause" targetRef="expired"/>
         </process>
     </definitions>"#;
+
+#[test]
+fn signal_scope_edit_preserves_namespace_and_both_interruption_modes() {
+    let source = SIGNAL_SCOPE;
     let mut model = profile::model(source).unwrap();
-    assert!(profile::execution(source).is_none());
+    assert_eq!(
+        profile::execution(source).unwrap()["nodes"][1]["config"]["interrupt"]["interrupting"],
+        false
+    );
     let graph = &mut model["graph"];
     graph["nodes"][3]["body"]["nodes"][0]["start_interrupting"] = json!(true);
     let saved = profile::edit(source, graph).unwrap();
@@ -145,4 +150,100 @@ fn signal_scope_edit_preserves_namespace_and_requires_an_interrupting_handler() 
     assert!(profile::execution(&saved.replace("p:Proceed", "p:Absent")).is_none());
     graph["nodes"][2]["title"] = json!("Another end");
     assert!(profile::edit(source, graph).is_none());
+}
+
+#[test]
+fn signal_chain_keeps_each_declaration_and_long_timer() {
+    let source = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+        xmlns:p="urn:synthetic:alarm" targetNamespace="urn:synthetic:alarm">
+        <signal id="Proceed"/><signal id="Cancel"/>
+        <process id="monitor" isExecutable="true">
+        <startEvent id="begin"/>
+        <intermediateCatchEvent id="pause"><timerEventDefinition>
+          <timeDuration>P9D</timeDuration>
+        </timerEventDefinition></intermediateCatchEvent>
+        <intermediateCatchEvent id="one"><signalEventDefinition signalRef="p:Proceed"/></intermediateCatchEvent>
+        <intermediateCatchEvent id="two"><signalEventDefinition signalRef="p:Cancel"/></intermediateCatchEvent>
+        <intermediateCatchEvent id="three"><signalEventDefinition signalRef="Proceed"/></intermediateCatchEvent>
+        <endEvent id="expired"><signalEventDefinition signalRef="p:Cancel"/></endEvent>
+        <sequenceFlow id="arm" sourceRef="begin" targetRef="pause"/>
+        <sequenceFlow id="first" sourceRef="pause" targetRef="one"/>
+        <sequenceFlow id="second" sourceRef="one" targetRef="two"/>
+        <sequenceFlow id="third" sourceRef="two" targetRef="three"/>
+        <sequenceFlow id="last" sourceRef="three" targetRef="expired"/>
+        </process>
+    </definitions>"#.replace("urn:synthetic:alarm",&format!("urn:synthetic:{}","a".repeat(2200)));
+    let (plan, snapshot) = crate::app::process::execution_plan::Plan::compile(&source).unwrap();
+    assert!(plan.signal_transition("three").is_some());
+    assert_eq!(
+        snapshot["nodes"][2]["config"]["signal_ref"]["id"],
+        "Proceed"
+    );
+    assert_eq!(snapshot["nodes"][3]["config"]["signal_ref"]["id"], "Cancel");
+    assert_eq!(
+        snapshot["nodes"][5]["config"]["emit_signal"]["id"],
+        "Cancel"
+    );
+    assert!(profile::execution(&source.replace("p:Cancel", "p:Absent")).is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_process_noninterrupting_signals_preserve_the_original_deadline() -> Result<()> {
+    use crate::app::process::{
+        run_router::tests::operation_fixture, scheduled_admission, scheduled_worker,
+    };
+    let pool =
+        PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap()).await?;
+    let (_, _, agent, definition) = operation_fixture(&pool).await;
+    sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
+        .bind(definition)
+        .bind(SIGNAL_SCOPE.replace("PT1H", "P9D"))
+        .execute(&pool)
+        .await?;
+    let mut tx = pool.begin().await?;
+    let run =
+        scheduled_admission::admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+            .await
+            .unwrap();
+    tx.commit().await?;
+    let step = || scheduled_worker::step_selected(&pool, None, Some(run));
+    for _ in 0..3 {
+        assert!(step().await?);
+    }
+    assert!(!step().await?);
+    let waiting = "SELECT id,context#>>'{pending_waits,0,due_at}' FROM public.process_node_runs
+                 WHERE run_id=$1 AND node_key='pause' AND status='waiting'";
+    let (node, due): (Uuid, String) = sqlx::query_as(waiting).bind(run).fetch_one(&pool).await?;
+    assert!(due.parse::<DateTime<Utc>>().unwrap() > Utc::now() + chrono::TimeDelta::days(8));
+    let mut tx = pool.begin().await?;
+    for _ in 0..2 {
+        let signal = json!({"signal_ref":{"id":"Proceed","namespace":"urn:synthetic:alarm"},"event_id":Uuid::new_v4()});
+        for _ in 0..2 {
+            assert_eq!(accept_signal(&mut tx, run, &signal, &[]).await?, Some(node));
+        }
+    }
+    tx.commit().await?;
+    for _ in 0..2 {
+        assert!(step().await?);
+    }
+    assert!(!step().await?);
+    assert_eq!(
+        sqlx::query_as::<_, (Uuid, String)>(waiting)
+            .bind(run)
+            .fetch_one(&pool)
+            .await?,
+        (node, due)
+    );
+    let receipts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(DISTINCT context#>>'{signal,event_id}'),
+         count(*) FILTER(WHERE node_key='completed'),count(DISTINCT admission_order)
+         FROM public.process_node_runs WHERE run_id=$1 AND status='success'
+         AND node_key IN ('received','completed')",
+    )
+    .bind(run)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(receipts, (2, 2, 4));
+    Ok(())
 }

@@ -2,16 +2,16 @@
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
 };
 use uuid::Uuid;
 
-const TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_REPLY: u64 = 1024 * 1024;
-const MAX_REQUEST: usize = 60 * 1024;
+// ssh-executor/executord.py uses asyncio.start_unix_server with the
+// default 64 KiB readline limit (bytes preceding the newline).
+const MAX_REQUEST: usize = 64 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ManagerError {
@@ -48,11 +48,11 @@ pub(super) async fn request(
     let mut request =
         serde_json::to_vec(&json!({"id":id, "operation":operation, "payload":payload}))
             .map_err(|_| ManagerError::InvalidMessage)?;
-    if request.len() >= MAX_REQUEST {
+    if request.len() > MAX_REQUEST {
         return Err(ManagerError::InvalidMessage);
     }
     request.push(b'\n');
-    let response = tokio::time::timeout(TIMEOUT, async {
+    let response = {
         let mut connection = UnixStream::connect(path)
             .await
             .map_err(|_| ManagerError::Unavailable)?;
@@ -70,7 +70,7 @@ pub(super) async fn request(
             .write_all(&request)
             .await
             .map_err(|_| ManagerError::Unavailable)?;
-        let mut buffered = BufReader::new(connection.take(MAX_REPLY));
+        let mut buffered = BufReader::new(connection);
         let mut response = Vec::new();
         buffered
             .read_until(b'\n', &mut response)
@@ -80,9 +80,7 @@ pub(super) async fn request(
             return Err(ManagerError::InvalidMessage);
         }
         serde_json::from_slice::<Response>(&response).map_err(|_| ManagerError::InvalidMessage)
-    })
-    .await
-    .map_err(|_| ManagerError::Unavailable)??;
+    }?;
     if !response.ok {
         // Remote error text is not part of the credential-safe public contract.
         return Err(ManagerError::Rejected);

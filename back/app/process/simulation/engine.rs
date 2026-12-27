@@ -1,16 +1,10 @@
-//! Bounded replay. The only possible activity result is the scenario's own
+//! Deterministic replay. The only possible activity result is the scenario's own
 //! fixture or the result of another visible definition in the same snapshot.
 use super::{Definitions, expressions, lab_simulation, list, values};
 use crate::app::process::call_targets;
 use serde_json::{Value, json};
-use std::{cell::Cell, collections::BTreeMap};
-
-const MAX_STEPS: usize = 500;
-const MAX_CALL_DEPTH: usize = 32;
-// A loop can repeat large fixtures and branch evidence across the trace.
-// Charge all nested calls to the same budget before retaining these copies.
-const MAX_TRACE_BYTES: usize = 16 * 1024 * 1024;
-const TRACE_LIMIT: &str = "Simulation exceeds the trace size limit";
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 struct Replay<'a> {
     definitions: &'a Definitions,
@@ -19,7 +13,6 @@ struct Replay<'a> {
     ordinary: bool,
     explain: bool,
     steps: Vec<Value>,
-    remaining: Cell<usize>,
     request: Option<Value>,
     error_code: Option<&'static str>,
 }
@@ -45,7 +38,6 @@ pub(super) fn run(
         ordinary: !context.is_null(),
         explain,
         steps: vec![],
-        remaining: Cell::new(MAX_TRACE_BYTES),
         request: None,
         error_code: None,
     };
@@ -56,8 +48,6 @@ pub(super) fn run(
             graph,
             case.get("input").unwrap_or(&empty),
             entry,
-            &[],
-            "",
         )
         .and_then(|output| {
             if replay.events.is_empty() {
@@ -149,7 +139,71 @@ fn entry_node<'g>(graph: &'g Value, entry: Option<&str>) -> Result<&'g Value, St
     Ok(first)
 }
 
-impl Replay<'_> {
+struct Frame<'a> {
+    code: &'a str,
+    graph: &'a Value,
+    current: &'a Value,
+    initial: Value,
+    data: Value,
+    results: Value,
+    prefix: String,
+    visited: HashMap<&'a str, HashSet<[u8; 32]>>,
+}
+
+impl<'a> Frame<'a> {
+    fn new(
+        code: &'a str,
+        graph: &'a Value,
+        inputs: &Value,
+        entry: Option<&str>,
+        ordinary: bool,
+        prefix: String,
+    ) -> Result<Self, String> {
+        if graph["schema_version"] != "galaris.bpmn/v2" {
+            return Err(format!("{code}: simulation requires typed variables"));
+        }
+        let current = entry_node(graph, entry)?;
+        let initial = values::initial(graph, current, inputs, ordinary)?;
+        Ok(Self {
+            code,
+            graph,
+            current,
+            data: initial.clone(),
+            initial,
+            results: json!({}),
+            prefix,
+            visited: HashMap::new(),
+        })
+    }
+
+    fn observe(&mut self, events: usize) -> Result<(), String> {
+        // Fixtures do not change during replay. At the same node the only
+        // varying inputs are data, previous outputs and unconsumed events.
+        // Ordinary acyclic paths need no serialization or copies.
+        let key = name(self.current);
+        if let Some(history) = self.visited.get_mut(key) {
+            let mut state = Sha256::new();
+            serde_json::to_writer(&mut state, &(&self.data, &self.results, events))
+                .map_err(|error| error.to_string())?;
+            if !history.insert(state.finalize().into()) {
+                return Err(format!(
+                    "{}{key}: simulation repeats the same state",
+                    self.prefix
+                ));
+            }
+        } else {
+            self.visited.insert(key, HashSet::new());
+        }
+        Ok(())
+    }
+}
+
+enum Action<'g> {
+    Call(Frame<'g>, usize),
+    Return(Value),
+}
+
+impl<'g> Replay<'g> {
     fn missing(&mut self, location: &str, node: &Value, variables: Vec<Value>) -> String {
         self.request = Some(json!({"node":location,"title":title(node),"variables":variables}));
         format!("{location}: supply a synthetic response for this activity")
@@ -160,13 +214,13 @@ impl Replay<'_> {
         format!("{location}: {message}")
     }
 
-    fn inject<'g>(
+    fn inject<'node>(
         &mut self,
         location: &str,
         current: &Value,
-        edges: &[(&'g Value, &'g Value)],
+        edges: &[(&'node Value, &'node Value)],
         step: usize,
-    ) -> Result<Option<&'g Value>, String> {
+    ) -> Result<Option<&'node Value>, String> {
         let mut options = Vec::new();
         if matches!(kind(current), "rest" | "tool_call") {
             options.push(json!({"kind":"service_refused"}));
@@ -248,157 +302,200 @@ impl Replay<'_> {
 
     fn visit(
         &mut self,
-        code: &str,
-        graph: &Value,
+        code: &'g str,
+        graph: &'g Value,
         inputs: &Value,
         entry: Option<&str>,
-        chain: &[&str],
-        prefix: &str,
     ) -> Result<Value, String> {
-        if chain.contains(&code) || chain.len() >= MAX_CALL_DEPTH {
-            return Err(format!(
-                "Invalid simulation call chain: {} → {code}",
-                chain.join(" → ")
-            ));
-        }
-        if graph["schema_version"] != "galaris.bpmn/v2" || !graph["io_specification"].is_null() {
-            return Err(format!(
-                "{code}: simulation requires the native typed variable profile"
-            ));
-        }
-        let mut current = entry_node(graph, entry)?;
-        let initial = values::initial(graph, current, inputs, self.ordinary && chain.is_empty())?;
-        expressions::charge(&self.remaining, &initial).map_err(|_| TRACE_LIMIT)?;
-        let mut data = initial.clone();
-        let mut results = json!({});
+        let mut frame = Frame::new(code, graph, inputs, entry, self.ordinary, String::new())?;
+        let mut callers = Vec::new();
+        let mut returned = None;
         loop {
-            let location = format!("{prefix}{}", name(current));
-            let step = self.steps.len();
-            if step >= MAX_STEPS {
-                return Err(format!("{location}: simulation exceeds {MAX_STEPS} steps"));
+            match self.advance(&mut frame, returned.take())? {
+                Action::Call(child, step) => {
+                    // A fixture keyed by a deeper path may still change a
+                    // recursive call's outcome. Otherwise an identical active
+                    // invocation can never return on this synthetic input.
+                    let has_fixture = |parent: &Frame<'_>| {
+                        self.responses
+                            .as_object()
+                            .into_iter()
+                            .flat_map(|map| map.keys().map(String::as_str))
+                            .chain(self.events.keys().copied())
+                            .any(|key| key.starts_with(&parent.prefix))
+                    };
+                    if !has_fixture(&child)
+                        && std::iter::once(&frame)
+                            .chain(callers.iter().map(|(parent, _)| parent))
+                            .any(|parent| {
+                                parent.code == child.code
+                                    && parent.initial == child.initial
+                                    && std::ptr::eq(parent.graph, child.graph)
+                                    && !has_fixture(parent)
+                            })
+                    {
+                        return Err(format!("Invalid simulation call chain: {}", child.prefix));
+                    }
+                    callers.push((frame, step));
+                    frame = child;
+                }
+                Action::Return(output) => {
+                    let Some((parent, step)) = callers.pop() else {
+                        return Ok(output);
+                    };
+                    frame = parent;
+                    returned = Some((step, output));
+                }
             }
-            if ["body", "global_task", "multi_instance", "standard_loop"]
-                .iter()
-                .any(|k| !current[*k].is_null())
-            {
-                return Err(format!(
-                    "{location}: this composite activity is unavailable in simulation"
-                ));
-            }
+        }
+    }
+
+    fn advance(
+        &mut self,
+        frame: &mut Frame<'g>,
+        mut returned: Option<(usize, Value)>,
+    ) -> Result<Action<'g>, String> {
+        let graph = frame.graph;
+        loop {
+            let current = frame.current;
+            let location = format!("{}{}", frame.prefix, name(current));
             let activity = kind(current);
-            self.steps.push(json!({"node":location,"title":title(current),"kind":activity,
-                "simulated":!matches!(activity,"start"|"end"|"event_none"|"link_throw"|"link_catch")}));
             let edges = outgoing(graph, current)?;
-            let injected = self.inject(&location, current, &edges, step)?;
-            expressions::charge(&self.remaining, &self.steps[step]).map_err(|_| TRACE_LIMIT)?;
-            if let Some(target) = injected {
-                current = target;
-                continue;
-            }
             let mut decision = Value::Null;
-            let fields = values::declarations(graph, current);
-            let result = if activity == "end" {
-                if !current["end_event"].is_null() {
+            let step;
+            let result;
+            if let Some((caller, output)) = returned.take() {
+                step = caller;
+                result = self.called_output(current, &location, output)?;
+            } else {
+                frame.observe(self.events.len())?;
+                step = self.steps.len();
+                if ["body", "global_task", "multi_instance", "standard_loop"]
+                    .iter()
+                    .any(|k| !current[*k].is_null())
+                {
                     return Err(format!(
-                        "{location}: this End Event is unavailable in simulation"
+                        "{location}: this composite activity is unavailable in simulation"
                     ));
                 }
-                let output = values::patch(
-                    &fields,
-                    &selected(&data, &current["outputs"]),
-                    &format!("{location}.output"),
-                    false,
-                )?;
-                expressions::charge(&self.remaining, &output).map_err(|_| TRACE_LIMIT)?;
-                if self.explain {
-                    self.steps[step]["values"] = output.clone();
+                self.steps.push(json!({"node":location,"title":title(current),"kind":activity,
+                    "simulated":!matches!(activity,"start"|"end"|"event_none"|"link_throw"|"link_catch")}));
+                let injected = self.inject(&location, current, &edges, step)?;
+                if let Some(target) = injected {
+                    frame.current = target;
+                    continue;
                 }
-                return Ok(output);
-            } else if direct(current) {
-                let mut next = chain.to_vec();
-                next.push(code);
-                self.call(current, &location, &fields, &data, &next)?
-            } else if matches!(
-                activity,
-                "task"
-                    | "human_task"
-                    | "code"
-                    | "python"
-                    | "program"
-                    | "rest"
-                    | "tool_call"
-                    | "call"
-                    | "send_task"
-                    | "receive_task"
-                    | "message_throw"
-                    | "signal_throw"
-            ) || activity == "if" && current["config"]["mode"].is_string()
-            {
-                let response = self.responses.get(&location);
-                if response.is_none()
-                    && (!fields.is_empty() || matches!(activity, "human_task" | "if"))
+                let fields = values::declarations(graph, current);
+                result = if activity == "end" {
+                    if !current["end_event"].is_null() {
+                        return Err(format!(
+                            "{location}: this End Event is unavailable in simulation"
+                        ));
+                    }
+                    let output = values::patch(
+                        &fields,
+                        &selected(&frame.data, &current["outputs"]),
+                        &format!("{location}.output"),
+                        false,
+                    )?;
+                    if self.explain {
+                        self.steps[step]["values"] = output.clone();
+                    }
+                    return Ok(Action::Return(output));
+                } else if direct(current) {
+                    let (code, target, supplied) =
+                        self.called_inputs(current, &location, &fields, &frame.data)?;
+                    let child =
+                        Frame::new(code, target, &supplied, None, false, format!("{location}/"))?;
+                    return Ok(Action::Call(child, step));
+                } else if matches!(
+                    activity,
+                    "task"
+                        | "human_task"
+                        | "code"
+                        | "python"
+                        | "program"
+                        | "rest"
+                        | "tool_call"
+                        | "call"
+                        | "send_task"
+                        | "receive_task"
+                        | "message_throw"
+                        | "signal_throw"
+                ) || activity == "if" && current["config"]["mode"].is_string()
                 {
-                    return Err(self.missing(&location, current, fields));
-                }
-                let output = values::patch(
-                    &fields,
-                    response.unwrap_or(&json!({})),
-                    &format!("{location}.response"),
-                    self.ordinary,
-                )?;
-                if activity == "if" {
-                    decision = output.get("decision").ok_or_else(|| {
-                        format!(
-                            "{}.decision.decision: missing requested variable",
-                            name(current)
-                        )
-                    })?["value"]
-                        .clone();
+                    let response = self.responses.get(&location);
+                    if response.is_none()
+                        && (!fields.is_empty() || matches!(activity, "human_task" | "if"))
+                    {
+                        return Err(self.missing(&location, current, fields));
+                    }
+                    let output = values::patch(
+                        &fields,
+                        response.unwrap_or(&json!({})),
+                        &format!("{location}.response"),
+                        self.ordinary,
+                    )?;
+                    if activity == "if" {
+                        decision = output.get("decision").ok_or_else(|| {
+                            format!(
+                                "{}.decision.decision: missing requested variable",
+                                name(current)
+                            )
+                        })?["value"]
+                            .clone();
+                        json!({})
+                    } else {
+                        output
+                    }
+                } else if matches!(
+                    activity,
+                    "start" | "event_none" | "timer" | "timer_boundary" | "error_boundary" | "if"
+                ) {
                     json!({})
                 } else {
-                    output
-                }
-            } else if matches!(
-                activity,
-                "start" | "event_none" | "timer" | "timer_boundary" | "error_boundary" | "if"
-            ) {
-                json!({})
-            } else {
-                return Err(format!(
-                    "{location}: {activity} is unavailable in simulation"
-                ));
-            };
-            expressions::charge(&self.remaining, &result).map_err(|_| TRACE_LIMIT)?;
+                    return Err(format!(
+                        "{location}: {activity} is unavailable in simulation"
+                    ));
+                };
+            }
             if self.explain && result.as_object().is_some_and(|o| !o.is_empty()) {
                 self.steps[step]["values"] = result.clone();
             }
             if let Some(fields) = result.as_object() {
-                data.as_object_mut()
+                frame
+                    .data
+                    .as_object_mut()
                     .ok_or("Invalid simulation data")?
                     .extend(fields.clone());
             }
-            results[name(current)] = result;
+            frame.results[name(current)] = result;
             let evidence = self
                 .explain
-                .then(|| (&mut self.steps[step], &self.remaining));
+                .then(|| &mut self.steps[step]);
             let Some(target) = route(
-                current, &edges, &data, &initial, &results, &decision, evidence,
+                current,
+                &edges,
+                &frame.data,
+                &frame.initial,
+                &frame.results,
+                &decision,
+                evidence,
             )?
             else {
-                return Ok(json!({}));
+                return Ok(Action::Return(json!({})));
             };
-            current = target;
+            frame.current = target;
         }
     }
 
-    fn call(
+    fn called_inputs(
         &mut self,
-        current: &Value,
+        current: &'g Value,
         location: &str,
         outputs: &[Value],
         data: &Value,
-        chain: &[&str],
-    ) -> Result<Value, String> {
+    ) -> Result<(&'g str, &'g Value, Value), String> {
         let unavailable =
             || format!("{location}: the called Process is unavailable for simulation");
         let code = lab_simulation::call_code(current).ok_or_else(unavailable)?;
@@ -459,14 +556,15 @@ impl Replay<'_> {
         if !missing.is_empty() {
             return Err(self.missing(location, current, missing));
         }
-        let output = self.visit(
-            code,
-            target,
-            &supplied,
-            None,
-            chain,
-            &format!("{location}/"),
-        )?;
+        Ok((code, target, supplied))
+    }
+
+    fn called_output(
+        &mut self,
+        current: &Value,
+        location: &str,
+        output: Value,
+    ) -> Result<Value, String> {
         let mut missing: Vec<_> = list(&current["outputs"])
             .iter()
             .filter_map(Value::as_str)
@@ -491,7 +589,7 @@ fn route<'g>(
     initial: &Value,
     results: &Value,
     decision: &Value,
-    evidence: Option<(&mut Value, &Cell<usize>)>,
+    evidence: Option<&mut Value>,
 ) -> Result<Option<&'g Value>, String> {
     let mut chosen = None;
     let mut tests = Vec::new();
@@ -515,9 +613,7 @@ fn route<'g>(
             if let Some(condition) = flow["condition"].as_str() {
                 let (matched, values) =
                     expressions::evaluate(condition, data, initial, results, decision)?;
-                if let Some((_, budget)) = &evidence {
-                    expressions::charge(budget, &values).map_err(|_| TRACE_LIMIT)?;
-                    expressions::charge(budget, &flow["condition"]).map_err(|_| TRACE_LIMIT)?;
+                if evidence.is_some() {
                     tests.push(json!({"condition":condition,"matched":matched,"values":values}));
                 }
                 if matched {
@@ -538,10 +634,7 @@ fn route<'g>(
             ));
         }
     }
-    if let Some((step, budget)) = evidence {
-        if let Some(target) = chosen {
-            expressions::charge(budget, &target["title"]).map_err(|_| TRACE_LIMIT)?;
-        }
+    if let Some(step) = evidence {
         step["route"] = json!({"target":chosen.map(name),"title":chosen.map(title),"tests":tests});
     }
     Ok(chosen)

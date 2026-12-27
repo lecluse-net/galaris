@@ -4,7 +4,6 @@ use super::execution_plan::Plan;
 use reqwest::{Client, Method};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
 use url::Url;
 use uuid::Uuid;
 
@@ -17,6 +16,9 @@ pub(super) struct Runner {
 
 pub(super) enum Observation {
     Running,
+    Capacity,
+    Unknown,
+    Call(Value),
     Stopped(Option<Value>),
     Unavailable,
     Invalid,
@@ -46,17 +48,23 @@ impl Runner {
         hex::encode(Sha256::digest(self.origin.as_str()))
     }
 
-    pub(super) async fn request(&self, id: Uuid, method: Method, payload: Option<Vec<u8>>) -> Observation {
+    pub(super) async fn request(
+        &self,
+        id: Uuid,
+        method: Method,
+        payload: Option<Vec<u8>>,
+        call: Option<Uuid>,
+    ) -> Observation {
         // This is a private, operator-provisioned origin. No URL, credential,
         // proxy or redirect can be selected by a Process or a returned frame.
         let mut url = self.origin.clone();
-        url.set_path(&format!("/v1/invocations/{id}"));
+        let path = format!("/v1/invocations/{id}");
+        url.set_path(&call.map_or_else(|| path.clone(), |call| format!("{path}/calls/{call}")));
         crate::core::tls::install_default();
         let Ok(client) = Client::builder()
             .https_only(true).no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(4))
             .build() else { return Observation::Unavailable };
         let mut request = client.request(method, url)
             .bearer_auth(&self.token)
@@ -67,7 +75,8 @@ impl Runner {
         let Ok(mut response) = request.send().await else { return Observation::Unavailable };
         match response.status().as_u16() {
             200 => (),
-            429 | 502..=504 => return Observation::Unavailable,
+            429 => return Observation::Capacity,
+            502..=504 => return Observation::Unavailable,
             _ => return Observation::Invalid,
         }
         if response.headers().get("content-encoding").is_some_and(|s| s != "identity") {
@@ -88,10 +97,27 @@ impl Runner {
 
 fn observation(id: Uuid, bytes: &[u8]) -> Observation {
     let Ok(mut frame) = serde_json::from_slice::<Value>(bytes) else { return Observation::Invalid };
-    if frame["invocation_id"] != json!(id) || !frame["capability_call"].is_null() {
+    if frame["invocation_id"] != json!(id) {
         return Observation::Invalid;
     }
     match (frame["status"].as_str(), frame["stopped"].as_bool()) {
+        (Some("running"), Some(false)) if frame["capability_call"].is_object() => {
+            let call = frame["capability_call"].take();
+            if call.as_object().is_some_and(|m| m.len() == 3)
+                && ["id", "handle"].into_iter().all(|key| {
+                    call[key]
+                        .as_str()
+                        .is_some_and(|s| Uuid::parse_str(s).is_ok_and(|id| id.to_string() == s))
+                })
+                && call["arguments"].is_object()
+            {
+                Observation::Call(call)
+            } else {
+                Observation::Invalid
+            }
+        }
+        _ if !frame["capability_call"].is_null() => Observation::Invalid,
+        (Some("unknown"), Some(false)) => Observation::Unknown,
         (Some("running"), Some(false)) => Observation::Running,
         (Some("success"), Some(true)) => Observation::Stopped(Some(frame["result"].take())),
         (Some("cancelled" | "error"), Some(true)) => Observation::Stopped(None),
@@ -99,7 +125,101 @@ fn observation(id: Uuid, bytes: &[u8]) -> Observation {
     }
 }
 
-pub(super) fn payload(plan: &Plan, key: &str, data: &Value) -> Option<Vec<u8>> {
+/// Expose run-local URIs in place of the private provider identifiers.
+/// A variable and the launch manifest may point to the same attachment.
+pub(super) fn input_files(
+    snapshot: &Value,
+    native: &Value,
+    inputs: &Map<String, Value>,
+) -> Vec<Value> {
+    let mut list = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut add = |uri: &str, description: &str| {
+        if seen.insert(uri.to_owned()) {
+            list.push(json!({"uri":uri,"description":description}));
+        }
+    };
+    if snapshot["native_import"] == true {
+        for item in snapshot["files"].as_array().into_iter().flatten() {
+            if let Some(uri) = item["attachment_uri"].as_str() {
+                add(uri, item["description"].as_str().unwrap_or_default());
+            }
+        }
+    }
+    for item in native["workspace_files"].as_array().into_iter().flatten() {
+        if let Some(uri) = item["uri"].as_str() {
+            add(uri, item["description"].as_str().unwrap_or_default());
+        }
+    }
+    for item in super::execution_plan::resource_list(inputs) {
+        if let Some(uri) = item["uri"].as_str() {
+            add(uri, "");
+        }
+    }
+    list
+}
+
+pub(super) fn output_files(receipt: &Value) -> Option<Vec<Value>> {
+    let Some(value) = receipt.get("output_files") else {
+        return Some(Vec::new());
+    };
+    value
+        .as_array()?
+        .iter()
+        .map(|item| {
+            let uri = item["uri"].as_str()?;
+            if uri.trim().is_empty()
+                || uri.contains('\0')
+                || item
+                    .as_object()?
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "uri" | "description"))
+            {
+                return None;
+            }
+            let description = match item.get("description") {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(s)) => s.clone(),
+                Some(other) => other.to_string(),
+            };
+            if description.contains('\0') {
+                return None;
+            }
+            Some(json!({"uri":uri,"description":description}))
+        })
+        .collect()
+}
+
+pub(super) fn handle(invocation: Uuid, alias: &str) -> Uuid {
+    Uuid::new_v5(&invocation, alias.as_bytes())
+}
+
+fn handles(
+    plan: &Plan,
+    key: &str,
+    invocation: Uuid,
+) -> Option<std::collections::BTreeMap<String, Uuid>> {
+    let operations = plan.python_capabilities(key)?;
+    // process-runner/supervisor.py rejects any larger handles object.
+    if operations.len() > 16 {
+        return None;
+    }
+    Some(
+        operations
+            .keys()
+            .map(|alias| (alias.to_string(), handle(invocation, alias)))
+            .collect(),
+    )
+}
+
+pub(super) fn payload(
+    plan: &Plan,
+    key: &str,
+    data: &Value,
+    files: &[Value],
+    id: Uuid,
+) -> Option<Vec<u8>> {
+    let handles = handles(plan, key, id)?;
     let (code, dataset, phase) = plan.python_program(key)?;
     let inputs = plan.python_inputs(key, data)?;
     let (source, values) = if dataset {
@@ -118,18 +238,40 @@ pub(super) fn payload(plan: &Plan, key: &str, data: &Value) -> Option<Vec<u8>> {
         let source = format!("def _galaris_activity({parameters}):\n{scope}    {body}\n\noutput = _galaris_activity({arguments})\n");
         let mut values = json!({"dataset":dataset});
         if phase == "activity" {
-            values["input_files"] = json!([]);
+            values["input_files"] = json!(files);
             values["output_files"] = json!([]);
         }
         (source, values)
     } else {
-        (code.to_owned(), json!({"input":inputs,"input_files":[],"output":{},"output_files":[]}))
+        (
+            code.to_owned(),
+            json!({"input":inputs,"input_files":files,"output":{},"output_files":[]}),
+        )
     };
+    encode(phase, &source, &values, &json!(handles))
+}
+
+pub(super) fn encode(phase:&str,source:&str,values:&Value,handles:&Value)->Option<Vec<u8>> {
     if source.chars().count() > 200_000 { return None; }
     let bytes = serde_json::to_vec(&json!({
-        "phase":phase, "source":source, "values":values, "handles":{}
+        "phase":phase, "source":source, "values":values, "handles":handles
     })).ok()?;
     (bytes.len() <= LIMIT).then_some(bytes)
+}
+
+pub(super) fn reply_bytes(reply: &Value) -> Option<Vec<u8>> {
+    let bytes = serde_json::to_vec(reply).ok()?;
+    if bytes.len() <= LIMIT {
+        return Some(bytes);
+    }
+    // Never represent an already executed operation as a rejection.
+    let notice = "The service reply exceeds the runner message size";
+    let envelope = if reply["status"] == "completed" {
+        json!({"status":"completed","output":{"completed":true,"output_unavailable":notice}})
+    } else {
+        json!({"status":"rejected","error":notice})
+    };
+    serde_json::to_vec(&envelope).ok()
 }
 
 fn parameter(name: &str) -> bool {
@@ -146,6 +288,27 @@ fn parameter(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_files_keep_local_identity_and_exclude_provider_uris() {
+        let local = format!(
+            "galaris://processes/runs/{}/attachments/{}",
+            Uuid::new_v4(),
+            Uuid::new_v4()
+        );
+        let next = format!("file://{}", Uuid::new_v4());
+        let source = json!({"native_import":true,"files":[{"uri":"private://original","attachment_uri":local,"description":"Report"}]});
+        let data =
+            json!({"file":{"type":"File","value":local},"doc":{"type":"Document","value":next}});
+        let list = input_files(&source, &json!({}), data.as_object().unwrap());
+        assert_eq!(
+            json!(list),
+            json!([{"uri":local,"description":"Report"},{"uri":next,"description":""}])
+        );
+        assert_eq!(output_files(&json!({"output_files":list})).unwrap(), list);
+        assert!(output_files(&json!({"output_files":[{"uri":next,"agent":4}]})).is_none());
+        assert!(output_files(&json!({"output_files":[{"uri":null}]})).is_none());
+    }
 
     #[test]
     fn runner_requires_dedicated_tls_credentials_and_receipts_bound_to_the_invocation() {

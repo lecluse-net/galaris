@@ -1,9 +1,6 @@
 //! One HTTPS request to a validated, DNS-pinned public destination.
 
-use std::{
-    net::{IpAddr, SocketAddr},
-    time::Duration,
-};
+use std::net::{IpAddr, SocketAddr};
 
 use reqwest::{
     Client, ClientBuilder, Method, Response,
@@ -24,7 +21,6 @@ pub(crate) fn validate_url(url: &Url) -> Result<(), Error> {
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
-        || url.as_str().len() > 8192
     {
         return Err(Error::Refused);
     }
@@ -59,32 +55,30 @@ pub(crate) fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn client_builder(connect: Duration, overall: Duration) -> ClientBuilder {
+fn client_builder() -> ClientBuilder {
     crate::core::tls::install_default();
     Client::builder()
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .timeout(overall)
-        .connect_timeout(connect)
 }
 
-async fn pinned_client(url: &Url, connect: Duration, overall: Duration) -> Result<Client, Error> {
+async fn pinned_client(url: &Url, connect: Option<std::time::Duration>) -> Result<Client, Error> {
     validate_url(url)?;
     let port = url.port_or_known_default().ok_or(Error::Refused)?;
-    let mut builder = client_builder(connect, overall);
+    let mut builder = client_builder();
+    if let Some(duration) = connect {
+        builder = builder.connect_timeout(duration);
+    }
     match url.host().ok_or(Error::Refused)? {
         Host::Domain(name) => {
             let addrs: Vec<SocketAddr> =
-                tokio::time::timeout(connect, tokio::net::lookup_host((name, port)))
+                tokio::net::lookup_host((name, port))
                     .await
                     .map_err(|_| Error::Unavailable)?
-                    .map_err(|_| Error::Unavailable)?
-                    .take(33)
                     .collect();
             if addrs.is_empty()
-                || addrs.len() > 32
                 || addrs.iter().any(|addr| !public_ip(addr.ip()))
             {
                 return Err(Error::Refused);
@@ -103,10 +97,8 @@ pub(crate) async fn send(
     url: Url,
     headers: HeaderMap,
     body: Option<Vec<u8>>,
-    connect: Duration,
-    overall: Duration,
 ) -> Result<Response, Error> {
-    let client = pinned_client(&url, connect, overall).await?;
+    let client = pinned_client(&url, None).await?;
     request(&client, method, url, headers, body).await.map_err(|_| Error::Unavailable)
 }
 
@@ -116,10 +108,10 @@ pub(crate) async fn deliver_once(
     url: Url,
     headers: HeaderMap,
     body: Vec<u8>,
-    connect: Duration,
-    overall: Duration,
+    connect: std::time::Duration,
 ) -> Result<Option<Response>, Error> {
-    let client = pinned_client(&url, connect, overall).await?;
+    let client = tokio::time::timeout(connect, pinned_client(&url, Some(connect)))
+        .await.map_err(|_| Error::Unavailable)??;
     match request(&client, Method::POST, url, headers, Some(body)).await {
         Ok(response) => Ok(Some(response)),
         Err(error) if error.is_connect() => Err(Error::Unavailable),

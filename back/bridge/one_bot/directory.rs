@@ -15,7 +15,7 @@ use crate::{
 };
 
 mod archive;
-pub(crate) use archive::{MAX_FILE_BYTES, archive_identity, download};
+pub(crate) use archive::{archive_identity, download};
 mod messages;
 mod transport;
 use crate::core::params::crypto::Encryption;
@@ -116,7 +116,7 @@ pub(crate) async fn directory_with_proof(
 ) -> Option<(SessionProof, Directory)> {
     let account = binding(state, scope).await?;
     let transport = Transport::open(state, &account).await?;
-    let users = tokio::time::timeout(Duration::from_secs(20), async {
+    let users = async {
         let login = transport.call("get_login_info", None).await?;
         if identifier(&login["user_id"])? != account.user {
             return None;
@@ -133,9 +133,8 @@ pub(crate) async fn directory_with_proof(
             }
         }
         Some(users.sorted())
-    })
-    .await
-    .ok()??;
+    }
+    .await?;
     let user = account.user.clone();
     let proof = SessionProof {
         account,

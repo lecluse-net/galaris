@@ -38,11 +38,106 @@ pub(crate) async fn independent_note(
     .await
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct Source {
+    pub source_kind: String,
+    pub source_ref: String,
+    #[serde(default)]
+    pub excerpt: String,
+    #[serde(default = "empty_object")]
+    pub metadata: Value,
+}
+
+fn empty_object() -> Value {
+    json!({})
+}
+
+pub(super) enum Body {
+    Unchanged,
+    Inline,
+    Binary { id: Uuid, bytes: Vec<u8> },
+}
+
+pub(super) struct Fields {
+    pub content_type: String,
+    pub media_type: String,
+    pub metadata: Value,
+    pub title: Option<String>,
+    pub read_only: Option<bool>,
+    pub valid_from: Option<chrono::DateTime<chrono::Utc>>,
+    pub valid_until: Option<chrono::DateTime<chrono::Utc>>,
+    pub source: Option<Source>,
+    pub body: Body,
+}
+
+impl Default for Fields {
+    fn default() -> Self {
+        Self {
+            content_type: "text".to_owned(),
+            media_type: "text/html".to_owned(),
+            metadata: empty_object(),
+            title: None,
+            read_only: None,
+            valid_from: None,
+            valid_until: None,
+            source: None,
+            body: Body::Inline,
+        }
+    }
+}
+
+impl Fields {
+    pub fn editorial(&self) -> bool {
+        self.content_type == "text" && self.media_type == "text/html"
+    }
+
+    fn profile(&self) -> Option<i32> {
+        self.editorial().then_some(1)
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Draft {
     pub html: String,
     pub visible: String,
     pub keywords: Option<Vec<String>>,
     pub temporal: Option<Value>,
+    pub fields: Fields,
+}
+
+impl Draft {
+    pub fn hash(&self) -> String {
+        match &self.fields.body {
+            Body::Binary { bytes, .. } => {
+                use sha2::{Digest, Sha256};
+                hex::encode(Sha256::digest(bytes))
+            }
+            _ => digest(&self.html),
+        }
+    }
+
+    fn resource(&self) -> (String, Option<&str>, i64) {
+        match &self.fields.body {
+            Body::Binary { id, bytes } => (id.to_string(), None, bytes.len() as i64),
+            _ => (
+                Uuid::new_v4().to_string(),
+                Some(&self.html),
+                self.html.len() as i64,
+            ),
+        }
+    }
+
+    fn title(&self) -> String {
+        self.fields
+            .title
+            .as_deref()
+            .or_else(|| (!self.visible.is_empty()).then_some(self.visible.as_str()))
+            .or_else(|| self.fields.metadata["memory_filename"].as_str())
+            .unwrap_or_default()
+            .chars()
+            .take(500)
+            .collect()
+    }
 }
 
 #[derive(FromRow)]
@@ -56,6 +151,15 @@ pub(super) struct Head {
     pub temporal: Option<Value>,
     pub content_hash: String,
     pub can_replace_content: bool,
+    pub title: String,
+    pub content_type: String,
+    pub media_type: String,
+    pub metadata: Value,
+    pub valid_from: Option<chrono::DateTime<chrono::Utc>>,
+    pub valid_until: Option<chrono::DateTime<chrono::Utc>>,
+    pub catalogue: bool,
+    pub search_text: String,
+    pub provider_code: String,
 }
 
 const INDEPENDENT: &str = "
@@ -74,13 +178,44 @@ pub(super) async fn head(
     agent: Option<i32>,
     lock_write: bool,
 ) -> Result<Option<Head>, sqlx::Error> {
+    select_head(db, item, agent, lock_write, INDEPENDENT).await
+}
+
+/// Interactive writes use the authorized owner and live source checks.
+pub(super) async fn editable(
+    db: &mut PgConnection,
+    item: Uuid,
+    agent: Option<i32>,
+) -> Result<Option<Head>, sqlx::Error> {
+    select_head(
+        db,
+        item,
+        agent,
+        true,
+        "m.deleted_at IS NULL AND
+        ((m.node_kind='memory' AND NOT m.source_managed)
+        OR (m.node_kind IN ('file','directory') AND m.managed_source_kind='file_catalogue'))",
+    )
+    .await
+}
+
+async fn select_head(
+    db: &mut PgConnection,
+    item: Uuid,
+    agent: Option<i32>,
+    lock_write: bool,
+    scope: &str,
+) -> Result<Option<Head>, sqlx::Error> {
     let lock = if lock_write { "UPDATE" } else { "SHARE" };
     sqlx::query_as(&format!(
         "SELECT m.id,m.revision,m.lock_version,m.read_only,m.content,
                 m.keywords,m.content_hash,m.temporal,
+                m.title,m.content_type,m.media_type,m.metadata,m.valid_from,m.valid_until,
+                m.managed_source_kind IS NOT DISTINCT FROM 'file_catalogue' AS catalogue,
+                m.search_text,m.provider_code,
                 (NOT (m.metadata ? 'atomic_fact')) AS can_replace_content
          FROM public.memory_items m JOIN public.agents a ON a.id=m.owner_agent_id AND a.deleted_at IS NULL
-         WHERE m.id=$1 AND ($2::integer IS NULL OR a.id=$2) AND {INDEPENDENT}
+         WHERE m.id=$1 AND ($2::integer IS NULL OR a.id=$2) AND {scope}
          FOR {lock} OF m FOR SHARE OF a"
     ))
     .bind(item)
@@ -134,18 +269,26 @@ pub(super) async fn exact_duplicate(
     db: &mut PgConnection,
     agent: i32,
     hash: &str,
-    temporal: Option<&Value>,
+    draft: &Draft,
 ) -> Result<Option<Uuid>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT m.id FROM public.memory_items m
          WHERE m.owner_agent_id=$1 AND m.content_hash=$2 AND m.deleted_at IS NULL
            AND m.node_kind='memory' AND NOT m.source_managed AND m.temporal IS NOT DISTINCT FROM $3::jsonb
-           AND m.valid_from IS NULL AND m.valid_until IS NULL
+           AND m.valid_from IS NOT DISTINCT FROM $4::timestamptz AND m.valid_until IS NOT DISTINCT FROM $5::timestamptz
+          AND m.content_type=$6 AND m.media_type=$7 AND m.provider_code='native'
+          AND NOT m.metadata ?| ARRAY['evidence_validator','source_evidence']
+          AND NOT EXISTS (SELECT FROM public.memory_sources s WHERE s.item_id=m.id
+                          AND s.metadata ?| ARRAY['evidence_validator','source_evidence'])
          ORDER BY m.created_at,m.id LIMIT 1 FOR UPDATE",
     )
     .bind(agent)
     .bind(hash)
-    .bind(temporal)
+    .bind(draft.temporal.as_ref())
+    .bind(draft.fields.valid_from)
+    .bind(draft.fields.valid_until)
+    .bind(&draft.fields.content_type)
+    .bind(&draft.fields.media_type)
     .fetch_optional(db)
     .await
 }
@@ -158,30 +301,38 @@ pub(super) async fn create(
     read_only: bool,
 ) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
-    let title: String = draft.visible.chars().take(120).collect();
-    let hash = digest(&draft.html);
+    let f = &draft.fields;
+    let title = draft.title();
+    let hash = draft.hash();
     let keywords = draft.keywords.as_deref().unwrap_or_default();
-    let semantic = fingerprint(&hash, &title, keywords, "text", "text/html", "");
+    let semantic = fingerprint(&hash, &title, keywords, &f.content_type, &f.media_type, "");
+    let (resource, content, size) = draft.resource();
     sqlx::query(
         "INSERT INTO public.memory_items
-           (id,owner_agent_id,resource_id,content,title,content_type,media_type,
-            content_profile_version,content_hash,semantic_fingerprint,search_text,
-            size_bytes,keywords,read_only,created_by,updated_by,temporal)
-         VALUES($1,$2,$3,$4,$5,'text','text/html',1,$6,$7,$8,$9,$10,$11,$12,$12,$13)",
+         (id,owner_agent_id,resource_id,content,title,content_type,media_type,
+          content_profile_version,content_hash,semantic_fingerprint,search_text,
+          size_bytes,keywords,read_only,created_by,updated_by,temporal,metadata,valid_from,valid_until)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16,$17,$18,$19)",
     )
     .bind(id)
     .bind(agent)
-    .bind(Uuid::new_v4().to_string())
-    .bind(&draft.html)
+    .bind(resource)
+    .bind(content)
     .bind(title)
+    .bind(&f.content_type)
+    .bind(&f.media_type)
+    .bind(f.profile())
     .bind(&hash)
     .bind(&semantic)
     .bind(&draft.visible)
-    .bind(draft.html.len() as i64)
+    .bind(size)
     .bind(json!(keywords))
     .bind(read_only)
     .bind(user)
     .bind(draft.temporal.as_ref())
+    .bind(&f.metadata)
+    .bind(f.valid_from)
+    .bind(f.valid_until)
     .execute(&mut *db)
     .await?;
     snapshot_revision(db, id, Some(agent)).await?;
@@ -201,12 +352,24 @@ pub(super) async fn manual_acquisition(
     merged: bool,
     decision: Option<(&super::deduplication::Decision, Option<Uuid>)>,
 ) -> Result<(), sqlx::Error> {
-    let source_ref = format!("memory-admin:{}", Uuid::new_v4());
+    let f = &draft.fields;
+    let source = f.source.as_ref();
+    let source_kind = source.map_or("manual", |s| s.source_kind.as_str());
+    let source_ref = source
+        .map(|s| s.source_ref.clone())
+        .unwrap_or_else(|| format!("memory-admin:{}", Uuid::new_v4()));
     let mut source_metadata = json!({
-        "visibility":"private","read_only":read_only,"valid_from":null,"valid_until":null,
-        "provider_code":"native","content_type":"text","media_type":"text/html","filename":null,
-        "item_metadata":{},"requested_by":"memory_admin","temporal":draft.temporal,
+        "visibility":"private","read_only":read_only,"valid_from":f.valid_from,"valid_until":f.valid_until,
+        "provider_code":"native","content_type":f.content_type,"media_type":f.media_type,
+        "filename":f.metadata["memory_filename"],"item_metadata":f.metadata,
+        "requested_by":"memory_admin","temporal":draft.temporal,
     });
+    if let Some(source) = source {
+        source_metadata["source_metadata"] = source.metadata.clone();
+    }
+    if let Some(language) = f.metadata["language"].as_str() {
+        source_metadata["language"] = json!(language);
+    }
     use super::deduplication::Provenance;
     let provenance = decision
         .map(|(decision, target)| decision.record(&mut source_metadata, target))
@@ -216,7 +379,7 @@ pub(super) async fn manual_acquisition(
     acquisition_metadata["result_memory_id"] = json!(item);
     acquisition_metadata["result_source_backed"] = json!(provenance != Provenance::Personal);
     let mut key = format!(
-        "{agent}\x1fcreate\x1f\x1fmanual\x1f{source_ref}\x1f{}",
+        "{agent}\x1fcreate\x1f\x1f{source_kind}\x1f{source_ref}\x1f{}",
         draft.html
     );
     if let Some(anchor) = &draft.temporal {
@@ -231,7 +394,8 @@ pub(super) async fn manual_acquisition(
         "INSERT INTO public.memory_candidates
            (id,agent_id,action,target_item_id,title,content,keywords,source_kind,source_ref,
             status,idempotency_key,metadata,reviewed_at)
-         VALUES($1,$2,'create',$3,$4,$5,$6,'manual',$7,$8,$9,$10,statement_timestamp())",
+         VALUES($1,$2,'create',$3,$4,$5,$6,$11,$7,$8,$9,$10,statement_timestamp())
+         ON CONFLICT (idempotency_key) DO NOTHING",
     )
     .bind(Uuid::new_v4())
     .bind(agent)
@@ -243,6 +407,7 @@ pub(super) async fn manual_acquisition(
     .bind(if merged { "merged" } else { "accepted" })
     .bind(digest(&key))
     .bind(acquisition_metadata)
+    .bind(source_kind)
     .execute(&mut *db)
     .await?;
     // Every reader of a public Topic sees its source_refs. Keep even the
@@ -252,16 +417,18 @@ pub(super) async fn manual_acquisition(
     }
     sqlx::query(
         "INSERT INTO public.memory_sources(id,item_id,source_kind,source_ref,excerpt,content_hash,metadata)
-         SELECT $1,id,'manual',$3,$4,content_hash,$5 FROM public.memory_items
-         WHERE id=$2 AND node_kind='memory' AND owner_agent_id=$6 AND deleted_at IS NULL RETURNING id",
+         SELECT $1,id,$7,$3,$4,content_hash,$5 FROM public.memory_items
+         WHERE id=$2 AND node_kind='memory' AND owner_agent_id=$6 AND deleted_at IS NULL
+         ON CONFLICT (item_id,source_kind,source_ref) DO NOTHING",
     )
     .bind(Uuid::new_v4())
     .bind(item)
     .bind(source_ref)
-    .bind(draft.html.chars().take(1_000).collect::<String>())
+    .bind(source.map(|s| s.excerpt.as_str()).filter(|s| !s.is_empty()).unwrap_or(&draft.html))
     .bind(source_metadata)
     .bind(agent)
-    .fetch_one(db)
+    .bind(source_kind)
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -273,41 +440,88 @@ pub(super) async fn replace(
     author_agent: Option<i32>,
     draft: &Draft,
 ) -> Result<bool, sqlx::Error> {
-    let hash = digest(&draft.html);
+    let f = &draft.fields;
+    let has_payload = !matches!(&f.body, Body::Unchanged);
+    let hash = if has_payload {
+        draft.hash()
+    } else {
+        head.content_hash.clone()
+    };
+    let changed = hash != head.content_hash;
     let keywords: Vec<String> = match &draft.keywords {
         Some(keywords) => keywords.clone(),
         None => serde_json::from_value(head.keywords.clone())
             .map_err(|error| sqlx::Error::Decode(error.into()))?,
     };
-    let reindex = hash != head.content_hash || json!(keywords) != head.keywords;
-    if !reindex && draft.temporal == head.temporal {
+    let format_changed = f.content_type != head.content_type || f.media_type != head.media_type;
+    let title = if f.title.is_some() || ((changed || format_changed) && !head.catalogue) {
+        draft.title()
+    } else {
+        head.title.clone()
+    };
+    let mut metadata = f.metadata.clone();
+    if head.catalogue {
+        if changed {
+            metadata["catalogue_manual_content"] = json!(true);
+        }
+        if title != head.title {
+            metadata["catalogue_manual_title"] = json!(true);
+        }
+    }
+    if changed && !head.can_replace_content {
+        metadata
+            .as_object_mut()
+            .expect("checked Memory metadata")
+            .remove("atomic_fact");
+        sqlx::query("DELETE FROM public.memory_links WHERE source_item_id=$1 AND projection_key='atomic_fact'")
+            .bind(head.id).execute(&mut *db).await?;
+    }
+    let reindex =
+        changed || format_changed || title != head.title || json!(keywords) != head.keywords;
+    let read_only = f.read_only.unwrap_or(head.read_only);
+    if !reindex
+        && draft.temporal == head.temporal
+        && f.valid_from == head.valid_from
+        && f.valid_until == head.valid_until
+        && read_only == head.read_only
+        && metadata == head.metadata
+    {
         return Ok(false);
     }
-    let title: String = draft.visible.chars().take(120).collect();
-    let semantic = fingerprint(&hash, &title, &keywords, "text", "text/html", "");
+    let semantic = fingerprint(&hash, &title, &keywords, &f.content_type, &f.media_type, "");
+    let (resource, content, size) = draft.resource();
     sqlx::query(
         "UPDATE public.memory_items SET
-           revision=revision+1,lock_version=lock_version+1,resource_id=CASE WHEN content_hash<>$6
-             THEN $2 ELSE resource_id END,content=$3,
-           title=CASE WHEN $12 THEN $4 ELSE title END,
-           search_text=CASE WHEN $12 THEN $5 ELSE search_text END,content_hash=$6,
-           semantic_fingerprint=CASE WHEN $12 THEN $7 ELSE semantic_fingerprint END,
-           size_bytes=$8,keywords=$9,updated_by=$10,temporal=$11,
-           updated_at=statement_timestamp(),old_at=NULL,old_reason=NULL
+            revision=revision+1,lock_version=lock_version+1,resource_id=CASE WHEN $13 THEN $2 ELSE resource_id END,
+            content=CASE WHEN $13 THEN $3 ELSE content END,title=$4,
+            search_text=$5,content_hash=$6,semantic_fingerprint=CASE WHEN $12 THEN $7 ELSE semantic_fingerprint END,
+            size_bytes=CASE WHEN $13 THEN $8 ELSE size_bytes END,keywords=$9,updated_by=$10,temporal=$11,
+            updated_at=statement_timestamp(),old_at=NULL,old_reason=NULL,metadata=$14,
+            valid_from=$15,valid_until=$16,read_only=$17,content_type=$18,media_type=$19,
+            content_profile_version=CASE WHEN $20 THEN $21 ELSE content_profile_version END
          WHERE id=$1",
     )
     .bind(head.id)
-    .bind(Uuid::new_v4().to_string())
-    .bind(&draft.html)
+    .bind(resource)
+    .bind(content)
     .bind(title)
-    .bind(&draft.visible)
+    .bind(if has_payload { &draft.visible } else { &head.search_text })
     .bind(hash)
     .bind(&semantic)
-    .bind(draft.html.len() as i64)
+    .bind(size)
     .bind(json!(keywords))
     .bind(user)
     .bind(draft.temporal.as_ref())
     .bind(reindex)
+    .bind(has_payload && (changed || format_changed))
+    .bind(metadata)
+    .bind(f.valid_from)
+    .bind(f.valid_until)
+    .bind(read_only)
+    .bind(&f.content_type)
+    .bind(&f.media_type)
+    .bind(has_payload)
+    .bind(f.profile())
     .execute(&mut *db)
     .await?;
     sqlx::query(
@@ -503,6 +717,7 @@ async fn payload(
         return sqlx::query_as(
             "SELECT provider_code,resource_id,content,jsonb_build_object('revision',revision,
                     'title',title,'keywords',keywords,'content_hash',content_hash,'temporal',temporal,
+                    'metadata',metadata,'filename',filename,
                     'content_type',content_type,'media_type',media_type,
                     'content_profile_version',content_profile_version) AS fields
              FROM public.memory_revisions WHERE item_id=$1 AND revision=$2",
@@ -562,12 +777,6 @@ pub(super) async fn detail(
             .as_str()
             .is_some_and(|media| media.starts_with("text/"));
     output["payload"] = match std::str::from_utf8(&bytes) {
-        Ok(text) if textual && text.chars().count() > 2_000_000 => {
-            return Err(ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Memory text exceeds the character limit.",
-            ));
-        }
         Ok(text) if textual => json!({"text":text,"base64":null}),
         _ => json!({"text":null,"base64":STANDARD.encode(bytes)}),
     };

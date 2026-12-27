@@ -8,7 +8,6 @@ use std::{
     collections::{BTreeMap, VecDeque},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 #[cfg(test)]
 use ssh2::{OpenFlags, OpenType};
@@ -19,16 +18,7 @@ use super::sftp::{self, ConsoleCredentials, ReadError};
 
 mod rename;
 
-const MAX_TREE_ENTRIES: usize = 10_000;
-const MAX_TREE_DEPTH: usize = 64;
-const MAX_CATALOGUE_METADATA_PATHS: usize = 1_000;
-const MAX_MEDIA_CHECKSUM_PATHS: usize = 1_000;
-// Matches the upper bound for a persisted harness attachment analysis.
-const MEDIA_CHECKSUM_BYTE_BUDGET: u64 = 1_000 * 1024 * 1024;
-const OPERATION_TIME: Duration = Duration::from_secs(60);
 const CHUNK: usize = 64 * 1024;
-#[cfg(test)]
-const MAX_TEXT_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FileError {
@@ -118,7 +108,7 @@ impl ConsoleFiles {
         &self,
         use_files: impl FnOnce(Files<'_>) -> Result<T, FileError> + Send + 'static,
     ) -> Result<T, FileError> {
-        sftp::with_session_for(self.0.clone(), OPERATION_TIME, move |session, deadline| {
+        sftp::with_session(self.0.clone(), move |session, deadline| {
             let client = session
                 .sftp()
                 .map_err(|error| sftp::transport_error(&error))?;
@@ -183,7 +173,17 @@ impl ConsoleFiles {
         limit: usize,
         cursor: Option<String>,
     ) -> Result<FileListing, FileError> {
-        self.operate(move |files| files.list(&path, recursive, limit, cursor.as_deref()))
+        self.operate(move |files| files.list(&path, recursive, limit, cursor.as_deref(), None))
+            .await
+    }
+
+    pub(crate) async fn search_names(
+        &self,
+        path: String,
+        query: String,
+        limit: usize,
+    ) -> Result<FileListing, FileError> {
+        self.operate(move |files| files.list(&path, true, limit, None, Some(&query)))
             .await
     }
 
@@ -209,14 +209,11 @@ impl ConsoleFiles {
         .await
     }
 
-    /// Fetch metadata in input order using one authenticated session and operation deadline.
+    /// Fetch metadata in input order using one authenticated session.
     pub(crate) async fn catalogue_file_infos(
         &self,
         paths: Vec<String>,
     ) -> Result<Vec<Result<FileEntry, FileError>>, FileError> {
-        if paths.len() > MAX_CATALOGUE_METADATA_PATHS {
-            return Err(ReadError::TooLarge.into());
-        }
         if paths.is_empty() {
             return Ok(Vec::new());
         }
@@ -224,8 +221,8 @@ impl ConsoleFiles {
             .await
     }
 
-    /// Hash files in one pinned session. The deadline and byte budget belong to
-    /// the whole batch, including incomplete reads. Results are in input order.
+    /// One pinned session, one result per input. A failed transfer cannot
+    /// consume the allowance of an unrelated file.
     pub(crate) async fn media_file_checksums(
         &self,
         paths: Vec<String>,
@@ -234,17 +231,9 @@ impl ConsoleFiles {
             return Ok(Vec::new());
         }
         self.operate(move |files| {
-            let mut remaining = MEDIA_CHECKSUM_BYTE_BUDGET;
             Ok(paths
                 .iter()
-                .enumerate()
-                .map(|(index, path)| {
-                    if index < MAX_MEDIA_CHECKSUM_PATHS {
-                        files.media_checksum(path, &mut remaining)
-                    } else {
-                        Err(ReadError::TooLarge.into())
-                    }
-                })
+                .map(|path| files.media_checksum(path))
                 .collect())
         })
         .await
@@ -260,7 +249,7 @@ impl ConsoleFiles {
         self.operate(move |files| {
             let mut bytes = Vec::new();
             let mut source = files.open(&path, false)?;
-            files.copy(&mut source, &mut bytes, MAX_TEXT_BYTES)?;
+            files.copy(&mut source, &mut bytes, u64::MAX)?;
             let text = std::str::from_utf8(&bytes).map_err(|_| ReadError::InvalidText)?;
             let mut content = String::new();
             let mut total = 0;
@@ -296,7 +285,7 @@ impl ConsoleFiles {
             .upload_from(
                 path,
                 std::io::Cursor::new(text.into_bytes()),
-                MAX_TEXT_BYTES,
+                u64::MAX,
                 overwrite,
             )
             .await?;
@@ -311,9 +300,6 @@ impl ConsoleFiles {
         text: String,
     ) -> Result<FileMutation, FileError> {
         self.operate(move |files| {
-            if text.len() as u64 > MAX_TEXT_BYTES {
-                return Err(ReadError::TooLarge.into());
-            }
             let absolute = files.prepare(&path)?;
             let mut file = files.client.open_mode(
                 &absolute,
@@ -406,7 +392,7 @@ struct Files<'a> {
     session: &'a Session,
     client: Sftp,
     home: PathBuf,
-    deadline: Instant,
+    deadline: sftp::Deadline,
 }
 
 impl Files<'_> {
@@ -429,9 +415,8 @@ impl Files<'_> {
     }
 
     fn destination_path(&self, path: &str, allow_root: bool) -> Result<PathBuf, FileError> {
-        if path.len() > 4096 || path.contains(['\\', '\0']) {
-            return Err(ReadError::InvalidLocator.into());
-        }
+        let normalized = path.replace('\\', "/");
+        let path = normalized.as_str();
         let mut selected = self.home.clone();
         let relative = match path {
             "" | "." | "~" => "",
@@ -539,15 +524,12 @@ impl Files<'_> {
         Ok(file)
     }
 
-    fn media_checksum(&self, path: &str, remaining: &mut u64) -> Result<String, FileError> {
+    fn media_checksum(&self, path: &str) -> Result<String, FileError> {
         let (resolved, initial) = self.resolve(path, false)?;
         if !initial.is_file() {
             return Err(FileError::WrongKind);
         }
         let size = initial.size.ok_or(ReadError::Changed)?;
-        // Reserve even if the transfer fails. Read at most one extra byte to
-        // detect growth without allowing one path to use the next one's budget.
-        *remaining = remaining.checked_sub(size).ok_or(ReadError::TooLarge)?;
         self.tick()?;
         let mut source = self.client.open(&resolved)?;
         let same_version = |stat: &FileStat| {
@@ -567,7 +549,11 @@ impl Files<'_> {
             return Err(ReadError::UnsafePath.into());
         }
         let mut hash = Sha256::new();
-        let copied = match self.copy(&mut (&mut source).take(size + 1), &mut hash, size) {
+        let copied = match self.copy(
+            &mut (&mut source).take(size.saturating_add(1)),
+            &mut hash,
+            size,
+        ) {
             Err(FileError::Ssh(ReadError::TooLarge)) => return Err(ReadError::Changed.into()),
             result => result?,
         };
@@ -722,17 +708,15 @@ impl Files<'_> {
         recursive: bool,
         limit: usize,
         cursor: Option<&str>,
+        query: Option<&str>,
     ) -> Result<FileListing, FileError> {
-        if !(1..=MAX_TREE_ENTRIES).contains(&limit) || recursive && cursor.is_some() {
+        if limit == 0 {
             return Err(FileError::InvalidCursor);
         }
         let (base, stat) = self.resolve(path, false)?;
         let path = self.relative(&base)?;
         let binding = hex::encode(Sha256::digest(base.to_str().ok_or(ReadError::InvalidText)?));
         let after = if let Some(cursor) = cursor {
-            if cursor.len() > 8192 {
-                return Err(FileError::InvalidCursor);
-            }
             let (previous, after): (String, String) =
                 serde_json::from_str(cursor).map_err(|_| FileError::InvalidCursor)?;
             if previous != binding || !sftp::valid_relative(&after) {
@@ -769,28 +753,32 @@ impl Files<'_> {
                 }
                 sftp::check_realpath(self.session, &self.client, child, self.deadline)?;
                 let entry = self.entry(child, &stat)?;
-                if entry.path <= after {
-                    return Ok(true);
-                }
                 if recursive && stat.is_dir() {
                     nodes.push_back(child.to_owned());
+                }
+                if entry.path <= after
+                    || query.is_some_and(|needle| {
+                        !entry
+                            .path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(needle)
+                    })
+                {
+                    return Ok(true);
                 }
                 selected.insert(entry.path.clone(), entry);
                 if selected.len() > limit {
                     truncated = true;
                     selected.pop_last();
-                    if recursive {
-                        return Ok(false);
-                    }
                 }
                 Ok(true)
             })?;
-            if truncated && recursive {
-                break;
-            }
         }
         let entries: Vec<_> = selected.into_values().collect();
-        let next_cursor = if truncated && !recursive {
+        let next_cursor = if truncated {
             entries
                 .last()
                 .map(|last| serde_json::json!([binding, last.path]).to_string())
@@ -871,19 +859,13 @@ impl Files<'_> {
         if !stat.is_dir() {
             return Err(FileError::WrongKind);
         }
-        let mut todo = vec![(root.clone(), 0)];
+        let mut todo = vec![root.clone()];
         let mut entries = Vec::new();
-        while let Some((entry, depth)) = todo.pop() {
-            if depth > MAX_TREE_DEPTH || entries.len() >= MAX_TREE_ENTRIES {
-                return Err(ReadError::TooLarge.into());
-            }
+        while let Some(entry) = todo.pop() {
             let (_, stat) = self.resolve(entry.to_str().ok_or(ReadError::InvalidText)?, true)?;
             if stat.is_dir() {
                 self.children(&entry, false, |child, _| {
-                    if entries.len() + todo.len() + 1 >= MAX_TREE_ENTRIES {
-                        return Err(ReadError::TooLarge.into());
-                    }
-                    todo.push((child.to_owned(), depth + 1));
+                    todo.push(child.to_owned());
                     Ok(true)
                 })?;
             }

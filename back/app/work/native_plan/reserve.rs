@@ -22,7 +22,7 @@ use crate::{
 };
 
 use super::{
-    PURPOSE, PlanPublishError, PlanningEvidence, REQUEST_LIMIT,
+    PURPOSE, PlanPublishError, PlanningEvidence,
     planner_prompt::{PlannerPrompt, planner_prompts},
     planning_output, text_result_contract,
     validate::validate_scope,
@@ -157,7 +157,7 @@ async fn reserve_locked(
              AND EXISTS (SELECT FROM public.conversation_work_links replacement
                WHERE replacement.work_id=t.id AND starts_with(replacement.action_key,'replace:')
                AND t.data->'_replacement'->>'action_key'=replacement.action_key)))
-           AND ((t.topic_id IS NULL AND t.contact_memory_item_id IS NULL) OR a.data ? 'native_chat_work_link') AND t.requester_agent_id IS NULL
+           AND ((t.contact_memory_item_id IS NULL) OR a.data ? 'native_chat_work_link') AND t.requester_agent_id IS NULL
            AND ((t.ai AND t.message_platform='openai' AND t.data ? 'native_openai')
                 OR (NOT t.ai AND t.messages IS NULL AND
                 ((COALESCE(a.data ?| ARRAY['native_chat_work_link','native_chat_work_role_id'],false))
@@ -279,7 +279,7 @@ async fn reserve_locked(
         model_code: target.model_code,
         reasoning_effort: target.reasoning_effort,
         executor_profile_effort: Some("high".into()),
-        request_limit: Some(REQUEST_LIMIT),
+        request_limit: Some(crate::app::llm::embedded_limit::limits(tx, false).await?.0),
         driver: WorkDriver::Internal,
     };
     let identity = json!({
@@ -370,7 +370,9 @@ async fn replay(
         reasoning_effort: Option::deserialize(&identity["reasoning_effort"])
             .map_err(|_| PlanPublishError::Conflict)?,
         executor_profile_effort: Some("high".into()),
-        request_limit: Some(REQUEST_LIMIT),
+        request_limit: Some(
+            u32::deserialize(&identity["request_limit"]).map_err(|_| PlanPublishError::Conflict)?,
+        ),
         driver: WorkDriver::Internal,
     };
     let authority = authorize_work_step(tx, &claim, WorkStep::Planning).await?;

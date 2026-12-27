@@ -1,11 +1,14 @@
-//! Present a registered workspace in a live, personal Chat. Display never
-//! discovers remote paths, opens editor sessions or creates repository grants.
-use super::displays::{self, Display};
+//! Present a checkout in a live personal Chat. Registration is confined to
+//! the Console owner and never opens an editor or restores a revoked grant.
+use super::{
+    displays::{self, Display},
+    repositories,
+};
 use crate::app::{
     harness::contracts::InferenceError, messenger::native_input,
     services::native_capabilities as caps,
 };
-use crate::core::{authorize, websocket};
+use crate::core::{authorize, params::crypto::Encryption, websocket};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -13,7 +16,7 @@ use uuid::Uuid;
 type Tx<'a> = Transaction<'a, Postgres>;
 const DENIED: InferenceError = InferenceError::Forbidden;
 const BAD: InferenceError =
-    InferenceError::InvalidRequest("Use galaris://code/<uuid> and a relative file name.");
+    InferenceError::InvalidRequest("Use galaris://code/<uuid> or a console:// directory and a relative file name.");
 fn storage(_: sqlx::Error) -> InferenceError {
     InferenceError::Storage
 }
@@ -37,16 +40,29 @@ struct Request {
     view: Option<String>,
 }
 pub(super) fn valid_file(path: &str) -> bool {
-    !path.is_empty()
-        && path.chars().count() <= 1024
-        && !path.starts_with('/')
+    // Only persisted displays use code_display_requests.file (varchar(1024)).
+    path.chars().count() <= 1024 && relative_file(path)
+}
+
+pub(super) fn relative_file(path: &str) -> bool {
+    !path.starts_with('/')
         && !path.contains('\\')
-        && !path.chars().any(char::is_control)
+        && !path.chars().any(|ch| ch < ' ')
         && !path.split('/').any(|p| p == "..")
 }
+
+fn workspace_id(reference: &str) -> Option<Uuid> {
+    let (scheme, locator) = reference.trim().split_once("://")?;
+    let (kind, id) = locator.split_once('/')?;
+    if !scheme.eq_ignore_ascii_case("galaris") || !kind.eq_ignore_ascii_case("code") {
+        return None;
+    }
+    Uuid::parse_str(id.trim_matches('/')).ok()
+}
+
 pub(crate) fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["repository"],"properties":{
-        "repository":{"type":"string","description":"An existing galaris://code/<uuid> reference."},
+        "repository":{"type":"string","description":"A galaris://code/<uuid> reference or a console:// directory in the agent's Git checkout."},
         "file":{"type":["string","null"],"maxLength":1024},
         "view":{"type":"string","enum":["changes","files"],"default":"changes"}
     }})
@@ -64,7 +80,13 @@ impl Scope {
         if !authorize::lock_any(tx, user, None, &["CODE_ACCESS"])
             .await
             .map_err(storage)?
-            || !displays::permitted(tx, agent, user, None).await.map_err(storage)?
+            || !(displays::permitted(tx, agent, user, None)
+                .await
+                .map_err(storage)?
+                || crate::app::console::SelectedConsole::for_agent(tx, agent, false)
+                    .await
+                    .map_err(storage)?
+                    .is_some_and(|selected| selected.owner == user))
         {
             return Err(DENIED);
         }
@@ -94,27 +116,51 @@ impl Scope {
         tx: &mut Tx<'_>,
         args: Value,
         prior: Option<&Value>,
+        key: Option<&Encryption>,
     ) -> Result<Value, InferenceError> {
         let Request {
             repository,
             file,
             view,
         } = serde_json::from_value(args).map_err(|_| BAD)?;
-        let workspace = repository
-            .strip_prefix("galaris://code/")
-            .and_then(|id| Uuid::parse_str(id).ok())
-            .ok_or(BAD)?;
+        let file = file.filter(|path| !path.is_empty());
         let view = view.as_deref().unwrap_or("changes");
         if !matches!(view, "files" | "changes") || file.as_deref().is_some_and(|s| !valid_file(s)) {
             return Err(BAD);
         }
+        let directory = repositories::console_directory(&repository);
+        let workspace = match (&directory, prior) {
+            (None, _) => workspace_id(&repository).ok_or(BAD)?,
+            // Replay verifies the sealed source, exact workspace and durable
+            // display below. It must not probe SSH or create grants again.
+            (Some(_), Some(receipt)) => receipt["uri"]
+                .as_str()
+                .and_then(workspace_id)
+                .ok_or(DENIED)?,
+            (Some(path), None) => {
+                Box::pin(repositories::present_console(
+                    tx,
+                    self.agent,
+                    self.user,
+                    path.clone(),
+                    key.ok_or(DENIED)?,
+                ))
+                .await?
+            }
+        };
         if !displays::permitted(tx, self.agent, self.user, Some(workspace))
             .await
             .map_err(storage)?
         {
             return Err(DENIED);
         }
-        let result = |status: &str| json!({"status":status,"room_id":self.room,"uri":format!("galaris://code/{workspace}")});
+        let result = |status: &str| {
+            let mut receipt = json!({"status":status,"room_id":self.room,"uri":format!("galaris://code/{workspace}")});
+            if directory.is_some() {
+                receipt["source"] = json!(repository);
+            }
+            receipt
+        };
         let display = Display { workspace, room: self.room, work: self.work, file: file.as_deref(), view };
         if let Some(prior) = prior {
             let exists = display.recorded(tx).await.map_err(storage)?;

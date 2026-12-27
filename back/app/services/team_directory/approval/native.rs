@@ -1,7 +1,7 @@
-//! Native proposals share the Services owner lock and open-request quotas.
+//! Native proposals share the Services owner lock and approval journal.
 //! The caller supplies the authenticated context, fingerprints and sealed
 //! receipt from the worker transaction. None are retained between calls.
-use super::{InferenceError, OPEN, Tx, Uuid, storage};
+use super::{InferenceError, Tx, Uuid, storage};
 
 pub(crate) struct Target<'a> {
     pub(crate) operation: Uuid,
@@ -40,9 +40,7 @@ impl Target<'_> {
                 fingerprint,configuration_fingerprint,policy_source,mode,status,policy_version,
                 preview,notification_due_at,expires_at)
              SELECT $1,$2,$3,$4,$5,$6,'mcp','tool',$7,'internal',$8,$9,$10,$11,'ask','pending',$12,
-                $13,clock_timestamp(),clock_timestamp()+interval '5 minutes'
-             WHERE (SELECT count(*) FROM public.service_action_authorizations WHERE agent_id=$3 AND status=ANY($14))<50
-               AND (SELECT count(*) FROM public.service_action_authorizations WHERE approver_user_id=$4 AND status=ANY($14))<200",
+                $13,clock_timestamp(),clock_timestamp()+interval '5 minutes'",
         )
         .bind(self.operation)
         .bind(proposal.operation_key)
@@ -57,7 +55,6 @@ impl Target<'_> {
         .bind(proposal.source)
         .bind(proposal.version)
         .bind(proposal.preview)
-        .bind(OPEN)
         .execute(&mut **tx)
         .await
         .map_err(storage)?;

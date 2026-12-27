@@ -54,11 +54,68 @@ pub(super) async fn check(
     graph: &Value,
     saving: bool,
 ) -> Result<Option<Value>, ApiError> {
-    let entries = nodes(graph);
-    if entries.is_empty() {
+    if !has_calls(graph) {
         return Ok(None);
     }
     let scope = Grants::read(db, actor).await?.management();
+    check_for(db, Caller::Human(actor, scope), code, graph, saving).await
+}
+
+enum Caller<'a> {
+    Human(&'a Actor, (bool, bool)),
+    Agent(i32, Option<&'a [i32]>),
+}
+
+pub(in crate::app::process) async fn check_agent(
+    db: &mut PgConnection,
+    agent: i32,
+    administrative: Option<&[i32]>,
+    code: &str,
+    graph: &Value,
+) -> Result<Option<Value>, ApiError> {
+    check_for(db, Caller::Agent(agent, administrative), code, graph, true).await
+}
+
+impl Caller<'_> {
+    async fn target(
+        &self,
+        db: &mut PgConnection,
+        target: &str,
+        saving: bool,
+    ) -> Result<Option<String>, ApiError> {
+        match self {
+            Self::Human(actor, scope) => {
+                Current::call_target(db, target, actor, *scope, saving).await
+            }
+            Self::Agent(agent, scope) => {
+                use crate::app::process::run_access::{
+                    LOCKED_NATIVE_ACL, PRINCIPALS, SHARE_CONFIG,
+                };
+                let query=format!("{PRINCIPALS} SELECT d.bpmn_xml FROM public.process_definitions d {SHARE_CONFIG}
+                    WHERE d.code=$1 AND d.bpmn_xml IS NOT NULL AND d.deleted_at IS NULL AND NOT d.archived
+                    AND ($6::integer[] IS NULL OR d.agent_id=ANY($6) OR {LOCKED_NATIVE_ACL}) FOR SHARE OF d");
+                Ok(sqlx::query_scalar(&query)
+                    .bind(target)
+                    .bind(None::<i32>)
+                    .bind(false)
+                    .bind(agent)
+                    .bind(false)
+                    .bind(*scope)
+                    .fetch_optional(db)
+                    .await?)
+            }
+        }
+    }
+}
+
+async fn check_for(
+    db: &mut PgConnection,
+    reader: Caller<'_>,
+    code: &str,
+    graph: &Value,
+    saving: bool,
+) -> Result<Option<Value>, ApiError> {
+    let entries = nodes(graph);
     let mut models = HashMap::<String, Value>::new();
     let mut active = HashSet::from([code.to_owned()]);
     for (path, node) in entries {
@@ -90,7 +147,7 @@ pub(super) async fn check(
                 return Ok(diagnostic("Circular process call"));
             }
             if !models.contains_key(&target) {
-                let Some(xml) = Current::call_target(db, &target, actor, scope, saving).await?
+                let Some(xml) = reader.target(db, &target,saving).await?
                 else {
                     return Ok(diagnostic("Called process unavailable"));
                 };

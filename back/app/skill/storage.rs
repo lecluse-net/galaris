@@ -12,11 +12,6 @@ use std::{
 
 use serde::Serialize;
 
-pub(super) const MAX_FILE_COUNT: usize = 2_000;
-const MAX_TREE_ENTRIES: usize = MAX_FILE_COUNT * 2;
-const MAX_TEXT_PREVIEW_SIZE: u64 = 2 * 1024 * 1024;
-pub(super) const MAX_UPLOAD: u64 = 50 * 1024 * 1024;
-pub(super) const MAX_EXPANDED: u64 = 200 * 1024 * 1024;
 const TEXT_EXTENSIONS: &[&str] = &[
     "css", "csv", "env", "html", "ini", "js", "json", "jsx", "md", "py", "rst", "sh", "sql",
     "toml", "ts", "tsx", "txt", "xml", "yaml", "yml",
@@ -83,9 +78,21 @@ pub(super) fn valid_code(code: &str) -> bool {
         })
 }
 
+pub(super) fn relative_name(path: &str) -> Result<String, Error> {
+    if path.starts_with('/') {
+        return Err(Error::Invalid("Absolute skill path"));
+    }
+    let name = path
+        .split('/')
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect::<Vec<_>>()
+        .join("/");
+    check_relative(&name)?;
+    Ok(name)
+}
+
 pub(super) fn check_relative(path: &str) -> Result<(), Error> {
-    if path.len() > 1024
-        || path.contains(['\\', '\0'])
+    if path.contains(['\\', '\0'])
         || path
             .split('/')
             .any(|part| part.is_empty() || matches!(part, "." | ".."))
@@ -261,7 +268,7 @@ impl Library {
                 .iter()
                 .fold(0_u64, |sum, entry| sum.saturating_add(entry.size));
             let markdown = package
-                .read_limit("SKILL.md", MAX_UPLOAD)
+                .read("SKILL.md")
                 .map_err(|error| {
                     if matches!(error, Error::Missing) {
                         Error::Invalid("Le répertoire ne contient pas de fichier SKILL.md")
@@ -291,14 +298,12 @@ impl Library {
 
 impl Package {
     pub(super) fn open_file(&self, path: &str) -> Result<File, Error> {
-        check_relative(path)?;
-        open_beneath(&self.0, path, false)
+        open_beneath(&self.0, &relative_name(path)?, false)
     }
 
     pub(super) fn list(&self) -> Result<Vec<Entry>, Error> {
         let mut files = Vec::new();
         let mut directories = vec![String::new()];
-        let mut seen = 0;
         while let Some(parent) = directories.pop() {
             let directory = if parent.is_empty() {
                 self.0.try_clone()?
@@ -309,10 +314,6 @@ impl Package {
             // the package root, so a replacement cannot redirect them outside it.
             for entry in fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))? {
                 let entry = entry?;
-                seen += 1;
-                if seen > MAX_TREE_ENTRIES {
-                    return Err(Error::Invalid("La compétence contient trop de fichiers"));
-                }
                 let name = entry
                     .file_name()
                     .into_string()
@@ -335,9 +336,6 @@ impl Package {
                         size: file.metadata()?.len(),
                         text: is_text,
                     });
-                    if files.len() > MAX_FILE_COUNT {
-                        return Err(Error::Invalid("La compétence contient trop de fichiers"));
-                    }
                 } else {
                     return Err(Error::Invalid(
                         "Seuls les fichiers et répertoires ordinaires sont autorisés",
@@ -350,7 +348,7 @@ impl Package {
     }
 
     pub(super) fn read_text(&self, path: &str) -> Result<Content, Error> {
-        let bytes = self.read_limit(path, MAX_TEXT_PREVIEW_SIZE)?;
+        let bytes = self.read(path)?;
         let size = bytes.len();
         if bytes.contains(&0) {
             return Err(Error::Invalid(
@@ -368,6 +366,10 @@ impl Package {
         })
     }
 
+    pub(super) fn read(&self, path: &str) -> Result<Vec<u8>, Error> {
+        self.read_limit(path, u64::MAX)
+    }
+
     pub(super) fn read_limit(&self, path: &str, limit: u64) -> Result<Vec<u8>, Error> {
         let file = self.open_file(path)?;
         if file.metadata()?.len() > limit {
@@ -376,7 +378,7 @@ impl Package {
             ));
         }
         let mut bytes = Vec::new();
-        file.take(limit + 1).read_to_end(&mut bytes)?;
+        file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > limit {
             return Err(Error::Invalid(
                 "Ce fichier est trop volumineux pour être affiché",

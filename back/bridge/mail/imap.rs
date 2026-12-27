@@ -1,4 +1,4 @@
-//! Bounded IMAP sessions for discovery, folder management and live indexed message checks.
+//! IMAP sessions for discovery, folder management and live indexed message checks.
 //! Credentials are sent only after server authentication with TLS.
 
 use std::{
@@ -11,16 +11,8 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName};
 use serde::Serialize;
-use tokio::{
-    sync::{OnceCell, Semaphore},
-    time::timeout,
-};
+use tokio::{sync::OnceCell, time::timeout};
 
-const MAX_RESPONSE: usize = 2 * 1024 * 1024;
-const MAX_LINE: usize = 16 * 1024;
-const MAX_FOLDERS: usize = 10_000;
-const TOTAL_TIMEOUT: Duration = Duration::from_secs(120);
-static ADMISSION: Semaphore = Semaphore::const_new(8);
 static TRUST: OnceCell<Arc<ClientConfig>> = OnceCell::const_new();
 
 #[cfg(test)]
@@ -111,13 +103,10 @@ pub(super) async fn discover_with_trust(
     settings: Settings,
     trust: Arc<ClientConfig>,
 ) -> Result<Vec<Folder>, Failure> {
-    session(settings, trust, |wire, budget| {
+    session(settings, trust, |wire| {
         let mut folders = Vec::new();
-        command(wire, budget, "A3", "LIST \"\" *", |line, literal| {
+        command(wire, "A3", "LIST \"\" *", |line, literal| {
             if let Some(folder) = folder(line, literal) {
-                if folders.len() == MAX_FOLDERS {
-                    return Err(Failure::Unavailable);
-                }
                 folders.push(folder);
             }
             Ok(())
@@ -138,23 +127,27 @@ pub(super) async fn indexed_present(
     let trust = fixture::trust();
     #[cfg(not(test))]
     let trust = system_client().await?;
-    session(settings, trust, move |wire, budget| {
+    session(settings, trust, move |wire| {
         let mut current = None;
-        command(wire, budget, "A3", "EXAMINE INBOX", |line, _| {
+        command(wire, "A3", "EXAMINE INBOX", |line, _| {
             if let Some(value) = line.strip_prefix(b"* OK [UIDVALIDITY ") {
                 let digits = value
                     .split(|b| *b == b']')
                     .next()
                     .ok_or(Failure::Unavailable)?;
-                if current.is_some() || digits.len() == value.len() {
+                if digits.len() == value.len() {
                     return Err(Failure::Unavailable);
                 }
-                current = Some(
-                    std::str::from_utf8(digits)
-                        .ok()
-                        .and_then(|s| s.parse::<u32>().ok())
-                        .ok_or(Failure::Unavailable)?,
-                );
+                let validity = std::str::from_utf8(digits)
+                    .ok()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .ok_or(Failure::Unavailable)?;
+                if current
+                    .replace(validity)
+                    .is_some_and(|prior| prior != validity)
+                {
+                    return Err(Failure::Unavailable);
+                }
             }
             Ok(())
         })?;
@@ -165,7 +158,6 @@ pub(super) async fn indexed_present(
         let expected = format!("* SEARCH {uid}");
         command(
             wire,
-            budget,
             "A5",
             &format!("UID SEARCH UID {uid}"),
             |line, _| {
@@ -182,14 +174,14 @@ type Wire = BufReader<StreamOwned<ClientConnection, DeadlineIo>>;
 async fn session<T: Send + 'static>(
     settings: Settings,
     trust: Arc<ClientConfig>,
-    read: impl FnOnce(&mut Wire, &mut usize) -> Result<T, Failure> + Send + 'static,
+    read: impl FnOnce(&mut Wire) -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
     let username = quoted(&settings.username)?;
     let password = quoted(&settings.password)?;
     let security = settings.security;
     bounded(settings, trust, move |socket, tls| {
-        let (mut wire, mut budget) = login(socket, tls, security, username, password)?;
-        let result = read(&mut wire, &mut budget);
+        let mut wire = login(socket, tls, security, username, password)?;
+        let result = read(&mut wire);
         let _ = write_command(&mut wire, "A4", "LOGOUT");
         result
     })
@@ -198,12 +190,11 @@ async fn session<T: Send + 'static>(
 
 fn login(
     socket: DeadlineIo, tls: ClientConnection, security: Security, username: String, password: String,
-) -> Result<(Wire, usize), Failure> {
-    let mut budget = MAX_RESPONSE;
+) -> Result<Wire, Failure> {
     let socket = if security == Security::StartTls {
         let mut plain = BufReader::new(socket);
-        greeting(&mut plain, &mut budget)?;
-        command(&mut plain, &mut budget, "A0", "STARTTLS", |_, _| Ok(()))?;
+        greeting(&mut plain)?;
+        command(&mut plain, "A0", "STARTTLS", |_, _| Ok(()))?;
         if !plain.buffer().is_empty() {
             return Err(Failure::Unavailable);
         }
@@ -213,54 +204,60 @@ fn login(
     };
     let mut wire = BufReader::new(StreamOwned::new(tls, socket));
     if security == Security::Tls {
-        greeting(&mut wire, &mut budget)?;
+        greeting(&mut wire)?;
     }
     command(
         &mut wire,
-        &mut budget,
         "A1",
         &format!("LOGIN {username} {password}"),
         |_, _| Ok(()),
     )?;
-    command(&mut wire, &mut budget, "A2", "NOOP", |_, _| Ok(()))?;
-    Ok((wire, budget))
+    command(&mut wire, "A2", "NOOP", |_, _| Ok(()))?;
+    Ok(wire)
 }
 
-/// One shared deadline and connection limit for Mail protocols, including
-/// the unauthenticated negotiation phase before a TLS upgrade.
+/// Only the connection's configured timeouts apply. A cancelled request
+/// must wake the socket even when a blocking I/O worker owns it.
+struct CancelSocket(Option<TcpStream>);
+
+impl Drop for CancelSocket {
+    fn drop(&mut self) {
+        if let Some(socket) = self.0.take() {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
 pub(super) async fn bounded<T: Send + 'static>(
     settings: Settings,
     trust: Arc<ClientConfig>,
     exchange: impl FnOnce(DeadlineIo, ClientConnection) -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
     let server = ServerName::try_from(settings.host.clone()).map_err(|_| Failure::Configuration)?;
-    let deadline = Instant::now() + TOTAL_TIMEOUT;
-    let permit = timeout(TOTAL_TIMEOUT, ADMISSION.acquire())
-        .await
-        .map_err(|_| Failure::Timeout)?
-        .map_err(|_| Failure::Unavailable)?;
-    let remaining = deadline.saturating_duration_since(Instant::now());
     let socket = timeout(
-        remaining.min(settings.connect_timeout),
+        settings.connect_timeout,
         tokio::net::TcpStream::connect((settings.host.as_str(), settings.port)),
     )
     .await
     .map_err(|_| Failure::Timeout)??
     .into_std()?;
-    let deadline = deadline.min(Instant::now() + settings.operation_timeout);
-    // Keep ownership of the permit inside the bounded I/O worker. Dropping
-    // the HTTP request cannot release capacity while its socket is still open.
+    let deadline = Instant::now()
+        .checked_add(settings.operation_timeout)
+        .ok_or(Failure::Configuration)?;
+    let mut cancel = CancelSocket(Some(socket.try_clone()?));
     let worker = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
         socket.set_nonblocking(false)?;
         let socket = DeadlineIo { socket, deadline };
         let tls = ClientConnection::new(trust, server).map_err(|_| Failure::Unavailable)?;
         exchange(socket, tls)
     });
-    timeout(deadline.saturating_duration_since(Instant::now()), worker)
+    let result = timeout(deadline.saturating_duration_since(Instant::now()), worker)
         .await
         .map_err(|_| Failure::Timeout)?
-        .map_err(|_| Failure::Unavailable)?
+        .map_err(|_| Failure::Unavailable)?;
+    // A successful IDLE handshake transfers its live socket to the caller.
+    cancel.0 = None;
+    result
 }
 
 pub(super) struct DeadlineIo {
@@ -297,7 +294,7 @@ impl Write for DeadlineIo {
 }
 
 fn quoted(value: &str) -> Result<String, Failure> {
-    if value.is_empty() || value.len() > 4096 || value.chars().any(|ch| ch.is_ascii_control()) {
+    if value.contains(['\0', '\r', '\n']) {
         return Err(Failure::Configuration);
     }
     Ok(format!(
@@ -306,11 +303,7 @@ fn quoted(value: &str) -> Result<String, Failure> {
     ))
 }
 
-pub(super) fn read_line(wire: &mut impl BufRead, budget: &mut usize) -> Result<Vec<u8>, Failure> {
-    read_bounded_line(wire, budget, MAX_LINE)
-}
-
-fn read_bounded_line(wire: &mut impl BufRead, budget: &mut usize, limit: usize) -> Result<Vec<u8>, Failure> {
+pub(super) fn read_line(wire: &mut impl BufRead) -> Result<Vec<u8>, Failure> {
     let mut line = Vec::new();
     loop {
         let pending = wire.fill_buf()?;
@@ -319,10 +312,7 @@ fn read_bounded_line(wire: &mut impl BufRead, budget: &mut usize, limit: usize) 
         }
         let end = pending.iter().position(|byte| *byte == b'\n');
         let count = end.map_or(pending.len(), |offset| offset + 1);
-        if line.len() + count > limit || count > *budget {
-            return Err(Failure::Unavailable);
-        }
-        *budget -= count;
+        line.try_reserve(count).map_err(|_| Failure::Unavailable)?;
         line.extend_from_slice(&pending[..count]);
         wire.consume(count);
         if end.is_some() {
@@ -335,8 +325,25 @@ fn read_bounded_line(wire: &mut impl BufRead, budget: &mut usize, limit: usize) 
     }
 }
 
-fn greeting(wire: &mut impl BufRead, budget: &mut usize) -> Result<(), Failure> {
-    let line = read_line(wire, budget)?;
+/// Do not allocate a remote literal's advertised size up front. A short
+/// read must fail without fabricating bytes or consuming the next response.
+fn read_literal(wire: &mut impl BufRead, size: usize) -> Result<Vec<u8>, Failure> {
+    let mut bytes = Vec::new();
+    while bytes.len() < size {
+        let pending = wire.fill_buf()?;
+        if pending.is_empty() {
+            return Err(Failure::Unavailable);
+        }
+        let count = (size - bytes.len()).min(pending.len());
+        bytes.try_reserve(count).map_err(|_| Failure::Unavailable)?;
+        bytes.extend_from_slice(&pending[..count]);
+        wire.consume(count);
+    }
+    Ok(bytes)
+}
+
+fn greeting(wire: &mut impl BufRead) -> Result<(), Failure> {
+    let line = read_line(wire)?;
     if tagged(&line, b"*").is_some_and(|status| status.eq_ignore_ascii_case(b"OK")) {
         Ok(())
     } else {
@@ -357,17 +364,13 @@ fn write_command<S: Read + Write>(
 
 fn command<S: Read + Write>(
     wire: &mut BufReader<S>,
-    budget: &mut usize,
     tag: &str,
     value: &str,
     mut receive: impl FnMut(&[u8], Option<&[u8]>) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     write_command(wire, tag, value)?;
-    // SEARCH returns all matching UIDs on one line, including for a short page.
-    // Keep the session budget and all other protocol line limits intact.
-    let line_limit = if value.starts_with("UID SEARCH ") { MAX_RESPONSE } else { MAX_LINE };
     loop {
-        let line = read_bounded_line(wire, budget, line_limit)?;
+        let line = read_line(wire)?;
         if let Some(status) = tagged(&line, tag.as_bytes()) {
             return if status.eq_ignore_ascii_case(b"OK") {
                 Ok(())
@@ -384,14 +387,9 @@ fn command<S: Read + Write>(
         if let Some((prefix, size)) =
             literal_size(&line).filter(|_| status.eq_ignore_ascii_case(b"LIST"))
         {
-            if size > MAX_LINE || size > *budget {
-                return Err(Failure::Unavailable);
-            }
-            *budget -= size;
-            let mut literal = vec![0; size];
-            wire.read_exact(&mut literal)?;
+            let literal = read_literal(wire, size)?;
             // LIST's only supported literal is the final mailbox name.
-            if !read_line(wire, budget)?.is_empty() {
+            if !read_line(wire)?.is_empty() {
                 return Err(Failure::Unavailable);
             }
             receive(prefix, Some(&literal))?;
@@ -479,10 +477,7 @@ fn folder(line: &[u8], literal: Option<&[u8]>) -> Option<Folder> {
         }
         Some(_) => return None,
     };
-    let name: String = String::from_utf8_lossy(&wire_name)
-        .chars()
-        .take(512)
-        .collect();
+    let name = String::from_utf8_lossy(&wire_name).into_owned();
     if name.is_empty() || name.chars().any(|ch| ch.is_ascii_control()) {
         return None;
     }

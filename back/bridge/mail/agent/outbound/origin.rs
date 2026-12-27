@@ -1,5 +1,6 @@
-//! Reply and forward never trust headers supplied by the caller. Re-read the
-//! original over IMAP before submission and verify the same receipt and rights.
+//! The server derives replies and forwards from a consented, exact receipt.
+//! Only the first preparation can fetch original content. A subsequent
+//! approval validates the frozen MIME and the current grant independently.
 use super::*;
 
 #[derive(PartialEq, Eq)]
@@ -7,6 +8,8 @@ pub(in crate::bridge::mail::agent) struct Origin {
     grant: read::Grant,
     content: Value,
     quote: bool,
+    pub(super) include_files: bool,
+    pub(super) files: Vec<Attachment>,
 }
 
 impl Origin {
@@ -19,53 +22,107 @@ impl Origin {
         protocol: &Value,
         allowed: &[String],
         quote: bool,
+        settings: &imap::Settings,
+        scope: &DeliveryScope,
     ) -> Result<Self, InferenceError> {
         if !allowed.is_empty() && !allowed.iter().any(|s| s.eq_ignore_ascii_case("INBOX")) {
             return Err(DENY);
         }
         let request = imap::search::Body::new(
-            json!({"message_ref":filters["message_ref"],"body_limit":50000}),
+            json!({"message_ref":filters["message_ref"],"body_limit":i64::MAX}),
             protocol,
             format!("{}://account/{}/", account.code, account.id),
         )
         .map_err(|_| DENY)?;
-        let mut grant = read::Grant::admit(tx, agent, account, fingerprint, request, true).await?;
+        let mut grant = read::Grant::admit(
+            tx,
+            agent,
+            account,
+            fingerprint,
+            request,
+            true,
+            scope.observe_missing.then_some(settings),
+        )
+        .await?;
+        if grant.pending {
+            return Err(DENY);
+        }
+        let include_files = filters["include_original_attachments"] == true;
+        let frozen: Option<Vec<u8>> = if include_files {
+            sqlx::query_scalar(
+                "SELECT raw_message FROM public.mail_outbound_deliveries
+                 WHERE agent_id=$1 AND connection_id=$2 AND idempotency_key=$3
+                 AND delivery_kind='forward' AND raw_message IS NOT NULL
+                 AND mcp_recovery_binding IS NOT NULL AND ($4::uuid IS NULL OR id=$4)",
+            )
+            .bind(agent)
+            .bind(account.id)
+            .bind(filters["idempotency_key"].as_str().ok_or(DENY)?)
+            .bind(scope.expected)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|_| STORAGE)?
+        } else {
+            None
+        };
+        let mut files = Vec::new();
+        let incomplete = grant
+            .receipt
+            .origin
+            .as_ref()
+            .is_none_or(|value| quote && !value["next_body_offset"].is_null());
+        if incomplete || include_files && frozen.is_none() {
+            if !scope.observe_missing {
+                return Err(DENY);
+            }
+            // Read only after independent mail_get and processing consent.
+            // One PEEK supplies both the complete quoted body and the files.
+            let (content, original) = imap::search::read_with(
+                settings.clone(),
+                grant.request.clone(),
+                move |body, flags, bytes| {
+                    let content = imap::search::detail(body, flags, &bytes)?;
+                    let files = if include_files {
+                        original_files(&content, &bytes, false).ok_or(imap::Failure::Unavailable)?
+                    } else {
+                        Vec::new()
+                    };
+                    Ok((content, files))
+                },
+            )
+            .await
+            .map_err(|_| DENY)?;
+            if !grant.matches(&content) {
+                return Err(DENY);
+            }
+            files = original;
+            grant.record(tx, &content).await.map_err(|_| STORAGE)?;
+            grant = read::Grant::admit(tx, agent, account, fingerprint, grant.request, true, None)
+                .await?;
+        }
         let content = grant.receipt.origin.take().ok_or(DENY)?;
-        if quote && !content["next_body_offset"].is_null() && content["body_end"] != 50000 {
-            return Err(InferenceError::InvalidRequest(
-                "Read the first 50000 characters using mail_get before forwarding.",
-            ));
+        if let Some(raw) = frozen {
+            // The delivery claim subsequently authenticates the MIME bytes,
+            // source reference, recipient set, current Work and configuration.
+            files = original_files(&content, &raw, true).ok_or(DENY)?;
         }
         Ok(Self {
             grant,
             content,
             quote,
+            include_files,
+            files,
         })
     }
 
-    pub(in crate::bridge::mail::agent) async fn verify(
-        &self,
-        settings: imap::Settings,
-    ) -> Result<(), InferenceError> {
-        let current = self.grant.read(settings).await.ok_or(DENY)?;
-        if [
-            "ref",
-            "subject",
-            "from_address",
-            "message_id",
-            "date",
-            "to_addresses",
-            "cc_addresses",
-            "reply_to_addresses",
-            "references",
-        ]
-        .iter()
-        .any(|key| current[*key] != self.content[*key])
-            || self.quote && current["body"] != self.content["body"]
-        {
-            return Err(DENY);
-        }
-        Ok(())
+    pub(in crate::bridge::mail::agent) fn verify(&self) -> Result<(), InferenceError> {
+        (self.grant.receipt.authorized && !self.grant.pending && self.grant.matches(&self.content))
+            .then_some(())
+            .ok_or(DENY)
+    }
+
+    pub(super) fn reference(&self) -> &str {
+        &self.grant.request.reference
     }
 
     pub(super) fn compose(&self, op: Change, mut filters: Value, email: &str) -> Option<Message> {
@@ -115,12 +172,12 @@ impl Origin {
                     },
                 );
                 let mut mail = Message::parse(filters, email)?;
-                mail.thread(&self.content)?;
+                mail.thread(&self.content);
                 Some(mail)
             }
             Change::Forward => {
                 if let Some(value) = map.remove("include_original_attachments")
-                    && value.as_bool()?
+                    && value.as_bool()? != self.include_files
                 {
                     return None;
                 }
@@ -149,4 +206,47 @@ impl Origin {
             _ => None,
         }
     }
+}
+
+// The original files follow any Work files in the outbound MIME. For a live
+// message resolve only the specific MIME parts enumerated by the read grant.
+fn original_files(content: &Value, bytes: &[u8], frozen: bool) -> Option<Vec<Attachment>> {
+    let message = mail_parser::MessageParser::default().parse(bytes)?;
+    let descriptions = content["attachments"].as_array()?;
+    let mut files = Vec::with_capacity(descriptions.len());
+    let first = if frozen {
+        message.attachment_count().checked_sub(descriptions.len())?
+    } else {
+        0
+    };
+    for (index, item) in descriptions.iter().enumerate() {
+        let part = if frozen {
+            message.attachment(u32::try_from(first.checked_add(index)?).ok()?)?
+        } else {
+            let number = item["part_id"]
+                .as_str()?
+                .strip_prefix("part-")?
+                .parse::<usize>()
+                .ok()?;
+            message.parts.get(number.checked_sub(1)?)?
+        };
+        let bytes = part.contents();
+        if item["size"].as_u64()? != bytes.len() as u64 {
+            return None;
+        }
+        let media_type = item["media_type"]
+            .as_str()
+            .filter(|s| {
+                s.contains('/')
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"/!#$&^_.+-".contains(&c))
+            })
+            .unwrap_or("application/octet-stream");
+        files.push(Attachment {
+            name: item["filename"].as_str()?.to_owned(),
+            content: bytes.to_vec(),
+            media_type: media_type.to_owned(),
+        });
+    }
+    Some(files)
 }

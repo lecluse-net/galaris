@@ -11,10 +11,9 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, time::Duration};
-use tokio::{io::AsyncReadExt, sync::Semaphore, time::timeout};
+use std::path::PathBuf;
+use tokio::{io::AsyncReadExt, sync::Semaphore};
 
-const LIMIT: u64 = 512 * 1024 * 1024;
 static SLOTS: Semaphore = Semaphore::const_new(2);
 
 pub(super) fn routes() -> Router<AppState> {
@@ -120,10 +119,9 @@ impl Location {
             version(metadata)
         )
     }
-    fn check(&self, metadata: &Value, limit: u64) -> Result<(), ApiError> {
-        if metadata["size"].as_u64().is_some_and(|size| size > limit)
-            || (self.file_sha256.is_some()
-                && self.fingerprint_version.as_ref() != Some(&version(metadata)))
+    fn check(&self, metadata: &Value) -> Result<(), ApiError> {
+        if self.file_sha256.is_some()
+            && self.fingerprint_version.as_ref() != Some(&version(metadata))
         {
             return Err(unavailable());
         }
@@ -151,7 +149,7 @@ async fn indexed_thumbnail(
     };
     let (db, location) = request.locate().await?;
     db.commit().await?;
-    location.check(&location.descriptor, LIMIT)?;
+    location.check(&location.descriptor)?;
     if location.source_version.as_ref() != Some(&version(&location.descriptor)) {
         return Err(unavailable());
     }
@@ -238,22 +236,21 @@ impl Request<'_> {
     async fn inspect(
         &self,
         download: bool,
-        limit: u64,
     ) -> Result<(Snapshot, Option<File>), ApiError> {
         let (db, location) = self.locate().await?;
         let (name, metadata, file) =
-            providers::source(self, db, &location, download, limit).await?;
+            providers::source(self, db, &location, download).await?;
         let snapshot = Snapshot {
             location,
             name,
             metadata,
         };
-        snapshot.location.check(&snapshot.metadata, limit)?;
+        snapshot.location.check(&snapshot.metadata)?;
         Ok((snapshot, file))
     }
 
     async fn recheck(&self, first: &Snapshot) -> Result<(), ApiError> {
-        let (current, _) = self.inspect(false, LIMIT).await?;
+        let (current, _) = self.inspect(false).await?;
         if &current != first {
             return Err(unavailable());
         }
@@ -266,12 +263,11 @@ impl Request<'_> {
         Ok(())
     }
 
-    async fn load(&self, limit: u64) -> Result<(Snapshot, ManagedDownload), ApiError> {
-        let (snapshot, source) = self.inspect(true, limit).await?;
+    async fn load(&self) -> Result<(Snapshot, ManagedDownload), ApiError> {
+        let (snapshot, source) = self.inspect(true).await?;
         let mut file = source.ok_or_else(unavailable)?;
         let size = file.metadata().await.map_err(|_| unavailable())?.len();
-        if size > limit
-            || snapshot.metadata["size"]
+        if snapshot.metadata["size"]
                 .as_u64()
                 .is_some_and(|n| n != size)
         {
@@ -323,7 +319,7 @@ impl Request<'_> {
         cached_only: bool,
         force: bool,
     ) -> Result<Option<Vec<u8>>, ApiError> {
-        let (snapshot, _) = self.inspect(false, LIMIT).await?;
+        let (snapshot, _) = self.inspect(false).await?;
         let key = snapshot.location.key(self.agent, &snapshot.metadata);
         let _guard = cache::generation(&key).await;
         if !force && let Some(data) = cache::read(root, &key).await {
@@ -333,14 +329,11 @@ impl Request<'_> {
         if cached_only {
             return Ok(None);
         }
-        let (current, file) = self.load(LIMIT).await?;
+        let (current, file) = self.load().await?;
         if snapshot != current {
             return Err(unavailable());
         }
-        let image = timeout(Duration::from_secs(130), render_thumbnail(file))
-            .await
-            .ok()
-            .flatten();
+        let image = render_thumbnail(file).await;
         self.recheck(&snapshot).await?;
         if let Some(data) = image.as_ref() {
             if !cache::write(root, &key, data).await && self.expected.is_some() {
@@ -365,10 +358,9 @@ fn version(v: &Value) -> String {
     hex::encode(Sha256::digest(format!("{{{}}}", fields.join(", "))))
 }
 
-fn slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiError> {
+async fn slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiError> {
     SLOTS
-        .try_acquire()
-        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Busy"))
+        .acquire().await.map_err(|_| ApiError::internal())
 }
 
 async fn content(
@@ -387,10 +379,19 @@ async fn content(
         item,
         entry: Some(entry),
     };
-    let _slot = slot()?;
-    let (_, file) = timeout(Duration::from_secs(120), request.load(LIMIT))
-        .await
-        .map_err(|_| unavailable())??;
+    let _slot = slot().await?;
+    let (snapshot, mut file) = request.load().await?;
+    if q.preview.unwrap_or(true) {
+        match file_share::pdf::preview_office(&mut file).await {
+            Ok(None) => (),
+            result => {
+                request.recheck(&snapshot).await?;
+                if let Ok(Some(preview)) = result {
+                    file = preview;
+                }
+            }
+        }
+    }
     // Catalogue media types are consumed by the Memory viewer, including
     // text/vnd.galaris.mail and formats not previewable by the file browser.
     use crate::core::http::file_response::{self, Disposition, Representation};
@@ -436,13 +437,8 @@ async fn thumbnail(
         item,
         entry: Some(entry),
     };
-    let _slot = slot()?;
-    let image = timeout(
-        Duration::from_secs(150),
-        request.image(&root, q.cached_only.unwrap_or(false), false),
-    )
-    .await
-    .map_err(|_| unavailable())??
+    let _slot = slot().await?;
+    let image = request.image(&root, q.cached_only.unwrap_or(false), false).await?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Thumbnail unavailable"))?;
     Ok(thumbnail_response(image))
 }
@@ -475,14 +471,124 @@ pub(crate) async fn catalogue_thumbnail(
         item,
         entry: Some(entry),
     };
-    let _slot = slot()?;
-    Ok(timeout(
-        Duration::from_secs(150),
-        request.image(&cache::root(), false, force),
-    )
-    .await
-    .map_err(|_| unavailable())??
+    let _slot = slot().await?;
+    Ok(request.image(&cache::root(), false, force).await?
     .is_some())
+}
+
+/// A manual analysis uses the same scoped materialization as a download.
+/// Keep the provider binding private and never pass a URI to the model.
+pub(crate) struct CatalogueMedia {
+    item: Uuid,
+    agent: i32,
+    entry: Uuid,
+    snapshot: Snapshot,
+}
+
+impl CatalogueMedia {
+    pub(crate) async fn read(
+        state: &AppState,
+        actor: &Actor,
+        agent: i32,
+        item: Uuid,
+        location: &file_share::CatalogueLocation,
+    ) -> Result<(Self, ManagedDownload), ApiError> {
+        let entry = location.location_id;
+        let request = Request {
+            state,
+            actor,
+            expected: Some((
+                location.source_version.as_deref().unwrap_or_default(),
+                &location.binding_stamp,
+                location.file_sha256.as_deref().unwrap_or_default(),
+            )),
+            agent,
+            item,
+            entry: Some(entry),
+        };
+        let (snapshot, source) = request.load().await?;
+        Ok((
+            Self {
+                item,
+                agent,
+                entry,
+                snapshot,
+            },
+            source,
+        ))
+    }
+
+    pub(crate) async fn current(
+        &self,
+        state: &AppState,
+        actor: &Actor,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {
+        let original = &self.snapshot.location;
+        let request = Request {
+            state,
+            actor,
+            agent: self.agent,
+            item: self.item,
+            entry: Some(self.entry),
+            expected: Some((
+                original.source_version.as_deref().unwrap_or_default(),
+                &original.binding_stamp,
+                original.file_sha256.as_deref().unwrap_or_default(),
+            )),
+        };
+        let (current, _) = request.inspect(false).await?;
+        if current != self.snapshot {
+            return Err(unavailable());
+        }
+        let (mut db, last) = request.locate().await?;
+        if &last != original {
+            return Err(unavailable());
+        }
+        let locked = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM public.file_catalog_entries
+             WHERE id=$1 AND present AND agent_id=$2 AND connection_id=$3 AND binding_stamp=$4
+               AND generation=$5 AND descriptor=$6 AND source_version IS NOT DISTINCT FROM $7
+               AND file_sha256 IS NOT DISTINCT FROM $8 AND uri=$9 FOR UPDATE",
+        )
+        .bind(self.entry)
+        .bind(self.agent)
+        .bind(original.connection_id)
+        .bind(&original.binding_stamp)
+        .bind(original.generation)
+        .bind(&original.descriptor)
+        .bind(&original.source_version)
+        .bind(&original.file_sha256)
+        .bind(&original.uri)
+        .fetch_optional(&mut *db)
+        .await?;
+        locked.ok_or_else(unavailable)?;
+        Ok(db)
+    }
+
+    pub(crate) async fn describe(
+        &self,
+        db: &mut sqlx::PgConnection,
+        revision: i32,
+        text: &str,
+    ) -> Result<bool, sqlx::Error> {
+        // A mail index is tied to its account. Its enrichment never fans out
+        // to other catalogue locations that happen to carry the same digest.
+        let location = &self.snapshot.location;
+        let shared_hash = location
+            .file_sha256
+            .as_deref()
+            .filter(|_| location.mail_stamp.is_none());
+        crate::app::memory::catalogue_projection::describe(
+            db,
+            self.entry,
+            self.item,
+            self.agent,
+            revision,
+            shared_hash,
+            text,
+        )
+        .await
+    }
 }
 
 #[test]
@@ -519,7 +625,7 @@ pub(in crate::app::file_share) async fn indexed_descriptor(
         item,
         entry: Some(entry),
     };
-    let Ok((snapshot, _)) = request.inspect(false, u64::MAX).await else {
+    let Ok((snapshot, _)) = request.inspect(false).await else {
         return None;
     };
     (snapshot.location.uri == uri

@@ -8,11 +8,10 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use super::bpmn_linear_compiler::{LoopEdge, LoopPause, xpath_boolean, xpath_cases};
 pub(super) mod data;
+pub(super) use data::plain_data;
 pub(super) mod condition;
 pub(super) mod iteration;
 
-const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;
-const MAX_DATA_BYTES: usize = 2_000_000;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -50,9 +49,7 @@ impl Kind {
 
     fn accepts(self, value: &Value) -> bool {
         match self {
-            Self::Integer => value
-                .as_i64()
-                .is_some_and(|number| number.unsigned_abs() <= MAX_EXACT_INTEGER),
+            Self::Integer => value.is_i64() || value.is_u64(),
             Self::Bool => value.is_boolean(),
             Self::String => value.as_str().is_some_and(|text| !text.contains('\0')),
             Self::Float | Self::Date | Self::Datetime | Self::Array | Self::Object => {
@@ -85,6 +82,8 @@ struct Variable {
 // Set only by the compiler, never deserialized from a caller's graph.
 #[derive(Clone, Copy)]
 enum FileOrigin {
+    // Never used to execute. Admission imports the selected sources before the first node.
+    Source,
     RunInput(Uuid),
     Conversation,
     HumanReply,
@@ -117,10 +116,19 @@ impl Variable {
                         self.nullable
                     } else if matches!(self.kind, Kind::File | Kind::Document) {
                         match &self.file_origin {
-                            Some(FileOrigin::RunInput(run)) => owned_attachment(*run, raw),
+                            Some(FileOrigin::RunInput(run)) => raw.as_str().is_some_and(|uri| {
+                                !uri.trim().is_empty()
+                                    && !uri.contains('\0')
+                                    && (!uri.starts_with("galaris://processes/runs/")
+                                        || owned_attachment(*run, raw))
+                            }),
                             // The reply service binds the URI to the actual upload
                             // before committing the receipt. This is a type check.
-                            Some(FileOrigin::HumanReply | FileOrigin::Conversation) => raw
+                            Some(
+                                FileOrigin::HumanReply
+                                | FileOrigin::Conversation
+                                | FileOrigin::Source,
+                            ) => raw
                                 .as_str()
                                 .is_some_and(|s| !s.trim().is_empty() && !s.contains('\0')),
                             None => false,
@@ -141,6 +149,18 @@ fn owned_attachment(run: Uuid, value: &Value) -> bool {
         .is_some_and(|id| Uuid::parse_str(id).is_ok_and(|file| file.to_string() == id))
 }
 
+pub(super) fn resource_list(inputs: &Map<String, Value>) -> Vec<Value> {
+    inputs
+        .iter()
+        .filter_map(|(name, item)| {
+            if !matches!(item["type"].as_str(), Some("File" | "Document")) {
+                return None;
+            }
+            Some(json!({"uri":item["value"].as_str()?,"slot":name}))
+        })
+        .collect()
+}
+
 /// Resource values need a separate admission check under both principals.
 pub(super) fn scalar_reply(declaration: &Value, value: &Value, typed: bool) -> Option<Value> {
     let variable: Variable = serde_json::from_value(declaration.clone()).ok()?;
@@ -159,7 +179,7 @@ pub(super) fn scalar_reply(declaration: &Value, value: &Value, typed: bool) -> O
 }
 
 pub(super) fn human_reply(declaration: &Value, value: &Value, typed: bool) -> Option<Value> {
-    if declaration["type"] != "File" {
+    if !matches!(declaration["type"].as_str(), Some("File" | "Document")) {
         return scalar_reply(declaration, value, typed);
     }
     let mut variable: Variable = serde_json::from_value(declaration.clone()).ok()?;
@@ -167,7 +187,7 @@ pub(super) fn human_reply(declaration: &Value, value: &Value, typed: bool) -> Op
     let output = if typed {
         value.clone()
     } else {
-        json!({"type":"File","value":value})
+        json!({"type":declaration["type"],"value":value})
     };
     variable.accepts(&output).then_some(output)
 }
@@ -202,6 +222,8 @@ struct Node {
     id: String,
     kind: NodeKind,
     body: Option<Graph>,
+    multi_instance: Option<Value>,
+    standard_loop: Option<Value>,
     config: BTreeMap<String, Value>,
     #[serde(default)]
     inputs: Vec<String>,
@@ -278,7 +300,8 @@ pub(crate) struct Plan {
     exits: BTreeMap<String, Vec<Flow>>,
     human_assignees: BTreeMap<String, i32>,
     llm_decisions: BTreeSet<String>,
-    agent_tasks: BTreeSet<String>,
+    agent_tasks: BTreeMap<String, Option<i32>>,
+    service_actors: BTreeMap<String, Option<i32>>,
     iterations: BTreeMap<String, iteration::Iteration>,
     pub(crate) start: String,
     pub(crate) uses_python: bool,
@@ -323,8 +346,8 @@ pub(super) fn valid_cases<'a>(
     if ids.len() != ports.len() || ids.iter().any(|id| id.is_empty()) {
         return false;
     }
-    let mut cases = 0;
-    let mut defaults = 0;
+    let mut cases = 0usize;
+    let mut defaults = 0usize;
     for (id, description) in flows {
         match description {
             Some(text) if ids.contains(id) && !text.trim().is_empty() && !text.contains('\0') => cases += 1,
@@ -332,7 +355,18 @@ pub(super) fn valid_cases<'a>(
             _ => return false,
         }
     }
-    defaults == 1 && (1..=254).contains(&cases)
+    defaults == 1 && cases > 0
+}
+
+#[test]
+fn decisions_accept_more_than_a_byte_of_alternatives() {
+    let ports: Vec<_> = (0..512).map(|i| format!("option_{i}")).collect();
+    let cases = ports.iter().map(|s| (s.as_str(), Some("Valid condition")));
+    assert!(!valid_cases(&json!(ports), cases.clone()));
+    assert!(valid_cases(
+        &json!(ports),
+        cases.chain([("fallback", None)])
+    ));
 }
 
 pub(super) fn model_condition(config: &BTreeMap<String, Value>, task: bool) -> bool {
@@ -361,7 +395,6 @@ pub(super) fn model_condition(config: &BTreeMap<String, Value>, task: bool) -> b
             .is_some_and(|prompt| {
                 !prompt.trim().is_empty()
                     && !prompt.contains('\0')
-                    && prompt.chars().count() <= 100_000
             })
 }
 
@@ -376,6 +409,8 @@ impl Plan {
                 id: id.clone(),
                 kind: NodeKind::Passive,
                 body: None,
+                multi_instance: None,
+                standard_loop: None,
                 title: item["title"].as_str()?.to_owned(),
                 config: BTreeMap::new(),
                 inputs: vec![],
@@ -394,7 +429,8 @@ impl Plan {
             exits: BTreeMap::new(),
             human_assignees: BTreeMap::new(),
             llm_decisions: BTreeSet::new(),
-            agent_tasks: BTreeSet::new(),
+            agent_tasks: BTreeMap::new(),
+            service_actors: BTreeMap::new(),
             iterations: BTreeMap::new(),
             uses_python: false,
         })
@@ -402,35 +438,101 @@ impl Plan {
 
     pub(crate) fn is_local(&self) -> bool {
         self.is_scheduled()
+            && !self.has_file_inputs()
             && self.llm_decisions.is_empty()
             && !self.has_agent_tasks()
+            && self.service_actors.is_empty()
             && !self
                 .nodes
                 .values()
                 .any(|node| node.kind == NodeKind::EventWait)
     }
 
+    pub(super) fn executor(&self, node: &str, launcher: i32) -> i32 {
+        self.agent_tasks
+            .get(node)
+            .or_else(|| self.service_actors.get(node))
+            .copied()
+            .flatten()
+            .unwrap_or(launcher)
+    }
+
+    pub(super) fn executors(&self) -> BTreeSet<i32> {
+        self.agent_tasks
+            .values()
+            .chain(self.service_actors.values())
+            .flatten()
+            .copied()
+            .collect()
+    }
+
+    pub(super) fn accepts_checkpoint(&self, key: &str, data: &Value) -> bool {
+        self.nodes
+            .get(key)
+            .is_some_and(|node| matches!(node.kind, NodeKind::Rest | NodeKind::Code))
+            && data.as_object().is_some_and(|d| {
+                d.iter().all(|(name, item)| {
+                    self.variables
+                        .get(name)
+                        .is_some_and(|var| var.accepts(item))
+                })
+            })
+    }
+
+    pub(super) fn work_executors(&self) -> BTreeSet<i32> {
+        self.agent_tasks.values().flatten().copied().collect()
+    }
+
+    pub(super) fn rest_services(&self, launcher: i32) -> impl Iterator<Item = (&str, i32, &str)> {
+        self.nodes
+            .values()
+            .filter(|n| n.kind == NodeKind::Rest)
+            .filter_map(move |n| {
+                Some((
+                    n.id.as_str(),
+                    self.executor(&n.id, launcher),
+                    n.config.get("service_code")?.as_str()?,
+                ))
+            })
+    }
+
+    pub(super) fn rest_continuation(&self, key: &str) -> Option<Transition<'_>> {
+        (self.nodes.get(key)?.kind == NodeKind::Rest).then(|| self.unconditional(key))?
+    }
+
+
+    pub(super) fn participants(&self, launcher: i32) -> BTreeSet<i32> {
+        let mut agents = self.executors();
+        agents.insert(launcher);
+        agents
+    }
+
     pub(crate) fn has_agent_tasks(&self) -> bool {
         !self.agent_tasks.is_empty()
     }
-    pub(crate) fn managed_tasks(&self) -> bool {
+    fn managed_tasks(&self) -> bool {
         self.is_scheduled() && self.llm_decisions.is_empty() && self.has_agent_tasks()
     }
+
     pub(super) fn is_scheduled(&self) -> bool {
         !self.uses_python && self.is_interactive() && self.human_assignees.is_empty()
     }
 
     pub(super) fn is_interactive(&self) -> bool {
+        // Every supported activity has a runtime path. An isolated
+        // program must also fit the supervisor's handle table.
         !self.uses_python
-            || self.nodes.values().all(|node| {
-                node.kind != NodeKind::Python || self.python_capability_alias(&node.id).is_none()
-            })
+            || self
+                .nodes
+                .values()
+                .filter(|n| n.kind == NodeKind::Python)
+                .all(|n| {
+                    self.python_capabilities(&n.id)
+                        .is_some_and(|entries| entries.len() <= 16)
+                })
     }
 
-    pub(super) fn contains_node(&self, key: &str) -> bool {
-        self.nodes.contains_key(key)
-    }
-
+    #[cfg(test)]
     pub(crate) fn compile(xml: &str) -> Option<(Self, Value)> {
         let graph = super::bpmn_linear_compiler::compile_for_execution(xml)?;
         Some((Self::from_frozen(&graph)?, graph))
@@ -477,7 +579,7 @@ impl Plan {
     pub(super) fn for_requester(graph: &Value, launcher: i32, user: i32) -> Option<Self> {
         Self::from_graph(
             graph,
-            None,
+            Some(FileOrigin::Source),
             false,
             Bindings {
                 launcher: Some(launcher),
@@ -507,28 +609,39 @@ impl Plan {
         if super::native_launch::with_dossier(snapshot) {
             let user = i32::try_from(snapshot["native_participant"].as_i64()?).ok()?;
             Self::for_conversation(graph, launcher, user)
-        } else if snapshot["http_dispatch_runtime"] == "rust"
+        } else if (snapshot["http_dispatch_runtime"] == "rust"
+            || super::native_launch::delegated(snapshot))
             && snapshot["native_work_requester"].is_i64()
         {
             let user = i32::try_from(snapshot["native_work_requester"].as_i64()?).ok()?;
-            Self::from_graph(
-                graph,
-                Some(FileOrigin::RunInput(run)),
-                false,
-                Bindings {
-                    launcher: Some(launcher),
-                    requester: Some(user),
-                    conversation: false,
-                },
-            )
-            .or_else(|| Self::mixed(graph))
+            Self::for_run_inputs(graph, run, launcher, user)
         } else {
             Self::running(graph, run, launcher)
         }
     }
 
+    pub(super) fn for_run_inputs(
+        graph: &Value,
+        run: Uuid,
+        launcher: i32,
+        user: i32,
+    ) -> Option<Self> {
+        Self::from_graph(
+            graph,
+            Some(FileOrigin::RunInput(run)),
+            false,
+            Bindings {
+                launcher: Some(launcher),
+                requester: Some(user),
+                conversation: false,
+            },
+        )
+        .or_else(|| Self::mixed(graph))
+    }
+
     /// Only reserved runs can bind launch attachments. A later human
     /// reply is authorized separately by its owning conversation.
+    #[cfg(test)]
     pub(super) fn compile_with_files(xml: &str, run: Uuid) -> Option<(Self, Value)> {
         let graph = super::bpmn_linear_compiler::compile_for_execution(xml)?;
         Some((Self::from_frozen_with_files(&graph, run)?, graph))
@@ -547,7 +660,7 @@ impl Plan {
         self.variables.values().any(|v| {
             matches!(
                 v.file_origin,
-                Some(FileOrigin::RunInput(_) | FileOrigin::Conversation)
+                Some(FileOrigin::RunInput(_) | FileOrigin::Conversation | FileOrigin::Source)
             )
         })
     }
@@ -558,7 +671,7 @@ impl Plan {
             .filter(|v| {
                 matches!(
                     v.file_origin,
-                    Some(FileOrigin::RunInput(_) | FileOrigin::Conversation)
+                    Some(FileOrigin::RunInput(_) | FileOrigin::Conversation | FileOrigin::Source)
                 )
             })
             .all(|variable| {
@@ -597,16 +710,21 @@ impl Plan {
         // Its untyped start/end edge has the same deterministic meaning as
         // the standard XML equivalent. Human tasks may return untyped text.
         let legacy = graph.schema_version == "galaris.bpmn/v1";
-        let bpmn = graph.token_semantics == "bpmn";
         if !(graph.schema_version == "galaris.bpmn/v2"
             && matches!(graph.token_semantics.as_str(), "galaris" | "bpmn")
             || legacy
                 && matches!(graph.token_semantics.as_str(), "galaris" | "bpmn")
                 && graph.variables.is_empty())
-            || graph.execution_agent_id.is_some()
-            || !(2..=128).contains(&graph.nodes.len())
-            || graph.variables.len() > 200
+            || graph.nodes.len() < 2
         {
+            return None;
+        }
+        let fallback = graph
+            .execution_agent_id
+            .map(i32::try_from)
+            .transpose()
+            .ok()?;
+        if fallback.is_some_and(|id| id <= 0) {
             return None;
         }
         let iterations = iteration::expand(&mut graph)?;
@@ -633,12 +751,17 @@ impl Plan {
         }
         let mut human_assignees = BTreeMap::new();
         let mut llm_decisions = BTreeSet::new();
-        let mut agent_tasks = BTreeSet::new();
+        let mut agent_tasks = BTreeMap::new();
+        let mut service_actors = BTreeMap::new();
         let mut start = None;
         let mut uses_python = false;
         let mut nodes = BTreeMap::new();
         for mut node in graph.nodes {
-            if node.kind == NodeKind::Rest && !mixed {
+            if (node.multi_instance.is_some() || node.standard_loop.is_some())
+                && node.kind != NodeKind::Rest
+                || node.multi_instance.is_some() && node.standard_loop.is_some()
+                || node.kind == NodeKind::Rest && !mixed && bindings.requester.is_none()
+            {
                 return None;
             }
             let model = matches!(node.kind, NodeKind::If | NodeKind::Task)
@@ -651,12 +774,6 @@ impl Plan {
                     node.kind,
                     NodeKind::Start | NodeKind::End | NodeKind::HumanTask
                 )
-                || bpmn
-                    && node.kind == NodeKind::If
-                    && !model
-                    && !cases
-                    && !node.calculation()
-                    && node.config.get("mode").is_none_or(|m| m != "human")
             {
                 return None;
             }
@@ -675,40 +792,37 @@ impl Plan {
                     crate::core::editorial::instruction_text(node.config.get("prompt")?.as_str()?)?;
                 node.config.insert("prompt".into(), Value::String(text));
             }
-            if assigned {
-                if let Some(role) = node
-                    .config
-                    .get("actor")
-                    .and_then(Value::as_str)
-                    .filter(|s| *s != "_launching_agent")
-                {
-                    let actor = actors.get(role)?;
-                    if actor.kind != "agent"
-                        || actor._agent_id? != bindings.launcher?
-                        || actor.user_id.is_some()
-                    {
-                        return None;
+            if assigned
+                || node.kind == NodeKind::Rest
+                || node.kind == NodeKind::Python
+                || node.calculation()
+            {
+                let executor = match node.config.get("actor").and_then(Value::as_str) {
+                    Some("_launching_agent") => bindings.launcher,
+                    Some(role) => {
+                        let actor = actors.get(role)?;
+                        if actor.kind != "agent" || actor.user_id.is_some() {
+                            return None;
+                        }
+                        Some(actor._agent_id.or(fallback).or(bindings.launcher)?)
                     }
-                    node.config
-                        .insert("actor".into(), json!("_launching_agent"));
-                }
-                if node.config.iter().any(|(k, v)| {
-                    k != "prompt" && k != "actor" && !(k == "prompt_media_type" && v == "text/html")
-                }) || node
-                    .config
-                    .get("actor")
-                    .is_some_and(|a| a != "_launching_agent")
-                    || !node
-                        .config
-                        .get("prompt")
+                    None => fallback.or(bindings.launcher),
+                };
+                if executor.is_some_and(|id| id <= 0)
+                    || (executor != bindings.launcher && bindings.requester.is_none())
+                    || assigned && !node.config.get("prompt")
                         .and_then(Value::as_str)
                         .is_some_and(|p| {
-                            !p.trim().is_empty() && !p.contains('\0') && p.chars().count() <= 64000
+                            !p.trim().is_empty() && !p.contains('\0')
                         })
                 {
                     return None;
                 }
-                agent_tasks.insert(node.id.clone());
+                if assigned {
+                    agent_tasks.insert(node.id.clone(), executor);
+                } else {
+                    service_actors.insert(node.id.clone(), executor);
+                }
             }
             if !matches!(
                 node.kind,
@@ -716,6 +830,7 @@ impl Plan {
                     | NodeKind::BodyStart
                     | NodeKind::For
                     | NodeKind::While
+                    | NodeKind::If
                     | NodeKind::Python
                     | NodeKind::EventWait
                     | NodeKind::Timer
@@ -777,9 +892,14 @@ impl Plan {
                     "_conversation_participant" if bindings.conversation => bindings.requester,
                     role => {
                         let actor = actors.get(role)?;
-                        actor
-                            .user_id
-                            .filter(|_| actor.kind == "human" && actor._agent_id.is_none())
+                        if actor.kind != "human" || actor._agent_id.is_some() {
+                            return None;
+                        }
+                        actor.user_id.or(if bindings.conversation {
+                            bindings.requester
+                        } else {
+                            None
+                        })
                     }
                 }
                 .filter(|id| *id > 0)?;
@@ -794,7 +914,6 @@ impl Plan {
                     let prompt = node.config.get("prompt")?.as_str()?;
                     if prompt.trim().is_empty()
                         || prompt.contains('\0')
-                        || prompt.chars().count() > 100_000
                     {
                         return None;
                     }
@@ -825,6 +944,17 @@ impl Plan {
                     {
                         return None;
                     }
+                }
+            } else if node.kind == NodeKind::Rest {
+                let config = json!(node.config);
+                if !super::rest_activities::valid_config(&config, &node.outputs) {
+                    return None;
+                }
+                if ["preprocess", "postprocess"]
+                    .iter()
+                    .any(|key| config[*key].as_str().is_some_and(|s| !s.trim().is_empty()))
+                {
+                    uses_python = true;
                 }
             } else if node.calculation() {
                 if !super::bpmn_linear_compiler::calculation_config(
@@ -932,39 +1062,30 @@ impl Plan {
                         return None;
                     }
                 }
-                (NodeKind::If, 1.., [first, second]) => {
-                    let expression = match (first.condition.as_deref(), second.condition.as_deref())
-                    {
-                        (Some(expression), None) | (None, Some(expression)) => expression,
-                        _ => return None,
-                    };
+                (NodeKind::If, 1.., flows) if flows.len() >= 2 => {
+                    if flows.iter().filter(|flow| flow.condition.is_none()).count() != 1 {
+                        return None;
+                    }
                     if human_assignees.contains_key(key) || llm_decisions.contains(key) || node.calculation() {
-                        // The boolean is a durable activity result, not a
-                        // variable in the workflow's application data.
-                        if expression != "decision" {
+                        // This boolean is the recorded decision, not a workflow variable.
+                        if flows.len() != 2
+                            || !flows
+                                .iter()
+                                .any(|flow| flow.condition.as_deref() == Some("decision"))
+                        {
                             return None;
                         }
-                        continue;
-                    }
-                    // This historical gateway sees the typed Data envelope,
-                    // unlike a formal BPMN conditional edge. A bare variable
-                    // would always be truthy, even when its value is false.
-                    let name = expression.strip_prefix("data.")?.strip_suffix(".value")?;
-                    let mut identifier = name.bytes();
-                    if !identifier
-                        .next()
-                        .is_some_and(|byte| byte.is_ascii_alphabetic())
-                        || !identifier.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-                    {
-                        return None;
-                    }
-                    let variable = variables.get(name)?;
-                    if variable.kind != Kind::Bool
-                        || variable.nullable
-                        || !nodes[&start].inputs.iter().any(|input| input == name)
-                            && variable.default.is_none()
-                    {
-                        return None;
+                    } else {
+                        let selected = if node.inputs.is_empty() {
+                            variables.keys().cloned().collect::<Vec<_>>()
+                        } else {
+                            node.inputs.clone()
+                        };
+                        for text in flows.iter().filter_map(|flow| flow.condition.as_deref()) {
+                            if !condition::valid_case(text, &selected) {
+                                return None;
+                            }
+                        }
                     }
                 }
                 _ => return None,
@@ -987,64 +1108,31 @@ impl Plan {
                 }
             }
         }
-        // A named delivery wakes the same single occurrence as an ordinary
-        // step. Only the separate signal profile needs its restricted plan.
-        if reached != nodes.len()
-            || (uses_python || !human_assignees.is_empty())
-                && nodes.values().any(|node| {
-                    node.kind == NodeKind::EventWait && node.config.contains_key("signal_ref")
-                })
-        {
+        if reached != nodes.len() {
             return None;
         }
         for variable in variables.values_mut() {
             if matches!(variable.kind, Kind::File | Kind::Document) {
                 let name = &variable.name;
-                let input = nodes[&start].inputs.contains(name);
-                let mut human_output = false;
-                for node in nodes.values() {
-                    if node.kind == NodeKind::Start || node.kind == NodeKind::End {
-                        continue;
-                    }
-                    if node.inputs.contains(name)
-                        && !(input
-                            && matches!(files, Some(FileOrigin::Conversation))
-                            && agent_tasks.contains(&node.id))
-                    {
-                        return None;
-                    }
-                    if node.outputs.contains(name) {
-                        if input || node.kind != NodeKind::HumanTask {
-                            return None;
-                        }
-                        human_output = true;
-                    }
-                }
-                // The author cannot preselect a resource on the requester's behalf.
-                if variable
-                    .default
-                    .as_ref()
-                    .is_some_and(|v| !v["value"].is_null())
-                {
-                    return None;
-                }
-                variable.file_origin = Some(if human_output {
-                    if variable.kind != Kind::File {
-                        return None;
-                    }
-                    FileOrigin::HumanReply
-                } else if input && matches!(files, Some(FileOrigin::Conversation)) {
-                    FileOrigin::Conversation
-                } else if input
-                    && variable.kind == Kind::File
-                    && !uses_python
-                    && human_assignees.is_empty()
-                    && llm_decisions.is_empty()
-                {
+                let input = nodes[&start].inputs.contains(name) || variable.default.is_some();
+                // Data may be produced, consumed and replaced like a scalar.
+                // Only an admitted input or the receipt of the actual writer
+                // can make its reference usable, never the declaration alone.
+                variable.file_origin = Some(if input {
                     files?
                 } else {
-                    return None;
+                    FileOrigin::HumanReply
                 });
+                if let Some(value) = &variable.default {
+                    // A default is an unbound URI. Admission resolves it with
+                    // the same authority as an explicit input before execution.
+                    super::mcp::preparation::collection::normalize(
+                        &variable.declaration(),
+                        value,
+                        true,
+                    )?;
+                }
+                continue;
             }
             if variable
                 .default
@@ -1061,6 +1149,7 @@ impl Plan {
             human_assignees,
             llm_decisions,
             agent_tasks,
+            service_actors,
             iterations,
             start,
             uses_python,
@@ -1104,11 +1193,7 @@ impl Plan {
                 return Err("Process input is missing a selected variable");
             }
         }
-        if serde_json::to_vec(&data).is_ok_and(|bytes| bytes.len() <= MAX_DATA_BYTES) {
-            Ok(data)
-        } else {
-            Err("Process input exceeds the value limit")
-        }
+        Ok(data)
     }
 
     pub(crate) fn selected_inputs(&self) -> impl Iterator<Item = &String> {
@@ -1143,7 +1228,7 @@ impl Plan {
             Some(name) => data.get(name.as_str()?)?.get("value")?.as_str()?,
             None => node.config.get("prompt")?.as_str()?,
         };
-        if prompt.trim().is_empty() || prompt.contains('\0') || prompt.chars().count() > 100_000 {
+        if prompt.trim().is_empty() || prompt.contains('\0') {
             return None;
         }
         let title = if node.title.is_empty() {
@@ -1170,7 +1255,7 @@ impl Plan {
     }
 
     pub(super) fn agent_task(&self, node: &str, data: &Value) -> Option<(String, String, Value)> {
-        if !self.agent_tasks.contains(node) {
+        if !self.agent_tasks.contains_key(node) {
             return None;
         }
         let current = self.nodes.get(node)?;
@@ -1239,7 +1324,7 @@ impl Plan {
             .map(|name| self.variables.get(name).map(Variable::declaration))
             .collect::<Option<Vec<_>>>()?;
         let mut contract =
-            json!({"input_variables":inputs,"output_variables":outputs,"input_files":[]});
+            json!({"input_variables":inputs,"output_variables":outputs,"input_files":resource_list(&selected)});
         let cases = node.config.contains_key("case_when");
         if cases {
             let mut criteria = Map::new();
@@ -1285,7 +1370,7 @@ impl Plan {
             return None;
         }
         let mut outputs = Map::new();
-        let mut next = data.as_object()?.clone();
+        data.as_object()?;
         for (name, raw) in result.as_object()? {
             if !node.outputs.contains(name) {
                 return None;
@@ -1299,10 +1384,9 @@ impl Plan {
             if !variable.accepts(&value) {
                 return None;
             }
-            next.insert(name.clone(), value.clone());
             outputs.insert(name.clone(), value);
         }
-        (serde_json::to_vec(&next).ok()?.len() <= MAX_DATA_BYTES).then_some(outputs)
+        Some(outputs)
     }
 
     pub(super) fn model_continuation(&self, node: &str, decision: &Value) -> Option<Transition<'_>> {
@@ -1423,22 +1507,26 @@ impl Plan {
                         decision: None,
                     });
                 }
-                let conditional = flows.iter().find(|flow| flow.condition.is_some())?;
-                let variable = conditional
-                    .condition
-                    .as_deref()?
-                    .strip_prefix("data.")?
-                    .strip_suffix(".value")?;
-                let decision = data[variable]["value"].as_bool()?;
-                let selected = if decision {
-                    conditional
+                let fields = if node.inputs.is_empty() {
+                    self.variables.keys().cloned().collect::<Vec<_>>()
                 } else {
-                    flows.iter().find(|flow| flow.condition.is_none())?
+                    node.inputs.clone()
                 };
+                let mut selected = flows.iter().find(|f| f.condition.is_none())?;
+                for flow in flows {
+                    if let Some(text) = flow.condition.as_deref()
+                        && xpath_boolean(text).or_else(|| {
+                            condition::Condition::parse(text, &fields, false)?.decide(data, 0)
+                        })?
+                    {
+                        selected = flow;
+                        break;
+                    }
+                }
                 Some(Transition::Follow {
                     target: &selected.target,
                     flow: &selected.id,
-                    decision: Some(decision),
+                    decision: (flows.len() == 2).then_some(selected.condition.is_some()),
                 })
             }
             NodeKind::Rest | NodeKind::EventWait | NodeKind::Timer | NodeKind::Passive => None,
@@ -1485,7 +1573,7 @@ impl Plan {
         let node = self.nodes.get(key)?;
         let phase = if node.calculation() {
             "calculation"
-        } else if node.kind == NodeKind::Python && self.python_capability_alias(key).is_none() {
+        } else if node.kind == NodeKind::Python {
             "activity"
         } else {
             return None;
@@ -1497,10 +1585,9 @@ impl Plan {
         ))
     }
 
-    pub(crate) fn python_capability_alias(&self, node: &str) -> Option<&str> {
-        let node = self.nodes.get(node)?;
-        super::bpmn_linear_compiler::direct_read_capability(node.config.get("capabilities"))?
-            .map(|(alias, _, _)| alias)
+    pub(super) fn python_capabilities(&self, key: &str) -> Option<BTreeMap<&str, (&str, &str)>> {
+        let node = self.nodes.get(key)?;
+        super::bpmn_linear_compiler::capabilities(node.config.get("capabilities"))
     }
 
     pub(super) fn python_output(
@@ -1511,7 +1598,7 @@ impl Plan {
     ) -> Option<(Map<String, Value>, Transition<'_>)> {
         let (_, dataset, _) = self.python_program(node)?;
         if receipt.as_object()?.keys().any(|k| k != "output" && k != "output_files")
-            || receipt.get("output_files").is_some_and(|files| files != &json!([]))
+            || super::python_runner::output_files(receipt).is_none()
         {
             return None;
         }
@@ -1519,7 +1606,7 @@ impl Plan {
             return Some((Map::new(), self.branch(node, receipt["output"].as_bool()?)?));
         }
         let mut output = receipt.get("output")?.as_object()?.clone();
-        let mut next = data.as_object()?.clone();
+        data.as_object()?;
         for (name, value) in &mut output {
             if !self.nodes.get(node)?.outputs.contains(name) {
                 return None;
@@ -1531,10 +1618,6 @@ impl Plan {
             if !variable.accepts(value) {
                 return None;
             }
-            next.insert(name.clone(), value.clone());
-        }
-        if serde_json::to_vec(&next).ok()?.len() > MAX_DATA_BYTES {
-            return None;
         }
         Some((output, self.unconditional(node)?))
     }
@@ -1553,7 +1636,30 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
-    fn human_file_replies_are_outputs_only_and_cannot_be_forged_as_defaults() {
+    fn typed_conditions_can_compare_current_values_and_select_multiple_arms() {
+        let graph = json!({
+            "schema_version":"galaris.bpmn/v2", "token_semantics":"galaris",
+            "variables":[{"name":"amount","type":"int","nullable":true},{"name":"valid","type":"bool","nullable":false}],
+            "nodes":[{"id":"start","kind":"start","config":{},"title":"Start","x":0,"y":0},
+                {"id":"gate","kind":"if","config":{},"title":"Gate","x":50,"y":0},
+                {"id":"end","kind":"end","config":{},"title":"End","x":100,"y":0}],
+            "flows":[{"id":"entry","source":"start","target":"gate","loop_return":false},
+                {"id":"a","source":"gate","target":"end","condition":"data.amount.value >= 10 and data.valid.value","loop_return":false},
+                {"id":"b","source":"gate","target":"end","condition":"not data.valid.value","loop_return":false},
+                {"id":"fallback","source":"gate","target":"end","loop_return":false}]
+        });
+        let plan = Plan::from_frozen(&graph).unwrap();
+        for (amount, valid, wanted) in [(12, true, "a"), (12, false, "b"), (9, true, "fallback")] {
+            let data = json!({"amount":{"type":"int","value":amount},"valid":{"type":"bool","value":valid}});
+            assert!(
+                matches!(plan.transition("gate",&data),Some(Transition::Follow{flow,..}) if flow==wanted)
+            );
+        }
+        assert!(plan.transition("gate", &json!({})).is_none());
+    }
+
+    #[test]
+    fn human_file_replies_and_declared_inputs_require_separate_authority() {
         let field = json!({"name":"report","type":"File","nullable":false,"mime_type":"text/*"});
         let mut graph = json!({
             "schema_version":"galaris.bpmn/v2", "token_semantics":"galaris",
@@ -1580,7 +1686,9 @@ mod tests {
         assert!(Plan::from_frozen(&graph).is_none());
         graph["variables"][0] = field;
         graph["nodes"][0]["inputs"] = json!(["report"]);
-        assert!(Plan::from_frozen_with_files(&graph, Uuid::new_v4()).is_none());
+        let plan = Plan::from_frozen_with_files(&graph, Uuid::new_v4()).unwrap();
+        assert!(plan.has_file_inputs());
+        assert!(plan.input(&Default::default()).is_err());
     }
 
     #[test]
@@ -1636,7 +1744,9 @@ mod tests {
         assert!(nullable.input(&Default::default()).is_err());
         assert!(scalar_reply(&graph["variables"][0], &empty["report"], true).is_none());
         graph["variables"][0]["default"] = supplied["report"].clone();
-        assert!(Plan::from_frozen_with_files(&graph, Uuid::new_v4()).is_none());
+        let plan = Plan::from_frozen_with_files(&graph, Uuid::new_v4()).unwrap();
+        assert!(plan.has_file_inputs());
+        assert!(plan.input(&Default::default()).is_err());
         graph["variables"][0]["default"] = empty["report"].clone();
         assert!(Plan::from_frozen_with_files(&graph, run).is_some());
         graph["token_semantics"] = json!("galaris");
@@ -1648,7 +1758,12 @@ mod tests {
             "id":"Review","kind":"task","config":{"prompt":"Review"},"inputs":["report"],
             "title":"Review","x":10,"y":20
         }));
-        assert!(Plan::from_frozen_with_files(&graph, run).is_none());
+        let review = Plan::from_frozen_with_files(&graph, run).unwrap();
+        let (_, prompt, selected) = review.agent_task("Review", &supplied).unwrap();
+        assert_eq!(selected, supplied);
+        assert!(prompt.contains(&uri));
+        let other_run = Plan::from_frozen_with_files(&graph, Uuid::new_v4()).unwrap();
+        assert!(other_run.agent_task("Review", &supplied).is_none());
     }
 
     #[test]

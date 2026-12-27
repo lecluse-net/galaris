@@ -88,6 +88,11 @@ fn project(mut item: Value, tools: &[&str]) -> Value {
     if offered.contains(&"file_search") {
         item["search_uri"] = item["uri"].clone();
         item["search_mode"] = json!("name");
+        item["search_modes"] = if tools.contains(&"file_read") {
+            json!(["name", "text"])
+        } else {
+            json!(["name"])
+        };
     }
     item["available_tools"] = json!(offered);
     item
@@ -151,6 +156,7 @@ enum Request {
         limit: usize,
         cursor: String,
         query: Option<String>,
+        text: bool,
         recursive: bool,
     },
 }
@@ -184,33 +190,34 @@ impl Request {
                 else {
                     return Err(INVALID);
                 };
-                if args.get("recursive") == Some(&Value::Bool(true)) {
-                    return Err(INVALID);
-                }
                 Request::List {
                     limit,
                     cursor,
                     query: None,
-                    recursive: false,
+                    text: false,
+                    recursive: args
+                        .get("recursive")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 }
             }
             "file_search" => {
                 let input = Value::Object(args.clone());
                 let query = input["query"].as_str().ok_or(INVALID)?.trim();
                 if query.is_empty()
-                    || query.chars().count() > 256
-                    || !matches!(input["mode"].as_str(), None | Some("name"))
+                    || !matches!(input["mode"].as_str(), None | Some("name" | "text"))
                 {
                     return Err(INVALID);
                 }
                 let limit = input["max_results"].as_u64().unwrap_or(50);
-                if !(1..=100).contains(&limit) {
+                if limit == 0 {
                     return Err(INVALID);
                 }
                 Request::List {
                     limit: limit as usize,
                     cursor: input["cursor"].as_str().unwrap_or_default().into(),
                     query: Some(query.into()),
+                    text: input["mode"] == "text",
                     recursive: input["recursive"].as_bool().unwrap_or(true),
                 }
             }
@@ -290,6 +297,11 @@ impl Plan {
         // Keep malformed requests on the ordinary rejected-result path.
         let request = Request::parse(tool, args).ok();
         let operations = operations(tx, user, account).await?;
+        if matches!(request.as_ref(), Some(Request::List { text: true, .. }))
+            && !operations.contains(&"file_read")
+        {
+            return Err(DENIED);
+        }
         let signature = Sha256::digest(
             json!([
                 "file-share:v1",
@@ -327,6 +339,7 @@ impl Plan {
                 limit,
                 cursor,
                 query,
+                text,
                 recursive,
             } => super::browser::connected_page(
                 &self.client,
@@ -336,8 +349,8 @@ impl Plan {
                 *limit,
                 (!cursor.is_empty()).then_some(cursor.as_str()),
                 query.as_deref(),
+                *text,
                 *recursive,
-                Some(26000),
                 |item| project(item, &self.operations),
             )
             .await
@@ -356,7 +369,7 @@ impl Plan {
                     .read_bytes(&self.path)
                     .await
                     .map_err(|_| DENIED)?;
-                let (text, _) = archive_read::page_limits(&mime);
+                let text = archive_read::is_text(&mime);
                 let mut page = archive_read::page(&uri, &mime, &bytes, text, *offset, *count)?;
                 page["etag"] = json!(etag);
                 Ok(page)

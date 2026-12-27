@@ -26,7 +26,7 @@ pub(super) mod external_resources;
 mod retry;
 #[cfg(test)]
 mod tests;
-mod wait;
+pub(super) mod wait;
 
 use external_inputs::Request;
 
@@ -182,18 +182,27 @@ async fn by_key(
     agent: i32,
     definition: i32,
     key: &str,
+    previous: Option<&str>,
 ) -> Result<Option<Receipt>, ApiError> {
     Ok(sqlx::query_as(
         "SELECT id,requester_user_id,work_id,caller_node_attempt_id,status,engine_run_id,true AS deduplicated,
                 (await_work_id IS NOT NULL OR await_resolved_at IS NOT NULL) AS attached,
                 launch_snapshot->>'external_dispatch_work_id' IS NOT DISTINCT FROM work_id::text AS bound
          FROM public.process_runs
-         WHERE launcher_agent_id=$1 AND process_id=$2 AND idempotency_key=$3
-           AND engine_code='n8n' AND deleted_at IS NULL FOR UPDATE",
+         WHERE launcher_agent_id=$1 AND process_id=$2
+          AND (idempotency_key=$3 OR (idempotency_key=$4
+              AND launch_snapshot->>'external_dispatch_retry_source' IS NULL
+              AND launch_snapshot->>'goal_cycle' IS NULL
+              AND launch_snapshot->>'calendar_trigger' IS NULL
+              AND launch_snapshot->>'mcp_request' IS NULL
+              AND requester_user_id IS NOT NULL))
+          AND engine_code='n8n' AND deleted_at IS NULL
+         ORDER BY (idempotency_key=$3) DESC LIMIT 1 FOR UPDATE",
     )
     .bind(agent)
     .bind(definition)
     .bind(key)
+    .bind(previous)
     .fetch_optional(db)
     .await?)
 }
@@ -239,13 +248,25 @@ async fn admit(
     retry: Option<&retry::Source>,
 ) -> Result<Receipt, ApiError> {
     let agent = req.agent_id;
-    let key = req
+    let requested = req
         .idempotency_key
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let key = requested.map(|s| {
+        if retry.is_some() {
+            s.to_owned()
+        } else {
+            super::native_launch::public_key(s)
+        }
+    });
+    let key = key.as_deref();
+    // A public key can now share a prefix with an internal dispatch. Replay
+    // old public receipts without accidentally attaching a scheduled run.
+    let previous =
+        requested.filter(|s| Some(*s) != key && s.chars().count() <= 255 && !s.contains('\0'));
     if let Some(key) = key
-        && let Some(receipt) = by_key(tx, agent, definition, key).await?
+        && let Some(receipt) = by_key(tx, agent, definition, key, previous).await?
     {
         return Ok(receipt);
     }
@@ -311,7 +332,7 @@ async fn admit(
     .await?;
     if inserted.rows_affected() == 0 {
         let key = key.ok_or_else(ApiError::internal)?;
-        return by_key(tx, agent, definition, key).await?.ok_or_else(|| {
+        return by_key(tx, agent, definition, key, previous).await?.ok_or_else(|| {
             ApiError::new(
                 StatusCode::CONFLICT,
                 "The invocation identity is no longer available",
@@ -393,20 +414,21 @@ pub(super) async fn validate_origin(
             "The calling activity has stopped",
         ));
     }
-    let too_deep: bool = sqlx::query_scalar(
-        "WITH RECURSIVE ancestry(parent,depth) AS (
-           SELECT parent_run_id,1 FROM public.process_runs WHERE id=$1
-           UNION ALL SELECT r.parent_run_id,a.depth+1 FROM public.process_runs r
-              JOIN ancestry a ON a.parent=r.id WHERE a.depth<32
-         ) SELECT EXISTS(SELECT FROM ancestry WHERE depth>=32)",
+    let cyclic: bool = sqlx::query_scalar(
+        "WITH RECURSIVE ancestry(parent) AS (
+           SELECT parent_run_id FROM public.process_runs WHERE id=$1
+           UNION ALL SELECT r.parent_run_id FROM public.process_runs r
+           JOIN ancestry a ON a.parent=r.id
+         ) CYCLE parent SET cyclic USING path
+         SELECT EXISTS(SELECT FROM ancestry WHERE cyclic)",
     )
     .bind(parent)
     .fetch_one(db)
     .await?;
-    if too_deep {
+    if cyclic {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Process call depth exceeds 32",
+            "Cyclic Process ancestry",
         ));
     }
     Ok(Some((parent, root, caller)))

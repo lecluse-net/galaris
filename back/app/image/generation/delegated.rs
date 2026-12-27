@@ -27,14 +27,25 @@ fn dimensions(args: &Value) -> Result<Option<Pixels>, InferenceError> {
     }
 }
 
-fn sources(args: &Value) -> Result<Vec<Uuid>, InferenceError> {
-    let attachment = |v: &Value| v.as_str().and_then(managed::file_id).ok_or(BAD);
+fn sources(args: &Value) -> Result<Vec<String>, InferenceError> {
+    let parse = |value: &Value| {
+        value
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or(BAD)
+    };
     match &args["attachments"] {
         Value::Null => Ok(vec![]),
-        Value::Array(values) if values.len() <= 16 => values.iter().map(attachment).collect(),
-        item => Ok(vec![attachment(item)?]),
+        Value::Array(values) => values.iter().map(parse).collect(),
+        Value::String(text) if text.trim_start().starts_with('[') => {
+            let values: Vec<Value> = serde_json::from_str(text).map_err(|_| BAD)?;
+            values.iter().map(parse).collect()
+        }
+        item => Ok(vec![parse(item)?]),
     }
 }
+
 pub(crate) async fn snapshot(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -45,33 +56,31 @@ pub(crate) async fn snapshot(
     if args["destination"] != "file://"
         || args["prompt"]
             .as_str()
-            .is_none_or(|s| s.trim().is_empty() || s.len() > 64_000 || s.contains('\0'))
+            .is_none_or(|s| s.trim().is_empty() || s.contains('\0'))
     {
         return Err(BAD);
     }
     dimensions(args)?;
     let binding = delegated_binding(tx, key, agent).await.map_err(|_| DENY)?;
-    let ids = sources(args)?;
+    let inputs = sources(args)?;
+    let ids: Vec<_> = inputs
+        .iter()
+        .filter_map(|uri| managed::file_id(uri))
+        .collect();
     let records = crate::app::file_share::verified_manifests(tx, &root, agent, &ids)
         .await
         .map_err(|_| DENY)?;
-    let mut total = 0u64;
-    let mut entries = Vec::with_capacity(ids.len());
-    // Keep input order and charge repeated attachments against the same limit.
-    for id in ids {
-        let (_, media, size, hash) = records.get(&id).ok_or(DENY)?;
-        if !matches!(
-            media.as_str(),
-            "image/png" | "image/jpeg" | "image/webp"
-        ) || !(1..=32_000_000).contains(size)
-        {
-            return Err(DENY);
+    let mut entries = Vec::with_capacity(inputs.len());
+    for uri in inputs {
+        if let Some(id) = managed::file_id(&uri) {
+            let (_, media, size, hash) = records.get(&id).ok_or(DENY)?;
+            entries.push(json!([id, size, hash, media]));
+        } else {
+            let (id, file) = managed::conversion_source(tx, &root, agent, &uri)
+                .await
+                .map_err(|_| DENY)?;
+            entries.push(json!([id, file.size, file.sha256, file.media_type]));
         }
-        total += *size;
-        if total > 64_000_000 {
-            return Err(BAD);
-        }
-        entries.push(json!([id, size, hash, media]));
     }
     Ok(json!({"eligible":true,"model":binding,"inputs":entries}))
 }
@@ -86,27 +95,20 @@ pub(crate) async fn prepare(
     let preferred = dimensions(args)?;
     let root = crate::core::storage::configured_file_root().ok_or(DENY)?;
     let mut images = vec![];
-    for id in sources(args)? {
-        let file = crate::app::file_share::open_managed_file(tx, &root, agent, id)
+    for uri in sources(args)? {
+        let (_, file) = managed::conversion_source(tx, &root, agent, &uri)
             .await
             .map_err(|_| DENY)?;
         let mut bytes = Vec::new();
         file.file
-            .take(file.size + 1)
+            .take(file.size.saturating_add(1))
             .read_to_end(&mut bytes)
             .await
             .map_err(|_| DENY)?;
         if bytes.len() as u64 != file.size || hex::encode(Sha256::digest(&bytes)) != file.sha256 {
             return Err(DENY);
         }
-        let source = tokio::task::spawn_blocking(move || native::Source::parse(bytes))
-            .await
-            .map_err(|_| DENY)?
-            .map_err(|_| BAD)?;
-        if source.media_type() != file.media_type {
-            return Err(DENY);
-        }
-        images.push(source);
+        images.push(native::Reference::new(bytes, &file.media_type, &file.name).map_err(|_| BAD)?);
     }
     let job = Job {
         work,
@@ -174,4 +176,15 @@ pub(crate) async fn after(
         .await
         .map_err(|_| DENY)?;
     Ok(json!([current, id, size, digest, media_type]))
+}
+
+#[cfg(test)]
+#[test]
+fn references_keep_order_duplicates_and_json_encoded_lists() {
+    let expected = vec!["file://synthetic".to_owned(); 17];
+    let direct = json!({"attachments":expected});
+    let encoded = json!({"attachments":direct["attachments"].to_string()});
+    assert_eq!(sources(&direct).unwrap(), expected);
+    assert_eq!(sources(&encoded).unwrap(), expected);
+    assert!(sources(&json!({"attachments":[17]})).is_err());
 }

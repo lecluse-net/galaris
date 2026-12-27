@@ -14,11 +14,11 @@ use crate::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex, Weak},
     time::Duration,
 };
-use tokio::sync::broadcast;
+use tokio::sync::mpsc;
 use url::Url;
 
 mod message;
@@ -51,24 +51,29 @@ struct Verified {
 }
 type Signal = (String, Value);
 struct Bus {
-    tx: broadcast::Sender<Signal>,
+    listeners: Vec<mpsc::Sender<Signal>>,
     active: Weak<Verified>,
-    recent: VecDeque<String>,
+    recent: HashSet<String>,
 }
 static BUS: LazyLock<Mutex<HashMap<i32, Bus>>> = LazyLock::new(Default::default);
 
 fn with_bus<T>(connection: i32, f: impl FnOnce(&mut Bus) -> T) -> T {
     let mut buses = BUS.lock().unwrap_or_else(|e| e.into_inner());
-    buses.retain(|_, bus| bus.active.strong_count() > 0 || bus.tx.receiver_count() > 0);
+    buses.retain(|_, bus| {
+        bus.listeners.retain(|listener| !listener.is_closed());
+        bus.active.strong_count() > 0 || !bus.listeners.is_empty()
+    });
     f(buses.entry(connection).or_insert_with(|| Bus {
-        tx: broadcast::channel(512).0,
+        listeners: Vec::new(),
         active: Weak::new(),
-        recent: VecDeque::new(),
+        recent: HashSet::new(),
     }))
 }
 
-pub(crate) fn subscribe(connection: i32) -> broadcast::Receiver<Signal> {
-    with_bus(connection, |bus| bus.tx.subscribe())
+pub(crate) fn subscribe(connection: i32) -> mpsc::Receiver<Signal> {
+    let (listener, events) = mpsc::channel(512);
+    with_bus(connection, |bus| bus.listeners.push(listener));
+    events
 }
 
 // Reuse the live password login for calls on this exact device. Retain no
@@ -82,25 +87,30 @@ pub(super) fn active_identity(connection: i32, account: &Account) -> Option<(Str
     })
 }
 
-fn publish(connection: i32, verified: &Arc<Verified>, signals: Vec<Signal>) {
-    with_bus(connection, |bus| {
+async fn publish(connection: i32, verified: &Arc<Verified>, mut signals: Vec<Signal>) {
+    if signals.is_empty() {
+        return;
+    }
+    let listeners = with_bus(connection, |bus| {
         if !bus.active.ptr_eq(&Arc::downgrade(verified)) {
-            return;
+            return Vec::new();
         }
-        for signal in signals {
-            let Some(id) = signal.1["event_id"].as_str() else {
-                continue;
-            };
-            if bus.recent.iter().any(|old| old == id) {
-                continue;
-            }
-            if bus.recent.len() >= 256 {
-                bus.recent.pop_front();
-            }
-            bus.recent.push_back(id.to_owned());
-            let _ = bus.tx.send(signal);
+        let mut batch = HashSet::new();
+        signals.retain(|(_, event)| {
+            event["event_id"]
+                .as_str()
+                .is_some_and(|id| batch.insert(id.to_owned()) && !bus.recent.contains(id))
+        });
+        bus.recent = batch;
+        bus.listeners.clone()
+    });
+    // The queue size controls memory, not which signals survive a busy sync.
+    // No DB transaction or registry lock is held while a peer catches up.
+    for signal in signals {
+        for listener in &listeners {
+            let _ = listener.send(signal.clone()).await;
         }
-    })
+    }
 }
 
 pub(crate) fn account_binding(base: &str, me: &str) -> String {
@@ -316,8 +326,7 @@ async fn listen(state: &AppState, scope: Scope, account: Arc<Account>) -> Result
             account
                 .client
                 .get(url)
-                .bearer_auth(&session.token)
-                .timeout(Duration::from_millis(u64::from(wait) + 20_000)),
+                .bearer_auth(&session.token),
         )
         .await
         .ok_or(Error::Remote)?;
@@ -336,9 +345,8 @@ async fn listen(state: &AppState, scope: Scope, account: Arc<Account>) -> Result
                 if event["type"]
                     .as_str()
                     .is_some_and(|s| s.starts_with("m.call."))
-                    && event["origin_server_ts"]
-                        .as_i64()
-                        .is_some_and(|ts| ts >= started)
+                    && (event["type"] != "m.call.invite"
+                        || super::voice::valid(event, me, chrono::Utc::now().timestamp_millis()))
                     && event["event_id"].as_str().is_some_and(key)
                     && event["sender"]
                         .as_str()
@@ -351,7 +359,16 @@ async fn listen(state: &AppState, scope: Scope, account: Arc<Account>) -> Result
                 else {
                     continue;
                 };
+                // The first /sync contains room history. Once a cursor exists
+                // an event belongs to the live backlog regardless of its age.
+                let imported = since.is_none() && observation.observed_at.timestamp_millis() < started;
                 let id = push::record_locked_media(&mut db, scope, observation, media, size).await?;
+                if imported {
+                    let input = input::lock_input(&mut db, scope, id).await?;
+                    input::archive_import(&mut db, scope, &input).await?;
+                    received = true;
+                    continue;
+                }
                 if matches!(
                     Box::pin(admit_observed_text(&mut db, scope, id)).await?,
                     Admission::Unavailable
@@ -380,7 +397,7 @@ async fn listen(state: &AppState, scope: Scope, account: Arc<Account>) -> Result
         )
         .await?;
         db.commit().await?;
-        publish(scope.connection_id, &session, signals);
+        publish(scope.connection_id, &session, signals).await;
         since = Some(next.to_owned());
         if !received && wait == 0 {
             tokio::time::sleep(Duration::from_millis(100)).await;

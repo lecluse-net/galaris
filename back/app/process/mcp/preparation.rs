@@ -2,7 +2,7 @@
 //! local definition. No start job exists before a separate launch decision.
 use super::*;
 use crate::app::process::{
-    bpmn_linear_compiler,
+    signal_starts::projection,
     execution_plan::Plan,
     realtime,
     scheduled_admission::{self as admission, Definition},
@@ -63,6 +63,7 @@ pub(crate) struct Inputs {
     row: Definition,
     plan: Plan,
     graph: Value,
+    assignments: Map<String, Value>,
     scope: Value,
     fingerprint: String,
     prior: Value,
@@ -91,7 +92,7 @@ pub(crate) async fn inputs(
     raw: Value,
 ) -> Result<Inputs, InferenceError> {
     let args: Arguments = serde_json::from_value(raw).map_err(|_| INVALID)?;
-    if args.actor_assignments.is_some_and(|o| !o.is_empty()) || args.workflow_id.trim().is_empty() {
+    if args.workflow_id.trim().is_empty() {
         return Err(INVALID);
     }
     let workflow = args.workflow_id.trim();
@@ -129,9 +130,29 @@ pub(crate) async fn inputs(
             persistence::reserved_definition(tx, &prior, origin, agent, user, definition, workflow)
                 .await?;
     }
-    let graph = bpmn_linear_compiler::compile_for_execution(row.xml.as_deref().ok_or(DENIED)?)
+    let start = args
+        .start_event_id
+        .as_deref()
+        .or_else(|| prior["start_event_id"].as_str());
+    let mut graph = projection::select(row.xml.as_deref().ok_or(DENIED)?, start, &Value::Null)
+        .map_err(|_| INVALID)?
+        .graph()
         .filter(|g| g["schema_version"] == "galaris.bpmn/v2")
         .ok_or(INVALID)?;
+    let mut assignments = prior["actor_assignments"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    for (role, requested) in args.actor_assignments.unwrap_or_default() {
+        if assignments
+            .get(&role)
+            .is_some_and(|frozen| *frozen != requested)
+        {
+            return Err(DENIED);
+        }
+        assignments.insert(role, requested);
+    }
+    crate::app::process::native_launch::assign(&mut graph, Some(&assignments)).ok_or(INVALID)?;
     let plan = Plan::for_conversation(&graph, agent, user).ok_or(INVALID)?;
     if args.start_event_id.is_some_and(|s| s != plan.start) {
         return Err(INVALID);
@@ -143,7 +164,7 @@ pub(crate) async fn inputs(
         .filter(|v| plan.selected_inputs().any(|name| v["name"] == *name))
         .cloned()
         .collect::<Vec<_>>();
-    if fields.len() != plan.selected_inputs().count() || fields.len() > 80 {
+    if fields.len() != plan.selected_inputs().count() {
         return Err(DENIED);
     }
     let mut issues = Map::new();
@@ -235,9 +256,6 @@ pub(crate) async fn inputs(
             "question":preparation["question"],"missing":preparation["missing"]},
         "workflow_id":row.workflow,"label":row.label,"declarations":fields,
         "known_values":known,"proposed_values":proposed,"issues":issues,"binding":fingerprint}).to_string();
-    if prompt.len() > 120_000 {
-        return Err(INVALID);
-    }
     Ok(Inputs {
         agent,
         user,
@@ -248,6 +266,7 @@ pub(crate) async fn inputs(
         row,
         plan,
         graph,
+        assignments,
         scope,
         fingerprint,
         prior,
@@ -321,6 +340,9 @@ impl Inputs {
         });
         if !cancel && missing_resource {
             dossier["pending_attachments"] = json!(self.attachments);
+        }
+        if !self.assignments.is_empty() {
+            dossier["actor_assignments"] = json!(self.assignments);
         }
         let created = self.prior["run_id"].is_null() && requested;
         if created || !self.prior["run_id"].is_null() {

@@ -47,7 +47,7 @@ pub(crate) fn validate_service_skill(path: &str, content: &[u8]) -> Result<(), I
 }
 
 fn validate_markdown(code: &str, content: &[u8]) -> Result<(), InferenceError> {
-    if content.len() as u64 > storage::MAX_UPLOAD || content.contains(&0) {
+    if content.contains(&0) {
         return Err(INVALID);
     }
     let text = std::str::from_utf8(content).map_err(|_| INVALID)?;
@@ -64,12 +64,9 @@ pub(crate) async fn stage_service_skill(
     content: &[u8],
 ) -> Result<(Value, Option<Pending>), InferenceError> {
     let code = service_code(path)?;
-    if !service::try_lock_agent_assignment_catalogue(tx)
+    service::lock_agent_assignment_catalogue(tx)
         .await
-        .map_err(db)?
-    {
-        return Err(DENIED);
-    }
+        .map_err(db)?;
     authorize_service_skill(tx, agent).await?;
     if service::existing_code(tx, code)
         .await
@@ -77,9 +74,6 @@ pub(crate) async fn stage_service_skill(
         .is_some()
     {
         return Ok((Value::Null, None));
-    }
-    if content.len() as u64 > storage::MAX_UPLOAD {
-        return Err(INVALID);
     }
     let library = runtime::runtime_library();
     let name = code.to_owned();
@@ -120,7 +114,8 @@ pub(crate) async fn stage_service_skill(
     Ok((receipt(path, content.len()), Some(Pending::package(change))))
 }
 
-/// Replay succeeds only while the generated package and its bytes are current.
+/// The sealed Work effect proves the original creation. Later edits must not
+/// invalidate it or trigger another write. Re-authorize the live account.
 pub(crate) async fn verify_service_skill(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -128,36 +123,10 @@ pub(crate) async fn verify_service_skill(
     content: &[u8],
     saved: &Value,
 ) -> Result<(), InferenceError> {
-    let code = service_code(path)?;
-    if content.len() as u64 > storage::MAX_UPLOAD
-        || &receipt(path, content.len()) != saved
-        || !service::try_read_catalogue(tx).await.map_err(db)?
-    {
+    service_code(path)?;
+    if &receipt(path, content.len()) != saved {
         return Err(DENIED);
     }
     authorize_service_skill(tx, agent).await?;
-    sqlx::query(
-        "SELECT id FROM public.skills WHERE code=$1 AND owner_agent_id IS NULL
-        AND creator_agent_id=$2 AND revision=1 AND NOT system AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(code)
-    .bind(agent)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(db)?
-    .ok_or(DENIED)?;
-    let library = runtime::runtime_library();
-    let code = code.to_owned();
-    let bytes = tokio::task::spawn_blocking(move || {
-        library
-            .package(&code, None)?
-            .read_limit("SKILL.md", storage::MAX_UPLOAD)
-    })
-    .await
-    .map_err(|_| InferenceError::Storage)?
-    .map_err(|_| DENIED)?;
-    if bytes != content {
-        return Err(DENIED);
-    }
     Ok(())
 }

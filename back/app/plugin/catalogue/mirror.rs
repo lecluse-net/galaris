@@ -10,7 +10,7 @@ use std::{
 
 use chrono::Utc;
 
-use super::{CatalogueRelease, MAX_INDEX_BYTES, SIGNATURE_BYTES, VerifiedIndex};
+use super::{CatalogueRelease, SIGNATURE_BYTES, VerifiedIndex};
 use crate::app::plugin::{
     archive::{self, MAX_UPLOAD_BYTES},
     provider::ProviderPolicy,
@@ -18,7 +18,7 @@ use crate::app::plugin::{
 
 type Releases = BTreeMap<(String, String), CatalogueRelease>;
 
-pub(in crate::app::plugin) async fn fetch(url: String, limit: usize) -> Option<Vec<u8>> {
+pub(in crate::app::plugin) async fn fetch(url: String, limit: Option<usize>) -> Option<Vec<u8>> {
     let client = reqwest::Client::builder()
         .https_only(true)
         .no_proxy()
@@ -44,7 +44,10 @@ pub(in crate::app::plugin) async fn fetch(url: String, limit: usize) -> Option<V
     }
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
-        if chunk.len() > limit - data.len() {
+        if limit.is_some_and(|size| chunk.len() > size - data.len()) {
+            return None;
+        }
+        if data.try_reserve(chunk.len()).is_err() {
             return None;
         }
         data.extend_from_slice(&chunk);
@@ -58,17 +61,18 @@ async fn snapshot(policy: &ProviderPolicy) -> io::Result<Option<VerifiedIndex>> 
 
 pub(in crate::app::plugin) async fn snapshot_with(
     policy: &ProviderPolicy,
-    fetch: impl AsyncFn(String, usize) -> Option<Vec<u8>>,
+    fetch: impl AsyncFn(String, Option<usize>) -> Option<Vec<u8>>,
 ) -> io::Result<Option<VerifiedIndex>> {
     let Some(cache) = policy.catalogue.clone() else {
         return Ok(None);
     };
     let envelope = async {
-        let mut signature = fetch(format!("{}/index.sig", cache.origin), SIGNATURE_BYTES).await?;
+        let mut signature =
+            fetch(format!("{}/index.sig", cache.origin), Some(SIGNATURE_BYTES)).await?;
         if signature.len() != SIGNATURE_BYTES {
             return None;
         }
-        signature.extend(fetch(format!("{}/index.json", cache.origin), MAX_INDEX_BYTES).await?);
+        signature.extend(fetch(format!("{}/index.json", cache.origin), None).await?);
         Some(signature)
     }
     .await;
@@ -206,7 +210,7 @@ pub(in crate::app::plugin) async fn download(
     };
     let bytes = fetch(
         format!("{}/archives/{digest}.zip", cache.origin),
-        MAX_UPLOAD_BYTES,
+        None,
     )
     .await
     .ok_or_else(|| io::Error::other("Plugin archive unavailable"))?;

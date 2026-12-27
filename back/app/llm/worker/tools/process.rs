@@ -66,6 +66,7 @@ impl Proof {
         &self,
         tx: &mut Tx<'_>,
         key: &Encryption,
+        stored: Option<&Value>,
     ) -> Result<(Assessment, Value), InferenceError> {
         let (inputs, contract, stage, prompt) = match self.call.tool_name.as_str() {
             "process_prepare" => {
@@ -81,7 +82,14 @@ impl Proof {
                 let prompt = inputs.prompt.clone();
                 (
                     Assessment::Inputs(inputs),
-                    "galaris.conversation.process-inputs/v1",
+                    if stored.is_some_and(|request| {
+                        request["output"]["spec"]["contract"]
+                            == "galaris.conversation.process-inputs/v1"
+                    }) {
+                        "galaris.conversation.process-inputs/v1"
+                    } else {
+                        "galaris.conversation.process-inputs/v2"
+                    },
                     "process-inputs",
                     prompt,
                 )
@@ -211,7 +219,7 @@ impl Proof {
         {
             return Err(DENIED);
         }
-        let (inputs, mut expected) = self.load(tx, key).await?;
+        let (inputs, mut expected) = self.load(tx, key, Some(stored)).await?;
         if compact {
             expected["process_input_proof"] = proof;
         }
@@ -329,20 +337,8 @@ pub(super) async fn prepare(
     else {
         return Err(DENIED);
     };
-    // Finding a missing document can require a second assessment in the
-    // same turn. Only continue the same incomplete dossier. Never chain
-    // another mutation, a launch or a human reply through this exception.
-    if chain.reads.iter().any(|r| {
-        !r.rejected_batch()
-            && r.call.policy != EffectPolicy::Read
-            && !(call.tool_name == "process_prepare"
-                && r.call.tool_name == "process_prepare"
-                && !r.rejected
-                && r.content["status"] == "collecting"
-                && r.call.arguments.get("workflow_id") == call.arguments.get("workflow_id"))
-    }) {
-        return Err(DENIED);
-    }
+    // The Process domain owns the prepared input, target and transition.
+    // Previously settled tools do not invalidate this assessment.
     let proof = Proof {
         parent,
         claim: claim.clone(),
@@ -350,7 +346,7 @@ pub(super) async fn prepare(
         call,
         binding,
     };
-    let (_, mut request) = proof.load(tx, key).await?;
+    let (_, mut request) = proof.load(tx, key, None).await?;
     request["process_input_proof"] = json!(proof);
     let authority = InferenceAuthority {
         requester_user_id: Some(*requester),

@@ -48,7 +48,6 @@ struct Source {
     status: String,
     input: Value,
     launch_snapshot: Value,
-    parent_run_id: Option<Uuid>,
     uncertain: bool,
 }
 
@@ -63,8 +62,10 @@ impl Source {
         actor: &Actor,
     ) -> Result<Self, ApiError> {
         let source: Source = sqlx::query_as(
-            "SELECT r.process_id,r.launcher_agent_id,r.status,r.input,r.launch_snapshot,r.parent_run_id,d.code,
-              (r.error_code IS NOT DISTINCT FROM 'effect_outcome_unknown' OR EXISTS (
+            "SELECT r.process_id,r.launcher_agent_id,r.status,r.input,r.launch_snapshot,d.code,
+              (r.error_code IS NOT DISTINCT FROM 'effect_outcome_unknown'
+               OR r.error_code IS NOT DISTINCT FROM 'remote_python_stop_unconfirmed'
+               OR r.engine_metadata#>'{native,python,uncertain}' IS NOT DISTINCT FROM 'true'::jsonb OR EXISTS (
                   SELECT FROM process_node_runs n JOIN process_node_attempts a ON a.node_run_id=n.id
                   WHERE n.run_id=r.id AND (n.status='unknown' OR a.status='started'))) AS uncertain
              FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
@@ -89,32 +90,78 @@ impl Source {
                 "A process compensation is launched by its calling process",
             ));
         }
-        if self.parent_run_id.is_some()
-            || snapshot["workflow_id"] != self.code
+        if snapshot["workflow_id"] != self.code
             || snapshot["input"] != self.input
             || !self.input.is_object()
-            || (!snapshot["files"].is_null()
-                && !snapshot["files"].as_array().is_some_and(Vec::is_empty))
+            || (!snapshot["files"].is_null() && !snapshot["files"].is_array())
             || (!snapshot["actor_assignments"].is_null()
-                && !snapshot["actor_assignments"]
-                    .as_object()
-                    .is_some_and(Map::is_empty))
-            || [
-                "called_process",
-                "start_message",
-                "start_signal",
-                "parallel_start_receipts",
-                "bpmn_participant",
-                "start_message_route",
-                "retry_checkpoint",
-            ]
-            .iter()
-            .any(|key| !snapshot[*key].is_null())
+                && !snapshot["actor_assignments"].is_object())
         {
             return Err(invalid("The original launch context cannot be restarted"));
         }
         restart_inputs(snapshot, &self.input)
     }
+}
+
+/// Retain the triggering receipt, never the old authority or a parent
+/// link. A retry of a called process is an independent launch and cannot
+/// complete the former caller's activity a second time.
+pub(super) fn restart_context(snapshot: &Value) -> Value {
+    let mut context = Map::new();
+    for field in [
+        "start_message",
+        "start_signal",
+        "start_message_route",
+        "parallel_start_receipts",
+        "parallel_start_correlation",
+        "start_parallel_gateway",
+        "called_process",
+        "bpmn_input_set",
+    ] {
+        if let Some(value) = snapshot.get(field).filter(|v| !v.is_null()) {
+            context.insert(field.to_owned(), value.clone());
+        }
+    }
+    if !snapshot["called_process"].is_null() || !snapshot["parallel_start_receipts"].is_null() {
+        context.insert(
+            "source_revision".into(),
+            snapshot["definition"]["revision"].clone(),
+        );
+        if !snapshot["called_process"].is_null() {
+            context.insert("source_xml".into(), snapshot["definition"]["xml"].clone());
+        }
+    }
+    Value::Object(context)
+}
+
+pub(super) fn restore_entry(
+    row: &mut super::scheduled_admission::Definition,
+    context: &mut Value,
+) -> Option<()> {
+    if !context["parallel_start_receipts"].is_null() && context["source_revision"] != row.revision {
+        return None;
+    }
+    if !context["called_process"].is_null() {
+        let doc = roxmltree::Document::parse(context["source_xml"].as_str()?).ok()?;
+        let source = doc.root_element();
+        let process = super::bpmn_linear_compiler::selected_process(source)?;
+        let xml = row.xml.as_deref()?;
+        let current = roxmltree::Document::parse(xml).ok()?;
+        if source.attribute("targetNamespace")
+            != current.root_element().attribute("targetNamespace")
+        {
+            return None;
+        }
+        row.xml = Some(super::bpmn_linear_compiler::select_xml(
+            xml,
+            Some(process.attribute("id")?),
+        )?);
+    }
+    if let Some(fields) = context.as_object_mut() {
+        fields.remove("source_xml");
+        fields.remove("source_revision");
+    }
+    Some(())
 }
 
 pub(super) fn restart_inputs(
@@ -124,12 +171,18 @@ pub(super) fn restart_inputs(
     // Historical Python snapshots contain extra fields and may describe
     // activities since removed from the current revision. Only consult
     // their start declaration. Admission compiles the new executable.
+    if ["start_message", "start_signal", "parallel_start_receipts"]
+        .iter()
+        .any(|key| !snapshot[*key].is_null())
+    {
+        return Ok(Map::new());
+    }
     let graph = &snapshot["definition"]["graph"];
     let unsupported = || invalid("Unsupported frozen Process definition");
     if graph["schema_version"] == "galaris.bpmn/v1" {
         return original.as_object().cloned().ok_or_else(unsupported);
     }
-    if graph["schema_version"] != "galaris.bpmn/v2" || !graph["io_specification"].is_null() {
+    if graph["schema_version"] != "galaris.bpmn/v2" {
         return Err(unsupported());
     }
     let mut starts = graph["nodes"]
@@ -147,14 +200,22 @@ pub(super) fn restart_inputs(
     if starts.next().is_some() {
         return Err(unsupported());
     }
-    let fields = match &start["inputs"] {
+    let ports = &graph["io_specification"]["inputs"];
+    let fields = match if ports.is_null() {
+        &start["inputs"]
+    } else {
+        ports
+    } {
         Value::Null => &[][..],
         Value::Array(names) => names.as_slice(),
         _ => return Err(unsupported()),
     };
     let mut input = Map::new();
     for field in fields {
-        let name = field.as_str().ok_or_else(unsupported)?;
+        let name = field
+            .as_str()
+            .or_else(|| field["name"].as_str())
+            .ok_or_else(unsupported)?;
         if let Some(value) = original.get(name) {
             input.insert(name.to_owned(), value.clone());
         }
@@ -196,7 +257,7 @@ async fn retry(
             }),
         ),
     };
-    let input = source.inputs()?;
+    let input = super::launch_files::original(&source.launch_snapshot, source.inputs()?);
     let agent = source.launcher_agent_id;
     let (definition, row, archived) =
         native_launch::authorize_launch(&mut tx, &actor, &headers, &source.code, agent).await?;
@@ -219,7 +280,18 @@ async fn retry(
         archived,
         Some(&state),
         review,
-        source.launch_snapshot["http_actor_assignments"].as_object(),
+        source.launch_snapshot["http_actor_assignments"]
+            .as_object()
+            .or_else(|| source.launch_snapshot["actor_assignments"].as_object())
+            .filter(|map| !map.is_empty()),
+        source.launch_snapshot["files"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
+        source
+            .launch_snapshot
+            .get("bpmn_participant")
+            .filter(|v| !v.is_null()),
     )
     .await?;
     // The launcher may have waited for a concurrent command. A read grant
@@ -266,16 +338,12 @@ impl Review<'_> {
             .ok_or_else(unsafe_checkpoint)?;
         let task = path[index];
         if proof["revision"] != self.revision
-            || task["kind"] != "rest"
-            || (super::execution_plan::Plan::mixed(current).is_none()
-                && path[index..path.len() - 1]
-                    .iter()
-                    .any(|n| n["kind"] != "rest"))
+            || !matches!(task["kind"].as_str(), Some("rest" | "code"))
         {
             return Err(unsafe_checkpoint());
         }
         let values: Value = sqlx::query_scalar("SELECT context->'values' FROM process_node_runs
-            WHERE run_id=$1 AND node_key=$2 AND status='error' AND octet_length(context::text)<=5000000")
+            WHERE run_id=$1 AND node_key=$2 AND status='error'")
             .bind(self.run).bind(task["id"].as_str().ok_or_else(unsafe_checkpoint)?)
             .fetch_optional(db).await?.ok_or_else(unsafe_checkpoint)?;
         let results = values

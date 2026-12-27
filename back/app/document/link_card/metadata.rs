@@ -27,13 +27,10 @@ impl Preview {
     }
 }
 
-fn compact(text: &str, max: usize) -> String {
+fn compact(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .chars()
-        .take(max)
-        .collect()
 }
 
 fn youtube(url: &Url) -> Option<String> {
@@ -72,25 +69,25 @@ async fn video(transport: Transport, id: String) -> Preview {
         .query_pairs_mut()
         .append_pair("url", &format!("https://www.youtube.com/watch?v={id}"))
         .append_pair("format", "json");
-    let payload = (transport.0)(endpoint, 128 * 1024, false)
+    let payload = (transport.0)(endpoint)
         .await
         .ok()
         .and_then(|(url, _, bytes)| {
             let body: Value = serde_json::from_slice(&bytes).ok()?;
             Some((url, body))
         });
-    let field = |key: &str, max| {
+    let field = |key: &str| {
         payload
             .as_ref()
             .and_then(|(_, body)| body[key].as_str())
-            .map(|s| compact(s, max))
+            .map(compact)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "YouTube".to_owned())
     };
     Preview {
-        title: field("title", 300),
+        title: field("title"),
         description: String::new(),
-        site: field("author_name", 160),
+        site: field("author_name"),
         page: None,
         image: payload
             .as_ref()
@@ -109,7 +106,7 @@ pub(super) fn page(url: Url, media: &str, bytes: &[u8]) -> Preview {
             .filter(|s| !s.is_empty())
             .unwrap_or(host);
         return Preview {
-            title: compact(name, 300),
+            title: compact(name),
             description: String::new(),
             site: host.to_owned(),
             page: None,
@@ -148,9 +145,9 @@ pub(super) fn page(url: Url, media: &str, bytes: &[u8]) -> Preview {
     .into_iter()
     .find_map(|key| image_url(&url, meta.get(key)?));
     Preview {
-        title: compact(if title.trim().is_empty() { host } else { title }, 300),
-        description: compact(description, 600),
-        site: compact(site, 160),
+        title: compact(if title.trim().is_empty() { host } else { title }),
+        description: compact(description),
+        site: compact(site),
         image,
         page: Some(url),
     }
@@ -160,7 +157,7 @@ pub(super) async fn load(transport: Transport, url: Url) -> Result<Preview, ApiE
     if let Some(id) = youtube(&url) {
         return Ok(video(transport, id).await);
     }
-    match (transport.0)(url.clone(), 1024 * 1024, true).await {
+    match (transport.0)(url.clone()).await {
         Ok((url, media, bytes)) => Ok(page(url, &media, &bytes)),
         Err(error) if error.status().is_server_error() => {
             let host = url.host_str().unwrap_or("Web").to_owned();

@@ -1,6 +1,8 @@
 //! Memory reads, private forgetting and native rich-text writes.
 
+mod binary;
 mod forget;
+mod write;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -29,7 +31,7 @@ use super::{
     access::{authorize_agent, require_read},
     items::{self, Draft},
     privileges::READ,
-    projection::{digest, strip},
+    projection::strip,
 };
 
 const EDIT: &[&str] = &["MEMORY_EDIT"];
@@ -95,13 +97,6 @@ fn invalid(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
-fn unsupported() -> ApiError {
-    ApiError::new(
-        StatusCode::NOT_IMPLEMENTED,
-        "This operation requires the canonical Memory backend.",
-    )
-}
-
 fn forbidden() -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, "Memory access denied.")
 }
@@ -124,19 +119,6 @@ fn editorial_client(headers: &HeaderMap) -> Result<(), ApiError> {
     ))
 }
 
-fn create_options(input: &Create) -> bool {
-    input.other.iter().all(|(key, value)| match key.as_str() {
-        "node_kind" => value.as_str() == Some("memory"),
-        "document_format" | "content_type" => value.as_str() == Some("text"),
-        "provider_code" => value.as_str() == Some("native"),
-        "visibility" => value.as_str() == Some("private"),
-        "temporal" => true,
-        "filename" | "source" | "valid_from" | "valid_until" => value.is_null(),
-        "metadata" => value.as_object().is_some_and(serde_json::Map::is_empty),
-        _ => false,
-    })
-}
-
 fn temporal(input: Option<&Value>, current: Option<&Value>) -> Result<Option<Value>, ApiError> {
     match input {
         None => Ok(current.cloned()),
@@ -151,103 +133,6 @@ fn temporal(input: Option<&Value>, current: Option<&Value>) -> Result<Option<Val
     }
 }
 
-async fn checked_draft(
-    db: &mut sqlx::PgConnection,
-    payload: Payload,
-    media_type: Option<&str>,
-    title: Option<&str>,
-    keywords: Option<Vec<String>>,
-) -> Result<Draft, ApiError> {
-    let draft = prepare(&payload, media_type, title, keywords.as_deref())?;
-    // Inspect both sides of normalization before embedding or recording a receipt.
-    let mut fields = vec![
-        payload.text.as_deref().unwrap_or_default(),
-        draft.html.as_str(),
-        draft.visible.as_str(),
-        title.unwrap_or_default(),
-    ];
-    for words in [keywords.as_deref(), draft.keywords.as_deref()]
-        .into_iter()
-        .flatten()
-    {
-        fields.extend(words.iter().map(String::as_str));
-    }
-    // Discovery excludes reserved domains, but private notes must not copy
-    // literal addresses even when the address book cannot import them.
-    static ADDRESS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"[^\s<>@]+@[^\s<>@]+").expect("literal address pattern")
-    });
-    if fields.iter().any(|field| ADDRESS.is_match(field))
-        || crate::app::contact::acquisition::contains_coordinates(db, &fields).await?
-    {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "Contact coordinates belong in Contacts and cannot be copied into a personal memory.",
-        ));
-    }
-    Ok(draft)
-}
-
-fn prepare(
-    payload: &Payload,
-    media_type: Option<&str>,
-    title: Option<&str>,
-    keywords: Option<&[String]>,
-) -> Result<Draft, ApiError> {
-    let (Some(text), None) = (&payload.text, &payload.base64) else {
-        return Err(unsupported());
-    };
-    if media_type != Some("text/html") || !strip(text).starts_with('<') || text.contains('\r') {
-        return Err(unsupported());
-    }
-    let html = normalize_fragment(strip(text), Profile::RichText)
-        .map_err(|_| invalid("Invalid Memory HTML."))?;
-    let fragment = parse_fragment(&html, Profile::RichText)
-        .map_err(|_| invalid("Invalid Memory HTML."))?;
-    let visible = fragment
-        .visible_text()
-        .map_err(|_| invalid("Invalid Memory text."))?;
-    if visible.trim().is_empty() {
-        return Err(invalid("Memory text is required."));
-    }
-    let title = title.unwrap_or_default();
-    let checked = [text.as_str(), html.as_str(), visible.as_str(), title];
-    if checked.iter().any(|text| !safe_text(text)) {
-        return Err(invalid(
-            "Memory content contains credential-like material; redact it before storing.",
-        ));
-    }
-    if title.contains('\0') || visible.contains("://") || visible.contains("![") {
-        return Err(unsupported());
-    }
-    let keywords = keywords.map(|words| {
-        if words.len() > 50 {
-            return Err(invalid("At most 50 Memory keywords are allowed."));
-        }
-        let mut normalized = Vec::<String>::new();
-        let mut seen = HashSet::new();
-        for word in words {
-            if !safe_text(word) {
-                return Err(invalid("Memory content contains credential-like material; redact it before storing."));
-            }
-            if word.contains('\0') {
-                return Err(unsupported());
-            }
-            let word: String = strip(word).chars().take(100).collect();
-            if !word.is_empty() && seen.insert(word.chars().default_case_fold().collect::<String>()) {
-                normalized.push(word);
-            }
-        }
-        Ok(normalized)
-    }).transpose()?;
-    Ok(Draft {
-        temporal: None,
-        html,
-        visible,
-        keywords,
-    })
-}
-
 async fn create(
     State(state): State<AppState>,
     actor: Actor,
@@ -256,31 +141,21 @@ async fn create(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let mut tx = state.pool.begin().await?;
     let access = authorize_agent(&mut tx, &actor, Some(input.owner_agent_id), EDIT, true).await?;
-    editorial_client(&headers)?;
-    if input.other.get("node_kind").and_then(Value::as_str) == Some("document") {
-        return Err(invalid("Create documents through the Documents API."));
-    }
-    if !create_options(&input)
-        || input
-            .title
-            .as_ref()
-            .is_some_and(|title| title.chars().count() > 500)
-    {
-        return Err(unsupported());
-    }
+    let request = write::Input {
+        payload: Some(&input.payload),
+        media_type: input.media_type.as_deref(),
+        title: input.title.as_deref(),
+        keywords: input.keywords.as_deref(),
+        options: &input.other,
+    };
+    let draft = request.check(&mut tx, &headers, None).await?;
     let title = input.title.as_deref().map(strip).unwrap_or_default();
-    let mut draft = checked_draft(
-        &mut tx,
-        input.payload,
-        input.media_type.as_deref(),
-        Some(title),
-        input.keywords,
-    )
-    .await?;
-    draft.temporal = temporal(input.other.get("temporal"), None)?;
     let mut decision = None;
     let mut semantic_target = None;
-    if draft.temporal.is_none()
+    if draft.fields.editorial()
+        && draft.temporal.is_none()
+        && draft.fields.valid_from.is_none()
+        && draft.fields.valid_until.is_none()
         && let Some(model) = items::duplicate_probe(&mut tx, input.owner_agent_id).await?
         && !super::browse::semantic::duplicate_candidates(
             &mut tx,
@@ -292,8 +167,6 @@ async fn create(
         .await?
         .is_empty()
     {
-        // Never hold the role, owner or profile locks during an external
-        // embedding. An unavailable novelty check preserves the new fact.
         tx.rollback().await?;
         let vectors = model
             .embed(
@@ -350,67 +223,98 @@ async fn create(
     let duplicate = match semantic_target {
         Some(target) => Some(target),
         None => {
-            items::exact_duplicate(
-                &mut tx,
-                input.owner_agent_id,
-                &digest(&draft.html),
-                draft.temporal.as_ref(),
-            )
-            .await?
+            items::exact_duplicate(&mut tx, input.owner_agent_id, &draft.hash(), &draft).await?
         }
     };
-    let item = match duplicate {
-        Some(id) if projection.is_some() => id,
-        Some(id) => {
-            if items::head(&mut tx, id, Some(input.owner_agent_id), true)
-                .await?
-                .is_none()
-            {
-                return Err(unsupported());
-            }
-            id
-        }
-        None => {
-            items::create(
-                &mut tx,
-                input.owner_agent_id,
-                actor.user.id,
-                &draft,
-                input.read_only,
-            )
-            .await?
-        }
+    let mut upload = None;
+    let item = if let Some(id) = duplicate {
+        id
+    } else {
+        upload = binary::stage(&mut tx, &draft, actor.user.id).await?;
+        items::create(
+            &mut tx,
+            input.owner_agent_id,
+            actor.user.id,
+            &draft,
+            input.read_only,
+        )
+        .await?
     };
-    items::manual_acquisition(
-        &mut tx,
-        item,
-        input.owner_agent_id,
-        &draft,
-        title,
-        input.read_only,
-        duplicate.is_some(),
-        decision.as_ref().map(|value| (value, semantic_target)),
-    )
-    .await?;
+    if matches!(draft.fields.body, items::Body::Inline) || draft.fields.source.is_some() {
+        items::manual_acquisition(
+            &mut tx,
+            item,
+            input.owner_agent_id,
+            &draft,
+            title,
+            input.read_only,
+            duplicate.is_some(),
+            decision.as_ref().map(|value| (value, semantic_target)),
+        )
+        .await?;
+    }
     let body = match projection {
         Some(body) => body,
         None => items::public_item(&mut tx, item, true).await?,
     };
-    crate::core::events::Fact::MemoryItemCreated.commit_if(tx, duplicate.is_none()).await?;
+    binary::finish(
+        tx,
+        upload,
+        crate::core::events::Fact::MemoryItemCreated,
+        duplicate.is_none(),
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(body)))
 }
 
 async fn replace(
     State(state): State<AppState>,
+    snapshots: Option<axum::Extension<crate::app::documentation::Snapshots>>,
     actor: Actor,
     headers: HeaderMap,
     Path(item): Path<Uuid>,
     Query(query): Query<ActorQuery>,
     Json(input): Json<Replace>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state
+        .pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .await?;
     authorize_agent(&mut tx, &actor, query.actor_agent_id, EDIT, false).await?;
-    let row = items::head(&mut tx, item, query.actor_agent_id, true)
+    let [scope] = items::item_scopes(&mut tx, [item])
+        .await?
+        .ok_or_else(absent)?;
+    if scope.document || (scope.source_managed && !scope.catalogue) {
+        return Err(absent());
+    }
+    if query
+        .actor_agent_id
+        .is_some_and(|agent| Some(agent) != scope.owner_agent_id)
+    {
+        return Err(absent());
+    }
+    if scope.live_source
+        && let Some(agent) = query.actor_agent_id
+    {
+        tx = super::browse::authorize_item(
+            &state,
+            &actor,
+            &headers,
+            snapshots.as_ref().map(|s| &s.0),
+            tx,
+            agent,
+            item,
+        )
+        .await?;
+        authorize_agent(&mut tx, &actor, Some(agent), EDIT, false).await?;
+        if items::item_scopes(&mut tx, [item])
+            .await?
+            .is_none_or(|[fresh]| fresh != scope)
+        {
+            return Err(forbidden());
+        }
+    }
+    let row = items::editable(&mut tx, item, query.actor_agent_id)
         .await?
         .ok_or_else(absent)?;
     let global = query.actor_agent_id.is_none();
@@ -436,31 +340,45 @@ async fn replace(
             "The memory changed. Refresh and retry.",
         ));
     }
-    let Some(payload) = input.payload else {
-        return Err(unsupported());
-    };
-    editorial_client(&headers)?;
-    if !row.can_replace_content
-        || !input
-            .other
-            .iter()
-            .all(|(key, value)| key == "temporal" || (key == "visibility" && value.is_null()))
-    {
-        return Err(unsupported());
+    let draft = write::Input {
+        payload: input.payload.as_ref(),
+        media_type: input.media_type.as_deref(),
+        title: None,
+        keywords: input.keywords.as_deref(),
+        options: &input.other,
     }
-    let mut draft = checked_draft(
-        &mut tx,
-        payload,
-        input.media_type.as_deref().or(Some("text/html")),
-        None,
-        input.keywords,
-    )
+    .check(&mut tx, &headers, Some(&row))
     .await?;
-    draft.temporal = temporal(input.other.get("temporal"), row.temporal.as_ref())?;
+    let content_changed = input.payload.is_some() && draft.hash() != row.content_hash;
+    if !row.can_replace_content && !global && content_changed {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "An agent cannot rewrite an atomic fact as prose.",
+        ));
+    }
+    let upload = if content_changed
+        || row.content_type != draft.fields.content_type
+        || row.media_type != draft.fields.media_type
+    {
+        binary::stage(&mut tx, &draft, actor.user.id).await?
+    } else {
+        None
+    };
     let changed =
         items::replace(&mut tx, &row, actor.user.id, query.actor_agent_id, &draft).await?;
-    let body = items::public_item(&mut tx, item, global || !row.read_only).await?;
-    crate::core::events::Fact::MemoryItemUpdated.commit_if(tx, changed).await?;
+    let body = items::public_item(
+        &mut tx,
+        item,
+        global || !draft.fields.read_only.unwrap_or(row.read_only),
+    )
+    .await?;
+    binary::finish(
+        tx,
+        upload,
+        crate::core::events::Fact::MemoryItemUpdated,
+        changed,
+    )
+    .await?;
     Ok(Json(body))
 }
 

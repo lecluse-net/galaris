@@ -57,7 +57,7 @@ pub(crate) async fn ask(db: &mut Tx<'_>, question: Question<'_>) -> Result<Uuid,
         (id,reference,kind,agent_id,connection_id,service_id,room_id,user_id,
          title,body,options,free_text,metadata,prompt_message_id,expires_at)
         SELECT $1,$2,'planner_clarification',$3,m.connection_id,m.service_id,m.messenger_room_id::text,
-            m.user_id,$4,$5,'[]',true,$6,m.id::text,clock_timestamp()+interval '72 hours'
+            m.user_id,$4,$5,'[]',true,$6,m.id::text,NULL
         FROM public.messenger_messages m
         WHERE m.id=$7 AND m.user_id='user:'||$8::integer::text AND m.messenger_room_id=$9")
         .bind(id).bind(reference).bind(question.agent).bind(question.title).bind(&text)
@@ -156,7 +156,7 @@ pub(super) async fn resolve_reply(
          AND i.metadata->'clarification_round'=to_jsonb(CASE WHEN a.phase='PLAN' THEN 0 ELSE a.attempt_number-1 END)
        WHERE i.room_id=$1::uuid::text AND i.agent_id=$2 AND i.connection_id=$3 AND i.service_id=$4
          AND i.user_id='user:'||$5::integer::text AND w.requester_user_id=$5 AND i.status='PENDING'
-         AND i.kind='planner_clarification' AND i.free_text AND i.expires_at>clock_timestamp()
+         AND i.kind='planner_clarification' AND i.free_text AND (i.expires_at IS NULL OR i.expires_at>clock_timestamp())
          AND ($7::text IS NULL OR i.reference=lower($7))
          AND ($6::uuid IS NULL OR m.id=$6 OR EXISTS (
            SELECT FROM public.messenger_messages reminder WHERE reminder.id=$6
@@ -186,16 +186,39 @@ pub(super) async fn resolve_reply(
 }
 
 pub(crate) async fn resolve(db: &mut Tx<'_>, id: Uuid, message: Uuid) -> Result<bool, sqlx::Error> {
+    resolve_text(db, id, message, None).await
+}
+
+/// Bind the concealed reply to the exact admitted message. The display text
+/// stays in the room. Only the version delivered to Work enters its receipt.
+pub(crate) async fn resolve_referrer(
+    db: &mut Tx<'_>,
+    id: Uuid,
+    message: Uuid,
+    original: &str,
+    delivered: &str,
+) -> Result<bool, sqlx::Error> {
+    resolve_text(db, id, message, Some((original, delivered))).await
+}
+
+async fn resolve_text(
+    db: &mut Tx<'_>,
+    id: Uuid,
+    message: Uuid,
+    reply: Option<(&str, &str)>,
+) -> Result<bool, sqlx::Error> {
+    let (source, delivered) = reply.unzip();
     let resolved=sqlx::query("WITH answer AS (
         UPDATE public.messenger_interactions i SET status='RESOLVED',resolved_at=clock_timestamp(),
-            resolution=jsonb_build_object('text',m.text,'message_id',m.id)
+            resolution=jsonb_build_object('text',coalesce($4::text,m.text),'message_id',m.id)
         FROM public.messenger_messages m
         WHERE i.id=$1 AND m.id=$2 AND m.messenger_room_id::text=i.room_id AND i.connection_id=m.connection_id
         AND i.service_id=m.service_id AND m.user_id=i.user_id AND m.direction='inbound' AND m.status='admitted'
-        AND m.deleted_at IS NULL AND i.status='PENDING' AND i.expires_at>clock_timestamp()
+        AND ($3::text IS NULL OR (i.kind='goal_referrer_question' AND m.text=$3))
+        AND m.deleted_at IS NULL AND i.status='PENDING' AND (i.expires_at IS NULL OR i.expires_at>clock_timestamp())
         RETURNING i.reference)
         UPDATE public.messenger_messages SET metadata=metadata||jsonb_build_object('interaction_reference',answer.reference)
         FROM answer WHERE id=$2")
-        .bind(id).bind(message).execute(&mut **db).await?;
+        .bind(id).bind(message).bind(source).bind(delivered).execute(&mut **db).await?;
     Ok(resolved.rows_affected() == 1)
 }

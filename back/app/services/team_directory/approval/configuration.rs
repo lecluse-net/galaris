@@ -22,6 +22,7 @@ struct AgentService {
     label: String,
     can_disable: bool,
     connection_schema: Value,
+    protocols: Value,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -86,17 +87,11 @@ pub(super) async fn load_managed(
         return internal_chat(db, scope).await;
     }
     let service = sqlx::query_as::<_, AgentService>(
-        "SELECT label, can_disable, connection_schema FROM public.services
-         WHERE id = $1 AND code = $2
-           AND COALESCE(mcp_config, 'null'::jsonb) = 'null'::jsonb
-           AND COALESCE(rest_config, 'null'::jsonb) = 'null'::jsonb
-           AND COALESCE(file_share_config, 'null'::jsonb) = 'null'::jsonb
-           AND COALESCE(messenger_config, 'null'::jsonb) = 'null'::jsonb
-           AND COALESCE(mail_config, 'null'::jsonb) = 'null'::jsonb
-           AND COALESCE(calendar_config, 'null'::jsonb) = 'null'::jsonb
-           AND COALESCE(listener_config, 'null'::jsonb) = 'null'::jsonb
-           AND COALESCE(work_config, 'null'::jsonb) = 'null'::jsonb
-           AND octet_length(connection_schema::text) <= 16384",
+        "SELECT label, can_disable, connection_schema,
+           jsonb_build_object('mcp',mcp_config,'rest',rest_config,'file_share',file_share_config,
+           'messenger',messenger_config,'mail',mail_config,'calendar',calendar_config,
+           'listener',listener_config,'work',work_config,'carddav',carddav_config) AS protocols
+         FROM public.services WHERE id=$1 AND code=$2 FOR SHARE",
     )
     .bind(scope.service_id)
     .bind(code)
@@ -107,7 +102,7 @@ pub(super) async fn load_managed(
     let values = sqlx::query_as::<_, (String, String)>(
         "SELECT param_name, param_value FROM public.connection_params
          WHERE connection_id = $1 AND param_value IS NOT NULL AND param_value <> ''
-         LIMIT 2 FOR SHARE",
+         FOR SHARE",
     )
     .bind(scope.connection_id)
     .fetch_all(&mut **db)
@@ -127,9 +122,7 @@ async fn internal_chat(
              'messenger',messenger_config,'connection',connection_schema,
              'channel',global_params->'chat.channel_enabled')
          FROM public.services WHERE id=$1 AND code='chat'
-           AND messenger_config->>'service'='internal'
-           AND octet_length(connection_schema::text)<=16384
-           AND octet_length(messenger_config::text)<=16384 FOR SHARE",
+           AND messenger_config->>'service'='internal' FOR SHARE",
     )
     .bind(scope.service_id)
     .fetch_optional(&mut **db)
@@ -162,10 +155,9 @@ fn project(
     };
     let schema: ConnectionSchema =
         serde_json::from_value(service.connection_schema).map_err(|_| InferenceError::Forbidden)?;
-    if schema.params.keys().any(|name| name != MANAGEMENT)
-        || values
-            .iter()
-            .any(|(name, value)| name != MANAGEMENT || !modes.contains(&value.as_str()))
+    if values
+        .iter()
+        .any(|(name, value)| name == MANAGEMENT && !modes.contains(&value.as_str()))
     {
         return Err(InferenceError::Forbidden);
     }
@@ -181,21 +173,31 @@ fn project(
             || (!choices.is_empty()
                 && !definition.default.is_empty()
                 && !choices.contains(definition.default.as_str()))
-            || definition.description == "services.connectionParamDescriptions.peerCommunication"
         {
             return Err(InferenceError::Forbidden);
         }
     }
-    // Agent's management scope is connection-local. Python excludes it from
-    // effective global Service values even when a legacy value is stored there.
+    // Additional protocols and local values are part of the private
+    // approval fingerprint. Their presence does not change the grant.
+    let mut tool = json!({
+        "code": code, "can_disable": service.can_disable,
+        "mcp": null, "rest": null, "file_share": null, "messenger": null,
+        "listener": null, "mail": null, "calendar": null, "work": null,
+        "connection": schema, "has_api": false, "has_mail": false, "has_calendar": false,
+    });
+    if let Some(fields) = service.protocols.as_object() {
+        for (name, value) in fields {
+            if !value.is_null() {
+                tool[name] = value.clone();
+            }
+        }
+        tool["has_api"] = json!(!tool["rest"].is_null());
+        tool["has_mail"] = json!(!tool["mail"].is_null());
+        tool["has_calendar"] = json!(!tool["calendar"].is_null());
+    }
     Ok(AgentConfiguration {
         label: service.label,
-        tool: json!({
-            "code": code, "can_disable": service.can_disable,
-            "mcp": null, "rest": null, "file_share": null, "messenger": null,
-            "listener": null, "mail": null, "calendar": null, "work": null,
-            "connection": schema, "has_api": false, "has_mail": false, "has_calendar": false,
-        }),
+        tool,
         params: values.into_iter().collect(),
     })
 }
@@ -209,6 +211,30 @@ mod tests {
     use super::*;
     use crate::core::params::crypto::Encryption;
     use uuid::Uuid;
+
+    #[test]
+    fn managed_approvals_bind_extra_configuration_without_relaxing_scope() {
+        let agent = || AgentService {
+            label: "Synthetic".into(),
+            can_disable: true,
+            connection_schema: json!({"params":{
+                "label":{"type":"string"},
+                (MANAGEMENT):{"type":"string","description":"services.connectionParamDescriptions.peerCommunication"}
+            }}),
+            protocols: json!({"calendar":{"settings":{"label":"Synthetic"}}}),
+        };
+        let approved = project(agent(), vec![("label".into(), "example".into())], "agent").unwrap();
+        assert_eq!(approved.tool["calendar"]["settings"]["label"], "Synthetic");
+        assert_eq!(approved.params["label"], "example");
+        assert!(
+            project(
+                agent(),
+                vec![(MANAGEMENT.into(), "invalid".into())],
+                "agent"
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn team_directory_authorizations_match_the_python_canonical_fingerprints() {
@@ -270,6 +296,7 @@ mod tests {
                     label: "Synthetic Agent".into(),
                     can_disable: true,
                     connection_schema: json!({}),
+                    protocols: json!({}),
                 },
                 Vec::new(),
                 "agent",

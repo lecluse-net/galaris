@@ -27,6 +27,79 @@ pub(super) async fn validate_xml(xml: &str, sources: Option<&Value>) -> Result<(
     schema::validate(xml, sources).await.map(|_| ())
 }
 
+/// Match the selected participant to the exact process, including qualified
+/// references resolved against the frozen import bundle. No URL is fetched.
+pub(super) fn check_participant(
+    xml: &str,
+    sources: Option<&Value>,
+    selection: &Value,
+) -> Result<(), ApiError> {
+    let bad = || invalid("The selected participant does not represent this Process");
+    let id = selection["id"].as_str().ok_or_else(bad)?;
+    let owner = selection["collaboration"].as_str().ok_or_else(bad)?;
+    let namespace = selection["namespace"].as_str();
+    let bundle = sources
+        .filter(|s| {
+            s["imports"]
+                .as_object()
+                .is_some_and(|files| !files.is_empty())
+        })
+        .map(|s| schema::Bundle::new(xml, s))
+        .transpose()?;
+    let standalone;
+    let roots = match &bundle {
+        Some(files) => files.roots().collect::<Vec<_>>(),
+        None => {
+            standalone = Document::parse(xml).map_err(|_| bad())?;
+            vec![standalone.root_element()]
+        }
+    };
+    let root = *roots.first().ok_or_else(bad)?;
+    let process = super::bpmn_linear_compiler::selected_process(root).ok_or_else(bad)?;
+    let mut candidates = roots
+        .iter()
+        .filter(|model| match namespace {
+            Some(ns) => model.attribute("targetNamespace") == Some(ns),
+            None => **model == root,
+        })
+        .flat_map(|model| model.descendants())
+        .filter(|node| {
+            node.has_tag_name((BPMN, "participant")) && node.attribute("id") == Some(id)
+        });
+    let participant = candidates.next().ok_or_else(bad)?;
+    let collaboration = participant.parent_element().ok_or_else(bad)?;
+    if candidates.next().is_some()
+        || !["collaboration", "globalConversation", "choreography"]
+            .iter()
+            .any(|tag| collaboration.has_tag_name((BPMN, *tag)))
+        || collaboration.attribute("id") != Some(owner)
+    {
+        return Err(bad());
+    }
+    let refers = |node: Node<'_, '_>, raw: &str, target: Node<'_, '_>| -> Result<bool, ApiError> {
+        if let Some(bundle) = &bundle {
+            Ok(bundle.resolve(node, raw)? == Some(target))
+        } else {
+            let (id, ns) = schema::qualified_reference(node, raw);
+            Ok(target.attribute("id") == Some(id)
+                && ns.is_none_or(|ns| root.attribute("targetNamespace") == Some(ns)))
+        }
+    };
+    if !refers(
+        participant,
+        participant.attribute("processRef").ok_or_else(bad)?,
+        process,
+    )? {
+        return Err(bad());
+    }
+    if let Some(raw) = process.attribute("definitionalCollaborationRef")
+        && !refers(process, raw, collaboration)?
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
+
 pub(super) fn edit_routes() -> Router<AppState> {
     Router::new().route(
         "/api/processes/internal/definitions/{code}/collaborations/{identity}",
@@ -55,23 +128,44 @@ async fn read(
     actor: Actor,
     headers: HeaderMap,
     Path(code): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Catalogue>, ApiError> {
     let (mut tx, scope) = super::definition_store::snapshot(&state, &actor, &headers).await?;
     let current = super::definition_store::Current::read(&mut tx, &code, &actor, scope, false).await?;
     tx.commit().await?;
-    catalogue(&current.bpmn_xml, current.revision).map(Json)
+    projection(&current.bpmn_xml, current.revision).map(Json)
 }
 
 fn invalid(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct Catalogue {
+    #[serde(flatten)]
+    fields: Value,
+    collaborations: Vec<Collaboration>,
+}
+
+#[derive(serde::Serialize)]
+struct Collaboration {
+    #[serde(flatten)]
+    fields: Value,
+    conversation_nodes: Box<serde_json::value::RawValue>,
+}
+
+#[cfg(test)]
 fn catalogue(xml: &str, revision: i32) -> Result<Value, ApiError> {
+    let bytes =
+        serde_json::to_vec(&projection(xml, revision)?).map_err(|_| ApiError::internal())?;
+    serde_json::from_slice(&bytes).map_err(|_| ApiError::internal())
+}
+
+fn projection(xml: &str, revision: i32) -> Result<Catalogue, ApiError> {
     static DECLARATION: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)<!\s*(DOCTYPE|ENTITY)").unwrap());
-    if xml.len() > 2_000_000 || DECLARATION.is_match(xml) {
+    if DECLARATION.is_match(xml) {
         return Err(invalid(
-            "The process XML exceeds the size limit or contains forbidden entities",
+            "The process XML contains forbidden entities",
         ));
     }
     let doc = Document::parse(xml).map_err(|_| invalid("Invalid process XML"))?;
@@ -95,13 +189,12 @@ fn catalogue(xml: &str, revision: i32) -> Result<Value, ApiError> {
     let collaborations = children(root, &["collaboration", "globalConversation"])
         .map(collaboration)
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({
+    Ok(Catalogue{collaborations,fields:json!({
         "revision":revision,
         "processes": children(root, &["process"]).map(named).collect::<Vec<_>>(),
         "messages": children(root, &["message"]).map(named).collect::<Vec<_>>(),
-        "collaborations":collaborations,
         "correlation":correlation(root),
-    }))
+    })})
 }
 
 fn children<'a, 'input: 'a>(
@@ -120,16 +213,25 @@ fn text(node: Node<'_, '_>) -> String {
         .collect()
 }
 
-fn conversations(parent: Node<'_, '_>, depth: usize) -> Result<Vec<Value>, ApiError> {
-    let mut result = Vec::new();
-    for node in children(
-        parent,
-        &["conversation", "subConversation", "callConversation"],
-    ) {
-        // Keep both projection and subsequent JSON serialization within a bounded stack.
-        if depth >= 128 {
-            return Err(invalid("Process conversation nesting exceeds the limit"));
+// Build the nested JSON iteratively. Even a deep imported conversation
+// must not recurse in the projector, the HTTP serializer or Value::drop.
+fn conversations(parent: Node<'_, '_>) -> Result<Box<serde_json::value::RawValue>, ApiError> {
+    const TAGS: &[&str] = &["conversation", "subConversation", "callConversation"];
+    let mut result = String::from("[");
+    let mut stack = vec![(children(parent, TAGS), true)];
+    while let Some((items, first)) = stack.last_mut() {
+        let Some(node) = items.next() else {
+            stack.pop();
+            result.push(']');
+            if !stack.is_empty() {
+                result.push('}')
+            }
+            continue;
+        };
+        if !*first {
+            result.push(',')
         }
+        *first = false;
         let associations = children(node, &["participantAssociation"])
             .map(|a| {
                 let first = |tag| {
@@ -150,7 +252,7 @@ fn conversations(parent: Node<'_, '_>, depth: usize) -> Result<Vec<Value>, ApiEr
                 .map(|n| text(n).trim().to_owned())
                 .collect::<Vec<_>>()
         };
-        let mut item = json!({
+        let item = json!({
             "kind":node.tag_name().name(),
             "id":node.attribute("id"),
             "name":node.attribute("name"),
@@ -160,13 +262,15 @@ fn conversations(parent: Node<'_, '_>, depth: usize) -> Result<Vec<Value>, ApiEr
             "called_collaboration_ref":node.attribute("calledCollaborationRef"),
             "participant_associations":associations,
         });
-        item["children"] = Value::Array(conversations(node, depth + 1)?);
-        result.push(item);
+        let fields = serde_json::to_string(&item).map_err(|_| ApiError::internal())?;
+        result.push_str(fields.strip_suffix('}').ok_or_else(ApiError::internal)?);
+        result.push_str(r#","children":["#);
+        stack.push((children(node, TAGS), true));
     }
-    Ok(result)
+    serde_json::value::RawValue::from_string(result).map_err(|_| ApiError::internal())
 }
 
-fn collaboration(node: Node<'_, '_>) -> Result<Value, ApiError> {
+fn collaboration(node: Node<'_, '_>) -> Result<Collaboration, ApiError> {
     let participants = children(node, &["participant"])
         .map(|n| {
             json!({
@@ -202,16 +306,15 @@ fn collaboration(node: Node<'_, '_>) -> Result<Value, ApiError> {
         "inner_conversation_node_ref":n.attribute("innerConversationNodeRef").unwrap_or_default(),
         "outer_conversation_node_ref":n.attribute("outerConversationNodeRef").unwrap_or_default(),
     })).collect::<Vec<_>>();
-    Ok(json!({
+    Ok(Collaboration{conversation_nodes:conversations(node)?,fields:json!({
         "id":node.attribute("id").unwrap_or_default(),
         "kind":node.tag_name().name(),
         "name":node.attribute("name"),
         "participants":participants,
         "message_flows":flows,
-        "conversation_nodes":conversations(node, 0)?,
         "conversation_links":links,
         "conversation_associations":associations,
-    }))
+    })})
 }
 
 fn reference(node: Node<'_, '_>, raw: &str, fallback: Option<&str>) -> Value {
@@ -351,6 +454,19 @@ pub(super) async fn verify(
             "id":"Transfer", "name":null, "source_ref":"Desk", "target_ref":"Lab", "message_ref":"Request"
         }])
     );
+}
+
+
+#[test]
+fn deeply_nested_conversations_are_projected_without_recursing() {
+    let xml = format!(
+        r#"<definitions xmlns="{BPMN}"><collaboration id="exchange">{}<conversation id="inner"/>{}</collaboration></definitions>"#,
+        "<subConversation>".repeat(3000),
+        "</subConversation>".repeat(3000)
+    );
+    let bytes = serde_json::to_string(&projection(&xml, 7).unwrap()).unwrap();
+    assert!(bytes.contains("\"id\":\"inner\""));
+    assert_eq!(bytes.matches("\"children\":[").count(), 3001);
 }
 
 #[test]

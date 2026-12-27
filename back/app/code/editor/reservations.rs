@@ -1,11 +1,9 @@
-//! The account lock always precedes the user quota lock. Persist a reservation
+//! The account lock always precedes the user lock. Persist a reservation
 //! before starting the editor, then recheck its exact ticket in a new transaction.
 use super::*;
 use crate::{app::code::lock_editor_runtime, core::user::Actor};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
-
-const USER_LIMIT: i64 = 8;
 
 pub(super) fn forbidden() -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, "Editor access or target changed")
@@ -79,15 +77,13 @@ impl Opening {
             "INSERT INTO public.code_sessions(id,workspace_id,user_id,role_id,role_bound,session_family,
                  auth_version,mode,state,ticket_digest,expires_at)
              SELECT $1,$2,$3,$4,$4::integer IS NOT NULL,$5,$6,$7,'opening',$8,clock_timestamp()+interval '10 minutes'
-             WHERE (SELECT count(*) FROM public.code_sessions
-                    WHERE user_id=$3 AND id<>$1 AND state IN ('opening','ready')) < $10
              ON CONFLICT(id) DO UPDATE SET state='opening',role_id=excluded.role_id,role_bound=excluded.role_bound,
                  session_family=excluded.session_family,auth_version=excluded.auth_version,
                  cookie_digest=CASE WHEN $9 THEN NULL ELSE code_sessions.cookie_digest END,
                  ticket_digest=excluded.ticket_digest,ticket_expires_at=NULL,expires_at=excluded.expires_at",
         ).bind(id).bind(workspace).bind(actor.user.id).bind(actor.role_id).bind(&actor.session_family)
             .bind(actor.auth_version).bind(mode).bind(digest(&token)).bind(reset)
-            .bind(USER_LIMIT).execute(&mut *tx).await?;
+            .execute(&mut *tx).await?;
         if reserved.rows_affected() != 1 {
             return Err(offline("code_editor_busy"));
         }
@@ -124,18 +120,6 @@ impl Opening {
         let row = Lease::lock(tx, id, true).await?;
         if !row.owned(actor) || row.permit.connection_id != connection {
             return Err(forbidden());
-        }
-        let full = sqlx::query_scalar::<_, bool>(
-            "SELECT count(*) >= $3 FROM public.code_sessions WHERE user_id=$1 AND id<>$2
-             AND state IN ('opening','ready')",
-        )
-        .bind(actor.user.id)
-        .bind(id)
-        .bind(USER_LIMIT)
-        .fetch_one(&mut **tx)
-        .await?;
-        if full {
-            return Err(offline("code_editor_busy"));
         }
         Ok(row)
     }

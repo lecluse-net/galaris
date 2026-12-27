@@ -8,12 +8,13 @@ use crate::{
 use serde_json::{Value, json};
 use sqlx::{Acquire, FromRow, PgConnection, PgPool, Postgres, Transaction};
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 mod dispatch;
 mod integration;
+pub(super) mod scheduled;
+pub(super) use scheduled::valid_config;
 pub(super) use integration::valid_path;
 mod request;
 pub(super) use request::intent;
@@ -65,9 +66,12 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken, key: Option
         scan = false;
         let slots = 4 - tasks.len();
         let owned = active.values().copied().collect::<Vec<_>>();
-        let Ok(Ok((ids, deadline))) = timeout(
-            Duration::from_secs(5), discover(&pool, cursor, slots, &owned),
-        ).await else {
+        let discovery = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => break,
+            result = discover(&pool,cursor,slots,&owned) => result,
+        };
+        let Ok((ids, deadline)) = discovery else {
             timer.retry();
             tracing::warn!("Process REST reservation recovery failed");
             continue;
@@ -165,7 +169,7 @@ async fn page(
 const SCOPE: &str = include_str!("rest_activities/scope.sql");
 
 pub(super) async fn discoverable(db:&mut PgConnection, attempt:Uuid)->Result<bool,sqlx::Error>{
-    sqlx::query_scalar(&format!("SELECT EXISTS (SELECT 1 {SCOPE} AND a.id=$1 AND octet_length(a.input::text)<=2000000)"))
+    sqlx::query_scalar(&format!("SELECT EXISTS (SELECT 1 {SCOPE} AND a.id=$1)"))
         .bind(attempt).fetch_one(db).await
 }
 
@@ -193,10 +197,8 @@ impl Activity {
         &self.snapshot["definition"]["graph"]
     }
     fn activity(&self) -> Option<&Value> {
-        self.graph()["nodes"]
-            .as_array()?
-            .iter()
-            .find(|n| n["id"] == self.node_key && n["kind"] == "rest")
+        super::execution_plan::iteration::activity(self.graph(), &self.node_key)
+            .filter(|node| node["kind"] == "rest")
     }
 }
 
@@ -214,7 +216,7 @@ async fn lock(tx: &mut Tx<'_>, id: Uuid) -> Result<Option<Activity>, sqlx::Error
     sqlx::query_as::<_,Activity>(&format!(
         "SELECT a.id AS attempt,r.id AS run,n.id AS node,n.node_key,a.status,coalesce(a.receipt,'null'::jsonb) AS receipt,
           r.launch_snapshot AS snapshot,n.context,r.data,r.execution_state AS state,
-          CASE WHEN coalesce(octet_length(a.input::text),0)<=2000000 THEN coalesce(a.input,'{{}}'::jsonb) ELSE 'null'::jsonb END AS input,
+          coalesce(a.input,'{{}}'::jsonb) AS input,
           r.launcher_agent_id AS agent,r.process_id AS definition,r.requester_user_id AS requester,
           (r.status='cancelling' OR n.status='cancelling' OR r.engine_metadata#>>'{{native,status}}'='cancelling'
             OR r.engine_metadata#>>'{{native,cancel_requested}}'='true') IS TRUE AS stopping
@@ -263,6 +265,14 @@ async fn handle(tx: &mut Tx<'_>, row: &Activity, key: Option<&Encryption>) -> Tr
     let Some(node) = row.activity() else {
         return Ok(Err("unsupported_rest_node"));
     };
+    if scheduled::scheduled(row) && row.status == "started" {
+        // An expired send must never be attempted again, even if a process
+        // is resumed after its server was lost.
+        sqlx::query("UPDATE public.process_node_runs SET context=context||'{\"rest_uncertain\":true}'::jsonb WHERE id=$1")
+            .bind(row.node).execute(&mut **tx).await?;
+        scheduled::notify(tx, row.run).await?;
+        return Ok(Ok(None));
+    }
     let error = match row.status.as_str() {
         "started" => Some("effect_outcome_unknown"),
         _ if row.stopping => None,

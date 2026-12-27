@@ -6,10 +6,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::dispatch::{
-        DispatchSelection, DriverPolicy, Effort, Route, WorkConstraints, human_work_controls,
-        work_dispatch,
-    },
+    app::dispatch::{DriverPolicy, human_work_controls},
     core::params::crypto::Encryption,
 };
 
@@ -17,7 +14,6 @@ use super::{
     inference::WorkDriver,
     native_text::{
         LaunchError, WORKER, catalog, explicit_exec_effort, is_explicit_plan, plain_objective,
-        SCHEDULER_PARAMS, scheduler_limits,
     },
 };
 
@@ -31,11 +27,17 @@ pub(super) fn editorial_html(value: &str) -> Option<String> {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct WorkCreate {
     pub(super) project_task_uri: Option<String>,
+    #[serde(default)]
     label: String,
-    objective: String,
+    objective: Option<String>,
+    #[serde(default, deserialize_with = "annotations")]
+    data: Option<serde_json::Map<String, serde_json::Value>>,
+    topic_id: Option<Uuid>,
+    // Empty fields from historical clients carry no lineage or permissions.
+    #[serde(flatten, deserialize_with = "empty_legacy_fields")]
+    _legacy: (),
     agent_id: Option<i32>,
     status: Option<String>,
     forced_route: Option<String>,
@@ -51,6 +53,111 @@ pub(super) struct WorkCreate {
     auto_approve: bool,
 }
 
+fn annotations<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, D::Error> {
+    let mut fields = Option::<serde_json::Map<String, serde_json::Value>>::deserialize(input)?;
+    if let Some(fields) = &mut fields {
+        // The server derives grants and lineage. Null placeholders from
+        // legacy clients have no authority and are never persisted.
+        for key in ["execution_scope", "parent_id", "source_work_id", "requester_agent_id"] {
+            if fields.remove(key).is_some_and(|value| !value.is_null()) {
+                return Err(serde::de::Error::custom("Work scope and lineage are server-managed"));
+            }
+        }
+    }
+    Ok(fields)
+}
+
+fn empty_legacy_fields<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    let fields = std::collections::BTreeMap::<String, serde_json::Value>::deserialize(input)?;
+    for (name, value) in fields {
+        let compatible = match name.as_str() {
+            "feedback"
+            | "dispatch_result"
+            | "execution_result"
+            | "goal_id"
+            | "parent_id"
+            | "source_work_id"
+            | "requester_agent_id"
+            | "messenger_connection_id"
+            | "messenger_message_id"
+            | "message_platform"
+            | "message_group_id"
+            | "contact_memory_item_id"
+            | "plan" => value.is_null(),
+            "messages" => value.is_null() || value == json!([]),
+            _ => false,
+        };
+        if !compatible {
+            return Err(serde::de::Error::custom(
+                "Unsupported Work submission metadata",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Keep client annotations separate from authority, workflow state and receipts.
+/// These fields are set exclusively by their owning transitions.
+pub(super) fn is_annotation(key: &str) -> bool {
+    !key.starts_with('_')
+        && ![
+            "native_",
+            "agent_",
+            "conversation_",
+            "message_",
+            "messenger_",
+            "goal_",
+            "process_",
+            "plan_",
+            "work_plan",
+            "delegat",
+            "collab_",
+            "execution_",
+            "scope_",
+            "resolved_by_",
+            "amendment_",
+            "clarification",
+            "organization",
+            "input_",
+            "authorization_",
+            "runtime_",
+            "approval_",
+            "tool_",
+            "pause_",
+            "retention_",
+        ]
+        .iter()
+        .any(|prefix| key.starts_with(*prefix))
+        && !matches!(
+            key,
+            "origin"
+                | "language"
+                | "objective_is_standalone"
+                | "objective_blocker"
+                | "calendar_trigger_id"
+                | "awaiting_reply"
+                | "resolves_await"
+                | "connection_id"
+                | "delivery_policy"
+                | "blocked_recovery"
+                | "call_recovery"
+                | "live_activity"
+                | "external_sent"
+                | "last_amended_at"
+                | "result_contract"
+                | "working_set"
+        )
+}
+
+pub(super) fn label_demand(label: &str) -> String {
+    format!(
+        "<p>{}</p>",
+        crate::core::editorial::fragment::escape_text(label)
+    )
+}
+
 /// An explicit human request uses the standard Work admission, role, runtime
 /// checks and initial queue. Never promote message content into instructions.
 pub(crate) async fn admit_mail(
@@ -63,10 +170,10 @@ pub(crate) async fn admit_mail(
 ) -> Result<Uuid, LaunchError> {
     let body = WorkCreate {
         label: "Review incoming email".to_owned(),
-        objective: format!(
+        objective: Some(format!(
             "{}\n\nmail_get: {selector}",
             crate::app::agent::prompts::render(tx, agent, "mail-review", &[crate::app::agent::prompts::WORK]).await?
-        ),
+        )),
         agent_id: Some(agent),
         paused,
         ..Default::default()
@@ -79,44 +186,71 @@ pub(crate) async fn admit_mail(
 /// an execution lease or creating a WorkAttempt.
 pub(super) async fn create_in(
     tx: &mut Transaction<'_, Postgres>,
-    body: WorkCreate,
+    mut body: WorkCreate,
     user_id: i32,
     role_id: Option<i32>,
     manage_all: bool,
-    encryption: Option<&Encryption>,
+    _encryption: Option<&Encryption>,
 ) -> Result<Uuid, LaunchError> {
     let label = body.label.trim();
-    if label.is_empty()
-        || label.chars().count() > 400
-        || label.contains('\0')
-        || body.objective.trim().is_empty()
-        || body
-            .reasoning_effort_override
-            .as_deref()
-            .is_some_and(|effort| catalog::normalized_effort(effort) != Some(effort))
+    body.forced_route = body
+        .forced_route
+        .map(|v| v.trim().to_ascii_uppercase())
+        .filter(|v| !v.is_empty());
+    body.forced_effort = body
+        .forced_effort
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+    if let Some(value) = body
+        .reasoning_effort_override
+        .take()
+        .filter(|v| !v.trim().is_empty())
     {
+        body.reasoning_effort_override = Some(
+            catalog::normalized_effort(&value)
+                .ok_or(LaunchError::InvalidInput)?
+                .into(),
+        );
+    }
+    if label.chars().count() > 400 || label.contains('\0') {
         return Err(LaunchError::InvalidInput);
     }
     if body
         .status
         .as_deref()
-        .is_some_and(|status| status != "CREATE")
-        || body
-            .effort
-            .as_deref()
-            .is_some_and(|effort| effort != "standard")
+        .is_some_and(|status| !status.trim().eq_ignore_ascii_case("CREATE"))
         || body.cost.is_some_and(|cost| cost != 0.0)
         || body.ai
         || body.auto_approve
     {
         return Err(LaunchError::Unsupported);
     }
+    let initial_effort = body
+        .effort
+        .as_deref()
+        .unwrap_or("standard")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(initial_effort.as_str(), "standard" | "high") {
+        return Err(LaunchError::InvalidInput);
+    }
     let route = body.forced_route.as_deref();
     let effort = body.forced_effort.as_deref();
-    let objective = editorial_html(&body.objective)
-        .filter(|html| html.chars().count() <= 100_000)
-        .ok_or(LaunchError::Unsupported)?;
-    let text = plain_objective(&objective, "text/html").ok_or(LaunchError::Unsupported)?;
+    let objective = body
+        .objective
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|value| editorial_html(value).ok_or(LaunchError::InvalidInput))
+        .transpose()?;
+    let demand = objective.clone().unwrap_or_else(|| label_demand(label));
+    let text = plain_objective(&demand, "text/html").ok_or(LaunchError::InvalidInput)?;
+    let generated;
+    let label = if label.is_empty() {
+        generated = text.chars().take(400).collect::<String>();
+        generated.as_str()
+    } else {
+        label
+    };
     let agent_id = body
         .agent_id
         .filter(|id| *id > 0)
@@ -133,73 +267,29 @@ pub(super) async fn create_in(
     if !automatic && !forced_plan && forced_exec.is_none() {
         return Err(LaunchError::Unsupported);
     }
-    // Fail before insertion if this agent cannot execute the supported subset.
-    // The regular launch validates the live configuration again.
-    let target = catalog::resolve_target(
-        tx,
-        agent_id,
-        user_id,
-        forced_exec.unwrap_or(Effort::Standard),
-        body.reasoning_effort_override
-            .as_deref()
-            .filter(|_| !forced_plan),
-        encryption,
-        super::native_text::launch_driver(route, effort),
-    )
-    .await?;
-    if automatic || forced_plan {
-        if target.driver != WorkDriver::Internal {
-            return Err(LaunchError::Unsupported);
+    // A draft does not execute anything. Recheck the live model, credentials,
+    // policy and scheduler only when claiming the first attempt.
+    let language = match supported_language(user_language.as_deref()) {
+        Some(language) => language,
+        None => {
+            let language = crate::core::params::lock_stored_value(tx, "DEFAULT_LANGUAGE").await?;
+            supported_language(language.as_deref()).unwrap_or("en")
         }
-        match work_dispatch(
-            policy,
-            WorkConstraints {
-                forced_route: route,
-                forced_effort: effort,
-                current_message: &text,
-                ..WorkConstraints::default()
-            },
-        ) {
-            Ok(DispatchSelection::Infer(_)) if automatic => {
-                if catalog::resolve_dispatch_profile(tx, target.profile, user_id, encryption)
-                    .await?
-                    .is_none()
-                    && effort == Some("high")
-                {
-                    return Err(LaunchError::Unsupported);
-                }
-            }
-            Ok(DispatchSelection::Deterministic { decision, .. })
-                if forced_plan
-                    && decision.choice.route == Route::Plan
-                    && decision.choice.effort == Effort::High =>
-            {
-                catalog::resolve_planner(
-                    tx,
-                    agent_id,
-                    user_id,
-                    body.reasoning_effort_override.as_deref(),
-                    encryption,
-                )
-                .await?;
-            }
-            _ => return Err(LaunchError::Unsupported),
-        }
+    };
+    if let Some(topic) = body.topic_id
+        && !crate::app::topic::lock_existing(tx, topic).await?
+    {
+        return Err(LaunchError::NotFound);
     }
-    let language = supported_language(user_language.as_deref());
-    let mut keys = SCHEDULER_PARAMS.to_vec();
-    if language.is_none() {
-        keys.push("DEFAULT_LANGUAGE");
-    }
-    let settings = crate::core::params::lock_stored_values(tx, &keys).await?;
-    scheduler_limits(&settings)?;
-    let language = language
-        .or_else(|| supported_language(settings.get("DEFAULT_LANGUAGE").and_then(Option::as_deref)))
-        .unwrap_or("en");
     let task = admit_project(tx, user_id, body.project_task_uri).await?;
     let id = Uuid::new_v4();
-    let mut data = json!({"language": language, "_original_demand": objective,
-        "execution_scope": draft_scope(id, &objective, 1)});
+    let mut data = json!({"language": language, "_original_demand": demand,
+        "execution_scope": admitted_scope(id, &demand, 1)?});
+    if let Some(fields) = body.data {
+        data.as_object_mut()
+            .expect("work metadata")
+            .extend(fields.into_iter().filter(|(key, _)| is_annotation(key)));
+    }
     if body.paused {
         data["pause_reasons"] = json!(["user"]);
     } else {
@@ -211,9 +301,9 @@ pub(super) async fn create_in(
         "INSERT INTO public.work
            (id,label,objective,objective_media_type,status,paused,ai,cost,effort,
             forced_route,forced_effort,reasoning_effort_override,
-            agent_id,requester_user_id,created_by,updated_by,lease_owner,data,project_task_id)
-         VALUES ($1,$2,$3,'text/html','CREATE',$11,false,0,'standard',
-                $4,$5,$6,$7,$8,$8,$8,$9,$10,$12)",
+            agent_id,requester_user_id,created_by,updated_by,lease_owner,data,project_task_id,topic_id)
+         VALUES ($1,$2,$3,'text/html','CREATE',$11,false,0,$14,
+                $4,$5,$6,$7,$8,$8,$8,$9,$10,$12,$13)",
     )
     .bind(id)
     .bind(label)
@@ -227,6 +317,8 @@ pub(super) async fn create_in(
     .bind(data)
     .bind(body.paused)
     .bind(task)
+    .bind(body.topic_id)
+    .bind(initial_effort)
     .execute(&mut **tx)
     .await?;
     crate::core::websocket::notify(tx, "task.create", None, json!({"id":id})).await?;

@@ -22,7 +22,7 @@ use crate::app::{
 #[cfg(test)]
 use super::inference::authorize_work;
 use super::inference::{
-    PLANNING_OUTPUT_RETRIES, PLANNING_REQUEST_LIMIT, WorkAuthority, WorkClaim, WorkDriver,
+    PLANNING_OUTPUT_RETRIES, WorkAuthority, WorkClaim, WorkDriver,
     WorkStep, authorize_step_in, has_output_correction, lock_work_parent_in,
 };
 
@@ -279,9 +279,11 @@ async fn reserve_step(
                 json!({"request_limit": active.request_limit, "output_retries": 0});
         }
         WorkStep::Planning => {
-            frozen["api_request"] = planning_retry_limits();
+            frozen["api_request"] = planning_retry_limits(active.request_limit);
         }
-        WorkStep::PlanningRecovery => frozen["api_request"] = recovery_retry_limits(),
+        WorkStep::PlanningRecovery => {
+            frozen["api_request"] = recovery_retry_limits(active.request_limit)
+        }
     }
     // A queued or settled SDK turn admitted by an older server already
     // has an inline reservation. Verify its exact identity without migrating
@@ -692,11 +694,11 @@ fn bound_proof(
     Ok(proof)
 }
 
-fn planning_retry_limits() -> Value {
-    json!({"request_limit": PLANNING_REQUEST_LIMIT, "output_retries": PLANNING_OUTPUT_RETRIES})
+fn planning_retry_limits(request_limit: Option<u32>) -> Value {
+    json!({"request_limit": request_limit, "output_retries": PLANNING_OUTPUT_RETRIES})
 }
-fn recovery_retry_limits() -> Value {
-    json!({"request_limit":2,"output_retries":1})
+fn recovery_retry_limits(request_limit: Option<u32>) -> Value {
+    json!({"request_limit":request_limit,"output_retries":1})
 }
 
 /// Identify the only source-owned Work operation eligible for structured
@@ -714,9 +716,10 @@ pub(crate) fn is_planning_operation(
         return false;
     };
     bound_proof(inference_id, &request, authority).is_ok_and(|proof| {
-        ((proof.step == WorkStep::Planning && frozen["api_request"] == planning_retry_limits())
+        ((proof.step == WorkStep::Planning
+            && frozen["api_request"] == planning_retry_limits(proof.claim.request_limit))
             || (proof.step == WorkStep::PlanningRecovery
-                && frozen["api_request"] == recovery_retry_limits()))
+                && frozen["api_request"] == recovery_retry_limits(proof.claim.request_limit)))
             && frozen["agent_id"] == json!(proof.claim.agent_id)
             && !has_output_correction(&request)
     })
@@ -785,7 +788,7 @@ mod planning_tests {
             model_code: "synthetic-planner".into(),
             reasoning_effort: None,
             executor_profile_effort: Some("high".into()),
-            request_limit: Some(PLANNING_REQUEST_LIMIT),
+            request_limit: Some(17),
             driver: WorkDriver::Internal,
         };
         let request = InferenceRequest {
@@ -805,7 +808,7 @@ mod planning_tests {
         };
         let mut frozen = json!(request);
         frozen["agent_id"] = json!(claim.agent_id);
-        frozen["api_request"] = planning_retry_limits();
+        frozen["api_request"] = planning_retry_limits(Some(17));
         let inference_id = Uuid::new_v4();
         let mut authority = InferenceAuthority {
             requester_user_id: Some(3),
@@ -826,7 +829,7 @@ mod planning_tests {
         authority.messenger_origin = false;
         frozen["api_request"]["output_retries"] = json!(3);
         assert!(!is_planning_operation(inference_id, &frozen, &authority));
-        frozen["api_request"] = planning_retry_limits();
+        frozen["api_request"] = planning_retry_limits(Some(17));
         frozen["history"] =
             json!([{"role":"output_retry_feedback","content":"Unverified correction."}]);
         assert!(!is_planning_operation(inference_id, &frozen, &authority));

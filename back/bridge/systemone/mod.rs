@@ -14,7 +14,6 @@ use crate::app::harness::decision::{
 use crate::modules::Module;
 
 pub(crate) const MODULE: Module = Module::new("bridge.systemone");
-const MAX_RESPONSE_BYTES: usize = 2_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Protocol {
@@ -34,9 +33,7 @@ pub(crate) enum DecisionError {
 pub(crate) enum DecisionFailure {
     HttpStatus(StatusCode),
     Transport,
-    ResponseTooLarge,
     InvalidResponse,
-    IncompleteDecision(DecisionEvidence),
     InvalidDecision {
         reason: DecisionValidationError,
         evidence: DecisionEvidence,
@@ -70,14 +67,8 @@ impl fmt::Display for DecisionError {
             Self::Unavailable(DecisionFailure::Transport) => {
                 formatter.write_str("Decision provider failed during transport.")
             }
-            Self::Unavailable(DecisionFailure::ResponseTooLarge) => {
-                formatter.write_str("Decision provider response exceeds the size limit.")
-            }
             Self::Unavailable(DecisionFailure::InvalidResponse) => {
                 formatter.write_str("Decision provider returned invalid response JSON.")
-            }
-            Self::Unavailable(DecisionFailure::IncompleteDecision(_)) => {
-                formatter.write_str("Decision provider truncated the state or the choices.")
             }
             Self::Unavailable(DecisionFailure::InvalidDecision { reason, .. }) => {
                 fmt::Display::fmt(reason, formatter)
@@ -124,10 +115,6 @@ pub(crate) async fn decide(
         .body(body);
     if !api_key.is_empty() {
         outbound = outbound.bearer_auth(api_key);
-    } else if protocol == Protocol::OpenRouter {
-        return Err(DecisionError::Configuration(
-            "Missing decision provider credential.",
-        ));
     }
     if let Some(timeout) = request.timeout {
         outbound = outbound.timeout(timeout);
@@ -158,23 +145,14 @@ pub(crate) async fn decide(
         .await
         .map_err(|_| DecisionError::Unavailable(DecisionFailure::Transport))?
     {
-        if chunk.len() > MAX_RESPONSE_BYTES - response_body.len() {
-            return Err(DecisionError::Unavailable(
-                DecisionFailure::ResponseTooLarge,
-            ));
-        }
+        response_body
+            .try_reserve(chunk.len())
+            .map_err(|_| DecisionError::Unavailable(DecisionFailure::Transport))?;
         response_body.extend_from_slice(&chunk);
     }
     let invalid = |_| DecisionError::Unavailable(DecisionFailure::InvalidResponse);
-    let (reply, incomplete): (ProviderDecisionResponse, bool) = match protocol {
-        Protocol::OpenRouter => (
-            serde_json::from_slice(&response_body).map_err(invalid)?,
-            false,
-        ),
-        Protocol::SystemOne => {
-            let data: serde_json::Value =
-                serde_json::from_slice(&response_body).map_err(invalid)?;
-            // Some servers still answer after dropping state or merging choices.
+    let mut data: serde_json::Value = serde_json::from_slice(&response_body).map_err(invalid)?;
+    if protocol == Protocol::SystemOne {
             let usage = &data["usage"];
             let incomplete = usage["truncated"] == true
                 || usage["state_tokens_dropped"]
@@ -189,13 +167,25 @@ pub(crate) async fn decide(
                         (Some(distinct), Some(total)) if distinct < total)
                     })
                 });
-            let reply: ProviderDecisionResponse = serde_json::from_value(data).map_err(invalid)?;
-            if !valid_identifier(&reply.model) {
-                return Err(DecisionError::Unavailable(DecisionFailure::InvalidResponse));
+            if incomplete {
+                tracing::warn!("Decision provider reported incomplete input or merged options");
             }
-            (reply, incomplete)
+    }
+    if data["model"]
+        .as_str()
+        .is_none_or(|model| model.trim().is_empty() || model.contains('\0'))
+    {
+        if let Some(object) = data.as_object_mut() {
+            object.insert("model".into(), request.model.into());
         }
-    };
+    }
+    if let Some(answers) = data
+        .get_mut("answers")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        answers.retain(|key, _| request.questions.contains_key(key));
+    }
+    let reply: ProviderDecisionResponse = serde_json::from_value(data).map_err(invalid)?;
     reply
         .validate_wire()
         .map_err(|_| DecisionError::Unavailable(DecisionFailure::InvalidResponse))?;
@@ -206,11 +196,6 @@ pub(crate) async fn decide(
             .cloned(),
         upstream_request_id: reply.id.as_ref().filter(|id| valid_identifier(id)).cloned(),
     };
-    if incomplete {
-        return Err(DecisionError::Unavailable(
-            DecisionFailure::IncompleteDecision(evidence()),
-        ));
-    }
     if let Err(reason) = reply.validate_questions(request.questions) {
         return Err(DecisionError::Unavailable(
             DecisionFailure::InvalidDecision {
@@ -234,8 +219,6 @@ pub(crate) fn decision_endpoint(protocol: Protocol, base_url: &str) -> Result<Ur
                 && url.has_host()
                 && url.username().is_empty()
                 && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
         })
         .ok_or(DecisionError::Configuration(
             "Invalid decision provider endpoint.",
@@ -255,6 +238,7 @@ pub(crate) fn decision_endpoint(protocol: Protocol, base_url: &str) -> Result<Ur
         }
     };
     url.set_path(&path);
+    url.set_fragment(None);
     Ok(url)
 }
 

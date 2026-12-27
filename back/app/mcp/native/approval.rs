@@ -174,7 +174,8 @@ async fn add_connected(
         let targets = catalogue.targets(op);
         if targets.is_empty() { continue; }
         let encoded = serde_json::to_vec(targets).map_err(|_| InferenceError::Storage)?;
-        let codes: Vec<_> = targets.iter().map(|t| t.code.as_str()).collect();
+        let mut codes: Vec<_> = targets.iter().map(|t| t.code.as_str()).collect();
+        codes.dedup();
         list.push(Definition {
             name: op.name().into(),
             description: format!("{} Available service codes include {}.", op.description(), codes.join(", ")),
@@ -640,13 +641,18 @@ pub(super) async fn proposal(
     binding: &Binding,
     call: &EffectCall,
 ) -> Result<DirectoryApprovalProposal, InferenceError> {
-    let (claim, lease_token) = context.work()?;
-    let active = authorize_work(tx, claim).await?;
-    if active.lease_token != *lease_token || active.leaf.is_some() {
+    let (claim, _) = context.work()?;
+    let access = context.lock(tx).await?;
+    let active = access.work()?;
+    if active.leaf.is_some() {
         return Err(InferenceError::Forbidden);
     }
-    let target = crate::app::work::skill_admission::authorized(tx, claim.agent_id, claim.work_id).await?;
-    if target.is_some() && binding.name != search::SEARCH_WEB.name && binding.name != caps::FILE_CREATE.name
+    if crate::app::work::inference::process_operation::scoped(claim) {
+        crate::app::work::inference::process_operation::check_call(tx, claim, call).await?;
+    }
+    if access.service_skill.is_some()
+        && binding.name != search::SEARCH_WEB.name
+        && binding.name != caps::FILE_CREATE.name
     {
         return Err(InferenceError::Forbidden);
     }
@@ -707,11 +713,11 @@ pub(super) async fn proposal(
         {
             return Err(InferenceError::Forbidden);
         }
-        if let Some(target) = target {
+        if let Some(target) = &access.service_skill {
             let connection = crate::app::work::inference::tool_effects::service_skill::validate(
                 tx, claim.agent_id, claim.work_id, input,
             ).await?;
-            if binding.context_hash != Some(service_skill::signature(&target, connection)) {
+            if binding.context_hash != Some(service_skill::signature(target, connection)) {
                 return Err(InferenceError::Forbidden);
             }
         } else if !crate::app::file_share::tools::connected_creation(input) {

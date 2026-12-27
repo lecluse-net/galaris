@@ -20,9 +20,6 @@ use crate::app::{
 
 const INITIAL_LEASE_SECONDS: i32 = 45;
 pub(super) const READ_ONLY_CONTEXT: &str = "\nTool access: read-only directory.";
-const CONTEXT_SOFT_MAX_CHARS: usize = 16_000;
-const CONTEXT_SOFT_OVERFLOW_CHARS: usize = 2_000;
-const CONTEXT_MESSAGE_OVERHEAD_CHARS: usize = 80;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -184,19 +181,6 @@ pub(super) async fn deep_pending(db: &mut Tx<'_>, room_id: Uuid) -> Result<bool,
     .await
 }
 
-pub(super) async fn ordinary_round_pending(
-    db: &mut Tx<'_>,
-    room_id: Uuid,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM public.conversation_rounds WHERE room_id = $1
-               AND status IN ('FROZEN', 'CLAIMED', 'RUNNING', 'PAUSED', 'WAITING_APPROVAL'))",
-    )
-    .bind(room_id)
-    .fetch_one(&mut **db)
-    .await
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum TextTier {
     Conversation,
@@ -247,6 +231,43 @@ pub(super) async fn model_context_for_room(
         profile.job_description.as_deref().unwrap_or_default(),
     );
     Ok((model, system_prompt))
+}
+
+/// Choose the representation before journaling the message. There is one
+/// native image slot per inference. Keep every other file in the prompt as
+/// a reference, exactly as with a multi-file post.
+pub(crate) async fn can_embed_image(
+    db: &mut Tx<'_>,
+    target: &Target,
+    deep: bool,
+) -> Result<bool, TextRejection> {
+    if !deep {
+        let occupied: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM public.conversation_rounds r
+             JOIN public.conversation_round_messages l ON l.round_id=r.id AND l.role='input'
+             JOIN public.messenger_messages m ON m.id=l.message_id
+             WHERE r.room_id=$1 AND r.requester_user_id=$2 AND m.metadata ? 'rust_native_image'
+             AND (r.status IN ('FROZEN','PAUSED') OR r.control_action='pause'))",
+        )
+        .bind(target.room_id)
+        .bind(target.requester)
+        .fetch_one(&mut **db)
+        .await?;
+        if occupied {
+            return Ok(false);
+        }
+    }
+    let profile = crate::app::agent::lock_conversation_profile(db, target.agent_id)
+        .await?
+        .ok_or(TextRejection::Unsupported)?;
+    let id = match profile.profile_id {
+        Some(id) => Some(id),
+        None => profile_selection::lock_current_profile_id(db).await?,
+    }
+    .ok_or(TextRejection::ModelUnavailable)?;
+    Ok(profile_selection::lock_text_model(db, id, deep)
+        .await?
+        .is_some_and(|model| model.input_image))
 }
 
 pub(crate) struct Turn<'a> {
@@ -438,33 +459,12 @@ pub(crate) async fn admit(
         .map_err(TextRejection::Inference)
 }
 
-/// Keep the same recent-input character window as Python's conversation turn.
-/// The full ordered input journal remains the authority for the round.
-pub(super) fn recent_prompt_count<'a>(prompts: impl DoubleEndedIterator<Item = &'a str>) -> usize {
-    let mut total = 0;
-    let mut selected = 0;
-    for prompt in prompts.rev() {
-        let size = prompt.chars().count() + CONTEXT_MESSAGE_OVERHEAD_CHARS;
-        if selected != 0 && total + size > CONTEXT_SOFT_MAX_CHARS + CONTEXT_SOFT_OVERFLOW_CHARS {
-            break;
-        }
-        selected += 1;
-        total += size;
-        if total >= CONTEXT_SOFT_MAX_CHARS {
-            break;
-        }
-    }
-    selected
-}
-
 pub(super) fn continuation_prompt(previous: Option<&str>, recent: &[String]) -> String {
     let prompts = previous
         .into_iter()
         .chain(recent.iter().map(String::as_str));
-    let keep = recent_prompt_count(prompts.clone());
-    let skip = recent.len() + usize::from(previous.is_some()) - keep;
     let mut current = String::new();
-    for prompt in prompts.skip(skip) {
+    for prompt in prompts {
         if !current.is_empty() {
             current.push_str("\n\nNew message from the same user:\n");
         }

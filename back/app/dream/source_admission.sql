@@ -10,20 +10,17 @@ SELECT CASE
             SELECT CASE
                 WHEN jsonb_typeof(part.value) IS DISTINCT FROM 'object'
                   OR jsonb_typeof(part.value->'ref') IS DISTINCT FROM 'string'
-                  OR char_length(part.value->>'ref') NOT BETWEEN 1 AND 200
+                  OR part.value->>'ref' = ''
                   OR jsonb_typeof(part.value->'message_id') IS DISTINCT FROM 'string'
                   OR jsonb_typeof(part.value->'version') IS DISTINCT FROM 'object'
                   OR (part.value ? 'coverage'
                       AND jsonb_typeof(part.value->'coverage') IS DISTINCT FROM 'object')
-                  OR (part.value ? 'text' AND (
-                      jsonb_typeof(part.value->'text') IS DISTINCT FROM 'string'
-                      OR char_length(part.value->>'text') > 8000))
-                  OR (part.value->>'uri' IS NOT NULL AND (
-                      jsonb_typeof(part.value->'uri') IS DISTINCT FROM 'string'
-                      OR char_length(part.value->>'uri') > 8192))
-                  OR (part.value->>'locator' IS NOT NULL AND (
-                      jsonb_typeof(part.value->'locator') IS DISTINCT FROM 'string'
-                      OR char_length(part.value->>'locator') > 200))
+                  OR (part.value ? 'text'
+                      AND jsonb_typeof(part.value->'text') IS DISTINCT FROM 'string')
+                  OR (part.value->>'uri' IS NOT NULL
+                      AND jsonb_typeof(part.value->'uri') IS DISTINCT FROM 'string')
+                  OR (part.value->>'locator' IS NOT NULL
+                      AND jsonb_typeof(part.value->'locator') IS DISTINCT FROM 'string')
                 THEN 0
                 WHEN part.value->>'kind' = 'written'
                   AND jsonb_typeof(part.value->'version'->'text_sha256') = 'string'

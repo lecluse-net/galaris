@@ -13,12 +13,18 @@ WHERE n.status IN ('waiting','cancelling') AND r.engine_code='galaris'
        OR CASE WHEN pg_input_is_valid(r.engine_metadata#>>'{native,lease_until}','timestamptz')
           THEN (r.engine_metadata#>>'{native,lease_until}')::timestamptz<=statement_timestamp() ELSE false END)
   AND r.launch_snapshot#>>'{definition,graph,schema_version}'='galaris.bpmn/v2'
-  AND jsonb_path_exists(r.launch_snapshot #> '{definition,graph}',
-       '$.nodes[*] ? (@.id == $key && @.kind == "rest")',jsonb_build_object('key',n.node_key))
+  AND (CASE WHEN n.context ? 'native_rest' THEN
+      n.context->'native_rest'=to_jsonb(a.id)
+      AND a.status IN ('rest_ready','started')
+      AND n.context->>'rest_uncertain' IS DISTINCT FROM 'true'
+      ELSE jsonb_path_exists(r.launch_snapshot #> '{definition,graph}',
+      '$.nodes[*] ? (@.id == $key && @.kind == "rest")',jsonb_build_object('key',n.node_key)) END)
   AND NOT EXISTS (SELECT FROM public.process_node_attempts newer WHERE newer.node_run_id=n.id AND newer.number>a.number)
   AND (coalesce(r.engine_metadata#>>'{native,paused}','false')='false'
-       OR r.status='cancelling' OR r.engine_metadata#>>'{native,cancel_requested}'='true'
+      OR r.engine_metadata#>>'{native,step_pending}'='true'
+      OR r.status='cancelling' OR r.engine_metadata#>>'{native,cancel_requested}'='true'
        OR n.status='cancelling' OR a.status='started')
-  AND octet_length(r.launch_snapshot::text)<=4000000 AND octet_length(r.data::text)<=2000000
-  AND octet_length(n.context::text)<=5000000 AND octet_length(r.execution_state::text)<=4000000
-  AND coalesce(octet_length(a.receipt::text),0)<=18000000
+  AND CASE WHEN r.launch_snapshot->'native_import'='true'::jsonb AND r.status='running'
+      THEN jsonb_array_length(r.launch_snapshot->'files') <=
+         coalesce((r.engine_metadata#>>'{native,imported}')::bigint,0)
+      ELSE true END

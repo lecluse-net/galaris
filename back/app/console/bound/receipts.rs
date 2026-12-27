@@ -6,7 +6,6 @@
 use std::{
     io::{Read, Seek, SeekFrom},
     path::Path,
-    time::Instant,
 };
 
 use serde::{Deserialize, Serialize};
@@ -17,8 +16,6 @@ use super::super::{native, sftp::ReadError};
 use super::{BoundConsole, ConsoleError, sftp};
 
 const OUTPUT_CHUNK: u64 = 32 * 1024;
-// Legacy JSON may escape each byte of a bounded 32 KiB command.
-const MAX_RECORD: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,7 +90,7 @@ impl BoundConsole {
             let scoped = format!(".galaris/exec/{release_directory}/operations/{operation}");
             let record = format!("{scoped}/record.json");
             if let Some(raw) =
-                sftp::read_exact_text(session, &client, &record, MAX_RECORD, deadline)?
+                sftp::read_exact_text(session, &client, &record, usize::MAX, deadline)?
             {
                 let payload: NativeRecord =
                     serde_json::from_str(&raw).map_err(|_| ReadError::InvalidText)?;
@@ -103,12 +100,7 @@ impl BoundConsole {
                 let Some(status) = terminal(&payload.state) else {
                     return Ok(None);
                 };
-                let relative = Path::new(&payload.request.cwd)
-                    .strip_prefix(&home)
-                    .map_err(|_| ReadError::Changed)?;
-                let cwd = relative.to_str().ok_or(ReadError::InvalidText)?;
-                let cwd = if cwd.is_empty() { "." } else { cwd };
-                validate_cwd(cwd)?;
+                let cwd = relative_directory(&home, &payload.request.cwd)?;
                 let elapsed = payload
                     .finished_ms
                     .ok_or(ReadError::Changed)?
@@ -121,7 +113,7 @@ impl BoundConsole {
                     operation,
                     status,
                     payload.exit_code,
-                    cwd,
+                    &cwd,
                     elapsed,
                     cursor,
                     deadline,
@@ -133,7 +125,7 @@ impl BoundConsole {
                 session,
                 &client,
                 &format!("{legacy}/metadata.json"),
-                MAX_RECORD,
+                usize::MAX,
                 deadline,
             )?
             else {
@@ -147,7 +139,7 @@ impl BoundConsole {
             let Some(status) = payload.state.as_deref().and_then(terminal) else {
                 return Ok(None);
             };
-            validate_cwd(&payload.cwd_relative)?;
+            let cwd = relative_directory(&home, &payload.cwd_relative)?;
             let elapsed = ((payload.finished_at.ok_or(ReadError::Changed)? - payload.started_at)
                 .max(0.0)
                 * 1000.0) as u64;
@@ -159,7 +151,7 @@ impl BoundConsole {
                 operation,
                 status,
                 payload.exit_code,
-                &payload.cwd_relative,
+                &cwd,
                 elapsed,
                 cursor,
                 deadline,
@@ -179,7 +171,7 @@ impl BoundConsole {
 pub(super) fn owned_state(
     session: &Session,
     client: &Sftp,
-    deadline: Instant,
+    deadline: sftp::Deadline,
     home: &Path,
     installation: Option<std::path::PathBuf>,
     work: Uuid,
@@ -197,10 +189,10 @@ pub(super) fn owned_state(
         .ok()
         .and_then(Path::to_str)
         .ok_or(ReadError::Changed)?;
-    let raw = match sftp::read_exact_text(session, client, relative, MAX_RECORD, deadline) {
+    let raw = match sftp::read_exact_text(session, client, relative, usize::MAX, deadline) {
         // The helper publishes each transition by an atomic rename.
         Err(ReadError::Changed) => {
-            sftp::read_exact_text(session, client, relative, MAX_RECORD, deadline)
+            sftp::read_exact_text(session, client, relative, usize::MAX, deadline)
         }
         value => value,
     }?
@@ -235,12 +227,23 @@ fn terminal(value: &str) -> Option<TerminalState> {
     })
 }
 
-fn validate_cwd(cwd: &str) -> Result<(), ReadError> {
-    if cwd == "." || !cwd.starts_with('/') && !cwd.contains('\\') && sftp::valid_relative(cwd) {
-        Ok(())
+pub(super) fn relative_directory(home: &Path, cwd: &str) -> Result<String, ReadError> {
+    let normalized = cwd.replace('\\', "/");
+    let path = Path::new(&normalized);
+    let path = if path.is_absolute() {
+        path.strip_prefix(home).map_err(|_| ReadError::Changed)?
     } else {
-        Err(ReadError::Changed)
+        path
+    };
+    if normalized.contains('\0')
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(ReadError::Changed);
     }
+    let path = path.to_str().ok_or(ReadError::InvalidText)?;
+    Ok(if path.is_empty() { "." } else { path }.to_owned())
 }
 
 fn private_directory(
@@ -248,7 +251,7 @@ fn private_directory(
     client: &Sftp,
     home: &Path,
     path: &Path,
-    deadline: Instant,
+    deadline: sftp::Deadline,
 ) -> Result<u32, ReadError> {
     sftp::set_timeout(session, deadline)?;
     let home_uid = client
@@ -278,7 +281,7 @@ fn collect(
     cwd: &str,
     duration_ms: u64,
     cursor: u64,
-    deadline: Instant,
+    deadline: sftp::Deadline,
 ) -> Result<RecoveredRun, ReadError> {
     let path = home.join(directory);
     let home_uid = private_directory(session, client, home, &path, deadline)?;
@@ -318,7 +321,7 @@ fn output(
     path: &Path,
     uid: u32,
     offset: u64,
-    deadline: Instant,
+    deadline: sftp::Deadline,
 ) -> Result<(String, u64, bool), ReadError> {
     sftp::set_timeout(session, deadline)?;
     let initial = match client.lstat(path) {

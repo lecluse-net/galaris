@@ -10,7 +10,6 @@ use ssh2::{ExtendedData, Session, Sftp};
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::Instant,
 };
 use uuid::Uuid;
 
@@ -72,7 +71,7 @@ pub(super) fn verify_active(
     session: &Session,
     sftp: &Sftp,
     home: &Path,
-    deadline: Instant,
+    deadline: sftp::Deadline,
 ) -> Result<(), ReadError> {
     if key.command(
         session,
@@ -160,7 +159,7 @@ impl Installation {
         session: &Session,
         sftp: &Sftp,
         home: &Path,
-        deadline: Instant,
+        deadline: sftp::Deadline,
         path: &Path,
         arguments: &[&str],
         stdin: &[u8],
@@ -218,10 +217,7 @@ impl Installation {
             return Err(ReadError::InvalidText);
         }
         let token = self.token(&challenge[..43], arguments, stdin)?;
-        let time_left = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or(ReadError::Timeout)?;
-        session.set_timeout(time_left.as_millis().min(u128::from(u32::MAX)).max(1) as u32);
+        sftp::set_timeout(session, deadline)?;
         channel
             .write_all(token.as_bytes())
             .map_err(|_| ReadError::Transport)?;
@@ -233,7 +229,7 @@ impl Installation {
         session: &Session,
         sftp: &Sftp,
         home: &Path,
-        deadline: Instant,
+        deadline: sftp::Deadline,
         path: &Path,
         arguments: &[&str],
         stdin: &[u8],
@@ -247,22 +243,14 @@ impl Installation {
         serde_json::from_slice(&payload).map_err(|_| ReadError::InvalidText)
     }
 
-    pub(super) fn receipt(channel: ssh2::Channel) -> Result<(i32, Vec<u8>), ReadError> {
-        Self::bounded_receipt(channel, 16_384)
-    }
-
-    pub(super) fn bounded_receipt(mut channel: ssh2::Channel, limit: usize) -> Result<(i32, Vec<u8>), ReadError> {
+    pub(super) fn receipt(mut channel: ssh2::Channel) -> Result<(i32, Vec<u8>), ReadError> {
         channel
             .send_eof()
             .map_err(|error| sftp::transport_error(&error))?;
         let mut payload = Vec::new();
         (&mut channel)
-            .take(limit as u64 + 1)
             .read_to_end(&mut payload)
             .map_err(|_| ReadError::Transport)?;
-        if payload.len() > limit {
-            return Err(ReadError::TooLarge);
-        }
         channel
             .wait_close()
             .map_err(|error| sftp::transport_error(&error))?;
@@ -273,7 +261,7 @@ impl Installation {
     }
 }
 
-/// SSH merges stderr with the bounded helper response. Only known operations
+/// SSH merges stderr with the helper response. Only known operations
 /// and diagnostic categories can cross this boundary, never remote bytes.
 pub(super) fn release_error(arguments: &[&str], exit: i32, payload: &[u8]) -> ReadError {
     let operation = match arguments {
@@ -317,6 +305,7 @@ mod tests {
     #[test]
     fn signed_release_keeps_its_python_scope_and_binds_the_exact_challenge() {
         let ssh = ConsoleCredentials {
+            connect_timeout: None,
             host: "console.example".into(),
             port: 2222,
             username: "opérateur".into(),

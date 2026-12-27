@@ -33,20 +33,36 @@ use crate::{
 struct Origin(Option<String>);
 
 impl Origin {
+    fn canonical(value: &str) -> Option<String> {
+        let (_, authority) = value.split_once("://")?;
+        if authority.is_empty()
+            || authority.contains(['/', '\\', '?', '#', '@'])
+            || value
+                .chars()
+                .any(|ch| ch.is_ascii_control() || ch.is_whitespace())
+        {
+            return None;
+        }
+        let parsed = url::Url::parse(value).ok()?;
+        matches!(parsed.scheme(), "https" | "http").then(|| parsed.origin().ascii_serialization())
+    }
+
     fn new(raw: &str, dev: bool) -> Self {
         let value = raw.trim().trim_end_matches('/');
-        let valid = url::Url::parse(value).is_ok_and(|url| {
-            (url.scheme() == "https" || (dev && url.scheme() == "http"))
-                && url.origin().ascii_serialization() == value
-        });
-        Self(valid.then(|| value.to_owned()))
+        Self(Self::canonical(value).filter(|origin| dev || origin.starts_with("https://")))
     }
 
     fn check(&self, headers: &HeaderMap) -> Result<&str, ApiError> {
         let origin = self.0.as_deref().ok_or_else(|| offline("code_editor_origin_invalid"))?;
-        let host = origin.split_once("://").map(|(_, host)| host);
-        if headers.get(header::HOST).and_then(|h| h.to_str().ok()) != host
-            || headers.get_all(header::ORIGIN).iter().any(|value| value != origin)
+        let (scheme, _) = origin.split_once("://").ok_or_else(denied)?;
+        let host = headers
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .and_then(|host| Self::canonical(&format!("{scheme}://{host}")));
+        if host.as_deref() != Some(origin)
+            || headers.get_all(header::ORIGIN).iter().any(|value| {
+                value.to_str().ok().and_then(Self::canonical).as_deref() != Some(origin)
+            })
         {
             return Err(ApiError::new(StatusCode::FORBIDDEN, "Use the application origin"));
         }
@@ -130,10 +146,10 @@ async fn launch(
     }
     lease.target(&state, &mut tx).await?;
     let cookie = credential()?;
-    sessions::launch(&mut tx, id, &cookie).await?;
+    sessions::launch(&mut tx, id, expected, &cookie).await?;
     tx.commit().await?;
     Ok(cookie_response(id, &cookie, origin, json!({"url": format!("/api/code/gateway/{id}/editor/")})))
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

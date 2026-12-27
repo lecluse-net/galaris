@@ -31,21 +31,27 @@ pub(crate) struct DeliveryBatch<'a> {
 
 impl<'a> DeliveryBatch<'a> {
     pub(crate) fn new(id: Uuid, parts: &'a [&'a str]) -> Result<Self, DeliveryError> {
-        if id.is_nil() || parts.is_empty() || parts.len() > 128 {
+        if id.is_nil() || parts.is_empty() {
             return Err(DeliveryError::Invalid);
         }
         let mut digest = Sha256::new();
         digest.update(b"galaris:external-delivery-batch/v1");
-        digest.update((parts.len() as u32).to_be_bytes());
-        let mut remaining = 100_000_usize;
+        // The immutable v1 delivery digest encodes counts and byte lengths
+        // as u32. All parts must be journalled in the supplied order.
+        digest.update(
+            u32::try_from(parts.len())
+                .map_err(|_| DeliveryError::Invalid)?
+                .to_be_bytes(),
+        );
         for part in parts {
-            if part.trim().is_empty() || part.contains('\0') || part.len() > 400_000 {
+            if part.trim().is_empty() || part.contains('\0') {
                 return Err(DeliveryError::Invalid);
             }
-            remaining = remaining
-                .checked_sub(part.chars().count())
-                .ok_or(DeliveryError::Invalid)?;
-            digest.update((part.len() as u32).to_be_bytes());
+            digest.update(
+                u32::try_from(part.len())
+                    .map_err(|_| DeliveryError::Invalid)?
+                    .to_be_bytes(),
+            );
             digest.update(part.as_bytes());
         }
         Ok(Self {

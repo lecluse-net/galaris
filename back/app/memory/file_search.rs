@@ -1,4 +1,4 @@
-//! Transaction-local recall and private text reads. Only fresh file_read
+//! Transaction-local recall and private file reads. Only fresh file_read
 //! calls record usage. Receipt checks never contact external providers.
 use super::{
     BrowseRequest, Page, excerpt, hybrid, lexical, page_statement, recall_input, select_page,
@@ -21,8 +21,18 @@ const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Memory f
 const DENIED: InferenceError = InferenceError::Forbidden;
 const STORAGE: InferenceError = InferenceError::Storage;
 
-/// File Sharing console. Only independent, unsealed personal text is visible.
-/// A directory page omits item bodies. A detail read repeats the full scope.
+const CONSOLE_SCOPE: &str = "
+    m.owner_agent_id=$1 AND m.owner_user_id IS NULL AND m.node_kind='memory'
+    AND m.deleted_at IS NULL AND m.provider_code='native' AND NOT m.source_managed
+    AND NOT (m.metadata ?| ARRAY['evidence_validator','source_evidence'])
+    AND NOT EXISTS(SELECT FROM public.memory_sources s WHERE s.item_id=m.id
+        AND s.metadata ?| ARRAY['evidence_validator','source_evidence'])
+    AND NOT EXISTS(SELECT FROM public.memory_contact_items c WHERE c.item_id=m.id)
+    AND NOT EXISTS(SELECT FROM public.memory_topic_contact_items c WHERE c.item_id=m.id)
+    AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())
+    AND (m.valid_until IS NULL OR m.valid_until>statement_timestamp())";
+
+/// Private, independent notes only. The directory never contains bodies or locators.
 pub(crate) async fn browse_files(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -31,35 +41,72 @@ pub(crate) async fn browse_files(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<Value>, sqlx::Error> {
-    sqlx::query_scalar(
+    let sql = format!(
         "SELECT jsonb_build_object('id',m.id,'name',coalesce(nullif(m.metadata->>'memory_filename',''),m.title),
             'media_type',m.media_type,'size',m.size_bytes,'revision',m.revision,
             'updated_at',m.updated_at,'checksum',m.content_hash,
             'metadata',jsonb_build_object('temporal',m.temporal,'node_kind',m.node_kind,
-                'document_format','text','folder',coalesce(m.metadata->>'document_path',''),
+                'document_format',m.content_type,'folder',coalesce(m.metadata->>'document_path',''),
                 'content_profile','rich-text','content_profile_version',m.content_profile_version,
-                'offset_unit',CASE WHEN m.media_type='text/html' THEN 'block' ELSE 'character' END),
+                'offset_unit',CASE WHEN m.media_type='text/html' AND m.content_profile_version=1 THEN 'block'
+                    WHEN m.content_type='text' OR lower(m.media_type) LIKE 'text/%' THEN 'character' ELSE 'byte' END),
             'content',CASE WHEN $2::text IS NOT NULL THEN m.content END)
          FROM public.memory_items m
-         WHERE m.owner_agent_id=$1 AND m.node_kind='memory' AND m.deleted_at IS NULL
-           AND m.provider_code='native' AND m.content_type='text' AND m.content IS NOT NULL
-           AND NOT m.source_managed AND m.metadata->>'evidence_validator' IS NULL
-           AND NOT EXISTS(SELECT FROM public.memory_sources s WHERE s.item_id=m.id AND s.metadata->>'evidence_validator' IS NOT NULL)
-           AND NOT EXISTS(SELECT FROM public.memory_contact_items c WHERE c.item_id=m.id)
-           AND NOT EXISTS(SELECT FROM public.memory_topic_contact_items c WHERE c.item_id=m.id)
-           AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())
-           AND (m.valid_until IS NULL OR m.valid_until>statement_timestamp())
+         WHERE {CONSOLE_SCOPE}
+           AND (m.content IS NOT NULL OR nullif(m.resource_id,'') IS NOT NULL)
            AND ($2::text IS NULL OR m.id=$2::text::uuid)
            AND ($3='' OR strpos(lower(m.title),lower($3))>0 OR strpos(lower(m.metadata->>'memory_filename'),lower($3))>0)
-         ORDER BY m.updated_at DESC NULLS LAST,m.created_at DESC,m.id OFFSET $4 LIMIT $5",
-    )
+         ORDER BY m.updated_at DESC NULLS LAST,m.created_at DESC,m.id OFFSET $4 LIMIT $5"
+    );
+    sqlx::query_scalar(&sql)
     .bind(agent)
     .bind(id)
     .bind(query)
-    .bind(offset as i64)
-    .bind(limit as i64)
+    .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
     .fetch_all(&mut **tx)
     .await
+}
+
+async fn stored_bytes(
+    tx: &mut Tx<'_>,
+    resource_id: &str,
+    hash: &str,
+) -> Result<Vec<u8>, InferenceError> {
+    #[cfg(target_os = "linux")]
+    {
+        let id = Uuid::parse_str(resource_id).map_err(|_| STORAGE)?;
+        crate::core::storage::read_memory_resource(tx, id, hash)
+            .await
+            .map_err(|_| STORAGE)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (tx, resource_id, hash);
+        Err(STORAGE)
+    }
+}
+
+// Recheck the item, owner and immutable version without exposing a storage ID.
+pub(crate) async fn console_file_bytes(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    id: Uuid,
+    hash: &str,
+) -> Result<Vec<u8>, crate::core::http::ApiError> {
+    use crate::core::http::ApiError;
+    let sql = format!("SELECT m.resource_id FROM public.memory_items m
+        WHERE {CONSOLE_SCOPE} AND m.id=$2 AND m.content IS NULL AND m.content_hash=$3 FOR SHARE OF m");
+    let resource = sqlx::query_scalar::<_, String>(&sql)
+        .bind(agent)
+        .bind(id)
+        .bind(hash)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| ApiError::new(axum::http::StatusCode::NOT_FOUND, "Memory not found."))?;
+    stored_bytes(tx, &resource, hash)
+        .await
+        .map_err(|_| ApiError::internal())
 }
 
 /// The caller also checks the live File Sharing account and tool permissions.
@@ -216,29 +263,31 @@ pub(crate) async fn read_file(
         "SHARE"
     };
     let sql = format!(
-        "SELECT coalesce(nullif(m.metadata->>'memory_filename',''),m.title),
-                m.media_type,m.revision,m.content_hash,to_jsonb(m.updated_at),
-                m.temporal,m.content
+        "SELECT coalesce(nullif(m.metadata->>'memory_filename',''),m.title) AS title,
+                m.media_type,m.revision,m.content_hash,to_jsonb(m.updated_at) AS modified,
+                m.temporal,m.content,m.content_profile_version,m.content_type,m.resource_id
          FROM public.memory_items m
          CROSS JOIN (SELECT $3::uuid AS contact_context) search
          WHERE m.id=$2 AND m.deleted_at IS NULL {PRIVATE}
-           AND m.provider_code='native' AND m.content_type='text'
-           AND m.metadata->>'memory_role' IS DISTINCT FROM 'topic'
+           AND m.provider_code='native'
            AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())
            AND (m.valid_until IS NULL OR m.valid_until>statement_timestamp())
-           AND (m.media_type<>'text/html' OR m.content_profile_version=1)
-           AND octet_length(m.content)<=8000000 FOR {lock} OF m"
+           FOR {lock} OF m"
     );
-    type Row = (
-        String,
-        String,
-        i32,
-        String,
-        Option<Value>,
-        Option<Value>,
-        String,
-    );
-    let (title, media, revision, hash, modified, temporal, body) = sqlx::query_as::<_, Row>(&sql)
+    #[derive(sqlx::FromRow)]
+    struct File {
+        title: String,
+        media_type: String,
+        revision: i32,
+        content_hash: String,
+        modified: Option<Value>,
+        temporal: Option<Value>,
+        content: Option<String>,
+        content_profile_version: Option<i32>,
+        content_type: String,
+        resource_id: String,
+    }
+    let file = sqlx::query_as::<_, File>(&sql)
         .bind(agent)
         .bind(id)
         .bind(contact)
@@ -246,9 +295,17 @@ pub(crate) async fn read_file(
         .await
         .map_err(|_| STORAGE)?
         .ok_or(DENIED)?;
-    if crate::app::memory::projection::digest(&body) != hash {
-        return Err(DENIED);
-    }
+    let bytes = if let Some(content) = file.content {
+        if crate::app::memory::projection::digest(&content) != file.content_hash {
+            return Err(DENIED);
+        }
+        content.into_bytes()
+    } else {
+        stored_bytes(tx, &file.resource_id, &file.content_hash).await?
+    };
+    let html = file.media_type == "text/html" && file.content_profile_version == Some(1);
+    let text =
+        file.content_type == "text" || file.media_type.to_ascii_lowercase().starts_with("text/");
     if info {
         use crate::app::services::native_capabilities as caps;
         let mut operations = vec!["info"];
@@ -258,23 +315,36 @@ pub(crate) async fn read_file(
             Err(error) => return Err(error),
         }
         return Ok(
-            json!({"uri":request.uri,"name":title,"media_type":media,"size":body.len(),
-            "modified_at":modified,"revision":revision,"is_collection":false,
-            "checksum":request.include_checksum.unwrap_or(false).then_some(hash),
-            "capabilities":operations,"indexing_status":"excluded",
-            "metadata":{"node_kind":"memory","temporal":temporal,"document_format":"text",
-                "offset_unit":if media=="text/html" {"block"} else {"character"}}}),
+            json!({"uri":request.uri,"name":file.title,"media_type":file.media_type,"size":bytes.len(),
+                "modified_at":file.modified,"revision":file.revision,"is_collection":false,
+                "checksum":request.include_checksum.unwrap_or(false).then_some(file.content_hash),
+                "capabilities":operations,"indexing_status":"excluded",
+                "metadata":{"node_kind":"memory","temporal":file.temporal,"document_format":file.content_type,
+                    "content_profile_version":file.content_profile_version,
+                    "offset_unit":if html {"block"} else if text {"character"} else {"byte"}}}),
         );
     }
-    let mut result = crate::app::document::work_files::page(
-        &body,
-        &media,
-        "rich-text",
-        request.offset.unwrap_or_default(),
-        request.max_chars.unwrap_or(20_000).clamp(1, 2_000_000),
-    )?;
+    let offset = request.offset.unwrap_or_default();
+    let limit = request.max_chars.unwrap_or(usize::MAX).max(1);
+    let mut result = if text && let Ok(body) = std::str::from_utf8(&bytes) {
+        crate::app::document::work_files::page_with_profile(
+            body,
+            &file.media_type,
+            html.then_some("rich-text"),
+            offset,
+            limit,
+        )?
+    } else {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let start = offset.min(bytes.len());
+        let end = start.saturating_add(limit).min(bytes.len());
+        json!({"media_type":file.media_type, "encoding":"base64",
+            "content":STANDARD.encode(&bytes[start..end]),"start":start,"end":end,
+            "total":bytes.len(),"offset_unit":"byte","next_offset":(end < bytes.len()).then_some(end),
+            "indexing_status":"excluded"})
+    };
     result["uri"] = json!(request.uri);
-    result["revision"] = json!(revision);
+    result["revision"] = json!(file.revision);
     if record_access {
         sqlx::query(
             "WITH accessed AS (
@@ -415,11 +485,9 @@ pub(crate) async fn authorize_files(
         let sql = format!("SELECT m.id FROM public.memory_items m
             CROSS JOIN (SELECT $3::uuid AS contact_context) search
             WHERE m.id=$2 AND m.deleted_at IS NULL {PRIVATE}
-              AND m.provider_code='native' AND m.content_type='text'
-              AND m.metadata->>'memory_role' IS DISTINCT FROM 'topic'
+              AND m.provider_code='native'
               AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())
               AND (m.valid_until IS NULL OR m.valid_until>statement_timestamp())
-              AND (m.media_type<>'text/html' OR m.content_profile_version=1)
             FOR SHARE OF m");
         return sqlx::query_scalar::<_, Uuid>(&sql)
             .bind(agent).bind(id).bind(contact)
@@ -929,6 +997,61 @@ mod tests {
         )
         .await?;
         assert!(read.to_string().contains("A private preference."));
+        // Historical notes can carry HTML without an editorial block profile.
+        // The ACL remains the same for metadata, character pages and receipt checks.
+        let mut legacy = tx.begin().await?;
+        let old_body = format!("{}💬end", "x".repeat(8_000_001));
+        sqlx::query("UPDATE public.memory_items SET media_type='text/html',content_profile_version=NULL,
+                content=$2,content_hash=encode(sha256(convert_to($2,'UTF8')),'hex'),
+                content_type='binary',metadata=metadata||'{\"memory_role\":\"topic\"}'::jsonb WHERE id=$1")
+            .bind(scoped).bind(&old_body).execute(&mut *legacy).await?;
+        let info = read_file(
+            &mut legacy,
+            user,
+            agent,
+            Some(work),
+            "file_info",
+            uri.clone(),
+            false,
+        )
+        .await?;
+        assert_eq!(info["size"], old_body.len());
+        assert_eq!(info["metadata"]["offset_unit"], "character");
+        let page = read_file(
+            &mut legacy,
+            user,
+            agent,
+            Some(work),
+            "file_read",
+            json!({"uri":uri["uri"],"offset":8_000_001,"max_chars":2}),
+            false,
+        )
+        .await?;
+        assert_eq!(page["content"], "💬e");
+        assert_eq!(page["next_offset"], 8_000_003);
+        authorize_files(
+            &mut legacy,
+            agent,
+            user,
+            FileOrigin::from(Some(work)),
+            uri["uri"].as_str().unwrap(),
+            &page,
+        )
+        .await?;
+        assert_eq!(
+            read_file(
+                &mut legacy,
+                user,
+                agent,
+                None,
+                "file_read",
+                uri.clone(),
+                false
+            )
+            .await,
+            Err(DENIED)
+        );
+        legacy.rollback().await?;
         assert_eq!(
             search_options(&json!({
                 "query":"term","cursor":"index:100001","max_results":501

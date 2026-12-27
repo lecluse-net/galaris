@@ -14,7 +14,7 @@ fn plain(text: &str) -> String {
     html
 }
 
-fn markdown(text: &str) -> String {
+pub(crate) fn markdown(text: &str) -> String {
     use pulldown_cmark::{Event, Options, Parser, html};
     let events = Parser::new_ext(text, Options::ENABLE_TABLES).map(|event| match event {
         Event::Html(value) | Event::InlineHtml(value) => Event::Text(value),
@@ -27,10 +27,27 @@ fn markdown(text: &str) -> String {
 
 // Filter the parsed DOM before the editorial codec. Native documents can
 // contain applications, but an uploaded page must not activate scripts.
-fn fragment(element: ElementRef<'_>, out: &mut String, depth: usize) -> Result<(), ApiError> {
-    if depth > 128 {
-        return Err(invalid("Document markup is too deeply nested."));
+fn fragment(element: ElementRef<'_>, out: &mut String) {
+    enum Event<'a> {
+        Open(ElementRef<'a>),
+        Close(&'a str),
+        Text(&'a str, bool),
     }
+    let mut pending = vec![Event::Open(element)];
+    while let Some(event) = pending.pop() {
+    let element = match event {
+        Event::Open(element) => element,
+        Event::Close(tag) => {
+            out.push_str("</");
+            out.push_str(tag);
+            out.push('>');
+            continue;
+        }
+        Event::Text(text, style) => {
+            if style { out.push_str(text); } else { out.push_str(&escape_text(text)); }
+            continue;
+        }
+    };
     let tag = element.value().name();
     if matches!(
         tag,
@@ -45,7 +62,7 @@ fn fragment(element: ElementRef<'_>, out: &mut String, depth: usize) -> Result<(
             | "noscript"
             | "template"
     ) {
-        return Ok(());
+        continue;
     }
     let html = matches!(tag, "html" | "body");
     let wrapped = tag != "head" && (!html || element.value().attrs().next().is_some());
@@ -78,34 +95,28 @@ fn fragment(element: ElementRef<'_>, out: &mut String, depth: usize) -> Result<(
         }
         out.push('>');
     }
-    for child in element.children() {
-        if let Some(text) = child.value().as_text() {
-            if tag == "style" {
-                out.push_str(text);
-            } else {
-                out.push_str(&escape_text(text));
-            }
-        } else if let Some(child) = ElementRef::wrap(child) {
-            fragment(child, out, depth + 1)?;
-        }
-    }
     if wrapped
         && !matches!(
             tag,
             "br" | "hr" | "img" | "input" | "source" | "wbr" | "col" | "area" | "track" | "param"
         )
     {
-        out.push_str("</");
-        out.push_str(tag);
-        out.push('>');
+        pending.push(Event::Close(tag));
     }
-    Ok(())
+    for child in element.children().rev() {
+        if let Some(text) = child.value().as_text() {
+            pending.push(Event::Text(text, tag == "style"));
+        } else if let Some(child) = ElementRef::wrap(child) {
+            pending.push(Event::Open(child));
+        }
+    }
+    }
 }
 
 pub(super) fn zip_part(file: &[u8], name: &str, limit: usize) -> Result<Vec<u8>, ApiError> {
     let bad = || invalid("Invalid compressed Document source.");
     let mut zip = zip::ZipArchive::new(Cursor::new(file)).map_err(|_| bad())?;
-    if zip.has_duplicate_names() || zip.len() > 10000 {
+    if zip.has_duplicate_names() {
         return Err(bad());
     }
     let source = zip.by_name(name).map_err(|_| bad())?;
@@ -115,7 +126,7 @@ pub(super) fn zip_part(file: &[u8], name: &str, limit: usize) -> Result<Vec<u8>,
     }
     let mut bytes = Vec::new();
     source
-        .take(size + 1)
+        .take(size.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| bad())?;
     if bytes.len() as u64 != size {
@@ -132,26 +143,23 @@ pub(in crate::app::document) fn office_preview(file: &[u8], extension: &str) -> 
         "ods" => ("content.xml", "table"),
         _ => return None,
     };
-    let xml = zip_part(file, part, 2 * 1024 * 1024).ok()?;
-    let doc = roxmltree::Document::parse_with_options(
-        std::str::from_utf8(&xml).ok()?,
-        roxmltree::ParsingOptions { nodes_limit: 100_000, ..Default::default() },
-    ).ok()?;
+    let xml = zip_part(file, part, crate::core::allocation_capacity()).ok()?;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&xml).ok()?).ok()?;
     let body = doc.descendants().find(|node| node.tag_name().name() == container)?;
     let mut text = String::new();
     for node in body.descendants() {
         let tag = node.tag_name().name();
-        if text.len() >= 8192 || tag == "lastRenderedPageBreak"
+        if tag == "lastRenderedPageBreak"
             || tag == "br" && node.attributes().any(|a| a.name() == "type" && a.value() == "page")
         {
             break;
         }
         if matches!(tag, "p" | "br") {
             text.push('\n');
-        } else if node.is_text() && node.ancestors().take(16).any(|p| {
+        } else if node.is_text() && node.ancestors().any(|p| {
             p.tag_name().name() == if extension == "docx" { "t" } else { "p" }
         }) {
-            text.extend(node.text()?.chars().take(8192 - text.len()));
+            text.push_str(node.text()?);
         }
     }
     let text = text.trim();
@@ -159,7 +167,7 @@ pub(in crate::app::document) fn office_preview(file: &[u8], extension: &str) -> 
 }
 
 fn office(file: &[u8], part: &str, limit: usize) -> Result<String, ApiError> {
-    let source = zip_part(file, part, limit.min(16 * 1024 * 1024))?;
+    let source = zip_part(file, part, limit)?;
     let doc = roxmltree::Document::parse(
         std::str::from_utf8(&source).map_err(|_| invalid("Invalid office document encoding."))?,
     )
@@ -190,6 +198,9 @@ fn convert(file: Upload, limit: usize) -> Result<(Format, String, Option<Upload>
         .and_then(|s| s.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    if file.bytes.starts_with(b"%PDF-") {
+        return Ok((Format::Text, String::new(), Some(file)));
+    }
     let mime = match extension.as_str() {
         "md" | "markdown" => "text/markdown",
         "txt" => "text/plain",
@@ -238,8 +249,7 @@ fn convert(file: Upload, limit: usize) -> Result<(Format, String, Option<Upload>
             fragment(
                 Html::parse_document(decode()?).root_element(),
                 &mut output,
-                0,
-            )?;
+            );
             Ok((Format::Text, output, None))
         }
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Ok((
@@ -266,13 +276,27 @@ pub(super) async fn prepare(
         .await
         .map_err(|_| ApiError::internal())??;
     #[cfg(target_os = "linux")]
-    if let Some(file) = &original
-        && (file.mime == "application/pdf" || file.name.to_ascii_lowercase().ends_with(".pdf"))
-    {
-        let pages = crate::app::image::pdf::extract_text(file.bytes.clone(), &state.shutdown)
-            .await
-            .map_err(|_| invalid("Invalid or unsupported PDF."))?;
-        source = plain(&pages.join("\n"));
+    if let Some(file) = &original {
+        let pdf = file.mime == "application/pdf"
+            || file.name.to_ascii_lowercase().ends_with(".pdf")
+            || file.bytes.starts_with(b"%PDF-");
+        if pdf {
+            let pages = crate::app::image::pdf::extract_text(file.bytes.clone(), &state.shutdown)
+                .await
+                .map_err(|_| invalid("Invalid or unsupported PDF."))?;
+            source = plain(&pages.join("\n"));
+        } else if source.is_empty()
+            && let Ok(Some(bytes)) =
+                crate::app::file_share::pdf::office_pdf(&file.bytes, &file.name, &file.mime).await
+            && let Ok(pages) = crate::app::image::pdf::extract_text(bytes, &state.shutdown).await
+        {
+            // Conversion is optional. The original remains downloadable even
+            // when the local Office renderer cannot open this format.
+            let converted = plain(&pages.join("\n"));
+            if converted.len() <= limit {
+                source = converted;
+            }
+        }
     }
     if source.len() > limit {
         return Err(too_large(limit));

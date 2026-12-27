@@ -157,12 +157,7 @@ pub(crate) async fn read(
             false,
         ));
     }
-    let (text, limit) = archive_read::page_limits(&input.media_type);
-    if input.size > limit {
-        return Err(InferenceError::InvalidRequest(
-            "File exceeds the inline read limit.",
-        ));
-    }
+    let text = archive_read::is_text(&input.media_type);
     let mut bytes = Vec::new();
     input
         .file
@@ -185,7 +180,7 @@ struct Entry {
 }
 
 fn name_limit(value: Option<&Value>) -> usize {
-    value.and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as usize
+    value.and_then(Value::as_u64).unwrap_or(20).max(1) as usize
 }
 
 pub(crate) async fn search_names(
@@ -240,11 +235,11 @@ async fn listing(
     .bind(agent)
     .bind(after)
     .bind(query)
-    .bind(limit as i64 + 1)
+    .bind(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX))
     .fetch_all(&mut **tx)
     .await
     .map_err(|_| InferenceError::Storage)?;
-    let mut more = rows.len() > limit;
+    let more = rows.len() > limit;
     use crate::app::{connection::capabilities::State, services::native_capabilities as caps};
     let (service, connection) = caps::documentation_accounts(tx, agent, "file_list")
         .await?
@@ -267,7 +262,6 @@ async fn listing(
         .collect();
     let mut entries = Vec::new();
     let mut last = None;
-    let mut bytes = 0;
     for row in rows.into_iter().take(limit) {
         if row.storage_key != storage::file_key(row.id) {
             return Err(DENIED);
@@ -276,7 +270,6 @@ async fn listing(
         let entry = {
             let mut capabilities = operations.clone();
             if row.file.media_type != "text/plain"
-                || !(1..=2_000_000).contains(&size)
                 || !operations.contains(&"read")
                 || !operations.contains(&"info")
             {
@@ -286,15 +279,6 @@ async fn listing(
                 "is_collection":false,"media_type":row.file.media_type,"size":size,
                 "checksum":row.file.sha256,"revision":null,"etag":null,"capabilities":capabilities})
         };
-        // Leave room for the envelope, search wrappers and continuation cursor.
-        bytes += entry.to_string().len() + 40;
-        if bytes > 40_000 {
-            if entries.is_empty() {
-                return Err(INVALID);
-            }
-            more = true;
-            break;
-        }
         last = Some(row.id.to_string());
         entries.push(entry);
     }

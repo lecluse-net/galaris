@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::contracts::{Failure, MAX_OUTPUT_BYTES, MAX_OUTPUTS, MediaType, Snapshot, Status};
+use super::contracts::{Failure, MAX_OUTPUTS, MediaType, Snapshot, Status};
 
 mod requests;
 pub(crate) use requests::{ResultView, authorize_generation};
@@ -17,7 +17,6 @@ pub(crate) enum RunError {
     LostLease,
     InvalidCheckpoint,
     InvalidOutput,
-    TimedOut,
     IdempotencyConflict,
     Unauthorized,
     UnsupportedScope,
@@ -152,15 +151,42 @@ fn next(checkpoint: &Value) -> Result<Next<'_>, RunError> {
     })
 }
 
+pub(super) const LEASE_SECONDS: i32 = 25 * 60;
+
+/// Extend only the current claim and the delivery started by that same
+/// claim. Never revive an expired worker or an uncertain earlier delivery.
+pub(super) async fn renew(pool: &PgPool, lease: &Lease) -> Result<(), RunError> {
+    let owned: bool = sqlx::query_scalar(
+        "WITH active AS (
+           SELECT id,lease_expires_at FROM multimedia_generations
+           WHERE id=$1 AND lease_token=$2 AND NOT authorization_settled
+             AND lease_expires_at > clock_timestamp() FOR UPDATE
+         ), renewed AS (
+           UPDATE multimedia_generations g SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3)
+           FROM active a WHERE g.id=a.id
+           RETURNING g.id,g.lease_expires_at,a.lease_expires_at previous
+         ), deliveries AS (
+           UPDATE multimedia_output_receipts r SET delivery_lease_until=n.lease_expires_at
+           FROM renewed n WHERE r.generation_id=n.id AND r.delivery_started AND r.uri IS NULL
+             AND r.delivery_lease_until=n.previous
+         ) SELECT EXISTS (SELECT FROM renewed)",
+    ).bind(lease.id).bind(lease.token).bind(LEASE_SECONDS as f64).fetch_one(pool).await?;
+    if owned {
+        Ok(())
+    } else {
+        Err(RunError::LostLease)
+    }
+}
+
 #[cfg(test)]
 pub(crate) async fn claim(pool: &PgPool, id: Uuid) -> Result<Option<Lease>, RunError> {
     Ok(sqlx::query_as(
-        "UPDATE multimedia_generations SET lease_token=$2, lease_expires_at=now()+interval '25 minutes'
+        "UPDATE multimedia_generations SET lease_token=$2, lease_expires_at=now()+make_interval(secs=>$3)
          WHERE id=$1 AND status IN ('queued','running','waiting','cancelling','unknown','success','error','cancelled')
          AND (lease_expires_at IS NULL OR lease_expires_at <= now())
          AND NOT authorization_settled
          RETURNING id, lease_token AS token, agent_id, work_id, input, authority, dispatch, callback_token, checkpoint, status",
-    ).bind(id).bind(Uuid::new_v4()).fetch_optional(pool).await?)
+    ).bind(id).bind(Uuid::new_v4()).bind(LEASE_SECONDS as f64).fetch_optional(pool).await?)
 }
 
 #[derive(Clone, Copy)]
@@ -181,13 +207,14 @@ pub(super) async fn claim_next(
         " AND (g.lease_expires_at IS NULL OR g.lease_expires_at <= now())
            ORDER BY g.updated_at,g.id LIMIT 1 FOR UPDATE SKIP LOCKED
          )
-         UPDATE multimedia_generations g SET lease_token=$2,lease_expires_at=now()+interval '25 minutes'
+         UPDATE multimedia_generations g SET lease_token=$2,lease_expires_at=now()+make_interval(secs=>$3)
          FROM candidate c WHERE g.id=c.id
          RETURNING g.id,g.lease_token AS token,g.agent_id,g.work_id,g.input,g.authority,g.dispatch,
                    g.callback_token,g.checkpoint,g.status",
     ))
     .bind(matches!(scope, WorkerScope::ManagedPrincipal))
     .bind(Uuid::new_v4())
+    .bind(LEASE_SECONDS as f64)
     .fetch_optional(pool)
     .await?)
 }
@@ -577,7 +604,7 @@ pub(crate) async fn list_receipts<'e>(
 ) -> Result<Vec<ReceiptInfo>, sqlx::Error> {
     sqlx::query_as(
         "SELECT id,ordinal,media_type,delivery_started,delivery_attempts,delivery_lease_until,uri
-        FROM multimedia_output_receipts WHERE generation_id=$1 ORDER BY ordinal LIMIT 4",
+        FROM multimedia_output_receipts WHERE generation_id=$1 ORDER BY ordinal",
     )
     .bind(run)
     .fetch_all(database)
@@ -608,9 +635,9 @@ pub(super) async fn begin_delivery_in(
         "UPDATE multimedia_output_receipts SET delivery_started=true,delivery_attempts=delivery_attempts+1,
          delivery_lease_until=(SELECT lease_expires_at FROM multimedia_generations WHERE id=$1)
          WHERE generation_id=$1 AND ordinal=$2 AND NOT delivery_started AND uri IS NULL
-         AND octet_length(content) BETWEEN 1 AND $3
+         AND octet_length(content)>0
          RETURNING id,ordinal,media_type,content,delivery_attempts",
-    ).bind(lease.id).bind(ordinal).bind(MAX_OUTPUT_BYTES as i32).fetch_optional(&mut **tx).await?;
+    ).bind(lease.id).bind(ordinal).fetch_optional(&mut **tx).await?;
     if let Some(ref delivery) = delivery
         && !MediaType::from_name(&delivery.media_type)
             .is_some_and(|media| media.valid(&delivery.content))
@@ -720,7 +747,7 @@ pub(crate) async fn finish(pool: &PgPool, lease: &Lease) -> Result<bool, RunErro
     };
     let files: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('uri',uri,'media_type',media_type,'external_id',external_id)
-         FROM multimedia_output_receipts WHERE generation_id=$1 AND uri IS NOT NULL ORDER BY ordinal LIMIT 5",
+         FROM multimedia_output_receipts WHERE generation_id=$1 AND uri IS NOT NULL ORDER BY ordinal",
     ).bind(lease.id).fetch_all(&mut *tx).await?;
     if files.len() != count {
         return Ok(false);
@@ -761,9 +788,14 @@ mod tests {
             next(&json!({"provider_state":"success","output_count":3})).unwrap(),
             Next::Deliver(3)
         );
+        // The task ID is encoded as a query value, never a path component.
+        assert_eq!(
+            next(&json!({"external_id":".."})).unwrap(),
+            Next::Poll("..")
+        );
         for malformed in [
             json!({"multimedia_version":2}),
-            json!({"external_id":".."}),
+            json!({"external_id":""}),
             json!({"provider_state":"success"}),
             json!({"submission":"other"}),
         ] {
@@ -886,7 +918,7 @@ fn canonical_file_uri(uri: &str) -> Result<String, RepairError> {
         return Ok(format!("{scheme}://{document}/attachments/{attachment}"));
     }
     let result = format!("{scheme}://{path}");
-    if result.len() > 2048 {
+    if result.chars().count() > 2048 {
         return Err(RepairError::Conflict);
     }
     Ok(result)
@@ -957,12 +989,7 @@ pub(crate) async fn resolve_delivery(
     }
     if let Some(uri) = uri {
         let canonical = canonical_file_uri(uri)?;
-        tokio::time::timeout(
-            std::time::Duration::from_secs(120),
-            verify_attachment(tx, agent, receipt, &canonical, state),
-        )
-        .await
-        .map_err(|_| RepairError::Unavailable)??;
+        verify_attachment(tx, agent, receipt, &canonical, state).await?;
         sqlx::query("UPDATE multimedia_output_receipts SET uri=$2,content=NULL,delivery_lease_until=NULL WHERE id=$1")
             .bind(receipt).bind(canonical).execute(&mut **tx).await?;
     } else {
@@ -991,16 +1018,13 @@ async fn verify_attachment(
     uri: &str,
     state: &crate::core::http::AppState,
 ) -> Result<(), RepairError> {
-    use tokio::sync::Semaphore;
-    static READS: Semaphore = Semaphore::const_new(2);
-    let _slot = READS.try_acquire().map_err(|_| RepairError::Unavailable)?;
     let encryption = state.encryption.as_deref();
     let (size, digest): (i32, Vec<u8>) = sqlx::query_as(
         "SELECT octet_length(content), sha256(content) FROM multimedia_output_receipts
-        WHERE id=$1 AND octet_length(content) BETWEEN 1 AND $2",
+        WHERE id=$1 AND octet_length(content)>0",
     )
     .bind(receipt)
-    .bind(MAX_OUTPUT_BYTES as i32)
+
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(RepairError::Conflict)?;

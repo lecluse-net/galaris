@@ -1,7 +1,7 @@
 //! Resolve a Code checkout against the original Console account and the live
 //! Git directory identities. No repository path or command is supplied by Claude.
 
-use std::{fmt::Write as _, io::Read, path::Path, time::Instant};
+use std::{fmt::Write as _, io::Read, path::Path};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -43,7 +43,6 @@ pub(crate) struct BoundConsole {
     credentials: ConsoleCredentials,
     legacy_editor: Option<(u16, String)>,
     fingerprint: String,
-    connect_timeout: std::time::Duration,
     command_timeout: std::time::Duration,
 }
 
@@ -145,9 +144,10 @@ impl BoundConsole {
             })
             .transpose()?;
         let runtime_token = optional("code_runtime_token")?;
-        let connect_timeout = bounded_number(optional("connect_timeout_s")?, 10.0, 1.0, 120.0)?;
-        let command_timeout = bounded_number(optional("command_timeout_s")?, 300.0, 1.0, 86_400.0)?;
+        let connect_timeout = timeout_value(optional("connect_timeout_s")?, 10.0)?;
+        let command_timeout = timeout_value(optional("command_timeout_s")?, 300.0)?;
         let credentials = ConsoleCredentials {
+            connect_timeout: Some(std::time::Duration::from_secs_f64(connect_timeout)),
             host: required("host")?,
             port,
             username: required("username")?,
@@ -181,7 +181,6 @@ impl BoundConsole {
             credentials,
             legacy_editor: runtime_port.zip(runtime_token),
             fingerprint,
-            connect_timeout: std::time::Duration::from_secs_f64(connect_timeout),
             command_timeout: std::time::Duration::from_secs_f64(command_timeout),
         })
     }
@@ -223,7 +222,7 @@ impl BoundConsole {
         sftp::with_session(self.credentials, move |session, deadline| {
             let sftp = session.sftp().map_err(|e| sftp::transport_error(&e))?;
             checkout.verify(session, &sftp, deadline)?;
-            let note = sftp::read_exact_text(session, &sftp, &locator, 32_000, deadline)?;
+            let note = sftp::read_exact_text(session, &sftp, &locator, usize::MAX, deadline)?;
             checkout.verify(session, &sftp, deadline)?;
             Ok(note)
         })
@@ -252,7 +251,12 @@ impl CheckoutObservation {
         relative_to_home(&self.root, &self.home)
     }
 
-    fn verify(&self, session: &Session, sftp: &Sftp, deadline: Instant) -> Result<(), ReadError> {
+    fn verify(
+        &self,
+        session: &Session,
+        sftp: &Sftp,
+        deadline: sftp::Deadline,
+    ) -> Result<(), ReadError> {
         if sftp::home(session, sftp, deadline)?.as_os_str() != self.home.as_str() {
             return Err(ReadError::Changed);
         }
@@ -284,6 +288,21 @@ fn relative_to_home<'a>(path: &'a str, home: &str) -> Option<&'a str> {
     sftp::valid_relative(tail).then_some(tail)
 }
 
+fn timeout_value(value: Option<String>, default: f64) -> Result<f64, ConsoleError> {
+    let seconds = match value {
+        None => default,
+        Some(value) => value
+            .trim()
+            .parse()
+            .map_err(|_| ConsoleError::Configuration)?,
+    };
+    std::time::Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|duration| !duration.is_zero())
+        .map(|_| seconds)
+        .ok_or(ConsoleError::Configuration)
+}
+
 fn bounded_number(
     value: Option<String>,
     default: f64,
@@ -307,7 +326,11 @@ fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn fixed_probe(session: &Session, deadline: Instant, command: &str) -> Result<String, ReadError> {
+fn fixed_probe(
+    session: &Session,
+    deadline: sftp::Deadline,
+    command: &str,
+) -> Result<String, ReadError> {
     sftp::set_timeout(session, deadline)?;
     let mut channel = session
         .channel_session()
@@ -320,10 +343,9 @@ fn fixed_probe(session: &Session, deadline: Instant, command: &str) -> Result<St
     channel
         .exec(command)
         .map_err(|e| sftp::transport_error(&e))?;
-    const LIMIT: usize = 16_384;
     let mut bytes = Vec::new();
     let mut buffer = [0; 4096];
-    while bytes.len() <= LIMIT {
+    loop {
         sftp::set_timeout(session, deadline)?;
         let n = channel
             .read(&mut buffer)
@@ -332,9 +354,6 @@ fn fixed_probe(session: &Session, deadline: Instant, command: &str) -> Result<St
             break;
         }
         bytes.extend_from_slice(&buffer[..n]);
-    }
-    if bytes.len() > LIMIT {
-        return Err(ReadError::TooLarge);
     }
     sftp::set_timeout(session, deadline)?;
     channel

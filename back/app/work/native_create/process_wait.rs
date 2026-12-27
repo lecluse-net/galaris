@@ -1,5 +1,5 @@
 //! A Process wait is a coordination child, never an executable agent turn.
-use super::{LaunchError, WORKER, inherited, supported_language};
+use super::{LaunchError, inherited, supported_language};
 use crate::core::websocket::notify;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -7,7 +7,6 @@ use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
 struct Parent {
-    native_plan: bool,
     execution_scope: Option<Value>,
     project_task_id: Option<i32>,
 }
@@ -18,7 +17,7 @@ pub(crate) async fn dispatch_process_wait(
     agent: i32,
     run: Uuid,
     label: &str,
-    timeout: i64,
+    timeout: Option<i64>,
 ) -> Result<Uuid, LaunchError> {
     let (owner, language, fallback) = sqlx::query_as::<_, (i32, Option<String>, Option<String>)>(
         "SELECT a.user_id,w.data->>'language',(SELECT value FROM public.params WHERE name='DEFAULT_LANGUAGE')
@@ -34,14 +33,9 @@ pub(crate) async fn dispatch_process_wait(
     let origin = sqlx::query_as::<_, Parent>(include_str!("process_wait.sql"))
         .bind(parent)
         .bind(owner)
-        .bind(WORKER)
-        .bind(super::super::native_plan::RECEIPT_VERSION)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(LaunchError::NotFound)?;
-    if origin.native_plan {
-        return Err(LaunchError::Conflict);
-    }
     let language = supported_language(language.as_deref())
         .or_else(|| supported_language(fallback.as_deref()))
         .unwrap_or("en");
@@ -76,7 +70,7 @@ pub(crate) async fn dispatch_process_wait(
             reasoning_effort_override,topic_id,contact_memory_item_id,coalesce(requester_user_id,created_by),
             jsonb_set($5::jsonb,'{awaiting_reply}',($5::jsonb->'awaiting_reply') ||
                 jsonb_build_object('asked_at',statement_timestamp(),
-                    'deadline',statement_timestamp()+greatest(60,$6::bigint)*interval '1 second'))
+                    'deadline',statement_timestamp()+$6::bigint*interval '1 second'))
             || jsonb_strip_nulls(jsonb_build_object('calendar_trigger_id',data->>'calendar_trigger_id'))
          FROM public.work WHERE id=$1",
     )

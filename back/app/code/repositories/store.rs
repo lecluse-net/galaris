@@ -1,10 +1,7 @@
 //! A checkout is identified by its exact Console, root and generation.
 //! Never restore revoked grants by re-registering an existing checkout.
 use super::*;
-use crate::{
-    app::console::{ConsoleFiles, RepositoryTarget, SelectedConsole},
-    core::params::crypto::Encryption,
-};
+use crate::app::console::{ConsoleFiles, RepositoryTarget, SelectedConsole};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
@@ -16,6 +13,15 @@ pub(super) struct Registration {
 }
 
 impl Registration {
+    pub(super) fn for_console(agent: i32, user: i32, selected: &SelectedConsole) -> Self {
+        Self {
+            agent,
+            user,
+            connection: selected.id,
+            owner: selected.owner,
+        }
+    }
+
     /// Keep a single consistent snapshot for the preview and discovery.
     /// No transaction or database lock is kept during SFTP.
     pub(super) async fn prepare(
@@ -48,19 +54,17 @@ impl Registration {
         } else {
             None
         };
-        let registration = Self {
-            agent,
-            user,
-            connection: selected.id,
-            owner: selected.owner,
-        };
+        let registration = Self::for_console(agent, user, &selected);
         registration.check_access(&mut tx).await?;
         let console = selected.bind(encryption).map_err(|_| offline())?;
         tx.commit().await?;
         Ok((registration, console, files))
     }
 
-    async fn check_access(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), ApiError> {
+    pub(super) async fn check_access(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), ApiError> {
         if self.owner != self.user
             && !sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT FROM public.code_workspaces w
@@ -204,16 +208,11 @@ pub(super) async fn recent(
     user: i32,
     room: Uuid,
 ) -> Result<Vec<Workspace>, sqlx::Error> {
-    // Bound room history before applying access. Revocation must not bring
-    // older links back into the list.
     let found: Vec<WorkspaceRow> = sqlx::query_as(
-        "WITH recent AS (
-             SELECT workspace_id,requested_at FROM public.code_conversation_links
-             WHERE room_id=$1 ORDER BY requested_at DESC,workspace_id LIMIT 50
-         )
-         SELECT w.id,w.home,w.root,g.mode FROM recent l
+        "SELECT w.id,w.home,w.root,g.mode FROM public.code_conversation_links l
          JOIN public.code_workspaces w ON w.id=l.workspace_id
          JOIN public.code_grants g ON g.workspace_id=w.id AND g.user_id=$2
+         WHERE l.room_id=$1
          ORDER BY l.requested_at DESC,w.id",
     )
     .bind(room)

@@ -148,17 +148,11 @@ async fn payload<T: DeserializeOwned>(
     actor: &Actor,
     headers: &HeaderMap,
     request: Request,
-    includes_source: bool,
 ) -> Result<T, ApiError> {
     authorize::require_any(&state.pool, actor, headers, data::EDIT).await?;
-    let quota = if includes_source {
-        data::request_limit(&state.pool).await?
-    } else {
-        512 * 1024
-    };
-    let raw = to_bytes(request.into_body(), quota)
+    let raw = to_bytes(request.into_body(), usize::MAX)
         .await
-        .map_err(|_| data::invalid("Dataset request exceeds its byte limit"))?;
+        .map_err(|_| data::invalid("Unable to read Dataset request"))?;
     serde_json::from_slice(&raw).map_err(|_| data::invalid("Invalid Dataset request"))
 }
 
@@ -168,7 +162,7 @@ async fn create(
     headers: HeaderMap,
     request: Request,
 ) -> Result<Json<Dataset>, ApiError> {
-    let input: Create = payload(&state, &actor, &headers, request, true).await?;
+    let input: Create = payload(&state, &actor, &headers, request).await?;
     Ok(Json(
         data::create(
             &state,
@@ -245,7 +239,7 @@ async fn set_grant(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let update = payload(&state, &actor, &headers, request, false).await?;
+    let update = payload(&state, &actor, &headers, request).await?;
     sharing_changes::apply(&state, &actor, &headers, id, Change::Grant(update)).await?;
     Ok(Json(sharing_changes::grants(&state, &actor, &headers, id).await?))
 }
@@ -257,7 +251,7 @@ async fn replace_sharing(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<crate::app::share::State>, ApiError> {
-    let update = payload(&state, &actor, &headers, request, false).await?;
+    let update = payload(&state, &actor, &headers, request).await?;
     sharing_changes::apply(&state, &actor, &headers, id, Change::Replace(update)).await?;
     Ok(Json(data::sharing_reads::sharing(&state, &actor, &headers, id).await?))
 }
@@ -269,7 +263,7 @@ async fn transfer(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Dataset>, ApiError> {
-    let update = payload(&state, &actor, &headers, request, false).await?;
+    let update = payload(&state, &actor, &headers, request).await?;
     sharing_changes::apply(&state, &actor, &headers, id, Change::Transfer(update)).await?;
     Ok(Json(data::read(&state, &actor, &headers, id).await?))
 }
@@ -292,7 +286,7 @@ async fn save(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Dataset>, ApiError> {
-    let input: Save = payload(&state, &actor, &headers, request, true).await?;
+    let input: Save = payload(&state, &actor, &headers, request).await?;
     let edit = ContentEdit {
         source: input.content,
         expected_revision: input.expected_revision,
@@ -314,7 +308,7 @@ async fn patch(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Dataset>, ApiError> {
-    let input: Update = payload(&state, &actor, &headers, request, false).await?;
+    let input: Update = payload(&state, &actor, &headers, request).await?;
     let metadata = Metadata {
         // Python metadata() applies str() to a supplied title, including null.
         title: input.title.map(|title| title.unwrap_or_else(|| "None".into())),
@@ -381,7 +375,7 @@ async fn restore(
     request: Request,
 ) -> Result<Json<Dataset>, ApiError> {
     let Path((id, number)) = path.map_err(|_| data::invalid("Invalid Dataset revision"))?;
-    let input: ExpectedRevision = payload(&state, &actor, &headers, request, false).await?;
+    let input: ExpectedRevision = payload(&state, &actor, &headers, request).await?;
     Ok(Json(
         data::restore(
             &state,

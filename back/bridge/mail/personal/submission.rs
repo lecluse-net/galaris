@@ -36,21 +36,23 @@ fn compose(mut input: Value, account: &Account) -> Result<(Message, Option<Strin
     let files: Vec<File> =
         serde_json::from_value(fields.remove("attachments").unwrap_or_else(|| json!([])))
             .map_err(|_| invalid())?;
-    if files.len() > 20 || fields.contains_key("attachment_uris") {
+    if let Some(uris) = fields.remove("attachment_uris")
+        && !uris.is_null()
+        && !uris.as_array().is_some_and(Vec::is_empty)
+    {
+        // This endpoint has no authority to open server-side resources.
         return Err(invalid());
     }
     let mut mail = Message::parse(input, account.sender.as_deref().ok_or_else(invalid)?)
         .ok_or_else(invalid)?;
     if !files.is_empty() {
-        let limit = attachment_limit(&account.limits, "max_attachment_mb", 10, 25)
+        let limit = attachment_limit(&account.limits, "max_attachment_mb", 10)
             .map_err(|_| invalid())?;
-        let mut remaining = attachment_limit(&account.limits, "max_total_attachment_mb", 20, 50)
+        let mut remaining = attachment_limit(&account.limits, "max_total_attachment_mb", 20)
             .map_err(|_| invalid())?;
         for file in files {
-            let name = crate::core::storage::display_name(&file.filename).ok_or_else(invalid)?;
-            if name.len() > 180 || name.contains(['/', '\\']) || name == "." || name == ".." {
-                return Err(invalid());
-            }
+            let name =
+                crate::core::storage::display_component(&file.filename).ok_or_else(invalid)?;
             let content = STANDARD
                 .decode(&file.content_base64)
                 .map_err(|_| invalid())?;
@@ -58,7 +60,11 @@ fn compose(mut input: Value, account: &Account) -> Result<(Message, Option<Strin
                 return Err(invalid());
             }
             remaining = remaining.checked_sub(content.len()).ok_or_else(invalid)?;
-            mail.attachments.push(Attachment { name, content });
+            mail.attachments.push(Attachment {
+                name,
+                content,
+                media_type: "application/octet-stream".into(),
+            });
         }
     }
     Ok((mail, source))
@@ -113,7 +119,7 @@ pub(super) async fn send(
     if let Some(reference) = source {
         tx.commit().await?;
         let original = account.parts(&reference, "").await?;
-        mail.thread(&original).ok_or_else(invalid)?;
+        mail.thread(&original);
         let (fresh, current, current_owner) = Access::writer(&state, &actor, &headers, id).await?;
         if current != account || current_owner != owner {
             return Err(unavailable());
@@ -124,10 +130,7 @@ pub(super) async fn send(
         return Err(invalid());
     }
     let delivery = reservation.delivery;
-    let message_id = format!(
-        "<galaris-{delivery}@{}>",
-        mail.sender.split_once('@').ok_or_else(invalid)?.1
-    );
+    let message_id = mail.message_id(delivery);
     if let Some(when) = when {
         return scheduled::schedule(&state, tx, &actor, owner, &account, reservation, mail, message_id, when).await;
     }
@@ -154,6 +157,10 @@ async fn deliver(
         Submission::Rejected(code) => {
             result["status"] = json!("error");
             result["smtp_response_code"] = json!(code);
+        }
+        Submission::UnsupportedUtf8 => {
+            result["status"] = json!("error");
+            result["detail"] = json!("The SMTP server does not advertise SMTPUTF8");
         }
         Submission::Uncertain => return Ok(Json(result)),
     }

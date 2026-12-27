@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::polling::Error;
-use crate::app::messenger::external_ingress::push::{MAX_RECEIVED_FILES, ReceivedFile};
+use crate::app::messenger::external_ingress::push::ReceivedFile;
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct BotIdentity {
@@ -192,7 +192,7 @@ impl Policy {
             chats: id_set(chats)?,
             require_group_mention,
             max_age_seconds,
-            max_file_bytes: max_file_bytes.min(20_000_000),
+            max_file_bytes,
         })
     }
 
@@ -206,22 +206,17 @@ impl Policy {
                 || self.users.contains(&sender.id)
                 || self.chats.contains(&message.chat.id);
         }
-        if !matches!(message.chat.kind.as_str(), "group" | "supergroup")
-            || (restricted && !self.chats.contains(&message.chat.id))
-            || (!self.users.is_empty() && !self.users.contains(&sender.id))
-        {
-            return false;
-        }
-        !self.require_group_mention
-            || message
-                .reply_to_message
-                .as_ref()
-                .and_then(|reply| reply.sender.as_ref())
-                .is_some_and(|author| author.id == bot.id)
-            || bot
-                .username
-                .as_deref()
-                .is_some_and(|username| mentions(message.text(), username).next().is_some())
+        matches!(message.chat.kind.as_str(), "group" | "supergroup")
+            && self.allowed_group(message.chat.id, sender.id, directed_at(message, bot))
+    }
+
+    pub(super) fn allowed_group(&self, chat: i64, sender: i64, directed: bool) -> bool {
+        let restricted = !self.users.is_empty() || !self.chats.is_empty();
+        chat != 0
+            && sender > 0
+            && (!restricted || self.chats.contains(&chat))
+            && (self.users.is_empty() || self.users.contains(&sender))
+            && (!self.require_group_mention || directed)
     }
 
     pub(super) fn allowed_target(&self, room: i64) -> bool {
@@ -229,6 +224,18 @@ impl Policy {
             || self.users.contains(&room)
             || self.chats.contains(&room)
     }
+}
+
+fn directed_at(message: &Message, bot: &BotIdentity) -> bool {
+    message
+        .reply_to_message
+        .as_ref()
+        .and_then(|reply| reply.sender.as_ref())
+        .is_some_and(|author| author.id == bot.id)
+        || bot
+            .username
+            .as_deref()
+            .is_some_and(|username| mentions(message.text(), username).next().is_some())
 }
 
 fn id_set(raw: &str) -> Result<BTreeSet<i64>, Error> {
@@ -276,6 +283,8 @@ pub(crate) struct Incoming {
     pub(crate) room_id: String,
     pub(crate) room_label: String,
     pub(crate) direct: bool,
+    pub(crate) directed: bool,
+    pub(crate) omitted_attachment: bool,
     pub(crate) sender_id: String,
     pub(crate) sender_name: String,
     pub(crate) sender_profile: Value,
@@ -308,7 +317,7 @@ fn attachment(
         .mime_type
         .as_deref()
         .filter(|value| {
-            value.contains('/') && value.len() <= 255 && !value.chars().any(char::is_control)
+            value.contains('/') && !value.chars().any(char::is_control)
         })
         .unwrap_or(fallback_mime);
     let kind = kind.unwrap_or_else(|| match mime.split('/').next() {
@@ -324,7 +333,7 @@ fn attachment(
     };
     Some(ReceivedFile {
         id: file.file_id.clone(),
-        name: name.chars().take(512).collect(),
+        name,
         mime: mime.to_owned(),
         size: file.file_size.map(i64::try_from).transpose().ok()?,
         url: None,
@@ -415,12 +424,7 @@ pub(super) fn observe(
         .flat_map(files)
         .filter(|file| file.size.is_none_or(|size| size as u64 <= policy.max_file_bytes))
         .collect();
-    // Filtering the last unsupported or oversized attachment must not turn
-    // its caption into a plain text request.
-    if files.len() > MAX_RECEIVED_FILES
-        || (files.is_empty()
-            && (text.trim().is_empty() || primary.text.as_deref().is_none_or(str::is_empty)))
-    {
+    if files.is_empty() && text.trim().is_empty() {
         return None;
     }
     let room_id = primary.chat.id.to_string();
@@ -434,6 +438,8 @@ pub(super) fn observe(
         room_label: primary.chat.label(),
         room_id,
         direct: primary.chat.kind == "private",
+        directed: directed_at(primary, bot),
+        omitted_attachment: files.is_empty() && primary.text.as_deref().is_none_or(str::is_empty),
         sender_id: sender.id.to_string(),
         sender_name: sender.name(),
         sender_profile: sender.profile(),

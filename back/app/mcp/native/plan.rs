@@ -84,27 +84,3 @@ impl Access {
         Ok(())
     }
 }
-
-/// Only one Data inventory is part of the grant on a discovery leaf. A
-/// reply, a tool call ID, and content originating in a document do not
-/// authorize a second creation or change the owning Work.
-pub(super) async fn inventory_creation(
-    tx: &mut Tx<'_>,
-    root: Uuid,
-    leaf: Uuid,
-    call: &EffectCall,
-) -> Result<bool, InferenceError> {
-    use crate::app::dispatch::plan::collection::Inventory;
-    let args = &call.arguments;
-    if args.get("path").and_then(Value::as_str) != Some("data://")
-        || args.get("encoding").is_some_and(|v| v != "utf-8")
-        || args
-            .get("content")
-            .and_then(Value::as_str)
-            .and_then(|text| Inventory::parse(text, root))
-            .is_none()
-    {
-        return Ok(false);
-    }
-    crate::app::work::inference::tool_effects::can_create_inventory(tx, root, leaf).await
-}

@@ -68,6 +68,7 @@ enum Single {
     Summary,
     Delegate,
     MailChange,
+    ProcessWait,
     Input,
     ConversationStart,
 }
@@ -80,7 +81,7 @@ fn single_turn(context: &Context, call: &EffectCall, binding: &Binding) -> Optio
     if native::console::command(name) {
         return Some(Single::Console);
     }
-    if native::service_skill::direct(binding) {
+    if native::service_skill::direct(binding, call) {
         return Some(Single::ServiceSkill);
     }
     #[cfg(target_os = "linux")]
@@ -99,9 +100,15 @@ fn single_turn(context: &Context, call: &EffectCall, binding: &Binding) -> Optio
         "messenger_room_send_file" | "messenger_send_file_to_user" => Some(Single::File),
         _ if native::probe::required(call, binding) => Some(Single::Probe),
         _ if native::is_mail_read(name) => Some(Single::Mail),
-        "mail_reply" | "mail_forward" | "mail_send" | "mail_set_flags" | "mail_move"
+        "mail_process" | "mail_reply" | "mail_forward" | "mail_send" | "mail_set_flags" | "mail_move"
         | "mail_trash" => Some(Single::MailChange),
         "process_prepare" | "process_respond" => Some(Single::Process),
+        "process_start"
+            if call.arguments.get("wait_for_completion") == Some(&Value::Bool(true))
+                && matches!(context, Context::Work { .. }) =>
+        {
+            Some(Single::ProcessWait)
+        }
         "process_start_conversation" if matches!(context, Context::Conversation { .. }) => {
             Some(Single::ConversationStart)
         }
@@ -515,17 +522,6 @@ impl Turn {
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             return Box::pin(screenshot::prepare(tx,self,chain,call,binding,encryption.ok_or(InferenceError::Forbidden)?)).await;
         }
-        if single == Some(Single::ConversationStart)
-            && (!chain.reads.iter().any(|read| {
-                read.call.tool_name == "process_prepare" && read.content["status"] == "ready"
-            }) || chain.reads.iter().any(|read| {
-                !read.rejected_batch()
-                    && read.call.policy != EffectPolicy::Read
-                    && read.call.tool_name != "process_prepare"
-            }))
-        {
-            return Err(InferenceError::Forbidden);
-        }
         let mut waiting = false;
         for (call, binding) in &batch.queued {
             if native::conversation_approval::required(&self.context, binding) {
@@ -614,15 +610,6 @@ impl Turn {
             return Box::pin(summary::prepare(tx,store,inference,self,chain,call,binding,key)).await;
         }
         if single == Some(Single::Delegate) {
-            if chain.reads.iter().filter(|r| !r.rejected_batch()).any(|receipt| {
-                receipt.rejected || receipt.approval.is_some()
-                    || receipt.call.policy != EffectPolicy::Read
-                    || !matches!(receipt.call.tool_name.as_str(), "agent_list"|"agent_get"|"team_list"|"team_members")
-            }) {
-                return Err(InferenceError::InvalidRequest(
-                    "Delegate in a separate turn after directory reads only.",
-                ));
-            }
             let key = encryption.ok_or(InferenceError::Forbidden)?;
             self.verify(tx, Some(key)).await?;
             let (call, binding) = batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
@@ -695,7 +682,14 @@ impl Turn {
                 }
                 (Context::Conversation { .. }, "chat_choice_resolve") => Outcome::Completed(Box::pin(native::resolve_choice(tx,&self.context,&binding,&call,key,true)).await?),
                 (Context::Conversation { .. }, "chat_repository_show") => {
-                    Box::pin(native::display_repository(tx,&self.context,&binding,&call)).await?
+                    Box::pin(native::display_repository(
+                        tx,
+                        &self.context,
+                        &binding,
+                        &call,
+                        key,
+                    ))
+                    .await?
                 }
                 (Context::Conversation { .. }, "work_run") => {
                     native::invoke_submission(tx, &self.context, &binding, &call, key, &chain.reads)
@@ -1262,7 +1256,23 @@ pub(super) async fn resume(
                 ).await?;
             }
             approval_checkpoint::locked(&mut tx, claim).await?;
-            Resume::Continue(NextCall::Tools(predecessor, Box::new(chain)))
+            let wait = if claim.request.get("run_file").is_some()
+                && let Context::Work { claim: work, .. } = &turn.context
+                && let Some(receipt) = chain.reads.last()
+            {
+                checkpoint::process_wait(&mut tx, work, receipt).await?
+            } else {
+                None
+            };
+            if let Some(child) = wait {
+                store
+                    .park_process_in(&mut tx, &claim.lease, child)
+                    .await
+                    .map_err(|_| InferenceError::Storage)?;
+                Resume::Waiting
+            } else {
+                Resume::Continue(NextCall::Tools(predecessor, Box::new(chain)))
+            }
         }
         Progress::Waiting(request) => {
             store

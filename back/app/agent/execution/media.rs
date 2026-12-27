@@ -71,10 +71,62 @@ impl Analysis {
         {
             return Err(InferenceError::Forbidden);
         }
-        let call = specialist::reserve_analysis(tx, owner, agent, specialty, model, proof, work)
+        let call = specialist::reserve_analysis(
+            tx,
+            owner,
+            agent,
+            specialty,
+            model,
+            specialist::AnalysisSource::File(proof, work),
+        )
             .await
-            .map_err(|_| InferenceError::Forbidden)?;
+            .map_err(|error| match error {
+                SpecialistError::Admission(error)
+                | SpecialistError::Journal(StoreError::Admission(error)) => error.inference_error(),
+                SpecialistError::Journal(StoreError::Database(_)) => InferenceError::Storage,
+                SpecialistError::Journal(_) => InferenceError::Forbidden,
+            })?;
         Ok(Self { call, agent, specialty, work })
+    }
+
+    /// Dream holds the exact manual receipt and the current resource grant
+    /// through admission. Its private source is never placed in the journal.
+    pub(crate) async fn admit_dream(
+        tx: &mut Tx<'_>,
+        owner: i32,
+        agent: i32,
+        model: &Model,
+        receipt: Uuid,
+    ) -> Result<Self, InferenceError> {
+        let specialty = model.specialty();
+        if !matches!(
+            specialty,
+            Specialty::Transcription
+                | Specialty::ImageRead
+                | Specialty::DreamSummary
+                | Specialty::DreamDocument
+        ) {
+            return Err(InferenceError::Forbidden);
+        }
+        let call = specialist::reserve_analysis(
+            tx,
+            owner,
+            agent,
+            specialty,
+            model,
+            specialist::AnalysisSource::Dream(receipt),
+        )
+        .await
+        .map_err(|error| match error {
+            SpecialistError::Admission(error) => error.inference_error(),
+            SpecialistError::Journal(_) => InferenceError::Storage,
+        })?;
+        Ok(Self {
+            call,
+            agent,
+            specialty,
+            work: None,
+        })
     }
 
     pub(crate) async fn dispatch<T, F>(

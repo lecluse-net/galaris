@@ -32,13 +32,20 @@ pub(crate) fn connected_path(value: Option<&Value>) -> bool {
 pub(crate) fn change_schema(op: Op) -> Value {
     let mut schema = crate::app::document::file_change::schema(op);
     let source = if op == Op::Copy { "source" } else { "uri" };
-    schema["properties"][source] = json!({"type":"string","maxLength":4224});
+    schema["properties"][source] = json!({"type":"string"});
     schema["properties"]["expected_etag"] = json!({"type":["string","null"],"minLength":1,
-        "description":"Pass the exact etag from file_info or file_read for versioned files."});
+        "description":"Use the exact etag from file_info or file_read. Required for in-place writes and edits."});
+    if op == Op::Rename || op == Op::Copy {
+        schema["properties"]["name"] = json!({"type":"string","minLength":1});
+    }
+    for key in ["expected_revision", "expected_lock_version"] {
+        if let Some(value) = schema["properties"].get_mut(key) {
+            value["type"] = json!(["integer", "null"]);
+        }
+    }
     if op == Op::Copy {
+        schema["properties"]["destination"] = json!({"type":"string"});
         schema["properties"]["overwrite"] = json!({"type":"boolean","default":false});
-        schema["properties"]["destination"] = json!({"type":"string","maxLength":4224});
-        schema["properties"]["name"] = json!({"type":"string","maxLength":500});
     }
     schema["required"]
         .as_array_mut()
@@ -56,9 +63,7 @@ fn decoded(path: &str) -> Result<String, InferenceError> {
         return Ok(String::new());
     }
     let decoded = uri::relative_path(path).ok_or(INVALID)?;
-    if decoded == "."
-        || uri::encode(&decoded, b"/!$&'()*+,;=@:") != path.strip_suffix('/').unwrap_or(path)
-    {
+    if decoded == "." || path.contains('\\') {
         return Err(INVALID);
     }
     Ok(decoded)
@@ -67,7 +72,7 @@ fn decoded(path: &str) -> Result<String, InferenceError> {
 fn child(folder: &str, name: &str) -> Result<String, InferenceError> {
     let (_, path) = parts(folder)?;
     decoded(path)?;
-    if !folder.ends_with('/') || crate::core::storage::display_name(name).as_deref() != Some(name) {
+    if !folder.ends_with('/') || uri::rename_name(name).as_deref() != Some(name) {
         return Err(INVALID);
     }
     Ok(format!("{folder}{}", uri::encode(name, b"!$&'()*+,;=@:")))
@@ -121,22 +126,11 @@ impl Change {
         })?;
         let (scheme, path) = parts(source)?;
         let logical = decoded(path)?;
-        if op.is_some() {
-            if logical.is_empty()
-                || (op != Some(Op::Copy) && field("expected_etag")?.is_empty())
-                || args.get("expected_revision").is_some()
-                || args.get("expected_lock_version").is_some()
-            {
-                return Err(INVALID);
-            }
+        if op.is_some() && logical.is_empty() {
+            return Err(INVALID);
         }
         let target = match op {
-            None => {
-                if args.get("document_format").is_some() {
-                    return Err(INVALID);
-                }
-                child(source, field("name")?)?
-            }
+            None => child(source, field("name")?)?,
             Some(Op::Copy) => {
                 let name = args["name"]
                     .as_str()
@@ -195,7 +189,16 @@ impl Change {
         .await
         .map_err(|_| STORAGE)?
         .ok_or(DENIED)?;
-        let change = Self {
+        // Bind the version the caller edited before requesting approval.
+        // Content-addressed uploads create a new blob and need no precondition.
+        if matches!(op, Some(Op::Write | Op::Edit)) {
+            client
+                .write_version(args["expected_etag"].as_str().filter(|v| !v.trim().is_empty()))
+                .map_err(|_| InferenceError::InvalidRequest(
+                    "Read the file and pass its expected_etag before replacing or editing it.",
+                ))?;
+        }
+        let mut change = Self {
             client,
             binding,
             destination,
@@ -207,8 +210,21 @@ impl Change {
             approved_copy: None,
         };
         if op == Some(Op::Copy) && !field("destination")?.ends_with('/') {
+            let (binding, client) = change.destination();
             let (_, path) = parts(&change.target)?;
-            if let Some(name) = args["name"].as_str()
+            if client.named_collection(path).is_some() {
+                let name = args["name"]
+                    .as_str()
+                    .unwrap_or_else(|| logical.rsplit('/').next().unwrap_or_default());
+                let target = child(&format!("{}/", change.target), name)?;
+                if !connected::writable(tx, agent, binding, &target, None)
+                    .await
+                    .map_err(|_| STORAGE)?
+                {
+                    return Err(DENIED);
+                }
+                change.target = target;
+            } else if let Some(name) = args["name"].as_str()
                 && Some(name) != decoded(path)?.rsplit('/').next()
             {
                 return Err(INVALID);
@@ -397,24 +413,25 @@ impl Change {
 impl Ready {
     pub(crate) async fn execute(&self, started: &mut bool) -> Result<Value, InferenceError> {
         let change = &self.change;
-        let path = decoded(parts(&change.target)?.1)?;
+        let (scheme, encoded) = parts(&change.target)?;
+        let path = decoded(encoded)?;
         let name = path.rsplit('/').next().ok_or(INVALID)?;
         let op = change.op.map_or("file_create", |op| op.tool().name);
         *started = true;
         let result = match &self.action {
             Action::Rename(entry, name) => {
-                change.client.mutate(entry, Some(name)).await.map(|_| None)
+                change.client.mutate(entry, Some(name)).await.map(|_| (None, None))
             }
             Action::Put(bytes) => {
                 change
                     .destination()
                     .1
-                    .put(&path, bytes.clone(), self.write_version.as_deref())
+                    .put(encoded, &path, bytes.clone(), self.write_version.as_deref())
                     .await
             }
         };
-        let etag = match result {
-            Ok(etag) => etag,
+        let (etag, created) = match result {
+            Ok(result) => result,
             Err(status) if status.is_client_error() => {
                 *started = false;
                 return Err(INVALID);
@@ -425,8 +442,11 @@ impl Ready {
                 ));
             }
         };
+        let target = created
+            .as_deref()
+            .map(|logical| format!("{scheme}://{}", uri::encode(logical, b"/!$&'()*+,;=@:")));
         Ok(
-            json!({"uri":change.target,"name":name,"operation":op.trim_start_matches("file_"),
+            json!({"uri":target.as_ref().unwrap_or(&change.target),"name":name,"operation":op.trim_start_matches("file_"),
             "source_uri":change.source,"moved":change.op==Some(Op::Rename),"etag":etag,
             "size":match &self.action {Action::Put(bytes)=>bytes.len() as u64,Action::Rename(entry,_)=>entry.size}}),
         )

@@ -289,7 +289,7 @@ impl Access {
 
 #[derive(Default)]
 struct Page<'a> {
-    offset: i64,
+    offset: usize,
     after: Option<Uuid>,
     limit: usize,
     query: &'a str,
@@ -310,7 +310,7 @@ impl<'a> Page<'a> {
             if data {
                 p.after = Some(uuid(raw)?);
             } else {
-                p.offset = raw.parse::<u32>().map_err(|_| invalid())?.into();
+                p.offset = native::page_index(raw)?;
             }
         }
         Ok(p)
@@ -319,8 +319,8 @@ impl<'a> Page<'a> {
         file_browser::Page {
             after: self.after,
             query: self.query,
-            offset: self.offset,
-            fetch: self.limit as i64 + 1,
+            offset: native::sql_count(self.offset),
+            fetch: native::sql_count(self.limit.saturating_add(1)),
         }
     }
 }
@@ -394,12 +394,11 @@ async fn resolve(
 }
 
 /// Only exact local identities can share a lookup. Missing keys belong to
-/// other providers and retain their own per-URI checks and timeout. A
-/// present key with no value is a denial, including a denied legacy alias.
+/// other providers and retain their own per-URI checks. A present key without
+/// a value is a denial, including a denied legacy alias.
 pub(crate) async fn internal_descriptors(
     state: &AppState,
     actor: &Actor,
-    headers: &HeaderMap,
     agent: i32,
     uris: &[&str],
 ) -> Result<std::collections::HashMap<String, Option<Value>>, ApiError> {
@@ -418,40 +417,35 @@ pub(crate) async fn internal_descriptors(
     if result.is_empty() {
         return Ok(result);
     }
-    let resolve = async {
-        let mut access = match Access::begin(
-            state, actor, agent, true, false, super::MetadataAccess::Attachment,
-        ).await {
-            Ok(access) => access,
-            Err(error) if matches!(error.status(), StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        for (scheme, ids) in kinds {
-            #[cfg(target_os = "linux")]
-            if scheme == "file" {
-                for (id, value) in crate::app::file_share::downloads::descriptors(&mut access.db, agent, &ids).await? {
-                    if super::attachable(&value) {
-                        result.insert(format!("file://{id}"), Some(value));
-                    }
+    let mut access = match Access::begin(
+        state, actor, agent, true, false, super::MetadataAccess::Attachment,
+    ).await {
+        Ok(access) => access,
+        Err(error) if matches!(error.status(), StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) => return Ok(result),
+        Err(error) => return Err(error),
+    };
+    for (scheme, ids) in kinds {
+        #[cfg(target_os = "linux")]
+        if scheme == "file" {
+            for (id, value) in crate::app::file_share::downloads::descriptors(&mut access.db, agent, &ids).await? {
+                if super::attachable(&value) {
+                    result.insert(format!("file://{id}"), Some(value));
                 }
-                continue;
             }
-            for batch in ids.chunks(500) {
-                for (requested, doc) in access.viewer.many(&mut access.db, batch, scheme == "data").await? {
-                    if (doc.format == "data" && access.data) || (doc.format != "data" && access.text) {
-                        let value = doc.describe(false, access.admin);
-                        if super::attachable(&value) {
-                            result.insert(format!("{scheme}://{requested}"), Some(value));
-                        }
+            continue;
+        }
+        for batch in ids.chunks(500) {
+            for (requested, doc) in access.viewer.many(&mut access.db, batch, scheme == "data").await? {
+                if (doc.format == "data" && access.data) || (doc.format != "data" && access.text) {
+                    let value = doc.describe(false, access.admin);
+                    if super::attachable(&value) {
+                        result.insert(format!("{scheme}://{requested}"), Some(value));
                     }
                 }
             }
         }
-        access.db.commit().await?;
-        Ok::<_, ApiError>(())
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(20), resolve)
-        .await.map_err(|_| super::unavailable(headers))??;
+    }
+    access.db.commit().await?;
     Ok(result)
 }
 
@@ -601,8 +595,8 @@ async fn list(
                 for a in doc
                     .manifest()
                     .filter(|a| a.name.to_lowercase().contains(&query))
-                    .skip(page.offset as usize)
-                    .take(page.limit + 1)
+                    .skip(page.offset)
+                    .take(page.limit.saturating_add(1))
                 {
                     items.push((doc.attachment(a), vec![], None));
                 }
@@ -617,7 +611,7 @@ async fn list(
                 .last()
                 .and_then(|v| v.2)
                 .map(|id| id.to_string())
-                .unwrap_or_else(|| (page.offset + page.limit as i64).to_string()),
+                .unwrap_or_else(|| page.offset.saturating_add(page.limit).to_string()),
         )
     } else {
         None
@@ -661,16 +655,6 @@ async fn list(
         result["ancestors"] = Value::Array(ancestors);
     }
     Ok(Json(result))
-}
-
-fn check_size(size: u64) -> Result<(), ApiError> {
-    if size > 512 * 1024 * 1024 {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Resource exceeds the size limit",
-        ));
-    }
-    Ok(())
 }
 
 /// The caller checks access to the parent resource and supplies its persisted
@@ -780,13 +764,11 @@ async fn authorized_content(
             .await;
         }
     } else {
-        check_size(doc.size_bytes.try_into().map_err(|_| invalid())?)?;
         if doc.provider_code != "native" {
             return Err(missing());
         }
         let item = doc.describe(false, access.admin);
         if let Some(text) = doc.content {
-            check_size(text.len() as u64)?;
             access.db.commit().await?;
             return native::bytes_response(&item, text.into(), preview, headers);
         }
@@ -806,7 +788,6 @@ async fn authorized_content(
             &mut access.db, doc.id, file, attachment.is_some(),
         ).await?.ok_or_else(missing)?;
         let size = size.try_into().map_err(|_| invalid())?;
-        check_size(size)?;
         let root = configured_file_root().ok_or_else(missing)?;
         let disk = DiskIdentity::select(&mut access.db, &root)
             .await
@@ -846,6 +827,21 @@ async fn authorized_content(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn document_pages_keep_the_lookahead_and_accept_large_numeric_cursors() {
+        let ordinary = Page::new(false, 20, Some("7"), "").unwrap().request();
+        assert_eq!((ordinary.offset, ordinary.fetch), (7, 21));
+        let last = i64::try_from(usize::MAX).unwrap_or(i64::MAX);
+        for limit in [i64::MAX as usize, usize::MAX] {
+            let page = Page::new(false, limit, Some("18446744073709551616"), "").unwrap();
+            assert_eq!(page.request().fetch, last);
+            assert_eq!(page.request().offset, last);
+        }
+        for invalid in ["-1", "18446744073709551616x"] {
+            assert!(Page::new(false, 1, Some(invalid), "").is_err());
+        }
+    }
+
     #[test]
     fn folders_and_attachment_references_have_distinct_owners() {
         let id = Uuid::from_u128(1);

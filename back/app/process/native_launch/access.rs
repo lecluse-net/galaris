@@ -75,6 +75,16 @@ pub(in crate::app::process) async fn check_requester(
     if plan.has_agent_tasks() && !work_allowed(tx, agent, user, role).await? {
         return Err(denied());
     }
+    for executor in plan.work_executors() {
+        if executor != agent && !work_allowed(tx, executor, user, role).await? {
+            return Err(denied());
+        }
+    }
+    for executor in plan.executors() {
+        if executor != agent && !manages_agent(tx, executor, user, false).await? {
+            return Err(denied());
+        }
+    }
     for recipient in plan.human_assignees() {
         if !crate::app::agent::dialogue::lock_human_dialogue(tx, agent, recipient).await? {
             return Err(denied());
@@ -127,8 +137,13 @@ pub(in crate::app::process) async fn still_allowed(
     if owner_required && snapshot["native_work_requester"] != user {
         return Ok(false);
     }
-    if super::conversation(snapshot) {
-        let visible = super::scheduled_admission::visible_definition(&mut tx, agent, id, false)
+    if snapshot["event_dispatch_runtime"] == "rust" {
+        let allowed = crate::app::process::signal_starts::still_allowed(&mut tx, run).await?;
+        tx.commit().await?;
+        return Ok(allowed);
+    }
+    if super::conversation(snapshot) || super::delegated(snapshot) {
+        let visible = super::scheduled_admission::visible_definition(&mut tx, agent, id, snapshot["scheduled_by_agent"] == true)
             .await?
             .is_some_and(|definition| {
                 definition.engine == "galaris" && snapshot["workflow_id"] == definition.workflow

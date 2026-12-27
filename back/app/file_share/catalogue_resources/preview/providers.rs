@@ -1,32 +1,15 @@
 use super::*;
 use crate::app::messenger;
 use sqlx::{Postgres, Transaction};
-use std::os::unix::fs::OpenOptionsExt;
 use tokio::io::AsyncWriteExt;
 
-// Unlinked from allocation, so a client cancellation, timeout or codec
-// failure does not accumulate files or leave a pathname to reopen.
 fn temporary() -> Result<std::fs::File, ApiError> {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_TMPFILE)
-        .open(std::env::temp_dir())
-        .map_err(|_| unavailable())
+    downloads::scratch_file().map_err(|_| unavailable())
 }
 
-async fn stream(mut response: reqwest::Response, limit: u64) -> Result<File, ApiError> {
-    if response.content_length().is_some_and(|size| size > limit) {
-        return Err(unavailable());
-    }
+async fn stream(mut response: reqwest::Response) -> Result<File, ApiError> {
     let mut output = File::from_std(temporary()?);
-    let mut size = 0;
     while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-        size += chunk.len() as u64;
-        if size > limit {
-            return Err(unavailable());
-        }
         output.write_all(&chunk).await.map_err(|_| unavailable())?;
     }
     output.flush().await.map_err(|_| unavailable())?;
@@ -40,14 +23,13 @@ pub(super) async fn source(
     mut db: Transaction<'static, Postgres>,
     l: &Location,
     download: bool,
-    limit: u64,
 ) -> Result<Source, ApiError> {
     let (scheme, path) = l.uri.split_once("://").ok_or_else(unavailable)?;
     if l.mail_stamp.is_some() {
-        return mail(request, db, l, download, limit).await;
+        return mail(request, db, l, download).await;
     }
     if l.journal {
-        return attachment(request, db, l, download, limit).await;
+        return attachment(request, db, l, download).await;
     }
     let decoded = file_share::console_browser::uri::relative_path(path).ok_or_else(unavailable)?;
     if decoded == "." || path.ends_with('/') {
@@ -72,12 +54,12 @@ pub(super) async fn source(
             .file_info(decoded.clone(), false, 0)
             .await
             .map_err(|_| unavailable())?;
-        if info.is_dir || info.size > limit {
+        if info.is_dir {
             return Err(unavailable());
         }
         let source = if download {
             let (source, size) = account
-                .download_to(decoded, temporary()?, 0, None, limit, true)
+                .download_to(decoded, temporary()?, 0, None, u64::MAX, true)
                 .await
                 .map_err(|_| unavailable())?;
             if size != info.size {
@@ -114,7 +96,7 @@ pub(super) async fn source(
             let info =
                 json!({"size":response.content_length(),"media_type":media,"is_collection":false});
             let source = if download {
-                Some(stream(response, limit).await?)
+                Some(stream(response).await?)
             } else {
                 None
             };
@@ -127,14 +109,16 @@ pub(super) async fn source(
     .map_err(|_| unavailable())?
     .pop()
     .ok_or_else(unavailable)?;
-    if entry.directory || entry.size > limit {
+    if entry.directory {
         return Err(unavailable());
     }
     let source = if download {
         Some(match transport {
-            Transport::Plugin(account) => stream(account.open(path).await.ok_or_else(unavailable)?, limit).await?,
+            Transport::Plugin(account) => {
+                stream(account.open(path).await.ok_or_else(unavailable)?).await?
+            }
             Transport::Nextcloud(account) => {
-                stream(account.open(path).await.ok_or_else(unavailable)?, limit).await?
+                stream(account.open(path).await.ok_or_else(unavailable)?).await?
             }
             Transport::Samba(account) => {
                 let mut file = File::from_std(temporary()?);
@@ -171,7 +155,6 @@ async fn attachment(
     mut db: Transaction<'static, Postgres>,
     l: &Location,
     download: bool,
-    limit: u64,
 ) -> Result<Source, ApiError> {
     let chat = l.uri.starts_with("chat://");
     if !chat {
@@ -213,7 +196,7 @@ async fn attachment(
         messenger::file_browser::metadata(&mut db, request.agent, l.connection_id, &l.uri)
             .await?
             .ok_or_else(unavailable)?;
-    if size.is_some_and(|n| n < 0 || n as u64 > limit) {
+    if size.is_some_and(|n| n < 0) {
         return Err(unavailable());
     }
     let source = if download && chat {
@@ -235,7 +218,7 @@ async fn attachment(
                     request.agent,
                     l.connection_id,
                     &l.uri,
-                    limit,
+                    u64::MAX,
                 )
                 .await?
                 .ok_or_else(unavailable)?,
@@ -256,7 +239,6 @@ async fn mail(
     mut db: Transaction<'static, Postgres>,
     l: &Location,
     download: bool,
-    limit: u64,
 ) -> Result<Source, ApiError> {
     let uri = l.uri.replacen("://mail/account/", "://account/", 1);
     let (probe, content) = crate::bridge::mail::indexed::prepare_with_content(
@@ -272,13 +254,10 @@ async fn mail(
     db.commit().await?;
     let part = uri.rsplit('/').next().ok_or_else(unavailable)?;
     let (name, metadata, body) = mail_descriptor(&content, part).ok_or_else(unavailable)?;
-    if metadata["size"].as_u64().is_some_and(|size| size > limit) {
-        return Err(unavailable());
-    }
     let payload = if download && body.is_none() {
         Some(
             probe
-                .attachment(part, limit as usize)
+                .attachment(part, usize::MAX)
                 .await
                 .ok_or_else(unavailable)?,
         )
@@ -289,9 +268,6 @@ async fn mail(
         if download { body } else { None }
     };
     let file = if let Some(bytes) = payload {
-        if bytes.len() as u64 > limit {
-            return Err(unavailable());
-        }
         Some(
             tokio::task::spawn_blocking(move || {
                 crate::core::storage::sealed_file(&bytes).map(File::from_std)

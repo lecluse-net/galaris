@@ -137,7 +137,7 @@ fn digest(files: &Files) -> String {
 }
 
 fn read_marker(directory: &File) -> Result<Option<Marker>, Error> {
-    match Package(directory.try_clone()?).read_limit("state.json", 16 * 1024) {
+    match Package(directory.try_clone()?).read("state.json") {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(|_| Error::Conflict("État de transfert historique invalide")),
@@ -168,15 +168,7 @@ impl Library {
             return Ok(Vec::new());
         };
         let mut operations = Vec::new();
-        for (index, result) in fs::read_dir(pinned(&releases, ""))
-            .map_err(Error::from)?
-            .enumerate()
-        {
-            if index > 2_000 {
-                return Err(Error::Conflict(
-                    "Trop de transferts de compétence en attente",
-                ));
-            }
+        for result in fs::read_dir(pinned(&releases, ""))? {
             let result = result?;
             let name = result
                 .file_name()
@@ -219,7 +211,6 @@ impl Library {
         &self,
         mut marker: Marker,
         mut files: Files,
-        max_bytes: u64,
     ) -> Result<Marker, Error> {
         marker.validate()?;
         if marker.code != marker.target_code {
@@ -237,14 +228,6 @@ impl Library {
         let content =
             std::str::from_utf8(bytes).map_err(|_| Error::Invalid("SKILL.md n’est pas UTF-8"))?;
         crate::app::skill::metadata::from_markdown(content, Some(&marker.target_code))?;
-        if files.values().fold(0_u64, |total, bytes| {
-            total.saturating_add(bytes.len() as u64)
-        }) > max_bytes.min(MAX_EXPANDED)
-        {
-            return Err(Error::Invalid(
-                "La compétence dépasse les limites de stockage",
-            ));
-        }
         marker.digest = digest(&files);
         let root = directory_at(&self.installed)?;
         let source = parent(&root, marker.original_owner(), false)?;

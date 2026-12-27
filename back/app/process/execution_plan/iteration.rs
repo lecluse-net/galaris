@@ -244,7 +244,11 @@ pub(super) fn expand(graph: &mut Graph) -> Option<BTreeMap<String, Iteration>> {
             node.kind = NodeKind::BodyEnd;
         } else if !matches!(
             node.kind,
-            NodeKind::Task | NodeKind::HumanTask | NodeKind::Code | NodeKind::Python
+            NodeKind::Task
+                | NodeKind::HumanTask
+                | NodeKind::Code
+                | NodeKind::Python
+                | NodeKind::Rest
         ) {
             return None;
         }

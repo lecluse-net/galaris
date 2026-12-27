@@ -3,7 +3,7 @@
 #[cfg(target_os = "linux")]
 pub(super) mod playback;
 use super::{
-    access,
+    access, archive_read,
     connected::{self as accounts, Transport},
     console_browser::{MetadataAccess, content as wire, uri},
     media_console::MediaBinding,
@@ -94,7 +94,7 @@ struct Account<'a> {
 
 fn locator(reference: &str) -> Result<(&str, &str)> {
     let (scheme, path) = reference.split_once("://").ok_or_else(invalid)?;
-    if reference.len() > 4096 || path.contains('\\') || uri::relative_path(path).is_none() {
+    if path.contains('\\') || uri::relative_path(path).is_none() {
         return Err(invalid());
     }
     Ok((scheme, path))
@@ -241,7 +241,7 @@ pub(super) async fn search(
     query: &str,
     cursor: Option<&str>,
 ) -> Result<Json<Value>> {
-    if query.trim().is_empty() || query.chars().count() > 500 {
+    if query.trim().is_empty() {
         return Err(invalid());
     }
     page(state, actor, agent, uri, 50, cursor, Some(query.trim())).await
@@ -255,25 +255,29 @@ async fn page(
     cursor: Option<&str>,
     query: Option<&str>,
 ) -> Result<Json<Value>> {
-    if !(1..=500).contains(&limit) || cursor.is_some_and(|c| c.len() > 8192) {
+    if limit == 0 {
         return Err(invalid());
     }
     let account = open(state, actor, agent, reference).await?;
     let result = connected_page(&account.client, agent, account.binding.connection_id, reference,
-        limit, cursor, query, query.is_some(), None, std::convert::identity).await?;
+        limit, cursor, query, false, query.is_some(), std::convert::identity).await?;
     account.finish(state, actor, &result).await?;
     Ok(Json(result))
 }
 
 pub(super) async fn connected_page(
     client: &Transport, agent: i32, connection: i32, reference: &str,
-    limit: usize, cursor: Option<&str>, query: Option<&str>, recursive: bool,
-    byte_limit: Option<usize>, project: impl Fn(Value) -> Value,
+    limit: usize, cursor: Option<&str>, query: Option<&str>, text: bool, recursive: bool,
+    project: impl Fn(Value) -> Value,
 ) -> Result<Value> {
     let (scheme, path) = locator(reference)?;
 
     let scope = hex::encode(Sha256::digest(
-        json!([agent, connection, reference, query]).to_string(),
+        if text {
+            json!([agent, connection, reference, query, "text", recursive])
+        } else {
+            json!([agent, connection, reference, query])
+        }.to_string(),
     ));
     let mut frames = if let Some(cursor) = cursor {
         let (prior, stack): (String, Vec<Frame>) =
@@ -281,7 +285,6 @@ pub(super) async fn connected_page(
                 .map_err(|_| invalid())?;
         if prior != scope
             || stack.is_empty()
-            || stack.len() > 64
             || stack[0].path != path
             || (!recursive && stack.len() > 1)
             || stack.windows(2).any(|p| {
@@ -297,14 +300,11 @@ pub(super) async fn connected_page(
             ..Default::default()
         }]
     };
-    let needle = query.map(str::to_lowercase);
+    let needle = query.map(archive_read::fold);
+    let mut skipped = false;
     let mut rows = Vec::new();
-    let mut bytes = 0usize;
-    let traversal = async {
-        for _ in 0..64 {
-            let Some(frame) = frames.last_mut() else {
-                break;
-            };
+    {
+        while let Some(frame) = frames.last_mut() {
             let children = client.browse(&frame.path, true).await.map_err(error)?;
             let mut hash = Sha256::new();
             for entry in &children {
@@ -321,36 +321,48 @@ pub(super) async fn connected_page(
             while let Some(entry) = children.get(frame.offset) {
                 frame.offset += 1;
                 let descriptor = project(connected_descriptor(scheme, entry));
-                let matched = needle.as_ref().is_none_or(|needle|
-                    descriptor["name"].as_str().unwrap_or_default().to_lowercase().contains(needle)
-                );
-                if matched && let Some(max) = byte_limit {
-                    let cost = descriptor.to_string().len() + 128;
-                    if bytes + cost > max {
-                        if rows.is_empty() {return Err(invalid())}
-                        frame.offset -= 1;
-                        return Ok(());
-                    }
-                    bytes += cost;
-                }
-                if needle.is_some() {
-                    if matched {
-                        rows.push(json!({"resource":descriptor,"score":null,"excerpt":"","retrieval_sources":[],"source_refs":[],"passages":[],"conflicts":[]}));
-                    }
-                    if recursive && entry.directory {
-                        descend = Some(uri::encode(&entry.path, b"/!$&'()*+,;=@:"));
-                        break;
+                if let Some(needle) = needle.as_deref() {
+                let excerpt = if text {
+                    if entry.directory || !entry.capabilities.contains(&"read") {
+                        None
+                    } else {
+                        let encoded = uri::encode(&entry.path, b"/!$&'()*+,;=@:");
+                        match client.read_bytes(&encoded).await {
+                            Ok((_, _, bytes)) if std::str::from_utf8(&bytes).is_ok() && !bytes.contains(&0) => {
+                                archive_read::excerpt(&bytes, needle)
+                            }
+                            _ => {
+                                skipped = true;
+                                None
+                            }
+                        }
                     }
                 } else {
-                    rows.push(descriptor);
+                    ["name", "uri"].iter().any(|key| {
+                        archive_read::fold(descriptor[*key].as_str().unwrap_or_default()).contains(needle)
+                    }).then(String::new)
+                };
+                if let Some(excerpt) = excerpt {
+                    rows.push(json!({"resource":descriptor,"score":null,"excerpt":excerpt,
+                        "retrieval_sources":["lexical"],"source_refs":[],"passages":[],"conflicts":[]}));
+                }
+            } else {
+                rows.push(descriptor);
+                }
+                if recursive && entry.directory {
+                    descend = Some(uri::encode(&entry.path, b"/!$&'()*+,;=@:"));
+                    break;
                 }
                 if rows.len() == limit {
                     break;
                 }
             }
             if let Some(path) = descend {
-                if frames.len() >= 64 {
-                    return Err(invalid());
+                // A provider can report an ancestor as its own child. Do not
+                // descend into the same active directory indefinitely.
+                if frames.iter().any(|frame| frame.path == path) {
+                    if rows.len() == limit { break; }
+                    continue;
                 }
                 frames.push(Frame {
                     path,
@@ -363,22 +375,15 @@ pub(super) async fn connected_page(
                 break;
             }
         }
-        Ok(())
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(120), traversal)
-        .await
-        .map_err(|_| error(StatusCode::GATEWAY_TIMEOUT))??;
+    }
     let next = if frames.is_empty() {
         None
     } else {
         let encoded = URL_SAFE.encode(serde_json::to_vec(&(scope, frames)).map_err(|_| invalid())?);
-        if encoded.len() > 8192 {
-            return Err(invalid());
-        }
         Some(encoded)
     };
     let result = if let Some(query) = query {
-        json!({"uri":reference,"hits":rows,"query":query,"mode":"name","degraded":false,"candidate_window_exhausted":false,"truncated":next.is_some(),"next_cursor":next,"indexing_status":"excluded"})
+        json!({"uri":reference,"hits":rows,"query":query,"mode":if text {"text"} else {"name"},"degraded":skipped,"candidate_window_exhausted":false,"truncated":next.is_some(),"next_cursor":next,"indexing_status":"excluded"})
     } else {
         json!({"uri":reference,"entries":rows,"ancestors":[],"truncated":next.is_some(),"next_cursor":next,"indexing_status":"excluded"})
     };
@@ -393,7 +398,6 @@ pub(super) async fn content(
     preview: bool,
     headers: &HeaderMap,
 ) -> Result<Response> {
-    const MAX: u64 = 512 * 1024 * 1024;
     let account = open(state, actor, agent, reference).await?;
     if account.path.is_empty() || account.path.ends_with('/') {
         return Err(invalid());
@@ -410,12 +414,6 @@ pub(super) async fn content(
     let path = uri::relative_path(account.path).ok_or_else(invalid)?;
     let name = path.rsplit('/').next().ok_or_else(invalid)?;
     let size = response.content_length();
-    if size.is_some_and(|n| n > MAX) {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Resource exceeds the size limit",
-        ));
-    }
     let raw = mime_guess::from_path(name)
         .first_raw()
         .unwrap_or("application/octet-stream");
@@ -448,7 +446,7 @@ pub(super) async fn content(
             (0, size)
         }
     } else {
-        (0, MAX)
+        (0, 0)
     };
     if size.is_some() {
         reply = reply.header(header::CONTENT_LENGTH, length);
@@ -475,8 +473,8 @@ pub(super) async fn content(
                     skip -= n;
                     continue;
                 }
-                if size.is_none() && n > left {
-                    return Err(std::io::Error::other("Resource exceeds the size limit"));
+                if size.is_none() {
+                    return Ok(Some((chunk, (response, 0, 0))));
                 }
                 let used = left.min(n - skip);
                 left -= used;
@@ -521,12 +519,6 @@ async fn samba_content(
             None => return wire::unsatisfiable(entry.size),
         },
     };
-    if length > 512 * 1024 * 1024 {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Resource exceeds the size limit",
-        ));
-    }
     let data = if length == 0 {
         Body::empty()
     } else {
@@ -581,7 +573,7 @@ pub(super) async fn mutate(
 ) -> Result<Json<Value>> {
     let edit = access::for_agent(state, actor, &HeaderMap::new(), agent, &["FILE_EDIT"]).await?;
     let name = name
-        .map(|v| crate::core::storage::display_name(v).ok_or_else(invalid))
+        .map(|v| crate::core::storage::display_component(v).ok_or_else(invalid))
         .transpose()?;
     let account = open_authorized(
         state, edit, agent, reference, MetadataAccess::Browser, locator(reference)?,

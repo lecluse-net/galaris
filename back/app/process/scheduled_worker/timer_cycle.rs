@@ -7,18 +7,72 @@ use std::collections::{BTreeMap, VecDeque};
 
 #[derive(serde::Deserialize, serde::Serialize, Default)]
 struct Cursor {
-    next: usize,
+    #[serde(default)]
+    counts: BTreeMap<String, i64>,
+    #[serde(default)]
+    inner_start: Option<Uuid>,
+    // Resume old snapshots that kept every unconsumed id. New firings
+    // derive their identity from the scope, input and ordinal.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     queues: BTreeMap<String, VecDeque<Uuid>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<i64>,
+}
+
+fn occurrence(scope: Uuid, key: &str, ordinal: i64) -> Uuid {
+    Uuid::new_v5(&scope, format!("{key}:{ordinal}").as_bytes())
 }
 
 impl Cursor {
-    fn arrive(&mut self, key: &str, id: Uuid, inputs: usize) -> Option<Vec<Uuid>> {
-        self.next += 1;
-        self.queues.entry(key.to_owned()).or_default().push_back(id);
-        if self.queues.len() != inputs || self.queues.values().any(VecDeque::is_empty) {
+    fn restore(&mut self, schedule: &Schedule) -> Option<()> {
+        if let Some(total) = self.next.take() {
+            // Previous versions supported one join and no direct branches.
+            let inputs = schedule.joins.values().next()?;
+            let backlog = self.queues.values().try_fold(0i64, |sum, queue| {
+                sum.checked_add(i64::try_from(queue.len()).ok()?)
+            })?;
+            let consumed = total.checked_sub(backlog)?;
+            let width = i64::try_from(inputs.len()).ok()?;
+            (consumed >= 0 && consumed % width == 0).then_some(())?;
+            for key in inputs {
+                let left = self.queues.get(key).map_or(0, VecDeque::len);
+                self.counts.insert(
+                    key.clone(),
+                    (consumed / width).checked_add(i64::try_from(left).ok()?)?,
+                );
+            }
+        }
+        Some(())
+    }
+
+    fn group(&mut self, scope: Uuid, inputs: &[String], ordinal: i64) -> Option<Vec<Uuid>> {
+        if inputs
+            .iter()
+            .any(|key| self.counts.get(key).copied().unwrap_or_default() < ordinal)
+        {
             return None;
         }
-        self.queues.values_mut().map(VecDeque::pop_front).collect()
+        Some(
+            inputs
+                .iter()
+                .map(|key| {
+                    self.queues
+                        .get_mut(key)
+                        .and_then(VecDeque::pop_front)
+                        .unwrap_or_else(|| occurrence(scope, key, ordinal))
+                })
+                .collect(),
+        )
+    }
+
+    fn balanced(&self, inputs: &[String]) -> bool {
+        let mut counts = inputs
+            .iter()
+            .map(|key| self.counts.get(key).copied().unwrap_or_default());
+        let Some(first) = counts.next() else {
+            return false;
+        };
+        counts.all(|count| count == first)
     }
 }
 
@@ -28,15 +82,18 @@ pub(super) enum Progress {
     Invalid,
 }
 
-async fn complete(
+pub(super) async fn complete(
     db: &mut PgConnection,
     run: Uuid,
     key: &str,
     order: &mut i64,
     context: Value,
 ) -> Result<Uuid, sqlx::Error> {
-    let id = Uuid::new_v4();
-    *order += 1;
+    record(db, run, key, order, context, Uuid::new_v4()).await
+}
+
+async fn record(db: &mut PgConnection, run: Uuid, key:&str, order:&mut i64, context: Value, id: Uuid) -> Result<Uuid,sqlx::Error> {
+    *order = order.checked_add(1).ok_or_else(|| sqlx::Error::Protocol("Process admission order exceeds bigint".into()))?;
     sqlx::query("INSERT INTO public.process_node_runs
         (id,run_id,node_key,occurrence,admission_order,status,context,started_at,finished_at)
         VALUES ($1,$2,$3,$4,$5,'success',$6,statement_timestamp(),statement_timestamp())")
@@ -65,41 +122,116 @@ pub(super) async fn advance(
     } else {
         return Ok(Progress::Invalid)
     };
-    let Some(mut order) = native["frontier_sequence"].as_i64().filter(|n| *n >= node.admission_order && *n < 4096) else {
+    let Some(mut order) = native["frontier_sequence"].as_i64().filter(|n| *n >= node.admission_order) else {
         return Ok(Progress::Invalid)
     };
     let (anchor, now): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
         "SELECT coalesce(started_at,statement_timestamp()), statement_timestamp()
          FROM public.process_node_runs WHERE id=$1")
         .bind(node.id).fetch_one(&mut *db).await?;
-    // Consume at most one arrival per transaction, even if a long outage
-    // left the entire schedule overdue. All deadlines use the original anchor.
-    if let Some((at,key)) = schedule.arrivals.get(cursor.next)
-        && anchor + chrono::Duration::seconds(*at) <= now
+    if cursor.restore(schedule).is_none() {
+        return Ok(Progress::Invalid);
+    }
+    let Some(until) = schedule.deadline(anchor) else {
+        return Ok(Progress::Invalid);
+    };
+    if !node.started
+        && let Some(start) = &schedule.inner_start
     {
-        let id = complete(db, run, key, &mut order,
-            json!({"body_path":[],"token_predecessors":[node.id],"due_at":anchor + chrono::Duration::seconds(*at)})).await?;
-        if let Some(group) = cursor.arrive(key, id, schedule.inputs) {
-            let join = complete(db, run, &schedule.gateway, &mut order,
-                json!({"body_path":[],"token_predecessors":group})).await?;
-            for (flow, end) in &schedule.branches {
+        cursor.inner_start = Some(
+            complete(
+                db,
+                run,
+                start,
+                &mut order,
+                json!({"body_path":[schedule.scope],"token_predecessors":[node.id]}),
+            )
+            .await?,
+        );
+    }
+    // Consume a single occurrence per locked transaction, even if the
+    // complete schedule became due during a long outage.
+    let Some(next) = schedule.next(anchor, until, &cursor.counts) else {
+        return Ok(Progress::Invalid);
+    };
+    if let Some((at, key)) = next
+        && at <= now
+    {
+        let count = cursor.counts.entry(key.to_owned()).or_default();
+        let Some(ordinal) = count.checked_add(1) else {
+            return Ok(Progress::Invalid);
+        };
+        *count = ordinal;
+        let id = occurrence(node.id, key, ordinal);
+        record(
+            db,
+            run,
+            key,
+            &mut order,
+            json!({"body_path":[],"token_predecessors":[node.id],"due_at":at}),
+            id,
+        )
+        .await?;
+        let mut sources = vec![(key, id)];
+        for (gateway, inputs) in &schedule.joins {
+            if inputs.iter().any(|id| id == key)
+                && let Some(group) = cursor.group(node.id, inputs, ordinal)
+            {
+                let join = complete(
+                    db,
+                    run,
+                    gateway,
+                    &mut order,
+                    json!({"body_path":[],"token_predecessors":group}),
+                )
+                .await?;
+                sources.push((gateway.as_str(), join));
+            }
+        }
+        for (source, predecessor) in sources {
+            for (flow,end) in schedule.branches.get(source).into_iter().flatten() {
                 complete(db, run, end, &mut order,
-                    json!({"body_path":[],"token_predecessors":[join],"incoming_flow":flow})).await?;
+                    json!({"body_path":[],"token_predecessors":[predecessor],"incoming_flow":flow})).await?;
             }
         }
     }
-    let due = anchor + chrono::Duration::seconds(schedule.arrivals.get(cursor.next)
-        .map_or(schedule.duration, |(at,_)| *at));
-    if cursor.next == schedule.arrivals.len() && due <= now {
-        if cursor.queues.values().any(|q| !q.is_empty()) { return Ok(Progress::Invalid) }
-        complete(db, run, &schedule.timer, &mut order,
-            json!({"body_path":[schedule.scope],"token_predecessors":[node.id],"due_at":due})).await?;
+    let Some(next) = schedule.next(anchor, until, &cursor.counts) else {
+        return Ok(Progress::Invalid);
+    };
+    let due = next.map_or(until, |(time, _)| time);
+    if next.is_none() && due <= now {
+        if schedule
+            .joins
+            .values()
+            .any(|inputs| !cursor.balanced(inputs))
+        {
+            return Ok(Progress::Invalid);
+        }
+        let previous = cursor.inner_start.unwrap_or(node.id);
+        let timer = complete(
+            db,
+            run,
+            &schedule.timer,
+            &mut order,
+            json!({"body_path":[schedule.scope],"token_predecessors":[previous],"due_at":due}),
+        )
+        .await?;
+        if let Some(end) = &schedule.inner_end {
+            complete(
+                db,
+                run,
+                end,
+                &mut order,
+                json!({"body_path":[schedule.scope],"token_predecessors":[timer]}),
+            )
+            .await?;
+        }
         if let Some(map) = context.as_object_mut() {
             map.remove("pending_waits");
             map.remove("timer_cursor");
         }
         if let Some(map) = native.as_object_mut() { map.remove("timer_after"); }
-        return Ok(Progress::Done(order + 1));
+        return Ok(order.checked_add(1).map_or(Progress::Invalid, Progress::Done));
     }
     context["timer_cursor"] = json!(cursor);
     native["frontier_sequence"] = json!(order);
@@ -196,7 +328,10 @@ pub(super) async fn single(
         fields.remove("pending_waits");
         fields.insert("due_at".into(), json!(due));
     }
-    Ok(Progress::Done(node.admission_order + 1))
+    Ok(node
+        .admission_order
+        .checked_add(1)
+        .map_or(Progress::Invalid, Progress::Done))
 }
 
 pub(super) fn continuation<'a>(graph: &'a Value, node: &str, schedule: &Schedule) -> Option<Transition<'a>> {
@@ -212,13 +347,29 @@ pub(super) fn continuation<'a>(graph: &'a Value, node: &str, schedule: &Schedule
 
 #[test]
 fn join_restores_fifo_arrivals_and_consumes_each_once() {
-    let [a,b,c,d] = std::array::from_fn(|_| Uuid::new_v4());
+    let scope = Uuid::new_v4();
+    let inputs = vec!["fast".to_owned(), "slow".to_owned()];
     let mut cursor = Cursor::default();
-    assert!(cursor.arrive("fast",a,2).is_none());
-    assert!(cursor.arrive("fast",b,2).is_none());
+    cursor.counts.insert("fast".into(), 2);
+    assert!(cursor.group(scope, &inputs, 1).is_none());
     let mut resumed: Cursor = serde_json::from_value(json!(cursor)).unwrap();
-    assert_eq!(resumed.arrive("slow",c,2), Some(vec![a,c]));
-    assert_eq!(resumed.arrive("slow",d,2), Some(vec![b,d]));
-    assert_eq!(resumed.next,4);
+    // An earlier snapshot could hold an unconsumed id. Drain it first.
+    let old = Uuid::new_v4();
+    resumed.queues.insert("fast".into(), VecDeque::from([old]));
+    resumed.counts.insert("slow".into(), 1);
+    assert_eq!(
+        resumed.group(scope, &inputs, 1),
+        Some(vec![old, occurrence(scope, "slow", 1)])
+    );
+    assert!(!resumed.balanced(&inputs));
+    resumed.counts.insert("slow".into(), 2);
+    assert_eq!(
+        resumed.group(scope, &inputs, 2),
+        Some(vec![
+            occurrence(scope, "fast", 2),
+            occurrence(scope, "slow", 2)
+        ])
+    );
+    assert!(resumed.balanced(&inputs));
     assert!(resumed.queues.values().all(VecDeque::is_empty));
 }

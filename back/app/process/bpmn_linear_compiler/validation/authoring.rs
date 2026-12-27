@@ -6,44 +6,16 @@ pub(in crate::app::process) fn valid_code(code: &str) -> bool {
     valid_id(code)
 }
 pub(in crate::app::process) fn inspect(xml: &str) -> Option<Value> {
-    let root = tree(xml)?;
-    let namespace = root.attr("targetNamespace").filter(|s| !s.is_empty())?;
-    let mut processes = root.items.iter().filter(|e| e.is(BPMN, "process"));
-    let process = processes.next()?;
-    if processes.next().is_some() || !matches!(process.attr("isExecutable"), Some("true" | "1")) {
+    let document = roxmltree::Document::parse(xml).ok()?;
+    let root = document.root_element();
+    let namespace = root
+        .attribute("targetNamespace")
+        .filter(|s| !s.is_empty())?;
+    let process = selected_process(root)?;
+    if !matches!(process.attribute("isExecutable"), Some("true" | "1")) {
         return None;
     }
     let mut read = validate(&json!({"xml":xml}))?;
-    if read["graph"]["execution_agent_id"] != Value::Null
-        || read["graph"]["nodes"].as_array()?.iter().any(|node| {
-            !matches!(
-                node["kind"].as_str(),
-                Some(
-                    "start"
-                        | "end"
-                        | "subprocess"
-                        | "error_boundary"
-                        | "event_none"
-                        | "task"
-                        | "call"
-                        | "event_wait"
-                        | "timer"
-                        | "human_task"
-                        | "tool_call"
-                        | "rest"
-                        | "python"
-                        | "code"
-                        | "parallel"
-                        | "if"
-                        | "for"
-                        | "while"
-                        | "foreach"
-                )
-            )
-        })
-    {
-        return None;
-    }
     read.as_object_mut()?.remove("valid");
     read["xml"] = json!(xml);
     read["target_namespace"] = json!(namespace);
@@ -51,6 +23,7 @@ pub(in crate::app::process) fn inspect(xml: &str) -> Option<Value> {
     read["signal_definitions"] = json!([]);
     Some(read)
 }
+#[cfg(test)]
 pub(in crate::app::process) fn prepare(code: &str, args: &Value) -> Option<String> {
     prepare_in_namespace(code, args, None)
 }
@@ -64,11 +37,9 @@ pub(in crate::app::process) fn prepare_in_namespace(
         return None;
     }
     if let Some(xml) = args["xml"].as_str() {
-        if !args["process_ref"].is_null() {
-            validate(args)?;
-        }
-        inspect(xml)?;
-        return Some(xml.into());
+        let xml = select_xml(xml, args["process_ref"].as_str())?;
+        inspect(&xml)?;
+        return Some(xml);
     }
     if !args["process_ref"].is_null() {
         return None;

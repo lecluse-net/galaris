@@ -3,7 +3,6 @@
 use std::{
     io::{Read, Write},
     path::Path,
-    time::{Duration, Instant},
 };
 
 use ssh2::{ExtendedData, OpenFlags, OpenType, Session, Sftp};
@@ -16,7 +15,6 @@ use super::{
 };
 
 const ASSET: &str = "/opt/galaris-exec/legacy-removal.pyz";
-const MAX_OUTPUT: u64 = 16_384;
 
 /// Maintenance must never turn a manually managed editor into an installation.
 /// A legacy editor is ours only when its deployment marker and saved access agree.
@@ -63,7 +61,7 @@ pub(super) async fn managed(ssh: ConsoleCredentials, token: String) -> Result<bo
             session,
             &client,
             ".galaris/code-editor/credential",
-            1024,
+            usize::MAX,
             deadline,
         )?
         .ok_or(ReadError::Changed)?;
@@ -89,7 +87,7 @@ pub(super) async fn remove(
     token: Option<String>,
     force: bool,
 ) -> Result<bool, ReadError> {
-    sftp::with_session_for(ssh, Duration::from_secs(90), move |session, deadline| {
+    sftp::with_session(ssh, move |session, deadline| {
         let client = session
             .sftp()
             .map_err(|error| sftp::transport_error(&error))?;
@@ -111,11 +109,13 @@ pub(super) async fn remove(
         // Only packaged code is ever invoked. The credential is sent on stdin,
         // never as an argument, and diagnostics never reflect remote output.
         let token = token.as_deref().unwrap_or_default();
-        if token.len() > 1022 || token.chars().any(char::is_control) {
+        // editor_native.py reads at most 1,024 characters from one line
+        // and compares ASCII text using hmac.compare_digest.
+        if token.len() > 1024 || !token.is_ascii() || token.contains(['\r', '\n']) {
             return Err(ReadError::InvalidConfiguration);
         }
         let payload = std::fs::read(ASSET).map_err(|_| ReadError::InvalidConfiguration)?;
-        if !payload.starts_with(b"PK\x03\x04") || payload.len() > 1_048_576 {
+        if !payload.starts_with(b"PK\x03\x04") {
             return Err(ReadError::InvalidConfiguration);
         }
         let temporary = directory.join(format!(".galaris-uninstall-{}", Uuid::new_v4().simple()));
@@ -148,7 +148,6 @@ pub(super) async fn remove(
             }
             Ok(removed_editor)
         })();
-        session.set_timeout(2_000);
         if let Err(error) = client.unlink(&temporary)
             && !sftp::missing(&error)
         {
@@ -164,7 +163,7 @@ fn directory_exists(
     client: &Sftp,
     path: &Path,
     uid: u32,
-    deadline: Instant,
+    deadline: sftp::Deadline,
 ) -> Result<bool, ReadError> {
     sftp::set_timeout(session, deadline)?;
     match client.lstat(path) {
@@ -187,7 +186,7 @@ fn checked_file(
     client: &Sftp,
     path: &Path,
     uid: u32,
-    deadline: Instant,
+    deadline: sftp::Deadline,
 ) -> Result<bool, ReadError> {
     sftp::set_timeout(session, deadline)?;
     match client.lstat(path) {
@@ -210,7 +209,7 @@ fn uninstall(
     artifact: &Path,
     token: &str,
     force: bool,
-    deadline: Instant,
+    deadline: sftp::Deadline,
 ) -> Result<bool, ReadError> {
     let name = artifact
         .to_str()
@@ -233,18 +232,11 @@ fn uninstall(
     channel
         .send_eof()
         .map_err(|error| sftp::transport_error(&error))?;
-    let time_left = deadline
-        .checked_duration_since(Instant::now())
-        .ok_or(ReadError::Timeout)?;
-    session.set_timeout(time_left.as_millis().min(90_000).max(1) as u32);
+    sftp::set_timeout(session, deadline)?;
     let mut bytes = Vec::new();
     (&mut channel)
-        .take(MAX_OUTPUT + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| ReadError::Transport)?;
-    if bytes.len() as u64 > MAX_OUTPUT {
-        return Err(ReadError::TooLarge);
-    }
     channel
         .wait_close()
         .map_err(|error| sftp::transport_error(&error))?;

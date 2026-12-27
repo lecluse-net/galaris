@@ -156,8 +156,6 @@ pub(in crate::app::connection) async fn request_grant(
             url,
             headers,
             Some(body),
-            Duration::from_secs(3),
-            timeout,
         )
         .await
         .ok()?

@@ -3,7 +3,6 @@
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 
 use serde::Serialize;
@@ -15,11 +14,6 @@ use super::{
     relative_to_home, sftp,
 };
 use serde_json::json;
-
-const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_FILES: usize = 10_000;
-const MAX_DEPTH: usize = 8;
-const MAX_REPOSITORIES: usize = 100;
 
 #[derive(Debug, Serialize, Default)]
 pub(crate) struct RepositoryListing {
@@ -42,9 +36,8 @@ impl BoundConsole {
     }
 
     pub(crate) async fn list_repositories(&self) -> Result<RepositoryListing, ConsoleError> {
-        sftp::with_session_for(
+        sftp::with_session(
             self.credentials.clone(),
-            DISCOVERY_TIMEOUT,
             |session, deadline| {
                 let client = session
                     .sftp()
@@ -61,11 +54,12 @@ impl BoundConsole {
         &self,
         path: String,
     ) -> Result<RepositoryTarget, ConsoleError> {
-        if path.len() > 4096 || path.chars().any(char::is_control) || path.contains('\\') {
+        let path = path.replace('\\', "/");
+        if path.contains(['\0', '\r', '\n']) {
             return Err(ConsoleError::Configuration);
         }
         let fingerprint = self.fingerprint.clone();
-        sftp::with_session_for(self.credentials.clone(), DISCOVERY_TIMEOUT, move |session, deadline| {
+        sftp::with_session(self.credentials.clone(), move |session, deadline| {
             let client = session.sftp().map_err(|error| sftp::transport_error(&error))?;
             let home = sftp::home(session,&client,deadline)?;
             let home = home.to_str().ok_or(ReadError::InvalidText)?;
@@ -77,7 +71,7 @@ impl BoundConsole {
             let (exit, details) = super::super::transport::fixed_command(session, deadline, &format!(
                 "env -i PATH=/usr/bin:/bin LC_ALL=C git -C {} symbolic-ref --quiet --short HEAD 2>/dev/null; env -i PATH=/usr/bin:/bin LC_ALL=C git -C {} rev-parse --verify HEAD 2>/dev/null",
                 quote(&root), quote(&root),
-            ), 4096)?;
+            ))?;
             let details: Vec<_> = details.lines().collect();
             let head = if exit == 0 { details.last().filter(|value| matches!(value.len(),40|64)
                 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).map(|value| (*value).to_owned()) }
@@ -96,15 +90,15 @@ impl BoundConsole {
     }
 }
 
-fn scan(session: &Session, client: &Sftp, home: &Path, deadline: Instant) -> RepositoryListing {
+fn scan(
+    session: &Session,
+    client: &Sftp,
+    home: &Path,
+    deadline: sftp::Deadline,
+) -> RepositoryListing {
     let mut result = RepositoryListing::default();
-    let mut queue = VecDeque::from([(home.to_path_buf(), 0)]);
-    let mut visited = 0;
-    'scan: while let Some((directory, depth)) = queue.pop_front() {
-        if deadline.saturating_duration_since(Instant::now()) <= Duration::from_millis(500) {
-            result.truncated = true;
-            break;
-        }
+    let mut queue = VecDeque::from([home.to_path_buf()]);
+    'scan: while let Some(directory) = queue.pop_front() {
         if sftp::check_realpath(session, client, &directory, deadline).is_err() {
             result.truncated = true;
             continue;
@@ -114,8 +108,7 @@ fn scan(session: &Session, client: &Sftp, home: &Path, deadline: Instant) -> Rep
             continue;
         };
         loop {
-            if deadline.saturating_duration_since(Instant::now()) <= Duration::from_millis(500)
-                || sftp::set_timeout(session, deadline).is_err()
+            if sftp::set_timeout(session, deadline).is_err()
             {
                 result.truncated = true;
                 break 'scan;
@@ -131,11 +124,6 @@ fn scan(session: &Session, client: &Sftp, home: &Path, deadline: Instant) -> Rep
             if name == Path::new(".") || name == Path::new("..") {
                 continue;
             }
-            visited += 1;
-            if visited > MAX_FILES {
-                result.truncated = true;
-                break 'scan;
-            }
             let Some(name) = name.to_str() else {
                 result.truncated = true;
                 continue;
@@ -149,20 +137,9 @@ fn scan(session: &Session, client: &Sftp, home: &Path, deadline: Instant) -> Rep
                     && let Some(root) = directory.strip_prefix(home).ok().and_then(Path::to_str)
                 {
                     result.paths.push(root.into());
-                    if result.paths.len() == MAX_REPOSITORIES {
-                        result.truncated = true;
-                        break 'scan;
-                    }
                 }
-            } else if stat.is_dir()
-                && !name.starts_with('.')
-                && !matches!(name, "node_modules" | "__pycache__")
-            {
-                if depth == MAX_DEPTH {
-                    result.truncated = true;
-                } else {
-                    queue.push_back((directory.join(name), depth + 1));
-                }
+            } else if stat.is_dir() && name != ".git" {
+                queue.push_back(directory.join(name));
             }
         }
     }
@@ -173,12 +150,12 @@ fn scan(session: &Session, client: &Sftp, home: &Path, deadline: Instant) -> Rep
 fn under_home(
     session: &Session,
     client: &Sftp,
-    deadline: Instant,
+    deadline: sftp::Deadline,
     path: &Path,
     home: &str,
 ) -> Result<String, ReadError> {
     let path_text = path.to_str().ok_or(ReadError::InvalidText)?;
-    if path_text.chars().any(char::is_control)
+    if path_text.contains(['\0', '\r', '\n'])
         || path
             .components()
             .any(|part| matches!(part, std::path::Component::ParentDir))
@@ -197,7 +174,7 @@ fn under_home(
 pub(super) fn git_target(
     session: &Session,
     client: &Sftp,
-    deadline: Instant,
+    deadline: sftp::Deadline,
     home: &str,
     candidate: &str,
 ) -> Result<(String, Vec<String>), ReadError> {
@@ -226,7 +203,7 @@ pub(super) fn git_target(
 
 pub(super) fn git_identities(
     session: &Session,
-    deadline: Instant,
+    deadline: sftp::Deadline,
     root: &str,
     paths: &[String],
 ) -> Result<Vec<String>, ReadError> {

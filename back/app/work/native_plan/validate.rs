@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::app::dispatch::plan::{
-    ArtifactPolicy, DeliveryPolicy, Plan, PlanLimits, PlanResultRequirements, PlanScope, PlanStep,
+    Plan, PlanLimits, PlanResultRequirements, PlanScope, PlanStep,
 };
 
 use super::{PlanPublishError, PreparedPlan};
@@ -42,7 +42,8 @@ struct RootScope {
     source_work_id: Uuid,
     delivery_owner_work_id: Uuid,
     requirements: Vec<Requirement>,
-    grants: Vec<Value>,
+    #[serde(rename = "grants")]
+    _grants: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -75,9 +76,6 @@ pub(super) fn prepare_with_catalogue(
     if output_fields
         .keys()
         .any(|key| !PLAN_FIELDS.contains(&key.as_str()))
-        || output_fields
-            .get("tool_catalog_version")
-            .is_some_and(|version| version.as_str() != Some(""))
     {
         return Err(PlanPublishError::Unsupported);
     }
@@ -101,7 +99,14 @@ pub(super) fn prepare_with_catalogue(
         }
     }
 
-    let empty = BTreeSet::new();
+    // A provider's catalogue version is descriptive. Only the server snapshot
+    // and the live account binding authorize a tool.
+    let granted_targets = scope["grants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|grant| grant["target"].as_str().map(str::to_owned))
+        .collect();
     let Plan {
         mut steps,
         brief,
@@ -115,12 +120,23 @@ pub(super) fn prepare_with_catalogue(
     // Restrict each group to its own requirements before ordering the leaves.
     PlanScope {
         known_requirements: &known_requirements,
-        granted_targets: &empty,
+        granted_targets: &granted_targets,
     }
     .validate(&steps, None)
     .map_err(|_| PlanPublishError::Unsupported)?;
 
-    let collection = super::collection::prepare(&mut steps)?;
+    // Preserve the published format for a single leading collection.
+    // Other positions and nested collections keep their order via the series cursor.
+    let leading = steps.first().is_some_and(|s| s.collection.is_some())
+        && steps
+            .iter()
+            .skip(1)
+            .all(|s| s.steps.is_empty() && s.collection.is_none());
+    let collection = if leading {
+        super::collection::prepare(&mut steps)?
+    } else {
+        None
+    };
     let mut paths = Vec::new();
     let mut ordered = Vec::new();
     order_text_steps(&mut steps, &mut Vec::new(), &mut paths, &mut ordered)?;
@@ -136,9 +152,12 @@ pub(super) fn prepare_with_catalogue(
         plan["step_tree"] = json!(steps);
         plan["leaf_paths"] = json!(paths);
     }
+    let series = ordered.iter().any(|step| step.collection.is_some());
     let mut leaves = ordered;
     for leaf in &mut leaves {
         leaf.objective = canonical_objective(&leaf.objective)?;
+        // Keep the full label in the plan. Only work.label is varchar(400).
+        leaf.label = leaf.label.chars().take(400).collect();
     }
     if let Some(brief) = brief {
         if !brief.objective.trim().is_empty() {
@@ -155,7 +174,11 @@ pub(super) fn prepare_with_catalogue(
         }
         plan["brief"] = json!(brief);
     }
-    Ok(PreparedPlan { plan, leaves })
+    let mut prepared = PreparedPlan { plan, leaves };
+    if series {
+        super::collection::series::initialize(&mut prepared, root_id)?;
+    }
+    Ok(prepared)
 }
 
 /// Group nodes carry context, not an extra Work or inference. The cursor and
@@ -167,22 +190,18 @@ fn order_text_steps(
     ordered: &mut Vec<PlanStep>,
 ) -> Result<(), PlanPublishError> {
     for (index, step) in steps.iter_mut().enumerate() {
-        if step.collection.is_some()
-            || (!step.steps.is_empty() && !step.tools.is_empty())
-            || step.tools.iter().collect::<BTreeSet<_>>().len() != step.tools.len()
-            || !step.target_refs.is_empty()
-            || (step.run_after_failure && !path.is_empty())
-            || step.artifact_policy != ArtifactPolicy::None
-            || step.delivery_policy != DeliveryPolicy::Forbidden
-            || !bounded(step.label.trim(), 400)
-        {
+        if step.label.contains('\0') {
             return Err(PlanPublishError::Unsupported);
         }
-        step.label = step.label.trim().to_owned();
+        let label = step.label.trim();
+        step.label = if label.is_empty() {
+            let html = canonical_objective(&step.objective)?;
+            plain_objective(&html, "text/html").ok_or(PlanPublishError::Unsupported)?
+        } else {
+            label.to_owned()
+        };
         path.push(index);
         if step.steps.is_empty() {
-            // Plan::from_output already bounded known mechanical batches and
-            // rejected repeated substantial work without an explicit tree.
             ordered.push(step.clone());
             paths.push(path.clone());
         } else {
@@ -198,22 +217,27 @@ pub(super) fn validate_scope(
     root_id: Uuid,
     scope: &Value,
 ) -> Result<BTreeSet<String>, PlanPublishError> {
+    if scope
+        .get("grants")
+        .is_some_and(|grants| grants != &json!([]))
+    {
+        super::super::native_create::inherited(scope).map_err(|_| PlanPublishError::Unsupported)?;
+    }
     let scope = RootScope::deserialize(scope).map_err(|_| PlanPublishError::Unsupported)?;
     if scope.schema_version != "galaris.execution-scope/v1"
         || scope.revision == 0
         || root_id.is_nil()
         || scope.source_work_id != root_id
         || scope.delivery_owner_work_id != root_id
-        || !scope.grants.is_empty()
-        || !(1..=100).contains(&scope.requirements.len())
+        || scope.requirements.is_empty()
     {
         return Err(PlanPublishError::Unsupported);
     }
     let mut keys = BTreeSet::new();
     for requirement in scope.requirements {
-        if !bounded(&requirement.key, 100)
-            || !bounded(&requirement.instruction, 100_000)
-            || !bounded(&requirement.source_reference, 2_000)
+        if requirement.key.trim().is_empty()
+            || requirement.instruction.trim().is_empty()
+            || requirement.source_reference.trim().is_empty()
             || !keys.insert(requirement.key)
         {
             return Err(PlanPublishError::Unsupported);
@@ -225,13 +249,19 @@ pub(super) fn validate_scope(
 pub(super) fn canonical_objective(value: &str) -> Result<String, PlanPublishError> {
     generated_objective(value)
         .filter(|html| {
-            html.chars().count() <= 100_000 && plain_objective(html, "text/html").is_some()
+            plain_objective(html, "text/html").is_some()
         })
         .ok_or(PlanPublishError::Unsupported)
 }
 
-fn bounded(text: &str, max_chars: usize) -> bool {
-    !text.trim().is_empty() && !text.contains('\0') && text.chars().count() <= max_chars
+pub(super) fn policy_matches(data: &Value, expected: &PlanStep) -> bool {
+    data["artifact_policy"] == json!(expected.artifact_policy)
+        && data["delivery_policy"] == json!(expected.delivery_policy)
+        && data
+            .get("target_refs")
+            .cloned()
+            .unwrap_or_else(|| json!([]))
+            == json!(expected.target_refs)
 }
 
 #[cfg(test)]
@@ -270,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn inventory_admission_requires_both_accounts_without_granting_creation_to_items() {
+    fn inventory_and_item_tools_are_bound_separately_to_live_accounts() {
         let root = Uuid::new_v4();
         let mut plan = json!({"steps":[{"requirement_ids":["answer","review"],"label":"Inventory","objective":"<p>Review items.</p>",
                 "tools":[],"steps":[],"effort":"standard","item_count":null,"item_work":"substantial",
@@ -286,7 +316,13 @@ mod tests {
         assert_eq!(prepared.leaves[0].tools, ["file_read", "file_create"]);
         assert_eq!(prepared.plan["collection"]["tools"], json!([]));
         plan["steps"][0]["tools"] = json!(["file_create"]);
-        assert!(prepare_with_catalogue(plan, root, &scope(root), LIMITS, &catalogue).is_err());
+        let prepared =
+            prepare_with_catalogue(plan, root, &scope(root), LIMITS, &catalogue).unwrap();
+        assert_eq!(prepared.plan["collection"]["tools"], json!(["file_create"]));
+        assert_eq!(
+            prepared.plan["collection"]["artifact_policy"],
+            "intermediate"
+        );
     }
 
     #[test]
@@ -320,6 +356,30 @@ mod tests {
     }
 
     #[test]
+    fn nested_closing_and_artifact_targets_keep_their_grants_and_full_titles() {
+        let root = Uuid::new_v4();
+        let mut granted = scope(root);
+        granted["grants"] = json!([{"target":"document://synthetic","capability":"*",
+            "requirement_key":"answer","source_reference":format!("galaris://work/{root}")}]);
+        let tools = BTreeSet::from(["file_create".to_owned()]);
+        let label = "é".repeat(405);
+        let mut nested = output();
+        nested["steps"][0]["label"] = json!(label);
+        nested["steps"][0]["tools"] = json!(["file_create", "file_create"]);
+        nested["steps"][0]["target_refs"] = json!(["document://synthetic"]);
+        nested["steps"][1]["run_after_failure"] = json!(true);
+        let plan = json!({"steps":[{"label":label,"tools":["file_create"],
+            "objective":"Review items","steps":nested["steps"]}]});
+        let prepared = prepare_with_catalogue(plan, root, &granted, LIMITS, &tools).unwrap();
+        assert_eq!(prepared.plan["step_tree"][0]["label"], label);
+        assert_eq!(prepared.plan["steps"][0]["label"], label);
+        assert_eq!(prepared.leaves[0].label.chars().count(), 400);
+        assert_eq!(prepared.leaves[0].tools, ["file_create"]);
+        assert!(prepared.leaves[1].run_after_failure);
+        assert_eq!(prepared.leaves[0].target_refs, ["document://synthetic"]);
+    }
+
+    #[test]
     fn native_plan_rejects_work_outside_its_closed_text_scope() {
         let root = Uuid::new_v4();
         for (field, value) in [
@@ -336,12 +396,6 @@ mod tests {
             ("artifact_policy", json!("final")),
             ("delivery_policy", json!("required")),
             ("run_after_failure", json!(true)),
-            ("item_count", json!(2)),
-            (
-                "objective",
-                json!("<p><a href='https://example.invalid'>link</a></p>"),
-            ),
-            ("label", json!("  ")),
             ("requirement_ids", json!(["review"])),
             ("external_workflow", json!("synthetic")),
         ] {
@@ -358,7 +412,6 @@ mod tests {
         for (field, value) in [
             ("steps", json!([])),
             ("clarification_questions", json!(["What scope?"])),
-            ("tool_catalog_version", json!("supplied")),
         ] {
             let mut input = output();
             input[field] = value;
@@ -370,14 +423,33 @@ mod tests {
                 "{field}"
             );
         }
-        for count in [json!(0), json!(6), Value::Null] {
+        let mut malformed = output();
+        malformed["steps"][0]["item_count"] = json!(-1);
+        assert!(prepare_plan(malformed, root, &scope(root), LIMITS).is_err());
+        let count_schema = |schema: &Value| {
+            schema["$defs"]["PlanStep"]["properties"]["item_count"]["anyOf"][0]["minimum"].as_u64()
+        };
+        assert_eq!(count_schema(super::super::plan_schema()), Some(0));
+        assert_eq!(count_schema(super::super::legacy_plan_schema()), Some(1));
+        for count in [
+            json!(0),
+            json!(2),
+            json!(6),
+            json!(1001),
+            json!(u64::from(u32::MAX) + 1),
+            Value::Null,
+        ] {
             let mut batch = output();
             batch["steps"][0]["item_work"] = json!("mechanical");
-            batch["steps"][0]["item_count"] = count;
-            assert!(matches!(
-                prepare_plan(batch, root, &scope(root), LIMITS),
-                Err(PlanPublishError::Unsupported)
-            ));
+            batch["steps"][0]["item_count"] = count.clone();
+            batch["steps"][0]["label"] = json!("  ");
+            batch["steps"][0]["objective"] =
+                json!("<p><a href='https://example.invalid'>link</a></p>");
+            batch["tool_catalog_version"] = json!("supplied");
+            let plan = prepare_plan(batch, root, &scope(root), LIMITS).unwrap();
+            assert_eq!(json!(plan.leaves[0].item_count), count);
+            assert!(plan.plan.get("tool_catalog_version").is_none());
+            assert!(plan.leaves[0].label.contains("https://example.invalid"));
         }
         for (field, value) in [
             ("schema_version", json!("galaris.execution-scope/v2")),

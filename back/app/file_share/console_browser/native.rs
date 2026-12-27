@@ -67,6 +67,25 @@ const MEMORY: &[&str] = &["MEMORY_ACCESS", "MEMORY_EDIT", "MEMORY_ADMIN"];
 fn invalid() -> ApiError {
     super::invalid(&HeaderMap::new())
 }
+
+pub(super) fn page_index(raw: &str) -> Result<usize, ApiError> {
+    match raw.parse::<usize>() {
+        Ok(index) => Ok(index),
+        Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow
+            && raw.strip_prefix('+').unwrap_or(raw).bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Ok(usize::MAX)
+        }
+        Err(_) => Err(invalid()),
+    }
+}
+
+// SQL-backed providers accept usize but bind LIMIT and OFFSET as bigint.
+// A larger request already covers every row representable by PostgreSQL.
+pub(super) fn sql_count(value: usize) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
 fn missing() -> ApiError {
     super::unavailable(&HeaderMap::new())
 }
@@ -282,8 +301,8 @@ async fn page(
 ) -> Reply {
     let reference = parse(uri)?;
     if reference.id.is_some()
-        || !(1..=500).contains(&limit)
-        || query.is_some_and(|q| q.trim().is_empty() || q.chars().count() > 500)
+        || limit == 0
+        || query.is_some_and(|q| q.trim().is_empty())
     {
         return Err(invalid());
     }
@@ -298,11 +317,7 @@ async fn page(
         ),
         _ => (0, cursor.unwrap_or("0")),
     };
-    let offset = cursor
-        .parse::<i32>()
-        .ok()
-        .filter(|v| *v >= 0)
-        .ok_or_else(invalid)? as usize;
+    let offset = page_index(cursor)?;
     let (mut tx, grants) = begin(state, actor, agent, reference.kind).await?;
     let mut rows = Vec::new();
     let mut remaining = offset;
@@ -331,7 +346,7 @@ async fn page(
         } else if kind != reference.kind {
             continue;
         }
-        let size = limit + 1 - rows.len();
+        let size = limit.saturating_add(1) - rows.len();
         let q = query.unwrap_or("").trim();
         if kind == "skill" {
             continue;
@@ -346,7 +361,7 @@ async fn page(
                 .collect()
         };
         if root_search && items.len() == size {
-            next = Some(format!("{kind}:{}", remaining + size - 1));
+            next = Some(format!("{kind}:{}", remaining.saturating_add(size - 1)));
         }
         remaining = 0;
         for descriptor in items {
@@ -361,7 +376,7 @@ async fn page(
     tx.commit().await?;
     let more = rows.len() > limit;
     rows.truncate(limit);
-    let next = next.or_else(|| more.then(|| (offset + limit).to_string()));
+    let next = next.or_else(|| more.then(|| (offset.saturating_add(limit)).to_string()));
     Ok(Json(match query {
         None => {
             json!({"uri":uri,"entries":rows,"ancestors":[],"truncated":more,"next_cursor":next,"indexing_status":"excluded"})
@@ -385,11 +400,7 @@ pub(super) async fn entries(
     }
     if let Some(id) = nested_goal(uri) {
         let (collection, entry) = goal_folder(state, actor, agent, id).await?;
-        let visible = cursor
-            .unwrap_or("0")
-            .parse::<usize>()
-            .map_err(|_| invalid())?
-            == 0
+        let visible = page_index(cursor.unwrap_or("0"))? == 0
             && !uri.ends_with("/cycles/");
         let entries: Vec<Value> = visible.then_some(entry).into_iter().collect();
         return Ok(Json(

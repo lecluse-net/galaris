@@ -20,7 +20,6 @@ const REQUIRED_SOURCES: [&str; 5] = [
     "architecture/generated/navigation.md",
     "architecture/generated/navigation.json",
 ];
-const REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn content_revision(corpus: &Corpus) -> String {
     let mut digest = Sha256::new_with_prefix(b"galaris-documentation-content-v1");
@@ -66,7 +65,6 @@ pub(crate) fn check_corpus(
     if english != french {
         let missing: Vec<_> = english
             .symmetric_difference(&french)
-            .take(20)
             .copied()
             .collect();
         return Err(SourceError::Invalid(format!(
@@ -159,46 +157,36 @@ async fn refresh(
     pool: &PgPool,
     expected: Option<&str>,
 ) -> Result<DocumentationReady, Box<dyn Error + Send + Sync>> {
-    refresh_with(pool, expected, REFRESH_TIMEOUT, || load_async(None)).await
+    refresh_with(pool, expected, || load_async(None)).await
 }
 
 async fn refresh_with<Load, Loading>(
     pool: &PgPool,
     expected: Option<&str>,
-    budget: Duration,
     load_corpus: Load,
 ) -> Result<DocumentationReady, Box<dyn Error + Send + Sync>>
 where
     Load: Fn() -> Loading,
     Loading: Future<Output = Result<Corpus, Box<dyn Error + Send + Sync>>>,
 {
-    tokio::time::timeout(budget, async {
-        let corpus = load_corpus().await?;
-        loop {
-            let outcome = async {
-                let mut transaction = pool.begin().await?;
-                let result = refresh_and_check(&corpus, expected, &mut transaction).await?;
-                check_corpus(&load_corpus().await?, Some(&result.content_revision))?;
-                transaction.commit().await?;
-                Ok::<_, Box<dyn Error + Send + Sync>>(result)
-            }
-            .await;
-            match outcome {
-                Err(error) if retryable(error.as_ref()) => {
-                    eprintln!("Documentation index is locked by another transaction; retrying...");
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-                result => return result,
-            }
+    let corpus = load_corpus().await?;
+    loop {
+        let outcome = async {
+            let mut transaction = pool.begin().await?;
+            let result = refresh_and_check(&corpus, expected, &mut transaction).await?;
+            check_corpus(&load_corpus().await?, Some(&result.content_revision))?;
+            transaction.commit().await?;
+            Ok::<_, Box<dyn Error + Send + Sync>>(result)
         }
-    })
-    .await
-    .map_err(|_| {
-        format!(
-            "Documentation refresh exceeded {} seconds.",
-            budget.as_secs()
-        )
-    })?
+        .await;
+        match outcome {
+            Err(error) if retryable(error.as_ref()) => {
+                eprintln!("Documentation index is locked by another transaction; retrying...");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Accepts arguments following `documentation`. Pass no pool for `check` and

@@ -170,7 +170,7 @@ impl Route {
             "INSERT INTO public.messenger_interactions(id,reference,kind,agent_id,connection_id,service_id,room_id,user_id,
                title,body,options,free_text,metadata,expires_at)
              SELECT $1,$2,'goal_referrer_question',$3,connection_id,service_id,messenger_room_id::text,user_id,
-               $4,$5,'[]',true,$6,clock_timestamp()+interval '3650 days'
+               $4,$5,'[]',true,$6,NULL
              FROM public.messenger_messages WHERE id=$7")
             .bind(id).bind(id.simple().to_string()[..12].to_ascii_uppercase()).bind(self.agent)
             .bind(title).bind(body).bind(metadata).bind(self.source)
@@ -240,12 +240,8 @@ pub(crate) async fn capture(
             WHERE id=$1 AND NOT metadata ? 'native_goal_reply'")
             .bind(input.id()).bind(id).execute(&mut **tx).await?;
     }
-    if !input.is_stale()
-        && input.requester_user_id().is_some()
+    if input.requester_user_id().is_some()
         && !input.text().trim().is_empty()
-        && input.text().chars().count() <= 8000
-        && crate::core::editorial::safe_text(input.text())
-        && !messenger::external_ingress::push::has_media(tx, channel, input.id()).await?
     {
         // A reply to a linked prompt supersedes a queued reminder, including
         // its retry delay. A newly sent prompt still needs its delivery link.
@@ -277,12 +273,12 @@ impl Queue {
     /// answer. Idle discovery needs no transaction, prompt or credentials.
     async fn run(self, state: &AppState) {
         use chrono::{DateTime, Utc};
-        let (period, timeout, deadline) = match self {
-            Self::Talk => (2, 75, concat!(
+        let (period, deadline) = match self {
+            Self::Talk => (2, concat!(
                 "SELECT now(),min(coalesce((i.metadata->>'talk_poll_at')::timestamptz,now())) ",
                 include_str!("external/talk.sql"),
             )),
-            Self::Delivery => (1, 110, concat!(
+            Self::Delivery => (1, concat!(
                 "SELECT now(),min(coalesce((i.metadata->>(c.message_platform||'_retry_at'))::timestamptz,now())) ",
                 include_str!("external/deliveries.sql"),
             )),
@@ -321,9 +317,9 @@ impl Queue {
                 };
                 tokio::select! {
                     _ = state.shutdown.cancelled() => return,
-                    result = tokio::time::timeout(Duration::from_secs(timeout), claim) => match result {
-                        Ok(Ok(true)) => continue,
-                        Ok(Ok(false)) => break,
+                    result = claim => match result {
+                        Ok(true) => continue,
+                        Ok(false) => break,
                         _ => {
                             tracing::warn!(queue = ?self, "External Goal interaction awaits reconciliation");
                             break;
@@ -462,7 +458,7 @@ async fn one(state: &AppState) -> Result<bool, InferenceError> {
               AND p.service_id=m.service_id AND m.user_id=p.user_id AND m.platform=p.platform
             WHERE m.direction='inbound' AND m.status='received' AND m.deleted_at IS NULL
               AND m.requester_user_id=$2 AND m.metadata ? 'rust_external_observation'
-            ORDER BY m.created_at,m.id LIMIT 16",
+            ORDER BY m.created_at,m.id",
         )
         .bind(&sent)
         .bind(route.user)

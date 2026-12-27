@@ -13,7 +13,7 @@ pub(in crate::bridge::mail) struct Edit {
     destination: Option<String>,
     seen: Option<bool>,
     flagged: Option<bool>,
-    label: Option<(u8,bool)>,
+    label: Option<(u64, bool)>,
 }
 
 impl Edit {
@@ -27,7 +27,7 @@ impl Edit {
     }
 
     pub(in crate::bridge::mail) fn parse(
-        args: Value, action: Change, allowed: &[String], trash: Option<&str>, label: Option<(u8,bool)>,
+        args: Value, action: Change, allowed: &[String], trash: Option<&str>, label: Option<(u64, bool)>,
     ) -> Result<Self,Failure> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -41,11 +41,10 @@ impl Edit {
         let id = identity(&query.message_ref)?;
         let selectable = |name: &str| {
             quoted(name).is_ok()
-                && name.chars().count() <= 512
+                && !name.is_empty()
                 && (allowed.is_empty() || allowed.iter().any(|a| same(a, name)))
         };
         let flags = query.seen.is_some() || query.flagged.is_some();
-        if let Some((n,_)) = label && (flags || !(1..=5).contains(&n)) { return Err(Failure::Configuration); }
         let flags = flags || label.is_some();
         let destination = match action {
             Change::Flags if query.mailbox.is_none() && flags => None,
@@ -59,7 +58,7 @@ impl Edit {
         if !selectable(&id.mailbox)
             || destination
                 .as_deref()
-                .is_some_and(|s| !selectable(s) || same(s, &id.mailbox))
+                .is_some_and(|s| !selectable(s))
         {
             return Err(Failure::Configuration);
         }
@@ -85,59 +84,47 @@ impl Edit {
         let trust = fixture::trust();
         #[cfg(not(test))]
         let trust = system_client().await?;
-        session(settings, trust, move |wire, budget| {
+        session(settings, trust, move |wire| {
             let mut source = false;
-            let mut targets = BTreeSet::new();
-            command(wire, budget, "A3", "LIST \"\" *", |line, literal| {
+            let mut target = None;
+            command(wire, "A3", "LIST \"\" *", |line, literal| {
                 if let Some(item) = folder(line, literal)
                     && item.selectable
                 {
                     source |= same(&item.name, &self.mailbox);
-                    if !same(&item.name, &self.mailbox)
+                    if target.is_none()
                         && (allowed.is_empty() || allowed.iter().any(|s| same(s, &item.name)))
                         && self.destination.as_deref().map_or(
                             self.action == Change::Trash && item.role == Some("trash"),
                             |s| same(s, &item.name),
                         )
                     {
-                        targets.insert(item.name);
+                        target = Some(item.name);
                     }
                 }
                 Ok(())
             })?;
-            if !source || self.action != Change::Flags && targets.len() != 1 {
+            if !source || self.action != Change::Flags && target.is_none() {
                 return Err(Failure::Configuration);
             }
-            if open(wire, budget, &self.mailbox, true)? != self.epoch {
+            if open(wire, &self.mailbox, true)? != self.epoch {
                 return Err(Failure::Unavailable);
             }
-            let uid = self.uid;
-            let mut found = false;
-            command(
-                wire,
-                budget,
-                "C0",
-                &format!("UID SEARCH UID {uid}"),
-                |line, _| {
-                    if line == format!("* SEARCH {uid}").as_bytes() {
-                        found = true
-                    }
-                    Ok(())
-                },
-            )?;
-            if !found {
-                return Err(Failure::Unavailable);
-            }
-            if let Some(target) = targets.first() {
-                self.relocate(wire, budget, target)
+            if let Some(target) = target {
+                if same(&target, &self.mailbox) {
+                    // A COPY followed by deletion would duplicate a message
+                    // already in the requested folder.
+                    return Ok(json!({"ref":self.reference,"state":"unchanged","new_ref":null}));
+                }
+                self.relocate(wire, &target)
             } else {
-                self.flags(wire, budget)
+                self.flags(wire)
             }
         })
         .await
     }
 
-    fn flags(&self, wire: &mut Wire, budget: &mut usize) -> Result<Value, Failure> {
+    fn flags(&self, wire: &mut Wire) -> Result<Value, Failure> {
         let uid = self.uid;
         for (tag, flag, setting) in [
             ("C1", "\\Seen", self.seen),
@@ -147,22 +134,20 @@ impl Edit {
                 let op = if value { '+' } else { '-' };
                 command(
                     wire,
-                    budget,
                     tag,
                     &format!("UID STORE {uid} {op}FLAGS.SILENT ({flag})"),
                     |_, _| Ok(()),
                 )?;
             }
         }
-        let mut labels = Vec::new();
+        let mut labels = BTreeSet::new();
         if let Some((label, add)) = self.label {
             let op = if add {'+'} else {'-'};
-            command(wire,budget,"C1",&format!("UID STORE {uid} {op}FLAGS.SILENT ($Label{label})"),|_,_|Ok(()))?;
+            command(wire, "C4", &format!("UID STORE {uid} {op}FLAGS.SILENT ($Label{label})"), |_, _| Ok(()))?;
         }
         let mut flags = None;
         command(
             wire,
-            budget,
             "C3",
             &format!("UID FETCH {uid} (UID FLAGS)"),
             |line, _| {
@@ -184,22 +169,15 @@ impl Edit {
                     });
                 if let Some(list) = list {
                     let set = list.split_ascii_whitespace().collect::<Vec<_>>();
-                    labels = (1u8..=5).filter(|n|set.contains(&format!("$LABEL{n}").as_str())).collect();
-                    if flags
-                        .replace((set.contains(&"\\SEEN"), set.contains(&"\\FLAGGED")))
-                        .is_some()
-                    {
-                        return Err(Failure::Unavailable);
-                    }
+                    labels = label_numbers(list);
+                    flags = Some((set.contains(&"\\SEEN"), set.contains(&"\\FLAGGED")));
                 }
                 Ok(())
             },
         )?;
         let (seen, flagged) = flags.ok_or(Failure::Unavailable)?;
-        if self.label.is_some_and(|(n,add)| labels.contains(&n)!=add) { return Err(Failure::Configuration); }
-        if self.seen.is_some_and(|s| s != seen) || self.flagged.is_some_and(|f| f != flagged) {
-            return Err(Failure::Unavailable);
-        }
+        // STORE succeeded. Report the latest flags even if another client
+        // has already changed them again.
         Ok(
             json!({"ref":self.reference,"state":"flags-updated","labels":labels,"seen":seen,"flagged":flagged,"new_ref":null}),
         )
@@ -208,11 +186,10 @@ impl Edit {
     fn relocate(
         &self,
         wire: &mut Wire,
-        budget: &mut usize,
         target: &str,
     ) -> Result<Value, Failure> {
         let mut supports_move = false;
-        command(wire, budget, "C1", "CAPABILITY", |line, _| {
+        command(wire, "C1", "CAPABILITY", |line, _| {
             if line.starts_with(b"* CAPABILITY ") {
                 supports_move = line
                     .split(u8::is_ascii_whitespace)
@@ -223,9 +200,10 @@ impl Edit {
         let uid = self.uid;
         let op = if supports_move { "MOVE" } else { "COPY" };
         let mut copied = None;
+        let mut ambiguous = false;
         write_command(wire, "C2", &format!("UID {op} {uid} {}", quoted(target)?))?;
         loop {
-            let line = read_line(wire, budget)?;
+            let line = read_line(wire)?;
             let done = tagged(&line, b"C2");
             if done.is_some_and(|s| !s.eq_ignore_ascii_case(b"OK"))
                 || done.is_none()
@@ -244,32 +222,40 @@ impl Edit {
                     .unwrap_or_default()
                     .split(u8::is_ascii_whitespace)
                     .collect::<Vec<_>>();
-                let [epoch, source, new_uid] = fields.as_slice() else {
-                    return Err(Failure::Unavailable);
+                let pair = match fields.as_slice() {
+                    [epoch, source, new_uid] if number(source).ok() == Some(uid) => {
+                        number(epoch).ok().zip(number(new_uid).ok())
+                    }
+                    _ => None,
                 };
-                if number(source)? != uid
-                    || copied.replace((number(epoch)?, number(new_uid)?)).is_some()
-                {
-                    return Err(Failure::Unavailable);
+                if pair.is_none() || copied.is_some() && pair != copied {
+                    ambiguous = true;
                 }
+                copied = pair;
             }
             if done.is_some() {
                 break;
             }
         }
+        if ambiguous {
+            if !supports_move {
+                // Never delete the source when the server reports a copy
+                // of a different UID or contradicts its own mapping.
+                return Err(Failure::Unavailable);
+            }
+            copied = None;
+        }
         if !supports_move {
             command(
                 wire,
-                budget,
                 "C3",
                 &format!("UID STORE {uid} +FLAGS.SILENT (\\Deleted)"),
                 |_, _| Ok(()),
             )?;
         }
-        let new_ref = if let Some((epoch, uid)) = copied {
-            if open(wire, budget, target, false)? != epoch {
-                return Err(Failure::Unavailable);
-            }
+        let new_ref = if let Some((epoch, uid)) = copied
+            && open(wire, target, false).ok() == Some(epoch)
+        {
             let payload = serde_json::to_vec(&Reference {
                 mailbox: target,
                 uid_validity: epoch,
@@ -284,4 +270,40 @@ impl Edit {
             json!({"ref":self.reference,"state":"moved","seen":null,"flagged":null,"new_ref":new_ref}),
         )
     }
+}
+
+#[test]
+fn edit_combines_flags_and_numeric_labels_without_assuming_five_colours() {
+    let identity = Reference {
+        mailbox: "INBOX",
+        uid_validity: 19,
+        uid: 3,
+    };
+    let reference = format!(
+        "m1_{}",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&identity).unwrap())
+    );
+    let edit = Edit::parse(
+        json!({"message_ref": reference, "seen":true, "flagged":false}),
+        Change::Flags,
+        &[],
+        None,
+        Some((257, true)),
+    )
+    .unwrap();
+    assert_eq!(edit.label, Some((257, true)));
+    assert_eq!(edit.flagged, Some(false));
+    assert_eq!(
+        label_numbers("$Label257 $Label4 $LABEL257 unrelated"),
+        BTreeSet::from([4, 257])
+    );
+    assert!(
+        Edit::new(
+            json!({"message_ref":reference, "mailbox":"Unrelated"}),
+            Change::Move,
+            &["INBOX".to_owned()],
+            None,
+        )
+        .is_err()
+    );
 }

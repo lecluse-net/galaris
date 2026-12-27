@@ -4,9 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-pub(crate) const MAX_CHARS: usize = 2_000_000;
-pub(crate) const MAX_ITEMS: usize = 1_000;
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
@@ -62,30 +59,21 @@ pub(crate) struct Item {
 
 impl Inventory {
     pub(crate) fn parse(text: &str, root: Uuid) -> Option<Self> {
-        if text.chars().count() > MAX_CHARS {
-            return None;
-        }
         let inventory: Self = serde_json::from_str(text).ok()?;
         let mut keys = BTreeSet::new();
         if inventory.schema_version != "galaris.collection/v1"
             || inventory.collection_work != format!("galaris://work/{root}")
             || !inventory.complete
-            || inventory.item_count > MAX_ITEMS
             || inventory.item_count != inventory.items.len()
             || !inventory.items.iter().all(|item| {
-                let valid = |text: &str, limit: usize| {
-                    !text.contains('\0') && text.chars().count() <= limit
-                };
                 !item.key.is_empty()
-                    && valid(&item.key, 500)
+                    && !item.key.contains('\0')
                     && keys.insert(&item.key)
-                    && !item.label.trim().is_empty()
-                    && valid(&item.label, 200)
-                    && item.inputs.len() <= 32
+                    && !item.label.contains('\0')
                     && item
                         .inputs
                         .iter()
-                        .all(|(k, v)| !k.contains('\0') && valid(v, 4000))
+                        .all(|(k, v)| !k.contains('\0') && !v.contains('\0'))
             })
         {
             return None;

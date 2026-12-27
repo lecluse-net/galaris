@@ -1,6 +1,6 @@
 //! Public HTTPS resources have no provider credentials and never enter the index.
 
-use std::{io, time::Duration};
+use std::io;
 
 use axum::{
     Json,
@@ -26,34 +26,12 @@ use crate::core::{
     user::Actor,
 };
 
-const MAX_BYTES: u64 = 512 * 1024 * 1024;
-const CONNECT: Duration = Duration::from_secs(10);
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
-const TIMEOUT: Duration = Duration::from_secs(120);
-
 fn upstream() -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, "Resource provider unavailable")
 }
 
-fn too_large() -> ApiError {
-    ApiError::new(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "Resource exceeds the size limit",
-    )
-}
-
 fn bad_uri() -> ApiError {
     invalid(&HeaderMap::new())
-}
-
-async fn bounded<T>(work: impl Future<Output = Result<T, ApiError>>) -> Result<T, ApiError> {
-    tokio::time::timeout(TIMEOUT, work)
-        .await
-        .map_err(|_| timed_out())?
-}
-
-fn timed_out() -> ApiError {
-    ApiError::new(StatusCode::GATEWAY_TIMEOUT, "Resource provider timed out")
 }
 
 async fn authorize(
@@ -108,7 +86,6 @@ struct Resource {
 impl Resource {
     fn parse(value: &str, base: Option<&Url>) -> Result<Self, ApiError> {
         if value.is_empty()
-            || value.len() > 8192
             || value.contains('\\')
             || value.chars().any(char::is_control)
         {
@@ -184,7 +161,8 @@ impl Resource {
                 HeaderValue::from_str(&format!("bytes={start}-{end}")).map_err(|_| bad_uri())?,
             );
         }
-        for hop in 0..=5 {
+        let mut visited = std::collections::HashSet::new();
+        while visited.insert(url.clone()) {
             // The core pins the complete validated DNS result, disables proxies
             // and automatic redirects, and preserves origin SNI and Host.
             let send = outbound_https::send(
@@ -192,18 +170,14 @@ impl Resource {
                 url.clone(),
                 headers.clone(),
                 None,
-                CONNECT,
-                TIMEOUT,
             );
-            let reply = tokio::time::timeout(READ_TIMEOUT, send)
-                .await
-                .map_err(|_| timed_out())?
+            let reply = send.await
                 .map_err(|e| match e {
                     Error::Refused => bad_uri(),
                     Error::Unavailable => upstream(),
                 })?;
             match reply.status().as_u16() {
-                301 | 302 | 303 | 307 | 308 if hop < 5 => {
+                301 | 302 | 303 | 307 | 308 => {
                     let location = field(reply.headers(), header::LOCATION).ok_or_else(upstream)?;
                     url = Self::parse(location, Some(&url))?.url;
                 }
@@ -252,7 +226,7 @@ pub(super) async fn info(
     let headers = HeaderMap::new();
     authorize_metadata(state, actor, agent, &headers, rights).await?;
     let resource = Resource::parse(uri, None)?;
-    let reply = bounded(resource.request(Method::HEAD, None)).await?;
+    let reply = resource.request(Method::HEAD, None).await?;
     authorize_metadata(state, actor, agent, &headers, rights).await?;
     Ok(Json(resource.descriptor(reply.headers())))
 }
@@ -308,26 +282,16 @@ async fn temporary() -> io::Result<File> {
     Ok(File::from_std(file))
 }
 
-async fn snapshot(mut reply: Remote, limit: u64) -> Result<(File, u64, String), ApiError> {
+async fn snapshot(mut reply: Remote) -> Result<(File, u64, String), ApiError> {
     if reply.status() != StatusCode::OK {
         return Err(upstream());
     }
     let declared = size(reply.headers());
-    if declared.is_some_and(|n| n > limit) {
-        return Err(too_large());
-    }
     let media = media_type(reply.headers()).to_ascii_lowercase();
     let mut file = temporary().await.map_err(|_| ApiError::internal())?;
-    let mut total = 0;
-    while let Some(chunk) = tokio::time::timeout(READ_TIMEOUT, reply.chunk())
-        .await
-        .map_err(|_| timed_out())?
-        .map_err(|_| upstream())?
-    {
-        total += chunk.len() as u64;
-        if total > limit {
-            return Err(too_large());
-        }
+    let mut total = 0u64;
+    while let Some(chunk) = reply.chunk().await.map_err(|_| upstream())? {
+        total = total.checked_add(chunk.len() as u64).ok_or_else(upstream)?;
         file.write_all(&chunk)
             .await
             .map_err(|_| ApiError::internal())?;
@@ -351,13 +315,7 @@ pub(super) async fn content(
 ) -> Result<Response, ApiError> {
     authorize(state, actor, agent, headers).await?;
     let resource = Resource::parse(uri, None)?;
-    let (file, total, media) = bounded(async {
-        resource.request(Method::HEAD, None).await?;
-        let snapshot = snapshot(resource.request(Method::GET, None).await?, MAX_BYTES).await?;
-        resource.request(Method::HEAD, None).await?;
-        Ok(snapshot)
-    })
-    .await?;
+    let (file, total, media) = snapshot(resource.request(Method::GET, None).await?).await?;
     authorize(state, actor, agent, headers).await?;
     let (media_type, disposition) = content::presentation(&media, preview);
     file_response::serve(
@@ -399,27 +357,18 @@ pub(crate) async fn youtube_thumbnail(video: &str) -> Option<(String, Vec<u8>)> 
     }
     let url = format!("https://i.ytimg.com/vi/{video}/hqdefault.jpg");
     let resource = Resource::parse(&url, None).ok()?;
-    tokio::time::timeout(Duration::from_secs(15), async {
-        const LIMIT: usize = 5 * 1024 * 1024;
-        let mut reply = resource.request(Method::GET, None).await.ok()?;
-        let media = media_type(reply.headers()).to_ascii_lowercase();
-        if !matches!(
-            media.as_str(),
-            "image/gif" | "image/avif" | "image/jpeg" | "image/png" | "image/webp"
-        ) || size(reply.headers()).is_some_and(|bytes| bytes > LIMIT as u64)
-        {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = reply.chunk().await.ok()? {
-            if chunk.len() > LIMIT - bytes.len() {
-                return None;
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        (!bytes.is_empty()).then_some((media, bytes))
-    })
-    .await
-    .ok()
-    .flatten()
+    let mut reply = resource.request(Method::GET, None).await.ok()?;
+    let media = media_type(reply.headers()).to_ascii_lowercase();
+    if !matches!(
+        media.as_str(),
+        "image/gif" | "image/avif" | "image/jpeg" | "image/png" | "image/webp"
+    ) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reply.chunk().await.ok()? {
+        bytes.try_reserve(chunk.len()).ok()?;
+        bytes.extend_from_slice(&chunk);
+    }
+    (!bytes.is_empty()).then_some((media, bytes))
 }

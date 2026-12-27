@@ -37,8 +37,6 @@ async fn request(server: &Url, url: Url, payload: Option<&Value>) -> Result<Resp
             url,
             headers,
             bytes,
-            Duration::from_secs(3),
-            timeout,
         )
         .await
         .map_err(|_| unavailable());
@@ -218,8 +216,6 @@ async fn published(callback: Option<&str>) -> Option<Value> {
         url,
         HeaderMap::new(),
         None,
-        Duration::from_secs(3),
-        Duration::from_secs(8),
     )
     .await
     .ok()?;

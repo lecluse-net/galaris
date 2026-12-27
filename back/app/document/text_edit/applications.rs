@@ -8,7 +8,6 @@ use uuid::Uuid;
 
 use crate::core::editorial::fragment::{Element, Fragment};
 
-const MAX_APPS: usize = 10;
 const RAW_ID: &str = "document-html";
 
 #[derive(Deserialize, PartialEq, Eq, Default)]
@@ -32,12 +31,12 @@ struct Binding {
 struct Application {
     id: String,
     title: String,
-    #[serde(default)]
-    html: String,
-    #[serde(default)]
-    css: String,
-    #[serde(default)]
-    javascript: String,
+    #[serde(default, rename = "html")]
+    _html: String,
+    #[serde(default, rename = "css")]
+    _css: String,
+    #[serde(default, rename = "javascript")]
+    _javascript: String,
     #[serde(default, deserialize_with="bindings_in_order")]
     datasets: Vec<(String, Binding)>,
 }
@@ -57,8 +56,6 @@ fn bindings_in_order<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Bin
             while let Some((alias, binding)) = values.next_entry::<String, Binding>()? {
                 if let Some((_,previous)) = entries.iter_mut().find(|(key,_)| *key == alias) {
                     *previous = binding;
-                } else if entries.len() == 10 {
-                    return Err(serde::de::Error::custom("Too many Dataset bindings."));
                 } else {
                     entries.push((alias,binding));
                 }
@@ -88,13 +85,14 @@ pub(in crate::app::document) struct Declaration {
 }
 
 pub(super) fn validate(
-    fragment: &Fragment, html: &str, protected: bool,
+    fragment: &Fragment, protected: bool,
 ) -> Result<(), &'static str> {
-    declarations(fragment, html, protected).map(drop)
+    declarations(fragment, protected).map(drop)
 }
 
 pub(in crate::app::document) fn declarations(
-    fragment: &Fragment, html: &str, protected: bool,
+    fragment: &Fragment,
+    protected: bool,
 ) -> Result<Vec<Declaration>, &'static str> {
     let mut apps = Apps::default();
     for element in fragment.elements() {
@@ -111,15 +109,9 @@ pub(in crate::app::document) fn declarations(
         }
     }
     if apps.raw {
-        if html.chars().count() > 2_000_000 {
-            return Err("The Document application exceeds its HTML limit.");
-        }
         validate_bindings(&apps.bindings)?;
         let bindings = std::mem::take(&mut apps.bindings);
         apps.add(RAW_ID.to_owned(), "Document".to_owned(), bindings);
-    }
-    if apps.count > MAX_APPS {
-        return Err("A document supports at most 10 application blocks.");
     }
     if apps.duplicate_id {
         return Err("Application identifiers must be unique within a document.");
@@ -163,13 +155,7 @@ impl Apps {
                 .ok_or("Application JSON must be escaped text inside its code block.")?;
             let app: Application =
                 serde_json::from_str(&source).map_err(|_| "Invalid document application JSON.")?;
-            if !identifier(&app.id)
-                || app.title.is_empty()
-                || app.title.chars().count() > 120
-                || app.html.chars().count() > 2_000_000
-                || app.css.chars().count() > 50_000
-                || app.javascript.chars().count() > 100_000
-            {
+            if !identifier(&app.id) || app.title.is_empty() {
                 return Err("Invalid document application fields.");
             }
             validate_bindings(&app.datasets)?;
@@ -204,8 +190,6 @@ impl Apps {
                 if other != &binding {
                     return Err("Conflicting Dataset declarations.");
                 }
-            } else if self.bindings.len() == 10 {
-                return Err("A document application supports at most 10 Dataset bindings.");
             } else {
                 self.bindings.push((alias.to_owned(), binding));
             }
@@ -216,9 +200,6 @@ impl Apps {
 }
 
 fn validate_bindings(bindings: &[(String, Binding)]) -> Result<(), &'static str> {
-    if bindings.len() > 10 {
-        return Err("A document application supports at most 10 Dataset bindings.");
-    }
     for (alias, binding) in bindings {
         if !identifier(alias) {
             return Err("Dataset aliases must be short lowercase identifiers.");
@@ -244,9 +225,25 @@ fn validate_binding(binding: &Binding) -> Result<(), &'static str> {
 
 fn identifier(value: &str) -> bool {
     let mut bytes = value.bytes();
-    value.len() <= 40
-        && bytes.next().is_some_and(|first| first.is_ascii_lowercase())
+    bytes.next().is_some_and(|first| first.is_ascii_lowercase())
         && bytes.all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
+}
+
+#[test]
+fn long_document_app_preserves_independent_dataset_declarations() {
+    use crate::core::editorial::fragment::{Profile, parse_fragment};
+    let mut html = format!("<section>{}</section>", "a".repeat(2_000_001));
+    for n in 0..11 {
+        html.push_str(&format!(
+            "<div data-dataset=\"data://{}\" data-dataset-alias=\"series{n}\"></div>",
+            Uuid::new_v4()
+        ));
+    }
+    let fragment = parse_fragment(&html, Profile::Document).unwrap();
+    let items = declarations(&fragment, false).unwrap();
+    assert_eq!(items.len(), 11);
+    assert_eq!(items.last().unwrap().alias, "series10");
+    assert!(declarations(&fragment, true).is_err());
 }

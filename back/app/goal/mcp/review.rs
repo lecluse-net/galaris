@@ -90,26 +90,65 @@ impl Review {
         match self.operation {
             ReviewOperation::Evidence => self.evidence(tx, args).await,
             ReviewOperation::Learn => {
-                let mut source = args.clone();
-                let operation = source.remove("operation").ok_or(INVALID)?;
-                if !source.get("source_work_uri").is_some_and(Value::is_string) {
-                    return Err(INVALID);
+                if let Some(saved) = receipt {
+                    let source = args.get("source_work_uri").ok_or(INVALID)?;
+                    let id = source
+                        .as_str()
+                        .and_then(|s| s.strip_prefix("galaris://work/"))
+                        .and_then(|s| Uuid::parse_str(s).ok())
+                        .ok_or(INVALID)?;
+                    if source != &saved["source_work_uri"]
+                        || self.sources(tx, Some(id)).await?.is_empty()
+                    {
+                        return Err(DENIED);
+                    }
+                    crate::app::skill::learning::authorize_receipt(
+                        tx,
+                        self.agent,
+                        &self.skill_prefix(),
+                        args.get("operation").ok_or(INVALID)?,
+                        saved,
+                    )
+                    .await?;
+                    return Ok(saved.clone());
                 }
-                let evidence = self.evidence(tx, &source).await?;
-                Box::pin(crate::app::skill::learning::apply_judgement(
-                    tx, self.agent, &evidence, &operation, receipt,
-                ))
-                .await
+                Box::pin(self.learn(tx, args, false)).await.map(|p| p.0)
             }
-            ReviewOperation::Record => self.record(tx, args, receipt.is_some()).await,
+            ReviewOperation::Record => self.record(tx, args, receipt).await,
         }
+    }
+
+    pub(crate) async fn learn(
+        &self,
+        tx: &mut Tx<'_>,
+        args: &Map<String, Value>,
+        with_files: bool,
+    ) -> Result<(Value, Option<crate::app::skill::change::files::Pending>), InferenceError> {
+        if self.operation != ReviewOperation::Learn {
+            return Err(DENIED);
+        }
+        let mut source = args.clone();
+        let operation = source.remove("operation").ok_or(INVALID)?;
+        if !source.get("source_work_uri").is_some_and(Value::is_string) {
+            return Err(INVALID);
+        }
+        let evidence = self.evidence(tx, &source).await?;
+        Box::pin(crate::app::skill::learning::apply_judgement(
+            tx,
+            self.agent,
+            &self.skill_prefix(),
+            &evidence,
+            &operation,
+            with_files,
+        ))
+        .await
     }
 
     async fn record(
         &self,
         tx: &mut Tx<'_>,
         args: &Map<String, Value>,
-        verify: bool,
+        receipt: Option<&Value>,
     ) -> Result<Value, InferenceError> {
         let Record {
             expected_revision,
@@ -117,7 +156,6 @@ impl Review {
         } = serde_json::from_value(json!(args)).map_err(|_| INVALID)?;
         if expected_revision < 1
             || tracking_content.is_empty()
-            || tracking_content.chars().count() > 8000
         {
             return Err(INVALID);
         }
@@ -132,7 +170,10 @@ impl Review {
                 .await
                 .map_err(storage)?
                 .ok_or(DENIED)?;
-        let revision = if verify || expected_revision != self.revision {
+        if let Some(saved) = receipt {
+            return Ok(saved.clone());
+        }
+        let revision = if expected_revision != self.revision {
             if current.content != html || expected_revision > self.revision {
                 return Err(INVALID);
             }

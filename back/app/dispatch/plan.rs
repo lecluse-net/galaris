@@ -6,7 +6,6 @@ use serde_json::Value;
 
 use super::Effort;
 
-const MAX_MECHANICAL_BATCH_ITEMS: u32 = 5;
 const FILE_PRODUCTION: &[&str] = &[
     "file_create",
     "file_write",
@@ -89,6 +88,7 @@ pub(crate) struct PlanStep {
     #[serde(default)]
     pub target_refs: Vec<String>,
     pub objective: String,
+    #[serde(default)]
     pub label: String,
     #[serde(default)]
     pub run_after_failure: bool,
@@ -105,24 +105,14 @@ pub(crate) struct PlanStep {
     #[serde(default)]
     pub steps: Vec<PlanStep>,
     #[serde(default = "one_item")]
-    pub item_count: Option<u32>,
+    pub item_count: Option<u64>,
     #[serde(default)]
     pub item_work: ItemWork,
     pub collection: Option<PlanCollection>,
 }
 
-fn one_item() -> Option<u32> {
+fn one_item() -> Option<u64> {
     Some(1)
-}
-
-pub(crate) fn repeated_work_requires_structure(
-    has_structure: bool,
-    item_count: Option<u64>,
-    mechanical: bool,
-) -> bool {
-    let small_mechanical_batch = mechanical
-        && item_count.is_some_and(|count| count <= u64::from(MAX_MECHANICAL_BATCH_ITEMS));
-    !has_structure && item_count != Some(1) && !small_mechanical_batch
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,8 +245,6 @@ pub(crate) enum PlanError {
     RecoveryShape,
     ExcessDepth,
     ExcessLeaves,
-    InvalidItemCount,
-    RepeatedWork,
     InvalidCollection,
     CollectionAndChildren,
     NonTrailingClosingAction,
@@ -282,8 +270,6 @@ impl std::fmt::Display for PlanError {
             }
             Self::ExcessDepth => "Plan exceeds the maximum depth",
             Self::ExcessLeaves => "Plan exceeds the maximum number of leaves",
-            Self::InvalidItemCount => "Plan item count must be positive or unknown",
-            Self::RepeatedWork => "Repeated or unbounded work needs substeps or a collection",
             Self::InvalidCollection => {
                 "Collection inventory requires objectives, file_create and file_read"
             }
@@ -438,15 +424,13 @@ impl<'a> Validation<'a> {
         if step.run_after_failure && (!leaf || step.collection.is_some()) {
             return Err(PlanError::ClosingActionHasChildren);
         }
-        if step.item_count == Some(0) {
-            return Err(PlanError::InvalidItemCount);
-        }
-        if repeated_work_requires_structure(
-            !leaf || step.collection.is_some(),
-            step.item_count.map(u64::from),
-            step.item_work == ItemWork::Mechanical,
-        ) {
-            return Err(PlanError::RepeatedWork);
+        let mut seen = BTreeSet::new();
+        step.tools.retain(|name| seen.insert(name.clone()));
+        if let Some(collection) = &mut step.collection {
+            seen.clear();
+            collection
+                .inventory_tools
+                .retain(|name| seen.insert(name.clone()));
         }
         self.require_tools(&step.tools)?;
         let produces_file = has_tool(&step.tools, FILE_PRODUCTION);
@@ -461,8 +445,12 @@ impl<'a> Validation<'a> {
         };
         step.artifact_policy = if delivers_file {
             ArtifactPolicy::Final
-        } else if produces_file && step.artifact_policy != ArtifactPolicy::Final {
-            ArtifactPolicy::Intermediate
+        } else if produces_file {
+            if step.artifact_policy == ArtifactPolicy::Final {
+                ArtifactPolicy::Final
+            } else {
+                ArtifactPolicy::Intermediate
+            }
         } else if !produces_file && step.artifact_policy == ArtifactPolicy::None {
             ArtifactPolicy::None
         } else {

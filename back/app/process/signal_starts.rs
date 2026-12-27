@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-mod projection;
+pub(super) mod projection;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -42,9 +42,9 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
         tokio::select! {
             biased;
             _=shutdown.cancelled()=>return,
-            result=tokio::time::timeout(Duration::from_secs(60),batch(&pool,&mut cursor))=>{
+            result=batch(&pool,&mut cursor)=>{
                 if cursor.is_some() { timer.retry(); }
-                if !matches!(result,Ok(Ok(_))) {timer.retry(); tracing::warn!("Process Signal Start scan awaits retry");}
+                if result.is_err() {timer.retry(); tracing::warn!("Process Signal Start scan awaits retry");}
             }
         }
     }
@@ -98,18 +98,20 @@ async fn start(db: &mut PgConnection, row: &Delivery) -> Result<Option<Uuid>, Er
     if matches!(owner(source), None | Some((None, None))) || owner(source) != owner(target) {
         return Ok(None);
     }
-    if row.payload.is_some()
-        || !row.reference.as_object().is_some_and(|obj| obj.len() == 2)
+    if !row.reference.is_object()
         || !row.reference["namespace"]
             .as_str()
-            .is_some_and(|ns| (1..=2048).contains(&ns.chars().count()))
+            .is_some_and(|ns| !ns.is_empty())
         || !row.reference["id"]
             .as_str()
             .is_some_and(|key| super::run_events::identifier(key, true))
     {
         return Err(Error::Unsupported);
     }
-    let event = json!({"event_id":row.id,"signal_ref":row.reference});
+    let mut event = json!({"event_id":row.id,"signal_ref":row.reference});
+    if let Some(payload) = &row.payload {
+        event["payload"] = payload.clone();
+    }
     admit(
         db,
         agent,
@@ -209,22 +211,39 @@ pub(super) async fn admit(
             snapshot["start_message_route"]==route.unwrap_or(Value::Null)).then_some(id));
     }
     let xml = def.xml.as_deref().ok_or(Error::Unavailable)?;
-    let (plan, graph) = match projection::compile(xml, start, &event) {
-        Ok(pair) => pair,
-        Err(Error::Unavailable) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    super::collaborations::validate_xml(xml, None)
-        .await
-        .map_err(|_| Error::Unsupported)?;
-    let input = plan
-        .input(&Default::default())
-        .map_err(|_| Error::Unsupported)?;
     let mut origin = json!({"event_dispatch_runtime":"rust"});
     origin[field] = event.clone();
     if let Some(route) = route {
+        if route["target_requires_participant"] == true {
+            origin["bpmn_participant"] = route["target_pool"].clone();
+        }
         origin["start_message_route"] = route;
     }
+    let selection = match projection::select(xml, Some(start), &origin) {
+        Ok(selected) => selected,
+        Err(Error::Unavailable) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let graph = selection.graph().ok_or(Error::Unsupported)?;
+    let sources = sqlx::query_scalar::<_,Option<Value>>(
+        "SELECT bpmn_sources FROM public.process_definition_revisions WHERE process_id=$1 AND revision=$2",
+    ).bind(target).bind(def.revision).fetch_optional(&mut *db).await?.flatten();
+    super::collaborations::validate_xml(xml, sources.as_ref())
+        .await
+        .map_err(|_| Error::Unsupported)?;
+    if !origin["bpmn_participant"].is_null() {
+        super::collaborations::check_participant(
+            xml,
+            sources.as_ref(),
+            &origin["bpmn_participant"],
+        )
+        .map_err(|_| Error::Unavailable)?;
+    }
+    let plan =
+        scheduled_admission::scheduled_plan(db, agent, requester, &graph, &mut origin).await?;
+    let input = plan
+        .input(&selection.supplied)
+        .map_err(|_| Error::Unsupported)?;
     let run = scheduled_admission::enqueue(
         db,
         agent,

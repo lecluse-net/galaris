@@ -40,9 +40,10 @@ pub(super) async fn apply(
     scope: Scope,
     call: &EffectCall,
     prior: Option<&Value>,
+    key: Option<&Encryption>,
 ) -> Result<Outcome, InferenceError> {
     match scope
-        .show(tx, Value::Object(call.arguments.clone()), prior)
+        .show(tx, Value::Object(call.arguments.clone()), prior, key)
         .await
     {
         Ok(v) => Ok(Outcome::Completed(v)),
@@ -58,6 +59,7 @@ pub(crate) async fn invoke(
     context: &Context,
     binding: &Binding,
     call: &EffectCall,
+    key: &Encryption,
 ) -> Result<Outcome, InferenceError> {
     if !matches!(context, Context::Conversation { .. }) {
         return Err(InferenceError::Forbidden);
@@ -65,7 +67,7 @@ pub(crate) async fn invoke(
     let (_, Permit::Repository(scope)) = admit(tx, context, binding, call).await? else {
         return Err(InferenceError::Forbidden);
     };
-    apply(tx, scope, call, None).await
+    apply(tx, scope, call, None, Some(key)).await
 }
 
 pub(super) async fn verify(
@@ -78,7 +80,19 @@ pub(super) async fn verify(
     let (_, Permit::Repository(scope)) = admit(tx, context, binding, call).await? else {
         return Err(InferenceError::Forbidden);
     };
-    match apply(tx, scope, call, Some(result)).await? {
+    // A sealed rejection from remote discovery has no workspace or display.
+    // Recheck the live grant above, without running discovery a second time.
+    if result == INVALID_TOOL_ARGUMENTS
+        && call
+            .arguments
+            .get("repository")
+            .and_then(Value::as_str)
+            .and_then(crate::app::file_share::console_path)
+            .is_some()
+    {
+        return Ok(());
+    }
+    match apply(tx, scope, call, Some(result), None).await? {
         Outcome::Completed(value) | Outcome::Rejected(value) if value == *result => Ok(()),
         _ => Err(InferenceError::Forbidden),
     }

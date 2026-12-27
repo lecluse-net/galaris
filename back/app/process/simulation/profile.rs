@@ -31,8 +31,7 @@ pub(super) fn request(body: &Value) -> Option<()> {
     }) || body["graph"].is_null() == body["xml"].is_null()
         || (!body["graph"].is_null()
             && (!body["process_ref"].is_null() || !body["imports"].is_null()))
-        || (!body["location"].is_null() && body["imports"].is_null())
-        || (!body["imports"].is_null() && !body["imports"].as_object()?.is_empty())
+        || (!body["imports"].is_null() && !body["imports"].is_object())
     {
         return None;
     }
@@ -44,13 +43,13 @@ pub(super) fn request(body: &Value) -> Option<()> {
     {
         return None;
     }
-    for (field, limit) in [
-        ("process_ref", 2048),
-        ("location", 2048),
-        ("expected_error", 100),
-        ("start_event_id", 255),
+    for field in [
+        "process_ref",
+        "location",
+        "expected_error",
+        "start_event_id",
     ] {
-        if !body[field].is_null() && !bounded(&body[field], limit) {
+        if !body[field].is_null() && body[field].as_str()?.is_empty() {
             return None;
         }
     }
@@ -59,9 +58,7 @@ pub(super) fn request(body: &Value) -> Option<()> {
             if field == "expected" && value.is_null() {
                 continue;
             }
-            if value.as_object()?.len() > 500 {
-                return None;
-            }
+            value.as_object()?;
         }
     }
     if body["responses"]
@@ -96,14 +93,16 @@ pub(super) async fn prepare(body: &mut Value) -> Result<Value, ApiError> {
     let xml = body["xml"].take();
     let selection = body["process_ref"].take();
     if let Some(xml) = xml.as_str() {
-        if !body["imports"].is_null() && body["imports"].as_object().is_none_or(|m| !m.is_empty()) {
-            return Err(invalid());
-        }
-        collaborations::validate_xml(xml, None).await?;
+        let sources = crate::app::process::definition_validation::source_map(body);
+        collaborations::validate_xml(xml, sources.as_ref()).await?;
     }
     tokio::task::spawn_blocking(move || {
         if graph.is_null() {
-            let mut model = validation::simulation(xml.as_str()?)?;
+            let selected = crate::app::process::bpmn_linear_compiler::select_xml(
+                xml.as_str()?,
+                selection.as_str(),
+            )?;
+            let mut model = validation::simulation(&selected)?;
             if model["declared_executable"] == false
                 || !selection.is_null() && selection != model["process_ref"]
             {
@@ -124,9 +123,6 @@ pub(super) async fn prepare(body: &mut Value) -> Result<Value, ApiError> {
 
 fn replay_profile(mut graph: Value) -> Option<Value> {
     if graph["schema_version"] != "galaris.bpmn/v2"
-        || graph.to_string().len() > 2_000_000
-        || graph["nodes"].as_array()?.len() > 1024
-        || graph["flows"].as_array()?.len() > 2048
     {
         return None;
     }

@@ -1,6 +1,7 @@
-//! Local export of one immutable, readable image. A Work validates the same
+//! Local export of an immutable, readable resource. A Work validates the same
 //! source and output again before it can disclose a persisted receipt.
 mod image;
+mod office;
 use super::{lock_operation_memos, managed, read_operation_memo, store_conversion_memo};
 use crate::app::harness::contracts::InferenceError;
 use serde_json::{Map, Value, json};
@@ -12,7 +13,6 @@ use uuid::Uuid;
 type Tx<'a> = Transaction<'a, Postgres>;
 const INVALID: InferenceError = InferenceError::InvalidRequest("invalid PDF conversion");
 const DENIED: InferenceError = InferenceError::Forbidden;
-const MAX: usize = 64_000_000;
 static RENDER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 pub(crate) fn schema() -> Value {
@@ -41,14 +41,13 @@ async fn cached(
     let size = receipt["size"]
         .as_u64()
         .and_then(|v| usize::try_from(v).ok())
-        .filter(|v| *v <= MAX)
         .ok_or(DENIED)?;
     let mut checksum = [0u8; 32];
     hex::decode_to_slice(memo["checksum"].as_str().ok_or(DENIED)?, &mut checksum)
         .map_err(|_| DENIED)?;
     if receipt["source_uri"] != source
         || receipt["media_type"] != "application/pdf"
-        || receipt["page_count"] != 1
+        || receipt["page_count"].as_u64().is_none_or(|n| n == 0)
         || !managed::prove_owned(tx, root, agent, output, size, checksum, "application/pdf")
             .await
             .map_err(|_| DENIED)?
@@ -71,6 +70,127 @@ async fn cached(
     Ok(Some(Value::String(receipt.to_string())))
 }
 
+fn printable(name: &str, media: &str, bytes: Vec<u8>) -> Result<String, InferenceError> {
+    use crate::core::editorial::fragment::escape_text;
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let media = media
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let text = String::from_utf8(bytes).map_err(|_| INVALID)?;
+    if text.contains('\0') {
+        return Err(INVALID);
+    }
+    if media == "text/html" || matches!(extension.as_str(), "html" | "htm") {
+        return Ok(text);
+    }
+    if media == "image/svg+xml" || extension == "svg" {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        return Ok(format!(
+            r#"<img style="max-width:100%" src="data:image/svg+xml;base64,{}">"#,
+            STANDARD.encode(text)
+        ));
+    }
+    if matches!(media.as_str(), "text/markdown" | "text/x-markdown")
+        || matches!(extension.as_str(), "md" | "markdown")
+    {
+        return Ok(crate::app::document::markdown_for_print(&text));
+    }
+    Ok(format!(
+        "<pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{}</pre>",
+        escape_text(&text)
+    ))
+}
+
+pub(crate) async fn office_pdf(
+    bytes: &[u8],
+    name: &str,
+    media: &str,
+) -> Result<Option<Vec<u8>>, InferenceError> {
+    let Some(extension) = office::format(name, media) else {
+        return Ok(None);
+    };
+    let _slot = RENDER
+        .acquire()
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    office::convert(bytes, extension).await.map(Some)
+}
+
+pub(in crate::app::file_share) async fn preview_office(
+    file: &mut super::ManagedDownload,
+) -> Result<Option<super::ManagedDownload>, InferenceError> {
+    use tokio::io::AsyncSeekExt;
+    let Some(extension) = office::format(&file.name, &file.media_type) else {
+        return Ok(None);
+    };
+    let _slot = RENDER
+        .acquire()
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    let mut bytes = Vec::new();
+    let result = file.file.read_to_end(&mut bytes).await;
+    file.file
+        .rewind()
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    result.map_err(|_| InferenceError::Storage)?;
+    if bytes.len() as u64 != file.size {
+        return Err(INVALID);
+    }
+    let pdf = office::convert(&bytes, extension).await?;
+    let size = pdf.len() as u64;
+    let sha256 = hex::encode(Sha256::digest(&pdf));
+    let descriptor = tokio::task::spawn_blocking(move || crate::core::storage::sealed_file(&pdf))
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .map_err(|_| InferenceError::Storage)?;
+    Ok(Some(super::ManagedDownload {
+        file: tokio::fs::File::from_std(descriptor),
+        size,
+        name: format!("{}.pdf", file.name),
+        media_type: "application/pdf".into(),
+        sha256,
+    }))
+}
+
+async fn render(
+    bytes: Vec<u8>,
+    name: &str,
+    media: &str,
+) -> Result<(Vec<u8>, usize), InferenceError> {
+    let _permit = RENDER
+        .acquire()
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    let pdf = if bytes.starts_with(b"%PDF-") {
+        bytes
+    } else if ::image::guess_format(&bytes).is_ok() {
+        return image::encode(bytes).await;
+    } else if let Some(extension) = office::format(name, media) {
+        office::convert(&bytes, extension).await?
+    } else {
+        let html = printable(name, media, bytes)?;
+        crate::app::browser::render_browser(
+            "render-pdf",
+            json!({"html":html,"first_page_only":false}),
+            usize::MAX,
+        )
+        .await
+        .map_err(|_| InferenceError::Unavailable("Document rendering failed"))?
+    };
+    let pages = crate::app::image::pdf::page_count(&pdf)
+        .await
+        .map_err(|_| INVALID)?;
+    Ok((pdf, pages as usize))
+}
+
 pub(crate) async fn convert(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -79,25 +199,17 @@ pub(crate) async fn convert(
     prior: Option<&Value>,
 ) -> Result<Value, InferenceError> {
     let source = args.get("source").and_then(Value::as_str).ok_or(INVALID)?;
-    let id = managed::file_id(source).ok_or(INVALID)?;
     if args.len() != 2 || args.get("destination").and_then(Value::as_str) != Some("file://") {
         return Err(INVALID);
     }
     let root = crate::core::storage::configured_file_root().ok_or(DENIED)?;
-    let input = super::open_managed_file(tx, &root, agent, id)
+    let (_, input) = managed::conversion_source(tx, &root, agent, source)
         .await
         .map_err(|_| DENIED)?;
-    if !matches!(
-        input.media_type.as_str(),
-        "image/png" | "image/jpeg" | "image/webp"
-    ) || input.size > MAX as u64
-    {
-        return Err(INVALID);
-    }
     let mut bytes = Vec::new();
     input
         .file
-        .take(input.size + 1)
+        .take(input.size.saturating_add(1))
         .read_to_end(&mut bytes)
         .await
         .map_err(|_| DENIED)?;
@@ -120,18 +232,7 @@ pub(crate) async fn convert(
     if prior.is_some() {
         return Err(DENIED);
     }
-    let permit = RENDER
-        .try_acquire()
-        .map_err(|_| InferenceError::Unavailable("PDF renderer busy"))?;
-    let content = tokio::task::spawn_blocking(move || {
-        let _guard = permit;
-        image::encode(bytes)
-    })
-    .await
-    .map_err(|_| InferenceError::Storage)??;
-    if content.len() > MAX {
-        return Err(INVALID);
-    }
+    let (content, page_count) = render(bytes, &input.name, &input.media_type).await?;
     lock_operation_memos(tx, agent)
         .await
         .map_err(|_| InferenceError::Storage)?;
@@ -150,14 +251,14 @@ pub(crate) async fn convert(
         managed::Create {
             id: Uuid::new_v4(),
             agent_id: agent,
-            name: &format!("{stem}.pdf"),
+            name: &format!("{}.pdf", stem.chars().take(508).collect::<String>()),
             media_type: "application/pdf",
             content,
         },
     )
     .await
     .map_err(|_| InferenceError::Storage)?;
-    let receipt = json!({"uri":uri,"source_uri":source,"media_type":"application/pdf","size":size,"page_count":1,"warnings":[]});
+    let receipt = json!({"uri":uri,"source_uri":source,"media_type":"application/pdf","size":size,"page_count":page_count,"warnings":[]});
     store_conversion_memo(
         tx,
         agent,

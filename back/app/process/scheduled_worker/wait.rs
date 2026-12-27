@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn pending(node: &Node, name: &str, input: &Value) -> Option<Value> {
     let correlation = input["value"].as_str()?.trim();
-    if input["type"] != "string" || correlation.is_empty() || correlation.chars().count() > 500 {
+    if input["type"] != "string" || correlation.is_empty() {
         return None;
     }
     Some(
@@ -105,14 +105,26 @@ pub(super) async fn arm_signal(
     mut pending: Value,
     branch: &Value,
 ) -> Result<(), sqlx::Error> {
-    let Some(seconds) = branch["seconds"].as_i64() else {
+    if !branch.is_object() {
         return arm(db, run, node, native, pending).await;
+    }
+    // Older launch snapshots contain only the integer delay.
+    let config = if branch["duration"].is_object() {
+        branch["duration"].clone()
+    } else {
+        json!({"delay_seconds":branch["seconds"]})
     };
-    let due: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT clock_timestamp()+$1::bigint*interval '1 second'")
-            .bind(seconds)
-            .fetch_one(&mut *db)
-            .await?;
+    let now = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *db)
+        .await?;
+    use super::super::bpmn_linear_compiler::timers;
+    let Some(timers::Deadline::At(due)) = serde_json::from_value(config)
+        .ok()
+        .and_then(|config| timers::due(&config, &Value::Null, now))
+    else {
+        fail(db, run, "invalid_timer_deadline").await?;
+        return Ok(());
+    };
     pending[0]["due_at"] = json!(due);
     arm(db, run, node, native, pending).await?;
     native["wait_refresh_at"] = json!(due);
@@ -143,6 +155,105 @@ pub(super) async fn preceding_signal(
     .bind(node)
     .fetch_one(db)
     .await
+}
+
+/// The run lock serializes new arrivals with consumption. The event journal
+/// is the queue, so the waiting node only stores two monotonically advancing
+/// positions, regardless of how many signals arrived during a pause.
+pub(super) async fn repeat_signal(
+    db: &mut PgConnection,
+    run: Uuid,
+    node: &Node,
+    native: &mut Value,
+    pending: &Value,
+    branch: &Value,
+) -> Result<Next, sqlx::Error> {
+    let (Some(handler), Some(target), Some(flow), Some(last)) = (
+        branch["handler"].as_str(),
+        branch["target"].as_str(),
+        branch["flow"].as_str(),
+        node.context["signal_tail"].as_i64(),
+    ) else {
+        return fail(db, run, "invalid_signal_handler").await;
+    };
+    let cursor = node.context["signal_cursor"].as_i64().unwrap_or_default();
+    if !node.started || !node.waiting || node.context["pending_waits"] != *pending {
+        return fail(db, run, "invalid_event_receipt").await;
+    }
+    let receipt = json!({"run_id":run,"occurrence_id":node.id,"node_key":node.node_key});
+    let next: Option<(i64, Value)> = sqlx::query_as(
+        "SELECT id::bigint,payload FROM public.process_run_events
+         WHERE run_id=$1 AND id>$2 AND id<=$3 AND source='native'
+         AND event_type='run.signal.received' AND payload->'receipt'=$4
+         ORDER BY id LIMIT 1",
+    )
+    .bind(run)
+    .bind(cursor)
+    .bind(last)
+    .bind(receipt)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some((id, payload)) = next else {
+        return fail(db, run, "invalid_event_receipt").await;
+    };
+    if payload["event"]["signal_ref"] != pending[0]["signal_ref"]
+        || !payload["received_at"].is_string()
+    {
+        return fail(db, run, "invalid_event_receipt").await;
+    }
+    let mut order = native["frontier_sequence"]
+        .as_i64()
+        .unwrap_or(node.admission_order)
+        .max(node.admission_order);
+    let at = &payload["received_at"];
+    let predecessor = super::timer_cycle::complete(
+        db,
+        run,
+        handler,
+        &mut order,
+        json!({"token_predecessors":[node.id],"signal":payload["event"],"received_at":at}),
+    )
+    .await?;
+    super::timer_cycle::complete(
+        db,
+        run,
+        target,
+        &mut order,
+        json!({"token_predecessors":[predecessor],"incoming_flow":flow}),
+    )
+    .await?;
+    native["frontier_sequence"] = json!(order);
+    native["sequence"] = json!(
+        native["sequence"]
+            .as_i64()
+            .unwrap_or_default()
+            .saturating_add(2)
+    );
+    if native["step_pending"] == true {
+        native["step_pending"] = json!(false);
+        native["paused"] = json!(true);
+    }
+    let more = id < last;
+    let due = &pending[0]["due_at"];
+    if !more {
+        native["wait_refresh_at"] = due.clone();
+        native["decision_poll_after"] = due.clone();
+    }
+    sqlx::query(
+        "UPDATE public.process_node_runs
+                 SET context=jsonb_set(context,'{signal_cursor}',to_jsonb($2::bigint)) WHERE id=$1",
+    )
+    .bind(node.id)
+    .bind(id)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("UPDATE public.process_runs SET updated_at=clock_timestamp(),
+                 engine_metadata=jsonb_set(jsonb_set(engine_metadata,'{native}',$2),'{next_refresh_at}',$3)
+                 WHERE id=$1")
+        .bind(run).bind(&*native).bind(if more { &Value::Null } else { due })
+        .execute(&mut *db).await?;
+    realtime::updated(db, run, Status::Running).await?;
+    Ok(if more { Next::Ready } else { Next::Release })
 }
 
 pub(super) async fn interrupt(

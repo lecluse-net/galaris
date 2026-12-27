@@ -5,7 +5,7 @@ use super::{
     missing,
 };
 use crate::app::services::{
-    authorization_read::notifications, team_directory::approval::lock_quota,
+    authorization_read::notifications, team_directory::approval::lock_owner_actions,
 };
 
 #[derive(sqlx::FromRow)]
@@ -113,7 +113,7 @@ impl Receipt {
         protocol: Protocol,
     ) -> Result<(), ApiError> {
         let data = json!(self.receipt).to_string();
-        let encrypted = (data.len() <= super::LIMIT).then(|| key.encrypt(&data));
+        let encrypted = key.encrypt(&data);
         // A repeated terminal receipt is acknowledged without rewriting it.
         // A deferred effect cannot be completed by the remote runtime.
         let present: bool = sqlx::query_scalar(
@@ -151,7 +151,7 @@ impl Receipt {
 }
 
 /// Fingerprints differ between the native and older journal protocols.
-/// Both share the same live policy, quotas and durable insertion contract.
+/// Both share the same live policy and durable insertion contract.
 pub(super) struct Proposal<'a> {
     pub(super) scope: &'a Scope,
     pub(super) action: &'a Action,
@@ -175,7 +175,7 @@ impl<'a> Proposal<'a> {
         // The journal serializes with the other owner-wide writers before
         // locking permission rows. Keep this order for existing producers.
         if protocol.is_journal() {
-            lock_quota(tx, assignment.owner).await?;
+            lock_owner_actions(tx, assignment.owner).await?;
         }
         let digest = assignment.current_digest(key)?.ok_or_else(forbidden)?;
         let permission = match assignment.matching(tx, &action.name, Some(&digest)).await? {
@@ -221,10 +221,6 @@ impl<'a> Proposal<'a> {
                     $12,$13,CASE WHEN $13 IS NOT NULL THEN 'runtime_policy' END,
                     CASE WHEN $13 IS NOT NULL THEN clock_timestamp() END,
                     CASE WHEN $13 IS NOT NULL AND NOT $14 THEN clock_timestamp() END
-             WHERE (SELECT count(*) FROM public.service_action_authorizations
-                    WHERE agent_id=$3 AND status IN ('pending','approved','executing','outcome_unknown'))<50
-               AND (SELECT count(*) FROM public.service_action_authorizations
-                    WHERE approver_user_id=$4 AND status IN ('pending','approved','executing','outcome_unknown'))<200
              ON CONFLICT(operation_key) DO NOTHING",
         )
         .bind(id)
@@ -245,7 +241,7 @@ impl<'a> Proposal<'a> {
         .await?;
         if inserted.rows_affected() != 1 {
             return Err(ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
+                StatusCode::CONFLICT,
                 "Authorization unavailable",
             ));
         }
@@ -325,7 +321,7 @@ impl<'a> Proposal<'a> {
             Protocol::Native,
         )
         .await?;
-        lock_quota(tx, scope.assignment.owner).await?;
+        lock_owner_actions(tx, scope.assignment.owner).await?;
         if let Some(row) = find(tx, scope, None, Some(&proposal.operation), false).await? {
             return proposal.native_claim(tx, row).await;
         }

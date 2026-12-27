@@ -1,7 +1,7 @@
 //! Validate a draft against the closed Process authoring profile without
 //! persisting it. The same schema and compiler guard create and update.
 use super::{
-    bpmn_linear_compiler::validation::{self, authoring},
+    bpmn_linear_compiler::validation::authoring,
     collaborations, definition_store, definition_write,
 };
 use crate::core::{
@@ -20,7 +20,9 @@ use serde_json::{Value, json};
 
 mod calls;
 mod diagnostics;
-pub(super) use calls::has_calls;
+pub(super) use calls::{has_calls,check_agent};
+#[cfg(test)]
+use super::bpmn_linear_compiler::validation;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -66,7 +68,7 @@ fn validate_shape(body: &Value) -> Result<(), ApiError> {
         return Err(invalid(PROVIDE));
     }
     if body["graph"].is_null() {
-        if !body["xml"].as_str().is_some_and(|s| s.len() <= 2_000_000) {
+        if !body["xml"].is_string() {
             return Err(invalid(PROFILE));
         }
     } else if !body["process_ref"].is_null() {
@@ -76,21 +78,26 @@ fn validate_shape(body: &Value) -> Result<(), ApiError> {
         if !body[key].is_null()
             && !body[key]
                 .as_str()
-                .is_some_and(|s| (1..=2048).contains(&s.chars().count()))
+                .is_some_and(|s| !s.is_empty())
         {
             return Err(invalid(PROFILE));
         }
     }
-    if (!body["imports"].is_null()
-        && (!body["graph"].is_null()
-            || !body["imports"]
-                .as_object()
-                .is_some_and(|map| map.is_empty())))
-        || (!body["location"].is_null() && body["imports"].is_null())
+    if (!body["imports"].is_null() && !body["imports"].is_object())
+        || (!body["graph"].is_null() && (!body["imports"].is_null() || !body["location"].is_null()))
     {
-        return Err(invalid("Only standalone process documents are supported"));
+        return Err(invalid("Process imports require XML and a source map"));
     }
     Ok(())
+}
+
+pub(super) fn source_map(body: &Value) -> Option<Value> {
+    (!body["imports"].is_null() || !body["location"].is_null()).then(|| {
+        json!({
+            "imports":body["imports"].as_object().cloned().unwrap_or_default(),
+            "location":body["location"].as_str().unwrap_or("process.bpmn")
+        })
+    })
 }
 
 pub(super) async fn prepare(code: &str, body: &Value) -> Result<Prepared, ApiError> {
@@ -113,36 +120,9 @@ pub(super) fn model(xml: &str) -> Option<Value> {
         return Some(model);
     }
     if model["declared_executable"] == false
-        || !model["graph"]["execution_agent_id"].is_null()
         || !model["target_namespace"]
             .as_str()
             .is_some_and(|s| !s.is_empty())
-        || model["graph"]["nodes"].as_array()?.iter().any(|node| {
-            !matches!(
-                node["kind"].as_str(),
-                Some(
-                    "start"
-                        | "end"
-                        | "subprocess"
-                        | "error_boundary"
-                        | "event_none"
-                        | "task"
-                        | "human_task"
-                        | "call"
-                        | "event_wait"
-                        | "timer"
-                        | "tool_call"
-                        | "rest"
-                        | "python"
-                        | "code"
-                        | "parallel"
-                        | "if"
-                        | "for"
-                        | "while"
-                        | "foreach"
-                )
-            )
-        })
     {
         return None;
     }
@@ -158,11 +138,10 @@ async fn checked(
     namespace: Option<&str>,
 ) -> Result<Prepared, (ApiError, &'static str)> {
     validate_shape(body).map_err(|e| (e, PROFILE))?;
-    let sources = (!body["imports"].is_null()).then(
-        || json!({"imports":{},"location":body["location"].as_str().unwrap_or("process.bpmn")}),
-    );
+    let sources = source_map(body);
     let xml = if let Some(xml) = body["xml"].as_str() {
-        xml.to_owned()
+        super::bpmn_linear_compiler::select_xml(xml, body["process_ref"].as_str())
+            .ok_or_else(|| (invalid(PROFILE), PROFILE))?
     } else {
         let code = code.to_owned();
         let data = json!({"graph":body["graph"]});
@@ -177,11 +156,7 @@ async fn checked(
     collaborations::validate_xml(&xml, sources.as_ref())
         .await
         .map_err(|e| (e, SCHEMA))?;
-    let selection = body["process_ref"].clone();
     let (xml, model) = tokio::task::spawn_blocking(move || {
-        if !selection.is_null() {
-            validation::validate(&json!({"xml":xml,"process_ref":selection}))?;
-        }
         let model = model(&xml)?;
         Some((xml, model))
     })
@@ -285,8 +260,11 @@ async fn validate(
                 .into_response());
         }
     }
-    let Some(warnings) = diagnostics::missing(&graph) else {
-        return Ok(rejected("Too many variable diagnostics"));
-    };
+    let warnings = diagnostics::missing(&graph).unwrap_or_else(|| {
+        vec![json!({
+            "code":"variable_analysis_unavailable","severity":"warning",
+            "message":"Some paths could not be checked for missing variables."
+        })]
+    });
     Ok(Json(json!({"valid":true,"graph":graph,"xml":xml,"diagnostics":warnings})).into_response())
 }

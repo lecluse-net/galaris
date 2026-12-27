@@ -25,7 +25,7 @@ use crate::core::{
 };
 
 use super::{
-    Author, Dataset, Metadata, conflict, forbidden, invalid, replace_with_author, request_limit,
+    Author, Dataset, Metadata, conflict, forbidden, invalid, replace_with_author,
     scoped_transaction, unavailable, validated_title, write_metadata,
 };
 
@@ -117,10 +117,9 @@ async fn save(
     if context.actor_agent_id.is_some_and(|id| id < 1) {
         return Err(invalid("Invalid acting Agent identity."));
     }
-    let quota = request_limit(&state.pool).await?;
-    let raw = to_bytes(request.into_body(), quota)
+    let raw = to_bytes(request.into_body(), usize::MAX)
         .await
-        .map_err(|_| invalid("Document request exceeds its byte limit."))?;
+        .map_err(|_| invalid("Unable to read the document request."))?;
     let mut edit: Edit =
         serde_json::from_slice(&raw).map_err(|_| invalid("Invalid document edit."))?;
     drop(raw);
@@ -485,8 +484,7 @@ mod tests;
 pub(in crate::app::document) fn normalize_keywords(
     values: Vec<String>,
 ) -> Result<Vec<String>, ApiError> {
-    if values.len() > 50
-        || values
+    if values
             .iter()
             .any(|keyword| keyword.contains('\0') || !safe_text(keyword))
     {
@@ -496,7 +494,7 @@ pub(in crate::app::document) fn normalize_keywords(
     Ok(values
         .into_iter()
         .filter_map(|raw| {
-            let keyword: String = raw.trim().chars().take(100).collect();
+            let keyword = raw.trim().to_owned();
             (!keyword.is_empty()
                 && seen.insert(keyword.chars().default_case_fold().collect::<String>()))
             .then_some(keyword)

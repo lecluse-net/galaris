@@ -1,6 +1,7 @@
 //! Keep blind recipients out of the signed MIME. The SMTP envelope is built
 //! from the normalized, approved recipient vectors, never parsed from headers.
 use super::attachments::Attachment;
+use crate::bridge::mail::smtp::wire_address;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,15 +44,7 @@ pub(in crate::bridge::mail) struct Message {
 
 fn address(raw: &str) -> Option<String> {
     let addr = crate::core::user::normalized_email(raw)?;
-    let (user, domain) = addr.split_once('@')?;
-    if !user.is_ascii()
-        || !domain
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
-    {
-        return None;
-    }
-    Some(addr)
+    wire_address(&addr)
 }
 
 fn addresses(list: Vec<String>) -> Option<Vec<String>> {
@@ -94,18 +87,10 @@ impl Message {
         let input: Input = serde_json::from_value(raw).ok()?;
         let key = input.idempotency_key;
         let subject = input.subject.trim().to_owned();
-        if key.len() > 128
-            || !key.as_bytes().first()?.is_ascii_alphanumeric()
-            || !key
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
-            || subject.chars().count() > 998
-            || subject.chars().any(char::is_control)
-            || input.body.chars().count() > 500_000
-            || input
-                .html_body
-                .as_ref()
-                .is_some_and(|s| s.chars().count() > 500_000)
+        if key.chars().count() > 128
+            || key.trim().is_empty()
+            || key.contains('\0')
+            || subject.contains(['\0', '\r', '\n'])
         {
             return None;
         }
@@ -113,7 +98,7 @@ impl Message {
         let cc = addresses(input.cc.unwrap_or_default())?;
         let bcc = addresses(input.bcc.unwrap_or_default())?;
         let recipients = addresses(to.iter().chain(&cc).chain(&bcc).cloned().collect())?;
-        if recipients.is_empty() || recipients.len() > 50 {
+        if recipients.is_empty() {
             return None;
         }
         let reply_to = match input.reply_to.filter(|s| !s.is_empty()) {
@@ -129,7 +114,7 @@ impl Message {
             to,
             cc,
             bcc,
-            sender: address(sender)?,
+            sender: crate::core::user::normalized_email(sender)?,
             recipients,
             subject,
             body: input.body.replace('\0', ""),
@@ -138,24 +123,47 @@ impl Message {
         })
     }
 
-    pub fn thread(&mut self, source: &Value) -> Option<()> {
-        let valid = |id: &str| {
-            id.len() <= 255
-                && id.starts_with('<')
-                && id.ends_with('>')
-                && id.bytes().all(|c| c.is_ascii_graphic())
+    pub fn message_id(&self, id: uuid::Uuid) -> String {
+        let domain = wire_address(&self.sender)
+            .and_then(|a| a.rsplit_once('@').map(|(_, domain)| domain.to_owned()))
+            .unwrap_or_default();
+        let value = format!("<galaris-{id}@{domain}>");
+        // rfc_message_id is varchar(255). The unique ID doesn't need to
+        // reproduce the sender domain when it cannot fit in that column.
+        if domain.is_empty() || value.len() > 255 {
+            format!("<galaris-{id}@[127.0.0.1]>")
+        } else {
+            value
+        }
+    }
+
+    pub fn thread(&mut self, source: &Value) {
+        // A message ID is indivisible. A continuation line needs a leading
+        // space and its final CRLF. Keep every independently usable ID.
+        let valid = |id: &&str| {
+            id.len() <= 997
+                && id
+                    .strip_prefix('<')
+                    .and_then(|s| s.strip_suffix('>'))
+                    .is_some_and(|s| {
+                        !s.is_empty()
+                            && !s.contains(['<', '>'])
+                            && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+                    })
         };
-        let mut refs: Vec<String> = serde_json::from_value(source["references"].clone()).ok()?;
-        if let Some(id) = source["message_id"].as_str() {
-            self.in_reply_to = Some(id.to_owned());
-            refs.push(id.to_owned());
-        }
-        refs.drain(..refs.len().saturating_sub(50));
-        if refs.iter().any(|id| !valid(id)) {
-            return None;
-        }
-        self.references = refs;
-        Some(())
+        self.in_reply_to = source["message_id"]
+            .as_str()
+            .filter(valid)
+            .map(str::to_owned);
+        self.references = source["references"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(valid)
+            .map(str::to_owned)
+            .chain(self.in_reply_to.iter().cloned())
+            .collect();
     }
 
     pub fn fingerprint(&self) -> Option<String> {
@@ -188,7 +196,9 @@ impl Message {
     fn render(&self, id: &str, agent: bool) -> Vec<u8> {
         let mut raw = format!(
             "From: {}\r\nTo: {}\r\n",
-            self.sender,
+            wire_address(&self.sender)
+                .as_deref()
+                .unwrap_or(&self.sender),
             self.to.join(",\r\n ")
         );
         if !self.cc.is_empty() {
@@ -198,13 +208,10 @@ impl Message {
             raw.push_str(&format!("Reply-To: {addr}\r\n"))
         }
         if let Some(id) = &self.in_reply_to {
-            raw.push_str(&format!("In-Reply-To: {id}\r\n"));
+            header_ids(&mut raw, "In-Reply-To", std::slice::from_ref(id));
         }
         if !self.references.is_empty() {
-            raw.push_str(&format!(
-                "References: {}\r\n",
-                self.references.join("\r\n ")
-            ))
+            header_ids(&mut raw, "References", &self.references);
         }
         raw.push_str("Subject: ");
         let mut next = self.subject.as_str();
@@ -260,23 +267,9 @@ impl Message {
         }
         if let Some(boundary) = mixed {
             for file in &self.attachments {
-                let name: String = file
-                    .name
-                    .bytes()
-                    .map(|b| {
-                        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_') {
-                            char::from(b).to_string()
-                        } else {
-                            format!("%{b:02X}")
-                        }
-                    })
-                    .collect();
-                let mime = if agent {
-                    "application/json"
-                } else {
-                    "application/octet-stream"
-                };
-                raw.push_str(&format!("--{boundary}\r\nContent-Type: {mime}\r\nContent-Disposition: attachment;\r\n filename*=utf-8''{name}\r\nContent-Transfer-Encoding: base64\r\n\r\n"));
+                let name = filename_parameter(&file.name);
+                let mime = &file.media_type;
+                raw.push_str(&format!("--{boundary}\r\nContent-Type: {mime}\r\nContent-Disposition: attachment;\r\n {name}\r\nContent-Transfer-Encoding: base64\r\n\r\n"));
                 for chunk in file.content.chunks(57) {
                     raw.push_str(&STANDARD.encode(chunk));
                     raw.push_str("\r\n");
@@ -286,6 +279,54 @@ impl Message {
         }
         raw.into_bytes()
     }
+}
+
+fn header_ids(raw: &mut String, field: &str, ids: &[String]) {
+    raw.push_str(field);
+    raw.push(':');
+    if field.len() + 2 + ids[0].len() > 998 {
+        raw.push_str("\r\n");
+    }
+    raw.push(' ');
+    raw.push_str(&ids.join("\r\n "));
+    raw.push_str("\r\n");
+}
+
+fn filename_parameter(name: &str) -> String {
+    // RFC 2231 continuations preserve all bytes without exceeding the
+    // SMTP DATA line length. Never split a percent escape in the middle.
+    let mut encoded = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    if encoded.len() + " filename*=utf-8''".len() <= 998 {
+        return format!("filename*=utf-8''{encoded}");
+    }
+    let mut result = String::new();
+    let mut next = encoded.as_str();
+    let mut index = 0;
+    while !next.is_empty() {
+        if index != 0 {
+            result.push_str(";\r\n ");
+        }
+        let charset = if index == 0 { "utf-8''" } else { "" };
+        let prefix = format!("filename*{index}*={charset}");
+        let mut end = next.len().min(998 - 2 - prefix.len());
+        while next[..end].ends_with('%')
+            || next[..end].as_bytes().iter().rev().nth(1) == Some(&b'%')
+        {
+            end -= 1;
+        }
+        result.push_str(&prefix);
+        result.push_str(&next[..end]);
+        next = &next[end..];
+        index += 1;
+    }
+    result
 }
 
 fn part(raw: &mut String, kind: &str, body: &str) {
@@ -300,4 +341,47 @@ fn part(raw: &mut String, kind: &str, body: &str) {
         raw.push_str(&STANDARD.encode(chunk));
         raw.push_str("\r\n");
     }
+}
+
+#[test]
+fn long_messages_fold_without_losing_recipients_references_or_attachment_names() {
+    use mail_parser::MimeHeaders;
+    let recipients = (0..51)
+        .map(|id| format!("test{id}@example.org"))
+        .collect::<Vec<_>>();
+    let subject = "é".repeat(1001);
+    let name = format!("{}.txt", "a".repeat(1000));
+    let mut message = Message::parse(
+        json!({
+            "to":recipients, "subject":subject, "body":"b".repeat(500_001),
+            "idempotency_key":"é".repeat(128), "bcc":["hidden@example.org"]
+        }),
+        "élève@example.org",
+    )
+    .unwrap();
+    let mut references = (0..51)
+        .map(|i| format!("<{i}@example.org>"))
+        .collect::<Vec<_>>();
+    references.push("<evil\r\nBcc: other@example.org>".into());
+    message.thread(&json!({"references":references, "message_id":format!("<{}@example.org>", "x".repeat(980))}));
+    assert_eq!(message.references.len(), 52);
+    message.attachments.push(Attachment {
+        name: name.clone(),
+        content: vec![1, 2, 3],
+        media_type: "application/octet-stream".into(),
+    });
+    let raw = message.build("<id@example.org>");
+    assert!(
+        raw.split_inclusive(|c| *c == b'\n')
+            .all(|line| line.len() <= 1000)
+    );
+    let mime = mail_parser::MessageParser::default().parse(&raw).unwrap();
+    assert_eq!(mime.subject(), Some(subject.as_str()));
+    assert_eq!(mime.to().unwrap().iter().count(), 51);
+    assert!(mime.bcc().is_none());
+    assert!(mime.body_text(0).unwrap().starts_with(&"b".repeat(500_001)));
+    assert_eq!(
+        mime.attachment(0).unwrap().attachment_name(),
+        Some(name.as_str())
+    );
 }

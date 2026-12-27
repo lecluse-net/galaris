@@ -1,4 +1,4 @@
-//! Prepare launch capabilities for the managed files supported by run_download.
+//! Prepare launch capabilities for files selected from authorized resources.
 //! The durable snapshot contains the URI and metadata, never file contents.
 use axum::http::StatusCode;
 use chrono::{TimeDelta, Utc};
@@ -12,7 +12,6 @@ use crate::{
     core::{http::ApiError, params, storage},
 };
 
-pub(in crate::app::process) const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const TTL: &str = "PROCESS_FILE_REF_TTL_SECONDS";
 pub(in crate::app::process) const BASE_URL: &str = "PROCESS_GALARIS_BASE_URL";
 
@@ -42,6 +41,51 @@ fn invalid() -> ApiError {
     )
 }
 
+/// A callback authorizes one slot on one run. It cannot grant an
+/// unprivileged user access to an arbitrary resource, so reconstruct the
+/// exact role and verify launch authority before resolving a provider URI.
+pub(in crate::app::process) async fn actor(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run: Uuid,
+    agent: i32,
+) -> Result<crate::core::user::Actor, ApiError> {
+    let denied = || {
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "The file source is no longer available",
+        )
+    };
+    let (user,role,retry,definition,workflow) = sqlx::query_as::<_,(i32,Option<i32>,bool,i32,String)>(
+        "SELECT requester_user_id,(launch_snapshot->>'external_dispatch_role_id')::integer,
+                launch_snapshot->>'external_dispatch_retry_source' IS NOT NULL,
+                process_id,launch_snapshot->>'workflow_id' FROM public.process_runs
+         WHERE id=$1 AND launcher_agent_id=$2 AND requester_user_id IS NOT NULL AND deleted_at IS NULL
+           AND engine_code='n8n' AND launch_snapshot->>'external_dispatch_runtime'='rust'
+           AND launch_snapshot ? 'external_dispatch_role_id' FOR SHARE",
+    ).bind(run).bind(agent).fetch_optional(&mut **tx).await?.ok_or_else(denied)?;
+    let grants = super::super::run_access::Grants::lock_execution(tx, user, role).await?;
+    if !grants.any(if retry {
+        super::super::external_refresh::CONTROL
+    } else {
+        &["PROCESS_LAUNCH"]
+    }) || !crate::app::agent::lock_managed(tx, agent, user, grants.management().0).await?
+        || !super::eligible(tx, agent, &workflow)
+            .await?
+            .is_some_and(|(id, _)| id == definition)
+    {
+        return Err(denied());
+    }
+    Ok(crate::core::user::Actor {
+        user: crate::core::user::profile(&mut **tx, user).await?,
+        role_id: role,
+        web_session: false,
+        session_family: None,
+        auth_version: 0,
+        api_token_label: None,
+        api_token_hash: None,
+    })
+}
+
 pub(super) async fn files(
     db: &mut PgConnection,
     req: &Request,
@@ -53,11 +97,10 @@ pub(super) async fn files(
     let ids = req
         .files
         .iter()
-        .map(|request| {
+        .filter_map(|request| {
             file_share::managed::file_id(&request.uri.trim().to_ascii_lowercase())
-                .ok_or_else(invalid)
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Vec<_>>();
     let settings = params::stored_values_in(&mut *db, &[TTL, BASE_URL]).await?;
     let setting = |name| settings.get(name).and_then(Option::as_deref);
     let ttl = params::normalized_runtime_value(TTL, setting(TTL))
@@ -68,29 +111,42 @@ pub(super) async fn files(
         .ok_or_else(ApiError::internal)?;
     let base = download_base(setting(BASE_URL));
     let metadata = file_share::managed_metadata(db, req.agent_id, &ids).await?;
-    let mut result = Vec::with_capacity(ids.len());
+    let mut result = Vec::with_capacity(req.files.len());
     // Distinct slot bindings to the same file have independent opaque IDs.
-    for (input, file) in req.files.iter().zip(ids) {
-        let (name, media_type, size) = metadata
-            .get(&file)
-            .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "Managed file unavailable"))?;
-        if *size > MAX_BYTES {
-            return Err(ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("File file://{file} exceeds the {MAX_BYTES}-byte process limit."),
-            ));
-        }
-        let filename = storage::display_name(name).ok_or_else(invalid)?;
-        let content_type = content_type(&filename, media_type);
+    for input in &req.files {
+        let uri = input.uri.trim();
         let id = Uuid::new_v4().simple().to_string();
-        result.push(json!({
-            "kind":"galaris_file_ref", "id":id, "uri":format!("file://{file}"),
-            "runtime":req.runtime, "work_id":req.work_id, "filename":filename,
-            "content_type":content_type, "size":size,
+        let mut reference = json!({
+            "kind":"galaris_file_ref", "id":id, "uri":uri,
+            "runtime":req.runtime, "work_id":req.work_id,
             "description":input.description, "slot":input.slot,
             "download_url":format!("{base}/api/processes/runs/{run}/files/{id}"),
             "expires_at":expiry
-        }));
+        });
+        if let Some(file) = file_share::managed::file_id(&uri.to_ascii_lowercase()) {
+            let (name, media_type, size) = metadata
+                .get(&file)
+                .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "Managed file unavailable"))?;
+            let filename = storage::display_name(name).ok_or_else(invalid)?;
+            reference["uri"] = json!(format!("file://{file}"));
+            reference["content_type"] = json!(content_type(&filename, media_type));
+            reference["filename"] = json!(filename);
+            reference["size"] = json!(size);
+        } else {
+            // Provider access may involve I/O. Resolve it in the dispatcher
+            // outside the admission lock and again on an actual download.
+            if !uri.contains("://")
+                || uri.contains('\0')
+                || uri.to_ascii_lowercase().starts_with("file://")
+            {
+                return Err(invalid());
+            }
+            reference["provider_resource"] = json!(true);
+            reference["filename"] = json!("attachment");
+            reference["content_type"] = json!("application/octet-stream");
+            reference["size"] = Value::Null;
+        }
+        result.push(reference);
     }
     Ok(result)
 }
@@ -176,12 +232,12 @@ async fn postgres_process_external_resource_metadata_rechecks_agent_access()
     req.agent_id = owner;
     sqlx::query("UPDATE files SET size_bytes=$2 WHERE id=$1")
         .bind(id)
-        .bind(MAX_BYTES as i64 + 1)
+        .bind(536_870_913_i64)
         .execute(&mut *tx)
         .await?;
     assert_eq!(
-        files(&mut tx, &req, run).await.unwrap_err().status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        files(&mut tx, &req, run).await.unwrap()[0]["size"],
+        536_870_913
     );
     sqlx::query("DELETE FROM file_owners WHERE file_id=$1")
         .bind(id)
@@ -191,16 +247,20 @@ async fn postgres_process_external_resource_metadata_rechecks_agent_access()
         files(&mut tx, &req, run).await.unwrap_err().status(),
         StatusCode::FORBIDDEN
     );
-    for unavailable in [
-        "file:///tmp/secret.txt",
-        "console://folder/",
-        "https://example.invalid/file",
-    ] {
-        req.files[1].uri = unavailable.to_owned();
-        assert_eq!(
-            files(&mut tx, &req, run).await.unwrap_err().status(),
-            StatusCode::UNPROCESSABLE_ENTITY
-        );
+    req.files.truncate(1);
+    req.files[0].uri = "file:///synthetic/unmanaged.txt".to_owned();
+    assert_eq!(
+        files(&mut tx, &req, run).await.unwrap_err().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    // Browser providers authorize at dispatch and download. Admission
+    // issues a slot, without claiming that the source is readable.
+    for resource in ["console://folder/", "https://example.invalid/file"] {
+        req.files[0].uri = resource.to_owned();
+        let pending = files(&mut tx, &req, run).await.unwrap();
+        assert_eq!(pending[0]["provider_resource"], true);
+        assert!(pending[0]["size"].is_null());
+        assert_eq!(pending[0]["uri"], resource);
     }
     tx.rollback().await?;
     Ok(())

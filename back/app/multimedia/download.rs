@@ -1,19 +1,11 @@
 //! Credential-free, DNS-pinned HTTPS downloads of signed provider artifacts.
-use std::time::Duration;
-
 use reqwest::{Method, header::HeaderMap};
 use url::Url;
 
-use super::{
-    contracts::{ExchangeError, MAX_OUTPUT_BYTES},
-    provider::bounded,
-};
+use super::{contracts::ExchangeError, provider::read_body};
 use crate::core::outbound_https;
 
 pub(super) fn validate(url: &Url) -> Result<(), ExchangeError> {
-    if url.port_or_known_default() != Some(443) {
-        return Err(ExchangeError::InvalidOutput);
-    }
     outbound_https::validate_url(url).map_err(|_| ExchangeError::InvalidOutput)
 }
 
@@ -24,8 +16,6 @@ pub(super) async fn fetch(url: Url) -> Result<Vec<u8>, ExchangeError> {
         url,
         HeaderMap::new(),
         None,
-        Duration::from_secs(8),
-        Duration::from_secs(60),
     )
     .await
     .map_err(|error| match error {
@@ -45,7 +35,7 @@ pub(super) async fn fetch(url: Url) -> Result<Vec<u8>, ExchangeError> {
             },
         );
     }
-    bounded(response, MAX_OUTPUT_BYTES).await
+    read_body(response).await
 }
 
 #[cfg(test)]
@@ -73,10 +63,11 @@ mod tests {
             validate(&Url::parse("https://media.example.invalid/result?sig=example").unwrap())
                 .is_ok()
         );
+        assert!(validate(&Url::parse("https://media.example.invalid:444/x").unwrap()).is_ok());
         for url in [
             "http://media.example.invalid/x",
             "https://user@media.example.invalid/x",
-            "https://media.example.invalid:444/x",
+            "https://media.example.invalid:0/x",
             "https://media.example.invalid/x#token",
         ] {
             assert!(validate(&Url::parse(url).unwrap()).is_err());

@@ -1,6 +1,5 @@
 //! Resolve one canonical external input without granting its dispatch.
 
-use chrono::{DateTime, Utc};
 use sqlx::FromRow;
 use uuid::Uuid;
 
@@ -44,10 +43,10 @@ pub(crate) struct ExternalInput {
     status: String,
     admitted_round: Option<String>,
     dream_only: bool,
-    stale: bool,
     text: String,
     has_attachments: bool,
-    created_at: DateTime<Utc>,
+    directed: bool,
+    deferred: bool,
 }
 
 impl ExternalInput {
@@ -63,6 +62,7 @@ impl ExternalInput {
     pub(crate) fn requester_user_id(&self) -> Option<i32> { self.requester }
     pub(crate) fn text(&self) -> &str { &self.text }
     pub(crate) fn has_attachments(&self) -> bool { self.has_attachments }
+    pub(crate) fn directed(&self) -> bool { self.directed }
     pub(crate) fn topic_id(&self) -> Option<Uuid> {
         if self.topic_overridden { self.topic } else { self.room_topic.or(self.topic) }
     }
@@ -81,10 +81,6 @@ impl ExternalInput {
         }
     }
 
-    pub(crate) fn is_stale(&self) -> bool {
-        self.stale && matches!(self.status(), InputStatus::Received | InputStatus::Failed)
-    }
-
     pub(in crate::app::messenger) fn room_kind(&self) -> RoomKind {
         if self.kind == "direct" { RoomKind::Direct } else { RoomKind::Group }
     }
@@ -100,6 +96,35 @@ impl ExternalInput {
             && self.bot == other.bot
             && self.bot_external == other.bot_external
     }
+}
+
+/// Only called on a newly inserted Telegram observation in its polling
+/// transaction. The booleans are derived by the adapter before removing
+/// mentions, never copied from the provider's sender profile or text.
+pub(crate) async fn annotate_poll(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    source: Uuid,
+    directed: bool,
+    omitted: bool,
+) -> Result<(), IngressError> {
+    let count = sqlx::query(
+        "UPDATE public.messenger_messages
+         SET metadata=metadata || jsonb_build_object('directed_at_bot',$4::bool,'omitted_attachment',$5::bool)
+         WHERE id=$1 AND connection_id=$2 AND service_id=$3 AND platform='telegram'
+           AND direction='inbound' AND status='received' AND deleted_at IS NULL",
+    )
+    .bind(source)
+    .bind(scope.connection_id)
+    .bind(scope.service_id)
+    .bind(directed)
+    .bind(omitted)
+    .execute(&mut **db)
+    .await?;
+    if count.rows_affected() != 1 {
+        return Err(IngressError::Revoked);
+    }
+    Ok(())
 }
 
 /// Lock the live account, exact canonical input, its room and members. The
@@ -123,7 +148,7 @@ pub(crate) async fn lock_round_inputs(
     scope: Scope,
     sources: &[Uuid],
 ) -> Result<Vec<ExternalInput>, IngressError> {
-    if sources.is_empty() || sources.len() > 100 {
+    if sources.is_empty() {
         return Err(IngressError::Invalid);
     }
     let inputs = sqlx::query_as::<_, ExternalInput>(
@@ -133,13 +158,15 @@ pub(crate) async fn lock_round_inputs(
                 human.id AS sender,human.external_id AS sender_external,human.display_name AS sender_label,
                 human.galaris_user_id AS linked_user,input.requester_user_id AS requester,
                 bot.id AS bot,bot.external_id AS bot_external,bot.display_name AS bot_label,
-                input.status,input.text,input.created_at,
-                (input.attachments <> '[]'::jsonb OR EXISTS (
+                input.status,input.text,
+                (input.metadata->'directed_at_bot' IS NOT DISTINCT FROM 'true'::jsonb) AS directed,
+                (input.metadata->'omitted_attachment' IS NOT DISTINCT FROM 'true'::jsonb
+                 OR input.attachments <> '[]'::jsonb OR EXISTS (
                     SELECT FROM public.messenger_message_files WHERE message_id=input.id
                 )) AS has_attachments,
                 input.metadata->>'rust_external_admitted_round' AS admitted_round,
-                (input.metadata#>>'{inbound_admission,disposition}' IS NOT DISTINCT FROM 'dream_only') AS dream_only,
-                input.created_at < clock_timestamp()-interval '1 hour' AS stale
+                input.metadata->'rust_deferred_input' IS NOT DISTINCT FROM 'true'::jsonb AS deferred,
+                (input.metadata#>>'{inbound_admission,disposition}' IS NOT DISTINCT FROM 'dream_only') AS dream_only
          FROM unnest($1::uuid[]) WITH ORDINALITY AS requested(message_id,position)
          JOIN public.messenger_messages input ON input.id=requested.message_id
          JOIN public.messenger_rooms room ON room.id=input.messenger_room_id
@@ -255,7 +282,7 @@ pub(crate) async fn ensure_pending_contact(
     language: &str,
     question: &str,
 ) -> Result<Uuid, IngressError> {
-    if question.trim().is_empty() || question.contains('\0') || question.chars().count() > 8_000 {
+    if question.trim().is_empty() || question.contains('\0') {
         return Err(IngressError::Invalid);
     }
     let ContactAuthority::NeedsConsent { key, manager } =
@@ -327,10 +354,8 @@ pub(crate) async fn mark_locked_admitted(
               AND source.role='input' AND source.message_id=$2
          WHERE round.id=$1 AND round.room_id=$3 AND round.requester_user_id IS NOT DISTINCT FROM $4
            AND NOT round.contact_authorization_pending AND round.voice_session_id IS NULL
-           AND ($5 OR (round.status='FROZEN'
-             AND (NOT $6 OR (round.contact_permission_key=$7
-                 AND round.created_at <= $8::timestamptz + interval '1 hour'))))
-           AND ($9 OR NOT EXISTS (SELECT FROM public.conversation_round_messages duplicate
+           AND ($5 OR (round.status='FROZEN' AND round.contact_permission_key=$6))
+           AND ($7 OR NOT EXISTS (SELECT FROM public.conversation_round_messages duplicate
                  WHERE duplicate.message_id=$2 AND duplicate.role='input' AND duplicate.round_id<>$1))
          FOR SHARE OF round,source",
     )
@@ -339,9 +364,7 @@ pub(crate) async fn mark_locked_admitted(
     .bind(live.room)
     .bind(live.requester)
     .bind(live.status() == InputStatus::Admitted)
-    .bind(live.is_stale())
     .bind(live.contact_key())
-    .bind(live.created_at)
     .bind(live.admitted_round.is_some())
     .fetch_optional(&mut **db)
     .await?;
@@ -351,7 +374,7 @@ pub(crate) async fn mark_locked_admitted(
     if live.status() != InputStatus::Admitted {
         let updated = sqlx::query(
             "UPDATE public.messenger_messages SET status='admitted',last_error=NULL,
-                metadata=metadata || jsonb_build_object('rust_external_admitted_round',$2::uuid)
+                metadata=(metadata - 'rust_deferred_input') || jsonb_build_object('rust_external_admitted_round',$2::uuid)
              WHERE id=$1 AND status IN ('received','failed')",
         )
         .bind(live.id)
@@ -365,36 +388,73 @@ pub(crate) async fn mark_locked_admitted(
     Ok(())
 }
 
-/// A reply can arrive before OneBot acknowledges the corresponding send.
+/// Record only a live input explicitly deferred by the admission path. A
+/// generic scan of unlinked messages could replay archived history or refusals.
+pub(crate) async fn set_deferred(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    input: &ExternalInput,
+    deferred: bool,
+) -> Result<bool, IngressError> {
+    if input.deferred == deferred {
+        return Ok(deferred);
+    }
+    let saved = sqlx::query(
+        "UPDATE public.messenger_messages m
+         SET metadata=CASE WHEN $4 THEN metadata || jsonb_build_object('rust_deferred_input',true)
+                           ELSE metadata - 'rust_deferred_input' END
+         WHERE id=$1 AND connection_id=$2 AND platform=$3 AND direction='inbound'
+           AND status='received' AND deleted_at IS NULL
+           AND metadata->'rust_external_observation'='true'::jsonb
+           AND NOT metadata ? 'native_goal_reply'
+           AND ($4 OR metadata ? 'rust_deferred_input')
+           AND NOT EXISTS (SELECT FROM public.conversation_round_messages l
+                           WHERE l.message_id=m.id AND l.role='input')",
+    )
+    .bind(input.id)
+    .bind(scope.connection_id)
+    .bind(scope.protocol)
+    .bind(deferred)
+    .execute(&mut **db)
+    .await?;
+    Ok(saved.rows_affected() == 1)
+}
+
+/// A reply can arrive before the channel acknowledges the corresponding send.
 /// Keep it available for correlation while the interaction is still pending.
-pub(crate) async fn awaiting_one_bot_receipt(
+pub(crate) async fn awaiting_reply_receipt(
     db: &mut Tx<'_>,
     scope: Scope,
     input: &ExternalInput,
 ) -> Result<bool, sqlx::Error> {
-    if scope.protocol != "one_bot" || !input.is_direct() || input.status() != InputStatus::Received {
+    if !matches!(scope.protocol, "one_bot" | "nextcloud_talk")
+        || !input.is_direct()
+        || input.status() != InputStatus::Received
+    {
         return Ok(false);
     }
     let pending = sqlx::query_scalar::<_, Uuid>(
         "UPDATE public.messenger_messages m
-         SET metadata=metadata || '{\"awaiting_one_bot_receipt\":true}'::jsonb
-         WHERE m.id=$1 AND m.connection_id=$2 AND m.platform='one_bot'
+         SET metadata=metadata || jsonb_build_object('awaiting_'||m.platform||'_receipt',true)
+         WHERE m.id=$1 AND m.connection_id=$2 AND m.platform=$3
            AND m.status='received' AND m.reply_to IS NOT NULL AND EXISTS (
              SELECT FROM public.messenger_interactions i WHERE i.connection_id=m.connection_id
                AND i.room_id=m.messenger_room_id::text AND i.user_id=m.user_id
                AND i.kind='goal_referrer_question' AND i.status='PENDING'
-               AND i.expires_at>clock_timestamp() AND i.metadata ? 'one_bot_delivery')
+               AND (i.expires_at IS NULL OR i.expires_at>clock_timestamp()) AND i.metadata ? (m.platform||'_delivery'))
          RETURNING m.id",
     )
     .bind(input.id)
     .bind(scope.connection_id)
+    .bind(scope.protocol)
     .fetch_optional(&mut **db)
     .await?;
     Ok(pending.is_some())
 }
 
-/// Terminal journal-only disposition, not a queued Work or round.
-pub(crate) async fn archive_stale(
+/// Keep an explicit history import available to Dream. An elapsed delay
+/// in a live queue is never evidence that a message was imported.
+pub(crate) async fn archive_import(
     db: &mut Tx<'_>,
     scope: Scope,
     input: &ExternalInput,
@@ -403,14 +463,14 @@ pub(crate) async fn archive_stale(
     if live.status() == InputStatus::DreamOnly {
         return Ok(true);
     }
-    if !live.is_stale() {
+    if !matches!(live.status(), InputStatus::Received | InputStatus::Failed) {
         return Ok(false);
     }
     let updated = sqlx::query(
         "UPDATE public.messenger_messages
          SET status='admitted',last_error=NULL,metadata=metadata || jsonb_build_object(
              'inbound_admission',jsonb_build_object('disposition','dream_only',
-             'reason','instant_message_older_than_one_hour','decided_at',clock_timestamp(),
+             'reason','history_import','decided_at',clock_timestamp(),
              'age_seconds', floor(extract(epoch from (clock_timestamp()-created_at)))) )
          WHERE id=$1 AND status IN ('received','failed')
            AND NOT EXISTS (SELECT FROM public.conversation_round_messages source

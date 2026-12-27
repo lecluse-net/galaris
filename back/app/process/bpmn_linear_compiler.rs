@@ -44,7 +44,6 @@ const COORDINATES: &str = "http://www.omg.org/spec/DD/20100524/DC";
 const WAYPOINT: &str = "http://www.omg.org/spec/DD/20100524/DI";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const XPATH: &str = "http://www.w3.org/1999/XPath";
-const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;
 
 #[derive(Serialize)]
 pub(super) struct Workflow {
@@ -253,6 +252,17 @@ struct Element {
     items: Vec<Self>,
 }
 
+// XML can contain deeply nested documentation and extension trees. Drop
+// them iteratively, including on early return from an unsuccessful parse.
+impl Drop for Element {
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.items);
+        while let Some(mut item) = pending.pop() {
+            pending.append(&mut item.items);
+        }
+    }
+}
+
 impl Element {
     fn is(&self, ns: &str, name: &str) -> bool {
         self.ns == ns && self.name == name
@@ -304,9 +314,6 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn tree(xml: &str) -> Option<Element> {
-    if xml.len() > 2_000_000 {
-        return None;
-    }
     // The existing executable parser rejects declarations even when hidden
     // in otherwise ignored XML. Preserve that bound for this admitted subset.
     if xml.as_bytes().windows(2).enumerate().any(|(i, part)| {
@@ -335,9 +342,6 @@ fn tree(xml: &str) -> Option<Element> {
                 attributes,
                 namespace,
             } => {
-                if stack.len() >= 12 {
-                    return None;
-                }
                 let mut attrs = BTreeMap::new();
                 let mut called_namespace = None;
                 for attr in attributes {
@@ -480,10 +484,7 @@ fn exact_integer(text: &str) -> Option<u64> {
     if digits.is_empty() {
         return Some(0);
     }
-    digits
-        .parse()
-        .ok()
-        .filter(|value| *value <= MAX_EXACT_INTEGER)
+    digits.parse().ok()
 }
 
 fn standard_maximum(text: &str) -> Option<u64> {
@@ -520,14 +521,26 @@ fn counter_condition(text: &str) -> bool {
         return true;
     }
     let mut expression = CounterArithmetic(text);
-    if expression.arithmetic(0).is_none() {
+    if expression.arithmetic().is_none() {
         return false;
     }
     ["<=", ">=", "!=", "=", "<", ">"]
         .iter()
         .any(|op| expression.take(op))
-        && expression.arithmetic(0).is_some()
+        && expression.arithmetic().is_some()
         && trim_xpath(expression.0).is_empty()
+}
+
+#[test]
+fn counter_operands_do_not_depend_on_rust_call_depth() {
+    let source = format!(
+        "{}$loopCounter + 2{} > 1",
+        "(".repeat(20000),
+        ")".repeat(20000)
+    );
+    assert!(counter_condition(&source));
+    assert!(!counter_condition(&source[1..]));
+    assert!(!counter_condition("($loopCounter + ) > 1"));
 }
 
 struct CounterArithmetic<'a>(&'a str);
@@ -541,24 +554,25 @@ impl CounterArithmetic<'_> {
         true
     }
 
-    fn arithmetic(&mut self, depth: u8) -> Option<()> {
-        // All three operators have numeric operands. Precedence and evaluation
-        // belong to the unchanged XPath expression, not to the storage migration.
-        self.operand(depth)?;
-        while self.take("+") || self.take("-") || self.take("*") {
-            self.operand(depth)?;
+    fn arithmetic(&mut self) -> Option<()> {
+        // Count open groups without recursive calls. Precedence belongs
+        // to the original XPath evaluator.
+        let mut depth = 0usize;
+        loop {
+            while self.take("(") {
+                depth += 1
+            }
+            self.operand()?;
+            while depth != 0 && self.take(")") {
+                depth -= 1
+            }
+            if !(self.take("+") || self.take("-") || self.take("*")) {
+                return (depth == 0).then_some(());
+            }
         }
-        Some(())
     }
 
-    fn operand(&mut self, depth: u8) -> Option<()> {
-        if self.take("(") {
-            if depth >= 32 {
-                return None;
-            }
-            self.arithmetic(depth + 1)?;
-            return self.take(")").then_some(());
-        }
+    fn operand(&mut self) -> Option<()> {
         if self.take("$loopCounter") {
             // A hyphen without whitespace here is part of the variable QName,
             // not a subtraction operator (in contrast to a numeric literal).
@@ -566,7 +580,9 @@ impl CounterArithmetic<'_> {
         }
         let tail = trim_xpath(self.0);
         let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
-        exact_integer(&tail[..digits])?;
+        if digits == 0 {
+            return None;
+        }
         self.0 = &tail[digits..];
         Some(())
     }
@@ -585,7 +601,7 @@ fn formal_xpath<'a>(element: &'a Element, tag: &str) -> Option<&'a str> {
         return None;
     }
     let text = trim_legacy(&element.text);
-    (!text.is_empty() && text.len() <= 4096).then_some(text)
+    (!text.is_empty()).then_some(text)
 }
 
 fn is_repetition(marker: &Element) -> bool {
@@ -697,7 +713,7 @@ fn node<'xml>(
         let children = if let [marker, children @ ..] = children
             && is_repetition(marker)
         {
-            if !matches!(kind, "task" | "subprocess")
+            if !matches!(kind, "task" | "subprocess" | "tool_call")
                 && !(kind == "call"
                     && ports.is_empty()
                     && marker.is(BPMN, "multiInstanceLoopCharacteristics"))
@@ -873,6 +889,9 @@ fn node<'xml>(
             return None;
         }
     } else if matches!(kind, "tool_call" | "program" | "rest" | "code") {
+        if kind == "tool_call" && repeated.is_some() {
+            return None;
+        }
         activities::read(kind, &mut config, settings.typed(), actors)?;
         if kind == "code" {
             config.remove("actor");
@@ -1159,7 +1178,11 @@ fn topology(nodes: &[Node], flows: &[Flow], token_semantics: &str) -> Option<()>
             ("end", 1.., 0) if bodies.contains(&index) && node.selections.outputs.is_empty() => (),
             ("end", 1.., 0) if !bodies.contains(&index) => ends += 1,
             ("foreach", 1.., 2) => (),
-            ("task" | "human_task" | "code" | "python", 1.., 0) if bodies.contains(&index) => (),
+            ("task" | "human_task" | "code" | "python" | "rest", 1.., 0)
+                if bodies.contains(&index) =>
+            {
+                ()
+            }
             ("code", 1, 0)
                 if flows.iter().any(|edge| {
                     edge.source == node.id && matches!(edge.loop_return, LoopEdge::Return(_))
@@ -1240,13 +1263,18 @@ pub(super) fn direct_python_config<'a>(
     mut keys: impl Iterator<Item = &'a str>,
     field: impl Fn(&str) -> Option<&'a Value>,
 ) -> bool {
-    keys.all(|key| matches!(key, "code" | "dataset_code" | "capabilities" | "prompt"))
+    keys.all(|key| {
+        matches!(
+            key,
+            "code" | "dataset_code" | "capabilities" | "prompt" | "actor"
+        )
+    }) && field("actor").is_none_or(Value::is_string)
         && field("prompt").is_none_or(Value::is_string)
         && field("code")
             .and_then(Value::as_str)
-            .is_some_and(|code| !trim_legacy(code).is_empty() && code.chars().count() <= 100_000)
+            .is_some_and(|code| !trim_legacy(code).is_empty())
         && field("dataset_code").is_none_or(Value::is_boolean)
-        && direct_read_capability(field("capabilities")).is_some()
+        && capabilities(field("capabilities")).is_some()
 }
 
 pub(super) fn calculation_config(config: &BTreeMap<String, Value>, decision: bool) -> bool {
@@ -1258,42 +1286,31 @@ pub(super) fn calculation_config(config: &BTreeMap<String, Value>, decision: boo
         )
 }
 
-/// One declared operation. Shape admission does not resolve an account,
-/// assert read-only semantics, or authorize an effect.
-pub(super) fn direct_read_capability(value: Option<&Value>) -> Option<Option<(&str, &str, &str)>> {
+/// Only the dedicated runner's envelope restricts the number of handles.
+/// Parsing a definition neither selects an account nor authorizes a call.
+pub(super) fn capabilities(value: Option<&Value>) -> Option<BTreeMap<&str, (&str, &str)>> {
     let Some(value) = value else {
-        return Some(None);
+        return Some(BTreeMap::new());
     };
-    let values = value.as_object()?;
-    if values.is_empty() {
-        return Some(None);
-    }
-    if values.len() != 1 {
-        return None;
-    }
-    let (alias, spec) = values.iter().next()?;
-    let spec = spec.as_object()?;
-    let kind = spec.get("kind")?.as_str()?;
-    let operation = spec.get("operation")?.as_str()?;
-    let limit = match kind {
-        "rest" => 100,
-        "mcp" => 128,
-        _ => return None,
-    };
-    if !(1..=64).contains(&alias.len())
-        || !alias.as_bytes()[0].is_ascii_alphabetic()
-        || !alias
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        || spec.len() != 2
-        || !(1..=limit).contains(&operation.len())
-        || !operation
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
-    {
-        return None;
-    }
-    Some(Some((alias, kind, operation)))
+    let entries = value.as_object()?;
+    entries
+        .iter()
+        .map(|(alias, entry)| {
+            let spec = entry.as_object()?;
+            let kind = spec.get("kind")?.as_str()?;
+            let operation = spec.get("operation")?.as_str()?;
+            if !matches!(kind, "rest" | "mcp")
+                || spec.len() != 2
+                || alias.trim().is_empty()
+                || alias.contains('\0')
+                || operation.trim().is_empty()
+                || operation.contains('\0')
+            {
+                return None;
+            }
+            Some((alias.as_str(), (kind, operation)))
+        })
+        .collect()
 }
 
 fn number(element: &Element, name: &str) -> Option<f64> {
@@ -1434,7 +1451,6 @@ pub(super) fn named_wait<'a>(
     let name = config.get("event_name")?.as_str()?;
     let variable = config.get("correlation_variable")?.as_str()?;
     (config.len() == 2
-        && name.len() <= 100
         && name.as_bytes().first()?.is_ascii_alphabetic()
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
         && inputs.iter().any(|key| key == variable))
@@ -1493,7 +1509,7 @@ fn compile_process<'a>(
 ) -> Option<(&'a str, Workflow)> {
     let declaration = process.attr("isExecutable").map(trim_legacy);
     if !process.is(BPMN, "process")
-        || !process.only(&["id", "name", "isExecutable"])
+        || !process.only(&["id", "name", "isExecutable", "definitionalCollaborationRef"])
         || !process.quiet()
         || !matches!(declaration, None | Some("true" | "1" | "false" | "0"))
         || require_executable && !matches!(declaration, Some("true" | "1"))
@@ -1551,18 +1567,140 @@ pub(super) fn compile_for_execution(xml: &str) -> Option<Value> {
 
 fn admits_condition(expression: &str) -> bool {
     expression == "decision"
-        || expression
-            .strip_prefix("data.")
-            .and_then(|path| path.strip_suffix(".value"))
-            .is_some_and(|name| {
-                let mut bytes = name.bytes();
-                bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
-                    && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-            })
+        || xpath_boolean(expression).is_some()
+        || super::simulation::condition_valid(expression)
 }
 
 pub(super) fn compile_with_admission(xml: &str, require_executable: bool) -> Option<Workflow> {
     compile_root(prepared_root(xml)?, require_executable)
+}
+
+/// Resolve a single main process without depending on document order.
+pub(super) fn selected_process<'a, 'd>(
+    root: roxmltree::Node<'a, 'd>,
+) -> Option<roxmltree::Node<'a, 'd>> {
+    let processes = root
+        .children()
+        .filter(|n| n.has_tag_name((BPMN, "process")));
+    if let Some(id) = root.attribute((GALARIS, "processRef")) {
+        return processes
+            .into_iter()
+            .find(|p| p.attribute("id") == Some(id));
+    }
+    let mut candidates = processes.clone();
+    let first = candidates.next()?;
+    if candidates.next().is_none() {
+        return Some(first);
+    }
+    let mut executable = processes.filter(|p| {
+        matches!(
+            p.attribute("isExecutable").map(str::trim),
+            Some("true" | "1")
+        )
+    });
+    let selected = executable.next()?;
+    executable.next().is_none().then_some(selected)
+}
+
+/// Persist an explicit choice in the existing namespaced attribute. Keep
+/// every other byte of the XML, including diagrams and unselected processes.
+pub(super) fn select_xml(xml: &str, requested: Option<&str>) -> Option<String> {
+    let Some(id) = requested else {
+        return Some(xml.to_owned());
+    };
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let root = doc.root_element();
+    if !valid_id(id)
+        || !root
+            .children()
+            .any(|node| node.has_tag_name((BPMN, "process")) && node.attribute("id") == Some(id))
+    {
+        return None;
+    }
+    let mut output = xml.to_owned();
+    if let Some(current) = root.attribute_node((GALARIS, "processRef")) {
+        if current.value() != id {
+            output.replace_range(current.range_value(), id);
+        }
+    } else if selected_process(root).and_then(|p| p.attribute("id")) != Some(id) {
+        let start = root.range().start + 1;
+        let offset = start + xml[start..].find(|c: char| c.is_whitespace() || c == '>')?;
+        let mut prefix = String::from("g");
+        while root
+            .lookup_namespace_uri(Some(&prefix))
+            .is_some_and(|uri| uri != GALARIS)
+        {
+            prefix.push('_');
+        }
+        let namespace = if root.lookup_namespace_uri(Some(&prefix)).is_none() {
+            format!(r#" xmlns:{prefix}="{GALARIS}""#)
+        } else {
+            String::new()
+        };
+        output.insert_str(
+            offset,
+            &format!(r#"{namespace} {prefix}:processRef="{id}""#),
+        );
+    }
+    Some(output)
+}
+
+fn project_main(root: &mut Element) -> Option<()> {
+    let processes = root.items.iter().filter(|item| item.is(BPMN, "process"));
+    let mut list = processes.clone();
+    let first = list.next()?;
+    let multiple = list.next().is_some();
+    let chosen = if let Some(key) = root.attr("galaris:processRef") {
+        processes
+            .clone()
+            .find(|process| process.id() == Some(key))?
+    } else if !multiple {
+        first
+    } else {
+        let mut executable = processes
+            .filter(|p| matches!(p.attr("isExecutable").map(trim_legacy), Some("true" | "1")));
+        let chosen = executable.next()?;
+        if executable.next().is_some() {
+            return None;
+        }
+        chosen
+    };
+    let id = chosen.id()?.to_owned();
+    // Same-package calls still require all their targets for validation.
+    let mut pending = vec![chosen];
+    let mut package = false;
+    while let Some(node) = pending.pop() {
+        if node.is(BPMN, "callActivity") && node.attr("calledElement").is_some() {
+            package = true;
+            break;
+        }
+        pending.extend(&node.items);
+    }
+    if package {
+        root.attrs.insert("galaris:processRef".into(), id.clone());
+    } else {
+        root.attrs.remove("galaris:processRef");
+    }
+    root.items.retain(|entry| {
+        if entry.is(BPMN, "process") {
+            return package || entry.id() == Some(id.as_str());
+        }
+        if entry.is(BPMN, "import")
+            || entry.is(BPMN, "collaboration")
+            || entry.is(BPMN, "globalConversation")
+            || entry.is(BPMN, "choreography")
+        {
+            return false;
+        }
+        if entry.is(DIAGRAM, "BPMNDiagram") && multiple {
+            return !package
+                && entry.items.iter().any(|item| {
+                    item.is(DIAGRAM, "BPMNPlane") && item.attr("bpmnElement") == Some(id.as_str())
+                });
+        }
+        true
+    });
+    Some(())
 }
 
 fn prepared_root(xml: &str) -> Option<Element> {
@@ -1584,13 +1722,14 @@ fn prepared_root(xml: &str) -> Option<Element> {
     {
         return None;
     }
+    project_main(&mut root)?;
     document_ports::restore_standalone(&mut root)?;
     Some(root)
 }
 
 fn compile_root(root: Element, require_executable: bool) -> Option<Workflow> {
     let namespace = root.attr("targetNamespace").unwrap_or("");
-    if namespace.len() > 2048 || trim_legacy(namespace) != namespace {
+    if trim_legacy(namespace) != namespace {
         return None;
     }
     let elements = skip_prefix(&root.items, documentation);

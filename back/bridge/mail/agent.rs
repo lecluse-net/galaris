@@ -46,13 +46,15 @@ pub(crate) struct Plan {
 }
 #[cfg(test)]
 pub(crate) use super::imap::fixture::{
-    serve_archive, serve_delivery, serve_edits, serve_flags, serve_mail, serve_outgoing, serve_smtp,
+    serve_archive, serve_delivery, serve_edits, serve_flags, serve_mail, serve_outgoing,
+    serve_reply, serve_smtp,
 };
 
 #[derive(Default)]
 struct DeliveryScope {
     work: Option<uuid::Uuid>,
     expected: Option<uuid::Uuid>,
+    observe_missing: bool,
 }
 
 impl Plan {
@@ -108,7 +110,19 @@ impl Plan {
         args: &Value,
         work: Option<uuid::Uuid>,
     ) -> Result<Self, InferenceError> {
-        Self::resolve(tx, key, agent, operation, args, DeliveryScope { work, expected: None }).await
+        Self::resolve(
+            tx,
+            key,
+            agent,
+            operation,
+            args,
+            DeliveryScope {
+                work,
+                expected: None,
+                observe_missing: true,
+            },
+        )
+        .await
     }
 
     /// Repeat admission after I/O. A missing or replaced delivery invalidates
@@ -123,6 +137,7 @@ impl Plan {
         let scope = DeliveryScope {
             work: self.delivery.as_ref().and_then(|d| d.attachment_work),
             expected: self.delivery.as_ref().map(|d| d.id),
+            observe_missing: false,
         };
         let current = Self::resolve(tx, key, agent, self.operation, args, scope).await?;
         Ok(current == *self)
@@ -247,6 +262,11 @@ impl Plan {
                 .map_err(|_| InferenceError::Storage)?,
         );
         let consent = tool.and_then(|tool| indexed::consent(key, tool, params.clone()));
+        let options = protocol["settings"]
+            .as_object()
+            .filter(|s| !s.is_empty())
+            .map(|_| &protocol["settings"])
+            .unwrap_or(&params);
         let shared_body = if selected.shared && operation == Read::Get {
             if !crate::app::services::native_capabilities::mail::processing(tx, selected)
                 .await?
@@ -254,14 +274,9 @@ impl Plan {
             {
                 return Err(InferenceError::Forbidden);
             }
-            let settings = protocol["settings"]
-                .as_object()
-                .filter(|o| !o.is_empty())
-                .map(|_| &protocol["settings"])
-                .unwrap_or(&params);
             let request = imap::search::Body::browser(
                 filters.clone(),
-                settings,
+                options,
                 format!("{}://account/{}/", selected.code, selected.id),
             )
             .map_err(|_| InferenceError::Forbidden)?;
@@ -276,14 +291,9 @@ impl Plan {
             if !allowed.is_empty() && !allowed.iter().any(|a| a.eq_ignore_ascii_case("INBOX")) {
                 return Err(InferenceError::Forbidden);
             }
-            let settings = protocol["settings"]
-                .as_object()
-                .filter(|s| !s.is_empty())
-                .map(|_| &protocol["settings"])
-                .unwrap_or(&params);
             let request = imap::search::Body::new(
                 filters.clone(),
-                settings,
+                options,
                 format!("{}://account/{}/", selected.code, selected.id),
             )
             .map_err(|_| InferenceError::InvalidRequest("Invalid message reference."))?;
@@ -295,13 +305,14 @@ impl Plan {
                     consent.as_deref().ok_or(InferenceError::Forbidden)?,
                     request,
                     false,
+                    scope.observe_missing.then_some(&settings),
                 )
                 .await?,
             )
         } else {
             None
         };
-        let source = if related {
+        let mut source = if related {
             // A send grant never implies access to the original. Include
             // shared inbox aliases in the independent mail_get selector.
             let readable = origin.ok_or(InferenceError::Forbidden)?.select(&serde_json::json!({
@@ -319,9 +330,11 @@ impl Plan {
                     selected,
                     consent.as_deref().ok_or(InferenceError::Forbidden)?,
                     &filters,
-                    &protocol["settings"],
+                    options,
                     &allowed,
                     quote,
+                    &settings,
+                    &scope,
                 ))
                 .await?,
             ))
@@ -352,9 +365,9 @@ impl Plan {
                     configuration,
                     &params[approver],
                     operation,
-                    source.as_deref(),
+                    source.as_deref_mut(),
                     scope,
-                    &protocol["settings"],
+                    options,
                 ))
                 .await?,
             ))
@@ -480,7 +493,7 @@ impl Plan {
     }
     pub(crate) async fn verify_source(&self) -> Result<(), InferenceError> {
         let source = self.source.as_ref().ok_or(InferenceError::Forbidden)?;
-        Box::pin(source.verify(self.settings.clone())).await
+        source.verify()
     }
 
     pub(crate) async fn claim_edit(

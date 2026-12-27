@@ -38,13 +38,12 @@ pub(super) mod workflow;
 const PURPOSE: &str = "agent.planning";
 const HOLD: &str = "native_plan_review";
 pub(super) const RECEIPT_VERSION: &str = "galaris.native-task-plan-publication/v1";
+#[cfg(test)]
 const REQUEST_LIMIT: u32 = 4;
 const OUTPUT_RETRIES: u32 = 2;
 pub(in crate::app::work) const MAX_PLAN_LEAVES: usize = 250;
-// Static plans and a single materialization wave retain their original
-// limit. A verified inventory may also have up to MAX_ITEMS dynamic leaves.
-pub(in crate::app::work) const MAX_PUBLISHED_LEAVES: usize =
-    crate::app::dispatch::plan::collection::MAX_ITEMS + MAX_PLAN_LEAVES;
+// The cursor, ordinal and final step count are bound as PostgreSQL integer.
+pub(in crate::app::work) const MAX_PUBLISHED_LEAVES: usize = i32::MAX as usize;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +65,8 @@ pub(super) struct Receipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inventory_items: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    series: Option<collection::series::Shape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     inventory_followups: Option<usize>,
     /// Explicit closing steps appended after the last allocated wave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +79,11 @@ impl Receipt {
         if self.early_reports == Some(0) || reports >= limits.max_leaves {
             return false;
         }
+        if let Some(series) = self.series {
+            return self.inventory_items.is_none()
+                && self.inventory_followups.is_none()
+                && series.valid(self.children.len(), limits, reports);
+        }
         let Some(items) = self.inventory_items else {
             return self.inventory_followups.is_none()
                 && (reports == 0 || self.children.len() == 1 + reports)
@@ -87,16 +93,21 @@ impl Receipt {
             return false;
         };
         let followups = self.inventory_followups.unwrap_or(0);
-        items <= crate::app::dispatch::plan::collection::MAX_ITEMS
-            && followups < limits.max_leaves
+        let Some(total) = items.checked_add(followups) else {
+            return false;
+        };
+        followups < limits.max_leaves
             && reports <= followups
-            && allocated + reports <= items + followups
-            && (allocated == items + followups
+            && allocated + reports <= total
+            && (allocated == total
                 || (allocated > 0 && limits.max_leaves > 0 && allocated % limits.max_leaves == 0))
     }
 
     fn complete(&self) -> bool {
         self.early_reports.is_none()
+            && self
+                .series
+                .is_none_or(|shape| shape.complete(self.children.len()))
             && self.inventory_items.is_none_or(|items| {
                 items
                     .checked_add(1)
@@ -251,7 +262,7 @@ async fn lock_plan_source(
              AND EXISTS (SELECT FROM public.conversation_work_links replacement
                WHERE replacement.work_id=t.id AND starts_with(replacement.action_key,'replace:')
                AND t.data->'_replacement'->>'action_key'=replacement.action_key)))
-           AND ((t.topic_id IS NULL AND t.contact_memory_item_id IS NULL) OR a.data ? 'native_chat_work_link') AND t.requester_agent_id IS NULL
+           AND ((t.contact_memory_item_id IS NULL) OR a.data ? 'native_chat_work_link') AND t.requester_agent_id IS NULL
            AND t.requester_user_id IS NOT NULL AND t.execution_result IS NULL
            AND ((t.ai AND t.message_platform='openai' AND t.data ? 'native_openai')
                 OR (t.messages IS NULL AND
@@ -366,6 +377,7 @@ async fn publish_locked(
     let receipt = Receipt {
         early_reports: None,
         inventory_items: None,
+        series: collection::series::shape(&plan.plan)?,
         inventory_followups: None,
         schema_version: RECEIPT_VERSION.into(),
         evidence,
@@ -438,8 +450,6 @@ async fn materialize_leaves(
         "pause_reasons":["plan"],
         "plan_depth":1,
         "language":language,
-        "artifact_policy":"none",
-        "delivery_policy":"forbidden",
         "execution_scope":source.data["execution_scope"],
     });
     if source.data["objective_is_standalone"] == Value::Bool(true) {
@@ -458,7 +468,11 @@ async fn materialize_leaves(
     }
     let mut rows = Vec::with_capacity(leaves.len());
     for (offset, leaf) in leaves.iter().enumerate() {
-        let mut details = json!({"plan_step":start+offset, "organization":leaf.organization});
+        let mut details = json!({"plan_step":start+offset, "organization":leaf.organization,
+            "artifact_policy":leaf.artifact_policy,"delivery_policy":leaf.delivery_policy});
+        if !leaf.target_refs.is_empty() {
+            details["target_refs"] = json!(leaf.target_refs);
+        }
         if !leaf.tools.is_empty() {
             details["plan_tools"] = json!(leaf.tools);
         }
@@ -498,7 +512,9 @@ async fn children(
     parent: Uuid,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT id FROM public.work WHERE parent_id=$1
+        "SELECT id FROM public.work c WHERE parent_id=$1
+           AND NOT COALESCE(NOT c.ai AND c.parent_id=c.source_work_id
+               AND NOT c.data ? 'plan_step' AND c.data#>>'{awaiting_reply,kind}'='process',false)
          ORDER BY data->'plan_step' NULLS LAST,id FOR UPDATE",
     )
     .bind(parent)
@@ -536,14 +552,14 @@ async fn settled_plan(
         || claim.run_id != evidence.run_id
         || claim.driver != WorkDriver::Internal
         || claim.agent_id != source.agent_id
-        || claim.request_limit != Some(REQUEST_LIMIT)
+        || claim.request_limit.is_none_or(|n| n == 0)
         || authority.requester_user_id != Some(source.requester)
         || authority.source_kind.as_deref() != Some("work")
         || authority.source_id.as_deref() != Some(&evidence.work_id.to_string())
         || authority.manual_driver
         || authority.messenger_origin
         || frozen["agent_id"] != json!(source.agent_id)
-        || frozen["api_request"]["request_limit"] != json!(REQUEST_LIMIT)
+        || frozen["api_request"]["request_limit"] != json!(claim.request_limit)
         || frozen["api_request"]["output_retries"] != json!(OUTPUT_RETRIES)
         || request.origin != claim.origin()
         || request.run_id != claim.run_id
@@ -557,7 +573,7 @@ async fn settled_plan(
             .unwrap_or(&Value::Null)
             != &json!(claim.reasoning_effort)
         || !matches!(&request.output, Output::ToolJson { name, schema }
-            if name == "final_result" && schema == plan_schema())
+            if name == "final_result" && known_plan_schema(schema))
         || identity["schema_version"] != "galaris.agent-run-identity/v1"
         || identity["work_step"] != "planning"
         || identity["work_id"] != json!(claim.work_id)
@@ -570,7 +586,7 @@ async fn settled_plan(
         || identity["executor_profile_effort"] != json!(claim.executor_profile_effort)
         || identity["execution_scope"] != source.data["execution_scope"]
         || identity["reasoning_effort"] != json!(claim.reasoning_effort)
-        || identity["request_limit"] != json!(REQUEST_LIMIT)
+        || identity["request_limit"] != json!(claim.request_limit)
         || identity["planning_result_contract"] != text_result_contract()
     {
         return Err(PlanPublishError::Forbidden);
@@ -635,6 +651,38 @@ pub(super) fn planning_output() -> Output {
         name: "final_result".into(),
         schema: plan_schema().clone(),
     }
+}
+
+/// A persisted attempt must still be executable with its original schema.
+/// The earlier schema required a positive estimate, even for an empty batch.
+pub(super) fn legacy_plan_schema() -> &'static Value {
+    static LEGACY: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        let mut schema = plan_schema().clone();
+        let step = &mut schema["$defs"]["PlanStep"];
+        step["properties"]["item_count"]["anyOf"][0]["minimum"] = json!(1);
+        step["required"] = json!([
+            "objective",
+            "label",
+            "effort",
+            "tools",
+            "steps",
+            "item_count",
+            "item_work",
+            "collection"
+        ]);
+        step["properties"]["item_count"]["description"] = json!(concat!(
+            "Number of independently processable items covered by this step; null if unknown. ",
+            "Count one for a coherent work, not its phases, chapters or implementation files. ",
+            "Substantial per-item work or large/unknown batches require substeps or collection. ",
+            "A mechanical batch of at most 5 known items may stay one leaf."
+        ));
+        schema
+    });
+    &LEGACY
+}
+
+pub(super) fn known_plan_schema(schema: &Value) -> bool {
+    schema == plan_schema() || schema == legacy_plan_schema()
 }
 
 pub(super) fn plan_schema() -> &'static Value {

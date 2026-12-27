@@ -10,7 +10,11 @@ fn id(node: Node<'_, '_>) -> Option<String> {
     super::run_events::identifier(value, true).then(|| value.to_owned())
 }
 
-fn scope(parent: Node<'_, '_>, signal: &Value, nested: bool) -> Option<Value> {
+fn scope(
+    parent: Node<'_, '_>,
+    signals: &std::collections::BTreeMap<String, Value>,
+    nested: bool,
+) -> Option<Value> {
     let mut nodes = Vec::new();
     let mut flows = Vec::new();
     for element in parent.children().filter(Node::is_element) {
@@ -31,7 +35,7 @@ fn scope(parent: Node<'_, '_>, signal: &Value, nested: bool) -> Option<Value> {
             ("startEvent", []) => "start",
             ("endEvent", []) => "end",
             ("subProcess", _) if !nested => {
-                node["body"] = scope(element, signal, true)?;
+                node["body"] = scope(element, signals, true)?;
                 if matches!(element.attribute("triggeredByEvent"), Some("true" | "1")) {
                     node["event_subprocess"] = json!(true);
                 }
@@ -46,15 +50,18 @@ fn scope(parent: Node<'_, '_>, signal: &Value, nested: bool) -> Option<Value> {
                     return None;
                 }
                 let text = duration.text()?.trim();
-                seconds(text)?;
                 node["config"] = json!({"time_duration":text});
+                super::super::bpmn_linear_compiler::timers::expression(&node["config"])?;
                 "timer"
             }
             (_, [event]) if event.has_tag_name((MODEL, "signalEventDefinition")) => {
                 let reference = event.attribute("signalRef")?;
-                let (prefix, local) = reference.split_once(':')?;
-                if event.lookup_namespace_uri(Some(prefix))? != signal["reference"]["namespace"]
-                    || signal["reference"]["id"] != local
+                let (prefix, local) = reference
+                    .split_once(':')
+                    .map_or((None, reference), |(p, name)| (Some(p), name));
+                let signal = signals.get(local)?;
+                if prefix.is_some()
+                    && event.lookup_namespace_uri(prefix)? != signal["reference"]["namespace"]
                     || event.children().any(|e| e.is_element())
                 {
                     return None;
@@ -90,9 +97,6 @@ fn scope(parent: Node<'_, '_>, signal: &Value, nested: bool) -> Option<Value> {
         };
         node["kind"] = json!(kind);
         nodes.push(node);
-        if nodes.len() > 5 {
-            return None;
-        }
     }
     Some(
         json!({"schema_version":"galaris.bpmn/v2","token_semantics":"bpmn",
@@ -112,34 +116,47 @@ fn seconds(text: &str) -> Option<u64> {
         .parse::<u64>()
         .ok()?
         .checked_mul(unit)
-        .filter(|n| (1..=604800).contains(n))
+
 }
 
 fn read(xml: &str) -> Option<Value> {
-    if !xml.contains("signalEventDefinition") || xml.len() > 2_000_000 {
+    if !xml.contains("signalEventDefinition") {
         return None;
     }
     let doc = roxmltree::Document::parse(xml).ok()?;
     let root = doc.root_element();
     let ns = root.attribute("targetNamespace")?;
-    if !root.has_tag_name((MODEL, "definitions")) || !(1..=2048).contains(&ns.len()) {
+    if !root.has_tag_name((MODEL, "definitions")) || ns.is_empty() {
         return None;
     }
-    let children: Vec<_> = root.children().filter(Node::is_element).collect();
-    let [declaration, process] = children.as_slice() else {
-        return None;
-    };
-    if !declaration.has_tag_name((MODEL, "signal"))
-        || !process.has_tag_name((MODEL, "process"))
-        || !matches!(process.attribute("isExecutable"), Some("true" | "1"))
-        || declaration.has_attribute("structureRef")
-        || declaration.children().any(|n| n.is_element())
-    {
-        return None;
+    let mut signals = std::collections::BTreeMap::new();
+    let mut declarations = Vec::new();
+    let mut process = None;
+    for element in root.children().filter(Node::is_element) {
+        if element.has_tag_name((MODEL, "signal"))
+            && !element.has_attribute("structureRef")
+            && !element.children().any(|n| n.is_element())
+        {
+            let key = id(element)?;
+            let signal =
+                json!({"reference":{"id":key,"namespace":ns},"name":element.attribute("name")});
+            if signals.insert(key, signal.clone()).is_some() {
+                return None;
+            }
+            declarations.push(signal);
+        } else if element.has_tag_name((MODEL, "process"))
+            && matches!(element.attribute("isExecutable"), Some("true" | "1"))
+            && process.is_none()
+        {
+            process = Some(element);
+        } else if !element.has_tag_name((MODEL, "documentation"))
+            && element.tag_name().namespace() != Some("http://www.omg.org/spec/BPMN/20100524/DI")
+        {
+            return None;
+        }
     }
-    let signal = json!({"reference":{"id":id(*declaration)?,"namespace":ns},"name":declaration.attribute("name")});
     Some(
-        json!({"graph":scope(*process,&signal,false)?,"signal_definitions":[signal],"xml":xml,
+        json!({"graph":scope(process?,&signals,false)?,"signal_definitions":declarations,"xml":xml,
         "diagnostics":[],"declared_executable":true,"target_namespace":ns}),
     )
 }
@@ -168,11 +185,77 @@ fn edge<'a>(graph: &'a Value, from: &Value) -> Option<(&'a Value, &'a Value)> {
     Some((flow, node))
 }
 
-// A scoped handler can interrupt only a single timer, with no side effects
-// between admission and the wait. Reject all other topologies.
-fn lower(model: &Value, launch: bool) -> Option<Value> {
+// A linear series of timer waits and signal catches can be compiled
+// one occurrence at a time, independently of the length of the path.
+fn chain(graph: &Value) -> Option<Value> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut list = BTreeMap::new();
+    let mut flows = BTreeMap::new();
+    for node in graph["nodes"].as_array()? {
+        if list.insert(node["id"].as_str()?, node).is_some() {
+            return None;
+        }
+    }
+    for flow in graph["flows"].as_array()? {
+        if flows.insert(flow["source"].as_str()?, flow).is_some() {
+            return None;
+        }
+    }
+    let mut id = unique(graph, "start")?["id"].as_str()?;
+    let mut seen = BTreeSet::new();
+    let mut path = Vec::new();
+    let mut edges = Vec::new();
+    loop {
+        if !seen.insert(id) {
+            return None;
+        }
+        let mut node = (*list.get(id)?).clone();
+        let kind = node["kind"].as_str()?.to_owned();
+        match kind.as_str() {
+            "start" if path.is_empty() => (),
+            "signal_catch" => {
+                node["kind"] = json!("event_wait");
+                node["config"] = json!({"signal_ref":node["signal"]["reference"]});
+            }
+            "timer" => (),
+            "end" => {
+                if node["end_event"] == "signal" {
+                    node["config"] = json!({"emit_signal":node["signal"]["reference"]});
+                }
+            }
+            _ => return None,
+        }
+        for key in ["signal", "end_event", "body"] {
+            node.as_object_mut()?.remove(key);
+        }
+        path.push(node);
+        if kind == "end" {
+            break;
+        }
+        let flow = flows.get(id)?;
+        id = flow["target"].as_str()?;
+        let mut normalized = (*flow).clone();
+        normalized["loop_return"] = json!(false);
+        edges.push(normalized);
+    }
+    if seen.len() != list.len() || flows.len() != edges.len() {
+        return None;
+    }
+    Some(
+        json!({"schema_version":"galaris.bpmn/v2","token_semantics":"bpmn","nodes":path,"flows":edges}),
+    )
+}
+
+// This scoped handler has a timer and a side-effect-free branch.
+fn lower(model: &Value) -> Option<Value> {
     let graph = &model["graph"];
-    let reference = &model["signal_definitions"][0]["reference"];
+    if !graph["nodes"]
+        .as_array()?
+        .iter()
+        .any(|n| n["kind"] == "subprocess")
+    {
+        return chain(graph);
+    }
     let start = unique(graph, "start")?;
     let (arm, first) = edge(graph, start)?;
     let size = (
@@ -181,24 +264,8 @@ fn lower(model: &Value, launch: bool) -> Option<Value> {
     );
     let mut nodes = vec![start.clone()];
     let mut flows = vec![arm.clone()];
-    let mut end;
+    let end;
     match (first["kind"].as_str()?, size) {
-        ("end", (2, 1)) if first["end_event"] == "signal" => {
-            end = first.clone();
-            end["config"] = json!({"emit_signal":reference});
-        }
-        ("signal_catch", (3, 2)) => {
-            let (finish, last) = edge(graph, first)?;
-            if last["kind"] != "end" || !last["signal"].is_null() {
-                return None;
-            }
-            let mut wait = first.clone();
-            wait["kind"] = json!("event_wait");
-            wait["config"] = json!({"signal_ref":reference});
-            nodes.push(wait);
-            flows.push(finish.clone());
-            end = last.clone();
-        }
         ("timer", (4, 2)) | ("subprocess", (5, 4)) => {
             let (finish, last) = edge(graph, first)?;
             if last["kind"] != "end" || !last["signal"].is_null() {
@@ -247,16 +314,17 @@ fn lower(model: &Value, launch: bool) -> Option<Value> {
                 let (branch, handled) = edge(graph, catch)?;
                 (timer, catch, branch, handled, &catch["cancel_activity"])
             };
-            if launch && interrupt != true
-                || handled["kind"] != "end"
+            if handled["kind"] != "end"
                 || !handled["signal"].is_null()
                 || handled["id"] == last["id"]
             {
                 return None;
             }
+            let reference = &handler["signal"]["reference"];
             let mut wait = timer.clone();
             wait["kind"] = json!("event_wait");
-            wait["config"] = json!({"signal_ref":reference,"interrupt":{"seconds":seconds(timer["config"]["time_duration"].as_str()?)?,
+            wait["config"] = json!({"signal_ref":reference,"interrupt":{"seconds":seconds(timer["config"]["time_duration"].as_str()?),
+                "duration":timer["config"],"interrupting":interrupt,
                 "handler":handler["id"],"target":handled["id"],"flow":branch["id"]}});
             flows[0]["target"] = timer["id"].clone();
             let mut finish = finish.clone();
@@ -283,12 +351,12 @@ fn lower(model: &Value, launch: bool) -> Option<Value> {
 }
 
 pub(in crate::app::process) fn execution(xml: &str) -> Option<Value> {
-    lower(&read(xml)?, true)
+    lower(&read(xml)?)
 }
 
 pub(in crate::app::process) fn model(xml: &str) -> Option<Value> {
     let model = read(xml)?;
-    lower(&model, false)?;
+    lower(&model)?;
     Some(model)
 }
 

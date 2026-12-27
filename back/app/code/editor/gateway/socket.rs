@@ -3,6 +3,7 @@ use base64::engine::general_purpose::STANDARD;
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::timeout;
 use tokio_tungstenite::{
     WebSocketStream, client_async_with_config,
     tungstenite::{
@@ -12,12 +13,13 @@ use tokio_tungstenite::{
 };
 
 fn limits() -> WebSocketConfig {
-    const MAX: usize = 16 * 1024 * 1024;
+    // Tungstenite reserves a frame buffer from the length in the header.
+    // Reject only single allocations this host cannot represent or hold.
+    let capacity = crate::core::allocation_capacity();
     WebSocketConfig::default()
-        .max_message_size(Some(MAX))
-        .max_frame_size(Some(MAX))
+        .max_message_size(Some(capacity))
+        .max_frame_size(Some(capacity))
         .write_buffer_size(0)
-        .max_write_buffer_size(MAX * 2)
 }
 
 fn accept(headers: &HeaderMap) -> Result<String, ApiError> {
@@ -49,10 +51,12 @@ pub(super) async fn proxy(
     if let Some(protocol) = request.headers().get(header::SEC_WEBSOCKET_PROTOCOL) {
         outbound.headers_mut().insert(header::SEC_WEBSOCKET_PROTOCOL, protocol.clone());
     }
-    let (remote, handshake) = timeout(
-        Duration::from_secs(10),
-        client_async_with_config(outbound, upstream.stream, Some(limits())),
-    ).await.map_err(|_| disconnected())?.map_err(|_| disconnected())?;
+    let mut revoked = Box::pin(gate.watch());
+    let (remote, handshake) = tokio::select! {
+        _ = &mut revoked => return Err(unavailable()),
+        result = client_async_with_config(outbound, upstream.stream, Some(limits())) =>
+            result.map_err(|_| disconnected())?,
+    };
     let mut response = axum::http::Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)
         .header(header::CONNECTION, "Upgrade")
@@ -64,11 +68,14 @@ pub(super) async fn proxy(
     let response = response.body(Body::empty()).map_err(|_| disconnected())?;
     let upgrade = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
-        let Ok(Ok(stream)) = timeout(Duration::from_secs(10), upgrade).await else { return };
+        let stream = tokio::select! {
+            _ = &mut revoked => return,
+            result = upgrade => match result { Ok(stream) => stream, Err(_) => return },
+        };
         let browser = WebSocketStream::from_raw_socket(
             TokioIo::new(stream), Role::Server, Some(limits()),
         ).await;
-        bridge(browser, remote, gate.watch()).await;
+        bridge(browser, remote, revoked).await;
     });
     Ok(response)
 }
@@ -115,6 +122,33 @@ async fn bridge<B, R>(
 mod tests {
     use super::*;
     use tokio::{io::duplex, sync::oneshot};
+
+    #[tokio::test]
+    async fn editor_frames_over_sixteen_mib_arrive_before_the_close() {
+        let (client, browser) = duplex(64 * 1024);
+        let (remote, server) = duplex(64 * 1024);
+        let mut client =
+            WebSocketStream::from_raw_socket(client, Role::Client, Some(limits())).await;
+        let browser = WebSocketStream::from_raw_socket(browser, Role::Server, Some(limits())).await;
+        let remote = WebSocketStream::from_raw_socket(remote, Role::Client, Some(limits())).await;
+        let mut server =
+            WebSocketStream::from_raw_socket(server, Role::Server, Some(limits())).await;
+        let relay = tokio::spawn(bridge(browser, remote, std::future::pending()));
+        timeout(Duration::from_secs(30), async {
+            let binary = Message::Binary(vec![23; 16 * 1024 * 1024 + 1].into());
+            server.send(binary.clone()).await.unwrap();
+            let received = client.next().await.unwrap().unwrap();
+            assert!(received == binary);
+            server.close(None).await.unwrap();
+            assert!(matches!(
+                client.next().await.unwrap().unwrap(),
+                Message::Close(_)
+            ));
+            relay.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn editor_frames_are_bidirectional_and_revocation_closes_the_socket() {

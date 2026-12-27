@@ -17,8 +17,6 @@ use super::transport::{self, Authorization, Request, Response};
 
 const DAV: &str = "DAV:";
 const CALENDAR: &str = "urn:ietf:params:xml:ns:caldav";
-const MAX_PAGES: usize = 100;
-const MAX_RESOURCES: usize = 100_000;
 const MULTIGET: usize = 100;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,7 +26,6 @@ pub(crate) enum Error {
     OutsideCollection,
     InvalidSyncToken,
     Conflict,
-    Bounds,
 }
 
 impl From<transport::Error> for Error {
@@ -43,6 +40,7 @@ pub(crate) struct Collection {
     pub(crate) writable: bool,
 }
 
+#[derive(PartialEq)]
 pub(crate) struct Change {
     pub(crate) href: Url,
     pub(crate) etag: Option<String>,
@@ -66,13 +64,14 @@ impl Provider<'_> {
         let body = r#"<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:resourcetype/><d:displayname/><d:current-user-principal/><c:calendar-home-set/><d:current-user-privilege-set/></d:prop></d:propfind>"#;
         let mut current = url.clone();
         let mut visited = BTreeSet::new();
-        for _ in 0..4 {
+        loop {
             if !visited.insert(current.clone()) {
                 break;
             }
             let response = self.dav(b"PROPFIND", &current, body, &[]).await?;
             current = response.final_url;
-            let doc = multistatus(&response.content)?;
+            let content = xml_text(&response.content)?;
+            let doc = multistatus(&content)?;
             let mut calendars = Vec::new();
             let mut next = None;
             for entry in responses(&doc) {
@@ -125,7 +124,11 @@ impl Provider<'_> {
         let mut current = token.map(str::to_owned);
         let mut merged = BTreeMap::new();
         let mut downloaded = 0;
-        for _ in 0..MAX_PAGES {
+        let mut requested = BTreeSet::new();
+        loop {
+            if !requested.insert(current.clone()) {
+                return Err(Error::InvalidResponse);
+            }
             let (mut page, truncated) = self.page(url, current.as_deref()).await?;
             // A complete fallback replaces, rather than supplements, partial pages.
             if page.full && current.is_some() {
@@ -160,9 +163,6 @@ impl Provider<'_> {
                 downloaded += usize::from(present);
                 downloaded -= usize::from(old.is_some_and(|entry| !entry.deleted));
             }
-            if merged.len() > MAX_RESOURCES {
-                return Err(Error::Bounds);
-            }
             report(Event::Download(
                 downloaded,
                 (!truncated).then_some(downloaded),
@@ -184,7 +184,6 @@ impl Provider<'_> {
             }
             current = page.token;
         }
-        Err(Error::Bounds)
     }
 
     async fn page(&self, url: &Url, token: Option<&str>) -> Result<(Changes, bool), Error> {
@@ -205,7 +204,8 @@ impl Provider<'_> {
             )
             .await?;
         if response.status == StatusCode::FORBIDDEN {
-            let doc = xml(&response.content)?;
+            let content = xml_text(&response.content)?;
+            let doc = xml(&content)?;
             if doc
                 .descendants()
                 .any(|node| node.has_tag_name((DAV, "valid-sync-token")))
@@ -368,13 +368,42 @@ fn strong_etag(value: &str) -> Result<HeaderValue, Error> {
     HeaderValue::from_str(value).map_err(|_| Error::Conflict)
 }
 
-fn xml(content: &[u8]) -> Result<Document<'_>, Error> {
-    let content = std::str::from_utf8(content).map_err(|_| Error::InvalidResponse)?;
+// WebDAV supports both UTF-8 and UTF-16 (RFC 4918). Decode
+// before parsing so the XML parser retains its DTD restrictions.
+fn xml_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, Error> {
+    let (little, body) = match bytes {
+        [0xff, 0xfe, rest @ ..] => (true, rest),
+        [0xfe, 0xff, rest @ ..] => (false, rest),
+        [b'<', 0, ..] => (true, bytes),
+        [0, b'<', ..] => (false, bytes),
+        _ => {
+            return std::str::from_utf8(bytes)
+                .map(std::borrow::Cow::Borrowed)
+                .map_err(|_| Error::InvalidResponse);
+        }
+    };
+    if !body.len().is_multiple_of(2) {
+        return Err(Error::InvalidResponse);
+    }
+    let units = body.chunks_exact(2).map(|p| {
+        if little {
+            u16::from_le_bytes([p[0], p[1]])
+        } else {
+            u16::from_be_bytes([p[0], p[1]])
+        }
+    });
+    char::decode_utf16(units)
+        .collect::<Result<String, _>>()
+        .map(std::borrow::Cow::Owned)
+        .map_err(|_| Error::InvalidResponse)
+}
+
+fn xml(content: &str) -> Result<Document<'_>, Error> {
     // roxmltree's default ParsingOptions reject DTDs.
     Document::parse(content).map_err(|_| Error::InvalidResponse)
 }
 
-fn multistatus(content: &[u8]) -> Result<Document<'_>, Error> {
+fn multistatus(content: &str) -> Result<Document<'_>, Error> {
     let doc = xml(content)?;
     if !doc.root_element().has_tag_name((DAV, "multistatus")) {
         return Err(Error::InvalidResponse);
@@ -427,6 +456,25 @@ fn href(base: &Url, value: &str, icloud: bool) -> Result<Url, Error> {
     Ok(url)
 }
 
+/// Check the component after every layer of percent decoding. The
+/// provider still receives the original encoding, including literal '%'.
+fn single_segment(value: &str) -> bool {
+    let mut decoded = Vec::with_capacity(value.len());
+    for byte in value.bytes() {
+        decoded.push(byte);
+        while let [.., b'%', a, b] = decoded.as_slice() {
+            let (Some(a), Some(b)) = (char::from(*a).to_digit(16), char::from(*b).to_digit(16))
+            else {
+                break;
+            };
+            decoded.truncate(decoded.len() - 3);
+            decoded.push((a * 16 + b) as u8);
+        }
+    }
+    !matches!(decoded.as_slice(), b"" | b"." | b"..")
+        && !decoded.iter().any(|b| matches!(b, b'/' | b'\\' | 0))
+}
+
 pub(crate) fn resource_href(base: &Url, value: &str, icloud: bool) -> Result<Url, Error> {
     let url = href(base, value, icloud)?;
     // The URL crate canonicalizes encoded dot segments. Reject encoded path
@@ -436,14 +484,7 @@ pub(crate) fn resource_href(base: &Url, value: &str, icloud: bool) -> Result<Url
         .path()
         .strip_prefix(&prefix)
         .ok_or(Error::OutsideCollection)?;
-    let lowered = tail.to_ascii_lowercase();
-    if tail.is_empty()
-        || tail.contains('/')
-        || lowered.contains("%2f")
-        || lowered.contains("%5c")
-        || lowered.contains("%00")
-        || lowered.contains("%25")
-    {
+    if !single_segment(tail) {
         return Err(Error::OutsideCollection);
     }
     Ok(url)
@@ -455,7 +496,8 @@ fn parse_changes(
     full: bool,
     icloud: bool,
 ) -> Result<(Changes, bool), Error> {
-    let doc = multistatus(content)?;
+    let content = xml_text(content)?;
+    let doc = multistatus(&content)?;
     let mut changes = BTreeMap::new();
     let mut truncated = false;
     for entry in responses(&doc) {
@@ -484,22 +526,18 @@ fn parse_changes(
         let body = property(entry, CALENDAR, "calendar-data")
             .and_then(|node| node.text())
             .map(|value| value.as_bytes().to_vec());
-        if changes
-            .insert(
-                address.clone(),
-                Change {
-                    href: address,
-                    etag,
-                    content: body,
-                    deleted,
-                },
-            )
-            .is_some()
-        {
-            return Err(Error::InvalidResponse);
-        }
-        if changes.len() > MAX_RESOURCES {
-            return Err(Error::Bounds);
+        let change = Change {
+            href: address.clone(),
+            etag,
+            content: body,
+            deleted,
+        };
+        if let Some(prior) = changes.get(&address) {
+            if prior != &change {
+                return Err(Error::InvalidResponse);
+            }
+        } else {
+            changes.insert(address, change);
         }
     }
     Ok((
@@ -515,6 +553,33 @@ fn parse_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf16_and_identical_duplicates_preserve_the_change_once() {
+        let base = Url::parse("https://calendar.example.invalid/dav/main/").unwrap();
+        let item = r#"<d:response><d:href>/dav/main/event.ics</d:href><d:propstat><d:prop><d:getetag>"v1"</d:getetag><c:calendar-data>Été</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#;
+        let xml = format!(
+            r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">{item}{item}</d:multistatus>"#
+        );
+        for little in [true, false] {
+            let bytes: Vec<u8> = std::iter::once(0xfeff)
+                .chain(xml.encode_utf16())
+                .flat_map(|x| {
+                    if little {
+                        x.to_le_bytes()
+                    } else {
+                        x.to_be_bytes()
+                    }
+                })
+                .collect();
+            let (page, _) = parse_changes(&base, &bytes, true, false).unwrap();
+            assert_eq!(page.changes.len(), 1);
+            assert_eq!(page.changes[0].content.as_deref(), Some("Été".as_bytes()));
+            assert!(parse_changes(&base, &bytes[1..], true, false).is_err());
+        }
+        let conflict = xml.replacen("v1", "v2", 1);
+        assert!(parse_changes(&base, conflict.as_bytes(), true, false).is_err());
+    }
 
     #[test]
     fn complete_and_truncated_snapshots_preserve_explicit_deletions_only() {
@@ -550,11 +615,15 @@ mod tests {
             "nested/event.ics",
             "nested%2fevent.ics",
             "nested%5cevent.ics",
+            "nested%252fevent.ics",
+            "%252e%252e",
+            "nested%25%32%66event.ics",
             "https://different.example.invalid/dav/main/event.ics",
         ] {
             assert!(resource_href(&url, value, false).is_err(), "{value}");
         }
         assert!(resource_href(&url, "meeting%20test.ics", false).is_ok());
+        assert!(resource_href(&url, "100%25.ics", false).is_ok());
         assert_eq!(strong_etag("W/\"weak\"").unwrap_err(), Error::Conflict);
         assert_eq!(
             strong_etag("\"first\",\"second\"").unwrap_err(),

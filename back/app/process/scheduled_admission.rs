@@ -32,6 +32,41 @@ impl From<sqlx::Error> for Error {
     }
 }
 
+/// Resolve the same live principals and activities as an interactive
+/// launch. A local calculation without an actor needs no extra delegation.
+pub(super) async fn scheduled_plan(
+    db: &mut PgConnection,
+    agent: i32,
+    requester: Option<i32>,
+    graph: &Value,
+    origin: &mut Value,
+) -> Result<Plan, Error> {
+    if let Some(plan) = Plan::from_frozen(graph).filter(Plan::is_local) {
+        return Ok(plan);
+    }
+    let user = match requester {
+        Some(id) => id,
+        None => crate::app::agent::lock_active_manager(db, agent)
+            .await?
+            .ok_or(Error::Unavailable)?,
+    };
+    let plan = Plan::for_requester(graph, agent, user).ok_or(Error::Unsupported)?;
+    let mut tx = sqlx::Connection::begin(&mut *db).await?;
+    if !super::run_access::Grants::lock_execution(&mut tx, user, None)
+        .await?
+        .any(&["PROCESS_LAUNCH", "PROCESS_ADMIN"])
+    {
+        return Err(Error::Unavailable);
+    }
+    super::native_launch::check_requester(&mut tx, user, None, agent, &plan)
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    tx.commit().await?;
+    origin["native_scheduled_requester"] = json!(user);
+    origin["native_work_requester"] = json!(user);
+    Ok(plan)
+}
+
 pub(crate) async fn admit_calendar(
     db: &mut PgConnection,
     agent: i32,
@@ -60,17 +95,36 @@ pub(crate) async fn admit_calendar(
         return Ok(run);
     }
 
+    if definition_row.engine == "n8n" {
+        return goal::external(db,agent,definition,definition_row,&key,None,
+            json!({"calendar_trigger":true,"calendar_trigger_id":trigger,"calendar_dispatch_runtime":"rust",
+                "scheduled_by_agent":scheduled_by_agent})).await;
+    }
     if definition_row.engine != "galaris" {
         return Err(Error::Unsupported);
     }
     let xml = definition_row.xml.as_deref().ok_or(Error::Unsupported)?;
-    let (plan, graph) = Plan::compile(xml).ok_or(Error::Unsupported)?;
-    if !plan.is_scheduled() || plan.has_agent_tasks() {
-        return Err(Error::Unsupported);
-    }
+    let graph = super::signal_starts::projection::select(xml, None, &Value::Null)?
+        .graph()
+        .ok_or(Error::Unsupported)?;
+    let mut origin = json!({"scheduled_definition_id":definition,"calendar_trigger":true,
+        "scheduled_by_agent":scheduled_by_agent,"calendar_dispatch_runtime":"rust"});
+    let plan = scheduled_plan(db, agent, None, &graph, &mut origin).await?;
     let input = plan.input(&Map::new()).map_err(|_| Error::Unavailable)?;
-    enqueue(db,agent,definition,definition_row,plan,graph,input,Some(&key),
-        json!({"scheduled_definition_id":definition,"calendar_trigger":true,"scheduled_by_agent":scheduled_by_agent,"calendar_dispatch_runtime":"rust"}),None,None).await
+    enqueue(
+        db,
+        agent,
+        definition,
+        definition_row,
+        plan,
+        graph,
+        input,
+        Some(&key),
+        origin,
+        None,
+        None,
+    )
+    .await
 }
 
 pub(super) struct Human<'a> {
@@ -92,6 +146,8 @@ pub(super) async fn enqueue(
     work: Option<Uuid>,
     human: Option<Human<'_>>,
 ) -> Result<Uuid, Error> {
+    let mut origin = origin;
+    origin["participant_agents"] = json!(plan.participants(agent));
     let selected = plan.selected_inputs().map(|name| {
         (name, input.get(name).is_some_and(|v| plan.uses_default(name, v)))
     }).collect();
@@ -115,6 +171,10 @@ pub(super) async fn record(
     human: Option<Human<'_>>,
 ) -> Result<Uuid, Error> {
     let xml = definition_row.xml.ok_or(Error::Unsupported)?;
+    let run = Uuid::new_v4();
+    let mut origin = origin;
+    let mut input = input;
+    super::launch_files::bind(run, &mut origin, &mut input);
     let recorded = Utc::now();
     let mut origins = Map::new();
     for (name, uses_default) in selected {
@@ -132,7 +192,6 @@ pub(super) async fn record(
         }
     }
 
-    let run = Uuid::new_v4();
     let mut snapshot = json!({
         "version":1,"workflow_id":definition_row.workflow,"process_label":definition_row.label,
         "service_code":"galaris","input":input,"files":[],"participant_agents":[agent],"start_event_id":start,
@@ -142,7 +201,11 @@ pub(super) async fn record(
         .as_object_mut()
         .ok_or(Error::Unavailable)?
         .extend(origin.as_object().cloned().ok_or(Error::Unavailable)?);
-    if human.is_some() {
+    if human.is_some()
+        || snapshot["event_dispatch_runtime"] == "rust"
+        || snapshot["mcp_dispatch_runtime"] == "rust"
+        || snapshot["calendar_dispatch_runtime"] == "rust"
+    {
         let bundle = sqlx::query_scalar::<_, Option<Value>>(
             "SELECT bpmn_sources FROM public.process_definition_revisions
              WHERE process_id=$1 AND revision=$2",
@@ -177,7 +240,8 @@ pub(super) async fn record(
     .bind(json!({"native":{"execution_profile":PROFILE,"initialized":false,"status":"queued"}}))
     .bind(Value::Object(origins.clone()))
     .bind(work)
-    .bind(human.as_ref().map(|h| h.user))
+    .bind(human.as_ref().map(|h| h.user).or_else(||
+        snapshot["native_scheduled_requester"].as_i64().and_then(|n| i32::try_from(n).ok())))
     .bind(human.as_ref().map(|h| h.fingerprint))
     .execute(&mut *db)
     .await?;

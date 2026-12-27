@@ -9,9 +9,9 @@ use uuid::Uuid;
 use crate::app::messenger::external_ingress::{
     IngressError, Scope,
     input::{
-        ContactAuthority, ExternalInput, InputStatus, archive_stale, awaiting_one_bot_receipt,
+        ContactAuthority, ExternalInput, InputStatus, awaiting_reply_receipt,
         ensure_pending_contact, live_contact_authority, lock_input, lock_round_inputs,
-        mark_locked_admitted,
+        mark_locked_admitted, set_deferred,
     },
 };
 
@@ -24,6 +24,7 @@ pub(crate) enum Admission {
     AwaitingConsent { round: Uuid, decision: Uuid },
     Refused { round: Option<Uuid> },
     AlreadyLinked { round: Uuid },
+    Deferred,
     Unavailable,
 }
 
@@ -53,18 +54,29 @@ pub(crate) async fn admit_observed_text(
     Ok(outcome)
 }
 
+async fn defer(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    input: &ExternalInput,
+) -> Result<Admission, IngressError> {
+    if set_deferred(db, scope, input, true).await? {
+        Ok(Admission::Deferred)
+    } else {
+        Ok(Admission::Unavailable)
+    }
+}
+
 async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admission, IngressError> {
     // Messenger locks account and canonical room before Conversation locks
     // any round. Never infer identity from provider text or accept a receipt
     // from another account, room, participant or bot.
     let input = lock_input(db, scope, source).await?;
-    // The Telegram text worker cannot process the files behind a caption.
-    // Keep the entire observation in history, including after contact consent.
-    if (!input.is_direct() && !matches!(scope.protocol,"matrix"|"one_bot"))
-        || (scope.protocol == "telegram" && input.has_attachments())
-        || (input.text().trim().is_empty()
-            && (!matches!(scope.protocol, "whatsapp" | "matrix")
-                || !crate::app::messenger::external_ingress::push::has_media(db, scope, source).await?))
+    if (!input.is_direct()
+        && !matches!(
+            scope.protocol,
+            "matrix" | "one_bot" | "telegram" | "nextcloud_talk"
+        ))
+        || (input.text().trim().is_empty() && !input.has_attachments())
     {
         return Ok(Admission::Unavailable);
     }
@@ -73,10 +85,10 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
     {
         return Ok(Admission::GoalReply);
     }
-    // A reverse WebSocket can deliver the reply before acknowledging
-    // send_private_msg. Keep it available for Goal correlation until the
+    // Talk and OneBot can receive the reply before the send is confirmed.
+    // Keep it available for Goal correlation until the
     // outstanding send is resolved, then let the queue revisit unrelated replies.
-    if awaiting_one_bot_receipt(db, scope, &input).await? {
+    if awaiting_reply_receipt(db, scope, &input).await? {
         return Ok(Admission::Unavailable);
     }
     let previous = linked_round(db, source, input.room()).await?;
@@ -86,10 +98,6 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
         }
     }
     if !matches!(input.status(), InputStatus::Received | InputStatus::Failed) {
-        return Ok(Admission::Unavailable);
-    }
-    if previous.is_none() && input.is_stale() {
-        archive_stale(db, scope, &input).await?;
         return Ok(Admission::Unavailable);
     }
 
@@ -103,7 +111,7 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
     {
         // A later identity mapping never changes any previous input's
         // requester or allows a mixed-requester round.
-        return Ok(Admission::Unavailable);
+        return defer(db, scope, &input).await;
     }
     match live_contact_authority(db, scope, &input).await? {
         ContactAuthority::NeedsConsent { key, manager } => {
@@ -128,6 +136,7 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
                 .execute(&mut **db)
                 .await?;
             }
+            set_deferred(db, scope, &input, false).await?;
             Ok(Admission::Refused { round })
         }
         ContactAuthority::Allowed => {
@@ -141,7 +150,7 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
             {
                 // Preserve the single eligible FROZEN round. The observation
                 // can be handled after that round is claimed or settles.
-                return Ok(Admission::Unavailable);
+                return defer(db, scope, &input).await;
             }
             let round = attach(db, &input, paused.as_ref().or(frozen.as_ref()), false).await?;
             if paused.is_some() {

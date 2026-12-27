@@ -2,9 +2,8 @@
 //! publishing the offer so a fast answer cannot race registration.
 use super::*;
 use crate::app::voice::listeners::outgoing::Dial;
-use tokio::sync::broadcast;
 
-type Events = broadcast::Receiver<(String, Value)>;
+type Events = mpsc::Receiver<(String, Value)>;
 
 pub(crate) async fn dial(
     state: &AppState,
@@ -74,7 +73,7 @@ impl Invite<'_> {
             biased;
             _=stop.cancelled()=>Some(false),
             _=call.revoked()=>Some(false),
-            result=timeout(Duration::from_secs(60), self.negotiate(peer,&mut events,&sdp,&mut sent))=>result.ok().flatten(),
+            result=self.negotiate(peer,&mut events,&sdp,&mut sent)=>result,
         };
         let (failed, remote_ended) = match result {
             Some(true) => tokio::select! {
@@ -90,7 +89,7 @@ impl Invite<'_> {
         if sent && !remote_ended {
             // A local stop closes the lease before we can notify the peer.
             // Only the original, still verified account may send cleanup.
-            let _ = timeout(Duration::from_secs(5), async {
+            let notify = async {
                 if self.live_identity() {
                     let mut tx = self.state.pool.begin().await.ok()?;
                     if self.account.current(&mut tx).await {
@@ -100,14 +99,17 @@ impl Invite<'_> {
                     }
                 }
                 Some(())
-            })
-            .await;
+            };
+            tokio::select! {
+                _ = self.state.shutdown.cancelled() => {},
+                _ = notify => {},
+            }
         }
         failed
     }
 
     async fn next_signal(&self, events: &mut Events) -> Option<Value> {
-        while let Ok((room, event)) = events.recv().await {
+        while let Some((room, event)) = events.recv().await {
             if room == self.room
                 && event["sender"] == self.remote
                 && event["content"]["call_id"] == self.id
@@ -133,12 +135,16 @@ impl Invite<'_> {
             return None;
         }
         *sent = true;
+        let lifetime_ms = 60_000_u64;
         self.emit(
             "m.call.invite",
-            json!({"lifetime":60000,"invitee":self.remote,
+            json!({"lifetime":lifetime_ms,"invitee":self.remote,
             "offer":{"type":"offer","sdp":sdp}}),
         )
         .await?;
+        // Only waiting for the peer's answer is bounded by the lifetime
+        // advertised in the invite. Setup and ICE processing are separate.
+        let expires = tokio::time::Instant::now() + Duration::from_millis(lifetime_ms);
         let ice = candidates(sdp);
         if !ice.is_empty() {
             self.emit("m.call.candidates", json!({"candidates":ice}))
@@ -146,26 +152,23 @@ impl Invite<'_> {
         }
         let mut pending = Vec::new();
         loop {
-            let event = self.next_signal(events).await?;
+            let event = tokio::time::timeout_at(expires, self.next_signal(events))
+                .await
+                .ok()??;
             let content = &event["content"];
             match event["type"].as_str() {
                 Some("m.call.hangup" | "m.call.reject") => {
                     *sent = false;
                     return Some(false);
                 }
-                Some("m.call.candidates")
-                    if pending.len() < 16
-                        && content["candidates"]
-                            .as_array()
-                            .is_some_and(|v| v.len() <= 128) =>
-                {
+                Some("m.call.candidates") if content["candidates"].is_array() => {
                     pending.push(event);
                 }
                 Some("m.call.answer") if content["answer"]["type"] == "answer" => {
                     let party = key(&content["party_id"])?;
                     let answer = content["answer"]["sdp"]
                         .as_str()
-                        .filter(|s| !s.is_empty() && s.len() <= 1_000_000)?;
+                        .filter(|s| !s.is_empty())?;
                     if self.direct().await != Some(true) {
                         return None;
                     }

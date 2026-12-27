@@ -11,7 +11,7 @@ const STATE: &str = "blocked_recovery";
 
 pub(in crate::app::work) fn schema() -> &'static Value {
     static SCHEMA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
-        let base = super::super::plan_schema();
+        let base = super::super::legacy_plan_schema();
         json!({"$defs":base["$defs"],"type":"object","title":"BlockedPlanRecovery",
             "properties":{"outcome":{"type":"string","enum":["FAIL","REPLAN"]},
             "rationale":{"type":"string"},"steps":base["properties"]["steps"]},
@@ -118,9 +118,6 @@ pub(super) async fn reconcile(
             output["rationale"]
                 .as_str()
                 .unwrap_or("")
-                .chars()
-                .take(2000)
-                .collect::<String>()
         );
     }
     sqlx::query("UPDATE public.work_attempts SET status=$2,cost=$3,finished_at=clock_timestamp(),retryable=false

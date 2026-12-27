@@ -30,13 +30,14 @@ fn real(value: &Value) -> Result<f64, Error> {
     }
 }
 
+pub(super) fn position(key: &Value, len: usize) -> Option<usize> {
+    let i = i64::try_from(integer(key)?).ok()?;
+    let i = if i < 0 { len as i64 + i } else { i };
+    usize::try_from(i).ok()
+}
+
 pub(super) fn index<'a>(value: &'a Value, key: &Value) -> Result<Cow<'a, Value>, Error> {
     use Cow::{Borrowed, Owned};
-    let position = |len: usize| -> Option<usize> {
-        let i = i64::try_from(integer(key)?).ok()?;
-        let i = if i < 0 { len as i64 + i } else { i };
-        usize::try_from(i).ok()
-    };
     Ok(match value {
         Value::Object(_) if key.is_object() || key.is_array() => return Err(FAILED),
         Value::Object(obj) => Borrowed(
@@ -45,12 +46,12 @@ pub(super) fn index<'a>(value: &'a Value, key: &Value) -> Result<Cow<'a, Value>,
                 .unwrap_or(&Value::Null),
         ),
         Value::Array(arr) => Borrowed(
-            position(arr.len())
+            position(key, arr.len())
                 .and_then(|i| arr.get(i))
                 .unwrap_or(&Value::Null),
         ),
         Value::String(s) => Owned(
-            position(s.chars().count())
+            position(key, s.chars().count())
                 .and_then(|i| s.chars().nth(i))
                 .map(|c| Value::String(c.into()))
                 .unwrap_or_default(),
@@ -70,9 +71,6 @@ pub(super) fn arithmetic(a: &Value, op: &str, b: &Value) -> Result<Value, Error>
             "%" if b != BigInt::from(0) => ((a % &b) + &b) % b,
             _ => return Err(FAILED),
         };
-        if n.bits() > 32_768 {
-            return Err(FAILED);
-        }
         return n
             .to_string()
             .parse::<Number>()

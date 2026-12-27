@@ -47,9 +47,13 @@ impl Plan {
     pub(crate) async fn proof(&self, tx: &mut Tx<'_>) -> Result<Value> {
         let cache = self.analysis()?;
         let body = cache.read(tx).await?.ok_or(DENIED)?;
-        Ok(
-            json!({"key":cache.key(),"digest":hex::encode(Sha256::digest(body.as_bytes())),"binding":hex::encode(Sha256::digest(json!(self.model).to_string()))}),
-        )
+        let mut proof = json!({"key":cache.key(),"digest":hex::encode(Sha256::digest(body.as_bytes())),
+            "binding":hex::encode(Sha256::digest(json!(self.model).to_string()))});
+        if self.op == Read::Transcribe && self.long.is_some() {
+            let text = super::summary::transcript_body(&self.source.name, &self.rendered)?;
+            proof["delivery"] = json!([text.len(), hex::encode(Sha256::digest(text))]);
+        }
+        Ok(proof)
     }
 }
 
@@ -79,17 +83,16 @@ impl Read {
             .and_then(Value::as_str)
             .ok_or(DENIED)?;
         let mut sources = json!({});
-        for (uri, limit) in [
-            (Some(uri), 32_000_000),
-            (
-                args.get("subtitles_uri")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty()),
-                1_000_000,
-            ),
-        ] {
-            let Some(uri) = uri else { continue };
-            let source = Source::lock(tx, agent, uri, limit).await?;
+        for uri in [
+            Some(uri),
+            args.get("subtitles_uri")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let source = Source::lock(tx, agent, uri).await?;
             // The manifest is locked above. Storage enforces the current
             // size limit and verifies the bytes against that exact digest.
             source.bytes(tx).await?;
@@ -116,9 +119,24 @@ impl Read {
                     .as_str()
                     .and_then(|v| v.split_whitespace().last())
                     .ok_or(DENIED)?;
-                let row: Value = serde_json::from_str(&cached).map_err(|_| DENIED)?;
-                let text = row[0]["transcript"].as_str().ok_or(DENIED)?.trim();
+                let row: Vec<Value> = serde_json::from_str(&cached).map_err(|_| DENIED)?;
                 let root = storage::configured_file_root().ok_or(DENIED)?;
+                if row.len() > 1 {
+                    let (size, digest, media) = managed::verified_owned(
+                        tx,
+                        &root,
+                        agent,
+                        managed::file_id(uri).ok_or(DENIED)?,
+                    )
+                    .await
+                    .map_err(|_| DENIED)?;
+                    return if media == "text/plain" && proof["delivery"] == json!([size, digest]) {
+                        Ok(())
+                    } else {
+                        Err(DENIED)
+                    };
+                }
+                let text = super::summary::transcript_body("", &row)?;
                 if managed::prove_owned(
                     tx,
                     &root,

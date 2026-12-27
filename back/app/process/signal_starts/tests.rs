@@ -30,24 +30,56 @@ const XML: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/M
 </definitions>"#;
 
 #[test]
-fn selects_only_the_addressed_entry_and_defers_unhandled_payloads() {
-    let mut event = json!({"signal_ref":{"id":"Released","namespace":"urn:trigger"}});
-    assert_eq!(
-        projection::compile(XML, "bySignal", &event)
-            .unwrap()
-            .0
-            .start,
-        "bySignal"
+fn selects_the_addressed_entry_and_preserves_a_payload() {
+    let event = json!({"start_signal":{"signal_ref":{"id":"Released","namespace":"urn:trigger"},
+        "payload":{"type":"string","value":"example"}}});
+    let graph = projection::select(XML, Some("bySignal"), &event)
+        .unwrap()
+        .graph()
+        .unwrap();
+    assert_eq!(graph["nodes"][0]["id"], "bySignal");
+    assert_eq!(graph["nodes"].as_array().unwrap().len(), 2);
+    assert!(projection::select(XML, Some("manual"), &event).is_err());
+    let graph = projection::select(XML, None, &Value::Null)
+        .unwrap()
+        .graph()
+        .unwrap();
+    assert_eq!(graph["nodes"][0]["id"], "manual");
+    let xml = XML.replace(
+        r#"<eventDefinitionRef>local:release_event</eventDefinitionRef>"#,
+        "",
     );
-    assert!(matches!(
-        projection::compile(XML, "manual", &event),
-        Err(Error::Unavailable)
-    ));
-    event["payload"] = json!({"type":"string","value":"example"});
-    assert!(matches!(
-        projection::compile(XML, "bySignal", &event),
-        Err(Error::Unsupported)
-    ));
+    assert!(projection::select(&xml, None, &Value::Null).is_err());
+    for id in ["manual", "bySignal"] {
+        let graph = projection::select(&xml, Some(id), &Value::Null)
+            .unwrap()
+            .graph()
+            .unwrap();
+        assert_eq!(graph["nodes"][0]["id"], id);
+        assert_eq!(graph["nodes"].as_array().unwrap().len(), 2);
+    }
+    let shared = xml.replace(r#"targetRef="other""#, r#"targetRef="done""#);
+    for id in ["manual", "bySignal"] {
+        let graph = projection::select(&shared, Some(id), &Value::Null)
+            .unwrap()
+            .graph()
+            .unwrap();
+        assert_eq!(graph["nodes"][1]["id"], "done");
+        assert_eq!(graph["flows"].as_array().unwrap().len(), 1);
+    }
+    let xml = XML
+        .replace(r#"targetRef="done""#, r#"targetRef="delay""#)
+        .replace(
+            r#"<endEvent id="done"/>"#,
+            r#"<intermediateCatchEvent id="delay"><timerEventDefinition>
+        <timeDuration>PT1S</timeDuration></timerEventDefinition></intermediateCatchEvent>
+        <sequenceFlow id="last" sourceRef="delay" targetRef="done"/><endEvent id="done"/>"#,
+        );
+    let graph = projection::select(&xml, Some("bySignal"), &event)
+        .unwrap()
+        .graph()
+        .unwrap();
+    assert_eq!(graph["nodes"].as_array().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -83,6 +115,12 @@ async fn postgres_process_signal_starts_rechecks_owner_entry_and_delivers_once()
     .bind(&reference)
     .execute(&pool)
     .await?;
+    let payload = json!({"type":"int","value":42});
+    sqlx::query("UPDATE public.process_signal_start_deliveries SET payload=$2 WHERE id=$1")
+        .bind(id)
+        .bind(&payload)
+        .execute(&pool)
+        .await?;
     let (mut a, mut b) = (None, None);
     let (x, y) = tokio::try_join!(batch(&pool, &mut a), batch(&pool, &mut b))?;
     assert_eq!(x + y, 1);
@@ -115,7 +153,7 @@ async fn postgres_process_signal_starts_rechecks_owner_entry_and_delivers_once()
     .await?;
     assert_eq!(
         snapshot["start_signal"],
-        json!({"event_id":id,"signal_ref":reference})
+        json!({"event_id":id,"signal_ref":reference,"payload":payload})
     );
     assert_eq!(snapshot["definition"]["xml"], XML);
     assert_eq!(

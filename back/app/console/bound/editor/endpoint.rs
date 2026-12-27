@@ -6,7 +6,6 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll, ready},
-    time::Duration,
 };
 
 use sqlx::PgConnection;
@@ -14,19 +13,12 @@ use ssh2::{BlockDirections, Channel, Session};
 use tokio::{
     io::{AsyncRead, AsyncWrite, Interest, ReadBuf, unix::AsyncFd},
     net::TcpStream,
-    sync::{Semaphore, SemaphorePermit},
 };
 use uuid::Uuid;
 
 use super::{BoundConsole, EMBEDDED, EXTERNAL, REJECTED, ReadError, UNAVAILABLE, native, sftp};
 use crate::core::http::AppState;
 
-// Long-lived gateway channels have a separate budget. Keep the existing SSH
-// handshake budget available for diagnostics and other Console consumers.
-static SSH_STREAMS: Semaphore = Semaphore::const_new(128);
-// A single editor bootstrap may request dozens of assets simultaneously.
-// Queue its handshakes rather than taking all eight shared Console slots.
-static SSH_HANDSHAKES: Semaphore = Semaphore::const_new(4);
 const BROKER: &str = "code-executor:8766";
 
 pub(crate) struct EditorEndpoint {
@@ -49,7 +41,8 @@ impl BoundConsole {
             let token = tokio::fs::read_to_string("/run/galaris-code/token")
                 .await.map_err(|_| REJECTED)?;
             let token = token.trim();
-            if token.len() < 32 || !token.bytes().all(|c| c.is_ascii_graphic()) {
+            // The embedded broker's provisioner rejects shorter credentials.
+            if token.len() < 32 || !super::valid_control_token(token) {
                 return Err(REJECTED);
             }
             return Ok(EditorEndpoint {
@@ -69,7 +62,7 @@ impl BoundConsole {
             (None, None)
         } else {
             let (port, token) = self.legacy_editor.as_ref().ok_or("code_runtime_not_configured")?;
-            if token.is_empty() || !token.bytes().all(|c| c.is_ascii_graphic()) {
+            if !super::valid_control_token(token) {
                 return Err(REJECTED);
             }
             (Some(*port), Some(token.clone()))
@@ -92,17 +85,11 @@ pub(crate) type EditorStream = Box<dyn EditorIo>;
 impl EditorEndpoint {
     pub(crate) async fn connect(self) -> Result<EditorStream, &'static str> {
         let Some(ssh) = self.ssh else {
-            let socket = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(BROKER))
-                .await.map_err(|_| EMBEDDED)?.map_err(|_| EMBEDDED)?;
+            let socket = TcpStream::connect(BROKER).await.map_err(|_| EMBEDDED)?;
             return Ok(Box::new(socket));
         };
-        let permit = SSH_STREAMS.try_acquire().map_err(|_| "code_editor_busy")?;
-        let _handshake = tokio::time::timeout(
-            Duration::from_secs(5), SSH_HANDSHAKES.acquire(),
-        ).await.map_err(|_| "code_editor_busy")?.map_err(|_| EXTERNAL)?;
-        let (session, channel) = sftp::with_session_for(
+        let (session, channel) = sftp::with_session(
             ssh,
-            Duration::from_secs(15),
             move |session, deadline| {
                 let channel = if let Some(key) = self.key {
                     let files = session.sftp().map_err(|e| sftp::transport_error(&e))?;
@@ -125,7 +112,7 @@ impl EditorEndpoint {
                 Ok((session.clone(), channel))
             },
         ).await.map_err(|_| EXTERNAL)?;
-        let stream = SshStream::new(session, channel, permit).map_err(|_| EXTERNAL)?;
+        let stream = SshStream::new(session, channel).map_err(|_| EXTERNAL)?;
         Ok(Box::new(stream))
     }
 }
@@ -139,11 +126,10 @@ struct SshStream {
     write_wait: Wait,
     pending: Vec<u8>,
     sent: usize,
-    _permit: SemaphorePermit<'static>,
 }
 
 impl SshStream {
-    fn new(session: Session, channel: Channel, permit: SemaphorePermit<'static>) -> io::Result<Self> {
+    fn new(session: Session, channel: Channel) -> io::Result<Self> {
         session.set_blocking(false);
         Ok(Self {
             // SAFETY: with_session owns the connected TCP stream through Session.
@@ -155,7 +141,6 @@ impl SshStream {
             write_wait: None,
             pending: Vec::new(),
             sent: 0,
-            _permit: permit,
         })
     }
 
@@ -254,6 +239,7 @@ impl AsyncWrite for SshStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
@@ -264,6 +250,7 @@ mod tests {
             key: None,
             port: Some(8766),
             ssh: Some(sftp::ConsoleCredentials {
+                connect_timeout: None,
                 host: String::new(),
                 port: 22,
                 username: "fixture".into(),
@@ -282,6 +269,7 @@ mod tests {
         let fixture = std::path::PathBuf::from(std::env::var("GALARIS_TEST_SFTP_FIXTURE").unwrap());
         let read = |file: &str| std::fs::read_to_string(fixture.join(file)).unwrap();
         let credentials = sftp::ConsoleCredentials {
+            connect_timeout: None,
             host: "127.0.0.1".into(),
             port: read("port").trim().parse().unwrap(),
             username: "fixture-code".into(),
@@ -297,8 +285,7 @@ mod tests {
                 Ok((session.clone(), channel))
             },
         ).await.unwrap();
-        let permit = SSH_STREAMS.try_acquire().unwrap();
-        let stream = SshStream::new(session, channel, permit).unwrap();
+        let stream = SshStream::new(session, channel).unwrap();
         let (mut reader, mut writer) = tokio::io::split(stream);
         let sent = (0..3_000_123).map(|i| (i % 251) as u8).collect::<Vec<_>>();
         let mut received = vec![];

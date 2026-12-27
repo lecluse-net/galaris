@@ -14,9 +14,7 @@ const CLASSIFY: &str = "classify_pdf";
 const SUMMARIZE: &str = "summarize_pdf";
 const THUMBNAIL: &str = "thumbnail_pdf";
 pub(crate) const ACTIONS: [&str; 3] = [CLASSIFY, SUMMARIZE, THUMBNAIL];
-const LIMIT: i64 = 64_000_000;
 const MAX_EXCERPTS: usize = 3;
-const EXCERPT_CHARS: usize = 400;
 type Tx<'a> = Transaction<'a, Postgres>;
 
 pub(crate) fn is_action(action: &str) -> bool {
@@ -60,7 +58,7 @@ async fn availability(
         storage::derivative_status(tx, file, action.map(namespace).as_deref()).await?;
     Ok(if digest != hash || !is_pdf(&media) {
         Availability::Skip("source_changed")
-    } else if !(1..=LIMIT).contains(&size) {
+    } else if size < 1 {
         Availability::Skip("unsupported_size")
     } else if cached {
         Availability::Cached
@@ -99,7 +97,6 @@ pub(crate) async fn prepare(pool: &PgPool, file: Uuid, user: i32, hash: &str, ac
     let pages = match pdf::extract_text(bytes, &CancellationToken::new()).await {
         Ok(pages) => pages,
         Err(pdf::Error::InvalidPdf) => return Ok(Prepared::Skip("invalid_pdf")),
-        Err(pdf::Error::OutputTooLarge) => return Ok(Prepared::Skip("unsupported_size")),
         Err(_) => return Err(ApiError::internal()),
     };
     let classify = action == CLASSIFY;
@@ -107,26 +104,22 @@ pub(crate) async fn prepare(pool: &PgPool, file: Uuid, user: i32, hash: &str, ac
 }
 
 // Suggest descriptive tags and extract representative sentences in original
-// page order. Bound vocabulary and sentence count even for pathological input.
+// page order. Rank the entire document before selecting the summary.
 fn analyze(pages: Vec<String>, classify: bool) -> Prepared {
     let mut terms = BTreeMap::<String, usize>::new();
     let mut sentences = Vec::new();
     let mut seen = BTreeSet::new();
     for (page, text) in pages.iter().enumerate() {
         for sentence in text.split_inclusive(['.', '!', '?', '。', '！', '？']) {
-            // A scanned page can produce a single uninterrupted token. Bound
-            // stored candidates before splitting them, including on such PDFs.
-            let prefix: String = sentence.trim().chars().take(EXCERPT_CHARS).collect();
-            let text = prefix.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = sentence.split_whitespace().collect::<Vec<_>>().join(" ");
             if text.is_empty() || !seen.insert(text.clone()) {
                 continue;
             }
             for word in text.split(|c: char| !c.is_alphabetic()) {
-                if !(4..=48).contains(&word.len()) {
+                if word.is_empty() {
                     continue;
                 }
                 let key = word.to_lowercase();
-                if terms.len() >= 16_384 && !terms.contains_key(&key) { continue; }
                 if matches!(key.as_str(), "with"|"that"|"this"|"from"|"have"|"into"|"will"|"their"
                     |"pour"|"dans"|"avec"|"cette"|"sont"|"comme"|"plus"|"nous"|"vous"|"être"|"entre"|"aussi") {
                     continue;
@@ -134,9 +127,7 @@ fn analyze(pages: Vec<String>, classify: bool) -> Prepared {
                 *terms.entry(key).or_default() += 1;
             }
             sentences.push((page + 1, text));
-            if sentences.len() >= 4096 { break; }
         }
-        if sentences.len() >= 4096 { break; }
     }
     if sentences.is_empty() { return Prepared::Skip("no_text"); }
     let mut ranked = terms.into_iter().collect::<Vec<_>>();
@@ -171,6 +162,27 @@ fn event_launch_pdf_excerpts_preserve_page_numbers_and_skip_empty_scans() {
         {"page":3,"text":"Irrigation conserves water."}
     ]));
     assert!(matches!(analyze(vec!["   ".into()], false), Prepared::Skip("no_text")));
+}
+
+#[test]
+fn pdf_analysis_ranks_the_whole_document() {
+    let repeated = "a".repeat(80);
+    let mut pages = (0..4100)
+        .map(|i| format!("Section {i}."))
+        .collect::<Vec<_>>();
+    pages.push(format!(
+        "{} {repeated}. {repeated} end. {repeated} final.",
+        " ".repeat(500)
+    ));
+    let Prepared::Write(tags) = analyze(pages, true) else {
+        panic!("missing keywords")
+    };
+    assert!(
+        tags["keywords"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(repeated))
+    );
 }
 
 pub(crate) enum Publication {
@@ -232,7 +244,7 @@ pub(super) async fn thumbnail(pool: &PgPool, file: Uuid, hash: &str) -> Result<O
     let encoded: Option<String> = sqlx::query_scalar(
         "SELECT payload->>'base64' FROM file_derivatives
          WHERE file_id=$1 AND fingerprint=$2 AND namespace=$3 AND payload->>'media_type'='image/webp'
-           AND octet_length(payload->>'base64') BETWEEN 16 AND 7000000"
+           AND octet_length(payload->>'base64') >= 16"
     ).bind(file).bind(hash).bind(namespace(THUMBNAIL)).fetch_optional(pool).await?;
     Ok(encoded.and_then(|data| STANDARD.decode(data).ok()).filter(|data|
         data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP")))

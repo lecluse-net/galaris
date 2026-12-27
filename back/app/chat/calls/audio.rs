@@ -17,8 +17,8 @@ pub(super) mod pipeline;
 mod tests;
 
 const FRAME: usize = SAMPLE_RATE as usize / 50;
-const MAX_PENDING: usize = 4_000 * FRAME;
-const MAX_ITEMS: usize = 32;
+// Bounded channels slow the producer without failing an active call.
+const CHANNEL_CAPACITY: usize = 32;
 
 struct Item {
     id: String,
@@ -62,18 +62,11 @@ impl Playback {
         if !pcm.len().is_multiple_of(2) {
             return Err(Error::Protocol);
         }
-        if self.0.iter().map(|item| item.samples.len()).sum::<usize>() + pcm.len() / 2 > MAX_PENDING
-        {
-            return Err(Error::Unavailable);
-        }
         if self
             .0
             .back()
             .is_none_or(|item| item.complete || item.id != id)
         {
-            if self.0.len() >= MAX_ITEMS {
-                return Err(Error::Unavailable);
-            }
             self.finish();
             self.0.push_back(Item {
                 id,
@@ -96,7 +89,7 @@ impl Playback {
         }
     }
 
-    fn interrupt(
+    async fn interrupt(
         &mut self,
         dropped: usize,
         truncate: &mpsc::Sender<(String, u32)>,
@@ -109,7 +102,8 @@ impl Playback {
             }
             let heard = item.heard_ms(dropped);
             truncate
-                .try_send((item.id, heard))
+                .send((item.id, heard))
+                .await
                 .map_err(|_| Error::Unavailable)?;
         }
         Ok(())
@@ -169,7 +163,6 @@ async fn converse(
                 Some(Transcript::Interrupted) => pending = None,
                 Some(Transcript::Greeting(text)) => ctx.greet(&text).await.map_err(|_|Error::Configuration)?,
                 Some(Transcript::Input(item, text)) => {
-                    if seen.len() >= 4096 { return Err(Error::Protocol); }
                     if text.trim().is_empty() || !seen.insert(item) { continue; }
                     let input = pipeline::submit(&ctx, uuid::Uuid::new_v4(), text).await?;
                     pending = Some(Box::pin(pipeline::response(&ctx, input)));
@@ -214,22 +207,21 @@ async fn play(
                 Event::Audio{item,pcm,..}=>queue.append(item,&pcm)?,
                 Event::SpeechStarted | Event::Finished{outcome:Outcome::Interrupted,..}=>{
                     greeting = false;
-                    messages.try_send(Transcript::Interrupted).map_err(|_|Error::Unavailable)?;
+                    messages.send(Transcript::Interrupted).await.map_err(|_|Error::Unavailable)?;
                     transcript.clear();
-                    queue.interrupt(audio.clear(),&truncate)?;
+                    queue.interrupt(audio.clear(),&truncate).await?;
                 }
                 Event::InputTranscript{item,text}=>{
-                    messages.try_send(Transcript::Input(item,text)).map_err(|_|Error::Unavailable)?;
+                    messages.send(Transcript::Input(item,text)).await.map_err(|_|Error::Unavailable)?;
                 }
                 Event::Text{channel:TextChannel::AudioTranscript,text,..} if greeting=>{
-                    if transcript.len() + text.len() > 65536 { return Err(Error::Protocol); }
                     transcript.push_str(&text);
                 }
                 Event::Finished{outcome:Outcome::Completed,..}=>{
                     greeting = false;
                     queue.finish();
                     if !transcript.is_empty() {
-                        messages.try_send(Transcript::Greeting(std::mem::take(&mut transcript)))
+                        messages.send(Transcript::Greeting(std::mem::take(&mut transcript))).await
                             .map_err(|_|Error::Unavailable)?;
                     }
                 }
@@ -247,9 +239,9 @@ pub(super) async fn run(
     ctx: Option<Pipeline>,
 ) -> Result<(), Error> {
     let (speech, replies) = mpsc::channel(1);
-    let (messages, rx) = mpsc::channel(MAX_ITEMS);
+    let (messages, rx) = mpsc::channel(CHANNEL_CAPACITY);
     let (reader, writer) = session.duplex();
-    let (truncate, commands) = mpsc::channel(MAX_ITEMS);
+    let (truncate, commands) = mpsc::channel(CHANNEL_CAPACITY);
     let input = std::mem::replace(&mut audio.incoming, mpsc::channel(1).1);
     // Dropping either future stops the other half. No detached task can keep
     // sending microphone frames after the call or its authorization ends.

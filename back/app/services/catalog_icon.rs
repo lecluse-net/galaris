@@ -10,11 +10,8 @@ use png::{DecodeOptions, Decoder, Limits};
 use serde_json::Value;
 use xml::reader::{ParserConfig, XmlEvent};
 
-use super::{Fields, INVALID, Result, check, length};
+use super::{Fields, INVALID, Result, check};
 
-const MAX_BYTES: usize = 131_072;
-const MAX_SIDE: u32 = 1024;
-const MAX_FRAMES: usize = 100;
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const SVG_TAGS: &[&str] = &[
     "svg",
@@ -83,7 +80,7 @@ pub(super) fn validate(value: &Value) -> Result<()> {
     fields.only(&["media_type", "encoding", "data"])?;
     let media_type = fields.text("media_type")?;
     let data = fields.text("data")?;
-    length(data, 1, MAX_BYTES * 2)?;
+    check(!data.is_empty())?;
     let decoded;
     let image = match fields.text("encoding")? {
         "text" if media_type == "image/svg+xml" => data.as_bytes(),
@@ -93,7 +90,6 @@ pub(super) fn validate(value: &Value) -> Result<()> {
         }
         _ => return Err(INVALID),
     };
-    check(image.len() <= MAX_BYTES)?;
     match media_type {
         "image/svg+xml" => svg(image),
         "image/png" => png(image),
@@ -112,8 +108,7 @@ fn svg(image: &[u8]) -> Result<()> {
     )?;
     let mut have_root = false;
     let reader = ParserConfig::new()
-        .allow_multiple_root_elements(false)
-        .max_attributes(40);
+        .allow_multiple_root_elements(false);
     for event in reader.create_reader(image) {
         match event.map_err(|_| INVALID)? {
             XmlEvent::StartElement {
@@ -157,32 +152,23 @@ fn png(image: &[u8]) -> Result<()> {
     options.set_skip_ancillary_crc_failures(false);
     let mut decoder = Decoder::new_with_options(Cursor::new(image), options);
     decoder.set_limits(Limits {
-        bytes: 16 * 1024 * 1024,
+        bytes: crate::core::allocation_capacity(),
     });
-    let header = decoder.read_header_info().map_err(|_| INVALID)?;
-    check(header.width <= MAX_SIDE && header.height <= MAX_SIDE)?;
+    // Validate the PNG stream without allocating a pixel buffer for the canvas.
     let mut reader = decoder.read_info().map_err(|_| INVALID)?;
-    if let Some(animation) = reader.info().animation_control {
-        let poster = u32::from(reader.info().frame_control.is_none());
-        check(animation.num_frames <= MAX_FRAMES as u32 - poster)?;
-    }
     reader.finish().map_err(|_| INVALID)
 }
 
 fn gif(image: &[u8]) -> Result<()> {
     let mut options = gif::DecodeOptions::new();
     options.skip_frame_decoding(true);
+    let capacity =
+        std::num::NonZeroU64::new(crate::core::allocation_capacity() as u64).ok_or(INVALID)?;
+    options.set_memory_limit(gif::MemoryLimit::Bytes(capacity));
     let mut reader = options.read_info(image).map_err(|_| INVALID)?;
-    check(u32::from(reader.width()) <= MAX_SIDE && u32::from(reader.height()) <= MAX_SIDE)?;
-    let mut frames = 0;
-    while let Some(frame) = reader.read_next_frame().map_err(|_| INVALID)? {
-        frames += 1;
-        // Frame offsets can extend the reported logical canvas in GIF readers.
-        check(
-            frames <= MAX_FRAMES
-                && u32::from(frame.left) + u32::from(frame.width) <= MAX_SIDE
-                && u32::from(frame.top) + u32::from(frame.height) <= MAX_SIDE,
-        )?;
+    let mut found = false;
+    while reader.read_next_frame().map_err(|_| INVALID)?.is_some() {
+        found = true;
     }
-    check(frames > 0)
+    check(found)
 }

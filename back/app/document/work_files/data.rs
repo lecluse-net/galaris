@@ -162,11 +162,8 @@ async fn prepare_creation(
         ("data://", None | Some("data")) | ("document://", Some("data" | "dataset")) => {
             Format::Data
         }
-        ("document://", None | Some("text"))
-            if input.encoding.as_deref().is_none_or(|v| v == "utf-8") =>
-        {
-            Format::Text
-        }
+        ("document://", None | Some("text")) => Format::Text,
+        ("document://", Some("mindmap")) => Format::Mindmap,
         _ => return Err(INVALID),
     };
     let source = match input.encoding.as_deref() {
@@ -179,7 +176,7 @@ async fn prepare_creation(
         return Err(INVALID);
     }
     let title = data_lifecycle::validated_title(if input.name.is_empty() {
-        if matches!(format, Format::Text) {
+        if !matches!(format, Format::Data) {
             "Document"
         } else {
             "Dataset"
@@ -188,13 +185,15 @@ async fn prepare_creation(
         &input.name
     })
     .map_err(invalid)?;
-    if title.contains('\0') {
+    if title.contains('\0') || !crate::core::editorial::safe_text(title) {
         return Err(INVALID);
     }
+    if matches!(format, Format::Mindmap) {
+        let (source, search) =
+            super::super::mindmap_summary::selections::prepare(tx, source, None).await?;
+        return Ok((title.to_owned(), source, search, format));
+    }
     if matches!(format, Format::Text) {
-        if !crate::core::editorial::safe_text(title) {
-            return Err(INVALID);
-        }
         let (source, search) = text_edit::prepare_creation(tx, source)
             .await
             .map_err(invalid)?;
@@ -245,10 +244,11 @@ pub(in crate::app::document) async fn create_as(
     args: Value,
 ) -> Result<(Value, String), InferenceError> {
     let (title, source, normalized, format) = prepare_creation(tx, args).await?;
-    let (kind, scheme) = if matches!(format, Format::Text) {
-        ("text", "document")
+    let kind = format.initial().0;
+    let scheme = if matches!(format, Format::Data) {
+        "data"
     } else {
-        ("data", "data")
+        "document"
     };
     let lock = i64::from_be_bytes(
         Sha256::digest(&key)[..8]
@@ -273,7 +273,11 @@ pub(in crate::app::document) async fn create_as(
             let minimum = data_lifecycle::summary_min_chars(tx).await.map_err(invalid)?;
             let initial = InitialSource {
                 content: &source,
-                search: if matches!(format, Format::Text) { &normalized } else { &source },
+                search: if matches!(format, Format::Data) {
+                    &source
+                } else {
+                    &normalized
+                },
                 pending: normalized.chars().count() > minimum,
                 key: Some(&key),
                 fingerprint: Some(&fingerprint),
@@ -321,7 +325,7 @@ async fn verify_creation(
         _ => return Err(INVALID),
     };
     let id = uuid(path)?;
-    sqlx::query_scalar::<_,Uuid>("SELECT id FROM public.documents WHERE id=$1 AND owner_agent_id=$2 AND creation_key=$3 AND deleted_at IS NULL AND document_format=$4 FOR SHARE")
+    sqlx::query_scalar::<_,Uuid>("SELECT id FROM public.documents WHERE id=$1 AND owner_agent_id=$2 AND creation_key=$3 AND deleted_at IS NULL AND (document_format=$4 OR ($4='text' AND document_format='mindmap')) FOR SHARE")
  .bind(id).bind(agent).bind(creation_key).bind(kind).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
     Ok(())
 }
@@ -366,7 +370,7 @@ pub(super) async fn resources(
     static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!(
         "SELECT candidate.id,candidate.title,candidate.revision,candidate.lock_version,
                 candidate.size_bytes,candidate.content_hash,
-                CASE WHEN $5 AND octet_length(candidate.content)<=8000000 THEN candidate.content END AS content
+                CASE WHEN $5 THEN candidate.content END AS content
          FROM (
             SELECT d.*,s.global_access,s.group_access,false AS orphan_process
             FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
@@ -374,7 +378,7 @@ pub(super) async fn resources(
             WHERE d.id=ANY($1) AND d.document_format='data' AND d.deleted_at IS NULL
               AND d.provider_code='native' AND d.storage_kind='text'
               AND (NOT $6::boolean OR (d.owner_agent_id=$3 AND d.owner_user_id IS NULL
-                   AND starts_with(d.creation_key,$4) AND octet_length(d.content)<=2000000))
+                   AND starts_with(d.creation_key,$4)))
             ORDER BY d.id FOR SHARE OF d,s
          ) candidate CROSS JOIN LATERAL ({}) acl
          WHERE acl.allowed OR (candidate.owner_agent_id=$3 AND $4::text IS NOT NULL
@@ -438,7 +442,7 @@ pub(super) async fn read(
         "application/json",
         "data",
         input.offset,
-        input.max_chars.unwrap_or(20000).clamp(1, 2_000_000),
+        input.max_chars.unwrap_or(content.len()).max(1),
     )?;
     let start = result["start"].as_u64().ok_or(INVALID)? as usize;
     let end = result["end"].as_u64().ok_or(INVALID)? as usize;
