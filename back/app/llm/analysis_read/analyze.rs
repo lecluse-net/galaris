@@ -8,16 +8,15 @@ use sqlx::{FromRow, Row};
 const KIND: &str = "document_analysis";
 const PURPOSE: &str = "document.analysis";
 const BATCH: usize = 79000;
-const MAX_EVIDENCE: usize = 500000;
 pub(super) mod evidence;
 mod preparation;
 
 pub(crate) fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["uri","question"],"properties":{
-        "uri":{"type":"string","pattern":"^(document|chat|file)://","maxLength":8192},
-        "question":{"type":"string","minLength":1,"maxLength":16000},
+        "uri":{"type":"string","pattern":"^(document|chat|file)://"},
+        "question":{"type":"string","minLength":1},
         "model_slot":{"enum":["document","text"],"default":"document"},
-        "max_calls":{"type":"integer","minimum":1,"maximum":512,"default":256},
+        "max_calls":{"type":"integer","minimum":1,"default":256},
         "revision":{"type":["integer","null"],"minimum":1},
         "idempotency_key":{"type":"string","maxLength":255}
     }})
@@ -185,7 +184,7 @@ impl Run {
         }
         let count: usize =
             serde_json::from_value(self.checkpoint["batch_count"].clone()).map_err(|_| DENIED)?;
-        if !(1..512).contains(&count)
+        if count == 0
             || count >= self.input["max_calls"].as_u64().unwrap_or(256) as usize
             || (!live["batch_count"].is_null() && live["batch_count"] != count)
         {
@@ -230,9 +229,6 @@ impl Run {
                 "Question: {question}\nConsolidation:\n{}",
                 observations.join("\n\n")
             );
-            if prompt.chars().count() > MAX_EVIDENCE {
-                return Err(INVALID);
-            }
             prompt
         };
         Ok(InferenceRequest{run_id:self.batch()?,llm_id:serde_json::from_value(live["model_key"].clone()).map_err(|_|DENIED)?,
@@ -450,9 +446,6 @@ impl Run {
                 let mut output = json!({"complete":true,"coverage":coverage,"answer":result.result,
                     "model_key":request.llm_id,"semantic_accuracy_verified":false,"warnings":warnings,
                     "source_uri":self.input["uri"],"source_sha256":self.authority["source_sha256"]});
-                if output.to_string().len() > 990_000 {
-                    return Err(INVALID);
-                }
                 if saved["run_file"].is_string() {
                     output.as_object_mut().ok_or(DENIED)?.remove("answer");
                     output["answer_digest"] = evidence::receipt("", id, &result)?;
@@ -463,7 +456,6 @@ impl Run {
                 let length = self.checkpoint["evidence_chars"]
                     .as_u64()
                     .and_then(|n| n.checked_add(result.result.chars().count() as u64))
-                    .filter(|&n| n <= MAX_EVIDENCE as u64)
                     .ok_or(INVALID)?;
                 self.checkpoint["evidence_digest"] = evidence::receipt(previous, id, &result)?;
                 self.checkpoint["evidence_chars"] = json!(length);
@@ -471,16 +463,6 @@ impl Run {
                 let observations = self.checkpoint["observations"]
                     .as_array_mut()
                     .ok_or(DENIED)?;
-                if observations
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|s| s.chars().count())
-                    .sum::<usize>()
-                    + result.result.chars().count()
-                    > MAX_EVIDENCE
-                {
-                    return Err(INVALID);
-                }
                 observations.push(json!(result.result));
             }
             self.checkpoint["completed_batches"] = json!(n + 1);

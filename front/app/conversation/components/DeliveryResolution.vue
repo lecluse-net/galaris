@@ -15,13 +15,13 @@
       <q-card-section class="galaris-dialog-body">
         <p>{{ t('conversation.delivery.explanation') }}</p>
         <q-select v-model="decision" :options="options" emit-value map-options :label="t('conversation.delivery.decision')" />
-        <q-input v-model="evidence" type="textarea" maxlength="2000" :label="t('conversation.delivery.evidence')" />
+        <q-input v-model="evidence" type="textarea" :label="t('conversation.delivery.evidence')" />
         <div v-if="error" role="alert" class="text-negative q-mt-sm">{{ error }}</div>
       </q-card-section>
       <q-card-actions class="galaris-dialog-actions" align="right">
         <!-- eslint-disable-next-line galaris/ui-conventions -- Restore the borderless cancellation in the text round. -->
         <q-btn v-close-popup flat :label="t('common.cancel')" />
-        <q-btn color="primary" :label="t('common.save')" :loading="saving" :disable="evidence.trim().length < 10" @click="save" />
+        <q-btn color="primary" :label="t('common.save')" :loading="saving" :disable="!evidence.trim()" @click="save" />
       </q-card-actions>
     </q-card>
   </q-dialog>

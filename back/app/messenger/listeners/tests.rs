@@ -6,7 +6,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::timeout};
 use uuid::Uuid;
 
 const TOKEN: &str = "123456:synthetic_listener";

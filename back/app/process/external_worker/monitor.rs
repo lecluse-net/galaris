@@ -149,21 +149,16 @@ async fn tick(state: &AppState, stale: u64) -> Result<Option<Duration>, ApiError
 
 async fn cycle(state: &AppState) -> Result<Option<Duration>, ApiError> {
     const STALE: &str = "PROCESS_REFRESH_STALENESS_SECONDS";
-    const TIMEOUT: &str = "PROCESS_REFRESH_TIMEOUT_SECONDS";
-    let values = params::stored_values(&state.pool, &[STALE, TIMEOUT]).await?;
+    let values = params::stored_values(&state.pool, &[STALE]).await?;
     let setting = |name: &str| {
         params::normalized_runtime_value(name, values.get(name).and_then(Option::as_deref))
     };
     let stale = setting(STALE)
         .and_then(|value| value.parse().ok())
         .ok_or_else(ApiError::internal)?;
-    let budget = setting(TIMEOUT)
-        .and_then(|value| value.parse::<f64>().ok())
-        .and_then(|seconds| Duration::try_from_secs_f64(seconds + 60.).ok())
-        .ok_or_else(ApiError::internal)?;
-    tokio::time::timeout(budget, tick(state, stale))
-        .await
-        .map_err(|_| ApiError::internal())?
+    // Each external refresh owns its configured timeout. It must not also
+    // cap the entire queue, in particular the settlement of completed waits.
+    tick(state, stale).await
 }
 
 pub(super) async fn serve(state: &AppState) {

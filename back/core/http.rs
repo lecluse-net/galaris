@@ -19,6 +19,28 @@ pub(crate) mod openapi;
 #[cfg(target_os = "linux")]
 pub(crate) mod file_response;
 
+/// Collect a body only when the consumer needs the complete value. Grow from
+/// received chunks, without allocating from an untrusted Content-Length.
+pub(crate) async fn read_body(body: axum::body::Body) -> Result<Vec<u8>, ApiError> {
+    use futures_util::StreamExt;
+
+    let mut stream = body.into_data_stream();
+    let mut data = Vec::new();
+    let mut memory = super::buffers::Reservation::default();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| {
+            ApiError::new(StatusCode::BAD_REQUEST, "Could not read the request body")
+        })?;
+        if !memory.grow(chunk.len()) {
+            return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Insufficient buffer memory"));
+        }
+        data.try_reserve(chunk.len())
+            .map_err(|_| ApiError::internal())?;
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,

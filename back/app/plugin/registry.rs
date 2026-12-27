@@ -545,7 +545,7 @@ pub(super) async fn detail(
     let events = sqlx::query_as(
         "SELECT version, operation, occurred_at, forced FROM public.plugin_events
          JOIN public.plugin_releases ON release_id=plugin_releases.id
-         WHERE code=$1 ORDER BY plugin_events.id DESC LIMIT 50",
+         WHERE code=$1 ORDER BY plugin_events.id DESC",
     )
     .bind(&code)
     .fetch_all(&mut *db)

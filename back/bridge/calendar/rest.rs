@@ -23,8 +23,6 @@ const GOOGLE: &str = "https://www.googleapis.com/calendar/v3/";
 const GRAPH: &str = "https://graph.microsoft.com/v1.0/me/";
 const LOCAL_PROPERTY: &str = "String {9b889a18-a508-4b2c-983a-0fe0de5a6f45} Name GalarisLocalKey";
 const GRAPH_FIELDS: &str = "id,iCalUId,subject,body,location,start,end,isAllDay,isCancelled,showAs,isReminderOn,reminderMinutesBeforeStart,type,recurrence,originalStart,cancelledOccurrences,singleValueExtendedProperties";
-const MAX_BYTES: usize = 64 * 1024 * 1024;
-const MAX_RESOURCES: usize = 100_000;
 
 pub(crate) struct Provider<'a> {
     google: bool,
@@ -135,20 +133,13 @@ impl<'a> Provider<'a> {
         let mut url = first.clone();
         let mut visited = BTreeSet::new();
         let mut items = Vec::new();
-        let mut size = 0usize;
-        for _ in 0..1000 {
+        loop {
             if !visited.insert(url.clone()) {
                 return Err(Error::InvalidResponse);
             }
             let response = self.request(Method::GET, &url, None, None).await?;
             if response.status != StatusCode::OK {
                 return Err(Error::InvalidResponse);
-            }
-            size = size
-                .checked_add(response.content.len())
-                .ok_or(Error::Bounds)?;
-            if size > MAX_BYTES {
-                return Err(Error::Bounds);
             }
             let mut data = parse(&response)?;
             let rows = data[if self.google { "items" } else { "value" }]
@@ -158,9 +149,6 @@ impl<'a> Provider<'a> {
                 return Err(Error::InvalidResponse);
             }
             items.append(rows);
-            if items.len() > MAX_RESOURCES {
-                return Err(Error::Bounds);
-            }
             let key = if self.google {
                 "nextPageToken"
             } else {
@@ -186,7 +174,6 @@ impl<'a> Provider<'a> {
                 candidate
             };
         }
-        Err(Error::Bounds)
     }
 
     pub(super) async fn discover(&self, url: &Url) -> Result<Vec<Collection>, Error> {
@@ -292,7 +279,6 @@ impl<'a> Provider<'a> {
                 originals.push(value);
             }
         }
-        let mut size = 0usize;
         let mut changes = Vec::new();
         let total = originals.len();
         for mut value in originals {
@@ -310,10 +296,6 @@ impl<'a> Provider<'a> {
             };
             let content =
                 codec::decode(&value, self.google, &related).map_err(|_| Error::InvalidResponse)?;
-            size = size.checked_add(content.len()).ok_or(Error::Bounds)?;
-            if size > MAX_BYTES {
-                return Err(Error::Bounds);
-            }
             changes.push(Change {
                 href,
                 etag: Some(self.etag(&value)?.into()),
@@ -335,7 +317,7 @@ impl<'a> Provider<'a> {
     fn etag<'v>(&self, data: &'v Value) -> Result<&'v str, Error> {
         data[if self.google { "etag" } else { "@odata.etag" }]
             .as_str()
-            .filter(|value| !value.is_empty() && value.len() <= 500)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 500)
             .ok_or(Error::InvalidResponse)
     }
 
@@ -452,6 +434,22 @@ impl<'a> Provider<'a> {
             }
             let after =
                 codec::projection(&payload, self.google).map_err(|_| Error::InvalidResponse)?;
+            if self.google
+                && let Some(previous) = current["extendedProperties"]["private"].as_object()
+                && let Some(parts) = payload["extendedProperties"]["private"].as_object_mut()
+            {
+                // PATCH leaves omitted properties intact. Explicitly delete
+                // stale fragments, preserving unrelated private properties.
+                for name in previous.keys() {
+                    if name
+                        .strip_prefix("galaris_ics_")
+                        .is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()))
+                        && !parts.contains_key(name)
+                    {
+                        parts.insert(name.clone(), Value::Null);
+                    }
+                }
+            }
             // Compare reminders as the editor received them. Calendar defaults
             // have no VALARM in iCalendar and must survive unrelated edits.
             if before["reminders"] != after["reminders"] {
@@ -557,7 +555,7 @@ fn parse(response: &Response) -> Result<Value, Error> {
 fn identity(value: &Value) -> Result<&str, Error> {
     value["id"]
         .as_str()
-        .filter(|id| !id.is_empty() && id.len() <= 2048 && !matches!(*id, "." | ".."))
+        .filter(|id| !id.is_empty() && !matches!(*id, "." | ".."))
         .ok_or(Error::InvalidResponse)
 }
 

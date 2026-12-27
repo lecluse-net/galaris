@@ -92,7 +92,11 @@ fn page_size() -> i64 {
 }
 
 fn offset(query: &Filters) -> Result<i64, ApiError> {
-    if query.page < 1 || !(1..=500).contains(&query.page_size) || query.after_event < 0 || query.agent_id.is_some_and(|id| id <= 0) {
+    if query.page < 1
+        || query.page_size < 1
+        || query.after_event < 0
+        || query.agent_id.is_some_and(|id| id <= 0)
+    {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid Process run pagination",
@@ -131,7 +135,7 @@ async fn context(
     let delegated = crate::app::services::process_administration_sql().replace("$1", "$4");
     let local = "coalesce((r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
                   OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
-                  OR r.launch_snapshot->>'http_dispatch_runtime'='rust')
+                  OR r.launch_snapshot->>'http_dispatch_runtime'='rust' OR r.launch_snapshot->>'event_dispatch_runtime'='rust')
                   AND r.engine_metadata#>>'{native,execution_profile}'=$6, false)";
     sqlx::query_as(&format!(
         "{PRINCIPALS}, scope AS (
@@ -149,9 +153,7 @@ async fn context(
          )
          SELECT r.status, $3 AS global, $5 AS admin, {local} AS local_runtime,
            CASE WHEN {local} THEN coalesce(
-              (r.status IN ('queued','running') OR
-               (r.status='waiting' AND r.launch_snapshot ? 'native_dossier'
-                AND r.engine_metadata->'input_preparation' IS NOT NULL AND ({CAN_CANCEL})))
+              ({CAN_CANCEL})
               AND (r.engine_metadata#>'{{native,cancel_requested}}') IS DISTINCT FROM 'true'::jsonb,
               false) ELSE false END AS local_control,
            coalesce(s.writable OR s.delegated,false) AS writable,

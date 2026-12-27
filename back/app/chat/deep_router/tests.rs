@@ -189,6 +189,25 @@ async fn postgres_chat_deep_controls_replay_and_stop_with_current_room_authority
         StatusCode::NOT_FOUND
     );
 
+    for _ in 0..51 {
+        submission(&pool, session, room_id, connection, "cancelled", 0).await;
+    }
+    let complete: Value = read_room()
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let history = complete["submissions"].as_array().unwrap();
+    assert_eq!(history.len(), 54);
+    assert_eq!(history[0]["id"], json!(failed));
+    assert_eq!(history[0]["failure"], json!({"code":"http","http_status":422}));
+    assert_eq!(history[1]["id"], json!(running));
+    assert_eq!(history[2]["id"], json!(queued));
+
     let replay = format!("{endpoint}/{failed}/events");
     let streamed = client.get(format!("{replay}?after=1"))
         .header("Accept", "application/x-ndjson")
@@ -217,7 +236,7 @@ async fn postgres_chat_deep_controls_replay_and_stop_with_current_room_authority
             .await
             .unwrap()
             .status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        StatusCode::OK
     );
     assert_eq!(
         client
@@ -286,6 +305,24 @@ async fn postgres_chat_deep_controls_replay_and_stop_with_current_room_authority
         ("interrupted".into(), true, false)
     );
 
+    // The historical driver did not mark its session as native Rust.
+    // The authorised room owner can still cancel a queued message.
+    sqlx::query("UPDATE deep_sessions SET target='{}'::jsonb WHERE id=$1")
+        .bind(session)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (legacy, _) = submission(&pool, session, room_id, connection, "queued", 0).await;
+    assert_eq!(
+        stop(legacy)
+            .bearer_auth(&writer)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(status(&pool, legacy).await.0, "cancelled");
     let (delivered, input) = submission(&pool, session, room_id, connection, "running", 0).await;
     sqlx::query(
         "INSERT INTO public.messenger_messages

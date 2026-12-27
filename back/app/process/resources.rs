@@ -100,7 +100,7 @@ pub(crate) async fn matching(
         false,
         query.trim(),
         offset.max(0),
-        limit.clamp(1, 501),
+        limit.max(1),
     )
     .await?;
     Ok(rows.into_iter().map(|d| d.metadata).collect())

@@ -68,18 +68,6 @@ WHERE r.code='synthetic-document-reader' AND p.code='DOCUMENT_EDIT'
 ON CONFLICT DO NOTHING;
 SQL
 
-# Exactly 50 may be stored. Appending a 51st keyword on just one Document
-# must not change the other Document's keywords, version or audit metadata.
-document_sql -q -c "UPDATE documents SET keywords =
-    (SELECT jsonb_agg('bounded-' || n ORDER BY n) FROM generate_series(1,50) n)
-    WHERE id='$keyword_data'" >/dev/null
-keyword_at_limit=$(keyword_versions)
-test "$(keyword_status "$keyword_request" "${document_owner[@]}")" = 409
-test "$(keyword_versions)" = "$keyword_at_limit"
-document_sql -q -c "UPDATE documents SET keywords='[\"STRASSE\",\"RETAINED\"]'
-    WHERE id='$keyword_data'" >/dev/null
-test "$(keyword_versions)" = "$keyword_original"
-
 test "$(keyword_status "$keyword_request" "${document_owner[@]}")" = 204
 keyword_readback=$(owner_write -d "{\"document_ids\":[\"$keyword_text\",\"$keyword_data\"],\"keyword\":\"Nouveau\"}" "$document_collection/library")
 [[ "$keyword_readback" == *"$keyword_text"* && "$keyword_readback" == *"$keyword_data"* && "$keyword_readback" == *'"Nouveau"'* ]]
@@ -124,4 +112,25 @@ keyword_managed_request=$(printf '{"documents":[{"id":"%s","expected_lock_versio
 test "$(keyword_status "$keyword_managed_request" "${document_reader[@]}")" = 204
 test "$(document_sql -c "SELECT count(*) FROM documents WHERE id IN ('$keyword_text','$facet_id')
     AND keywords ? 'Managed batch' AND updated_by=$reader_id")" = 2
+
+# The 51st keyword must survive intact, even when it exceeds 100 characters.
+# A stale version still rolls back the entire batch before any mutation.
+document_sql -q -c "UPDATE documents SET keywords =
+    (SELECT jsonb_agg('prior-' || n ORDER BY n) FROM generate_series(1,50) n)
+    WHERE id='$keyword_data'" >/dev/null
+keyword_prior=$(keyword_versions)
+keyword_long=$(printf 'k%.0s' {1..101})
+keyword_text_current=$(document_sql -c "SELECT lock_version FROM documents WHERE id='$keyword_text'")
+keyword_data_current=$(document_sql -c "SELECT lock_version FROM documents WHERE id='$keyword_data'")
+keyword_stale=$(keyword_body "$keyword_text_current" "$((keyword_data_current - 1))" '["Managed batch"]' "\"$keyword_long\"")
+test "$(keyword_status "$keyword_stale" "${document_owner[@]}")" = 409
+test "$(keyword_versions)" = "$keyword_prior"
+keyword_extended=$(keyword_body "$keyword_text_current" "$keyword_data_current" '["Managed batch"]' "\"$keyword_long\"")
+test "$(keyword_status "$keyword_extended" "${document_owner[@]}")" = 204
+test "$(document_sql -c "SELECT keywords =
+    (SELECT jsonb_agg('prior-' || n ORDER BY n) FROM generate_series(1,50) n) || jsonb_build_array('$keyword_long')
+    AND lock_version=$keyword_data_current+1 AND updated_by=$owner_id FROM documents WHERE id='$keyword_data'")" = t
+test "$(document_sql -c "SELECT keywords=jsonb_build_array('$keyword_long')
+    AND lock_version=$keyword_text_current+1 AND updated_by=$owner_id FROM documents WHERE id='$keyword_text'")" = t
+test "$(keyword_content)" = "$keyword_content_before"
 echo 'Document library keyword replacement passed for Text and Data, live grants, rollback, search, no-op and concurrent removal.'

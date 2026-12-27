@@ -84,7 +84,7 @@ async fn register(
     authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
     let Json(input) = body.map_err(|_| invalid(&headers))?;
     let endpoint = validated_endpoint(&headers, &input.endpoint)?;
-    if !bounded(&input.keys.p256dh, 512) || !bounded(&input.keys.auth, 512) {
+    if input.keys.p256dh.trim().is_empty() || input.keys.auth.trim().is_empty() {
         return Err(invalid(&headers));
     }
     let expiration = match input.expiration_time {
@@ -147,14 +147,7 @@ async fn identity(state: &AppState) -> Option<web_push::Identity> {
     push_service::identity(&state.pool, state.encryption.as_deref()?).await
 }
 
-fn bounded(text: &str, max_chars: usize) -> bool {
-    !text.is_empty() && text.chars().take(max_chars + 1).count() <= max_chars
-}
-
 fn validated_endpoint<'a>(headers: &HeaderMap, value: &'a str) -> Result<&'a str, ApiError> {
-    if !bounded(value, 4096) {
-        return Err(invalid(headers));
-    }
     push_service::endpoint(value).ok_or_else(|| {
         ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,

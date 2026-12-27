@@ -3,7 +3,6 @@
 
 use axum::{
     Extension, Router,
-    body::to_bytes,
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware,
@@ -49,7 +48,6 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
-const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const PURPOSE: &str = "api.openai.chat";
 pub(super) const PROTOCOL_REQUEST: &str = "galaris.protocol-inference-request/v1";
 pub(super) const NATIVE_RESPONSES_DOCUMENT: &str = "native_responses_document";
@@ -527,12 +525,7 @@ async fn authenticated_request(
         require_llm_api(state, &actor, &parts.headers).await?;
         Principal::User(actor)
     };
-    let bytes = to_bytes(body, MAX_BODY_BYTES).await.map_err(|_| {
-        ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "The completion request is too large",
-        )
-    })?;
+    let bytes = crate::core::http::read_body(body).await?;
     let mut body: Map<String, Value> = serde_json::from_slice(&bytes)
         .map_err(|_| invalid("Expected a JSON completion request"))?;
     let mut headers = parts.headers;

@@ -24,7 +24,7 @@ async fn detail(
            (status IN ('success','error','cancelled') OR (engine_code='galaris' AND $2
                AND (launch_snapshot->>'mcp_dispatch_runtime'='rust' OR launch_snapshot->>'calendar_dispatch_runtime'='rust')
                AND ((status='queued' AND engine_run_id IS NULL) OR engine_metadata#>>'{native,paused}'='true')))
-         FOR UPDATE NOWAIT").bind(id).bind(op==Change::Refresh)
+         FOR UPDATE").bind(id).bind(op==Change::Refresh)
        .fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
     let owner = op == Change::Analyze;
     if !owner || engine != "galaris" && launcher != agent {
@@ -50,9 +50,6 @@ async fn detail(
         &json!({"refresh_if_stale":false}),
     )
     .await?;
-    if report.to_string().len() > 900_000 {
-        return Err(DENIED);
-    }
     let signature = format!(
         "{:x}",
         Sha256::digest(

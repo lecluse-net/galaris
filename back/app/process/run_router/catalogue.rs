@@ -24,7 +24,7 @@ pub(in crate::app::process) async fn query(
         return Err(DENIED);
     }
     let limit = args["limit"].as_i64().unwrap_or(50);
-    if !(1..=500).contains(&limit) {
+    if limit < 1 {
         return Err(InferenceError::InvalidRequest("Invalid Process limit"));
     }
     let sql=format!("{PRINCIPALS} SELECT {RUN_FIELDS} FROM public.process_runs r

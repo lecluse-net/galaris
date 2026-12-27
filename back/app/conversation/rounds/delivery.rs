@@ -31,7 +31,7 @@ pub(super) async fn resolve(
     let (mut tx, id, owner) = access(&state, &actor, &headers, path, true).await?;
     let Json(update) = body.map_err(|_| invalid(&headers))?;
     if !matches!(update.decision.as_str(), "DELIVERED" | "SKIPPED")
-        || !(10..=2000).contains(&update.evidence.chars().count())
+        || update.evidence.trim().is_empty()
         || update.evidence.contains('\0')
         || update.notification.as_ref().is_some_and(|target| target.attempt_number < 0)
     {
@@ -62,9 +62,6 @@ impl Resolution {
     /// human, evidence, decision and, for notifications, the same attempt.
     async fn record(&self, db: &mut PgConnection, round: Uuid, user: i32) -> Result<bool, sqlx::Error> {
         let evidence = self.evidence.trim();
-        if evidence.chars().count() < 10 {
-            return Ok(false);
-        }
         let Some(notice) = &self.notification else {
             return sqlx::query_scalar(
                 "WITH prior AS (

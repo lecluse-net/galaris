@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 
 #[test]
-fn references_accept_repeated_ids_but_bound_request_size_before_deduplication() {
+fn references_accept_repeated_ids_and_reject_malformed_identifiers() {
     let first = Uuid::new_v4();
     let second = Uuid::new_v4();
     assert_eq!(
@@ -18,7 +18,8 @@ fn references_accept_repeated_ids_but_bound_request_size_before_deduplication() 
     assert_eq!(reference_ids("ids=not-a-uuid"), None);
     let repeated = format!("ids={first}&");
     assert_eq!(reference_ids(&repeated.repeat(500)).unwrap().len(), 500);
-    assert_eq!(reference_ids(&repeated.repeat(501)), None);
+    assert_eq!(reference_ids(&repeated.repeat(501)), Some(vec![first; 501]));
+    assert!(reference_ids(&format!("{}ids=bad-id", repeated.repeat(501))).is_none());
 }
 
 async fn user(pool: &PgPool, codes: &[&str]) -> (i32, String) {

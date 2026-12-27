@@ -150,6 +150,16 @@ async fn postgres_chat_browser_calls_bind_the_live_room_and_close_idempotently()
         request(Method::POST, &ice, json!({"candidates":[]}))
             .await
             .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(
+            Method::POST,
+            &ice,
+            json!({"candidate":"candidate:bad\nline"})
+        )
+        .await
+        .0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
     let line = sdp

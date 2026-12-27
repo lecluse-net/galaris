@@ -1,4 +1,5 @@
 use super::*;
+use axum::http::StatusCode;
 use crate::app::file_share::{
     console_browser, downloads::tests::StoreFixture, managed,
     test_support::{agent, user},
@@ -117,7 +118,23 @@ async fn postgres_chat_browser_scopes_deduplicates_and_preserves_old_attachment_
     let search: Value = get("search?query=R%C3%89SUM%C3%89", &parent, &token)
         .send().await?.error_for_status()?.json().await?;
     assert_eq!(search["hits"].as_array().unwrap().len(), 2);
-    assert_eq!(get("entries?cursor=1", &parent, &token).send().await?.status(),
+    let page: Value = get("entries?limit=1", &parent, &token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(page["entries"], json!([listing["entries"][0]]));
+    assert_eq!(page["next_cursor"], "1");
+    let next: Value = get("entries?cursor=1", &parent, &token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(next["entries"], json!([listing["entries"][1]]));
+    assert!(next["next_cursor"].is_null());
+    assert_eq!(get("entries?cursor=invalid", &parent, &token).send().await?.status(),
         StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(get("info", &uri, &outsider).send().await?.status(), StatusCode::NOT_FOUND);
     assert_eq!(get("info", &uri, &denied).send().await?.status(), StatusCode::FORBIDDEN);
@@ -129,7 +146,13 @@ async fn postgres_chat_browser_scopes_deduplicates_and_preserves_old_attachment_
          SELECT gen_random_uuid(),$1,$2,'internal','later-'||n,'outbound',$3,$4,
                 statement_timestamp()+interval '1 minute' FROM generate_series(1,30) n"
     ).bind(connection).bind(service).bind(room).bind(&local).execute(&pool).await?;
-    assert_eq!(get("info", &filename, &token).send().await?.status(), StatusCode::NOT_FOUND);
+    let historical: Value = get("info", &filename, &token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(historical["uri"], uri);
     assert_eq!(get("info", &uri, &token).send().await?.status(), StatusCode::OK);
     sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
         .bind(connection).execute(&pool).await?;

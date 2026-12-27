@@ -80,7 +80,7 @@ pub(in crate::app::lab) fn empty_message() -> Value {
 fn topic_input(variable: &Value, context: &Value) -> Result<Value, InferenceError> {
     case_edit::valid_topic(variable, context).map_err(|_| INVALID)?;
     let mut messages = Vec::new();
-    let mut remaining_uri_bytes = 8 * 1024 * 1024;
+    let mut remaining_uri_bytes = crate::core::allocation_capacity();
     for (i, text) in variable.as_array().ok_or(INVALID)?.iter().enumerate() {
         messages.push(topic::message(
             text,
@@ -105,10 +105,7 @@ fn topic_input(variable: &Value, context: &Value) -> Result<Value, InferenceErro
             let normalized = value
                 .as_str()
                 .unwrap_or_default()
-                .trim()
-                .chars()
-                .take(80)
-                .collect::<String>();
+                .trim().to_owned();
             if normalized.is_empty() || !seen.insert(normalized.clone()) {
                 return false;
             }
@@ -532,33 +529,21 @@ pub(in crate::app::lab) fn analysis(native: &Value) -> Result<(String, bool), se
         .filter(|s| !s.is_empty())
         .unwrap_or("No additional human context was provided.");
     let mut sections = Vec::new();
-    let mut truncated = false;
-    for (field, limit) in [
-        ("selected_work", 14000),
-        ("related_work_items", 18000),
-        ("attempts", 14000),
-        ("llm_calls", 48000),
-        ("process_runs", 18000),
-        ("agent_configuration", 12000),
-        ("available_tools", 14000),
-        ("active_skills", 4000),
-        ("current_work_runtime_settings", 5000),
-        ("deterministic_signals", 10000),
-        ("evidence_notes", 3000),
+    for field in [
+        "selected_work",
+        "related_work_items",
+        "attempts",
+        "llm_calls",
+        "process_runs",
+        "agent_configuration",
+        "available_tools",
+        "active_skills",
+        "current_work_runtime_settings",
+        "deterministic_signals",
+        "evidence_notes",
     ] {
         let value = native.get(field).unwrap_or(&native["dossier"][field]);
-        let rendered = serde_json::to_string_pretty(value)?;
-        let size = rendered.chars().count();
-        let body = if size > limit {
-            truncated = true;
-            format!(
-                "{}\n… [section truncated by the Lab] …\n{}",
-                rendered.chars().take(limit / 2).collect::<String>(),
-                rendered.chars().skip(size - limit / 2).collect::<String>()
-            )
-        } else {
-            rendered
-        };
+        let body = serde_json::to_string_pretty(value)?;
         sections.push(format!("## {}\n{body}", field.to_uppercase()));
     }
     let blocks = sections.join("\n");
@@ -577,11 +562,13 @@ prompt.
 
 {blocks}
 "#
-    ), truncated))
+        ),
+        false,
+    ))
 }
 
 #[test]
-fn preview_resolves_the_reference_analysis_with_a_visible_gap_in_long_sections() {
+fn preview_keeps_the_complete_reference_analysis_in_long_sections() {
     let result = resolve(
         "work_analysis",
         json!({}),
@@ -593,7 +580,8 @@ fn preview_resolves_the_reference_analysis_with_a_visible_gap_in_long_sections()
     assert!(
         candidate.contains("answer in French.")
             && candidate.contains("start")
-            && candidate.contains("section truncated")
+            && candidate.contains(&"é".repeat(3001))
+            && !candidate.contains("section truncated")
             && candidate.contains("end")
     );
     assert!(

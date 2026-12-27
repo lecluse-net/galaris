@@ -125,7 +125,13 @@ async fn postgres_mcp_service_list_rechecks_exact_grant_and_returns_only_catalog
             .iter()
             .any(|entry| entry["service_code"] == "service")
     );
-    assert_unavailable(&response(call(json!({"limit":501})), StatusCode::OK).await);
+    let large_page = catalogue(&response(call(json!({"limit":501})), StatusCode::OK).await);
+    assert_eq!(large_page["limit"], 501);
+    assert_eq!(
+        large_page["items"].as_array().unwrap().len(),
+        large_page["total"].as_u64().unwrap() as usize
+    );
+    assert_unavailable(&response(call(json!({"limit":0})), StatusCode::OK).await);
 
     for (scope, allowed) in [
         ("team", true),

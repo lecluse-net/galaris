@@ -88,14 +88,13 @@ async fn list(
     {
         return Err(missing_agent(&headers));
     }
-    // Python applies the 500-row cap before excluding native definitions.
     let rows = sqlx::query_as(&format!(
         "SELECT {FIELDS} FROM (
              SELECT {FIELDS}, d.code FROM public.process_definitions d
              WHERE d.deleted_at IS NULL AND ($1::int IS NULL OR d.agent_id=$1)
                AND ($2 OR d.agent_id IS NULL OR d.agent_id IN
                     (SELECT id FROM public.agents WHERE user_id=$3 AND deleted_at IS NULL))
-             ORDER BY d.label LIMIT 500
+             ORDER BY d.label
          ) d WHERE d.code IS NULL ORDER BY d.label"
     ))
     .bind(agent_id)

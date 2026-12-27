@@ -10,7 +10,6 @@ use sqlx::{Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
 
 type Tx<'a> = Transaction<'a, Postgres>;
-const MAX_DEFINITIONS: usize = 500;
 
 fn invalid() -> ApiError {
     ApiError::new(
@@ -113,9 +112,6 @@ fn enqueue(
             if let Some(target) = call_code(node)
                 && seen.insert(target.to_owned())
             {
-                if seen.len() > MAX_DEFINITIONS {
-                    return Err(invalid());
-                }
                 pending.push(target.to_owned());
             }
         }
@@ -277,8 +273,10 @@ mod tests {
         let mut pending = Vec::new();
         enqueue(&root, &mut seen, &mut pending).unwrap();
         assert_eq!(pending, ["leaf", "nested"]);
-        let oversized = json!({"nodes":(0..MAX_DEFINITIONS).map(|id|direct(&format!("task{id}"))).collect::<Vec<_>>()});
-        assert!(enqueue(&oversized, &mut seen, &mut pending).is_err());
+        let oversized =
+            json!({"nodes":(0..501).map(|id|direct(&format!("task{id}"))).collect::<Vec<_>>()});
+        enqueue(&oversized, &mut seen, &mut pending).unwrap();
+        assert_eq!(pending.len(), 503);
     }
 
     #[test]

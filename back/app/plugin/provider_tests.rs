@@ -258,12 +258,17 @@ fn signed_aliases_match_only_declared_endpoints() {
             "{invalid}",
         );
     }
-    let oversize =
-        fixture_archive_with_aliases("synthetic.provider", "1.0.0", base, "api_key", &[alias; 17]);
-    assert_eq!(
-        archive::read(&oversize, &policy.publishers).unwrap_err(),
-        InvalidArchive::ProviderDefinition,
+    let long_alias = format!("https://alias.example.invalid/{}", "a".repeat(501));
+    let extended = fixture_archive_with_aliases(
+        "synthetic.provider",
+        "1.0.0",
+        base,
+        "api_key",
+        &[long_alias.as_str(); 17],
     );
+    let loaded = archive::read(&extended, &policy.publishers).unwrap();
+    assert_eq!(loaded.providers[0].aliases.len(), 17);
+    assert_eq!(loaded.providers[0].aliases[16], long_alias);
 
     let source = |alias| {
         serde_json::to_vec(&json!({

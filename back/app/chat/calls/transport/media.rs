@@ -236,8 +236,8 @@ pub(super) async fn receive(
             partial.push((value * 32768.0).round() as i16);
             if partial.len() == FRAME {
                 let frame = std::mem::replace(&mut partial, Vec::with_capacity(FRAME));
-                // Never block the remote track on a slow voice provider.
-                if let Err(mpsc::error::TrySendError::Closed(_)) = incoming.try_send(frame) {
+                // Backpressure here is cancellable by the peer stop signal.
+                if incoming.send(frame).await.is_err() {
                     return;
                 }
             }

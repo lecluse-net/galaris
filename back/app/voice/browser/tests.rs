@@ -172,7 +172,7 @@ async fn postgres_voice_browser_serializes_starts_and_observes_live_revocation()
     assert!(closed);
     assert!(!ownership::audio_stopped(&pool, id).await.unwrap());
     drop(live);
-    timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(3), async {
         while !ownership::audio_stopped(&pool, id).await.unwrap() {
             sleep(Duration::from_millis(20)).await;
         }
@@ -186,7 +186,7 @@ async fn postgres_voice_browser_serializes_starts_and_observes_live_revocation()
         .execute(&pool)
         .await
         .unwrap();
-    timeout(Duration::from_secs(3), cancelled.revoked(&pool))
+    tokio::time::timeout(Duration::from_secs(3), cancelled.revoked(&pool))
         .await
         .unwrap();
     cancelled.finish(&pool, true).await.unwrap();
@@ -216,7 +216,7 @@ async fn postgres_voice_browser_serializes_starts_and_observes_live_revocation()
         .execute(&pool)
         .await
         .unwrap();
-    timeout(Duration::from_secs(5), next.revoked(&pool))
+    tokio::time::timeout(Duration::from_secs(5), next.revoked(&pool))
         .await
         .unwrap();
     next.finish(&pool, true).await.unwrap();

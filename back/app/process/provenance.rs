@@ -1,6 +1,6 @@
 //! Input audit data is read explicitly by the launcher's manager, even for
 //! shared definitions. An audit entry never confers access to its sources.
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
 use axum::{
     Json, Router,
@@ -58,9 +58,8 @@ async fn read(
     let history = query_flag(filters.history.as_deref())?.unwrap_or(false);
     let limit = filters.page_size.unwrap_or(50);
     let name = filters.name;
-    if !(1..=500).contains(&limit)
+    if limit < 1
         || filters.before.is_some_and(|id| id < 1)
-        || name.chars().count() > 200
         || name.contains('\0')
     {
         return Err(invalid());
@@ -108,7 +107,7 @@ async fn read(
         .bind(id)
         .bind(&name)
         .bind(filters.before)
-        .bind(limit + 1)
+        .bind(limit.saturating_add(1))
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -156,20 +155,7 @@ impl SourceAccess<'_> {
         if let Some(result) = self.checked.get(uri) {
             return Ok(*result);
         }
-        if self.checked.len() >= 16 {
-            return Ok(false);
-        }
-        let allowed = tokio::time::timeout(
-            Duration::from_secs(2),
-            file_share::can_inspect_source(self.state, self.actor, self.agent, uri),
-        )
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Input provenance is temporarily unavailable; retry this read",
-            )
-        })?;
+        let allowed = file_share::can_inspect_source(self.state, self.actor, self.agent, uri).await;
         self.checked.insert(uri.to_owned(), allowed);
         Ok(allowed)
     }

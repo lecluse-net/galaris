@@ -52,7 +52,7 @@ pub(super) async fn read(
                   IN ('collecting','ready') THEN r.engine_metadata->'input_preparation' END AS preparation,
              CASE WHEN (r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
                        OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
-                       OR r.launch_snapshot->>'http_dispatch_runtime'='rust')
+                       OR r.launch_snapshot->>'http_dispatch_runtime'='rust' OR r.launch_snapshot->>'event_dispatch_runtime'='rust')
                        AND r.engine_metadata#>>'{{native,execution_profile}}'=$2
                   THEN coalesce(({CAN_CANCEL}),false) END AS rust_cancel,
              coalesce(nodes.counts,'{{}}') AS counts,
@@ -188,7 +188,7 @@ async fn active_nodes(
         "WITH active AS (
            SELECT id,node_key,status,context,started_at,admission_order
            FROM public.process_node_runs WHERE run_id=$1 AND status IN ('ready','waiting')
-           ORDER BY admission_order,id LIMIT 100
+           ORDER BY admission_order,id
          ), names AS (
            SELECT id,display_name FROM public.users WHERE to_jsonb(id) IN (
               SELECT context->'human_user_id' FROM active)
@@ -308,7 +308,7 @@ fn signal(node: Active, graph: &Value, work: Option<&Value>, children: &[Uuid]) 
             .filter(|s| !s.is_empty())
             .or(node.prompt.as_deref())
             .unwrap_or_default();
-        result["question"] = json!(prompt.chars().take(2000).collect::<String>());
+        result["question"] = json!(prompt);
         result["user_id"] = json!(
             question["user_id"]
                 .as_i64()

@@ -77,10 +77,6 @@ pub(super) fn valid_account(params: &Value, protocol: &Value, values: &Connectio
             .parse::<u32>()
             .is_ok_and(|v| (min..=max).contains(&v))
     };
-    let minutes = map["poll_interval_minutes"]
-        .as_str()
-        .and_then(|key| params.get(key))
-        .filter(|v| !v.is_null() && *v != "");
     let security = settings["smtp_security"]
         .as_str()
         .unwrap_or("")
@@ -93,12 +89,6 @@ pub(super) fn valid_account(params: &Value, protocol: &Value, values: &Connectio
             .all(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
         && matches!(security.as_str(), "" | "tls" | "starttls")
         && number(&settings["smtp_port"], 1, 65535)
-        && number(&settings["max_attachment_mb"], 1, 25)
-        && number(&settings["max_total_attachment_mb"], 1, 50)
-        && minutes.map_or_else(
-            || number(&settings["poll_interval_s"], 5, 86400),
-            |v| number(v, 1, 1440),
-        )
 }
 
 pub(crate) struct Probe {
@@ -162,11 +152,10 @@ pub(super) fn allowed_mailboxes(params: &Value, protocol: &Value) -> Option<Vec<
             .map(str::to_owned)
             .collect()
     };
-    (allowed.len() <= 500
-        && allowed
+    allowed
             .iter()
-            .all(|s| !s.is_empty() && s.chars().count() <= 512 && !s.chars().any(char::is_control)))
-    .then_some(allowed)
+            .all(|s| !s.is_empty() && !s.chars().any(char::is_control))
+            .then_some(allowed)
 }
 
 pub(super) fn consent(key: &Encryption, tool: Value, params: Value) -> Option<String> {
@@ -200,7 +189,7 @@ impl<'a> Target<'a> {
         if parts.next().is_some() || generation.to_string() != raw_generation {
             return None;
         }
-        let encoded = reference.strip_prefix("m1_").filter(|s| s.len() <= 2048)?;
+        let encoded = reference.strip_prefix("m1_")?;
         let message = serde_json::from_slice::<Message>(&URL_SAFE_NO_PAD.decode(encoded).ok()?).ok()?;
         if message.uid == 0 || message.uid_validity == 0 || !message.mailbox.eq_ignore_ascii_case("INBOX") {
             return None;

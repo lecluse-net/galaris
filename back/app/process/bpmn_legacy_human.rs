@@ -26,7 +26,7 @@ pub(in crate::app::process::bpmn_linear_compiler) fn binary_config(
         return inputs.iter().any(|input| input == name).then_some(());
     }
     let prompt = config.get("prompt")?.as_str()?;
-    (!trim_legacy(prompt).is_empty() && prompt.chars().count() <= 100_000).then_some(())
+    (!trim_legacy(prompt).is_empty()).then_some(())
 }
 
 #[derive(Clone, Serialize)]

@@ -101,14 +101,8 @@ impl Destination {
     }
 
     pub(super) fn accepts(&self, raw: &str, allowlist: bool) -> Option<bool> {
-        if raw.chars().count() > 16384 {
-            return None;
-        }
         let mut matches = vec![false; self.addresses.len()];
-        for (index, rule) in words(raw).enumerate() {
-            if index >= 128 {
-                return None;
-            }
+        for rule in words(raw) {
             let (target, port) = if let Some(bracketed) = rule.strip_prefix('[') {
                 let (ip, rest) = bracketed.split_once(']')?;
                 (
@@ -194,5 +188,13 @@ mod tests {
         assert_eq!(destination.accepts("*.example.com:80", true), Some(false));
         assert_eq!(destination.accepts("*.example.com, bad:port", true), None);
         assert!(Destination::parse("https://user@a.example.com", &[]).is_none());
+        let mut policy = "irrelevant.example.test,".repeat(1_000);
+        policy.push_str("192.168.0.0/16");
+        assert_eq!(destination.accepts(&policy, false), Some(false));
+        assert_eq!(destination.accepts(&policy, true), Some(false));
+        policy.push_str(",93.184.215.0/24");
+        assert_eq!(destination.accepts(&policy, true), Some(true));
+        policy.push_str(",invalid:port");
+        assert_eq!(destination.accepts(&policy, true), None);
     }
 }

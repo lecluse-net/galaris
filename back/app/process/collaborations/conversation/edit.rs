@@ -34,13 +34,13 @@ fn request_error(message: String) -> ApiError {
 }
 
 fn check(id: &str, name: Option<&str>, refs: &[&str]) -> Result<(), ApiError> {
-    if !ncname(id) || id.chars().count() > 2048 {
+    if !ncname(id) {
         return Err(request_error(format!("Invalid process identifier: {id}")));
     }
-    if name.is_some_and(|s| s.chars().count() > 1000)
+    if name.is_some_and(|s| s.contains('\0'))
         || refs
             .iter()
-            .any(|s| s.is_empty() || s.chars().count() > 2048)
+            .any(|s| s.is_empty())
     {
         return Err(invalid("Invalid process conversation name or reference"));
     }
@@ -99,10 +99,9 @@ fn references(
         let Some(values) = values else {
             continue;
         };
-        if values.len() > 1000
-            || values
+        if values
                 .iter()
-                .any(|s| s.is_empty() || s.chars().count() > 2048)
+                .any(|s| s.is_empty())
         {
             return Err(invalid("Invalid process conversation references"));
         }

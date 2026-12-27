@@ -74,6 +74,7 @@ pub(crate) fn routes(cleanup_available: bool) -> Router<AppState> {
             "/api/topics/documents/{id}/classification",
             axum::routing::put(assignment::move_document),
         )
+        .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(Extension(StorageCleanup(cleanup_available)))
 }
 

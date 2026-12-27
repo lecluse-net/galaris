@@ -373,8 +373,11 @@ async fn postgres_mail_journal_projects_scoped_receipts_review_and_work_without_
     let beyond = successful(list(&owner_jwt, &[("offset", "5"), ("limit", "1")])).await;
     assert_eq!(beyond["total"], 3);
     assert_eq!(beyond["items"], json!([]));
+    let expanded = successful(list(&owner_jwt, &[("limit", "501")])).await;
+    assert_eq!(expanded["items"].as_array().unwrap().len(), 3);
+    assert_eq!(expanded["total"], 3);
     assert_eq!(
-        list(&owner_jwt, &[("limit", "501")])
+        list(&owner_jwt, &[("limit", "0")])
             .send()
             .await
             .unwrap()

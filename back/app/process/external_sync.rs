@@ -92,9 +92,23 @@ async fn definition(
     .ok_or_else(|| missing(headers))
 }
 
+/// The external identifiers have separate varchar(255) columns. Their
+/// internal correlation also has one column and need not repeat both names.
+pub(super) fn correlation_id(engine: &str, workflow: &str, execution: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let text = format!("{engine}:{workflow}:{execution}");
+    if text.chars().count() <= 255 && !text.chars().any(char::is_control) {
+        return text;
+    }
+    format!(
+        "execution-sha256:{:x}",
+        Sha256::digest(json!([engine, workflow, execution]).to_string())
+    )
+}
+
 impl Scope {
     fn correlation(&self) -> String {
-        format!("{}:{}:{}", n8n::SERVICE_CODE, self.workflow, self.execution)
+        correlation_id(n8n::SERVICE_CODE, &self.workflow, &self.execution)
     }
 
     pub(super) fn check_workflow(
@@ -208,7 +222,7 @@ async fn sync(
         id
     } else {
         let correlation = scope.correlation();
-        if correlation.chars().count() > 255 || correlation.chars().any(char::is_control) {
+        if scope.execution.chars().count() > 255 || scope.execution.contains('\0') {
             return Err(refresh::unavailable("invalid_execution_reference"));
         }
         let settings = params::stored_values_in(&mut *tx, n8n::API_SETTINGS).await?;

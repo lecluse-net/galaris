@@ -78,7 +78,7 @@ pub(crate) fn document_thumbnail(id: Uuid, hash: &str, html: &str) -> Uuid {
 }
 
 async fn publish(path: PathBuf, data: Vec<u8>) -> Result<(), ApiError> {
-    if data.is_empty() || data.len() > 5 * 1024 * 1024 {
+    if data.is_empty() {
         return Err(failed());
     }
     tokio::task::spawn_blocking(move || file_share::publish_thumbnail(&path, &data))
@@ -191,8 +191,6 @@ impl Request {
     }
 
     async fn render(&self, node: Item, snapshot: Value) -> Result<(), ApiError> {
-        static CAPTURES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-        let _slot = CAPTURES.acquire().await.map_err(|_| failed())?;
         match node.node_kind.as_str() {
             "document" => self.document(&snapshot).await,
             "attachment" => self.attachment(&node.descriptor.ok_or_else(changed)?).await,

@@ -3,11 +3,7 @@
 use super::{external_ingress::{Scope, talk}, remote::Account};
 use crate::{bridge::nextcloud, core::http::AppState};
 use futures_util::{StreamExt, stream};
-use std::{
-    collections::{HashMap, HashSet},
-    time::Duration,
-};
-use tokio::time::timeout;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -24,9 +20,8 @@ pub(crate) async fn counts(state: &AppState, rooms: Vec<RoomKey>) -> Counts {
     if groups.is_empty() {
         return Counts::new();
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
     let ids = groups.keys().copied().collect::<Vec<_>>();
-    let Ok(Ok(accounts)) = timeout(Duration::from_secs(2), talk::scopes(&state.pool, Some(&ids))).await else {
+    let Ok(accounts) = talk::scopes(&state.pool, Some(&ids)).await else {
         tracing::warn!("Provider unread account discovery unavailable");
         return Counts::new();
     };
@@ -37,9 +32,9 @@ pub(crate) async fn counts(state: &AppState, rooms: Vec<RoomKey>) -> Counts {
         })
         .map(|(scope, rooms)| async move {
             let connection = scope.connection_id;
-            let result = timeout(Duration::from_secs(2), refresh(state, scope, rooms)).await;
+            let result = refresh(state, scope, rooms).await;
             match result {
-                Ok(Some(counts)) => counts,
+                Some(counts) => counts,
                 _ => {
                     tracing::warn!(connection, "Provider unread counts unavailable");
                     Counts::new()
@@ -48,16 +43,14 @@ pub(crate) async fn counts(state: &AppState, rooms: Vec<RoomKey>) -> Counts {
         })
         .buffer_unordered(4);
     let mut counts = Counts::new();
-    // Preserve completed requests even if the remaining providers stall.
-    if tokio::time::timeout_at(deadline, async {
-        while let Some(batch) = pending.next().await {
-            counts.extend(batch);
+    loop {
+        tokio::select! {
+            _ = state.shutdown.cancelled() => break,
+            batch = pending.next() => match batch {
+                Some(batch) => counts.extend(batch),
+                None => break,
+            },
         }
-    })
-    .await
-    .is_err()
-    {
-        tracing::warn!("Provider unread refresh exceeded its deadline");
     }
     counts
 }

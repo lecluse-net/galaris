@@ -336,9 +336,9 @@ async fn postgres_multimedia_submission_delivery_and_repair_never_repeat_an_unce
             .status(),
         StatusCode::FORBIDDEN
     );
-    let short = repair(&token, "short").await.unwrap();
-    assert_eq!(short.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let detail: Value = serde_json::from_slice(&short.bytes().await.unwrap()).unwrap();
+    let empty = repair(&token, " ").await.unwrap();
+    assert_eq!(empty.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let detail: Value = serde_json::from_slice(&empty.bytes().await.unwrap()).unwrap();
     assert_eq!(detail["detail"][0]["loc"], json!(["body", "evidence"]));
     for (id, attempt, uri, status) in [
         (Uuid::new_v4(), 1, None, StatusCode::NOT_FOUND),
@@ -372,8 +372,8 @@ async fn postgres_multimedia_submission_delivery_and_repair_never_repeat_an_unce
         StatusCode::NOT_FOUND
     );
     let (first, duplicate) = tokio::join!(
-        repair(&token, "Checked the synthetic destination"),
-        repair(&token, "Checked the synthetic destination")
+        repair(&token, "Checked"),
+        repair(&token, "Checked")
     );
     for response in [first, duplicate] {
         let response = response.unwrap();

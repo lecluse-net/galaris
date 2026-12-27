@@ -104,11 +104,6 @@ impl Changes {
             position = range.end;
         }
         output.push_str(&xml[position..]);
-        if output.len() > 2_000_000 {
-            return Err(invalid(
-                "The process XML exceeds the size limit or contains forbidden entities",
-            ));
-        }
         Ok(output)
     }
 }

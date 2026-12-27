@@ -98,9 +98,6 @@ fn instructions(service: &Service, messages: &Messages) -> Result<(String, Strin
             .context
             .replace("${context}", &escape_text(&context)),
     );
-    if objective.chars().count() > 100_000 {
-        return Err(invalid("Service documentation context too large"));
-    }
     Ok((objective, target))
 }
 

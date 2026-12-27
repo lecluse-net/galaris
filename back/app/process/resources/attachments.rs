@@ -7,7 +7,6 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 type Tx<'a> = Transaction<'a, Postgres>;
-const READ_LIMIT: i64 = 1_048_576;
 
 #[derive(sqlx::FromRow)]
 struct Attachment {
@@ -113,7 +112,7 @@ pub(crate) async fn list(
     limit: i64,
 ) -> Result<Vec<Value>, InferenceError> {
     // The directory requests one extra row to establish its next cursor.
-    if offset < 0 || !(1..=501).contains(&limit) {
+    if offset < 0 || limit < 1 {
         return Err(InferenceError::InvalidRequest(
             "Invalid Process attachment page.",
         ));
@@ -137,11 +136,6 @@ pub(crate) async fn fetch(
         .pop()
         .ok_or(InferenceError::Forbidden)?;
     let bytes = if content {
-        if !(0..=READ_LIMIT).contains(&item.size) {
-            return Err(InferenceError::InvalidRequest(
-                "Use a specialized reader for a large run attachment.",
-            ));
-        }
         // The link and file remain share-locked during the verified disk read.
         let root = storage::configured_file_root().ok_or(InferenceError::Storage)?;
         Some(
@@ -236,9 +230,15 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap())?;
         fs::File::create_new(&path)?.write_all(bytes)?;
         let _file = Temporary(path);
+        let payload = vec![b'a'; 1_048_577];
+        let path = root.join(storage::file_key(large));
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::File::create_new(&path)?.write_all(&payload)?;
+        let _large_file = Temporary(path);
+        let large_digest = hex::encode(Sha256::digest(&payload));
         for (file, position, size, link) in [
             (unrelated, 0, 10, format!("file://{unrelated}")),
-            (large, 2, READ_LIMIT + 1, format!("{folder}{large}")),
+            (large, 2, payload.len() as i64, format!("{folder}{large}")),
             (small, 1, bytes.len() as i64, uri.clone()),
         ] {
             sqlx::query(
@@ -250,7 +250,11 @@ mod tests {
             )
             .bind(file)
             .bind(size)
-            .bind(&digest)
+            .bind(if file == large {
+                &large_digest
+            } else {
+                &digest
+            })
             .bind(storage::file_key(file))
             .bind(run)
             .bind(link)
@@ -292,10 +296,10 @@ mod tests {
             fetch(&mut tx, viewer, run, unrelated, false).await,
             Err(InferenceError::Forbidden)
         );
-        assert!(matches!(
-            fetch(&mut tx, viewer, run, large, true).await,
-            Err(InferenceError::InvalidRequest(_))
-        ));
+        assert_eq!(
+            fetch(&mut tx, viewer, run, large, true).await?.1.unwrap(),
+            payload
+        );
 
         sqlx::query("DELETE FROM share_grants WHERE share_id=$1")
             .bind(share)

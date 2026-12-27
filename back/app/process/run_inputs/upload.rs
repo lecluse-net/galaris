@@ -98,7 +98,7 @@ async fn upload(
     let filename = if raw.is_empty() {
         "file".to_owned()
     } else {
-        storage::display_name(&raw.chars().take(500).collect::<String>()).ok_or_else(invalid)?
+        storage::display_name(&raw).ok_or_else(invalid)?
     };
     let declared = field.content_type().unwrap_or_default().to_owned();
     let mut stage = disk.stage(limit).await.map_err(disk_error)?;
@@ -145,11 +145,10 @@ impl Draft {
         let file = Uuid::new_v4();
         let uri = format!("galaris://processes/runs/{id}/attachments/{file}");
         stage.register(tx, file, filename, media, None, Some(&uri)).await?;
-        let link = sqlx::query(
+        sqlx::query(
             "INSERT INTO public.process_run_files(id,run_id,file_id,uri,name,position,created_by)
              SELECT gen_random_uuid(),$1,$2,$3,$4,coalesce(max(position),-1)+1,$5
-             FROM public.process_run_files WHERE run_id=$1 AND deleted_at IS NULL
-             HAVING count(*)<500",
+             FROM public.process_run_files WHERE run_id=$1 AND deleted_at IS NULL",
         )
         .bind(id)
         .bind(file)
@@ -158,9 +157,6 @@ impl Draft {
         .bind(actor.user.id)
         .execute(&mut **tx)
         .await?;
-        if link.rows_affected() != 1 {
-            return Err(bad("A run accepts at most 500 file references"));
-        }
         let result = self.apply(tx, actor, Map::from_iter([(name, Value::String(uri))]), None)
             .await?;
         Ok((file, result))

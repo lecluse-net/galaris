@@ -18,7 +18,7 @@ async fn negotiate(agent: i32, remote: Option<&str>) -> Option<(Peer, Audio, Str
     });
     if !network.available()
         || agent <= 0
-        || remote.is_some_and(|sdp| sdp.is_empty() || sdp.len() > 1_000_000)
+        || remote.is_some_and(|sdp| sdp.is_empty())
     {
         return None;
     }

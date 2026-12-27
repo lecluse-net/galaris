@@ -9,7 +9,10 @@ use axum::{
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/project/{action}", post(call))
+        .route(
+            "/api/project/{action}",
+            post(call).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .merge(super::attachments::routes())
 }
 

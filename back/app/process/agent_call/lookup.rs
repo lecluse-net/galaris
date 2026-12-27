@@ -66,7 +66,10 @@ impl AgentCorrelation {
         }
         if execution.is_empty()
             || workflow.is_empty()
-            || lookup.engine.len() + workflow.len() + execution.len() + 2 > 255
+            || workflow.chars().count() > 255
+            || execution.chars().count() > 255
+            || workflow.contains('\0')
+            || execution.contains('\0')
         {
             return Err(invalid());
         }
@@ -100,7 +103,11 @@ impl Pending {
         {
             return Err(invalid());
         }
-        let correlation = format!("{engine}:{}:{}", self.workflow, self.execution);
+        let correlation = crate::app::process::external_sync::correlation_id(
+            engine,
+            &self.workflow,
+            &self.execution,
+        );
         let launch = json!({"version":1,"workflow_id":self.workflow,"process_label":label,"service_code":engine});
         sqlx::query("INSERT INTO public.process_runs
             (id,process_id,launcher_agent_id,launch_snapshot,engine_code,engine_run_id,correlation_id,callback_token,status)

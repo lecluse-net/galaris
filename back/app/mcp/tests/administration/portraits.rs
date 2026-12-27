@@ -23,6 +23,10 @@ pub(super) async fn run(
         )
     };
     let list = || modern(client, url, token, "tools/list", json!({}));
+    sqlx::query("UPDATE llm_providers SET api_key='' WHERE id=$1")
+        .bind(provider)
+        .execute(pool)
+        .await?;
     for (enabled, active) in [(true, true), (false, true), (true, false), (true, true)] {
         sqlx::query("UPDATE llms SET output_image=$2 WHERE id=$1")
             .bind(model)
@@ -53,6 +57,10 @@ pub(super) async fn run(
             assert!(denied["result"]["_meta"]["galaris.authorization/v1"].is_null());
         }
     }
+    sqlx::query("UPDATE llm_providers SET api_key='synthetic-avatar-key' WHERE id=$1")
+        .bind(provider)
+        .execute(pool)
+        .await?;
     let original: Option<Vec<u8>> = sqlx::query_scalar("SELECT avatar FROM agents WHERE id=$1")
         .bind(peer)
         .fetch_one(pool)

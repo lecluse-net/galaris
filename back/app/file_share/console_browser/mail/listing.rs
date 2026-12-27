@@ -37,17 +37,11 @@ pub(super) fn tree(folders: Vec<Folder>) -> Result<BTreeMap<String, Node>> {
         } else {
             vec![folder.name.as_str()]
         };
-        if parts.len() > 64 || folder.name.chars().count() > 512 {
-            return Err(invalid());
-        }
         let mut path = String::new();
         for (index, part) in parts.iter().enumerate() {
             path.push_str("b_");
             URL_SAFE_NO_PAD.encode_string(part.as_bytes(), &mut path);
             path.push('/');
-            if path.len() > 4096 || nodes.len() > 20_000 {
-                return Err(invalid());
-            }
             let node = nodes.entry(path.clone()).or_insert_with(|| Node {
                 name: label(part),
                 mailbox: None,
@@ -73,9 +67,6 @@ impl Cursor {
         let Some(cursor) = cursor.filter(|s| !s.is_empty()) else {
             return Ok(Self::default());
         };
-        if cursor.len() > 8192 {
-            return Err(invalid());
-        }
         let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| invalid())?;
         let (key, offset, next, messages): (String, usize, Option<String>, bool) =
             serde_json::from_slice(&bytes).map_err(|_| invalid())?;
@@ -144,7 +135,7 @@ impl Browser {
     }
 
     pub(super) async fn list(&self, limit: usize, cursor: Option<&str>) -> Result<Value> {
-        if !(1..=500).contains(&limit) {
+        if limit == 0 {
             return Err(invalid());
         }
         let path = &self.path;

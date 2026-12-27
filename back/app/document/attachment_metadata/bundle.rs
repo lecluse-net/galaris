@@ -8,13 +8,10 @@ use axum::{
 use std::io::{Cursor, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-const MAX_SNAPSHOT: usize = 12_000_000;
-const MAX_BUNDLE: usize = 64_000_000;
-
 pub(in crate::app::document) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/documents/{document_id}/export-bundle", post(export))
-        .layer(DefaultBodyLimit::max(6 * MAX_SNAPSHOT + 1024))
+        .layer(DefaultBodyLimit::disable())
 }
 
 #[derive(Deserialize)]
@@ -24,10 +21,6 @@ struct Snapshot {
 
 fn invalid(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
-}
-
-fn too_large() -> ApiError {
-    invalid("The document bundle exceeds the 64 MB limit")
 }
 
 fn unavailable() -> ApiError {
@@ -44,8 +37,8 @@ async fn export(
         return Err(invalid("A document is required"));
     }
     let html = body.map_err(|_| invalid("Invalid snapshot"))?.0.html;
-    if html.is_empty() || html.len() > MAX_SNAPSHOT {
-        return Err(invalid("The document snapshot exceeds the 12 MB limit"));
+    if html.is_empty() {
+        return Err(invalid("Expected a document snapshot"));
     }
     let prefix = format!("document://{document}/attachments/");
     let referenced: HashSet<_> = html.split(&prefix).skip(1)
@@ -57,16 +50,12 @@ async fn export(
     if resolved.len() != files.len() {
         return Err(missing());
     }
-    // Count actual stored sizes, even when a historical manifest understates one.
-    let mut remaining = MAX_BUNDLE;
     let mut links = BTreeMap::new();
     let mut parts = Vec::new();
     if !files.is_empty() {
         let volume = stored::Volume::select(&mut tx).await.map_err(|_| unavailable())?;
         for file in files {
             let item = resolved.remove(&file.id).ok_or_else(missing)?;
-            let size = usize::try_from(item.size_bytes).map_err(|_| too_large())?;
-            remaining = remaining.checked_sub(size).filter(|left| *left >= html.len()).ok_or_else(too_large)?;
             let basename = item.name.rsplit(['/', '\\']).next().ok_or_else(missing)?;
             let path = format!("attachments/{}-{basename}", file.id);
             let bytes = volume.read(&item).await.map_err(|_| unavailable())?;
@@ -87,16 +76,10 @@ async fn export(
                 output.push_str(&prefix);
                 rest = after;
             }
-            if output.len() > remaining {
-                return Err(too_large());
-            }
         }
         output.push_str(rest);
-        if output.len() > remaining {
-            return Err(too_large());
-        }
         parts.push(("document.html".into(),output.into_bytes()));
-        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new())).set_auto_large_file();
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         for (path,bytes) in parts {
             zip.start_file(path,options).map_err(|_| ApiError::internal())?;

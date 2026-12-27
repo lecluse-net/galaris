@@ -205,7 +205,7 @@ fn cardinality(element: &Element, registry: &Registry) -> Option<Cardinality> {
         None => text,
     }
     .strip_prefix('$')?;
-    if variable.len() > 200 || !valid_id(variable) || !registry.is_integer(variable) {
+    if !valid_id(variable) || !registry.is_integer(variable) {
         return None;
     }
     Some(Cardinality::Declared {

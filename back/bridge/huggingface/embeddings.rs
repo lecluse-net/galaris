@@ -12,8 +12,6 @@ use url::Url;
 
 const HUB: &str = "https://huggingface.co/api/models/";
 const ROUTER: &str = "https://router.huggingface.co/";
-const HUB_RESPONSE_LIMIT: usize = 4_000_000;
-const EMBEDDING_RESPONSE_LIMIT: usize = 32_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 pub(crate) enum EmbeddingProtocol {
@@ -38,7 +36,7 @@ pub(crate) struct EmbeddingRoute {
     pub model: String,
     pub protocol: EmbeddingProtocol,
     pub authorization: http::HeaderValue,
-    pub transport: BoundedEmbeddingTransport,
+    pub transport: EmbeddingTransport,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -136,7 +134,7 @@ impl HuggingFaceEmbeddings {
             .send()
             .await
             .map_err(|_| EmbeddingError::Discovery)?;
-        let payload = read_bounded(response, HUB_RESPONSE_LIMIT)
+        let payload = read_payload(response)
             .await
             .map_err(|_| EmbeddingError::Discovery)?;
         let catalog: Catalog =
@@ -173,7 +171,7 @@ impl HuggingFaceEmbeddings {
             model: effective,
             protocol,
             authorization,
-            transport: BoundedEmbeddingTransport(self.client),
+            transport: EmbeddingTransport(self.client),
         })
     }
 }
@@ -185,15 +183,7 @@ fn split_model(model: &str) -> Result<(&str, &str, Option<EmbeddingProtocol>), E
         Some(_) => return Err(EmbeddingError::Model),
         None => (model, None),
     };
-    let (org, model) = name.split_once('/').ok_or(EmbeddingError::Model)?;
-    if [org, model].iter().any(|segment| {
-        matches!(*segment, "" | "." | "..")
-            || !segment
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
-    }) {
-        return Err(EmbeddingError::Model);
-    }
+    let (org, model) = super::hub_model(name).ok_or(EmbeddingError::Model)?;
     Ok((org, model, selected))
 }
 
@@ -274,12 +264,12 @@ impl Catalog {
     }
 }
 
-/// A separate buffered Rig transport for HF's capped embedding response.
+/// A separate buffered Rig transport for HF's JSON embedding response.
 /// Reuse Galaris's configured reqwest client, including its redirect policy.
 #[derive(Clone)]
-pub(crate) struct BoundedEmbeddingTransport(reqwest::Client);
+pub(crate) struct EmbeddingTransport(reqwest::Client);
 
-impl HttpClientExt for BoundedEmbeddingTransport {
+impl HttpClientExt for EmbeddingTransport {
     fn send<T, U>(
         &self,
         request: Request<T>,
@@ -297,7 +287,7 @@ impl HttpClientExt for BoundedEmbeddingTransport {
             .body(body.into());
         async move {
             let response = request.send().await.map_err(Error::instance)?;
-            let response = read_bounded(response, EMBEDDING_RESPONSE_LIMIT).await?;
+            let response = read_payload(response).await?;
             Ok(response.map(|data| Box::pin(async move { Ok(U::from(data)) }) as LazyBody<U>))
         }
     }
@@ -326,10 +316,7 @@ fn unsupported() -> Error {
     ))
 }
 
-async fn read_bounded(
-    mut response: reqwest::Response,
-    limit: usize,
-) -> http::Result<Response<Bytes>> {
+async fn read_payload(mut response: reqwest::Response) -> http::Result<Response<Bytes>> {
     let status = response.status();
     if !status.is_success() {
         return Err(Error::non_success_with_details(
@@ -338,23 +325,10 @@ async fn read_bounded(
             String::new(),
         ));
     }
-    let too_large = || {
-        Error::instance(io::Error::other(
-            "Hugging Face response exceeds its size limit.",
-        ))
-    };
-    if response
-        .content_length()
-        .is_some_and(|size| size > limit as u64)
-    {
-        return Err(too_large());
-    }
     let headers = response.headers().clone();
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(Error::instance)? {
-        if chunk.len() > limit - body.len() {
-            return Err(too_large());
-        }
+        body.try_reserve(chunk.len()).map_err(Error::instance)?;
         body.extend_from_slice(&chunk);
     }
     let mut result = Response::new(Bytes::from(body));

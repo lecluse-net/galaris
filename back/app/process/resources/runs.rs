@@ -80,7 +80,7 @@ async fn visible(
     let mut rows = sqlx::query_as::<_, Entry>(&sql)
         .bind(id).bind(None::<i32>).bind(false).bind(agent)
         .bind(false).bind(delegated).bind(query)
-        .bind(offset.max(0)).bind(limit.clamp(1, 501))
+        .bind(offset.max(0)).bind(limit.max(1))
         .fetch_all(&mut **tx).await.map_err(storage)?;
     for row in &mut rows {
         protect_text(&mut row.summary, &["label", "workflow_id", "status"]);

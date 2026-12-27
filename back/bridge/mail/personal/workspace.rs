@@ -60,7 +60,7 @@ pub(super) async fn save(
     let mut scope = Access::lock(&state,&actor,&headers,false).await?;
     scope.selected(id).await?;
     let raw = input.settings.to_string();
-    if !input.settings.is_object() || raw.len()>256_000 {
+    if !input.settings.is_object() {
         return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY,"Invalid mail settings"));
     }
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;

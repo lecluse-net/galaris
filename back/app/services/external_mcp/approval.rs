@@ -216,12 +216,6 @@ pub(super) async fn reserve(
     if let Some(id) = duplicate {
         return Ok(Decision::Closed(id));
     }
-    let room=sqlx::query_scalar::<_,bool>("SELECT count(*) FILTER(WHERE agent_id=$1)<50 AND count(*) FILTER(WHERE approver_user_id=$2)<200
-        FROM public.service_action_authorizations WHERE status IN ('pending','approved','executing','outcome_unknown') AND (agent_id=$1 OR approver_user_id=$2)")
-        .bind(account.agent).bind(account.manager).fetch_one(&mut **tx).await?;
-    if !room {
-        return Ok(Decision::Invalid);
-    }
     let request = Uuid::new_v4();
     let sealed = serde_json::to_string(&Proposal {
         request,
@@ -231,9 +225,6 @@ pub(super) async fn reserve(
         args: args.clone(),
     })
     .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-    if sealed.len() > 1024 * 1024 {
-        return Ok(Decision::Invalid);
-    }
     let inserted=sqlx::query("INSERT INTO public.service_action_authorizations
         (id,operation_key,agent_id,approver_user_id,service_id,connection_id,source,capability_kind,capability_name,
         runtime,context_key,fingerprint,configuration_fingerprint,policy_source,mode,status,policy_version,preview,
@@ -353,7 +344,6 @@ pub(crate) async fn review(
         .map(|m| {
             m.keys()
                 .filter(|n| valid_field(n))
-                .take(15)
                 .cloned()
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -378,7 +368,7 @@ pub(crate) async fn review(
 }
 
 fn valid_field(name: &str) -> bool {
-    name.len() <= 50 && super::valid(name)
+    super::valid(name)
 }
 
 impl Review {

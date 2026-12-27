@@ -98,7 +98,7 @@ pub(crate) async fn read_observed(
             if let Some(target)=selected && ids.as_ref().is_some_and(|group|!group.contains(&target)){return Err(DENIED)}
             let id=if op==Op::Get{Some(integer(&data["process_id"])?)}else{None};
             let limit=data["limit"].as_i64().unwrap_or(50);
-            if !(1..=500).contains(&limit){return Err(INVALID)}
+            if limit < 1{return Err(INVALID)}
             let mut rows:Vec<Metadata>=sqlx::query_as("SELECT d.id,d.agent_id,d.service_id,coalesce(s.code,'') AS service_code,
               d.engine_process_id,d.label,d.description,d.created_at,d.updated_at FROM public.process_definitions d
               LEFT JOIN public.services s ON s.id=d.service_id AND s.code IN ('galaris','fake','n8n')
@@ -123,9 +123,6 @@ pub(crate) async fn read_observed(
         Op::Children=>children(tx,agent,&data,if personal{Some(vec![])}else{ids}).await?,
         Op::History=>history(tx,agent,&data,ids).await?,
     };
-    if value.to_string().len() > 1_000_000 {
-        return Err(INVALID);
-    }
     Ok((value, observed))
 }
 async fn history(
@@ -136,7 +133,7 @@ async fn history(
 ) -> Result<Value, InferenceError> {
     let page = args["page"].as_i64().unwrap_or(1);
     let limit = args["page_size"].as_i64().unwrap_or(50);
-    if page < 1 || !matches!(limit, 10 | 20 | 50 | 100 | 500) {
+    if page < 1 || limit < 1 {
         return Err(INVALID);
     }
     let offset = (page - 1).checked_mul(limit).ok_or(INVALID)?;
@@ -182,7 +179,7 @@ async fn children(
     let id = run_id(&args["run_id"])?;
     let page = args["page"].as_i64().unwrap_or(1);
     let limit = args["page_size"].as_i64().unwrap_or(50);
-    if page < 1 || !matches!(limit, 10 | 20 | 50 | 100 | 500) {
+    if page < 1 || limit < 1 {
         return Err(INVALID);
     }
     let offset = (page - 1).checked_mul(limit).ok_or(INVALID)?;
@@ -303,7 +300,7 @@ async fn metrics(
 /// Prefer live runs over a new launch. The query never projects variables,
 /// input dossiers, answers or process bodies.
 pub(crate) const DISPATCH_RUNS: &str = "
-    SELECT 'run','galaris://processes/runs/'||r.id,left(d.label,48),r.status,false
+    SELECT 'run','galaris://processes/runs/'||r.id,d.label,r.status,false
     FROM src JOIN process_runs r ON r.launcher_agent_id=$1 AND r.requester_user_id=$2
     JOIN process_definitions d ON d.id=r.process_id AND d.deleted_at IS NULL AND d.code IS NOT NULL
     JOIN share_configs c ON c.id=d.share_id AND c.deleted_at IS NULL AND c.resource_kind='process'
@@ -311,15 +308,15 @@ pub(crate) const DISPATCH_RUNS: &str = "
       AND EXISTS (SELECT FROM share_effective_access e WHERE e.share_id=c.id AND e.agent_id=$1)
       AND (src.room IS NULL OR EXISTS (SELECT FROM conversation_process_links l
          JOIN conversation_rounds b ON b.id=l.round_id WHERE l.process_run_id=r.id AND b.room_id=src.room AND b.requester_user_id=$2))
-    ORDER BY (r.status='waiting') DESC,r.created_at DESC,r.id LIMIT 4";
+    ORDER BY (r.status='waiting') DESC,r.created_at DESC,r.id";
 
 pub(crate) const DISPATCH_DEFINITIONS: &str = "
-    SELECT 'workflow',d.engine_process_id,left(d.label,48),'',false
+    SELECT 'workflow',d.engine_process_id,d.label,'',false
     FROM src JOIN process_definitions d ON d.agent_id=$1
     JOIN services s ON s.id=d.service_id AND s.code='galaris'
     WHERE d.deleted_at IS NULL AND NOT d.archived AND d.code IS NOT NULL
-      AND length(d.engine_process_id) BETWEEN 1 AND 64
+      AND d.engine_process_id <> ''
       AND NOT starts_with(d.engine_process_id,'agent_admin:')
       AND NOT starts_with(d.engine_process_id,'service_admin:')
       AND EXISTS (SELECT FROM share_effective_access e WHERE e.share_id=d.share_id AND e.agent_id=$1)
-    ORDER BY d.id DESC LIMIT 8";
+    ORDER BY d.id DESC";

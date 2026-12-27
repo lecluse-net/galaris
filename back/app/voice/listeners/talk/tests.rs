@@ -12,6 +12,13 @@ use tokio_tungstenite::{
 
 #[test]
 fn talk_signaling_rejects_downgrade_and_tracks_the_authorized_participant() {
+    let urls = (0..17)
+        .map(|id| format!("turn:relay{id}.example.test"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        wire::servers(&json!({"turnservers":[{"urls":urls}]})).len(),
+        17
+    );
     let base = "https://cloud.example.test";
     let settings = json!({"servers":[{"server":"https://voice.example.test/hpb/"}],
         "turnservers":[{"urls":["turn:relay.example.test"],"username":"example","credential":"example"}]});
@@ -150,7 +157,7 @@ async fn talk_hpb_negotiates_two_real_media_legs_and_honors_hangup() {
         let _ = link.monitor().await;
         link.close().await;
     };
-    timeout(Duration::from_secs(18), async {
+    tokio::time::timeout(Duration::from_secs(18), async {
         tokio::join!(server, client);
     })
     .await

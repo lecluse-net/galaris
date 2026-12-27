@@ -18,7 +18,7 @@ pub(in crate::app::file_share) async fn source(
     agent: i32,
     uri: &str,
 ) -> Result<Source, ApiError> {
-    if uri.chars().count() > 4096 || uri.chars().any(char::is_control) {
+    if uri.chars().any(char::is_control) {
         return Err(invalid(&HeaderMap::new()));
     }
     let (scheme, locator) = uri

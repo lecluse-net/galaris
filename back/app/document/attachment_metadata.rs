@@ -239,7 +239,6 @@ pub(crate) async fn readable_attachment(
          WHERE d.id=$1 AND d.deleted_at IS NULL AND f.size_bytes>0
            AND d.provider_code='native' AND d.storage_kind='text' AND d.document_format='text'
            AND NOT (d.metadata ?| ARRAY['evidence_validator','source_evidence'])
-           AND f.media_type IN ('text/plain','application/pdf')
          FOR SHARE OF d,s,a,f)
          SELECT manifest,media_type,size_bytes,sha256 FROM candidate
          JOIN LATERAL ({}) acl ON acl.allowed", super::live_acl::work_read_subquery()
@@ -283,7 +282,7 @@ impl Manifest {
                  WHERE a.dataset_id=$1 AND a.deleted_at IS NULL
                    AND (a.file_id IS NULL OR EXISTS (SELECT FROM public.file_context_access r
                         WHERE r.file_id=a.file_id AND r.in_document AND (r.user_id=$2 OR r.agent_id=$3)))
-                 ORDER BY a.created_at,a.id LIMIT 500",
+                 ORDER BY a.created_at,a.id",
             )
             .bind(document)
             .bind(user)

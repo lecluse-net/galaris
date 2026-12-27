@@ -157,12 +157,7 @@ async fn handle(
         require_llm_api(&state, &actor, &headers).await?;
         Principal::User(actor)
     };
-    let bytes = to_bytes(body, MAX_BODY_BYTES).await.map_err(|_| {
-        ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Messages request is too large",
-        )
-    })?;
+    let bytes = crate::core::http::read_body(body).await?;
     let mut fields: Map<String, Value> =
         serde_json::from_slice(&bytes).map_err(|_| invalid("Expected a JSON Messages request"))?;
     if let Principal::Managed(gateway) = &principal {

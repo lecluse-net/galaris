@@ -11,7 +11,7 @@ tests restent l’autorité sur le comportement.
 
 - 76 modules backend déclarés ;
 - 39 modules frontend déclarés ;
-- 744 arêtes de dépendance backend ;
+- 745 arêtes de dépendance backend ;
 - 239 arêtes de dépendance frontend ;
 - 455 arêtes entre domaines `app`/`bridge` ;
 - 116 paires de domaines directement bidirectionnelles ;
@@ -456,6 +456,7 @@ tests restent l’autorité sur le comportement.
 | `app.lab` | `app.topic` | `back/app/lab/from_source/memory.rs` |
 | `app.lab` | `app.voice` | `back/app/lab/mcp/source_import.rs`, `back/app/lab/mcp/source_import/executor.rs` |
 | `app.lab` | `app.work` | `back/app/lab/datasets/from_work.rs`, `back/app/lab/datasets/from_work/work_analysis.rs`, `back/app/lab/datasets/preview.rs`, `back/app/lab/from_execution.rs`, `back/app/lab/from_source/memory.rs`, `back/app/lab/mcp/source_import/executor.rs`, `back/app/lab/mcp/source_import/trace.rs` |
+| `app.lab` | `core.allocation_capacity` | `back/app/lab/datasets/preview.rs` |
 | `app.lab` | `core.authorize` | `back/app/lab/mcp/change.rs`, `back/app/lab/mcp/operation.rs`, `back/app/lab/work/analysis.rs`, `back/app/lab/worker/interactive/access.rs` |
 | `app.lab` | `core.dbadmin` | `back/app/lab/models.rs` |
 | `app.lab` | `core.editorial` | `back/app/lab/from_source/memory.rs` |
@@ -515,7 +516,7 @@ tests restent l’autorité sur le comportement.
 | `app.llm` | `core.dbadmin` | `back/app/llm/mod.rs`, `back/app/llm/models.rs`, `back/app/llm/provider_catalog_index.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_seed.rs`, `back/app/llm/video_output_migration.rs` |
 | `app.llm` | `core.events` | `back/app/llm/profile_admin/changes.rs`, `back/app/llm/provider_admin.rs` |
 | `app.llm` | `core.health` | `back/app/llm/contact.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/worker.rs` |
-| `app.llm` | `core.http` | `back/app/llm/call_router.rs`, `back/app/llm/chat_proxy/anthropic.rs`, `back/app/llm/chat_proxy/stream.rs`, `back/app/llm/configured_models.rs`, `back/app/llm/discovery.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/embedded_anthropic/fixture.rs`, `back/app/llm/personal_preferences.rs`, `back/app/llm/profile_admin.rs`, `back/app/llm/profile_admin/changes.rs`, `back/app/llm/provider_admin.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/provider_router.rs`, `back/app/llm/provider_router/quota.rs`, `back/app/llm/provider_specialized.rs`, `back/app/llm/store.rs`, `back/app/llm/worker/tools/media.rs` |
+| `app.llm` | `core.http` | `back/app/llm/call_router.rs`, `back/app/llm/chat_proxy.rs`, `back/app/llm/chat_proxy/anthropic.rs`, `back/app/llm/chat_proxy/stream.rs`, `back/app/llm/configured_models.rs`, `back/app/llm/discovery.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/embedded_anthropic/fixture.rs`, `back/app/llm/personal_preferences.rs`, `back/app/llm/profile_admin.rs`, `back/app/llm/profile_admin/changes.rs`, `back/app/llm/provider_admin.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/provider_router.rs`, `back/app/llm/provider_router/quota.rs`, `back/app/llm/provider_specialized.rs`, `back/app/llm/store.rs`, `back/app/llm/worker/tools/media.rs` |
 | `app.llm` | `core.params` | `back/app/llm/call_read/tools.rs`, `back/app/llm/call_reconciliation.rs`, `back/app/llm/chat_proxy/image.rs`, `back/app/llm/configured_embeddings.rs`, `back/app/llm/contact.rs`, `back/app/llm/decision_execution.rs`, `back/app/llm/embedded_anthropic.rs`, `back/app/llm/embedded_anthropic/fixture.rs`, `back/app/llm/embedded_anthropic/postgres_tests/deep_pause.rs`, `back/app/llm/embedded_anthropic/postgres_tests/deep_pause/ask.rs`, `back/app/llm/embedded_limit.rs`, `back/app/llm/embedding_router.rs`, `back/app/llm/model_admission.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/model_admission/embedding.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/model_admission/specialist/transcript.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/store/journal/decision.rs`, `back/app/llm/trace_retention.rs` |
 | `app.llm` | `core.storage` | `back/app/llm/analysis_read.rs`, `back/app/llm/analysis_read/analyze/preparation.rs`, `back/app/llm/embedded_anthropic/image.rs`, `back/app/llm/store/files/disk.rs` |
 | `app.llm` | `core.store` | `back/app/llm/configured_models.rs`, `back/app/llm/profile_admin/catalogue.rs`, `back/app/llm/profile_admin/changes.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/provider_admin.rs`, `back/app/llm/provider_admin/personal.rs`, `back/app/llm/provider_router.rs` |
@@ -1722,14 +1723,14 @@ Aucune composante cyclique détectée.
 | PUT | `/api/datasets/{id}/content` | `app.dataset` | `save` | `back/app/dataset/router.rs:49` |
 | POST | `/api/datasets/{id}/revisions/{number}/restore` | `app.dataset` | `restore` | `back/app/dataset/router.rs:50` |
 | GET | `/api/documents/library/agents` | `app.document` | `catalogue` | `back/app/document/agent_library.rs:31` |
-| POST | `/api/documents/{document_id}/export-bundle` | `app.document` | `export` | `back/app/document/attachment_metadata/bundle.rs:16` |
+| POST | `/api/documents/{document_id}/export-bundle` | `app.document` | `export` | `back/app/document/attachment_metadata/bundle.rs:13` |
 | PATCH | `/api/documents/{document_id}/attachments/{attachment_id}` | `app.document` | `rename` | `back/app/document/attachment_metadata/changes.rs:7` |
 | DELETE | `/api/documents/{document_id}/attachments/{attachment_id}` | `app.document` | `detach` | `back/app/document/attachment_metadata/changes.rs:12` |
 | POST | `/api/documents/{document_id}/import-image` | `app.document` | `import_image` | `back/app/document/attachment_metadata/upload/pasted.rs:10` |
 | POST | `/api/documents/{document_id}/attachments` | `app.document` | `add` | `back/app/document/attachment_metadata/upload.rs:27` |
 | GET | `/api/documents/{document_id}/attachments` | `app.document` | `list` | `back/app/document/attachment_metadata.rs:33` |
 | GET | `/api/documents/{document_id}/attachments/{attachment_id}/info` | `app.document` | `info` | `back/app/document/attachment_metadata.rs:35` |
-| POST | `/api/documents/order/batch` | `app.document` | `move_batch` | `back/app/document/classification/batch_order.rs:16` |
+| POST | `/api/documents/order/batch` | `app.document` | `move_batch` | `back/app/document/classification/batch_order.rs:15` |
 | PUT | `/api/documents/tags/{tag_id}/sharing` | `app.document` | `replace` | `back/app/document/classification/folder_sharing.rs:12` |
 | POST | `/api/documents/tags` | `app.document` | `create` | `back/app/document/classification/folders.rs:18` |
 | PUT | `/api/documents/tags/{tag_id}` | `app.document` | `update` | `back/app/document/classification/folders.rs:19` |
@@ -1944,8 +1945,8 @@ Aucune composante cyclique détectée.
 | POST | `/api/profile/openai/responses/compact` | `app.llm` | `create` | `back/app/llm/chat_proxy/responses/compact.rs:50` |
 | POST | `/api/llm/openai/responses` | `app.llm` | `create` | `back/app/llm/chat_proxy/responses.rs:17` |
 | POST | `/api/profile/openai/responses` | `app.llm` | `create` | `back/app/llm/chat_proxy/responses.rs:21` |
-| POST | `/api/llm/openai/chat/completions` | `app.llm` | `complete` | `back/app/llm/chat_proxy.rs:61` |
-| POST | `/api/profile/openai/chat/completions` | `app.llm` | `complete` | `back/app/llm/chat_proxy.rs:65` |
+| POST | `/api/llm/openai/chat/completions` | `app.llm` | `complete` | `back/app/llm/chat_proxy.rs:59` |
+| POST | `/api/profile/openai/chat/completions` | `app.llm` | `complete` | `back/app/llm/chat_proxy.rs:63` |
 | POST | `/api/profile/decisions` | `app.llm` | `decide` | `back/app/llm/decision_router.rs:37` |
 | POST | `/api/llm/anthropic/v1/messages` | `app.llm` | `dispatch` | `back/app/llm/embedded_anthropic/gateway.rs:54` |
 | POST | `/api/profile/anthropic/v1/messages` | `app.llm` | `dispatch` | `back/app/llm/embedded_anthropic/gateway.rs:55` |

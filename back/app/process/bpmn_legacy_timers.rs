@@ -5,14 +5,12 @@ use chrono::{DateTime, Datelike, Months, NaiveDate, TimeDelta, Utc, Weekday};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-const DAY: u128 = 86_400_000_000;
-
 fn duration(literal: &str) -> Option<bool> {
     let (months, micros) = duration_parts(literal)?;
     Some(months > 0 || micros > 0)
 }
 
-fn duration_parts(literal: &str) -> Option<(u32, u128)> {
+pub(super) fn duration_parts(literal: &str) -> Option<(u32, u128)> {
     let mut remaining = literal.strip_prefix('P')?;
     let (mut months, mut micros) = (0_u128, 0_u128);
     let (mut time, mut last) = (false, 0);
@@ -35,11 +33,14 @@ fn duration_parts(literal: &str) -> Option<(u32, u128)> {
                 .bytes()
                 .take_while(u8::is_ascii_digit)
                 .count();
-            if !(1..=6).contains(&count) {
+            if count == 0 {
                 return None;
             }
-            fraction =
-                Some(remaining[1..=count].parse::<u128>().ok()? * 10_u128.pow((6 - count) as u32));
+            // PostgreSQL persists timestamps at microsecond precision.
+            let digits = count.min(6);
+            fraction = Some(
+                remaining[1..=digits].parse::<u128>().ok()? * 10_u128.pow((6 - digits) as u32),
+            );
             remaining = &remaining[count + 1..];
         }
         let unit = *remaining.as_bytes().first()?;
@@ -70,8 +71,7 @@ fn duration_parts(literal: &str) -> Option<(u32, u128)> {
             )?;
         }
     }
-    (components > 0 && months <= 119_988 && micros < 1_000_000_000 * DAY)
-        .then_some((months as u32, micros))
+    (components > 0).then_some((u32::try_from(months).ok()?, micros))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -333,13 +333,12 @@ fn variable(value: &str) -> Option<&str> {
 
 fn literal(key: &str, value: &str, retain_duration: bool) -> Option<(&'static str, Value)> {
     match key {
-        "timeDuration" if value.len() <= 120 => {
+        "timeDuration" => {
             duration(value)?;
             if !retain_duration
                 && let Some(digits) = value.strip_prefix("PT").and_then(|s| s.strip_suffix('S'))
-                && digits.len() <= 8
                 && digits.bytes().all(|b| b.is_ascii_digit())
-                && let Ok(seconds @ 1..=31_536_000) = digits.parse::<u32>()
+                && let Ok(seconds @ 1..) = digits.parse::<i64>()
             {
                 return Some(("delay_seconds", json!(seconds)));
             }
@@ -347,7 +346,7 @@ fn literal(key: &str, value: &str, retain_duration: bool) -> Option<(&'static st
         }
         "timeDate" if deadline(value) => Some(("at", json!(value))),
         "timeDate" => Some(("date_variable", json!(variable(value)?))),
-        "timeCycle" if value.chars().count() <= 256 && cycle(value)? => {
+        "timeCycle" if cycle(value)? => {
             Some(("time_cycle", json!(value)))
         }
         _ => None,
@@ -439,7 +438,7 @@ impl Interval {
         };
         let result =
             date.checked_add_signed(TimeDelta::microseconds(self.micros.checked_mul(index)?))?;
-        (1..=9999).contains(&result.year()).then_some(result)
+        Some(result)
     }
 }
 
@@ -450,16 +449,25 @@ pub(in crate::app::process) enum Deadline {
 }
 
 fn next_cycle(raw: &str, now: DateTime<Utc>) -> Option<Deadline> {
+    firing(raw, now, 0)
+}
+
+/// Locate an occurrence directly from the original anchor. Do not iterate
+/// through the preceding repetitions or allocate a schedule in advance.
+pub(super) fn firing(raw: &str, now: DateTime<Utc>, ordinal: i64) -> Option<Deadline> {
+    (ordinal >= 0).then_some(())?;
     cycle(raw)?.then_some(())?;
     let mut parts = raw.strip_prefix('R')?.split('/');
     let count = parts.next()?;
     let repetitions = count.parse::<i64>().ok();
-    if repetitions == Some(0) {
+    if repetitions.is_some_and(|count| ordinal >= count) {
         return Some(Deadline::Exhausted);
     }
     let first = parts.next()?;
     let Some(last) = parts.next() else {
-        return Interval::parse(first)?.at(now, 1).map(Deadline::At);
+        return Interval::parse(first)?
+            .at(now, ordinal.checked_add(1)?)
+            .map(Deadline::At);
     };
     let backwards = first.starts_with('P');
     let (timestamp, offset) =
@@ -494,7 +502,10 @@ fn next_cycle(raw: &str, now: DateTime<Utc>) -> Option<Deadline> {
         (low, 0)
     } else {
         if anchor >= now {
-            return Some(Deadline::At(anchor));
+            return period
+                .at(local, ordinal)?
+                .checked_sub_signed(offset)
+                .map(Deadline::At);
         }
         let mut high = 1;
         while before(high) {
@@ -509,11 +520,13 @@ fn next_cycle(raw: &str, now: DateTime<Utc>) -> Option<Deadline> {
     if let Some(count) = repetitions {
         if backwards {
             high = high.max(1 - count);
-        } else if high >= count {
-            return Some(Deadline::Exhausted);
         }
     }
-    at(high).map(Deadline::At)
+    let index = high.checked_add(ordinal)?;
+    if backwards && index > 0 || !backwards && repetitions.is_some_and(|count| index >= count) {
+        return Some(Deadline::Exhausted);
+    }
+    at(index).map(Deadline::At)
 }
 
 pub(in crate::app::process) fn due(

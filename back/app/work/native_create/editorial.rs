@@ -1,14 +1,13 @@
-pub(super) use crate::core::editorial::editorial_html;
+use crate::core::editorial::editorial_html;
 
 /// Only model-produced text gets HTML5 repair. Never copy attributes or
-/// active content into a Work objective. Recheck decoded text under the same
-/// reference and size restrictions as a directly supplied paragraph.
+/// active content into a Work objective. Resource references are inert.
 pub(in crate::app::work) fn generated_objective(value: &str) -> Option<String> {
     let value = value.trim();
-    if let Some(html) = editorial_html(value) {
+    if let Some(html) = super::editorial_html(value) {
         return Some(html);
     }
-    if value.contains('\0') || value.chars().count() > 100_000 {
+    if value.contains('\0') {
         return None;
     }
     let document = scraper::Html::parse_fragment(value);
@@ -22,8 +21,13 @@ pub(in crate::app::work) fn generated_objective(value: &str) -> Option<String> {
         match node.value() {
             scraper::Node::Text(content) => text.push_str(&content.text),
             scraper::Node::Element(element) => {
-                if element.attrs().any(|(_, v)| v.contains("://")) {
-                    return None;
+                if let Some(locator) = match element.name() {
+                    "img" => element.attr("src"),
+                    "a" => element.attr("href"),
+                    _ => None,
+                } {
+                    text.push_str(locator);
+                    text.push(' ');
                 }
                 match element.name() {
                     "script" | "style" | "template" | "iframe" | "noscript" => continue,
@@ -45,5 +49,5 @@ pub(in crate::app::work) fn generated_objective(value: &str) -> Option<String> {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    editorial_html(&escaped.replace('\n', "<br>")).filter(|html| html.chars().count() <= 100_000)
+    editorial_html(&escaped.replace('\n', "<br>"))
 }

@@ -43,7 +43,7 @@ async fn children(
     let Query(filters) = filters.map_err(|_| invalid())?;
     let page = filters.page.unwrap_or(1);
     let limit = filters.page_size.unwrap_or(50);
-    if page < 1 || !(1..=500).contains(&limit) {
+    if page < 1 || limit < 1 {
         return Err(invalid());
     }
     let offset = (page - 1).checked_mul(limit).ok_or_else(invalid)?;
@@ -121,7 +121,7 @@ pub(super) async fn verify(
     );
     assert_eq!(
         get(&owner, "page_size=501").await.unwrap().status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        StatusCode::OK
     );
 
     // A private child predates both visible children. Pagination must not

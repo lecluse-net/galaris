@@ -60,7 +60,7 @@ pub(super) fn compile(xml: &str) -> Option<Value> {
         || text(reference,"eventDefinitionRef")? != declaration.id()?
         || !catch.leaf() || catch.attr("errorRef")? != error.id()?
         || boundary.attr("attachedToRef")? != activity.id()? { return None; }
-    let cardinality = exact_integer(text(count,"loopCardinality")?).filter(|n| (1..=128).contains(n))?;
+    let cardinality = exact_integer(text(count,"loopCardinality")?)?;
     let expression = text(condition,"condition")?;
     interrupt_at(expression)?;
     let mut positions = std::collections::BTreeMap::new();
@@ -180,10 +180,14 @@ pub(in crate::app::process) fn transition<'a>(
     let limit = interrupt_at(rule["condition"]["expression"].as_str()?)?;
     let interrupted = (1..=count).contains(&limit);
     let completed = if interrupted { limit } else { count };
-    let order = u64::try_from(order).ok()?;
-    let last = 2 + completed * 2;
+    // The cardinality can be larger than half of u64::MAX. Compute only
+    // the requested transition, without expanding the whole sequence.
+    let order = u128::try_from(order).ok()?;
+    let last = 2 + u128::from(completed) * 2;
     let (expected, target, link) = if order == 1 {
         (start, activity, before)
+    } else if order == 2 && count == 0 {
+        (activity, normal, after)
     } else if order == 2 {
         (activity, inner, activity)
     } else if (3..=last).contains(&order) {
@@ -204,7 +208,7 @@ pub(in crate::app::process) fn transition<'a>(
         (boundary, recovered, handler)
     } else {
         let end = if interrupted { recovered } else { normal };
-        return (order == last + 1 + u64::from(interrupted) && end["id"] == current)
+        return (order == last + 1 + u128::from(interrupted) && end["id"] == current)
             .then_some(Transition::Finish { values: Default::default(), names: &[] });
     };
     (expected["id"] == current).then_some(Transition::Follow {
@@ -240,6 +244,20 @@ fn sequential_error_replays_at_the_committed_iteration_only() {
         target.to_owned()
     };
     assert_eq!(next(&graph, 8), "complete");
+    for count in [0, 129, u64::MAX] {
+        let (_, batch) = Plan::compile(&xml.replace(">3<", &format!(">{count}<"))).unwrap();
+        if count == 0 {
+            assert!(matches!(
+                transition(&batch, "items", 2, &mut json!({})),
+                Some(Transition::Follow {
+                    target: "complete",
+                    ..
+                })
+            ));
+        } else {
+            assert_eq!(next(&batch, 258), "check");
+        }
+    }
     graph["nodes"][1]["multi_instance"]["notification"]["rules"][0]["condition"]["expression"] =
         json!("$numberOfCompletedInstances = 2");
     let edited = write("ReviewItems",&graph,Some("urn:batch")).unwrap();

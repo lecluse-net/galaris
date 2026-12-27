@@ -268,8 +268,7 @@ async fn message(
         || query.body_offset.is_some_and(|offset| offset < 0)
         || query
             .body_limit
-            .is_some_and(|limit| !(1..=50_000).contains(&limit))
-        || query.message_ref.len() > 2048
+            .is_some_and(|limit| limit < 1)
     {
         return Err(invalid(&headers));
     }

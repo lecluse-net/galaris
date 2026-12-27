@@ -161,7 +161,7 @@ pub(super) struct Page {
 impl Page {
     pub(super) fn size(&self) -> Result<i64, ApiError> {
         let n = self.limit.unwrap_or(50);
-        if self.skip < 0 || !(1..=500).contains(&n) {
+        if self.skip < 0 || n < 1 {
             return Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Invalid page",

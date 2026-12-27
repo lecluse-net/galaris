@@ -150,9 +150,6 @@ async fn open(
     let body = Repository {
         uri: query.uri.ok_or_else(invalid)?,
     };
-    if body.uri.chars().count() > 4096 {
-        return Err(invalid());
-    }
     let room = Room {
         id: destination.room_id,
         viewer: query.agent_id,

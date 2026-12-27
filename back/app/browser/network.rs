@@ -75,9 +75,9 @@ pub(super) async fn authorize(
         (request.owner.agent_id, request.owner.user_id),
         (Some(1..), None) | (None, Some(1..))
     ) || (request.owner.user_id.is_some() && request.owner.work_id.is_some())
-        || !(1..=4096).contains(&request.url.chars().count())
-        || !(1..=20).contains(&request.method.chars().count())
-        || !(1..=64).contains(&request.addresses.len())
+        || request.url.is_empty()
+        || request.method.is_empty()
+        || request.addresses.is_empty()
     {
         return Err(invalid());
     }
@@ -206,12 +206,11 @@ async fn agent_decision(
     let mut denied = false;
     let mut pending = false;
     for (action, key) in required.iter().zip(&keys) {
-        if key.len() > 512 {
-            return Ok(invalid);
-        }
         let answer = match decisions.get(key).copied() {
             Some(allowed) => Some(allowed),
             None if (public && !target.local) || (general && action != "local") => Some(true),
+            // Only a new prompt must fit permission_decisions.permission_key.
+            None if key.chars().count() > 512 => return Ok(invalid),
             None => {
                 let (question, scope) = questions::question(&language, action, &target.origin);
                 requests::request_permission(

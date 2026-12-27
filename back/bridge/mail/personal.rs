@@ -37,7 +37,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/mail/accounts", get(accounts::list))
         .merge(drafts::routes())
-        .route("/api/connections/{id}/mail/preferences", get(workspace::preferences).put(workspace::save))
+        .route("/api/connections/{id}/mail/preferences", get(workspace::preferences).put(workspace::save).layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/api/connections/{id}/mail/activity", get(workspace::activity).post(workspace::link))
         .route("/api/connections/{id}/mail/folders", post(folders::change))
         .route("/api/connections/{id}/mail", get(read).patch(change))
@@ -47,7 +47,7 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route(
             "/api/connections/{id}/mail/send",
-            post(submission::send).layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
+            post(submission::send).layer(axum::extract::DefaultBodyLimit::disable()),
         )
 }
 
@@ -262,7 +262,7 @@ async fn read(
         return Ok(Json(Value::Array(visible)));
     };
     let limit = q.limit.unwrap_or(50);
-    if q.message_ref.is_none() && !(1..=500).contains(&limit) {
+    if q.message_ref.is_none() && limit == 0 {
         return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid mail page"));
     }
     let filters = json!({"mailbox":name,"limit":limit,"cursor":q.cursor,"subject":q.subject,

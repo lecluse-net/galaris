@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Days, Utc};
 use sqlx::{PgConnection, PgPool};
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
 use crate::core::params;
@@ -19,12 +19,11 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
             _ = shutdown.cancelled() => break,
             _ = timer.tick() => {}
         }
-        let job = timeout(Duration::from_secs(30), run(&pool));
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => break,
-            result = job => {
-                if !matches!(result, Ok(Ok(()))) {
+            result = run(&pool) => {
+                if result.is_err() {
                     tracing::warn!("Incident trace retention did not complete");
                 }
             }
@@ -61,7 +60,7 @@ async fn prune(
     else {
         return Ok(0);
     };
-    let limit = requested_batch.clamp(1, 500);
+    let limit = requested_batch.max(1);
     if preview {
         let count = format!("WITH batch AS ({ELIGIBLE}) SELECT count(*) FROM batch");
         let count: i64 = sqlx::query_scalar(&count)

@@ -235,7 +235,7 @@ fn result_projection_from_text(
         Some(warning) => format!("{warning}\n\n{result}"),
         None => result,
     };
-    let feedback = (!result.is_empty()).then(|| result.chars().take(4000).collect());
+    let feedback = (!result.is_empty()).then(|| result.clone());
     let normalized = AIResult {
         prompt: original_objective.into(),
         system_prompt: String::new(),

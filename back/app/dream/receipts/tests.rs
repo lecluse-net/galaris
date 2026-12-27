@@ -126,9 +126,23 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
     .execute(&pool)
     .await?;
     assert_eq!(
-        monitor("runtime").send().await?.status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        monitor("runtime")
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?["cycle_count"],
+        12
     );
+    let old: Value = monitor("runtime")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(old["status"], "unavailable");
+    assert_eq!(old["last_published_status"], "idle");
+    assert!(old["published_at"].is_string());
     sqlx::query(
         "UPDATE public.dream_monitoring SET published_at=clock_timestamp() WHERE publisher=$1",
     )
@@ -163,6 +177,31 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
     assert_eq!(overview["completed_operations"], 2);
     assert_eq!(overview["total_operations"], 8);
     assert_eq!(overview["mechanisms"][1]["mechanism_key"], marker);
+    // Loss of the publisher preserves the measurements, without claiming
+    // that the previous worker is still running.
+    sqlx::query(
+        "UPDATE public.dream_monitoring SET published_at=now()-interval '1 hour',
+                 pending_at=now()-interval '1 hour' WHERE publisher=$1",
+    )
+    .bind(publisher)
+    .execute(&pool)
+    .await?;
+    let previous: Value = monitor("overview")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(previous["runtime"]["status"], "unavailable");
+    assert_eq!(previous["pending_operations"], 6);
+    assert!(previous["pending_at"].is_string());
+    sqlx::query(
+        "UPDATE public.dream_monitoring SET pending_requested=false,
+                 published_at=clock_timestamp() WHERE publisher=$1",
+    )
+    .bind(publisher)
+    .execute(&pool)
+    .await?;
     // A grant can be removed while counts are running. Publish and revoke
     // atomically, after the reader has passed its first authorization check.
     sqlx::query("UPDATE public.dream_monitoring SET pending_at=NULL WHERE publisher=$1")
@@ -259,7 +298,23 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
         .execute(&pool)
         .await?;
     other.rollback().await?;
-    for invalid in ["&page_size=501", "&status=done", "&active=maybe", "&page=0"] {
+    let extended: Value = read("&page_size=501")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(extended["page_size"], 501);
+    assert_eq!(extended["total"], 3);
+    let search = format!("&search={}", "x".repeat(201));
+    let absent: Value = read(&search)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(absent["total"], 0);
+    for invalid in ["&page_size=0", "&status=done", "&active=maybe", "&page=0"] {
         assert_eq!(
             read(invalid).send().await?.status(),
             StatusCode::UNPROCESSABLE_ENTITY
@@ -287,24 +342,29 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
         StatusCode::NOT_FOUND
     );
     let call_id = Uuid::new_v4();
+    let correlation = format!("dream-receipt:{id}");
+    // Include the fifty-first visible call, but never the archived one.
     sqlx::query(
-        "INSERT INTO public.llm_calls(id,correlation_ref,started_at,created_at,updated_at,status,
+        "INSERT INTO public.llm_calls(id,correlation_ref,started_at,created_at,updated_at,deleted_at,status,
         provider_name,effective_model,requested_model,stream,request_messages,prompt,system_prompt,
         response_text,reasoning,tool_calls,usage,input_tokens,output_tokens,total_tokens,
         cache_read_tokens,cache_write_tokens,reasoning_tokens,duration)
-        VALUES ($1,$2,now(),now(),now(),'success','synthetic','model','model',false,'[]',
-        'sample','','  text  ','','[]','{}',0,0,0,0,0,0,0)",
+        SELECT CASE WHEN n=0 THEN $1 ELSE gen_random_uuid() END,$2,now()-n*interval '1 second',
+        now(),now(),CASE WHEN n=51 THEN now() END,'success','synthetic','model','model',false,'[]',
+        'sample','',CASE WHEN n=0 THEN '  text  ' ELSE 'call '||n END,'','[]','{}',0,0,0,0,0,0,0
+        FROM generate_series(0,51) n",
     )
     .bind(call_id)
-    .bind(format!("dream-receipt:{id}"))
+    .bind(&correlation)
     .execute(&pool)
     .await?;
     let receipt: Value = detail(id).send().await?.error_for_status()?.json().await?;
     assert_eq!(receipt["prepared_payload"]["secret"], true);
     assert_eq!(receipt["subject_preview"], item["subject_preview"]);
-    assert_eq!(receipt["llm_calls"].as_array().unwrap().len(), 1);
+    assert_eq!(receipt["llm_calls"].as_array().unwrap().len(), 51);
     assert_eq!(receipt["llm_calls"][0]["id"], json!(call_id));
     assert_eq!(receipt["llm_calls"][0]["response_text"], "text");
+    assert_eq!(receipt["llm_calls"][50]["response_text"], "call 50");
     let running: Value = read("&active=1&search=bETa&page_size=500")
         .send()
         .await?
@@ -331,8 +391,8 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
     check_topic(&pool, &client, &base, &token, role, user, &marker).await?;
     server.abort();
     let mut db = pool.begin().await?;
-    sqlx::query("DELETE FROM public.llm_calls WHERE id=$1")
-        .bind(call_id)
+    sqlx::query("DELETE FROM public.llm_calls WHERE correlation_ref=$1")
+        .bind(&correlation)
         .execute(&mut *db)
         .await?;
     sqlx::query("DELETE FROM public.dream_receipts WHERE mechanism_key=$1")

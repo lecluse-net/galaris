@@ -7,6 +7,21 @@ struct Request {
 }
 
 impl Review {
+    pub(super) fn skill_prefix(&self) -> String {
+        let slug = self
+            .code
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        if slug.is_empty() {
+            format!("learned-{}-", self.agent)
+        } else {
+            format!("learned-{slug}-")
+        }
+    }
+
     pub(super) async fn sources(
         &self,
         tx: &mut Tx<'_>,
@@ -107,33 +122,28 @@ impl Review {
                     negative.push(reference)
                 }
             }
+            let eligible = !positive.is_empty() || !negative.is_empty();
+            let revision = observations
+                .iter()
+                .filter(|_| eligible)
+                .map(|row| &row["reference"])
+                .collect::<Vec<_>>();
             return Ok(
                 json!({"work_uri":uri,"terminal_status":status,"language":"","label":"","objective":"",
                 "final_result":"","normalized_error":"","driver_code":"","model_code":"","effort":"","route":"",
-                "observations":observations,"signal":signal,"learning_eligible":!positive.is_empty()||!negative.is_empty(),
-                "learning_evidence_refs":{"REINFORCE":positive,"WEAKEN":negative,"CREATE":[],"REVISE":[]}}),
+                "observations":observations,"signal":signal,"learning_eligible":eligible,
+                "learning_evidence_refs":{"REINFORCE":positive,"WEAKEN":negative,"CREATE":positive,"REVISE":revision}}),
             );
         }
         let rows = self.sources(tx, None).await?;
         let sources = rows
             .iter()
-            .take(12)
             .map(|(id, status)| json!({"work_uri":format!("galaris://work/{id}"),"status":status}))
             .collect::<Vec<_>>();
-        let slug = self
-            .code
-            .to_ascii_lowercase()
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|v| !v.is_empty())
-            .collect::<Vec<_>>()
-            .join("-");
-        if slug.is_empty() {
-            return Err(DENIED);
-        }
         Ok(
             json!({"goal_uri":format!("galaris://goal/{}",self.goal),"goal_revision":self.revision,
-        "period_start":self.start.to_rfc3339(),"period_end":self.end.to_rfc3339(),"skill_code_prefix":format!("learned-{slug}-"),
-        "sample_truncated":rows.len()>12,"sources":sources}),
+        "period_start":self.start.to_rfc3339(),"period_end":self.end.to_rfc3339(),"skill_code_prefix":self.skill_prefix(),
+        "sample_truncated":false,"sources":sources}),
         )
     }
 }

@@ -3,7 +3,6 @@
 use serde::Serialize;
 use serde_json::json;
 use sqlx::{FromRow, PgConnection, PgPool};
-use tokio::time::{Duration, sleep, timeout};
 use uuid::Uuid;
 
 use crate::{
@@ -152,18 +151,8 @@ impl Fenced {
     /// Call only after committing the fence. Owners can need those row locks
     /// to finish, and a live owner must never return a positive stopped signal.
     pub(super) async fn completion(self, pool: &PgPool) -> Result<StopResult, sqlx::Error> {
-        // Give the owner its bounded teardown window, like the Python control.
-        // A remote worker may still be cleaning up when this window elapses.
-        let stopped = timeout(Duration::from_secs(1), async {
-            loop {
-                if audio_stopped(pool, self.session_id).await? {
-                    return Ok::<_, sqlx::Error>(true);
-                }
-                sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .unwrap_or(Ok(false))?;
+        // Report the committed fence immediately. A live owner still controls cleanup.
+        let stopped = audio_stopped(pool, self.session_id).await?;
         Ok(StopResult {
             session_id: self.session_id,
             revoked: true,

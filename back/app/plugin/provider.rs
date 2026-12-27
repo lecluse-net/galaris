@@ -194,7 +194,7 @@ impl ProviderDeclaration {
     pub(super) fn from_member(code: &str, label: &str, digest: &str, bytes: &[u8]) -> Option<Self> {
         let definition: WireDefinition = serde_json::from_slice(bytes).ok()?;
         let Protocol::ChatCompletions = definition.protocol;
-        (definition.aliases.len() <= 16
+        (definition.base_url.chars().count() <= 500
             && provider_endpoint(&definition.base_url).is_some()
             && definition.aliases.iter().all(|alias| {
                 provider_endpoint(alias)
@@ -212,9 +212,6 @@ impl ProviderDeclaration {
 }
 
 fn provider_endpoint(value: &str) -> Option<Url> {
-    if value.chars().count() > 500 {
-        return None;
-    }
     let url = Url::parse(value).ok()?;
     let scheme_allowed = match url.scheme() {
         "https" => true,
@@ -282,8 +279,7 @@ impl StoredMetadata {
     }
 
     /// Re-read signed bytes and the latest activation event at every use.
-    /// A batch holds at most four compressed archives (8 MiB). Decode and
-    /// consume them one at a time, in the caller's original selection order.
+    /// Consume signed archives in the caller's original selection order.
     pub(super) async fn verify_selected(
         db: &mut PgConnection,
         policy: &ProviderPolicy,
@@ -300,11 +296,10 @@ impl StoredMetadata {
                          SELECT operation FROM public.plugin_events WHERE release_id = r.id
                              AND operation <> 'activation_error' ORDER BY id DESC LIMIT 1
                      ))
-                 ) AND octet_length(r.archive) <= $3",
+                 ) AND r.archive IS NOT NULL",
             )
             .bind(ids)
             .bind(active_only)
-            .bind(archive::MAX_UPLOAD_BYTES as i32)
             .fetch_all(&mut *db)
             .await?;
             for row in batch {

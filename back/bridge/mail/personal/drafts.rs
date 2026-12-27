@@ -15,7 +15,7 @@ pub(super) fn routes() -> Router<AppState> {
                 .patch(cancel)
                 .put(save)
                 .delete(remove)
-                .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
+                .layer(axum::extract::DefaultBodyLimit::disable()),
         )
 }
 
@@ -52,9 +52,6 @@ async fn save(
         || !c["to"].is_string()
         || !c["body"].is_string()
         || !c["attachments"].is_array()
-        || c["attachments"]
-            .as_array()
-            .is_some_and(|files| files.len() > 20)
     {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,

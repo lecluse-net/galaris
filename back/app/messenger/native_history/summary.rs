@@ -81,16 +81,12 @@ pub(crate) async fn load(
         other => other,
     };
     if room.is_empty()
-        || room.len() > 500
         || room.contains('\0')
-        || title.chars().count() > 500
         || title.contains('\0')
-        || !crate::core::editorial::safe_text(title)
-        || !crate::core::editorial::safe_text(room)
     {
         return Err(INVALID);
     }
-    let limit = args.limit.filter(|n| *n != 0).unwrap_or(80).clamp(1, 200);
+    let limit = args.limit.filter(|n| *n > 0);
     let room_ids = sqlx::query_scalar::<_, Uuid>(
         "SELECT r.id FROM public.messenger_rooms r
         JOIN public.connections c ON c.id=r.connection_id AND c.active AND c.agent_id=$1
@@ -129,7 +125,7 @@ pub(crate) async fn load(
             return Err(InferenceError::Forbidden);
         }
     }
-    let rows=sqlx::query_as::<_,(Uuid,String,String,Option<Uuid>)>("SELECT m.id,m.direction,right(btrim(m.text),32001),m.contact_memory_item_id
+    let rows=sqlx::query_as::<_,(Uuid,String,String,Option<Uuid>)>("SELECT m.id,m.direction,btrim(m.text),m.contact_memory_item_id
         FROM public.messenger_messages m WHERE m.messenger_room_id=$1 AND m.connection_id=$2 AND m.service_id=$3
           AND m.platform='internal' AND m.deleted_at IS NULL AND m.text<>''
           AND m.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
@@ -142,7 +138,6 @@ pub(crate) async fn load(
     let mut messages = Vec::new();
     let mut lines = Vec::new();
     let (human, assistant) = target.speakers();
-    let mut size = 0;
     for (id, direction, text, message_contact) in rows {
         if let (Some(expected), Some(actual)) = (contact, message_contact)
             && expected != actual
@@ -154,16 +149,12 @@ pub(crate) async fn load(
             continue;
         }
         messages.push(id);
-        if size > 32000 {
-            continue;
-        }
         let name = if direction == "inbound" {
             human
         } else {
             assistant
         };
         let line = format!("{name}: {}", text.trim());
-        size += line.chars().count() + usize::from(!lines.is_empty());
         lines.push(line);
     }
     if lines.is_empty() {
@@ -171,17 +162,17 @@ pub(crate) async fn load(
     }
     lines.reverse();
     let text = lines.join("\n");
-    let safe = redact_secrets(&text).ok_or(INVALID)?;
-    let transcript = safe
-        .chars()
-        .skip(safe.chars().count().saturating_sub(32000))
-        .collect();
+    let transcript = redact_secrets(&text).ok_or(INVALID)?;
     Ok(Source {
         room: room.to_owned(),
-        title: redact_secrets(title).ok_or(INVALID)?,
+        title: redact_secrets(title)
+            .ok_or(INVALID)?
+            .chars()
+            .take(500)
+            .collect(),
         transcript,
         count: messages.len(),
-        truncated: size > 32000,
+        truncated: false,
         messages,
         room_uuid: *id,
         contact,

@@ -155,7 +155,7 @@ pub(crate) async fn work_evidence(
 ) -> Result<Vec<Value>, sqlx::Error> {
     let (global, admin) = super::run_access::Grants::read(&mut *db, actor).await?.management();
     let sql = scoped_run("r.work_id=ANY($1) OR r.await_work_id=ANY($1)");
-    let runs = sqlx::query_as::<_, Run>(&format!("{sql} ORDER BY r.created_at,r.id LIMIT 100"))
+    let runs = sqlx::query_as::<_, Run>(&format!("{sql} ORDER BY r.created_at,r.id"))
         .bind(ids)
         .bind(actor.user.id)
         .bind(global)

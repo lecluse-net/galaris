@@ -10,7 +10,6 @@ use super::order_placements::{
 };
 use super::*;
 
-const MAX_DOCUMENTS: usize = 5_000;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route("/api/documents/order/batch", post(move_batch))
@@ -38,7 +37,6 @@ impl Request {
         let has_parent = self.parent_id.is_some() || self.parent_document_id.is_some();
         if self.node.kind != Kind::Document
             || self.document_ids.first() != Some(&self.node.id)
-            || self.document_ids.len() > MAX_DOCUMENTS
             || distinct.len() != self.document_ids.len()
             || (self.list_only && (has_parent || self.at_root))
             || (self.at_root && has_parent)

@@ -41,7 +41,6 @@ async fn load(
     agent: i32,
     batches: &[Uuid],
     expected: &str,
-    limit: usize,
 ) -> Result<Vec<String>, InferenceError> {
     let rows = sqlx::query_as::<_, (Uuid, Uuid, Value)>(
         "SELECT i.id,a.id,a.result FROM unnest($1::uuid[]) WITH ORDINALITY AS b(id,ord)
@@ -65,7 +64,6 @@ async fn load(
         return Err(InferenceError::Cancelled);
     }
     let mut previous = String::new();
-    let mut remaining = limit;
     let mut texts = Vec::with_capacity(rows.len());
     for (batch, attempt, reference) in rows {
         let result = hydrate_result(batch, attempt, reference)
@@ -75,7 +73,6 @@ async fn load(
         if result["success"] != true || text.trim().is_empty() {
             return Err(DENIED);
         }
-        remaining = remaining.checked_sub(text.chars().count()).ok_or(INVALID)?;
         previous = digest(&previous, batch, attempt, text);
         texts.push(text.to_owned());
     }
@@ -93,7 +90,7 @@ impl Run {
     ) -> Result<Vec<String>, InferenceError> {
         if let Some(expected) = self.checkpoint["evidence_digest"].as_str() {
             let batches = (0..count).map(|n| batch_id(self.id, n)).collect::<Vec<_>>();
-            load(tx, self.id, self.agent_id, &batches, expected, MAX_EVIDENCE).await
+            load(tx, self.id, self.agent_id, &batches, expected).await
         } else {
             // An analysis already under way at upgrade may have inline data.
             let saved: Vec<String> = serde_json::from_value(self.checkpoint["observations"].clone())
@@ -115,7 +112,7 @@ pub(in crate::app::llm::analysis_read) async fn restore_answer(
     let expected = output["answer_digest"].as_str().ok_or(DENIED)?;
     let count = output["coverage"]["expected_batches"]
         .as_u64()
-        .filter(|n| (1..512).contains(n) && output["coverage"]["completed_batches"] == *n)
+        .filter(|n| *n > 0 && output["coverage"]["completed_batches"] == *n)
         .ok_or(DENIED)?;
     let batch = batch_id(analysis, count as usize);
     let mut answer = load(
@@ -124,7 +121,6 @@ pub(in crate::app::llm::analysis_read) async fn restore_answer(
         agent,
         &[batch],
         expected,
-        990_000,
     )
     .await
     .map_err(|error| match error {
@@ -133,8 +129,5 @@ pub(in crate::app::llm::analysis_read) async fn restore_answer(
     })?;
     output.as_object_mut().ok_or(DENIED)?.remove("answer_digest");
     output["answer"] = json!(answer.pop().ok_or(DENIED)?);
-    if output.to_string().len() > 990_000 {
-        return Err(DENIED);
-    }
     Ok(())
 }

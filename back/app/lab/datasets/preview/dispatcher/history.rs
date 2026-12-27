@@ -18,13 +18,7 @@ fn compact(raw: &str, history: bool) -> String {
     } else {
         raw.to_owned()
     };
-    let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
-    if source.chars().count() > 500 {
-        let prefix = source.chars().take(497).collect::<String>();
-        format!("{}...", prefix.trim_end())
-    } else {
-        source
-    }
+    source.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn display(value: &Value) -> String {
@@ -42,10 +36,7 @@ fn author(data: &Value, current: bool) -> String {
             .replace(']', ")")
             .split_whitespace()
             .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(128)
-            .collect::<String>();
+            .join(" ");
         let label = if label.is_empty() {
             "Interlocutor"
         } else {
@@ -155,7 +146,7 @@ fn in_zone(native: &Value, zone: Tz) -> Result<String, InferenceError> {
         id = display(&data["message_id"]);
     }
     let mut previous = Vec::new();
-    for (index, m) in messages.iter().enumerate().rev() {
+    for (index, m) in messages.iter().enumerate() {
         let body = text(&m["text"]);
         if body.is_empty()
             || (!id.is_empty() && display(&m["id"]) == id)
@@ -165,11 +156,7 @@ fn in_zone(native: &Value, zone: Tz) -> Result<String, InferenceError> {
             continue;
         }
         previous.push(format!("- {}", line(m, body, false, zone)?));
-        if previous.len() == 10 {
-            break;
-        }
     }
-    previous.reverse();
     let mut blocks = Vec::new();
     if !previous.is_empty() {
         blocks.push(format!("<history>\n{}\n</history>", previous.join("\n")));
@@ -193,6 +180,16 @@ fn in_zone(native: &Value, zone: Tz) -> Result<String, InferenceError> {
 #[test]
 fn evaluation_history_retains_delivery_context_and_omits_prior_code() {
     use serde_json::json;
+    let messages = (0..=21).map(|id| json!({"id":id, "text":format!("Message {id}")})).collect::<Vec<_>>();
+    let history = in_zone(
+        &json!({"messages":messages, "data":{"id":21, "text":"Current"}}),
+        chrono_tz::UTC,
+    ).unwrap();
+    let lines = history.lines().filter(|line| line.starts_with("- ")).collect::<Vec<_>>();
+    assert_eq!(lines.len(), 21);
+    for (index, line) in lines.iter().enumerate() {
+        assert_eq!(*line, format!("- Interlocutor: Message {index}"));
+    }
     let input = json!({"messages":[
         {"text":"Earlier   message```sample```","time":1699999900,"sender":{"display_name":"Sam","agent_id":4},"role":"assistant"},
         {"text":"unfinished ```code","timestamp":1699999900,"role":"assistant"}],
@@ -203,6 +200,6 @@ fn evaluation_history_retains_delivery_context_and_omits_prior_code() {
     );
     assert_eq!(
         compact(&"é".repeat(501), true),
-        format!("{}...", "é".repeat(497))
+        "é".repeat(501)
     );
 }

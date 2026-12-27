@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::app::document::{
     agent_library::read_scope,
-    data_lifecycle::organization::{MAX_REQUEST_BYTES, validate_personal_icon},
+    data_lifecycle::organization::validate_personal_icon,
     live_acl,
 };
 use axum::{extract::DefaultBodyLimit, routing::post};
@@ -14,7 +14,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/documents/tag-icons", get(list).post(upload))
         .route("/api/documents/icons/resolve", post(resolve))
         .route("/api/documents/{document_id}/icon", put(save))
-        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .layer(DefaultBodyLimit::disable())
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -102,9 +102,6 @@ async fn resolve(
 ) -> Result<Json<BTreeMap<Uuid, Option<String>>>, ApiError> {
     let (mut tx, reader) = read_scope(&state, &actor, &headers).await?;
     let Json(body) = body.map_err(|_| invalid(&headers))?;
-    if body.document_ids.len() > 500 {
-        return Err(invalid(&headers));
-    }
     let values = PersonalIcons::for_user(&mut tx, &actor)
         .resolve(&body.document_ids, reader.global).await?;
     tx.commit().await?;

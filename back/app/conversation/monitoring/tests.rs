@@ -144,7 +144,20 @@ async fn postgres_conversation_history_http_filters_inputs_and_rechecks_scope() 
     .await;
     assert_eq!(errors["total"], 0);
     assert_eq!(errors["summary"]["idle"], 1);
-    for invalid in ["?page_size=501", "?active=maybe", "?status=FROZEN"] {
+    let all = body(list(&owner_token, "?page_size=501"), StatusCode::OK).await;
+    assert_eq!(all["total"], 2);
+    assert_eq!(all["items"].as_array().unwrap().len(), 2);
+    let extended = body(
+        list(&owner_token, "?date_from=0000-01-01&date_to=%2B10000-12-31"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(extended["total"], 2);
+    let no_match = format!("?search={}&channel_kind={}", "x".repeat(201), "z".repeat(101));
+    let empty = body(list(&owner_token, &no_match), StatusCode::OK).await;
+    assert_eq!(empty["total"], 0);
+    for invalid in ["?page_size=0", "?page_size=-1", "?active=maybe", "?status=FROZEN",
+        "?date_from=2025-02-29", "?date_to=-10000-01-01"] {
         body(
             list(&owner_token, invalid),
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -208,6 +221,47 @@ async fn postgres_conversation_history_http_filters_inputs_and_rechecks_scope() 
         snapshot["items"][0]["waits"][0]["question"],
         "Which planet?"
     );
+    let objective = "Which planet?".repeat(32);
+    sqlx::query("UPDATE work SET objective=$2 WHERE id=$1")
+        .bind(work)
+        .bind(&objective)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let question = "Choose a moon".repeat(200);
+    sqlx::query(
+        "UPDATE process_node_attempts a SET prompt=$2
+         FROM process_node_runs n JOIN process_runs r ON r.id=n.run_id
+         WHERE n.id=a.node_run_id AND r.correlation_id=$1 AND n.node_key='ask'",
+    )
+    .bind(&service_code)
+    .bind(&question)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO process_node_runs(id,run_id,node_key,occurrence,status)
+         SELECT gen_random_uuid(),r.id,'extra-'||n,'extra:'||n,'ready'
+         FROM process_runs r CROSS JOIN generate_series(1,100) n WHERE r.correlation_id=$1",
+    )
+    .bind(&service_code)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let expanded = body(
+        http.get(format!("{active}?page_size=501")).bearer_auth(&owner_token),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(expanded["items"][0]["objective"], objective);
+    let waits = expanded["items"][1]["waits"].as_array().unwrap();
+    assert_eq!(waits.len(), 101);
+    assert!(waits.iter().any(|wait| wait["question"] == question));
+    body(
+        http.get(format!("{active}?page_size=0")).bearer_auth(&owner_token),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
     let link = Uuid::new_v4();
     sqlx::query("INSERT INTO conversation_work_links (id,round_id,work_id,action_key,notification_state,notification_attempt_count)
         VALUES($1,$2,$3,'synthetic','UNKNOWN',3)").bind(link).bind(turn).bind(work).execute(&pool).await.unwrap();
@@ -249,7 +303,7 @@ async fn postgres_conversation_history_http_filters_inputs_and_rechecks_scope() 
     ] {
         body(
             resolve(
-                json!({"decision":"SKIPPED","evidence":"Synthetic verification","notification":{
+                json!({"decision":"SKIPPED","evidence":"OK","notification":{
             "kind":"work","link_id":link,"attempt_number":attempt}}),
             ),
             status,
@@ -267,7 +321,15 @@ async fn postgres_conversation_history_http_filters_inputs_and_rechecks_scope() 
         .execute(&pool)
         .await
         .unwrap();
-    let verified = json!({"decision":"DELIVERED","evidence":"Synthetic verification"});
+    for invalid in ["  ", "proof\0data"] {
+        body(
+            resolve(json!({"decision":"DELIVERED","evidence":invalid})),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    let evidence = "Synthetic verification".repeat(100);
+    let verified = json!({"decision":"DELIVERED","evidence":evidence});
     let (first, second) = tokio::join!(
         body(resolve(verified.clone()), StatusCode::OK),
         body(resolve(verified), StatusCode::OK)
@@ -284,6 +346,14 @@ async fn postgres_conversation_history_http_filters_inputs_and_rechecks_scope() 
     .await
     .unwrap();
     assert_eq!(receipts, (1, 1));
+    let saved: String = sqlx::query_scalar(
+        "SELECT evidence FROM conversation_delivery_resolutions WHERE round_id=$1",
+    )
+    .bind(turn)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(saved, evidence);
     body(
         resolve(json!({"decision":"SKIPPED","evidence":"Synthetic verification"})),
         StatusCode::CONFLICT,

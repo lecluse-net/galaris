@@ -5,6 +5,7 @@ WITH base AS (
            matched.round_id, matched.sequence, matched.status AS round_status,
            CASE live.status
                WHEN 'FROZEN' THEN 'READY'
+               WHEN 'PREPARING' THEN 'RUNNING'
                WHEN 'CLAIMED' THEN 'RUNNING'
                WHEN 'RUNNING' THEN 'RUNNING'
                WHEN 'WAITING_APPROVAL' THEN 'WAITING_APPROVAL'
@@ -17,7 +18,7 @@ WITH base AS (
     JOIN public.messenger_messages m ON m.messenger_room_id = room.id AND m.connection_id = c.id
     LEFT JOIN public.messenger_users u ON u.id = m.messenger_user_id AND u.deleted_at IS NULL
     CROSS JOIN LATERAL (
-        SELECT r.id AS round_id, r.status, r.topic_id, l.sequence
+        SELECT r.id AS round_id, CASE WHEN r.status='PREPARING' THEN 'RUNNING' ELSE r.status END AS status, r.topic_id, l.sequence
         FROM public.conversation_round_messages l
         JOIN public.conversation_rounds r ON r.id = l.round_id AND r.room_id = room.id
         WHERE l.message_id = m.id AND l.role = 'input' AND r.voice_session_id IS NULL
@@ -26,7 +27,7 @@ WITH base AS (
     CROSS JOIN LATERAL (
         SELECT r.status FROM public.conversation_rounds r
         WHERE r.room_id = room.id AND r.voice_session_id IS NULL
-        ORDER BY CASE WHEN r.status IN ('CLAIMED','RUNNING') THEN 0
+        ORDER BY CASE WHEN r.status IN ('PREPARING','CLAIMED','RUNNING') THEN 0
                       WHEN r.status = 'FROZEN' THEN 1 ELSE 2 END,
                  r.created_at DESC, r.id DESC LIMIT 1
     ) live

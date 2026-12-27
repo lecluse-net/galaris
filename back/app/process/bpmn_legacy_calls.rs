@@ -130,7 +130,6 @@ fn validate_global_binding(
 
 fn code(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 2048
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))

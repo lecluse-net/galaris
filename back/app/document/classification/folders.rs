@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::*;
 use crate::app::document::data_lifecycle::organization::{
-    MAX_REQUEST_BYTES, validate_personal_icon,
+    validate_personal_icon,
 };
 
 pub(super) fn routes() -> Router<AppState> {
@@ -21,7 +21,7 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/documents/{document_id}/tags/{tag_id}",
             put(add).delete(unassign),
         )
-        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .layer(DefaultBodyLimit::disable())
 }
 
 #[derive(Deserialize)]

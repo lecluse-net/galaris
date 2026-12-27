@@ -50,7 +50,7 @@ async fn occurrences(
         }
     }
     if page < 1
-        || !(1..=500).contains(&limit)
+        || limit < 1
         || node.contains('\0')
         || body.iter().any(|key| key.contains('\0'))
     {
@@ -146,7 +146,7 @@ pub(super) async fn verify(
             .status(),
         StatusCode::FORBIDDEN
     );
-    for query in ["page=0", "page_size=501", "page_size=bad"] {
+    for query in ["page=0", "page_size=0", "page_size=bad"] {
         assert_eq!(
             get(&owner, query).await.unwrap().status(),
             StatusCode::UNPROCESSABLE_ENTITY

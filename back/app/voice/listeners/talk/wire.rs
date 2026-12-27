@@ -102,7 +102,6 @@ pub(super) fn servers(settings: &Value) -> Vec<IceServer> {
                     credential: server["credential"].as_str().map(str::to_owned),
                 })
         })
-        .take(16)
         .collect()
 }
 

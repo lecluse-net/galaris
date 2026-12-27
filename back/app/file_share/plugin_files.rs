@@ -5,7 +5,6 @@ use crate::{
     core::params::crypto::Encryption,
 };
 use reqwest::{Client, Method, Response, StatusCode, Url};
-use std::time::Duration;
 
 pub(super) struct Files {
     names: Vec<String>,
@@ -42,7 +41,6 @@ impl Files {
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
             .build()
             .ok()?;
         Some(Self {

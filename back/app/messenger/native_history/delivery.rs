@@ -50,15 +50,14 @@ impl Send {
         args: Arguments,
         verify_only: bool,
     ) -> Result<(native_input::Target, Uuid), InferenceError> {
-        let text = args.message.trim();
+        let redacted =
+            crate::core::editorial::redact_secrets(args.message.trim()).ok_or(INVALID)?;
+        let text = redacted.as_str();
         let locator = args.room_id.trim();
         if locator.is_empty()
-            || locator.len() > 512
             || locator.contains('\0')
             || text.is_empty()
             || text.contains('\0')
-            || text.len() > 65536
-            || !crate::core::editorial::safe_text(text)
         {
             return Err(INVALID);
         }

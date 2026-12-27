@@ -125,7 +125,7 @@ impl Scope {
             return Err(DENIED);
         }
         let limit = args.limit.unwrap_or(50);
-        if !(1..=500).contains(&limit) {
+        if limit == 0 {
             return Err(INVALID);
         }
         let target = if args.administration {
@@ -163,8 +163,8 @@ impl Scope {
         ))
           .bind(self.global).bind(self.manager).bind(allowed).bind(target)
           .bind(args.include_unavailable).bind(args.administration&&args.include_unavailable)
-          .bind(if observed.is_some() { 0 } else { i64::try_from(args.offset).map_err(|_|INVALID)? })
-          .bind(limit as i64).bind(observed.map(<[i32]>::to_vec))
+          .bind(if observed.is_some() { 0 } else { i64::try_from(args.offset).unwrap_or(i64::MAX) })
+          .bind(i64::try_from(limit).unwrap_or(i64::MAX)).bind(observed.map(<[i32]>::to_vec))
           .fetch_all(&mut **tx).await.map_err(db)?;
         if target.is_none() {
             let mut owners: Vec<_> = rows.iter().filter_map(|row| row.owner_agent_id).collect();

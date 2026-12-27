@@ -2,7 +2,7 @@
 //! Only engine, kind and relation labels and aggregate values reach tracing.
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
@@ -220,9 +220,7 @@ async fn periodic(
         tokio::select! {
             biased;
             _=shutdown.cancelled()=>break,
-            result=timeout(Duration::from_secs(10),job(&pool))=>{
-                if result.is_err(){tracing::warn!("Progress sampling exceeded its deadline");}
-            }
+            _ = job(&pool) => {}
         }
     }
 }

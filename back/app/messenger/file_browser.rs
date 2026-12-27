@@ -1,5 +1,5 @@
 //! Native Chat attachment proofs for the authorized File Share browser.
-//! Stable UUIDs and the legacy filename window follow the journal's rules.
+//! Stable UUIDs and legacy filenames follow the journal's rules.
 use super::{native_input, native_room};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -79,7 +79,7 @@ pub(crate) async fn attachment(
     uri: &str,
 ) -> Result<Option<Attachment>, sqlx::Error> {
     // Share the same account, pending-output and legacy filename proof as
-    // media admission. Stable UUIDs remain usable beyond the history window.
+    // media admission throughout the published history.
     let sql = format!(
         "WITH requested AS MATERIALIZED (SELECT $2::text AS uri)
          SELECT f.id,stored.name,coalesce(nullif(f.mime_type,''),'application/octet-stream') AS media_type,
@@ -106,22 +106,22 @@ pub(crate) async fn attachment(
         .await
 }
 
-/// Return one extra row for truncation, after applying the bounded message
-/// window and filtering hidden outputs.
+/// Filter hidden outputs before paging. Text-only messages do not hide earlier files.
 pub(crate) async fn recent(
     db: &mut Tx<'_>,
     agent: i32,
     room: &Room,
-    limit: usize,
+    offset: usize,
+    limit: Option<usize>,
 ) -> Result<Vec<Attachment>, sqlx::Error> {
-    let requested = limit.min(500) + 1;
+    let requested = limit.and_then(|n| i64::try_from(n.saturating_add(1)).ok());
     sqlx::query_as(include_str!("file_browser/recent.sql"))
         .bind(room.connection)
         .bind(&room.locator)
         .bind(room.id)
         .bind(room.service)
-        .bind(requested.clamp(30, 200) as i64)
-        .bind(requested as i64)
+        .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+        .bind(requested)
         .bind(agent)
         .fetch_all(&mut **db)
         .await

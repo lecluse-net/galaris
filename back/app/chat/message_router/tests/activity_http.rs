@@ -34,10 +34,19 @@ impl<'a> Journey<'a> {
                 StatusCode::FORBIDDEN
             );
         }
+        let (status, large) = get(
+            client,
+            &format!("{}?page_size=501", self.activity),
+            self.token,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(large["page_size"], 501);
+        assert_eq!(large["items"][0]["id"], json!(self.round));
         assert_eq!(
             get(
                 client,
-                &format!("{}?page_size=501", self.activity),
+                &format!("{}?page_size=0", self.activity),
                 self.token
             )
             .await

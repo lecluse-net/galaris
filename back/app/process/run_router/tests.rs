@@ -203,7 +203,7 @@ async fn postgres_process_run_detail_applies_live_scope_and_never_exposes_execut
             .send()
     };
     assert_eq!(list("", &denied).await.unwrap().status(), StatusCode::FORBIDDEN);
-    for query in ["page_size=501", "page=0", "sort_by=input", "created_before=bad", "active=bad"] {
+    for query in ["page_size=0", "page=0", "sort_by=input", "created_before=bad", "active=bad"] {
         assert_eq!(list(query, &owner).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
     let filter = format!("agent_id={agent}&sort_by=status&descending=0&page_size=1");
@@ -278,7 +278,7 @@ async fn postgres_process_run_detail_applies_live_scope_and_never_exposes_execut
         assert_eq!(panel(user, anchor, "").await.unwrap().status(), StatusCode::FORBIDDEN);
     }
     assert_eq!(panel(&owner, anchor, "&page_size=501").await.unwrap().status(),
-               StatusCode::UNPROCESSABLE_ENTITY);
+               StatusCode::OK);
     let empty = panel(&owner, Uuid::new_v4(), "").await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(empty, json!({"page":1,"page_size":50,"items":[],"total":0}));
     let both = panel(&owner, anchor, "&page_size=500").await.unwrap().json::<Value>().await.unwrap();

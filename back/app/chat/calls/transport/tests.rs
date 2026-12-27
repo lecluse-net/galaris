@@ -1,4 +1,6 @@
 use super::*;
+use std::time::Duration;
+use tokio::time::timeout;
 
 async fn tone(output: &Audio, input: &mut Audio, hz: f32) {
     let frame: Vec<i16> = (0..480)

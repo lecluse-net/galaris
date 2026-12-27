@@ -1,11 +1,8 @@
--- Take the journal window before filtering pending output and joining files.
 -- Preserve the first appearance of each file in chronological message order.
 WITH recent AS (
     SELECT id, created_at, messenger_room_id, platform, service_id, metadata
     FROM public.messenger_messages
     WHERE connection_id=$1 AND room_id=$2 AND deleted_at IS NULL
-    ORDER BY created_at DESC, id DESC
-    LIMIT $5
 ), attachments AS (
     SELECT DISTINCT ON (f.id) f.id, stored.name,
            coalesce(nullif(f.mime_type,''),'application/octet-stream') AS media_type,
@@ -21,4 +18,4 @@ WITH recent AS (
     ORDER BY f.id,m.created_at,m.id,link.position
 )
 SELECT id,name,media_type,size FROM attachments
-ORDER BY created_at,message,position LIMIT $6
+ORDER BY created_at,message,position,id OFFSET $5 LIMIT $6

@@ -5,7 +5,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::get,
 };
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -86,7 +86,7 @@ async fn messages(
     let page = q.page.unwrap_or(1);
     let size = q.page_size.unwrap_or(50);
     if page < 1
-        || !(1..=500).contains(&size)
+        || size < 1
         || q.agent_id.is_some_and(|id| id < 1)
         || q.status.as_deref().is_some_and(|s| {
             !matches!(
@@ -94,16 +94,8 @@ async fn messages(
                 "IDLE" | "READY" | "RUNNING" | "WAITING_APPROVAL" | "PAUSED"
             )
         })
-        || q.channel_kind
-            .as_ref()
-            .is_some_and(|v| v.contains('\0') || v.chars().count() > 100)
-        || q.search
-            .as_ref()
-            .is_some_and(|v| v.contains('\0') || v.chars().count() > 200)
-        || [q.date_from, q.date_to]
-            .into_iter()
-            .flatten()
-            .any(|d| !(1..=9999).contains(&d.year()))
+        || q.channel_kind.as_ref().is_some_and(|v| v.contains('\0'))
+        || q.search.as_ref().is_some_and(|v| v.contains('\0'))
     {
         return Err(invalid());
     }
@@ -132,7 +124,11 @@ async fn messages(
         .bind(size)
         .bind((page - 1).saturating_mul(size))
         .fetch_one(&mut *tx)
-        .await?;
+        .await
+        .map_err(|error| match &error {
+            sqlx::Error::Database(cause) if cause.code().as_deref() == Some("22008") => invalid(),
+            _ => ApiError::from(error),
+        })?;
     tx.commit().await?;
     Ok(Json(data))
 }

@@ -44,7 +44,7 @@ pub(super) fn read(
         // switches processing mode. They are never REST or MCP arguments.
         if matches!(kind, "tool_call" | "rest") {
             if key == "prompt" {
-                return !config[key].as_str().is_some_and(|s| s.chars().count() <= 100_000);
+                return !config[key].is_string();
             }
             if key == "prompt_media_type" {
                 return config[key] != "text/html";
@@ -76,7 +76,7 @@ pub(super) fn read(
     }
     for field in ["preprocess", "postprocess", "code"] {
         if let Some(value) = config.get(field)
-            && (!typed || value.as_str()?.chars().count() > 100_000)
+            && (!typed || !value.is_string())
         {
             return None;
         }

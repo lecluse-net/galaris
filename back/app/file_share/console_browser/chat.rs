@@ -2,7 +2,7 @@
 //! locator belongs to Chat. A managed-file grant alone never proves this URI.
 use axum::{
     Json,
-    http::{HeaderMap, StatusCode},
+    http::HeaderMap,
     response::Response,
 };
 use caseless::Caseless;
@@ -87,7 +87,8 @@ async fn recent(
     actor: &Actor,
     agent: i32,
     reference: &str,
-    limit: usize,
+    offset: usize,
+    limit: Option<usize>,
 ) -> Result<(String, Vec<Attachment>, bool), ApiError> {
     let headers = HeaderMap::new();
     let mut db = access::for_agent(state, actor, &headers, agent, READ).await?;
@@ -95,10 +96,12 @@ async fn recent(
     let room = file_browser::room(&mut db, agent, &path)
         .await?
         .ok_or_else(|| unavailable(&headers))?;
-    let mut files = file_browser::recent(&mut db, agent, &room, limit).await?;
+    let mut files = file_browser::recent(&mut db, agent, &room, offset, limit).await?;
     db.commit().await?;
-    let more = files.len() > limit;
-    files.truncate(limit);
+    let more = limit.is_some_and(|count| files.len() > count);
+    if let Some(count) = limit {
+        files.truncate(count);
+    }
     Ok((room.uri(), files, more))
 }
 
@@ -111,13 +114,18 @@ pub(super) async fn entries(
     limit: usize,
     cursor: Option<&str>,
 ) -> Result<Json<Value>, ApiError> {
-    if !(1..=500).contains(&limit) || cursor.is_some_and(|s| !s.is_empty()) {
+    if limit == 0 {
         return Err(invalid(&HeaderMap::new()));
     }
-    let (parent, files, more) = recent(state, actor, agent, reference, limit).await?;
+    let offset = cursor
+        .filter(|value| !value.is_empty())
+        .unwrap_or("0")
+        .parse::<usize>()
+        .map_err(|_| invalid(&HeaderMap::new()))?;
+    let (parent, files, more) = recent(state, actor, agent, reference, offset, Some(limit)).await?;
     let entries: Vec<_> = files.iter().map(|file| file.descriptor(&parent)).collect();
     Ok(Json(json!({"uri":parent,"entries":entries,"ancestors":[],"truncated":more,
-        "next_cursor":null,"indexing_status":"excluded"})))
+        "next_cursor":more.then(||offset.saturating_add(files.len()).to_string()),"indexing_status":"excluded"})))
 }
 
 fn fold(value: &str) -> String {
@@ -134,12 +142,12 @@ pub(super) async fn search(
     cursor: Option<&str>,
 ) -> Result<Json<Value>, ApiError> {
     let query = query.trim();
-    if query.is_empty() || query.chars().count() > 500 {
+    if query.is_empty() {
         return Err(invalid(&HeaderMap::new()));
     }
     let offset = cursor.filter(|v| !v.is_empty()).unwrap_or("0")
         .parse::<i64>().map_err(|_| invalid(&HeaderMap::new()))?.max(0) as usize;
-    let (parent, files, truncated) = recent(state, actor, agent, reference, 500).await?;
+    let (parent, files, truncated) = recent(state, actor, agent, reference, 0, None).await?;
     let needle = fold(query);
     let mut matched = files.iter().filter(|file| {
         fold(&file.name).contains(&needle) || fold(&format!("{parent}{}", file.id)).contains(&needle)
@@ -172,9 +180,6 @@ pub(super) async fn content(
     {
         let root = crate::core::storage::configured_file_root().ok_or_else(|| unavailable(headers))?;
         let mut stored = crate::app::file_share::open_managed_file(&mut db, &root, agent, file.id).await?;
-        if stored.size > 512 * 1024 * 1024 {
-            return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Resource exceeds the size limit"));
-        }
         stored.media_type = file.media_type;
         db.commit().await?;
         crate::app::file_share::downloads::present(stored, headers, preview).await

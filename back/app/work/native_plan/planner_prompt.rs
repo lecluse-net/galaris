@@ -40,19 +40,26 @@ struct PromptRequirement {
 pub(super) fn planner_prompts(
     input: PlannerPrompt<'_>,
 ) -> Result<(String, String), PlanPublishError> {
+    if input
+        .scope
+        .get("grants")
+        .is_some_and(|grants| grants != &serde_json::json!([]))
+    {
+        super::super::native_create::inherited(input.scope)
+            .map_err(|_| PlanPublishError::Unsupported)?;
+    }
     let scope = PromptScope::deserialize(input.scope).map_err(|_| PlanPublishError::Unsupported)?;
     let base = input.base.trim();
     if scope.schema_version != "galaris.execution-scope/v1"
         || scope.revision == 0
         || scope.source_work_id.is_nil()
         || scope.source_work_id != scope.delivery_owner_work_id
-        || !(1..=100).contains(&scope.requirements.len())
+        || scope.requirements.is_empty()
         || scope.requirements.iter().any(|requirement| {
-            !(1..=100).contains(&requirement.key.chars().count())
-                || !(1..=100_000).contains(&requirement.instruction.chars().count())
-                || !(1..=2_000).contains(&requirement.source_reference.chars().count())
+            requirement.key.is_empty()
+                || requirement.instruction.is_empty()
+                || requirement.source_reference.is_empty()
         })
-        || !scope.grants.is_empty()
         || base.is_empty()
     {
         return Err(PlanPublishError::Unsupported);

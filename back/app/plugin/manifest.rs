@@ -13,7 +13,7 @@ impl Labels {
     fn normalize(&mut self) -> bool {
         [&mut self.en, &mut self.fr].into_iter().all(|text| {
             strip(text);
-            !text.is_empty() && text.chars().count() <= 2_000
+            !text.is_empty()
         })
     }
 }
@@ -67,13 +67,18 @@ impl Contribution {
 
     fn normalize(&mut self, plugin: &str) -> bool {
         let is_preset = matches!(self, Self::ServicePreset(_));
+        let stored_provider = matches!(self, Self::LlmProvider(_));
         let (code, label, contract_version, sha256) = match self {
             Self::DocumentFormat(format) => {
+                strip(&mut format.code);
                 if format.code.len() > 80 {
                     return false;
                 }
                 strip(&mut format.frontend_sha256);
-                if !(1..=99_999).contains(&format.version) || !digest(&format.frontend_sha256) {
+                if format.version == 0
+                    || i32::try_from(format.version).is_err()
+                    || !digest(&format.frontend_sha256)
+                {
                     return false;
                 }
                 (
@@ -102,7 +107,8 @@ impl Contribution {
             && if is_preset {
                 code.len() <= 100 && code_part(code)
             } else {
-                plugin_code(code)
+                (!stored_provider || code.len() <= 100)
+                    && plugin_code(code)
                     && (code.as_str() == plugin
                         || code
                             .strip_prefix(plugin)
@@ -122,6 +128,12 @@ pub(super) struct Manifest {
     minimum_galaris_version: String,
     maximum_galaris_version_exclusive: String,
     contributions: Vec<Contribution>,
+    // The historical packager serialized empty requirement arrays for data
+    // bundles. Never silently activate a dependency that this host cannot run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    python_requirements: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    runtime_requirements: Vec<serde_json::Value>,
 }
 
 impl Manifest {
@@ -137,13 +149,19 @@ impl Manifest {
         let valid_range = version(&self.minimum_galaris_version)
             .zip(version(&self.maximum_galaris_version_exclusive))
             .is_some_and(|(min, max)| min < max);
-        if self.format_version != 1
+        // Service YAML and data templates use identical paths and wire
+        // contracts in the legacy v2 archive. Its executable members were Python.
+        if !(self.format_version == 1 || self.format_version == 2 && self.declarative())
+            || !self.python_requirements.is_empty()
+            || !self.runtime_requirements.is_empty()
+            || self.code.len() > 100
             || !plugin_code(&self.code)
             || !self.label.normalize()
             || !self.description.normalize()
+            || self.version.len() > 32
             || version(&self.version).is_none()
             || !valid_range
-            || !(1..=16).contains(&self.contributions.len())
+            || self.contributions.is_empty()
         {
             return false;
         }
@@ -277,21 +295,23 @@ fn code_part(value: &str) -> bool {
 }
 
 pub(super) fn plugin_code(value: &str) -> bool {
-    value.len() <= 100 && value.contains('.') && value.split('.').all(code_part)
+    value.contains('.') && value.split('.').all(code_part)
 }
 
-pub(super) fn version(value: &str) -> Option<[u32; 3]> {
+// Compare canonical decimal components by width then digits. The stored
+// release has a varchar(32) key, compatibility bounds have no numeric cap.
+pub(super) fn version(value: &str) -> Option<[(usize, &str); 3]> {
     let mut parts = value.split('.');
-    let mut parsed = [0; 3];
+    let mut parsed = [(0, ""); 3];
     for output in &mut parsed {
         let part = parts.next()?;
-        if part.len() > 9
+        if part.is_empty()
             || (part.starts_with('0') && part.len() > 1)
             || !part.bytes().all(|b| b.is_ascii_digit())
         {
             return None;
         }
-        *output = part.parse().ok()?;
+        *output = (part.len(), part);
     }
     parts.next().is_none().then_some(parsed)
 }

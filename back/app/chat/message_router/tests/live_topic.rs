@@ -133,6 +133,14 @@ async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision()
             }
             let message=if scenario==2{publish(&pool,room,owner,"Change subject to gardening seedlings.").await}else{publish(&pool,room,owner,"Water the seedlings?").await};
             if scenario==0{
+                // A slow conversation may take more than ten minutes. Age the model
+                // activation and the whole room equally to preserve admission order.
+                sqlx::query("UPDATE llm_profiles SET updated_at=updated_at-interval '1 day'
+                    WHERE id=(SELECT profile_id FROM agents WHERE id=$1)")
+                    .bind(agent).execute(&pool).await.unwrap();
+                sqlx::query("UPDATE messenger_messages SET created_at=created_at-interval '1 day'
+                    WHERE messenger_room_id=$1")
+                    .bind(room).execute(&pool).await.unwrap();
                 sqlx::query("UPDATE conversation_rounds SET status='FROZEN',finished_at=NULL
                     WHERE id IN (SELECT round_id FROM conversation_round_messages WHERE message_id=$1)")
                     .bind(message).execute(&pool).await.unwrap();
@@ -166,6 +174,17 @@ async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision()
             live::tick(&pool,&store,None).await.unwrap();
             let id:Uuid=sqlx::query_scalar("SELECT lease_token FROM dream_receipts WHERE subject_id=$1 AND status='running'")
                 .bind(message.to_string()).fetch_one(&pool).await.unwrap();
+            if scenario==0{
+                // The linked inference remains in charge beyond the old local cutoff.
+                sqlx::query("UPDATE dream_receipts SET lease_expires_at=now()-interval '1 day'
+                    WHERE lease_token=$1").bind(id).execute(&pool).await.unwrap();
+                let queued=publish(&pool,room,owner,"Wait for the first classification.").await;
+                live::tick(&pool,&store,None).await.unwrap();
+                assert!(sqlx::query_scalar::<_,bool>("SELECT NOT EXISTS(SELECT FROM dream_receipts WHERE subject_id=$1)")
+                    .bind(queued.to_string()).fetch_one(&pool).await.unwrap(),"a second message must not overtake an owned inference");
+                sqlx::query("UPDATE messenger_messages SET topic_overridden=true WHERE id=$1")
+                    .bind(queued).execute(&pool).await.unwrap();
+            }
             if scenario==3{
                 let limit:Value=sqlx::query_scalar("SELECT request #> '{api_request,request_limit}' FROM llm_inferences WHERE id=$1")
                     .bind(id).fetch_one(&pool).await.unwrap();

@@ -35,7 +35,6 @@ pub(in crate::app::llm) struct ResponsesWriter<'a> {
 }
 
 const CHUNK: usize = 64 * 1024;
-const MAX_FRAME: usize = 2 * 1024 * 1024;
 
 impl ResponsesWriter<'_> {
     pub(crate) fn renew(&mut self, deadline: Instant) {
@@ -90,9 +89,6 @@ impl ResponsesWriter<'_> {
         // A provider event can exceed a journal chunk. Only the last chunk
         // ends with a newline. JSON strings escape their embedded newlines.
         let mut encoded = frame.to_string();
-        if encoded.len() > MAX_FRAME {
-            return Err(StoreError::InvalidRequest("Native Responses frame exceeds its budget"));
-        }
         encoded.push('\n');
         let mut rest = encoded.as_str();
         while !rest.is_empty() {
@@ -374,9 +370,6 @@ async fn read_file_page(
                 }
                 cursor += 1;
                 encoded.push_str(&frame.message.content);
-                if encoded.len() > MAX_FRAME + 1 {
-                    return Err(StoreError::storage());
-                }
                 if encoded.ends_with('\n') {
                     let value = serde_json::from_str(&encoded).map_err(|_| StoreError::storage())?;
                     page.frames.push((cursor as i32, call, value));

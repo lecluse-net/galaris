@@ -6,7 +6,6 @@ use uuid::Uuid;
 
 use crate::app::dispatch::plan::PlanBrief;
 
-const MAX_STEP_RESULT_CHARS: usize = 12_000;
 
 pub(super) struct SynthesisLeaf<'a> {
     pub id: Uuid,
@@ -89,12 +88,8 @@ pub(super) fn synthesis_prompts(
             prompt.push('\n');
         }
     }
-    let end = steps_block
-        .char_indices()
-        .nth(MAX_STEP_RESULT_CHARS)
-        .map_or(steps_block.len(), |(offset, _)| offset);
     prompt.push_str("Step results:\n");
-    prompt.push_str(&steps_block[..end]);
+    prompt.push_str(steps_block);
     (instructions.to_owned(), prompt)
 }
 
@@ -196,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn preserves_raw_work_objective_and_bounds_step_results_in_characters() {
+    fn preserves_raw_work_objective_and_complete_step_results() {
         let expected = "é".repeat(12_000);
         let steps = format!("{expected}尾");
         let (_, prompt) = synthesis_prompts(
@@ -211,7 +206,7 @@ mod tests {
         assert_eq!(
             prompt,
             format!(
-                "Language: en\n\nObjective:\n<p>Objectif</p>\n\nStep results:\n{expected}"
+                "Language: en\n\nObjective:\n<p>Objectif</p>\n\nStep results:\n{steps}"
             )
         );
     }

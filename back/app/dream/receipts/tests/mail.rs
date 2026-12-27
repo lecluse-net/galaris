@@ -62,11 +62,20 @@ pub(super) async fn exercise(
         "source":"mail","connection_id":account,"actions":["refresh_dream"],"level":"high"});
     let mut draft = json!({"revision":catalog["registry"]["revision"],"rules":[rule]});
     let publish = |body: &Value| client.put(url).bearer_auth(token).json(body);
-    for (field, invalid) in [("level",json!("immediate")),("level",json!("normal")),
+    for (field, invalid) in [("level",json!("immediate")),
             ("connection_id",Value::Null),("connection_id",json!(0)),("actions",json!(["revalidate_files"]))] {
         let mut bad = draft.clone();
         bad["rules"][0][field] = invalid;
         assert_eq!(publish(&bad).send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    for level in ["high", "normal", "low"] {
+        let mut valid = draft.clone();
+        valid["rules"][0]["level"] = json!(level);
+        let result: Value = client.post(format!("{url}/simulate")).bearer_auth(token)
+            .json(&json!({"draft":valid,"event":"mail.inbound.admitted","source":"mail","connection_id":account}))
+            .send().await?.error_for_status()?.json().await?;
+        assert_eq!(result["actions"][0]["level"], level);
+        assert_eq!(result["actions"][0]["action"], "refresh_dream");
     }
     for (connection, count) in [(account,1),(other,0)] {
         let simulated: Value = client.post(format!("{url}/simulate")).bearer_auth(token)

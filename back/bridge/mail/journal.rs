@@ -280,9 +280,8 @@ async fn filtered<'a>(
     project_work: bool,
 ) -> Result<(Transaction<'a, Postgres>, Scope), ApiError> {
     if filters.agent_id.is_some_and(|id| id <= 0)
-        || filters.search.chars().count() > 200
         || filters.offset < 0
-        || !(1..=500).contains(&filters.limit)
+        || filters.limit < 1
     {
         return Err(invalid(headers));
     }

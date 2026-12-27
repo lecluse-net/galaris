@@ -18,8 +18,8 @@ pub(super) fn missing(graph: &Value) -> Option<Vec<Value>> {
     let by_id: HashMap<_, _> = nodes
         .iter()
         .enumerate()
-        .map(|(i, node)| (node["id"].as_str().unwrap(), i))
-        .collect();
+        .map(|(i, node)| Some((node["id"].as_str()?, i)))
+        .collect::<Option<_>>()?;
     let mut successors = vec![Vec::new(); count];
     let mut incoming = vec![0; count];
     for flow in graph["flows"].as_array()? {
@@ -63,10 +63,9 @@ pub(super) fn missing(graph: &Value) -> Option<Vec<Value>> {
         nodes[i]["title"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| nodes[i]["id"].as_str().unwrap())
+            .unwrap_or_else(|| nodes[i]["id"].as_str().unwrap_or_default())
     };
     let mut result = Vec::new();
-    let mut bytes = 0;
     for name in order {
         let mut previous = vec![None; count];
         let mut pending = VecDeque::from([start]);
@@ -83,19 +82,10 @@ pub(super) fn missing(graph: &Value) -> Option<Vec<Value>> {
                     path.push(title(cursor));
                 }
                 path.reverse();
-                if path.len() > 18 {
-                    let end = path.len() - 13;
-                    path.splice(4..end, ["…"]);
-                }
                 let label = title(key);
                 let message = format!("{label}: {name} may be missing along {}.", path.join(" → "));
                 let item = json!({"code":"variable_missing_on_path","severity":"warning","node":nodes[key]["id"],
                     "body_path":[],"title":label,"variable":name,"path":path,"message":message});
-                // Avoid unbounded amplification of long repeated path labels.
-                bytes += item.to_string().len();
-                if bytes > 2_000_000 {
-                    return None;
-                }
                 result.push(item);
             }
             if produces[key].contains(name) {

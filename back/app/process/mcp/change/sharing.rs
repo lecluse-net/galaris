@@ -20,7 +20,7 @@ pub(super) async fn snapshot(
         FROM public.process_definitions d JOIN public.share_configs c ON c.id=d.share_id AND c.deleted_at IS NULL AND c.resource_kind='process'
         JOIN public.agents a ON a.id=$3 AND a.deleted_at IS NULL
         WHERE d.code=$1 AND d.agent_id=$2 AND d.bpmn_xml IS NOT NULL AND d.deleted_at IS NULL
-        FOR UPDATE OF d,c NOWAIT FOR SHARE OF a NOWAIT")
+        FOR UPDATE OF d,c FOR SHARE OF a")
         .bind(code).bind(agent).bind(target).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)
 }
 pub(super) async fn apply(

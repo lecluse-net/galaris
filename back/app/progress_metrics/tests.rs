@@ -1,5 +1,26 @@
 use super::*;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use tokio::time::timeout;
+
+#[tokio::test]
+async fn runtime_progress_shutdown_interrupts_an_active_sample() {
+    let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new_without_pgpass());
+    let stop = CancellationToken::new();
+    let started = tokio::sync::Notify::new();
+    let worker = periodic(pool, stop.clone(), Duration::from_secs(10), async |_| {
+        started.notify_one();
+        std::future::pending::<()>().await;
+    });
+    let cancel = async {
+        started.notified().await;
+        stop.cancel();
+    };
+    timeout(Duration::from_secs(2), async {
+        tokio::join!(worker, cancel);
+    })
+    .await
+    .expect("shutdown must not wait for a stalled sample");
+}
 
 #[tokio::test]
 async fn runtime_progress_does_not_open_a_connection_after_shutdown() {

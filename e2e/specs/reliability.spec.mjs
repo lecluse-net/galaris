@@ -130,13 +130,16 @@ test('keyboard resolution preserves work and message counts after reopening', as
   await row.focus()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('button', { name: 'Résoudre la livraison', exact: true })).toHaveCount(2)
+  const evidence = ['OK', 'Vérification E2E sans renvoi de message'.repeat(60)]
   for (let i = 0; i < 2; i++) {
     const open = page.getByRole('button', { name: 'Résoudre la livraison', exact: true }).first()
     await open.focus()
     await page.keyboard.press('Enter')
     const dialog = page.getByRole('dialog').last()
     await expect(dialog.locator('textarea')).toBeVisible()
-    await dialog.locator('textarea').fill('Vérification E2E sans renvoi de message')
+    await dialog.locator('textarea').fill('   ')
+    await expect(dialog.getByRole('button', { name: 'Enregistrer', exact: true })).toBeDisabled()
+    await dialog.locator('textarea').fill(evidence[i])
     if (i === 0) {
       // Dismissal must preserve the unresolved state and return focus to its trigger.
       await page.keyboard.press('Escape')
@@ -151,6 +154,7 @@ test('keyboard resolution preserves work and message counts after reopening', as
   expect(final.work_states).toEqual(initial.work_states)
   expect(final.messages).toBe(initial.messages)
   expect(final.evidence).toHaveLength(2)
+  expect(final.evidence).toEqual(expect.arrayContaining(evidence))
   await page.keyboard.press('Escape')
   await page.reload()
   await row.focus()

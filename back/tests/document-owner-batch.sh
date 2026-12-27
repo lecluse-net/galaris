@@ -101,13 +101,13 @@ test -z "$(grant_direct "$owner_batch_parent" user "$reader_id")"
 test -z "$(grant_direct "$owner_batch_child" agent "$document_agent")"
 test "$(owner_batch_content)" = "$owner_batch_sources"
 
-# The HTTP route accepts the full 5000-document contract, with active grants
+# The HTTP route accepts more than 5000 documents, with active grants
 # and unchanged sources. Feed it via stdin to avoid shell argument limits.
 owner_batch_capacity=$(document_sql -q -v editor="$owner_id" -v recipient="$reader_id" <<'SQL'
 WITH seed AS MATERIALIZED (
     SELECT i,md5('synthetic owner capacity doc '||i)::uuid AS id,
            md5('synthetic owner capacity share '||i)::uuid AS share_id
-    FROM generate_series(1,5000) i
+    FROM generate_series(1,5001) i
 ), shares AS (
     INSERT INTO public.share_configs(id,resource_kind)
     SELECT share_id,'document' FROM seed RETURNING id
@@ -127,5 +127,5 @@ test "$(document_sql -c "SELECT count(*) FROM public.documents d
     JOIN public.share_effective_access editor ON editor.share_id=d.share_id AND editor.user_id=$owner_id AND editor.can_write
     JOIN public.share_effective_access recipient ON recipient.share_id=d.share_id AND recipient.user_id=$reader_id AND recipient.can_write
     WHERE d.title LIKE 'Synthetic ownership capacity %' AND d.owner_user_id=$reader_id
-      AND d.revision=1 AND d.lock_version=2 AND d.content=''")" = 5000
-echo 'Document owner batch passed for preflight, versions, rollback, final inherited rights, metadata-only changes and 5000 documents.'
+      AND d.revision=1 AND d.lock_version=2 AND d.content=''")" = 5001
+echo 'Document owner batch passed for preflight, versions, rollback, final inherited rights, metadata-only changes and 5001 documents.'

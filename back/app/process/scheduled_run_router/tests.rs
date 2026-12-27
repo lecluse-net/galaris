@@ -74,7 +74,7 @@ pub(in crate::app::process) async fn verify(
             .status(),
         StatusCode::FORBIDDEN
     );
-    for invalid in ["agent_id=0", "after_event=-1", "page_size=501", "page=bad"] {
+    for invalid in ["agent_id=0", "after_event=-1", "page_size=0", "page=bad"] {
         assert_eq!(
             get(&owner, invalid).await.unwrap().status(),
             StatusCode::UNPROCESSABLE_ENTITY

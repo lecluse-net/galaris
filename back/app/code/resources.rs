@@ -101,7 +101,7 @@ async fn visible(
     .bind(id)
     .bind(query)
     .bind(offset.max(0))
-    .bind(limit.clamp(1, 501))
+    .bind(limit.max(1))
     .fetch_all(&mut **tx)
     .await
     .map_err(|_| InferenceError::Storage)?
@@ -232,6 +232,25 @@ mod tests {
             .await?;
         assert!(matches!(fetch(&mut tx, peer, id).await, Err(InferenceError::Forbidden)));
         assert_eq!(matching(&mut tx, peer, "repo%_", 0, 10).await?, next);
+        sqlx::query(
+            "WITH extra AS (
+               INSERT INTO code_workspaces(id,connection_id,agent_id,owner_user_id,label,
+                   root,home,git_paths,generation,connection_fingerprint)
+               SELECT gen_random_uuid(),$1,$2,$3,'Bulk '||i,'/home/synthetic/team/'||i,
+                      '/home/synthetic','[]',i::text,'private-fingerprint'
+               FROM generate_series(1,502) i RETURNING id
+             )
+             INSERT INTO code_grants(id,workspace_id,agent_id,mode)
+             SELECT gen_random_uuid(),id,$4,'read' FROM extra",
+        )
+        .bind(connection)
+        .bind(agent)
+        .bind(owner)
+        .bind(peer)
+        .execute(&mut *tx)
+        .await?;
+        assert_eq!(matching(&mut tx, peer, "Bulk ", 0, 502).await?.len(), 502);
+        assert!(matching(&mut tx, agent, "Bulk ", 0, 502).await?.is_empty());
         assert!(directory(&mut tx, peer, Some(id), "", 0, 1).await?.is_empty());
         assert!(!sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM public.code_sessions WHERE workspace_id=ANY($1))"

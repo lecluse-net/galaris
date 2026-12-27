@@ -184,9 +184,6 @@ async fn select_in(
     crate::app::llm::provider_resources::safe_endpoint(&model.base_url).map_err(|_| MISSING)?;
     let credential = provider_credential(model.api_key.as_deref(), encryption)
         .map_err(AdmissionError::Inference)?;
-    if credential.trim().is_empty() {
-        return Err(MISSING);
-    }
     let binding = Binding {
         llm_id,
         provider_id: model.provider_id,

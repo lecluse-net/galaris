@@ -30,9 +30,6 @@ fn decode(url: &str) -> Result<RigMedia, InferenceError> {
         .strip_prefix("data:")
         .and_then(|v| v.split_once(";base64,"))
         .ok_or_else(invalid_image)?;
-    if data.len() > MAX_BODY_BYTES {
-        return Err(invalid_image());
-    }
     let bytes = STANDARD.decode(data).map_err(|_| invalid_image())?;
     if mime == "application/pdf" {
         RigMedia::pdf(bytes)

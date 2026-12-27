@@ -53,7 +53,7 @@ impl EventQuery {
     fn validate(self) -> Result<(i64, i64), ApiError> {
         let after = self.after.unwrap_or(0);
         let limit = self.limit.unwrap_or(100);
-        (after >= 0 && (1..=500).contains(&limit))
+        (after >= 0 && limit > 0)
             .then_some((after, limit))
             .ok_or_else(invalid_query)
     }
@@ -110,7 +110,6 @@ async fn events(
     // database connection while the browser or the model is idle.
     let body = async_stream::stream! {
         let mut page: Vec<DeepEvent> = events;
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             let full = page.len() == limit as usize;
             if let Some(last) = page.last() {
@@ -119,10 +118,10 @@ async fn events(
                 line.push(b'\n');
                 yield Ok::<_, std::convert::Infallible>(line);
             }
-            if tokio::time::Instant::now() >= deadline { break; }
             if !full {
                 let Some(rx) = updates.as_mut() else { break };
-                if !matches!(tokio::time::timeout_at(deadline, rx.changed()).await, Ok(Ok(()))) {
+                // Recheck live authority after a quiet interval, even if a notification was lost.
+                if matches!(tokio::time::timeout(std::time::Duration::from_secs(30), rx.changed()).await, Ok(Err(_))) {
                     break;
                 }
             }

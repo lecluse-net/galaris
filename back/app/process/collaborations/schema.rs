@@ -3,7 +3,6 @@ use std::{
     collections::{HashMap, HashSet},
     process::Stdio,
     sync::LazyLock,
-    time::Duration,
 };
 
 use roxmltree::{Document, Node, NodeId};
@@ -50,20 +49,15 @@ async fn validate_schema(xml: &str) -> Result<(), ApiError> {
         xml
     };
     static VALIDATORS: Semaphore = Semaphore::const_new(4);
-    tokio::time::timeout(Duration::from_secs(5), async {
         let _slot = VALIDATORS
             .acquire()
             .await
             .map_err(|_| ApiError::internal())?;
-        // Bound the entire validator. libxml2 2.15 can reject valid input
-        // with a zero-byte limit when xmllint handles --maxmem itself.
-        let mut child = Command::new("/usr/bin/prlimit")
+        let mut child = Command::new("/usr/bin/xmllint")
             .env_clear()
             .args([
-                "--as=134217728",
-                "--",
-                "/usr/bin/xmllint",
                 "--nonet",
+                "--huge",
                 "--noout",
                 "--schema",
                 "/opt/galaris-bpmn/BPMN20.xsd",
@@ -84,17 +78,14 @@ async fn validate_schema(xml: &str) -> Result<(), ApiError> {
             Some(1 | 3 | 4) => Err(invalid("The process XML does not match the import schema")),
             _ => Err(ApiError::internal()),
         }
-    })
-    .await
-    .map_err(|_| ApiError::internal())?
 }
 
 fn document(xml: &str, imported: bool) -> Result<Document<'_>, ApiError> {
     static DECLARATION: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)<!\s*(DOCTYPE|ENTITY)").unwrap());
-    if xml.len() > 2_000_000 || DECLARATION.is_match(xml) {
+    if DECLARATION.is_match(xml) {
         return Err(invalid(
-            "The process XML exceeds the size limit or contains forbidden entities",
+            "The process XML contains forbidden entities",
         ));
     }
     let doc = Document::parse(xml).map_err(|_| invalid("Invalid process XML"))?;
@@ -180,18 +171,8 @@ impl<'input> Bundle<'input> {
         let base = Url::parse("https://bpmn.invalid/").unwrap();
         let main = location(&base, primary)?;
         let mut files = HashMap::from([(main.clone(), (primary, xml))]);
-        let mut bytes = xml.len();
-        if imports.len() > 32 {
-            return Err(invalid(
-                "Process import sources exceed the document count limit",
-            ));
-        }
         for (path, value) in imports {
             let content = value.as_str().ok_or_else(malformed)?;
-            bytes += content.len();
-            if bytes > 18_000_000 {
-                return Err(invalid("Process import sources exceed the byte limit"));
-            }
             if files
                 .insert(location(&base, path)?, (path.as_str(), content))
                 .is_some()

@@ -76,7 +76,7 @@ pub(crate) async fn verify_archive(state: &AppState, scope: Scope) -> Option<Ver
     let api = client(&token)?;
     tokio::select! {
         _=state.shutdown.cancelled()=>None,
-        result=tokio::time::timeout(std::time::Duration::from_secs(12),checked(&journal,&api))=>result.ok()?.ok(),
+        result=checked(&journal,&api)=>result.ok(),
     }
 }
 

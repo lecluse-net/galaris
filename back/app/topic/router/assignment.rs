@@ -70,7 +70,7 @@ impl LibraryMove {
             value
                 .map(|word| {
                     let normalized = word.trim();
-                    if normalized.is_empty() || word.chars().count() > 100 || word.contains('\0') {
+                    if normalized.is_empty() || word.contains('\0') {
                         return Err(invalid());
                     }
                     Ok(normalized)
@@ -249,7 +249,7 @@ pub(super) async fn move_documents(
     body: Result<Json<LibraryBatch>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
     let data = super::input(body)?;
-    if !(1..=5_000).contains(&data.documents.len()) {
+    if data.documents.is_empty() {
         return Err(invalid());
     }
     let documents = data

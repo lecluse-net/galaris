@@ -682,16 +682,16 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
                     assert_eq!(result.as_array().unwrap().len(), 1);
                     assert_eq!(result[0]["conversation_scope_match"], true);
                     assert!(result[0].get("result").is_none());
-                    assert_eq!(result[0]["objective"].as_str().unwrap().len(), 500);
+                    assert_eq!(result[0]["objective"], "X".repeat(2400));
                     &result[0]
                 } else {
-                    assert_eq!(result["objective"].as_str().unwrap().len(), 2000);
-                    assert_eq!(result["result"].as_str().unwrap().len(), 6000);
+                    assert_eq!(result["objective"], "X".repeat(2400));
+                    assert_eq!(result["result"], "Y".repeat(6100));
                     &result
                 };
                 assert_eq!(row["revision"], 7);
                 assert_eq!(row["resource_uri"], format!("galaris://work/{item}"));
-                assert_eq!(row["objective_truncated"], true);
+                assert_eq!(row["objective_truncated"], false);
                 assert_eq!(row["working_set"].as_array().unwrap().len(), 2);
                 assert_eq!(row["working_set"][1], json!({"role":"input","reference":"data://legacy",
                     "resource_type":"artifact","state":"active","label":"","revision":null}));

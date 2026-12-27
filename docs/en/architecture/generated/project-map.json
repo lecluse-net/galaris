@@ -2701,6 +2701,13 @@
       },
       {
         "files": [
+          "back/app/lab/datasets/preview.rs"
+        ],
+        "source": "app.lab",
+        "target": "core.allocation_capacity"
+      },
+      {
+        "files": [
           "back/app/lab/mcp/change.rs",
           "back/app/lab/mcp/operation.rs",
           "back/app/lab/work/analysis.rs",
@@ -3298,6 +3305,7 @@
       {
         "files": [
           "back/app/llm/call_router.rs",
+          "back/app/llm/chat_proxy.rs",
           "back/app/llm/chat_proxy/anthropic.rs",
           "back/app/llm/chat_proxy/stream.rs",
           "back/app/llm/configured_models.rs",
@@ -17124,7 +17132,7 @@
         "declared_path": "/api/documents/{document_id}/export-bundle",
         "file": "back/app/document/attachment_metadata/bundle.rs",
         "handler": "export",
-        "line": 16,
+        "line": 13,
         "method": "POST",
         "module": "app.document"
       },
@@ -17180,7 +17188,7 @@
         "declared_path": "/api/documents/order/batch",
         "file": "back/app/document/classification/batch_order.rs",
         "handler": "move_batch",
-        "line": 16,
+        "line": 15,
         "method": "POST",
         "module": "app.document"
       },
@@ -18900,7 +18908,7 @@
         "declared_path": "/api/llm/openai/chat/completions",
         "file": "back/app/llm/chat_proxy.rs",
         "handler": "complete",
-        "line": 61,
+        "line": 59,
         "method": "POST",
         "module": "app.llm"
       },
@@ -18908,7 +18916,7 @@
         "declared_path": "/api/profile/openai/chat/completions",
         "file": "back/app/llm/chat_proxy.rs",
         "handler": "complete",
-        "line": 65,
+        "line": 63,
         "method": "POST",
         "module": "app.llm"
       },

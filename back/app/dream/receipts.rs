@@ -28,7 +28,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(
             "/api/dream/memory/{item_id}/actions/{action}",
             axum::routing::post(super::manual::run)
-                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
+                .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route("/api/dream/runtime", get(super::monitoring::runtime))
         .route("/api/dream/overview", get(super::monitoring::overview))

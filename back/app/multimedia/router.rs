@@ -24,7 +24,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/multimedia/runs/{run}/deliveries", get(deliveries))
         .route(
             "/api/multimedia/runs/{run}/deliveries/{receipt}/resolve",
-            post(resolve).layer(DefaultBodyLimit::max(80_000)),
+            post(resolve).layer(DefaultBodyLimit::disable()),
         )
 }
 
@@ -102,11 +102,14 @@ async fn resolve(
             "Input should be greater than or equal to 0",
         ));
     }
-    if !(10..=4000).contains(&repair.evidence.chars().count()) || repair.evidence.contains('\0') {
+    if repair.evidence.trim().is_empty()
+        || repair.evidence.chars().count() > 4000
+        || repair.evidence.contains('\0')
+    {
         return Err(ApiError::body_validation(
             "evidence",
             "value_error",
-            "Evidence must contain between 10 and 4000 characters",
+            "Provide evidence of up to 4000 characters",
         ));
     }
     if repair

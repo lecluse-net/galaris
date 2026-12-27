@@ -60,9 +60,6 @@ impl Discovery {
             })
             .collect();
         let result = json!(definitions);
-        if result.to_string().len() > 900_000 {
-            return Err(DENIED);
-        }
         Ok(result)
     }
 }

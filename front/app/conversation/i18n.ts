@@ -13,7 +13,7 @@ export default {
         processNotification: 'Notification du processus {id}',
         resolve: 'Résoudre la livraison',
         explanation: 'Cette décision enregistre votre vérification sans renvoyer de message. Un renvoi manuel peut créer un doublon.',
-        decision: 'Résultat vérifié', evidence: 'Éléments de vérification (10 caractères minimum)',
+        decision: 'Résultat vérifié', evidence: 'Éléments de vérification',
         delivered: 'Livraison confirmée', skipped: 'Clôturer sans renvoi', error: 'Impossible de résoudre la livraison.',
       },
       history: {
@@ -137,7 +137,7 @@ export default {
         processNotification: 'Process notification {id}',
         resolve: 'Resolve delivery',
         explanation: 'This records your verification without sending another message. A manual resend may create a duplicate.',
-        decision: 'Verified outcome', evidence: 'Verification evidence (at least 10 characters)',
+        decision: 'Verified outcome', evidence: 'Verification evidence',
         delivered: 'Delivery confirmed', skipped: 'Close without resending', error: 'Could not resolve delivery.',
       },
       history: {
@@ -259,7 +259,7 @@ export default {
         workNotification: '工作事项通知 {id}',
         processNotification: '流程通知 {id}',
         explanation: '此操作仅记录您的核实结果，不会再次发送消息。手动重发可能导致重复。',
-        decision: '已核实的结果', evidence: '核实依据（至少 10 个字符）',
+        decision: '已核实的结果', evidence: '核实依据',
         delivered: '已确认送达', skipped: '结束且不重发', error: '无法处理发送结果。',
       },
       history: {

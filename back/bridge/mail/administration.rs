@@ -179,7 +179,7 @@ fn required(value: Option<String>) -> Result<String, Failure> {
     Ok(value.to_owned())
 }
 
-fn wire_number(value: Option<String>, default: u16, max: u16) -> Result<u16, Failure> {
+fn wire_number(value: Option<String>, default: u64) -> Result<u64, Failure> {
     let Some(value) = value.as_deref().filter(|value| !value.is_empty()) else {
         return Ok(default);
     };
@@ -193,9 +193,9 @@ fn wire_number(value: Option<String>, default: u16, max: u16) -> Result<u16, Fai
     }
     value
         .replace('_', "")
-        .parse::<u16>()
+        .parse::<u64>()
         .ok()
-        .filter(|value| (1..=max).contains(value))
+        .filter(|value| *value != 0)
         .ok_or(Failure::Configuration)
 }
 
@@ -294,7 +294,9 @@ fn endpoint(
     }
     Ok(Settings {
         host: required(setting(host)?)?,
-        port: wire_number(setting(port)?, default_port, u16::MAX)?,
+        port: wire_number(setting(port)?, default_port)?
+            .try_into()
+            .map_err(|_| Failure::Configuration)?,
         security: match setting(security)?
             .as_deref()
             .filter(|value| !value.is_empty())
@@ -307,10 +309,20 @@ fn endpoint(
         username: required(nonsecret(binding(login, "email_address")?)?)?,
         password: required(effective(password)?)?,
         connect_timeout: Duration::from_secs(
-            wire_number(setting("connect_timeout_s")?, 10, 60)?.into(),
+            wire_number(setting("connect_timeout_s")?, 10)?,
         ),
         operation_timeout: Duration::from_secs(
-            wire_number(setting("operation_timeout_s")?, 30, 120)?.into(),
+            wire_number(setting("operation_timeout_s")?, 30)?,
         ),
     })
+}
+
+#[test]
+fn configured_mail_delays_are_only_limited_by_the_timer_representation() {
+    assert_eq!(wire_number(Some("100_000".into()), 30), Ok(100_000));
+    assert_eq!(wire_number(None, 30), Ok(30));
+    assert_eq!(
+        wire_number(Some("bad".into()), 30),
+        Err(Failure::Configuration)
+    );
 }

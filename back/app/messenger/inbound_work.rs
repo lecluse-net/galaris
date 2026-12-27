@@ -3,7 +3,6 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-const MAX_LOCATORS: usize = 500;
 
 /// An archived inbound Work still consumes the original dispatch. A missing
 /// live link in a human journal is never proof that dispatch can start over.
@@ -40,11 +39,6 @@ pub(crate) async fn live_work_for_inbound_rooms(
     platform: &str,
     rooms: &[InboundRoom<'_>],
 ) -> Result<Vec<Option<Uuid>>, sqlx::Error> {
-    if rooms.len() > MAX_LOCATORS {
-        return Err(sqlx::Error::Protocol(
-            "Read at most 500 inbound Work links".into(),
-        ));
-    }
     if rooms.is_empty() {
         return Ok(Vec::new());
     }

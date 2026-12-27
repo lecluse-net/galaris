@@ -40,7 +40,7 @@ impl Prepared {
         }
         let offset = args["offset"].as_i64().unwrap_or(0);
         let limit = args["limit"].as_i64().unwrap_or(50);
-        if offset < 0 || !(1..=500).contains(&limit) {
+        if offset < 0 || limit < 1 {
             return Err(DENIED);
         }
         if let Some(reference) = args["candidate_reference"]
@@ -155,7 +155,7 @@ impl Prepared {
         let all = item.map(|d| d.tools).unwrap_or_default();
         let tools=all.iter().skip(self.offset).take(self.limit).filter_map(|tool|{
       let name=tool["name"].as_str().filter(|s|valid(s))?;
-      Some(json!({"name":name,"description":tool["description"].as_str().unwrap_or_default().chars().take(512).collect::<String>()}))
+      Some(json!({"name":name,"description":tool["description"].as_str().unwrap_or_default()}))
    }).collect::<Vec<_>>();
         report["diagnostic"] = json!({"success":success,"tools":tools,"total":all.len(),"limit":self.limit,"offset":self.offset});
         report

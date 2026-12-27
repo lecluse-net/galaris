@@ -420,7 +420,7 @@ fn profile(value: &Value) -> Map<String, Value> {
         if let Some(value) = value[field].as_str() {
             result.insert(
                 field.to_owned(),
-                Value::String(value.chars().filter(|value| *value != '\0').take(500).collect()),
+                Value::String(value.replace('\0', "")),
             );
         }
     }
@@ -445,7 +445,6 @@ async fn append(
         || message.sender_id == message.recipient_id
         || (!has_media && message.text.trim().is_empty())
         || message.text.contains('\0')
-        || message.text.chars().count() > 100_000
     {
         return Err(IngressError::Invalid);
     }
@@ -582,7 +581,7 @@ pub(crate) async fn resolve_pair(
     // creator can win ON CONFLICT after the insert's snapshot was taken.
     sqlx::query(
         "INSERT INTO public.messenger_users (id,service_id,external_id,display_name,agent_id,is_ai)
-         SELECT gen_random_uuid(),$1,external_id,label,agent,agent IS NOT NULL
+         SELECT gen_random_uuid(),$1,external_id,left(label,500),agent,agent IS NOT NULL
          FROM unnest($2::text[],$3::text[],$4::integer[]) WITH ORDINALITY AS u(external_id,label,agent,n)
          ORDER BY n ON CONFLICT(service_id,external_id) DO NOTHING",
     )

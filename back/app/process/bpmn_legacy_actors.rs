@@ -42,7 +42,6 @@ pub(super) fn validated(local: &[Actor], parent: Option<&Roles>) -> Option<Roles
     for actor in local {
         if !valid_id(&actor.id)
             || trim_legacy(&actor.name).is_empty()
-            || actor.name.chars().count() > 255
             || RESERVED.iter().any(|(id, _)| *id == actor.id)
             || !identifiers.insert(actor.id.as_str())
             || actor

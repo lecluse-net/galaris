@@ -12,7 +12,7 @@ pub(in crate::app::file_share) fn path(uri: &str) -> Option<String> {
 }
 
 pub(in crate::app::file_share) fn relative_path(locator: &str) -> Option<String> {
-    if locator.len() > 4096 || locator.contains(['?', '#']) {
+    if locator.contains(['?', '#']) {
         return None;
     }
     let raw = locator.trim().replace('\\', "/");
@@ -68,10 +68,9 @@ pub(in crate::app::file_share) fn resource(path: &str, directory: bool) -> Strin
     format!("console://{}{suffix}", encode(path, b"/!$&'()*+,;=@:"))
 }
 
-pub(super) fn rename_name(input: &str) -> Option<String> {
+pub(in crate::app::file_share) fn rename_name(input: &str) -> Option<String> {
     let name: String = input.trim().nfc().collect();
     if name.is_empty()
-        || name.chars().count() > 500
         || matches!(name.as_str(), "." | "..")
         || name.contains(['/', '\\'])
         || name.chars().any(char::is_control)

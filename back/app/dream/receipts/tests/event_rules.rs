@@ -35,10 +35,29 @@ pub(super) async fn journey(
         assert!(initial["queue"][level]["p95_ms"].is_null());
     }
     let revision = original["registry"]["revision"].as_i64().unwrap();
+    // Each optional SQL predicate can be used without the others. All
+    // routes, including unfiltered traces, require the same admin grants.
     for query in ["page=1", "rule_key=refresh", "event_type=file.created",
-        "rule_key=refresh&event_type=file.created&action=refresh_dream", "errors_only=true&page_size=501"]
-    {
-        assert_eq!(trace(query).send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        "rule_key=refresh&event_type=file.created&action=refresh_dream", "errors_only=true&page_size=501",
+        "source=file_share&page_size=3", "level=immediate"] {
+        let response: Value = trace(query).send().await?.error_for_status()?.json().await?;
+        assert_eq!(response["total"], 0);
+        assert_eq!(response["items"], json!([]));
+    }
+    assert_eq!(
+        trace("level=invalid").send().await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+    for query in [
+        "page=0",
+        "page_size=-1",
+        "page=9223372036854775807&page_size=3",
+    ] {
+        assert_eq!(
+            trace(query).send().await?.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{query}"
+        );
     }
     let mut draft = json!({"revision":revision,"rules":[
         {"key":"wake","event":"file.created","level":"immediate","enabled":true,"actions":["wake_dream"]},
@@ -231,6 +250,21 @@ pub(super) async fn journey(
     let single: Value = trace(branch).send().await?.error_for_status()?.json().await?;
     assert_eq!(single["total"], 1);
     assert_eq!(single["items"][0]["action"], "refresh_dream");
+    let filtered: Value = trace("action=refresh_dream&page_size=501")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(filtered["page_size"], 501);
+    assert_eq!(filtered["items"], single["items"]);
+    let immediate: Value = trace("level=immediate")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(immediate["total"], 0);
     for query in [branch.replace("high","low"), branch.replace("file_share","project"),
         format!("receipt_id={}", Uuid::new_v4()), format!("occurrence_id={}", Uuid::new_v4())]
     {

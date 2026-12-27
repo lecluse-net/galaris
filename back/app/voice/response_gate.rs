@@ -3,8 +3,6 @@ use std::collections::{HashSet, VecDeque};
 
 use super::realtime::{Error, Event, Outcome};
 
-const MAX_RESPONSES: usize = 4096;
-
 #[derive(Default)]
 pub(crate) struct ResponseGate {
     opened: HashSet<String>,
@@ -34,9 +32,6 @@ impl ResponseGate {
             Event::ResponseStarted { response } => {
                 if self.opened.contains(response) {
                     return Ok(());
-                }
-                if self.opened.len() >= MAX_RESPONSES {
-                    return Err(Error::Protocol);
                 }
                 self.opened.insert(response.clone());
                 if let Some(previous) = self.active.replace(Active {
@@ -104,6 +99,38 @@ impl ResponseGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn response_history_keeps_deduplicating_after_4096_distinct_turns() {
+        let mut gate = ResponseGate::default();
+        let mut queue = VecDeque::new();
+        for n in 0..4097 {
+            let response = format!("reply-{n}");
+            gate.accept(
+                Event::ResponseStarted {
+                    response: response.clone(),
+                },
+                &mut queue,
+            )
+            .unwrap();
+            gate.accept(
+                Event::Finished {
+                    response,
+                    outcome: Outcome::Completed,
+                },
+                &mut queue,
+            )
+            .unwrap();
+        }
+        gate.accept(
+            Event::ResponseStarted {
+                response: "reply-0".into(),
+            },
+            &mut queue,
+        )
+        .unwrap();
+        assert_eq!(queue.len(), 4097 * 2);
+    }
+
     #[test]
     fn realtime_barge_in_discards_late_audio_and_tools_and_leaves_one_terminal() {
         let mut gate = ResponseGate::default();
