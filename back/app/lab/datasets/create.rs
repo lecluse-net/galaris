@@ -57,7 +57,9 @@ fn suffix(stored: &BTreeMap<String, Option<String>>, key: &str) -> Result<String
         crate::app::agent::prompts::CHAT => "chat",
         _ => "voice",
     };
-    Ok(params::prompt::render(&source, stage, &[]).map_err(|_| invalid())?.trim().to_owned())
+    Ok(params::prompt::render(&source, stage, &[])
+        .trim()
+        .to_owned())
 }
 
 /// Resolve only the needed live text, in one snapshot. A frozen suffix

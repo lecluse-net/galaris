@@ -31,6 +31,7 @@ async fn provider(
 
 async fn execution(
     State(calls): State<Arc<AtomicUsize>>,
+    axum::Extension(internal): axum::Extension<bool>,
     headers: axum::http::HeaderMap,
     Json(request): Json<Value>,
 ) -> axum::response::Response {
@@ -80,11 +81,19 @@ async fn execution(
             executor::MODEL,
             turn,
             name,
-            json!({"question":"Which option?"}),
+            json!({"question":if internal {
+                format!("Which option? {} password=synthetic-secret", "x".repeat(8_001))
+            } else {
+                "Which option?".to_owned()
+            }}),
         );
     }
     assert_eq!(turn, 2);
     assert!(messages.contains("Option Amber"));
+    if internal {
+        assert!(messages.contains("end of extended response"));
+        assert!(!messages.contains("synthetic-answer"));
+    }
     assert!(request["tools"].as_array().is_none_or(Vec::is_empty));
     fixture::answer(executor::MODEL, turn, OBSERVED)
 }
@@ -153,6 +162,7 @@ async fn exercise_referrer(
             "/v1/messages/count_tokens",
             post(embedded_anthropic::fixture::count_tokens),
         )
+        .layer(axum::Extension(platform == "internal"))
         .with_state(calls.clone());
     let model = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
     let stop = CancellationToken::new();
@@ -234,7 +244,7 @@ async fn exercise_referrer(
     let (connection, peer) = channel.map_or((chat, format!("user:{reviewer}")), |c| {
         (c.connection_id, external::peer(platform).to_owned())
     });
-    let (status,result)=call(&client,Method::POST,&format!("{base}/goals"),Some(&token),Some(json!({"title":"Confirm option","agent_id":agent,"description":"<p>Verify the selected option.</p>","referrer_max_reminders":1,
+    let (status,result)=call(&client,Method::POST,&format!("{base}/goals"),Some(&token),Some(json!({"title":format!("Confirm option {}", "x".repeat(300)),"agent_id":agent,"description":"<p>Verify the selected option.</p>","referrer_max_reminders":1,
     "referrer":{"type":"MESSENGER","connection_id":connection,"user_id":peer,"display_name":"Reviewer"}}))).await;
     assert_eq!(status, StatusCode::CREATED, "{result}");
     let goal = Uuid::parse_str(result["id"].as_str().unwrap())?;
@@ -268,6 +278,12 @@ async fn exercise_referrer(
     if let Some(channel) = channel {
         external::reply(&pool, channel, &room, child, &base).await?;
     } else {
+        let (title, body): (String, String) = sqlx::query_as(
+            "SELECT title,body FROM messenger_interactions WHERE room_id=$1 AND kind='goal_referrer_question'"
+        ).bind(&room).fetch_one(&pool).await?;
+        assert!(title.ends_with(&"x".repeat(300)));
+        assert!(body.contains(&"x".repeat(8_001)));
+        assert!(body.ends_with("password=[redacted]"));
         for _ in 0..2 {
             sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{awaiting_reply,next_action_at}',to_jsonb(clock_timestamp()-interval '1 minute')) WHERE id=$1").bind(child).execute(&pool).await?;
             question::advance(&pool).await?;
@@ -281,7 +297,7 @@ async fn exercise_referrer(
         assert_eq!(state, "PAUSED");
         let path = format!("{base}/chat/rooms/{room}/messages");
         let mut answer =
-            json!({"client_message_id":Uuid::new_v4(),"text":"Option Amber","expected_deep":false});
+            json!({"client_message_id":Uuid::new_v4(),"text":format!("Option Amber {} password=synthetic-answer end of extended response","y".repeat(8_001)),"expected_deep":false});
         if delegated {
             let reminder: Uuid = sqlx::query_scalar(
                 "SELECT r.id FROM messenger_messages r JOIN messenger_messages p
@@ -332,6 +348,21 @@ async fn exercise_referrer(
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "{result}");
+        let (original, delivered, received): (String, String, String) = sqlx::query_as(
+            "SELECT m.text,i.resolution->>'text',c.feedback FROM messenger_interactions i
+             JOIN messenger_messages m ON m.id::text=i.resolution->>'message_id'
+             JOIN work c ON i.metadata->'await_work_id'=to_jsonb(c.id)
+             WHERE c.id=$1 AND i.kind='goal_referrer_question' AND i.status='RESOLVED'",
+        )
+        .bind(child)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(original, answer["text"].as_str().unwrap());
+        assert_eq!(received, delivered);
+        assert_eq!(
+            delivered,
+            original.replace("synthetic-answer", "[redacted]")
+        );
         let (status, _) = call(
             &client,
             Method::POST,
@@ -400,7 +431,9 @@ async fn exercise_referrer(
                     JOIN conversation_rounds r ON r.id=l.round_id AND r.delivery_state='DELIVERED'
                     WHERE m.connection_id=$1 AND m.remote_message_id='21' AND m.text='Ready to review')")
                     .bind(scope.connection_id).fetch_one(&pool).await.unwrap();
-                if found {break}
+                if found && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM messenger_messages
+                    WHERE connection_id=$1 AND remote_message_id='81')")
+                    .bind(scope.connection_id).fetch_one(&pool).await.unwrap() {break}
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }).await;
@@ -409,7 +442,20 @@ async fn exercise_referrer(
         delivered.expect("missing live Talk reply after restart");
         let ids:Vec<String>=sqlx::query_scalar("SELECT remote_message_id FROM messenger_messages WHERE connection_id=$1 ORDER BY remote_message_id")
             .bind(scope.connection_id).fetch_all(&pool).await?;
-        assert_eq!(ids,["10","11","12","15","18","20","21"]);
+        assert_eq!(ids, ["10", "11", "12", "15", "18", "20", "21", "81"]);
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM messenger_messages m
+             JOIN messenger_rooms room ON room.id=m.messenger_room_id
+             JOIN conversation_round_messages l ON m.id=l.message_id AND l.role='input'
+             JOIN conversation_rounds r ON r.id=l.round_id
+             WHERE m.connection_id=$1 AND m.remote_message_id='81' AND m.text='## Question'
+             AND room.kind='group' AND r.status='PAUSED' AND r.contact_authorization_pending)"
+            )
+            .bind(scope.connection_id)
+            .fetch_one(&pool)
+            .await?
+        );
         let files: Vec<(String, String, i64)> = sqlx::query_as(
             "SELECT f.external_identifier,f.name,(SELECT count(*) FROM file_observation_repairs o
                 JOIN services s ON s.id=m.service_id WHERE o.connection_id=m.connection_id
@@ -472,6 +518,6 @@ async fn exercise_referrer(
     }
     assert_eq!(state, "SUCCESS");
     assert_eq!(calls.load(Ordering::SeqCst), 3);
-    native_text::input::assert_answered_run(&pool, work, 2).await?;
+    native_text::input::assert_answered_run(&pool, work, 2, 2).await?;
     Ok(())
 }

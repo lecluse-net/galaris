@@ -10,11 +10,11 @@ pub(in crate::bridge::mail) async fn unread_counts(
     let trust = fixture::trust();
     #[cfg(not(test))]
     let trust = system_client().await?;
-    session(settings, trust, move |wire, budget| {
+    session(settings, trust, move |wire| {
         let mut rows = vec![];
         for (i, name) in names.into_iter().enumerate() {
             let cmd = format!("STATUS {} (UNSEEN)", quoted(&name)?);
-            command(wire, budget, &format!("S{i}"), &cmd, |line, _| {
+            command(wire, &format!("S{i}"), &cmd, |line, _| {
                 let Some(rest) = line.strip_prefix(b"* STATUS ") else { return Ok(()) };
                 let Some((folder, rest)) = atom(rest) else { return Ok(()) };
                 if folder != name.as_bytes() { return Ok(()); }
@@ -32,7 +32,7 @@ pub(in crate::bridge::mail) async fn unread_counts(
 
 // Ask for a small prefix of each authorized UID in one round trip. Ignore
 // incomplete MIME structures instead of displaying raw boundaries or base64.
-pub(super) fn previews(wire: &mut Wire, budget: &mut usize, rows: &mut [Value]) -> Result<(), Failure> {
+pub(super) fn previews(wire: &mut Wire, rows: &mut [Value]) -> Result<(), Failure> {
     let mut positions = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         let id = identity(row["ref"].as_str().ok_or(Failure::Unavailable)?)?;
@@ -41,16 +41,13 @@ pub(super) fn previews(wire: &mut Wire, budget: &mut usize, rows: &mut [Value]) 
     let ids = positions.keys().map(u32::to_string).collect::<Vec<_>>().join(",");
     write_command(wire, "V1", &format!("UID FETCH {ids} (UID BODY.PEEK[]<0.3072>)"))?;
     loop {
-        let line = read_line(wire, budget)?;
+        let line = read_line(wire)?;
         if let Some(status) = tagged(&line, b"V1") {
             return if status.eq_ignore_ascii_case(b"OK") { Ok(()) } else { Err(Failure::Unavailable) };
         }
         let Some((head, len)) = literal_size(&line) else { continue };
-        if len > 3072 || len > *budget { return Err(Failure::Unavailable); }
-        let mut raw = vec![0; len];
-        wire.read_exact(&mut raw)?;
-        *budget -= len;
-        let tail = read_line(wire, budget)?;
+        let raw = read_literal(wire, len)?;
+        let tail = read_line(wire)?;
         let head = head.to_ascii_uppercase();
         let Some(fields) = head.strip_suffix(b"BODY[]<0>") else { continue };
         let fields = format!("{} {}", String::from_utf8_lossy(fields), String::from_utf8_lossy(&tail));

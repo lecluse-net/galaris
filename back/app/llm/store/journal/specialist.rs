@@ -57,6 +57,11 @@ pub(crate) async fn reserve_media_in(
     reserve_in(tx, authority, subject, model, None, None).await
 }
 
+pub(crate) enum AnalysisSource<'a> {
+    File(&'a str, Option<avatar::WorkSource>),
+    Dream(Uuid),
+}
+
 /// Read-only analysis has no media generation and must never acquire its
 /// submission authority. The caller owns the current MCP and resource locks.
 pub(crate) async fn reserve_analysis(
@@ -65,9 +70,17 @@ pub(crate) async fn reserve_analysis(
     agent: i32,
     specialty: Specialty,
     model: &Model,
-    proof: &str,
-    work: Option<avatar::WorkSource>,
+    source: AnalysisSource<'_>,
 ) -> Result<Uuid, SpecialistError> {
+    let correlation;
+    let (proof, work) = match source {
+        AnalysisSource::File(key, work) if key.len() == 64 => (key, work),
+        AnalysisSource::Dream(receipt) => {
+            correlation = format!("dream-receipt:{receipt}");
+            (correlation.as_str(), None)
+        }
+        _ => return Err(StoreError::Conflict("Invalid media analysis key").into()),
+    };
     if !matches!(
         specialty,
         Specialty::Transcription
@@ -78,7 +91,7 @@ pub(crate) async fn reserve_analysis(
             | Specialty::AudioFinal
             | Specialty::DreamSummary
             | Specialty::DreamDocument
-    ) || proof.len() != 64
+    )
     {
         return Err(StoreError::Conflict("Invalid media analysis").into());
     }

@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 #[test]
 fn editor_resources_stay_below_the_session_prefix() {
     assert_eq!(encode_path("out/série #1.js").unwrap(), "out/s%C3%A9rie%20%231.js");
+    assert_eq!(encode_path("out/\x7f.js").unwrap(), "out/%7F.js");
     for invalid in ["../other", "%2e%2e/config", "x%2f..%2fuser", "src%5cfile", "/host", "src%00"] {
         assert!(encode_path(invalid).is_err(), "{invalid}");
     }
@@ -27,6 +28,8 @@ async fn editor_rejects_missing_or_ambiguous_scoped_cookies() {
     headers.append(header::COOKIE, "galaris_code=first".parse().unwrap());
     let gate = Gate::new(state(), Uuid::nil(), &headers).unwrap();
     assert_eq!(gate.cookie, digest("first"));
+    headers.append(header::COOKIE, "galaris_code=first".parse().unwrap());
+    assert!(Gate::new(state(), Uuid::nil(), &headers).is_ok());
     headers.append(header::COOKIE, "galaris_code=second".parse().unwrap());
     assert!(Gate::new(state(), Uuid::nil(), &headers).is_err());
 }
@@ -110,7 +113,11 @@ async fn proxy_isolates_credentials_rewrites_redirects_and_signals_native_readin
                 assert!(request.starts_with(&format!("get /sessions/{id}/editor/?q=test http/1.1")));
                 assert!(request.contains("authorization: bearer broker-credential"));
             }
-            let html = "<body>editor</body>";
+            let html = if native {
+                format!("<body>{}editor</body>", "x".repeat(2 * 1024 * 1024 + 1))
+            } else {
+                "<body>editor</body>".to_owned()
+            };
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nLocation: /asset\r\nSet-Cookie: attacker=1\r\nX-Frame-Options: DENY\r\n\r\n{html}",
                 html.len()
@@ -124,8 +131,12 @@ async fn proxy_isolates_credentials_rewrites_redirects_and_signals_native_readin
             assert_eq!(headers[header::CACHE_CONTROL], "no-store");
             assert!(!headers.contains_key(header::SET_COOKIE));
             assert_eq!(headers[header::LOCATION].to_str().unwrap(), format!("/api/code/gateway/{id}/editor/asset"));
-            let bytes = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+            let bytes = crate::core::http::read_body(response.into_body()).await.unwrap();
             let html = std::str::from_utf8(&bytes).unwrap();
+            assert!(html.contains("editor"));
+            if native {
+                assert!(html.len() > 2 * 1024 * 1024);
+            }
             assert_eq!(html.contains("galaris.code.ready"), native);
             assert_eq!(html.contains(origin), native);
             assert_eq!(html.contains(&id.to_string()), native);

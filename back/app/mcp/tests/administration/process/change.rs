@@ -287,7 +287,10 @@ pub(in crate::app::mcp::tests::administration) async fn exercise(
             .await?;
         }
         let (start, args) = if cancel == "process_run_cancel" {
-            ("process_start", json!({"workflow_id":created}))
+            (
+                "process_start",
+                json!({"workflow_id":created,"wait_for_completion":true,"idempotency_key":"calendar-trigger:".repeat(30)}),
+            )
         } else {
             (
                 "process_admin_start",

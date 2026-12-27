@@ -83,10 +83,8 @@ fn from_settings(
         || !endpoint.username().is_empty()
         || endpoint.query().is_some()
         || endpoint.fragment().is_some()
-        || !version.starts_with('v')
-        || !version[1..]
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b == b'.')
+        || matches!(version, "" | "." | "..")
+        || version.contains(['/', '\\', '?', '#'])
         || number.is_empty()
         || !number.bytes().all(|b| b.is_ascii_digit())
         || token.is_empty()
@@ -166,7 +164,7 @@ impl VerifiedArchive {
 }
 
 async fn check(request: Request) -> Option<VerifiedArchive> {
-    let mut response = Client::builder()
+    let response = Client::builder()
         .redirect(Policy::none())
         .no_proxy()
         .timeout(request.timeout)
@@ -180,15 +178,10 @@ async fn check(request: Request) -> Option<VerifiedArchive> {
     if response.status() != StatusCode::OK {
         return None;
     }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if chunk.len() > 65536 - body.len() {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
-    let identity: serde_json::Value = serde_json::from_slice(&body).ok()?;
-    (identity["id"].as_str() == Some(request.number.as_str())).then_some(request.identity)
+    let identity = crate::app::messenger::remote::response_json(response).await?;
+    (super::receive::message::identifier(&identity["id"]).as_deref()
+        == Some(request.number.as_str()))
+    .then_some(request.identity)
 }
 
 pub(crate) async fn verify_archive(state: &AppState, scope: Scope) -> Option<VerifiedArchive> {
@@ -224,7 +217,10 @@ pub(crate) async fn download(
     id: &str,
     limit: u64,
 ) -> Option<(VerifiedArchive, reqwest::Response)> {
-    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
+    if matches!(id, "" | "." | "..")
+        || id.chars().any(char::is_control)
+        || id.contains(['/', '\\', '?', '#'])
+    {
         return None;
     }
     let proof = verify_archive(state, scope).await?;
@@ -256,7 +252,8 @@ pub(crate) async fn download(
     )
     .await?;
     if info["file_size"].as_u64().is_some_and(|size| size > limit)
-        || info["id"].as_str().is_some_and(|value| value != id)
+        || (!info["id"].is_null()
+            && super::receive::message::identifier(&info["id"]).as_deref() != Some(id))
     {
         return None;
     }
@@ -264,7 +261,6 @@ pub(crate) async fn download(
     let body = client
         .get(url)
         .bearer_auth(request.token)
-        .timeout(std::time::Duration::from_secs(120))
         .send()
         .await
         .ok()?;

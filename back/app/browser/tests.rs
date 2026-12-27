@@ -22,9 +22,18 @@ async fn postgres_browser_settings_keep_approval_values_local_until_commit()
     sqlx::query("INSERT INTO params(name,value) VALUES('BROWSER_VIEWPORT_WIDTH',$1)
                  ON CONFLICT(name) DO UPDATE SET value=excluded.value")
         .bind(width.to_string()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO params(name,value) VALUES('BROWSER_EXECUTOR_TIMEOUT_SECONDS','65.5')
+                 ON CONFLICT(name) DO UPDATE SET value=excluded.value")
+        .execute(&mut *tx).await?;
     let mut expected = original.clone();
     expected["viewport_width"] = json!(width);
+    expected["executor_timeout_seconds"] = json!(65.5);
     assert_eq!(super::render::settings_in(&mut tx).await.unwrap(), expected);
+    assert_eq!(
+        super::render::take_executor_timeout(&mut expected),
+        Some(std::time::Duration::from_millis(65_500))
+    );
+    assert!(super::render::take_executor_timeout(&mut json!({})).is_none());
     assert_eq!(super::settings(&pool).await.unwrap(), original);
     tx.rollback().await?;
     assert_eq!(super::settings(&pool).await.unwrap(), original);
@@ -120,13 +129,38 @@ async fn postgres_browser_http_checks_live_grants_and_active_connections()
     let body = json!({"owner":{"agent_id":agent},"url":"https://example.test/","method":"GET","addresses":["93.184.215.14"]});
     assert_eq!(
         client
-            .post(network_url)
+            .post(&network_url)
             .bearer_auth(&token)
             .json(&body)
             .send()
             .await?
             .status(),
         StatusCode::UNAUTHORIZED
+    );
+    // A long target and all its addresses reach the usual token check.
+    let mut extended = body.clone();
+    extended["url"] = json!(format!("https://example.test/{}", "u".repeat(4097)));
+    extended["addresses"] = json!(vec!["93.184.215.14"; 65]);
+    assert_eq!(
+        client
+            .post(&network_url)
+            .bearer_auth(&token)
+            .json(&extended)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    extended["addresses"] = json!([]);
+    assert_eq!(
+        client
+            .post(&network_url)
+            .bearer_auth(&token)
+            .json(&extended)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
     );
     let status = || client.get(&url).bearer_auth(&token).send();
     assert_eq!(

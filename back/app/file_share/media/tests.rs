@@ -23,6 +23,14 @@ fn single_range_is_bounded_even_for_large_video_and_hostile_offsets() {
         Some("bytes=1-4")
     );
     assert_eq!(normalized("bytes=0-", 0), None);
+    assert_eq!(
+        normalized("bytes=-000000000000000000001", 5).as_deref(),
+        Some("bytes=4-4")
+    );
+    assert_eq!(
+        normalized(&format!("bytes=1-{}", "9".repeat(90)), 5).as_deref(),
+        Some("bytes=1-4")
+    );
     for range in [
         "bytes=0-1,2-3",
         "bytes=-0",
@@ -31,7 +39,6 @@ fn single_range_is_bounded_even_for_large_video_and_hostile_offsets() {
         "bytes=5-",
         "bytes= 1-3",
         "bytes=+1-",
-        "bytes=-000000000000000000001",
         "items=1-2",
     ] {
         assert_eq!(normalized(range, 5), None, "{range}");

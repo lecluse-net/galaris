@@ -49,8 +49,7 @@ fn supported(kind: &str) -> bool {
 
 pub(in crate::app::process) fn declarations(values: &[Value]) -> bool {
     let mut names = HashSet::new();
-    values.len() <= 500
-        && values
+    values
             .iter()
             .all(|v| valid(v).is_some_and(|name| names.insert(name)))
 }
@@ -81,26 +80,24 @@ fn valid(variable: &Value) -> Option<&str> {
     let nullable = variable["nullable"].as_bool()?;
     if name.is_empty()
         || super::super::trim_legacy(name) != name
-        || name.chars().count() > 200
         || !supported(kind)
     {
         return None;
     }
-    for (key, limit) in [("label", 200), ("description", 4000)] {
-        if !variable[key].is_null() && variable[key].as_str()?.chars().count() > limit {
+    for key in ["label", "description"] {
+        if !variable[key].is_null() && !variable[key].is_string() {
             return None;
         }
     }
     if !variable["mime_type"].is_null() {
         let mime = variable["mime_type"].as_str()?;
-        if kind != "File" || mime.len() > 255 || !MIME.is_match(mime) {
+        if kind != "File" || !MIME.is_match(mime) {
             return None;
         }
     }
     if !variable["document_format"].is_null() {
         let format = variable["document_format"].as_str()?;
         if kind != "Document"
-            || format.len() > 80
             || matches!(format, "process" | "dataset" | "html" | "form")
             || !FORMAT.is_match(format)
         {
@@ -108,12 +105,9 @@ fn valid(variable: &Value) -> Option<&str> {
         }
     }
     if let Some(default) = variable.get("default") {
-        let mut remaining = 20000;
-        let mut spaces = 0;
         if default["type"] != kind
             || !nullable && default["value"].is_null()
-            || !envelope(default, 0, &mut remaining, &mut spaces)
-            || default.to_string().len() + spaces > 2_000_000
+            || !envelope(default)
         {
             return None;
         }
@@ -168,32 +162,22 @@ fn reference(kind: &str, raw: &str) -> bool {
     }
 }
 
-pub(in crate::app::process) fn envelope(
-    item: &Value,
-    depth: usize,
-    remaining: &mut usize,
-    spaces: &mut usize,
-) -> bool {
-    if depth > 32 || *remaining == 0 || item.as_object().is_none_or(|obj| obj.len() != 2) {
+pub(in crate::app::process) fn envelope(item: &Value) -> bool {
+    if item.as_object().is_none_or(|obj| obj.len() != 2) {
         return false;
     }
-    *remaining -= 1;
-    // Python's JSON size bound includes a space after commas and colons.
-    *spaces += 3;
     let (Some(kind), Some(raw)) = (item["type"].as_str(), item.get("value")) else {
         return false;
     };
     if !supported(kind) || raw.is_null() {
         return supported(kind);
     }
-    let integer = raw
-        .as_i64()
-        .filter(|n| n.unsigned_abs() <= super::super::MAX_EXACT_INTEGER);
+    let integer = raw.as_i64();
     match kind {
-        "int" => integer.is_some(),
-        "float" => integer.is_some() || raw.is_f64() && raw.as_f64().is_some_and(f64::is_finite),
+        "int" => integer.is_some() || raw.is_u64(),
+        "float" => raw.is_number(),
         "bool" => raw.is_boolean(),
-        "string" => raw.is_string(),
+        "string" => raw.as_str().is_some_and(|s| !s.contains('\0')),
         "date" => raw.as_str().is_some_and(|v| {
             v.len() == 10
                 && !v.starts_with("0000")
@@ -203,17 +187,13 @@ pub(in crate::app::process) fn envelope(
         "datetime" => raw
             .as_str()
             .is_some_and(super::super::timers::data_datetime),
-        "array" => raw.as_array().is_some_and(|items| {
-            *spaces += items.len().saturating_sub(1);
-            items
-                .iter()
-                .all(|v| envelope(v, depth + 1, remaining, spaces))
-        }),
+        "array" => raw
+            .as_array()
+            .is_some_and(|items| items.iter().all(envelope)),
         "object" => raw.as_object().is_some_and(|fields| {
-            *spaces += fields.len() + fields.len().saturating_sub(1);
             fields
-                .values()
-                .all(|v| envelope(v, depth + 1, remaining, spaces))
+                .iter()
+                .all(|(key, value)| !key.contains('\0') && envelope(value))
         }),
         _ if INTEGER_REFS.contains(&kind) => integer.is_some_and(|n| n > 0),
         _ if IDS.contains(&kind) => raw.as_str().is_some_and(uuid),

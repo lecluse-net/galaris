@@ -81,7 +81,6 @@ pub(super) fn patch(
         return Err(format!("{path}: undeclared variable {name}"));
     }
     let mut result = json!({});
-    let mut remaining = 20_000;
     for field in declarations {
         let name = field["name"].as_str().ok_or("Invalid variable name")?;
         let Some(value) = fields.get(name) else {
@@ -90,7 +89,7 @@ pub(super) fn patch(
         let kind = field["type"].as_str().ok_or("Invalid variable type")?;
         let location = format!("{path}.{name}");
         let typed = if ordinary {
-            wrap(value, Some(kind), 0, &mut remaining)?
+            wrap(value, Some(kind))?
         } else {
             value.clone()
         };
@@ -130,13 +129,7 @@ pub(super) fn patch(
 fn wrap(
     raw: &Value,
     declared: Option<&str>,
-    depth: usize,
-    remaining: &mut usize,
 ) -> Result<Value, String> {
-    if depth > 32 || *remaining == 0 {
-        return Err("value: typed values exceed the depth or item limit".into());
-    }
-    *remaining -= 1;
     let kind = match declared {
         Some(kind) => kind,
         None => match raw {
@@ -157,13 +150,13 @@ fn wrap(
         ("array", Value::Array(items)) => Value::Array(
             items
                 .iter()
-                .map(|item| wrap(item, None, depth + 1, remaining))
+                .map(|item| wrap(item, None))
                 .collect::<Result<_, _>>()?,
         ),
         ("object", Value::Object(fields)) => Value::Object(
             fields
                 .iter()
-                .map(|(key, item)| Ok((key.clone(), wrap(item, None, depth + 1, remaining)?)))
+                .map(|(key, item)| Ok((key.clone(), wrap(item, None)?)))
                 .collect::<Result<Map<_, _>, String>>()?,
         ),
         _ => raw.clone(),
@@ -175,16 +168,10 @@ fn wrap(
 
 fn validate(values: &Value, path: &str, ordinary: bool) -> Result<(), String> {
     let fields = values.as_object().ok_or("Invalid variable map")?;
-    let mut remaining = 20_000;
-    let mut spaces = fields.len() + fields.len().saturating_sub(1);
     for (name, item) in fields {
-        if !call_profile::envelope(item, 0, &mut remaining, &mut spaces) {
+        if !call_profile::envelope(item) {
             let reason = match item["type"].as_str() {
-                _ if remaining == 0 => "typed values exceed the depth or item limit",
-                Some("int") => "int requires an exact safe integer",
-                Some("float") if item["value"].is_number() => {
-                    "integer representation exceeds the exact transport range"
-                }
+                Some("int") => "int requires an integer",
                 Some("float") => "float requires a finite number",
                 Some("bool") => "bool requires a JSON boolean",
                 Some("string") => "string requires text",
@@ -197,9 +184,6 @@ fn validate(values: &Value, path: &str, ordinary: bool) -> Result<(), String> {
             }
             return Err(format!("{path}.{name}: {reason}"));
         }
-    }
-    if values.to_string().len() + spaces > 2_000_000 {
-        return Err(format!("{path}: values exceed the JSON size limit"));
     }
     Ok(())
 }

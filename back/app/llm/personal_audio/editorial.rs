@@ -1,11 +1,9 @@
 use scraper::{Html, Node};
 
-pub(super) const MAX_HTML: usize = 2_000_000;
 const CHUNK: usize = 2000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum InvalidChunk {
-    Oversized,
     Empty,
     Offset,
 }
@@ -14,9 +12,6 @@ pub(super) fn speech_chunk(
     html: &str,
     offset: usize,
 ) -> Result<(String, usize, bool), InvalidChunk> {
-    if html.chars().count() > MAX_HTML {
-        return Err(InvalidChunk::Oversized);
-    }
     let text = visible_text(html);
     if text.is_empty() {
         return Err(InvalidChunk::Empty);

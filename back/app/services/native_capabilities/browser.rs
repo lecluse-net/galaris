@@ -72,12 +72,12 @@ pub(crate) fn schema(name: &str) -> Value {
         required.push("session_id");
     }
     if matches!(name, "browser_open" | "browser_navigate") {
-        properties["url"] = json!({"type":"string","maxLength":4096});
+        properties["url"] = json!({"type":"string"});
         required.push("url");
     }
     if matches!(name, "browser_open" | "browser_screenshot") {
-        properties["viewport_width"] = json!({"type":"integer","minimum":320,"maximum":3840});
-        properties["viewport_height"] = json!({"type":"integer","minimum":240,"maximum":2160});
+        properties["viewport_width"] = json!({"type":"integer","minimum":1});
+        properties["viewport_height"] = json!({"type":"integer","minimum":1});
     }
     if matches!(name, "browser_click" | "browser_type") {
         properties["ref"] = json!({"type":"string","pattern":"^e[0-9]+$"});
@@ -85,12 +85,12 @@ pub(crate) fn schema(name: &str) -> Value {
     }
     match name {
         "browser_type" => {
-            properties["text"] = json!({"type":"string","maxLength":20000});
+            properties["text"] = json!({"type":"string"});
             properties["submit"] = json!({"type":"boolean"});
             required.push("text");
         }
         "browser_press" => {
-            properties["key"] = json!({"type":"string","pattern":"^[A-Za-z0-9+_-]{1,40}$"});
+            properties["key"] = json!({"type":"string","minLength":1});
             required.push("key");
         }
         "browser_scroll" => {

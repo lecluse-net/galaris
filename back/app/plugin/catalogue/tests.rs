@@ -54,7 +54,7 @@ fn index(sequence: u64) -> Value {
 }
 
 #[test]
-fn verifies_exact_signed_bytes_before_interpreting_bounded_contents() {
+fn verifies_exact_signed_bytes_before_interpreting_contents() {
     let key = signing_key();
     let original = index(1);
     let mut envelope = sign(&key, &original);
@@ -66,10 +66,13 @@ fn verifies_exact_signed_bytes_before_interpreting_bounded_contents() {
     assert!(releases.next().is_none());
     let public = key.verifying_key();
     assert_eq!(VerifiedIndex::read(&envelope[..64], public.as_bytes()).unwrap_err(), InvalidIndex::Size);
-    assert_eq!(
-        VerifiedIndex::read(&vec![0; MAX_INDEX_BYTES + SIGNATURE_BYTES + 1], public.as_bytes()).unwrap_err(),
-        InvalidIndex::Size
-    );
+    let mut extended = index(1_u64 << 53);
+    extended["expires_at"] = json!("2026-03-01T10:00:00Z");
+    extended["releases"][0]["manifest"]["description"]["en"] = json!("x".repeat(1_048_577));
+    extended["revoked"] = json!((0..2049).map(|id| format!("{id:064x}")).collect::<Vec<_>>());
+    let verified = verify(&key, &extended).unwrap();
+    assert_eq!(verified.available(time("2026-02-01T10:00:00Z")).count(), 1);
+    assert!(verified.is_revoked(&format!("{:064x}", 2048)));
     envelope.push(b' ');
     assert_eq!(VerifiedIndex::read(&envelope, public.as_bytes()).unwrap_err(), InvalidIndex::Signature);
     assert_eq!(
@@ -86,6 +89,13 @@ fn rejects_duplicate_identities_malformed_manifests_and_shared_publisher_authori
     release["digest"] = json!("d".repeat(64));
     repeated_release["releases"].as_array_mut().unwrap().push(release);
     assert_eq!(verify(&key, &repeated_release).unwrap_err(), InvalidIndex::Contents);
+
+    let mut legacy = index(1);
+    legacy["releases"][0]["manifest"]["format_version"] = json!(2);
+    legacy["releases"][0]["manifest"]["runtime_requirements"] = json!([]);
+    assert!(verify(&key, &legacy).is_ok());
+    legacy["releases"][0]["manifest"]["python_requirements"] = json!(["synthetic==1"]);
+    assert_eq!(verify(&key, &legacy).unwrap_err(), InvalidIndex::Contents);
 
     let mut native = index(1);
     native["releases"][0]["manifest"]["contributions"][0] = json!({

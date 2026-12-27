@@ -85,33 +85,6 @@ impl Request {
         if self.files.iter().any(|file| file.uri.is_empty()) {
             return Err(invalid("A resource URI is required"));
         }
-        if let Some(key) = &self.idempotency_key {
-            if key.chars().count() > 255 {
-                return Err(invalid("Invalid idempotency key"));
-            }
-            for (prefix, message) in [
-                (
-                    "bpmn-parallel-start:",
-                    "This invocation identity is reserved for multiple parallel starts",
-                ),
-                (
-                    "calendar-trigger:",
-                    "This invocation identity is reserved for Calendar launches",
-                ),
-                (
-                    "bpmn-message:",
-                    "This invocation identity is reserved for process message deliveries",
-                ),
-                (
-                    "bpmn-signal:",
-                    "This invocation identity is reserved for process signal deliveries",
-                ),
-            ] {
-                if key.trim().starts_with(prefix) {
-                    return Err(invalid(message));
-                }
-            }
-        }
         if self.start_event_id.is_some() {
             return Err(invalid(
                 "Start Event selection requires a Galaris process",
@@ -203,20 +176,27 @@ mod tests {
     }
 
     #[test]
-    fn external_launch_rejects_reserved_identities_and_native_only_bindings() {
+    fn external_launch_accepts_explicit_keys_and_rejects_native_only_bindings() {
         let body = json!({"workflow_id":"flow", "agent_id":4});
         let parse = serde_json::from_value::<Request>;
         assert_eq!(parse(body.clone()).unwrap().input, json!({}));
+        for key in [
+            "calendar-trigger:",
+            "bpmn-message:",
+            "bpmn-signal:",
+            "bpmn-parallel-start:",
+            "goal-cycle:",
+        ] {
+            let mut request = body.clone();
+            request["idempotency_key"] = json!(key.repeat(100));
+            assert!(parse(request).unwrap().validate_external().is_ok());
+        }
         for mut field in [
             json!({"input":[]}),
             json!({"input":null}),
             json!({"files":[{"uri":""}]}),
             json!({"actor_assignments":{"reviewer":2}}),
             json!({"start_event_id":"entry"}),
-            json!({"idempotency_key":"   calendar-trigger:77"}),
-            json!({"idempotency_key":"bpmn-message:id"}),
-            json!({"idempotency_key":"bpmn-signal:id"}),
-            json!({"idempotency_key":"bpmn-parallel-start:id"}),
         ] {
             field
                 .as_object_mut()

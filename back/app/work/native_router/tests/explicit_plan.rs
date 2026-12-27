@@ -148,6 +148,13 @@ async fn postgres_work_http_explicit_plan_skips_dispatch_and_reuses_the_active_a
     assert_eq!(explicit_high["forced_effort"], "high");
     let high_draft: Uuid = serde_json::from_value(explicit_high["id"].clone()).unwrap();
     set_high_model(&pool, agent, None).await;
+    let offline = json_response(
+        client.post(&base).bearer_auth(&token).header("X-Editorial-Profile-Version", "1")
+            .json(&json!({"label":"Offline plan", "agent_id":agent,"forced_route":"PLAN","paused":true})),
+        StatusCode::CREATED,
+    ).await;
+    assert_eq!(offline["paused"], true);
+    assert!(offline["objective"].is_null());
     let rejected = client
         .post(format!("{base}/{high_draft}/run"))
         .bearer_auth(&token)

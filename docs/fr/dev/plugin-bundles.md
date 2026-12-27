@@ -15,18 +15,18 @@ L’[API Plugins](plugin-api.md) détaille les routes d’aperçu, d’installat
 Le ZIP contient un `manifest.json` UTF-8, sa signature Ed25519 binaire `manifest.sig`
 et les fichiers déclarés. Signer les octets exacts du manifeste après calcul des
 empreintes SHA-256 de chaque fichier. Le serveur lit l’archive sans l’extraire.
-Les limites sont de 2 Mio pour le ZIP, 4 Mio décompressés et 512 Kio par fichier.
+Il vérifie les tailles indiquées par le ZIP et chaque empreinte du manifeste.
 
 Le manifeste contient les champs suivants.
 
 | Champ | Valeur |
 |---|---|
-| `format_version` | `1` |
+| `format_version` | `1`. Les anciennes archives `2` restent lisibles pour les fiches YAML et les modèles JSON sans dépendance d’exécution. |
 | `code` | Code durable qualifié par l'éditeur, par exemple `example.studio` |
 | `version` | Version stable `MAJEUR.MINEUR.CORRECTIF` |
 | `label`, `description` | Objets avec les textes `en` et `fr` |
 | `minimum_galaris_version`, `maximum_galaris_version_exclusive` | Bornes (incluse puis exclue) |
-| `contributions` | De 1 à 16 entrées de codes distincts avec `family`, `code`, `label` FR/EN, `contract_version: 1`, `sha256` hexadécimal et les champs propres à la famille |
+| `contributions` | Une ou plusieurs entrées de codes distincts avec `family`, `code`, `label` FR/EN, `contract_version: 1`, `sha256` hexadécimal et les champs propres à la famille |
 
 Une fiche de Service YAML suit le contrat du catalogue, avec ses métadonnées
 `catalog` et au moins un protocole disponible. Son code correspond à celui de
@@ -65,8 +65,8 @@ Hors fiches de Service, le code reprend celui du plugin ou ajoute un suffixe sé
 | `data_template` | `data/<code>.json` contient les données à importer. |
 | `document_format` | `backend/<code>.json` contient `{"codec":"png"}`. Déclarer la version du format et `frontend_sha256` pour `frontend/<code>.mjs`. |
 | `llm_provider` | `backend/<code>.json` déclare `base_url`, `auth_type` (`api_key` ou `optional_api_key`), `protocol: "chat_completions"` et éventuellement `aliases`. |
-| `preview_converter` | `backend/<code>.json` déclare par exemple `{"converter":"utf8","extension":".sample-note"}`. Les notes UTF-8 de 16 Kio maximum sont servies en texte brut. |
-| `file_share_protocol` | `backend/<code>.json` déclare par exemple `{"transport":"http_bearer","names":["note.txt"]}`. Le protocole lit jusqu’à 16 noms à la racine par HEAD et GET sans redirection. |
+| `preview_converter` | `backend/<code>.json` déclare par exemple `{"converter":"utf8","extension":".sample-note"}`. Les notes UTF-8 sont vérifiées jusqu’au dernier octet et servies en texte brut. |
+| `file_share_protocol` | `backend/<code>.json` déclare par exemple `{"transport":"http_bearer","names":["note.txt"]}`. Le protocole lit les fichiers déclarés à la racine par HEAD et GET sans redirection. |
 
 Pour les quatre dernières familles, autoriser aussi l’éditeur dans la liste JSON
 `PLUGIN_EXECUTABLE_PUBLISHERS`. Le serveur Rust valide les déclarations. Le navigateur
@@ -74,8 +74,8 @@ importe le module public actif qui exporte `createFormat(host)` et s’exécute 
 de Galaris. Réserver cette autorisation aux éditeurs de confiance. La signature garantit
 l’origine du module, sans vérifier son fonctionnement dans le navigateur.
 
-Documents conserve les PNG et les révisions après retrait. Le codec limite chaque image
-à 2 048 pixels par côté, une trame et 8 Mio sous réserve du quota de l’instance.
+Documents conserve les PNG et les révisions après retrait. Le codec vérifie les trames
+ligne par ligne. Le quota de stockage de l’instance s’applique au fichier original.
 Le partage de fichiers utilise l’adresse HTTPS du Service et un paramètre secret
 `token` de la Connexion. En développement, le serveur synthétique écoute aussi en HTTP sur 127.0.0.1.
 
@@ -91,8 +91,8 @@ est géré par l'opérateur.
 `PLUGIN_CATALOG_REMOTE_URL` pointe vers un répertoire HTTPS administré. Configurez sa
 clé publique Ed25519 avec `PLUGIN_CATALOG_REMOTE_PUBLIC_KEY` en hexadécimal. Le catalogue
 sert `index.json`, `index.sig` et `archives/<sha256>.zip`. L'index a `format_version: 1`,
-un `sequence` entier croissant, `issued_at` et `expires_at` en UTC (validité maximale de
-sept jours), `releases` avec `manifest`, `digest` et `signer` obtenus lors de l'inspection
+un `sequence` entier croissant, `issued_at` et `expires_at` en UTC,
+`releases` avec `manifest`, `digest` et `signer` obtenus lors de l'inspection
 des ZIP approuvés, et `revoked`, la liste cumulative des digests retirés. Signez les octets
 de l'index avec une clé distincte des clés éditeur.
 

@@ -244,6 +244,33 @@ async fn postgres_work_native_plan_publishes_all_leaves_once_under_its_planning_
             (agent, requester, true)
         );
     }
+    // A coordinator is not a plan step. Its existence cannot change the
+    // immutable plan even while the assigned Process is still outstanding.
+    let mut tx = pool.begin().await?;
+    for parent in [evidence.work_id, first[0]] {
+        let run = Uuid::new_v4();
+        let child = super::super::dispatch_process_wait(&mut tx, parent, agent, run, "Probe", None)
+            .await
+            .unwrap();
+        assert_eq!(children(&mut tx, evidence.work_id).await?, first);
+        assert!(super::super::process_origin::plan_waiting(&mut tx, evidence.work_id).await?);
+        super::super::resolve_process_await(
+            &mut tx,
+            super::super::ProcessResult {
+                child,
+                run,
+                label: "Probe".into(),
+                status: "success".into(),
+                output: Some(json!({"ok":true})),
+                error: None,
+            },
+        )
+        .await?;
+        assert!(!super::super::process_origin::plan_waiting(&mut tx, evidence.work_id).await?);
+        assert_eq!(publish_in(&store, &mut tx, evidence).await.unwrap(), first);
+    }
+    tx.rollback().await?;
+
     let ledger: (i64, String, Uuid, Uuid) = sqlx::query_as(
         "SELECT count(*),purpose,work_attempt_id,agent_run_id FROM public.llm_calls
          WHERE work_id=$1 GROUP BY purpose,work_attempt_id,agent_run_id",

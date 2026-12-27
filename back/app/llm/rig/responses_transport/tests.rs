@@ -87,18 +87,18 @@ fn text_fragments_stay_bound_to_the_announced_item_and_prefix() {
 }
 
 #[test]
-fn journal_limits_apply_independently_to_frames_bytes_and_event_count() {
-    assert!(Fence::default().charge(MAX_FRAME + 1).is_err());
-    let mut bytes = Fence::default();
-    for _ in 0..MAX_NATIVE_BYTES / MAX_FRAME {
-        bytes.charge(MAX_FRAME).unwrap();
+fn long_streams_preserve_sequence_checks_without_frame_quotas() {
+    let mut fence = Fence::default();
+    let mut event = json!({"type":"response.created","response":{"id":"resp_long","output":[]}});
+    event["response"]["metadata"] = json!("x".repeat(2 * 1024 * 1024 + 1));
+    fence.classify(&event, None).unwrap();
+    let ping = json!({"type":"keepalive"});
+    for _ in 0..50_001 {
+        assert!(matches!(
+            fence.classify(&ping, None),
+            Ok(FrameKind::KeepAlive)
+        ));
     }
-    assert!(bytes.charge(1).is_err());
-    let mut events = Fence::default();
-    for _ in 0..MAX_NATIVE_EVENTS {
-        events.charge(1).unwrap();
-    }
-    assert!(events.charge(1).is_err());
     assert_eq!(adjusted(7, 2).unwrap(), json!(9));
     assert!(adjusted(u64::MAX, 1).is_err());
 }

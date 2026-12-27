@@ -45,7 +45,18 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
     let observed = hits.clone();
     let deliveries = Arc::new(AtomicUsize::new(0));
     let delivered = deliveries.clone();
+    let large_hits = Arc::new(AtomicUsize::new(0));
+    let large_observed = large_hits.clone();
     let service = axum::Router::new()
+        .route(
+            "/large",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+                let count = body["values"][0].as_str().unwrap().len();
+                assert_eq!(count, 2_000_001);
+                large_observed.fetch_add(1, Ordering::SeqCst);
+                axum::Json(json!({"items":[{},{"count":count}]}))
+            }),
+        )
         .route(
             "/synthetic",
             axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
@@ -351,6 +362,157 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
     assert_eq!(output["method"]["value"], "DELIVERED");
     assert_eq!(deliveries.load(Ordering::SeqCst), 1);
     assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+    let source = xml
+        .replace("\"type\":\"int\"", "\"type\":\"string\"")
+        .replace(
+            "\"type\":\"string\",\"nullable\":false},{\"name\":\"amount\"",
+            "\"type\":\"object\",\"nullable\":false},{\"name\":\"amount\"",
+        )
+        .replace("\"path\":\"synthetic\"", "\"path\":\"large\"")
+        .replace("input.amount", "input['selected']")
+        .replace(
+            "\"activity_kind\":\"rest\"",
+            r#""input_mapping":{"selected":{"$expr":"data.amount"}},"activity_kind":"rest""#,
+        )
+        .replace("result.body.method", "result.body.items[-1]");
+    install(&source).await;
+    let request = json!({"agent_id":agent,"idempotency_key":"rest-large","start_event_id":"Start",
+        "input":{"amount":{"type":"string","value":"x".repeat(2_000_001)}}});
+    let large = browser
+        .http
+        .post(&endpoint)
+        .bearer_auth(owner.token(&browser.key))
+        .json(&request)
+        .send()
+        .await?;
+    assert!(large.status().is_success(), "{}", large.text().await?);
+    let response: Value = large.json().await?;
+    let run: Uuid = serde_json::from_value(response["run_id"].clone())?;
+    let last = pending(run).await?;
+    for _ in 0..3 {
+        rest_activities::step(&pool, last, None).await?;
+    }
+    let output: Value =
+        sqlx::query_scalar("SELECT output FROM process_runs WHERE id=$1 AND status='success'")
+            .bind(run)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        output["method"]["value"]["count"],
+        json!({"type":"int","value":2_000_001})
+    );
+    assert_eq!(large_hits.load(Ordering::SeqCst), 1);
+
+    let (other, _, _) =
+        seed_definition(&pool, owner.id, &Uuid::new_v4().simple().to_string()).await;
+    sqlx::query(
+        "INSERT INTO connections(service_id,agent_id,active,singleton_key)
+        SELECT id,$1,true,NULL FROM services WHERE code=$2",
+    )
+    .bind(other)
+    .bind(&code)
+    .execute(&pool)
+    .await?;
+    let alternate=xml
+        .replace(r#""variables":[{"name":"method""#,
+            &format!(r#""actors":[{{"id":"delivery","kind":"agent","name":"Delivery","agent_id":{other}}}],"variables":[{{"name":"method""#))
+        .replace(r#""activity_kind":"rest""#,r#""activity_kind":"rest","actor":"delivery""#)
+        .replace(r#"<sequenceFlow id="First" sourceRef="Start" targetRef="Rest"/>"#,r#"
+            <intermediateCatchEvent id="delay"><timerEventDefinition>
+                <timeDate>2024-01-01T00:00:00Z</timeDate></timerEventDefinition></intermediateCatchEvent>
+            <sequenceFlow id="First" sourceRef="Start" targetRef="delay"/>
+            <sequenceFlow id="Call" sourceRef="delay" targetRef="Rest"/>"#);
+    install(&alternate).await;
+    for revoke in [false, true] {
+        let mut args = launch.clone();
+        args["idempotency_key"] = json!(format!("scheduled-rest-{revoke}"));
+        let response = browser
+            .http
+            .post(&endpoint)
+            .bearer_auth(owner.token(&browser.key))
+            .json(&args)
+            .send()
+            .await?;
+        assert!(response.status().is_success(), "{}", response.text().await?);
+        let receipt: Value = response.json().await?;
+        let run: Uuid = serde_json::from_value(receipt["run_id"].clone())?;
+        let step = || crate::app::process::scheduled_worker::step_selected(&pool, None, Some(run));
+        for _ in 0..6 {
+            if !step().await? {
+                break;
+            }
+        }
+        let attempt = pending(run).await?;
+        if revoke {
+            sqlx::query(
+                "UPDATE connections SET active=false WHERE agent_id=$1
+                AND service_id=(SELECT id FROM services WHERE code=$2)",
+            )
+            .bind(other)
+            .bind(&code)
+            .execute(&pool)
+            .await?;
+        }
+        rest_activities::step(&pool, attempt, None).await?;
+        rest_activities::step(&pool, attempt, None).await?;
+        assert!(step().await?);
+        if !revoke {
+            assert!(step().await?);
+        }
+        let status: String = sqlx::query_scalar("SELECT status FROM process_runs WHERE id=$1")
+            .bind(run)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(status, if revoke { "error" } else { "success" });
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
+    }
+    for (name, marker) in [
+        (
+            "counter",
+            r#"<standardLoopCharacteristics><loopCondition>$loopCounter &lt; 2</loopCondition></standardLoopCharacteristics>"#,
+        ),
+        (
+            "instances",
+            r#"<multiInstanceLoopCharacteristics isSequential="true"><loopCardinality>2</loopCardinality></multiInstanceLoopCharacteristics>"#,
+        ),
+    ] {
+        install(&xml.replace("</serviceTask>", &format!("{marker}</serviceTask>"))).await;
+        let mut args = launch.clone();
+        args["idempotency_key"] = json!(format!("repeat-{name}"));
+        let response = browser
+            .http
+            .post(&endpoint)
+            .bearer_auth(owner.token(&browser.key))
+            .json(&args)
+            .send()
+            .await?;
+        assert!(response.status().is_success(), "{}", response.text().await?);
+        let receipt: Value = response.json().await?;
+        let run: Uuid = serde_json::from_value(receipt["run_id"].clone())?;
+        let step = || crate::app::process::scheduled_worker::step_selected(&pool, None, Some(run));
+        for _ in 0..2 {
+            assert!(step().await?);
+        }
+        let before = hits.load(Ordering::SeqCst);
+        for _ in 0..2 {
+            assert!(step().await?);
+            let attempt = pending(run).await?;
+            rest_activities::step(&pool, attempt, None).await?;
+            rest_activities::step(&pool, attempt, None).await?;
+            assert!(step().await?);
+        }
+        assert!(step().await?);
+        assert!(!step().await?);
+        assert_eq!(hits.load(Ordering::SeqCst) - before, 2);
+        let status: String = sqlx::query_scalar("SELECT status FROM process_runs WHERE id=$1")
+            .bind(run)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(status, "success");
+    }
+
+
     server.abort();
     Ok(())
 }

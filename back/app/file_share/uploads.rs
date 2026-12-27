@@ -89,12 +89,16 @@ async fn upload(
     let agent = agent.agent_id;
     let (tx, disk, limit) = admit(&state, &actor, &headers, agent, &root).await?;
     tx.commit().await?;
-    let mut field = input
-        .next_field()
-        .await
-        .map_err(|_| invalid())?
-        .filter(|field| field.name() == Some("upload") && field.file_name().is_some())
-        .ok_or_else(invalid)?;
+    let mut field = loop {
+        let candidate = input
+            .next_field()
+            .await
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)?;
+        if candidate.name() == Some("upload") && candidate.file_name().is_some() {
+            break candidate;
+        }
+    };
     let raw = field
         .file_name()
         .unwrap_or_default()
@@ -112,17 +116,10 @@ async fn upload(
     }
     let media = field
         .content_type()
-        .and_then(|v| v.split(';').next())
-        .unwrap_or_else(|| {
-            mime_guess::from_path(&name)
-                .first_raw()
-                .unwrap_or("application/octet-stream")
-        })
-        .trim()
+        .and_then(super::managed::usable_media_type)
+        .or_else(|| mime_guess::from_path(&name).first_raw())
+        .unwrap_or("application/octet-stream")
         .to_owned();
-    if media.len() > 255 || !media.contains('/') || media.chars().any(char::is_control) {
-        return Err(invalid());
-    }
     let mut staged = disk.stage(limit).await.map_err(storage_error)?;
     while let Some(bytes) = field.chunk().await.map_err(|_| invalid())? {
         if bytes.len() as u64 > limit - staged.size() {
@@ -131,8 +128,11 @@ async fn upload(
         staged.write(&bytes).await.map_err(storage_error)?;
     }
     drop(field);
-    if input.next_field().await.map_err(|_| invalid())?.is_some() {
-        return Err(invalid());
+    while let Some(other) = input.next_field().await.map_err(|_| invalid())? {
+        // This endpoint returns one file. Do not silently drop a second upload.
+        if other.name() == Some("upload") && other.file_name().is_some() {
+            return Err(invalid());
+        }
     }
 
     // Recheck both the owner and the upload budget after a potentially slow transfer.

@@ -89,7 +89,7 @@ async fn postgres_documentation_refresh_retries_real_contention_and_rolls_back_c
         sources.release();
         let root = sources.0.clone();
         let original = load_async(Some(root.clone())).await?;
-        refresh_with(&pool, None, Duration::from_secs(5), || {
+        refresh_with(&pool, None, || {
             load_async(Some(root.clone()))
         })
         .await?;
@@ -104,17 +104,9 @@ async fn postgres_documentation_refresh_retries_real_contention_and_rolls_back_c
         synchronize(&replacement, &mut writer).await?;
         let selected = refresh_pool.clone();
         let task = tokio::spawn(async move {
-            let budget = if matches!(outcome, WriterOutcome::StillLocked) {
-                2
-            } else {
-                6
-            };
-            refresh_with(
-                &selected,
-                Some(&expected),
-                Duration::from_secs(budget),
-                || load_async(Some(root.clone())),
-            )
+            refresh_with(&selected, Some(&expected), || {
+                load_async(Some(root.clone()))
+            })
             .await
         });
         wait_for_writer_lock(&pool, &application, true).await?;
@@ -134,8 +126,12 @@ async fn postgres_documentation_refresh_retries_real_contention_and_rolls_back_c
                 writer.rollback().await?;
             }
             WriterOutcome::StillLocked => {
-                let error = timeout(Duration::from_secs(3), task).await??.unwrap_err();
-                assert!(error.to_string().contains("refresh exceeded 2 seconds"));
+                // Stay blocked across several transaction retries. Only the caller
+                // can abandon this refresh while the writer still owns the lock.
+                sleep(Duration::from_secs(2)).await;
+                assert!(!task.is_finished());
+                task.abort();
+                assert!(task.await.unwrap_err().is_cancelled());
                 writer.rollback().await?;
                 assert_current(&pool, &original).await?;
                 continue;

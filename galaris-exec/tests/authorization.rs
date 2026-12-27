@@ -465,6 +465,84 @@ fn signed_console_dispatch_recovers_receipts_and_never_replays_an_uncertain_oper
 }
 
 #[test]
+fn editor_handles_additional_profiles_and_long_navigation_without_crossing_sessions() {
+    let _fixture = INSTALLATION_FIXTURES.lock().unwrap();
+    let fixture = WorkspaceFixture::new();
+    let sessions = fixture
+        .release
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("sessions");
+    let private = |path: &Path| {
+        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    };
+    private(&sessions);
+    let mut running = Vec::new();
+    for index in 1..=64 {
+        let directory = sessions.join(Uuid::from_u128(index).to_string());
+        private(&directory);
+        if index <= 8 {
+            let lock = std::fs::File::create(directory.join("editor.lock")).unwrap();
+            assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+            running.push(lock);
+        }
+    }
+
+    // An unsafe socket path must still stop the ninth launch, after the
+    // 65th profile has been created. No external editor is run by this test.
+    let session = Uuid::from_u128(65).to_string();
+    let vscode = fixture.release.join("vscode");
+    private(&vscode);
+    private(&vscode.join("bin"));
+    std::fs::write(vscode.join("bin/code-server"), "").unwrap();
+    let sockets = fixture.release.join("session-sockets");
+    private(&sockets);
+    private(&sockets.join(&session));
+    let socket = sockets.join(&session).join("editor.sock");
+    std::fs::write(&socket, "keep").unwrap();
+    let target = fixture.target(&fixture.checkout, "read");
+    let (child, _stdout) = fixture.signed(
+        &["editor", "start", &session],
+        &serde_json::to_vec(&target).unwrap(),
+    );
+    let outcome = child.wait_with_output().unwrap();
+    assert!(!outcome.status.success());
+    assert!(
+        String::from_utf8_lossy(&outcome.stderr).contains("socket path is invalid"),
+        "{outcome:?}"
+    );
+    assert_eq!(std::fs::read_to_string(socket).unwrap(), "keep");
+    let directory = sessions.join(&session);
+    assert!(directory.join("checkout.json").is_file());
+    let editor = std::fs::File::open(directory.join("editor.lock")).unwrap();
+    assert_eq!(unsafe { libc::flock(editor.as_raw_fd(), libc::LOCK_EX) }, 0);
+    std::fs::write(directory.join("lease"), "").unwrap();
+    let navigate = |file: &str| {
+        let data = serde_json::to_vec(&json!({"view":"files","file":file})).unwrap();
+        let (child, _stdout) = fixture.signed(&["editor", "navigate", &session], &data);
+        child.wait_with_output().unwrap()
+    };
+    let path = "src/".repeat(260) + "lib.rs";
+    let opened = navigate(&path);
+    assert!(opened.status.success(), "{opened:?}");
+    for invalid in ["../other", "/other", "src\\other", "x\0y"] {
+        assert!(!navigate(invalid).status.success());
+    }
+    let navigation: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.join("profile/navigation.json")).unwrap())
+            .unwrap();
+    assert_eq!(navigation["file"], path);
+    drop(editor);
+    let (stop, _stdout) = fixture.signed(&["editor", "stop", &session], b"false");
+    assert!(stop.wait_with_output().unwrap().status.success());
+    assert!(!directory.join("lease").exists());
+    assert!(directory.join("profile/navigation.json").is_file());
+    assert_eq!(running.len(), 8);
+}
+
+#[test]
 fn sandbox_rejects_symlink_protected_directory_and_replaced_checkout() {
     let _fixture = INSTALLATION_FIXTURES.lock().unwrap();
     let fixture = WorkspaceFixture::new();

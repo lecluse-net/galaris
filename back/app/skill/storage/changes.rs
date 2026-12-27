@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::*;
 use super::{
-    Error, Library, MAX_EXPANDED, MAX_FILE_COUNT, MAX_UPLOAD, Package, check_relative,
+    Error, Library, Package, check_relative,
     open_beneath, system, valid_code,
 };
 use crate::app::skill::archives::Files;
@@ -185,18 +185,8 @@ impl Library {
         files: Files,
         replace: bool,
     ) -> Result<Change, Error> {
-        let bytes = files
-            .values()
-            .fold(0_u64, |sum, data| sum.saturating_add(data.len() as u64));
-        if files.len() > MAX_FILE_COUNT
-            || bytes > MAX_EXPANDED
-            || files
-                .get("SKILL.md")
-                .is_none_or(|markdown| markdown.len() as u64 > MAX_UPLOAD)
-        {
-            return Err(Error::Invalid(
-                "La compétence dépasse les limites de stockage",
-            ));
+        if !files.contains_key("SKILL.md") {
+            return Err(Error::Invalid("SKILL.md is required"));
         }
         let mut change = self.staged(code, owner)?;
         let stage = change.stage_path();
@@ -273,10 +263,8 @@ impl Library {
 impl Package {
     pub(in crate::app::skill) fn snapshot(&self) -> Result<Files, Error> {
         let mut files = Files::new();
-        let mut remaining = MAX_EXPANDED;
         for file in self.list()? {
-            let content = self.read_limit(&file.path, remaining)?;
-            remaining -= content.len() as u64;
+            let content = self.read(&file.path)?;
             files.insert(file.path, content);
         }
         Ok(files)

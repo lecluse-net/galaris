@@ -130,6 +130,205 @@ async fn postgres_claude_deep_native_connected_scope() -> Result<(), Box<dyn std
         .await?;
     let replacement = Plan::prepare(&mut tx, &key, agent, Operation::Rest, &args).await?;
     assert_ne!(replacement.stamp, live.stamp);
+
+    // Both tools use the exact same public account selector. An inaccessible or
+    // ambiguous account must never fall back to another one with live credentials.
+    for (op, mut args) in [
+        (
+            Operation::Rest,
+            json!({"service_code":"tracker","request":{}}),
+        ),
+        (Operation::List, json!({"service_code":"observatory"})),
+    ] {
+        let first = Plan::prepare(&mut tx, &key, agent, op, &args).await?;
+        let service = first.scope.service_id;
+        sqlx::query(
+            "UPDATE services SET mail_config='{}',
+            connection_schema='{\"params\":{\"email_address\":{\"type\":\"string\"}}}' WHERE id=$1",
+        )
+        .bind(service)
+        .execute(&mut *tx)
+        .await?;
+        let other: i32 = sqlx::query_scalar(
+            "INSERT INTO connections(agent_id,service_id,active,singleton_key)
+            VALUES($1,$2,true,NULL) RETURNING id",
+        )
+        .bind(agent)
+        .bind(service)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO connection_params(connection_id,param_name,param_value) VALUES
+            ($1,'email_address','one@example.invalid'),($2,'email_address','two@example.invalid')",
+        )
+        .bind(first.scope.connection_id)
+        .bind(other)
+        .execute(&mut *tx)
+        .await?;
+        assert!(
+            Plan::prepare(&mut tx, &key, agent, op, &args)
+                .await
+                .is_err()
+        );
+        args["account_email"] = json!("TWO@example.invalid");
+        let target = Plan::prepare(&mut tx, &key, agent, op, &args).await?;
+        assert_eq!(target.scope.connection_id, other);
+        assert_ne!(first.stamp, target.stamp);
+        sqlx::query(
+            "UPDATE connection_params SET param_value='two@example.invalid'
+            WHERE connection_id=$1 AND param_name='email_address'",
+        )
+        .bind(first.scope.connection_id)
+        .execute(&mut *tx)
+        .await?;
+        assert!(
+            Plan::prepare(&mut tx, &key, agent, op, &args)
+                .await
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and a disposable file store"]
+async fn postgres_claude_deep_native_rest_uploads_bind_files_and_account()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::app::{
+        file_share::managed,
+        services::external_mcp::deep::{Operation, Plan},
+    };
+    use axum::{
+        Router,
+        body::Bytes,
+        extract::{DefaultBodyLimit, Multipart},
+        routing::post,
+    };
+    const SIZE: usize = 2 * 1024 * 1024 + 1;
+    let pool = test_pool().await;
+    let key = Encryption::from_master_key(Some("synthetic REST upload key for tests only"), false)?;
+    let room = Room::create(&pool, "http://127.0.0.1:1/v1").await;
+    let agent = room.agent_id;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    connections(&pool, &room, listener.local_addr()?).await?;
+    let router = Router::new()
+        .route(
+            "/raw",
+            post(|bytes: Bytes| async move {
+                assert_eq!(bytes.len(), SIZE);
+                assert!(bytes.iter().all(|b| *b == 27));
+                Json(json!({"size":bytes.len()}))
+            }),
+        )
+        .route(
+            "/parts",
+            post(|mut parts: Multipart| async move {
+                let mut count = 0;
+                let mut tags = vec![];
+                while let Some(part) = parts.next_field().await.unwrap() {
+                    if part.name() == Some("tag") {
+                        tags.push(part.text().await.unwrap());
+                    } else {
+                        assert_eq!(part.name(), Some("item"));
+                        assert_eq!(part.file_name(), Some("sample.bin"));
+                        let bytes = part.bytes().await.unwrap();
+                        assert_eq!(bytes.len(), SIZE);
+                        assert!(bytes.iter().all(|b| *b == 27));
+                        count += 1;
+                    }
+                }
+                Json(json!({"count":count,"tags":tags}))
+            }),
+        )
+        .layer(DefaultBodyLimit::disable());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut tx = pool.begin().await?;
+    let role: i32 = sqlx::query_scalar("INSERT INTO roles(code) VALUES($1) RETURNING id")
+        .bind(format!("upload-{}", Uuid::new_v4()))
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO assignments(user_id,role_id,is_default) VALUES($1,$2,true)")
+        .bind(room.requester)
+        .bind(role)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code='FILE_ACCESS'")
+        .bind(role).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO services(code,label,description,connection_schema) VALUES('file_sharing','Files','','{}')
+        ON CONFLICT(code) DO NOTHING").execute(&mut *tx).await?;
+    let files: i32 = sqlx::query_scalar(
+        "INSERT INTO connections(agent_id,service_id,active)
+        SELECT $1,id,true FROM services WHERE code='file_sharing' RETURNING id",
+    )
+    .bind(agent)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
+        SELECT c.id,'rest_request',true,'enabled' FROM connections c JOIN services s ON s.id=c.service_id
+        WHERE c.agent_id=$1 AND s.code='tracker'").bind(agent).execute(&mut *tx).await?;
+    let root = crate::core::storage::configured_file_root().expect("synthetic store");
+    std::fs::create_dir_all(&root)?;
+    let marker = root.join(".store-uuid");
+    let store = if marker.exists() {
+        Uuid::parse_str(std::fs::read_to_string(&marker)?.trim())?
+    } else {
+        Uuid::new_v4()
+    };
+    let store: Uuid = sqlx::query_scalar(
+        "INSERT INTO file_stores(id,code) VALUES($1,'disk')
+         ON CONFLICT(code) DO UPDATE SET code=EXCLUDED.code RETURNING id",
+    )
+    .bind(store)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !marker.exists() {
+        std::fs::write(&marker, store.to_string())?;
+    }
+    assert_eq!(std::fs::read_to_string(marker)?.trim(), store.to_string());
+    let uri = managed::create(
+        &mut tx,
+        &root,
+        managed::Create {
+            id: Uuid::new_v4(),
+            agent_id: agent,
+            name: "sample.bin",
+            media_type: "application/octet-stream",
+            content: vec![27; SIZE],
+        },
+    )
+    .await
+    .unwrap();
+    let raw =
+        json!({"service_code":"tracker","request":{"method":"POST","path":"raw","file_uri":uri}});
+    let mut parts = json!({"service_code":"tracker","request":{"method":"POST","path":"parts",
+        "form":{"tag":["one","two"]},"files":vec![json!({"field":"item","uri":uri});17]}});
+    let raw_plan = Plan::prepare(&mut tx, &key, agent, Operation::Rest, &raw).await?;
+    let multipart = Plan::prepare(&mut tx, &key, agent, Operation::Rest, &parts).await?;
+    assert!(!raw_plan.ask && !multipart.ask);
+    parts["request"]["files"][0]["filename"] = json!("renamed.bin");
+    let changed = Plan::prepare(&mut tx, &key, agent, Operation::Rest, &parts).await?;
+    assert_ne!(changed.stamp, multipart.stamp);
+    drop(changed);
+    tx.commit().await?;
+    let mut started = false;
+    let result = raw_plan
+        .execute(&pool, &key, &mut started, async |_| Ok(()))
+        .await?;
+    assert!(started);
+    assert_eq!(result["body"]["size"], SIZE);
+    let result = multipart
+        .execute(&pool, &key, &mut started, async |_| Ok(()))
+        .await?;
+    assert_eq!(result["body"], json!({"count":17,"tags":["one","two"]}));
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO connection_function_state(connection_id,function_name,enabled,state) VALUES($1,'file_read',false,'disabled')")
+        .bind(files).execute(&mut *tx).await?;
+    assert!(
+        Plan::prepare(&mut tx, &key, agent, Operation::Rest, &raw)
+            .await
+            .is_err()
+    );
+    server.abort();
     Ok(())
 }
 
@@ -178,7 +377,9 @@ pub(super) async fn provider(
             assert_eq!(tool["strict"], false, "Cannot force optional parameters on {name}");
             &tool["parameters"]
         };
-        assert_eq!(parameters("rest_request")["properties"]["request"]["required"], json!(["path"]));
+        let rest = &parameters("rest_request")["properties"];
+        assert!(rest["request"]["required"].is_null());
+        assert!(rest["account_email"].is_object());
         assert_ne!(parameters("mcp_call_tool")["properties"]["arguments"]["additionalProperties"], false);
         assert!(!parameters("file_create")["required"].as_array().unwrap().contains(&json!("encoding")));
         let names = tools

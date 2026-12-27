@@ -39,7 +39,8 @@ fn endpoints_and_legacy_access_tokens_follow_the_shared_contract() {
         "account_id": "untrusted-stale-metadata",
     });
     assert!(credentials_are_fresh(&credentials, 879.0));
-    assert!(!credentials_are_fresh(&credentials, 880.0));
+    assert!(credentials_are_fresh(&credentials, 999.5));
+    assert!(!credentials_are_fresh(&credentials, 1000.0));
     let scope = CredentialScope {
         provider_id: 1,
         owner_id: Some(1),
@@ -158,7 +159,9 @@ async fn postgres_codex_refresh_serializes_credential_rotation() {
         assert_eq!(form["refresh_token"], "old-synthetic-refresh");
         assert_eq!(form["client_id"], CLIENT_ID);
         seen.send(()).unwrap();
-        Json(json!({"access_token": token, "refresh_token": "new-synthetic-refresh"}))
+        Json(
+            json!({"access_token": token, "refresh_token": "new-synthetic-refresh", "metadata":"a".repeat(65_537)}),
+        )
     }
     let next = jwt("synthetic-account", now_seconds() + 3600.0);
     let (observed, mut requests) = mpsc::unbounded_channel();

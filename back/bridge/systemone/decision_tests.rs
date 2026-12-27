@@ -9,7 +9,7 @@ use axum::{
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle};
 
-use super::{DecisionError, DecisionEvidence, DecisionFailure, MAX_RESPONSE_BYTES, Protocol};
+use super::{DecisionError, DecisionEvidence, DecisionFailure, Protocol};
 use crate::app::{
     harness::decision::{
         DecisionQuestions, DecisionRequest, DecisionUsage, DecisionValidationError,
@@ -175,7 +175,7 @@ async fn systemone_preserves_choices_and_can_use_a_key_or_an_anonymous_endpoint(
 }
 
 #[tokio::test]
-async fn systemone_rejects_partial_input_and_keeps_usage_for_accounting() {
+async fn systemone_keeps_valid_choices_and_usage_when_input_is_partial() {
     let transport = provider_transport().unwrap();
     let questions = questions();
     for flags in [
@@ -195,7 +195,7 @@ async fn systemone_rejects_partial_input_and_keeps_usage_for_accounting() {
             serde_json::to_vec(&data).unwrap(),
         )
         .await;
-        let error = super::decide(
+        let reply = super::decide(
             Protocol::SystemOne,
             &transport,
             &provider.base,
@@ -203,13 +203,10 @@ async fn systemone_rejects_partial_input_and_keeps_usage_for_accounting() {
             request(&questions),
         )
         .await
-        .unwrap_err();
-        let DecisionError::Unavailable(DecisionFailure::IncompleteDecision(evidence)) = error
-        else {
-            panic!("Expected an incomplete decision");
-        };
-        assert_eq!(evidence.usage.input_tokens, 42);
-        assert_eq!(evidence.usage.cost, Some(0.0002));
+        .unwrap();
+        assert_eq!(reply.answers["dispatch"].choice, "EXEC:high");
+        assert_eq!(reply.usage.input_tokens, 42);
+        assert_eq!(reply.usage.cost, Some(0.0002));
     }
 }
 
@@ -295,9 +292,14 @@ async fn invalid_questions_and_endpoints_do_not_send_requests() {
         );
     }
     let questions = questions();
+    let endpoint = super::decision_endpoint(
+        Protocol::OpenRouter,
+        &format!("{}?query=value#fragment", provider.base),
+    )
+    .unwrap();
+    assert_eq!(endpoint.query(), Some("query=value"));
+    assert_eq!(endpoint.fragment(), None);
     for base in [
-        format!("{}?query=value", provider.base),
-        format!("{}#fragment", provider.base),
         provider.base.replacen("http://", "http://actor:secret@", 1),
         "file:///provider".to_owned(),
     ] {
@@ -472,18 +474,42 @@ async fn invalid_provider_fields_return_no_accounting_evidence() {
         );
     }
 
-    let provider = fixture(
-        StatusCode::OK,
-        HeaderMap::new(),
-        vec![b' '; MAX_RESPONSE_BYTES + 1],
-    )
-    .await;
-    assert_eq!(
-        decide(&transport, &provider.base, API_KEY, request(&questions)).await,
-        Err(DecisionError::Unavailable(
-            DecisionFailure::ResponseTooLarge
-        )),
-    );
+}
+
+#[tokio::test]
+async fn usable_decisions_survive_large_bodies_and_optional_provider_metadata() {
+    let transport = provider_transport().unwrap();
+    let questions = questions();
+    for protocol in [Protocol::SystemOne, Protocol::OpenRouter] {
+        let mut data = response();
+        data.as_object_mut().unwrap().remove("model");
+        data["answers"]["dispatch"]["confidence"] = json!(1.1);
+        data["answers"]["dispatch"]["probabilities"] =
+            json!({"EXEC:standard": 0.24, "EXEC:high": 0.70, "other": -1});
+        data["answers"]["extra"] = json!({"choice":"unrelated"});
+        let mut body = vec![b' '; 2_000_001];
+        body.extend(serde_json::to_vec(&data).unwrap());
+        let mut provider = fixture(StatusCode::OK, HeaderMap::new(), body).await;
+        let reply = super::decide(
+            protocol,
+            &transport,
+            &provider.base,
+            "",
+            request(&questions),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.model, MODEL);
+        assert_eq!(reply.answers.len(), questions.len());
+        let answer = &reply.answers["dispatch"];
+        assert_eq!(answer.choice, "EXEC:high");
+        assert_eq!(answer.confidence, None);
+        let scores = answer.probabilities.as_ref().unwrap();
+        assert_eq!(scores["EXEC:high"], 0.70);
+        assert!(!scores.contains_key("other"));
+        let (_, headers, _) = provider.requests.try_recv().unwrap();
+        assert!(!headers.contains_key(header::AUTHORIZATION));
+    }
 }
 
 #[tokio::test]

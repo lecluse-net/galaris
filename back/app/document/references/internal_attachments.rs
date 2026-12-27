@@ -227,7 +227,7 @@ async fn references(
         .into_iter().flat_map(|change| &change.uris);
     let requested: Vec<_> = existing.iter().chain(proposed).map(String::as_str).collect();
     let mut local = file_share::internal_descriptors(
-        &state, &actor, &headers, resource_agent, &requested,
+        &state, &actor, resource_agent, &requested,
     ).await?;
 
     let mut entries = HashMap::new();

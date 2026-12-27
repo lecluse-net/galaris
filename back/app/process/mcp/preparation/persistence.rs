@@ -157,11 +157,14 @@ impl Inputs {
         let names = self.plan.selected_inputs().collect::<Vec<_>>();
         let metadata = json!({"native":{"status":state,"initialized":false,"execution_profile":admission::PROFILE},
     "input_preparation":{"status":dossier["status"],"missing":dossier["missing"],"names":names,"issues":self.issues,"question":dossier["question"]}});
-        let snapshot = json!({"version":1,"workflow_id":self.row.workflow,"process_label":self.row.label,"service_code":"galaris",
+        let mut snapshot = json!({"version":1,"workflow_id":self.row.workflow,"process_label":self.row.label,"service_code":"galaris",
       "input":self.known,"files":[],"participant_agents":[self.agent],"start_event_id":self.plan.start,
       "definition":{"xml":self.row.xml,"graph":self.graph,"revision":self.row.revision},"mcp_dispatch_runtime":"rust",
       "native_dossier":self.origin,"native_participant":self.user,"native_work_requester":self.user,
       "native_room":self.room,"input_sources":self.sources});
+        if !self.assignments.is_empty() {
+            snapshot["actor_assignments"] = json!(self.assignments);
+        }
         let changes = self.origins()?;
         let (run, revision) = if created {
             let run = Uuid::new_v4();
@@ -286,14 +289,14 @@ impl Inputs {
         let data = self.plan.input(&self.known).map_err(|_| INVALID)?;
         let run = self.id()?;
         let changed=sqlx::query("UPDATE public.process_runs SET status='queued',updated_at=clock_timestamp(),input=$2,data=$2,
-      launch_snapshot=jsonb_set(launch_snapshot,'{input}',$2),engine_metadata=jsonb_set(jsonb_set(engine_metadata,'{input_preparation,status}',to_jsonb('completed'::text)),'{native,status}',to_jsonb('queued'::text))
+      launch_snapshot=jsonb_set(jsonb_set(launch_snapshot,'{input}',$2),'{participant_agents}',$11),engine_metadata=jsonb_set(jsonb_set(engine_metadata,'{input_preparation,status}',to_jsonb('completed'::text)),'{native,status}',to_jsonb('queued'::text))
       WHERE id=$1 AND status='waiting' AND deleted_at IS NULL AND process_id=$3 AND launcher_agent_id=$4 AND requester_user_id=$5
       AND input=$6 AND launch_snapshot->'native_dossier'=to_jsonb($7::uuid) AND data_revision=$8 AND engine_metadata#>>'{input_preparation,status}'='ready'
       AND launch_snapshot#>'{definition,graph}'=$9
       AND NOT EXISTS(SELECT FROM public.conversation_process_links WHERE round_id=$10 AND process_run_id<>$1)
       AND EXISTS(SELECT FROM public.conversation_process_links WHERE round_id=$7 AND process_run_id=$1)")
    .bind(run).bind(json!(data)).bind(self.definition).bind(self.agent).bind(self.user).bind(json!(self.known)).bind(self.origin).bind(self.revision()?)
-   .bind(&self.graph).bind(self.round).execute(&mut **tx).await.map_err(storage)?.rows_affected();
+   .bind(&self.graph).bind(self.round).bind(json!(self.plan.participants(self.agent))).execute(&mut **tx).await.map_err(storage)?.rows_affected();
         if changed != 1 {
             return Err(DENIED);
         }

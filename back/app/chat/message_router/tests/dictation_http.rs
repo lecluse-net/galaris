@@ -14,8 +14,11 @@ async fn transcribe(State(calls): State<Arc<AtomicUsize>>, mut form: Multipart) 
     while let Some(field) = form.next_field().await.unwrap() {
         match field.name() {
             Some("file") => {
-                assert_eq!(field.file_name(), Some("dictation.webm"));
-                assert_eq!(field.content_type(), Some("audio/webm"));
+                assert!(matches!(
+                    (field.file_name(), field.content_type()),
+                    (Some("dictation.webm"), Some("audio/webm"))
+                        | (Some("dictation.wav"), Some("audio/wav"))
+                ));
                 audio = Some(field.bytes().await.unwrap());
             }
             Some("language") => language = Some(field.text().await.unwrap()),
@@ -29,6 +32,7 @@ async fn transcribe(State(calls): State<Arc<AtomicUsize>>, mut form: Multipart) 
     let text = match audio.as_ref() {
         b"synthetic-failure" => return StatusCode::BAD_REQUEST.into_response(),
         b"synthetic-silence" => "",
+        data if data.len() == 2_100_001 && data.iter().all(|v| *v == 0) => TRANSCRIPT,
         other => {
             assert_eq!(other, AUDIO);
             TRANSCRIPT
@@ -55,6 +59,7 @@ async fn postgres_chat_dictation_uses_room_agent_and_preserves_transient_audio_p
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let provider = Router::new()
         .route("/v1/audio/transcriptions", post(transcribe))
+        .layer(axum::extract::DefaultBodyLimit::disable())
         .with_state(calls.clone());
     let upstream = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
 
@@ -166,22 +171,22 @@ async fn postgres_chat_dictation_uses_room_agent_and_preserves_transient_audio_p
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        send(&sender, "audio/wav", AUDIO).await.unwrap().status(),
+        send(&sender, "text/plain", AUDIO).await.unwrap().status(),
         StatusCode::UNSUPPORTED_MEDIA_TYPE
     );
     assert_eq!(
         send(&sender, webm, &[]).await.unwrap().status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    assert_eq!(
-        send(&sender, webm, &vec![0; 2_000_001])
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-
+    assert_eq!(
+        send(&sender, "audio/wav", AUDIO).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let response = send(&sender, webm, &vec![0; 2_100_001]).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(body, json!({"text":TRANSCRIPT}));
     for (audio, expected) in [(AUDIO, TRANSCRIPT), (b"synthetic-silence", "")] {
         let response = send(&sender, webm, audio).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -207,14 +212,14 @@ async fn postgres_chat_dictation_uses_room_agent_and_preserves_transient_audio_p
         send(&sender, webm, AUDIO).await.unwrap().status(),
         StatusCode::TOO_MANY_REQUESTS
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
 
     let counts:(i64,i64,i64)=sqlx::query_as(
         "SELECT count(*), count(*) FILTER(WHERE status='completed' AND input_tokens=2 AND output_tokens=3
          AND abs(cost-0.000005)<1e-10),count(*) FILTER(WHERE status='failed')
          FROM llm_calls WHERE requester_user_id=$1 AND agent_id=$2 AND llm_id=$3 AND purpose='audio.transcription'")
         .bind(owner).bind(agent).bind(model).fetch_one(&pool).await.unwrap();
-    assert_eq!(counts, (3, 2, 1));
+    assert_eq!(counts, (5, 4, 1));
     let receipts: Vec<String> = sqlx::query_scalar(
         "SELECT row_to_json(c)::text || coalesce(e.payload::text,'')
          FROM llm_calls c LEFT JOIN llm_call_events e ON c.id=e.call_id WHERE c.agent_id=$1",

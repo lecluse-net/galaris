@@ -39,21 +39,18 @@ impl Source {
     ) -> Result<String, InferenceError> {
         match self {
             Self::Portrait(id) => {
-                profile::avatar_digest(tx, caller, *id, avatar::MAX_BYTES as i32).await
+                profile::avatar_digest(tx, caller, *id).await
             }
             Self::Attachment(doc, id) => {
-                let (entry, digest) = crate::app::document::lock_owned_image_with_digest(
+                let (_, digest) = crate::app::document::lock_owned_image_with_digest(
                     tx, *doc, *id, caller, manager, None,
                 )
                 .await
                 .map_err(|_| InferenceError::Storage)?
                 .ok_or(InferenceError::Forbidden)?;
-                if entry.size_bytes > avatar::MAX_BYTES as u64 {
-                    return Err(INVALID);
-                }
                 Ok(Some(digest))
             }
-            Self::File(id) => managed::owned_digest(tx, caller, *id, avatar::MAX_BYTES).await,
+            Self::File(id) => managed::owned_digest(tx, caller, *id).await,
         }
         .map_err(|_| InferenceError::Storage)?
         .ok_or(InferenceError::Forbidden)

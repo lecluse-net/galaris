@@ -4,8 +4,6 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 
-// Leave room for the JSON envelope and base64 expansion in a single frame.
-pub(crate) const MAX_FILE_BYTES: u64 = ((transport::MAX_FRAME_BYTES - 4096) / 4 * 3) as u64;
 
 pub(crate) fn archive_identity(scope: Scope, platform: &str, user: &str) -> String {
     hex::encode(Sha256::digest(
@@ -36,8 +34,7 @@ fn decode(data: &Value, id: &str, limit: u64) -> Option<Vec<u8>> {
     }
     let encoded = data["base64"].as_str()?;
     let encoded = encoded.strip_prefix("base64://").unwrap_or(encoded);
-    let limit = limit.min(MAX_FILE_BYTES);
-    if encoded.is_empty() || encoded.len() as u64 > limit.div_ceil(3) * 4 {
+    if encoded.len() as u64 > limit.div_ceil(3).saturating_mul(4) {
         return None;
     }
     let bytes = STANDARD.decode(encoded).ok()?;
@@ -81,7 +78,18 @@ pub(crate) async fn download(
 mod tests {
     use super::*;
     #[test]
-    fn onebot_file_responses_require_bounded_matching_bytes() {
+    fn onebot_file_responses_obey_the_callers_limit_and_match_the_receipt() {
+        let large = vec![b'x'; 4 * 1024 * 1024 + 1];
+        let reply = json!({"base64":STANDARD.encode(&large),"file_size":large.len()});
+        assert_eq!(
+            decode(&reply, "attachment", large.len() as u64).unwrap(),
+            large
+        );
+        assert!(decode(&reply, "attachment", large.len() as u64 - 1).is_none());
+        assert_eq!(
+            decode(&json!({"base64":"","file_size":0}), "empty", 1),
+            Some(vec![])
+        );
         let reply = json!({"base64":"YWJj","file_size":"3","file_id":"attachment"});
         assert_eq!(decode(&reply, "attachment", 3).unwrap(), b"abc");
         assert!(decode(&reply, "attachment", 2).is_none());

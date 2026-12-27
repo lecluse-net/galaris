@@ -50,8 +50,8 @@ async fn postgres_skill_directory_pages_private_files_and_rechecks_team_membersh
     )?;
     std::fs::write(package.join("sample.bin"), [0, 255, 1])?;
     std::fs::write(
-        package.join("too-large.bin"),
-        vec![0; BINARY_LIMIT as usize + 1],
+        package.join("large.bin"),
+        vec![0; 512 * 1024 + 1],
     )?;
     let root = format!("galaris://skill/personnal/{owner}/{code}/");
     let result = runtime::with_fixture(library.clone(), async {
@@ -108,8 +108,15 @@ async fn postgres_skill_directory_pages_private_files_and_rechecks_team_membersh
         .await?;
         assert_eq!(binary["encoding"], "base64");
         assert_eq!(binary["content"], "AP8B");
+        let large = call(
+            &mut tx,
+            owner,
+            "file_read",
+            json!({"uri":format!("{root}large.bin")}),
+        ).await?;
+        assert_eq!(large["total"], 512 * 1024 + 1);
+        assert_eq!(STANDARD.decode(large["content"].as_str().unwrap())?.len(), 512 * 1024 + 1);
         for suffix in [
-            "too-large.bin",
             "%2e%2e/SKILL.md",
             "docs%2Fnotes%20guide.md",
         ] {

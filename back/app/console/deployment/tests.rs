@@ -7,6 +7,7 @@ async fn official_ssh_native_release_can_resume_and_accepts_only_its_signing_key
     let fixture = PathBuf::from(std::env::var("GALARIS_TEST_SFTP_FIXTURE").unwrap());
     let read = |file: &str| std::fs::read_to_string(fixture.join(file)).unwrap();
     let ssh = ConsoleCredentials {
+        connect_timeout: None,
         host: "127.0.0.1".into(),
         port: read("port").trim().parse().unwrap(),
         username: "fixture-code".into(),
@@ -35,7 +36,7 @@ async fn official_ssh_native_release_can_resume_and_accepts_only_its_signing_key
     };
     let key = installation(12_u8);
     let wrong_key = installation(13_u8);
-    sftp::with_session_for(ssh, Duration::from_secs(30), move |session, deadline| {
+    let install = sftp::with_session(ssh, move |session, deadline| {
         let sftp = session
             .sftp()
             .map_err(|error| sftp::transport_error(&error))?;
@@ -99,7 +100,9 @@ async fn official_ssh_native_release_can_resume_and_accepts_only_its_signing_key
         );
         assert!(sftp.lstat(&path).is_err());
         Ok(())
-    })
-    .await
-    .unwrap();
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(30), install)
+        .await
+        .expect("The synthetic deployment stalled")
+        .unwrap();
 }

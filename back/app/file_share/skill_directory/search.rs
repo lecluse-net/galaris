@@ -2,16 +2,12 @@
 //! holds the live catalogue and membership locks through the blocking scan.
 use super::{catalogue_for, failure, package_descriptor, route, skill_file};
 use crate::app::{harness::contracts::InferenceError, skill::files::Package};
-use caseless::Caseless;
+use crate::app::file_share::archive_read::{excerpt, fold};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
 const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Skill search.");
 const DENIED: InferenceError = InferenceError::Forbidden;
-const PACKAGE_BATCH: usize = 50;
-const FILE_BATCH: usize = 2_000;
-const TEXT_FILE: u64 = 1024 * 1024;
-const TEXT_BATCH: u64 = 4 * TEXT_FILE;
 
 fn cursor(raw: &str) -> Result<(usize, usize), InferenceError> {
     if raw.is_empty() {
@@ -35,7 +31,7 @@ fn select(
     visible_owner: Option<i32>,
     parts: &[String],
     offset: usize,
-) -> Result<(Vec<Package>, bool), InferenceError> {
+) -> Result<Vec<Package>, InferenceError> {
     let personal = parts.first().is_some_and(|p| p == "personnal");
     let category = parts.first().filter(|p| p.starts_with('_'));
     let owner = if personal {
@@ -62,7 +58,7 @@ fn select(
             .into_iter()
             .find(|p| p.owner == owner && p.code == *code)
             .ok_or(DENIED)?;
-        return Ok((vec![exact], false));
+        return Ok(vec![exact].into_iter().skip(offset).collect());
     } else if personal {
         packages.retain(|p| p.owner.is_some() && (owner.is_none() || p.owner == owner));
     }
@@ -71,32 +67,7 @@ fn select(
     {
         return Err(DENIED);
     }
-    let batch: Vec<_> = packages
-        .into_iter()
-        .skip(offset)
-        .take(PACKAGE_BATCH)
-        .collect();
-    let full = batch.len() == PACKAGE_BATCH;
-    Ok((batch, full))
-}
-
-fn fold(value: &str) -> String {
-    value.chars().default_case_fold().collect()
-}
-
-fn excerpt(data: &[u8], needle: &str) -> Option<String> {
-    let source = String::from_utf8_lossy(data);
-    let folded = fold(&source);
-    let byte = folded.find(needle)?;
-    let position = folded[..byte].chars().count();
-    let start = position.saturating_sub(80);
-    Some(
-        source
-            .chars()
-            .skip(start)
-            .take(position + 240 - start)
-            .collect(),
-    )
+    Ok(packages.into_iter().skip(offset).collect())
 }
 
 fn scan(
@@ -107,21 +78,17 @@ fn scan(
     limit: usize,
 ) -> Result<(Vec<Value>, Option<String>), InferenceError> {
     let mut hits = Vec::new();
-    let mut scanned = 0;
-    let mut bytes = 0;
     for (index, package) in packages.into_iter().enumerate() {
         let files = package.files_with_types().map_err(failure)?;
         let mut metadata = None;
         let skip = if index == 0 { start } else { 0 };
         for (file, (path, size, is_text)) in files.into_iter().enumerate().skip(skip) {
-            if hits.len() == limit || scanned >= FILE_BATCH || bytes >= TEXT_BATCH {
+            if hits.len() == limit {
                 return Ok((hits, Some(format!("{}/{file}", offset + index))));
             }
-            scanned += 1;
             let name_match = fold(&format!("{}/{path}", package.code)).contains(needle);
-            let snippet = if text && is_text && size <= TEXT_FILE {
-                let data = package.read_limit(&path, TEXT_FILE).map_err(failure)?;
-                bytes += data.len() as u64;
+            let snippet = if text && is_text {
+                let data = package.read(&path).map_err(failure)?;
                 excerpt(&data, needle)
             } else {
                 None
@@ -158,9 +125,9 @@ pub(crate) async fn search(
         .filter(|s| !s.is_empty() && !s.contains('\0'))
         .ok_or(INVALID)?;
     let position = cursor(input["cursor"].as_str().unwrap_or_default())?;
-    let limit = input["max_results"].as_i64().unwrap_or(50).clamp(1, 100) as usize;
+    let limit = input["max_results"].as_u64().unwrap_or(50).max(1) as usize;
     let visible = catalogue_for(tx, agent, &parts).await?;
-    let (packages, full) = select(
+    let packages = select(
         visible.packages,
         visible.personal_owner.map(|(id, _)| id),
         &parts,
@@ -171,7 +138,6 @@ pub(crate) async fn search(
         tokio::task::spawn_blocking(move || scan(packages, position, &needle, text, limit))
             .await
             .map_err(|_| InferenceError::Storage)??;
-    let next = next.or_else(|| full.then(|| format!("{}/0", position.0 + PACKAGE_BATCH)));
     for hit in &mut hits {
         // The package description is extracted from SKILL.md.
         if !capabilities.contains(&"read") {

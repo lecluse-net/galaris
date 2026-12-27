@@ -88,17 +88,19 @@ fn simulation_decision_and_nested_json_keep_their_types() {
 }
 
 #[test]
-fn simulation_rejects_malformed_and_oversized_transport() {
+fn simulation_rejects_malformed_data_and_preserves_large_values() {
     let fields = [json!({"name":"a","type":"int","nullable":false})];
     for invalid in [
         json!(false),
         json!({"type":"int","value":true}),
         json!({"type":"int","value":1,"extra":false}),
         json!({"type":"float","value":1}),
-        json!({"type":"int","value":9_007_199_254_740_992_i64}),
+        json!({"type":"int","value":1.25}),
     ] {
         assert!(patch(&fields, &json!({"a":invalid}), "task.output", false).is_err());
     }
+    let exact = json!({"a":{"type":"int","value":9_007_199_254_740_993_i64}});
+    assert_eq!(patch(&fields, &exact, "task.output", false).unwrap(), exact);
     let lists = [
         json!({"name":"a","type":"array","nullable":false}),
         json!({"name":"b","type":"array","nullable":false}),
@@ -107,23 +109,17 @@ fn simulation_rejects_malformed_and_oversized_transport() {
     for _ in 0..33 {
         deep = Value::Array(vec![deep]);
     }
-    assert!(patch(&lists, &json!({"a":deep}), "task.response", true).is_err());
-    assert!(
-        patch(
-            &lists,
-            &json!({"a":vec![0;10000],"b":vec![0;10000]}),
-            "task.response",
-            true
-        )
-        .is_err()
-    );
-    assert!(
-        patch(
-            &lists,
-            &json!({"a":["x".repeat(1_000_000)],"b":["y".repeat(1_000_000)]}),
-            "task.response",
-            true
-        )
-        .is_err()
-    );
+    for values in [
+        json!({"a":deep}),
+        json!({"a":vec![0;10001],"b":vec![1;10001]}),
+        json!({"a":["x".repeat(1_000_001)],"b":["y".repeat(1_000_001)]}),
+    ] {
+        let typed = patch(&lists, &values, "task.response", true).unwrap();
+        for (name, value) in values.as_object().unwrap() {
+            assert_eq!(
+                crate::app::process::execution_plan::data::plain(&typed[name]),
+                Some(value.clone())
+            );
+        }
+    }
 }

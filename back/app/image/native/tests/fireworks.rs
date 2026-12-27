@@ -72,7 +72,7 @@ async fn fireworks_diffusion_sends_selected_pixels_and_returns_image_bytes_once(
 }
 
 #[tokio::test]
-async fn fireworks_diffusion_rejects_non_image_and_malformed_outputs_without_replay() {
+async fn fireworks_diffusion_checks_content_despite_wrong_header_without_replay() {
     use axum::extract::Path;
 
     let submissions = Arc::new(AtomicUsize::new(0));
@@ -102,7 +102,12 @@ async fn fireworks_diffusion_rejects_non_image_and_malformed_outputs_without_rep
                 input(MODEL, vec![]),
             )
             .unwrap();
-        assert!(matches!(attempt.send().await, Err(Error::InvalidOutput)));
+        let outcome = attempt.send().await;
+        if output == "json" {
+            assert!(matches!(outcome, Ok(Outcome::Generated(_))));
+        } else {
+            assert!(matches!(outcome, Err(Error::InvalidOutput)));
+        }
     }
     assert_eq!(submissions.load(Ordering::SeqCst), 2);
     server.abort();

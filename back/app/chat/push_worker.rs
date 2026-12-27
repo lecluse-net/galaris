@@ -194,7 +194,6 @@ impl Transport for HttpsTransport {
                 request.headers,
                 request.body,
                 CONNECT_TIMEOUT,
-                SEND_TIMEOUT,
             )
             .await;
             match outcome {

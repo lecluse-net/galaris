@@ -120,6 +120,30 @@ pub(super) async fn wake(db: &mut PgConnection) -> Result<(), sqlx::Error> {
 // Look ahead to the clock's five-minute reconciliation. Keep the indexed
 // occurrence range, but order by eligibility so leased rows cannot fill a
 // page ahead of an alarm that is already due. PostgreSQL supplies the delay.
+/// Validate the exact submitted reminder before contacting the external
+/// workflow. A launch key without a live Calendar receipt confers no access.
+pub(crate) async fn owns_process(
+    db: &mut PgConnection,
+    agent: i32,
+    definition: i32,
+    trigger: Uuid,
+    run: Uuid,
+    by_agent: bool,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query_scalar::<_, Uuid>(
+        "SELECT t.id FROM public.calendar_triggers t
+         JOIN public.calendar_events e ON e.id=t.event_id AND e.calendar_id=t.calendar_id
+         JOIN public.calendar_feeds f ON f.id=t.calendar_id
+         JOIN public.connections c ON c.id=f.connection_id AND c.active
+         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         WHERE t.id=$3 AND t.process_run_id=$4 AND t.status='submitted' AND t.work_id IS NULL
+           AND e.deleted_at IS NULL AND e.process_definition_id=$2 AND e.process_scheduled_by_agent=$5
+           AND c.agent_id=$1 AND f.active AND f.actions_enabled AND f.deleted_at IS NULL
+         FOR SHARE OF t,e,f,c,a"
+    ).bind(agent).bind(definition).bind(trigger).bind(run).bind(by_agent)
+        .fetch_optional(db).await?.is_some())
+}
+
 pub(super) async fn upcoming(pool: &PgPool) -> Result<Vec<(i32, Uuid, Uuid, i32, i64)>, sqlx::Error> {
     sqlx::query_as(
         "SELECT f.id,t.event_id,t.id,a.user_id,

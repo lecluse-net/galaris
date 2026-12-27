@@ -12,7 +12,7 @@ use crate::app::{
 };
 
 use super::{
-    super::{MAX_PUBLISHED_LEAVES, synthesis::start_synthesis_in},
+    super::synthesis::start_synthesis_in,
     *,
 };
 
@@ -156,24 +156,20 @@ fn sequence_projection_keeps_published_order_and_all_costs() {
         Err(PlanPublishError::Conflict)
     ));
 
+    // The total is independent of the configured size of a single wave.
+    let length = 1_251;
     third["remaining_leaves"] = json!(
-        (1..MAX_PUBLISHED_LEAVES)
+        (1..length)
             .map(|ordinal| following(1000 + ordinal as u128 * 5, 0.0))
             .collect::<Vec<_>>()
     );
-    third["parent_revision"] = json!(2 + MAX_PUBLISHED_LEAVES);
-    let maximum: SynthesisStage =
-        serde_json::from_value(third.clone()).expect("decode ceiling stage");
-    maximum.validate_shape().expect("accept shared ceiling");
-    third["remaining_leaves"]
-        .as_array_mut()
-        .expect("remaining receipts")
-        .push(following(1000 + MAX_PUBLISHED_LEAVES as u128 * 5, 0.0));
-    third["parent_revision"] = json!(3 + MAX_PUBLISHED_LEAVES);
-    let oversized: SynthesisStage =
-        serde_json::from_value(third).expect("decode stage beyond ceiling");
+    third["parent_revision"] = json!(2 + length);
+    let many: SynthesisStage = serde_json::from_value(third.clone()).expect("decode long stage");
+    many.validate_shape().expect("retain all waves");
+    third["parent_revision"] = json!(3 + length);
+    let mismatched: SynthesisStage = serde_json::from_value(third).unwrap();
     assert!(matches!(
-        oversized.validate_shape(),
+        mismatched.validate_shape(),
         Err(PlanPublishError::Conflict)
     ));
 }

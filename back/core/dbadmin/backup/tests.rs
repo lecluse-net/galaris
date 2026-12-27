@@ -122,6 +122,9 @@ fn native_backup_redacts_installed_credentials_and_rejects_connection_strings() 
     let error = postgres.redact("demo_master_value demo_password");
     assert!(!error.contains("demo_master_value"));
     assert!(!error.contains("demo_password"));
+    let details = "x".repeat(8_001);
+    let long = postgres.redact(&format!("demo_password {details} demo_master_value"));
+    assert_eq!(long, format!("*** {details} ***"));
     installed.insert("POSTGRES_DB".into(), "dbname=sample".into());
     assert!(postgres::Postgres::new(&installed).is_err());
     Ok(())

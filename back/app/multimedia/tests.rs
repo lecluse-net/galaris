@@ -647,6 +647,36 @@ async fn postgres_multimedia_scheduler_recovers_and_tracks_confirmed_cancellatio
         .unwrap();
     assert_eq!(stale.id, run);
     assert!(store::claim(&pool, run).await.unwrap().is_none());
+    sqlx::query(
+        "UPDATE multimedia_generations SET lease_expires_at=now()+interval '1 minute' WHERE id=$1",
+    )
+    .bind(run)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO multimedia_output_receipts
+         (id,generation_id,ordinal,external_id,media_type,delivery_started,delivery_lease_until)
+         SELECT gen_random_uuid(),id,n,n::text,'audio/mpeg',true,
+                CASE WHEN n=0 THEN now()-interval '1 minute' ELSE lease_expires_at END
+         FROM multimedia_generations CROSS JOIN generate_series(0,4) n WHERE id=$1",
+    )
+    .bind(run)
+    .execute(&pool)
+    .await
+    .unwrap();
+    store::renew(&pool, &stale).await.unwrap();
+    let receipts = store::list_receipts(&pool, run).await.unwrap();
+    assert_eq!(receipts.len(), 5);
+    assert!(receipts[0].delivery_lease_until.unwrap() < chrono::Utc::now());
+    assert!(receipts[1..].iter().all(
+        |r| r.delivery_lease_until.unwrap() > chrono::Utc::now() + chrono::Duration::minutes(1)
+    ));
+    sqlx::query("DELETE FROM multimedia_output_receipts WHERE generation_id=$1")
+        .bind(run)
+        .execute(&pool)
+        .await
+        .unwrap();
     let expire = async || {
         sqlx::query("UPDATE multimedia_generations SET lease_expires_at=now()-interval '1 second',updated_at='2000-01-02' WHERE id=$1")
             .bind(run)
@@ -661,6 +691,10 @@ async fn postgres_multimedia_scheduler_recovers_and_tracks_confirmed_cancellatio
         .unwrap();
     assert_eq!(live.id, run);
     assert_ne!(stale.token, live.token);
+    assert!(matches!(
+        store::renew(&pool, &stale).await,
+        Err(RunError::LostLease)
+    ));
     let mut tx = pool.begin().await.unwrap();
     assert!(matches!(
         store::lock(&mut tx, &stale).await,

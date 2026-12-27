@@ -1,6 +1,7 @@
 use std::{
     io::{BufRead, BufReader, Read, Write},
     sync::Arc,
+    time::Duration,
 };
 
 use reqwest::header::HeaderValue;
@@ -10,6 +11,15 @@ use rustls::{
 };
 
 use super::*;
+
+#[test]
+fn accepts_long_signed_paths_without_accepting_userinfo() {
+    let path = "a".repeat(8193);
+    let valid = Url::parse(&format!("https://example.invalid/{path}")).unwrap();
+    validate_url(&valid).unwrap();
+    let invalid = Url::parse(&format!("https://user@example.invalid/{path}")).unwrap();
+    assert!(validate_url(&invalid).is_err());
+}
 
 #[tokio::test]
 async fn request_preserves_authorization_on_its_tls_peer_but_never_follows_redirects() {
@@ -65,10 +75,10 @@ async fn request_preserves_authorization_on_its_tls_peer_but_never_follows_redir
         }).await.unwrap();
     });
     assert!(matches!(
-        pinned_client(&url, Duration::from_secs(3), Duration::from_secs(3)).await,
+        pinned_client(&url, None).await,
         Err(Error::Refused)
     ));
-    let client = client_builder(Duration::from_secs(3), Duration::from_secs(3))
+    let client = client_builder()
         .add_root_certificate(reqwest::Certificate::from_der(cert).unwrap())
         .resolve_to_addrs("localhost", &[address])
         .build()

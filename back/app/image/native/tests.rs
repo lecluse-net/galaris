@@ -28,7 +28,13 @@ fn input(model: &str, sources: Vec<Source>) -> Input {
         model: model.into(),
         prompt: "Synthetic landscape".into(),
         preferred: Some(Pixels::new(1200, 900)),
-        sources,
+        sources: sources
+            .into_iter()
+            .map(|source| Reference {
+                media: source.media_type().into(),
+                bytes: source.into_bytes(),
+            })
+            .collect(),
     }
 }
 
@@ -268,7 +274,7 @@ async fn native_image_openrouter_retries_only_after_a_specific_unbilled_rejectio
     let observed = lookups.clone();
     let png = fixture();
     let source = Source::parse(png.clone()).unwrap();
-    let input_ref = source.data_url();
+    let input_ref = format!("data:image/png;base64,{}", STANDARD.encode(&png));
     let fixture_ref = input_ref.clone();
     let app = Router::new()
         .route(
@@ -335,6 +341,78 @@ async fn native_image_openrouter_retries_only_after_a_specific_unbilled_rejectio
 }
 
 #[test]
+fn mammouth_does_not_fetch_external_images() {
+    let reply = json!({"choices":[{"message":{"images":[
+        {"image_url":{"url":"https://untrusted.invalid/image.png"}},
+        {"image_url":{"url":"data:image/png;base64,"}}
+    ]}}]});
+    assert!(matches!(
+        bridge::mammouth::native_image::image_from_reply(&reply),
+        Err(Error::InvalidOutput)
+    ));
+}
+
+#[tokio::test]
+async fn mammouth_creation_and_edit_preserve_inline_images_and_usage() {
+    let png = fixture();
+    let encoded = format!("data:image/png;base64,{}", STANDARD.encode(&png));
+    let answers = Arc::new(AtomicUsize::new(0));
+    let sent = answers.clone();
+    let app = Router::new().route(
+        "/custom/v1/chat/completions",
+        post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let sent = sent.clone();
+            let encoded = encoded.clone();
+            async move {
+                let index = sent.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(headers["authorization"], "Bearer synthetic-key");
+                assert_eq!(body["model"], "synthetic-image");
+                assert_eq!(body["stream"], false);
+                let content = body["messages"][0]["content"].as_array().unwrap();
+                assert_eq!(content.len(), index + 1);
+                assert!(content[0]["text"].as_str().unwrap().contains("1200x900"));
+                if index == 1 {
+                    assert_eq!(content[1]["image_url"]["url"], encoded);
+                }
+                (
+                    [("x-request-id", "synthetic-image-id")],
+                    Json(json!({
+                        "choices":[{"message":{"images":[{"image_url":{"url":encoded}}]}}],
+                        "usage":{"total_tokens":11}
+                    })),
+                )
+            }
+        }),
+    );
+    let (base, server) = mock(app).await;
+    for (suffix, images) in [
+        ("custom", vec![]),
+        ("custom/v1/", vec![Source::parse(png.clone()).unwrap()]),
+    ] {
+        let attempt = Driver::for_provider("mammouth")
+            .unwrap()
+            .prepare(
+                &format!("{base}/{suffix}"),
+                "synthetic-key".into(),
+                input("synthetic-image", images),
+            )
+            .unwrap();
+        let Outcome::Generated(output) = attempt.send().await.unwrap() else {
+            panic!("expected an inline image");
+        };
+        assert_eq!(output.image.pixels, Pixels::new(2, 1));
+        assert_eq!(output.image.into_bytes(), png);
+        assert_eq!(
+            output.upstream_request_id.as_deref(),
+            Some("synthetic-image-id")
+        );
+        assert_eq!(output.usage["total_tokens"], 11);
+    }
+    assert_eq!(answers.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[test]
 fn native_image_huggingface_keeps_the_canonical_origin_and_rejects_bad_sources() {
     let attempt = Driver::HuggingFace
         .prepare(
@@ -373,4 +451,26 @@ fn native_image_huggingface_keeps_the_canonical_origin_and_rejects_bad_sources()
     let mut png = fixture();
     png.truncate(20);
     assert!(Source::parse(png).is_err());
+}
+
+#[test]
+fn long_images_and_references_use_actual_format_and_configured_provider() {
+    let mut image = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(8_193, 1)
+        .write_to(&mut image, ImageFormat::Bmp)
+        .unwrap();
+    let bytes = image.into_inner();
+    let output = Source::parse(bytes.clone()).unwrap();
+    assert_eq!(output.pixels, Pixels::new(8_193, 1));
+    let image = Reference::new(bytes, "application/octet-stream", "opaque").unwrap();
+    assert_eq!(image.media_type(), "image/bmp");
+    let mut input = input("local-edit", vec![]);
+    input.sources = (0..17)
+        .map(|_| Reference::new(fixture(), "image/gif", "sample.gif").unwrap())
+        .collect();
+    input.prompt = "x".repeat(64_001);
+    let prepared = Driver::OpenAi
+        .prepare("http://127.0.0.1:1234/v1", String::new(), input)
+        .unwrap();
+    assert!(matches!(prepared.body, Body::Multipart(..)));
 }

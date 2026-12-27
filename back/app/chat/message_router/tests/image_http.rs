@@ -94,16 +94,16 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     let text_only = named_role(&pool, owner, &format!("text-{room}"), false).await;
     let uri = publish_image(&pool, &root, room, owner, connection).await;
     {
-        use crate::app::messenger::native_resources::published_pdf;
-        // Check the catalogue guard independently of the bounded PDF parser.
+        use crate::app::messenger::native_resources::published_attachment;
+        // Check the published attachment grant independently of the file decoder.
         // Roll the test metadata back before exercising the image transport.
         let mut tx = pool.begin().await.unwrap();
         let id = Uuid::parse_str(uri.rsplit_once('/').unwrap().1).unwrap();
         assert!(
-            published_pdf(&mut tx, agent, owner, &uri)
+            published_attachment(&mut tx, agent, owner, &uri)
                 .await
                 .unwrap()
-                .is_none()
+                .is_some_and(|(_, _, mime)| mime.starts_with("image/"))
         );
         sqlx::query("UPDATE messenger_files SET mime_type='application/pdf' WHERE id=$1")
             .bind(id)
@@ -116,7 +116,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
             .await
             .unwrap();
         assert_eq!(
-            published_pdf(&mut tx, agent, owner, &uri)
+            published_attachment(&mut tx, agent, owner, &uri)
                 .await
                 .unwrap()
                 .unwrap()
@@ -126,7 +126,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
         sqlx::query("DELETE FROM role_privileges WHERE role_id=$1 AND privilege_id=(SELECT id FROM privileges WHERE code='FILE_ACCESS')")
             .bind(selected).execute(&mut *tx).await.unwrap();
         assert!(
-            published_pdf(&mut tx, agent, owner, &uri)
+            published_attachment(&mut tx, agent, owner, &uri)
                 .await
                 .unwrap()
                 .is_none()
@@ -283,7 +283,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
         draft_http::request(client, &draft_url, &bearer, None).await,
         (StatusCode::OK, json!({"revision": 2, "content": null}))
     );
-    let (current_round, active) = queued(&pool, room).await;
+    let (current_round, original) = queued(&pool, room).await;
     let control = format!("{web}/api/chat/rooms/{room}/activity/{current_round}/control");
     assert_eq!(
         send(
@@ -294,7 +294,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
         )
         .await
         .0,
-        StatusCode::CONFLICT
+        StatusCode::OK
     );
     assert_eq!(
         send(
@@ -307,6 +307,22 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
         .0,
         StatusCode::CONFLICT
     );
+    let (status, resumed) = send(
+        client,
+        &control,
+        Some(&bearer),
+        &json!({"action":"resume","expected_attempt":1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resumed}");
+    let active = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM conversation_round_attempts WHERE round_id=$1 AND attempt_number=2",
+    )
+    .bind(current_round)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_ne!(original, active);
     let cancel_first = CancellationToken::new();
     let first_worker = tokio::spawn(worker::serve(
         pool.clone(),

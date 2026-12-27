@@ -177,7 +177,7 @@ impl Account {
         action: crate::app::services::native_capabilities::mail::Change,
     ) -> Result<Value, ApiError> {
         let label = input.as_object_mut().and_then(|o|o.remove("label"))
-            .map(serde_json::from_value::<(u8,bool)>).transpose().map_err(|_|failure(Failure::Configuration))?;
+            .map(serde_json::from_value::<(u64, bool)>).transpose().map_err(|_|failure(Failure::Configuration))?;
         let edit = search::Edit::parse(input, action, &self.allowed, None, label).map_err(failure)?;
         edit.execute(self.settings, self.allowed)
             .await

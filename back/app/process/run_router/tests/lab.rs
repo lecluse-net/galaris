@@ -95,4 +95,118 @@ async fn postgres_process_lab_replay_and_visibility_follow_live_grants() {
             .is_err()
     );
     tx.rollback().await.unwrap();
+
+    use crate::{app::file_share::managed, core::storage};
+    let root = storage::configured_file_root().unwrap();
+    sqlx::query(
+        "INSERT INTO public.file_stores(id,code) VALUES(gen_random_uuid(),'disk')
+        ON CONFLICT(code) DO NOTHING",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let disk_id: Uuid = sqlx::query_scalar("SELECT id FROM public.file_stores WHERE code='disk'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let marker = root.join(".store-uuid");
+    if !marker.exists() {
+        std::fs::write(&marker, disk_id.to_string()).unwrap();
+    }
+    let file = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    let content = vec![b'x'; 2_097_153];
+    let uri = managed::create(
+        &mut tx,
+        &root,
+        managed::Create {
+            id: file,
+            agent_id: agent,
+            name: "source.txt",
+            media_type: "text/plain",
+            content: content.clone(),
+        },
+    )
+    .await
+    .ok()
+    .unwrap();
+    case["files"] =
+        json!([{"slot":"first","description":"Draft","uri":uri},{"slot":"second","uri":uri}]);
+    let run = launch_lab_case(&mut tx, &actor, agent, &code, &case)
+        .await
+        .unwrap();
+    assert_eq!(
+        launch_lab_case(&mut tx, &actor, agent, &code, &case)
+            .await
+            .unwrap(),
+        run
+    );
+    tx.commit().await.unwrap();
+    for _ in 0..10 {
+        if !crate::app::process::advance_lab_run(&pool, run)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+    }
+    let row: (String, Option<String>) =
+        sqlx::query_as("SELECT status,error_code FROM public.process_runs WHERE id=$1")
+            .bind(run)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row.0, "success", "{row:?}");
+    let files: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT file_id,uri,origin_uri,description FROM public.process_run_files
+         WHERE run_id=$1 AND deleted_at IS NULL ORDER BY position",
+    )
+    .bind(run)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(files.len(), 2);
+    assert_ne!(files[0].0, files[1].0);
+    assert_eq!(files[0].3, "Draft");
+    for (copy, alias, source, _) in files {
+        assert_ne!(copy, file);
+        assert_eq!(source, uri);
+        assert_eq!(
+            alias,
+            format!("galaris://processes/runs/{run}/attachments/{copy}")
+        );
+        assert_eq!(
+            std::fs::read(root.join(storage::file_key(copy))).unwrap(),
+            content
+        );
+    }
+
+    // Revocation between selection and import must not turn a URI into a grant.
+    case["id"] = json!(Uuid::new_v4());
+    let mut tx = pool.begin().await.unwrap();
+    let denied = launch_lab_case(&mut tx, &actor, agent, &code, &case)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM public.file_owners WHERE file_id=$1")
+        .bind(file)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        crate::app::process::advance_lab_run(&pool, denied)
+            .await
+            .unwrap()
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT status='error' AND error_code='process_attachment_unavailable'
+         AND NOT EXISTS (SELECT FROM public.process_run_files f WHERE f.run_id=$1)
+         FROM public.process_runs WHERE id=$1"
+        )
+        .bind(denied)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
 }

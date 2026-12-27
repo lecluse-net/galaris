@@ -85,17 +85,16 @@ peut être indisponible pendant que Claude utilise la Mémoire Galaris.
 
 ### Continuité des conversations Deep
 
-Deep lit le `CLAUDE.md` UTF-8 situé à la racine du checkout Console lié, jusqu’à
-32 000 octets, via Partage de fichiers. Galaris vérifie les droits sur le checkout
-avant de lire le fichier. Les instructions du dépôt restent soumises aux autorisations
-de l’agent.
+Deep lit en entier le fichier UTF-8 `CLAUDE.md` à la racine du checkout Console lié.
+Galaris vérifie les droits sur le checkout avant et après la lecture. Les instructions
+du dépôt restent soumises aux autorisations de l’agent.
 
 `@steer` suivi d’une consigne demande au SDK d’interrompre le tour actif. La
 consigne est traitée au prochain tour de la même session. Une branche ouverte depuis
 une réponse terminée démarre une session SDK indépendante au point choisi lorsque la
-transcription native est disponible. Les réponses plus anciennes sans transcription
-utilisent l’historique des échanges recopiés, limité aux 50 dernières soumissions
-terminées avant le point de branchement, point choisi inclus.
+transcription native est disponible. Sans transcription native, Deep reprend tous
+les échanges terminés et accessibles recopiés dans la branche, jusqu’à la réponse
+choisie incluse.
 
 ### Qualification de l’image backend
 

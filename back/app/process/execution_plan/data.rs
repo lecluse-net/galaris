@@ -6,10 +6,10 @@ use crate::app::process::bpmn_linear_compiler::call_profile;
 
 pub(super) fn valid(kind: Kind, raw: &Value) -> bool {
     let value = json!({"type":kind.code(),"value":raw});
-    call_profile::envelope(&value, 0, &mut 20_000, &mut 0) && plain_data(&value)
+    call_profile::envelope(&value) && plain_data(&value)
 }
 
-fn plain_data(value: &Value) -> bool {
+pub(in crate::app::process) fn plain_data(value: &Value) -> bool {
     let raw = &value["value"];
     match value["type"].as_str() {
         Some("string") => raw.as_str().is_none_or(|s| !s.contains('\0')),
@@ -90,10 +90,12 @@ mod tests {
         assert_eq!(scalar_reply(&items, &value, true), Some(value));
         let nested = |item: Value| json!({"type":"array","value":[item]});
         assert!(scalar_reply(&items, &nested(json!({"type":"date","value":null})), true).is_some());
+        let large = nested(json!({"type":"int","value":9_007_199_254_740_993_u64}));
+        assert_eq!(scalar_reply(&items, &large, true), Some(large));
         for invalid in [
             json!({"type":"File","value":"file://00000000-0000-4000-8000-000000000001"}),
             json!({"type":"string","value":"invalid\0text"}),
-            json!({"type":"int","value":9007199254740992_u64}),
+            json!({"type":"int","value":1.5}),
         ] {
             assert!(scalar_reply(&items, &nested(invalid), true).is_none());
         }

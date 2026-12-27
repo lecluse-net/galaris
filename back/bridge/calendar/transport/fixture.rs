@@ -79,6 +79,39 @@ fn content(request: &Outgoing) -> &[u8] {
 }
 
 #[tokio::test]
+async fn distinct_redirects_continue_until_completion_or_a_cycle() {
+    let source = parse_https("https://private.example.test/0").unwrap();
+    let provider = Provider::new("ical", Authorization::None).unwrap();
+    for cycle in [false, true] {
+        let mut n = 0;
+        exercise(
+            move |_| {
+                n += 1;
+                if n < 10 {
+                    redirect(&format!("/{n}"))
+                } else if cycle {
+                    redirect("/4")
+                } else {
+                    reply(200, ICS)
+                }
+            },
+            async {
+                let result = provider.fetch(&source).await;
+                if cycle {
+                    assert!(matches!(
+                        result,
+                        Err(caldav::Error::Transport(Error::Redirect))
+                    ));
+                } else {
+                    assert_eq!(result.unwrap().unwrap().content, ICS.as_bytes());
+                }
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn subscriptions_recheck_every_dns_answer_and_never_redirect_credentials() {
     let mut count = 0;
     exercise(

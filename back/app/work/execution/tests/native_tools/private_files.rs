@@ -89,7 +89,7 @@ pub(super) async fn exercise(
     for (def, read, value) in &reads {
         verify_receipt(&mut tx, context, def, read, value).await?;
     }
-    // Multibyte names force an early page boundary even below max_entries.
+    // Multibyte names must not force an early page boundary below max_entries.
     let agent: i32 = sqlx::query_scalar("SELECT agent_id FROM connections WHERE id=$1")
         .bind(account)
         .fetch_one(&mut *tx)
@@ -109,10 +109,12 @@ pub(super) async fn exercise(
         let Outcome::Completed(value) = invoke(&mut tx, context, def, &read).await? else {
             panic!("listing failed")
         };
-        assert!(value.as_str().unwrap().len() < 41_000);
+        if cursor.is_empty() {
+            assert!(value.as_str().unwrap().len() > 41_000);
+        }
         let page: Value = serde_json::from_str(value.as_str().unwrap())?;
         let entries = page["entries"].as_array().unwrap();
-        assert!(!entries.is_empty() && entries.len() < 100);
+        assert_eq!(entries.len(), if cursor.is_empty() { 100 } else { 7 });
         for entry in entries {
             assert!(seen.insert(entry["uri"].as_str().unwrap().to_owned()));
         }

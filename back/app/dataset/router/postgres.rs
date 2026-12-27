@@ -271,7 +271,7 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
     let all = value(
         client
             .get(format!(
-                "{url}/datasets?q={distinct}&page_size=500&sort_by=title&sort_desc=false"
+                "{url}/datasets?q={distinct}&page_size=501&sort_by=title&sort_desc=false"
             ))
             .bearer_auth(&owner_token)
             .send()
@@ -283,6 +283,35 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
     assert_eq!(all["total"], 2);
     assert_eq!(all["items"][0]["id"], private_id.to_string());
     assert_eq!(all["items"][1]["id"], id.to_string());
+    let bound = "2026-01-01T00:00:00Z";
+    let empty = value(
+        client
+            .get(format!(
+                "{url}/datasets?created_from={bound}&created_until={bound}"
+            ))
+            .bearer_auth(&owner_token)
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(empty, json!({"total":0, "items":[]}));
+    let filtered = value(
+        client
+            .get(format!(
+                "{url}/datasets?q={}&keyword={}",
+                "x".repeat(501),
+                "y".repeat(201)
+            ))
+            .bearer_auth(&owner_token)
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(filtered["items"], json!([]));
     let save = |token: &str, body: Value| {
         client
             .put(format!("{base}/content"))
@@ -394,7 +423,7 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
             .bearer_auth(&reader_token)
     };
     let page = value(
-        shared("?page_size=500").send().await.unwrap(),
+        shared("?page_size=501").send().await.unwrap(),
         StatusCode::OK,
     )
     .await;
@@ -409,7 +438,12 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
         value(shared("/3").send().await.unwrap(), StatusCode::OK).await,
         json!({"revision":3,"content":latest})
     );
-    for suffix in ["?page_size=501", "?page=bad", "/bad"] {
+    for suffix in [
+        "?page_size=0",
+        "?page=9223372036854775807&page_size=2",
+        "?page=bad",
+        "/bad",
+    ] {
         assert_eq!(
             shared(suffix).send().await.unwrap().status(),
             StatusCode::UNPROCESSABLE_ENTITY
@@ -477,8 +511,15 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
             .header("content-type", "application/json")
             .body(body.to_string())
     };
+    let keywords = (0..101)
+        .map(|i| format!("{}-{i}", "x".repeat(201)))
+        .collect::<Vec<_>>();
+    let summary = "s".repeat(512 * 1024 + 1);
     let frozen = value(
-        metadata(json!({"read_only":true,"expected_lock_version":version}))
+        metadata(json!({
+            "read_only":true, "expected_lock_version":version,
+            "keywords":keywords, "summary_content":summary
+        }))
             .send()
             .await
             .unwrap(),
@@ -486,6 +527,8 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
     )
     .await;
     assert_eq!(frozen["can_write"], false);
+    assert_eq!(frozen["keywords"], json!(keywords));
+    assert_eq!(frozen["summary_content"], summary);
     assert_eq!(frozen["revision"], 4);
     assert_eq!(
         save(&owner_token, json!({"content":"10","expected_revision":4}))
@@ -651,5 +694,30 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
         ).await;
         assert_eq!(updated["summary_pending"], pending);
     }
+    // The historical write counters must never throttle a legitimate edit.
+    sqlx::query(
+        "UPDATE public.dataset_write_budgets
+                 SET window_start=clock_timestamp(),writes=30,bytes_written=4000000
+                 WHERE dataset_id=$1",
+    )
+    .bind(private_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let large = format!("[\"{}\"]", "x".repeat(4_000_001));
+    let saved = value(
+        client
+            .put(format!("{url}/datasets/{private_id}/content"))
+            .bearer_auth(&owner_token)
+            .header("content-type", "application/json")
+            .body(json!({"content":large,"expected_revision":4}).to_string())
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(saved["revision"], 5);
+    assert_eq!(saved["content"], large);
     listener_task.abort();
 }

@@ -21,6 +21,17 @@ async fn verifies_exact_payload_and_limits_stream_even_without_declared_length()
     let inbound = json!({"id":"msg","type":"text","from":"+1 (23)","text":{"body":"test"}});
     assert!(message::parse(&inbound, "abc").is_none());
     assert!(message::parse(&inbound, "1; 2, 1 23").is_some());
+    let numeric = json!({"id":23,"type":"text","from":123,"text":{"body":0}});
+    let mut parsed = message::parse(&numeric, "123").unwrap();
+    let contacts = std::collections::BTreeMap::new();
+    let (observed, _) = parsed.observed("800", &contacts);
+    assert_eq!(observed.remote_id, "23");
+    assert_eq!(observed.text, "0");
+    assert!(message::parse(&numeric, "987").is_none());
+    let scoped = json!({"id":"m","type":"text","from_user_id":"GB.123","text":{"body":"test"}});
+    assert!(message::parse(&scoped, "123").is_none());
+    assert!(message::parse(&numeric, "GB.123").is_none());
+    assert!(message::parse(&scoped, "GB.123").is_some());
 }
 
 #[tokio::test]
@@ -31,6 +42,8 @@ async fn postgres_whatsapp_push_replay_preserves_media_without_caption_and_conta
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");
     let pool = database::pool(&settings.database);
+    let previous_channels = params::stored_value(&pool, "MESSENGER_ENABLED_CHANNELS").await?;
+    let previous_graph = params::stored_value(&pool, "MESSENGER_WHATSAPP_GRAPH_URL").await?;
     let mut db = pool.begin().await?;
     sqlx::query("UPDATE public.params SET value='[\"internal\",\"whatsapp\"]' WHERE name='MESSENGER_ENABLED_CHANNELS'")
         .execute(&mut *db)
@@ -57,11 +70,11 @@ async fn postgres_whatsapp_push_replay_preserves_media_without_caption_and_conta
          VALUES($1,'Synthetic WhatsApp','',$2,$3,$4) RETURNING id",
     )
     .bind(format!("wa-{suffix}"))
-    .bind(json!({"params":{"token":{"type":"password"},"number":{"type":"string"}}}))
+    .bind(json!({"params":{"token":{"type":"password"},"number":{"type":"string"},"template_name":{"type":"string"}}}))
     .bind(json!({"service":"whatsapp","param_map":{"access_token":"token","phone_number_id":"number"},
         "settings":{"app_secret":key.encrypt("synthetic-signing-secret")}}))
     .bind(json!({"number":{"value":"800","forced":true},"token":{"value":key.encrypt("synthetic-api-token")},
-        "allowed_phone_numbers":{"value":"123"}}))
+        "allowed_phone_numbers":{"value":"123"},"template_name":{"value":"synthetic_review","forced":true}}))
     .fetch_one(&mut *db)
     .await?;
     let connection_id: i32 = sqlx::query_scalar(
@@ -100,6 +113,93 @@ async fn postgres_whatsapp_push_replay_preserves_media_without_caption_and_conta
     .fetch_all(&mut *db)
     .await?;
     assert_eq!(rows, vec![("m1".to_owned(), "a1".to_owned(), "PAUSED".to_owned())]);
-    db.rollback().await?;
+    let source: Uuid = sqlx::query_scalar("SELECT id FROM messenger_messages WHERE connection_id=$1")
+        .bind(connection_id).fetch_one(&mut *db).await?;
+    sqlx::query("UPDATE permission_decisions SET allowed=true, answered_at=now() WHERE agent_id=$1")
+        .bind(agent_id).execute(&mut *db).await?;
+    assert!(matches!(admit_observed_text(&mut db, account.scope, source).await?,
+        Admission::Frozen { .. }));
+    sqlx::query("UPDATE messenger_messages SET created_at=now()-interval '25 hours' WHERE id=$1")
+        .bind(source)
+        .execute(&mut *db)
+        .await?;
+
+    use crate::bridge::whatsapp::{admitted_binding, reply_to_admitted};
+    use std::sync::{Arc, Mutex};
+    crate::core::tls::install_default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let posts = seen.clone();
+    let mock = axum::Router::new()
+        .route(
+            "/{version}/800",
+            axum::routing::get(|| async { Json(json!({"id":"800","metadata":"x".repeat(65537)})) }),
+        )
+        .route(
+            "/{version}/800/messages",
+            axum::routing::post(move |Json(body): Json<Value>| async move {
+                let mut posts = posts.lock().unwrap();
+                posts.push(body);
+                Json(
+                    json!({"messages":[{"id":format!("remote-{}", posts.len())}],
+                "metadata":"y".repeat(65537)}),
+                )
+            }),
+        );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", socket.local_addr()?);
+    assert_eq!(
+        sqlx::query("UPDATE params SET value=$1 WHERE name='MESSENGER_WHATSAPP_GRAPH_URL'")
+            .bind(&base)
+            .execute(&mut *db)
+            .await?
+            .rows_affected(),
+        1
+    );
+    let proof = admitted_binding(&mut db, account.scope, &key, "123", "123", "800")
+        .await
+        .expect("admission proof must resolve a signed number");
+    db.commit().await?;
+    let state = AppState {
+        pool: pool.clone(),
+        encryption: Some(Arc::new(key)),
+        secure_cookies: false,
+        shutdown: Default::default(),
+    };
+    let server = tokio::spawn(async move { axum::serve(socket, mock).await.unwrap() });
+    let text = "é".repeat(4097);
+    let delivery = Uuid::new_v4();
+    let send = || reply_to_admitted(&state, account.scope, source, delivery, &text, proof);
+    let first = send().await;
+    let replay = send().await;
+    server.abort();
+    for (name, value) in [
+        ("MESSENGER_ENABLED_CHANNELS", previous_channels),
+        ("MESSENGER_WHATSAPP_GRAPH_URL", previous_graph),
+    ] {
+        sqlx::query("UPDATE params SET value=$2 WHERE name=$1")
+            .bind(name)
+            .bind(value)
+            .execute(&pool)
+            .await?;
+    }
+    let receipts = first.expect("the first templated delivery must be confirmed");
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(receipts, replay?);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(
+        seen.iter()
+            .all(|body| body["to"] == "123" && body["template"]["name"] == "synthetic_review")
+    );
+    assert_eq!(
+        seen.iter()
+            .map(
+                |body| body["template"]["components"][0]["parameters"][0]["text"]
+                    .as_str()
+                    .unwrap()
+            )
+            .collect::<String>(),
+        text
+    );
     Ok(())
 }

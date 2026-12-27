@@ -18,7 +18,6 @@ pub(crate) async fn render(
         }
         _ => Vec::new(),
     };
-    let text = params::prompt::render(&source, stage, &services)
-        .map_err(|error| sqlx::Error::Protocol(error.to_owned()))?;
+    let text = params::prompt::render(&source, stage, &services);
     Ok(text.trim().to_owned())
 }

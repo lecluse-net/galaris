@@ -44,6 +44,11 @@ async fn peer(request: Request, pool: PgPool, base: String) -> Response {
     match path {
         "/_matrix/client/v1/media/download/example.invalid/attachment" => {
             bearer();
+            // The journal can learn a new display name while the request runs.
+            sqlx::query("UPDATE messenger_files SET name=name||'.renamed'
+                WHERE connection_id IN (SELECT c.id FROM connections c JOIN services s ON s.id=c.service_id
+                WHERE s.messenger_config#>>'{settings,homeserver}'=$1)")
+                .bind(&base).execute(&pool).await.unwrap();
             "data".into_response()
         }
         "/_matrix/client/v1/media/download/example.invalid/revoke" => {
@@ -196,6 +201,25 @@ async fn postgres_archived_download_follows_the_original_account_and_drops_revok
         INSERT INTO messenger_message_files(message_id,position,file_id) SELECT m.id,0,f.id FROM m,f")
             .bind(connection).bind(room).bind(kind).bind(file).bind(external).bind(url).execute(&pool).await.unwrap();
         let uri = format!("{code}://{room}/{file}");
+        if kind == "matrix" {
+            let other: i32 = sqlx::query_scalar(
+                "WITH mixed AS (UPDATE services SET mail_config='{}',file_share_config='{}'
+                 WHERE code=$1 RETURNING id)
+                 INSERT INTO connections(service_id,agent_id,active,singleton_key)
+                 SELECT id,$2,true,NULL FROM mixed RETURNING id",
+            )
+            .bind(&code)
+            .bind(agent)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(
+                download_archive(&state, agent, other, &uri, 4)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
         let download = |limit| {
             telegram::live::archive::ARCHIVE_PEER.scope(
                 base.clone(),

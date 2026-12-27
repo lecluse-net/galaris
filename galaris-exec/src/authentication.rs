@@ -6,7 +6,6 @@ use serde::Deserialize;
 use std::fmt;
 
 const HEADER: &[u8] = br#"{"alg":"EdDSA","typ":"galaris-exec+jwt"}"#;
-pub const MAX_TOKEN_BYTES: usize = 128 * 1024;
 const MAX_LIFETIME_SECONDS: u64 = 30;
 const MAX_CLOCK_SKEW_SECONDS: u64 = 5;
 
@@ -58,9 +57,6 @@ impl Challenge {
         token: &str,
         now: u64,
     ) -> Result<AuthorizedCommand, AuthenticationError> {
-        if token.len() > MAX_TOKEN_BYTES {
-            return Err(AuthenticationError);
-        }
         let (signed, signature) = token.rsplit_once('.').ok_or(AuthenticationError)?;
         let (header, claims) = signed.split_once('.').ok_or(AuthenticationError)?;
         if header != URL_SAFE_NO_PAD.encode(HEADER) {
@@ -110,6 +106,25 @@ mod tests {
         let data = format!("{header}.{encoded}");
         let signature = URL_SAFE_NO_PAD.encode(key.sign(data.as_bytes()).to_bytes());
         format!("{data}.{signature}")
+    }
+
+    #[test]
+    fn large_console_commands_are_verified_over_the_entire_signed_request() {
+        let key = SigningKey::from_bytes(&[3; 32]);
+        let challenge = Challenge::new().unwrap();
+        let data = json!({"command":format!("true #{}", "x".repeat(80_000))}).to_string();
+        let token = sign(
+            &key,
+            json!({
+                "aud":"installation", "jti":challenge.as_str(), "iat":100, "exp":130,
+                "argv":["console", "start"], "stdin":URL_SAFE_NO_PAD.encode(data.as_bytes())
+            }),
+        );
+        assert!(token.len() > 128 * 1024);
+        let verified = challenge
+            .authorize(&key.verifying_key(), "installation", &token, 105)
+            .unwrap();
+        assert_eq!(verified.stdin, data.as_bytes());
     }
 
     #[test]

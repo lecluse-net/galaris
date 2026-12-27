@@ -116,7 +116,7 @@ impl ToolReceipt {
             }
             // Recheck the sealed journal and account without downloading the bytes again.
             let plan = Box::pin(native::attachment_plan(tx, context, &self.binding, &self.call)).await?;
-            return (plan.signature() == stamp).then_some(()).ok_or(InferenceError::Forbidden);
+            return plan.recognizes(stamp).then_some(()).ok_or(InferenceError::Forbidden);
         }
         if let Some(evidence) = &self.memory_query {
             if self.rejected || self.approval.is_some() {

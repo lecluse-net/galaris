@@ -118,7 +118,7 @@ async fn browse(
     let rights = &["FILE_ACCESS", "FILE_EDIT"];
     authorize::require_any(&state.pool, &actor, &headers, rights).await?;
     let limit = q.limit.unwrap_or(50);
-    if !(1..=500).contains(&limit) {
+    if limit == 0 {
         return Err(invalid());
     }
     let path = canonical(&q.path)?;
@@ -145,9 +145,6 @@ async fn browse(
             .pop()
             .filter(|e| !e.directory && e.path == path)
             .ok_or_else(unavailable)?;
-        if entry.size > 512 * 1024 * 1024 {
-            return Err(external(StatusCode::PAYLOAD_TOO_LARGE));
-        }
         let body = download(client, &entry, &encoded).await?;
         let name = path.rsplit('/').next().ok_or_else(invalid)?;
         Response::builder()
@@ -356,7 +353,6 @@ impl Selection {
             }
             let children = items
                 .iter()
-                .take(500)
                 .map(|row| resource(&self.code, self.id, &row.path, row.directory))
                 .collect::<Vec<_>>();
             return Ok(
@@ -372,13 +368,9 @@ impl Selection {
                 json!({"uri":url,"is_collection":false,"media_type":entry.mime,"size":entry.size,"etag":entry.etag}),
             );
         }
-        let text = entry.mime.starts_with("text/")
-            || matches!(entry.mime.as_str(), "application/json" | "application/xml");
-        let limit = if text { 16 << 20 } else { 1 << 20 };
-        if entry.size > limit {
-            return Err(invalid());
-        }
-        let bytes = axum::body::to_bytes(download(client, &entry, &encoded).await?, limit as usize)
+        let text = super::archive_read::is_text(&entry.mime);
+        let size = usize::try_from(entry.size).map_err(|_| unavailable())?;
+        let bytes = axum::body::to_bytes(download(client, &entry, &encoded).await?, size)
             .await
             .map_err(|_| unavailable())?;
         if bytes.len() as u64 != entry.size {

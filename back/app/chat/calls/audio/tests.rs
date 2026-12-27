@@ -77,22 +77,33 @@ async fn realtime_duplex_interrupts_a_full_speaker_without_replaying_old_deltas(
     }).await.expect("speaker congestion must not delay microphone or interruption");
 }
 
-#[test]
-fn realtime_bounds_unplayed_audio_and_truncates_each_unheard_item() {
+#[tokio::test]
+async fn realtime_queues_long_audio_and_truncates_each_unheard_item() {
     let mut queue = Playback::default();
     queue.append("a".into(), &vec![1; FRAME * 2 + 2]).unwrap();
     queue.0.front_mut().unwrap().frame();
     queue.append("b".into(), &[2, 0]).unwrap();
     queue.finish();
     let (tx, mut rx) = mpsc::channel(2);
-    queue.interrupt(0, &tx).unwrap();
+    queue.interrupt(0, &tx).await.unwrap();
     assert_eq!(rx.try_recv().unwrap(), ("a".into(), 20));
     assert_eq!(rx.try_recv().unwrap(), ("b".into(), 0));
-    queue.interrupt(0, &tx).unwrap();
+    queue.interrupt(0, &tx).await.unwrap();
     assert!(rx.try_recv().is_err());
     let chunk = vec![0; FRAME * 2 * 200];
-    for _ in 0..MAX_PENDING / (200 * FRAME) {
+    for _ in 0..21 {
         queue.append("c".into(), &chunk).unwrap();
     }
-    assert_eq!(queue.append("c".into(), &[1, 2]), Err(Error::Unavailable));
+    assert_eq!(queue.0[0].samples.len(), 4200 * FRAME);
+    for id in 0..33 {
+        queue.append(id.to_string(), &[1, 2]).unwrap();
+    }
+    let receive = async {
+        assert_eq!(rx.recv().await, Some(("c".into(), 0)));
+        for id in 0..33 {
+            assert_eq!(rx.recv().await, Some((id.to_string(), 0)));
+        }
+    };
+    let (result, _) = tokio::join!(queue.interrupt(0, &tx), receive);
+    result.unwrap();
 }

@@ -36,11 +36,11 @@ const EDIT: &[&str] = &["DOCUMENT_EDIT"];
 
 type Content = Result<(Url, String, Vec<u8>), ApiError>;
 #[derive(Clone, Copy)]
-struct Transport(fn(Url, usize, bool) -> BoxFuture<'static, Content>);
+struct Transport(fn(Url) -> BoxFuture<'static, Content>);
 
 pub(super) fn routes() -> Router<AppState> {
-    routes_with(Transport(|url, limit, truncate| {
-        Box::pin(async move { fetch_web(&url, limit, truncate).await })
+    routes_with(Transport(|url| {
+        Box::pin(async move { fetch_web(&url, None).await })
     }))
 }
 
@@ -140,7 +140,7 @@ impl Reader<'_> {
             return Some(bytes);
         }
         let url = info.image.as_ref()?.clone();
-        let (_, _, bytes) = (transport.0)(url, 5 * 1024 * 1024, false).await.ok()?;
+        let (_, _, bytes) = (transport.0)(url).await.ok()?;
         tokio::task::spawn_blocking(move || {
             thumbnail::attachment::raster(std::io::Cursor::new(bytes))
         })

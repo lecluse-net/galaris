@@ -148,7 +148,13 @@ async fn postgres_dataset_personal_tree_preserves_other_classification_and_canon
 
     let add_folder = |token: &str, body: Value| post("/tags", token, body);
     let reader_root = value(
-        add_folder(&reader_token, json!({"name":"Synthetic reader root"}))
+        request(reqwest::Method::POST, "/tags", &reader_token)
+            .header("content-type", "application/json")
+            .body(format!(
+                "{}{}",
+                " ".repeat(16 * 1024 + 1),
+                json!({"name":"Synthetic reader root"})
+            ))
             .send()
             .await
             .unwrap(),
@@ -361,14 +367,15 @@ async fn postgres_dataset_personal_tree_preserves_other_classification_and_canon
         put(
             &classification,
             &reader_token,
-            json!({"tags":[child,child]})
+            json!({"tags":[child,child],"icon":"folder:blue"})
         )
         .send()
         .await
         .unwrap()
         .status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        StatusCode::OK
     );
+    assert_eq!(assignment().await.unwrap(), stable);
     assert_eq!(
         put(
             &format!("/{private_id}/classification"),
@@ -561,5 +568,40 @@ async fn postgres_dataset_personal_tree_preserves_other_classification_and_canon
             .count(),
         1
     );
+    let extra: Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO public.dataset_tags(id,user_id,name,position)
+         SELECT gen_random_uuid(),$1,'Synthetic ' || i,i FROM generate_series(1,501) AS i RETURNING id",
+    ).bind(reader).fetch_all(&pool).await.unwrap();
+    let last = value(
+        add_folder(
+            &reader_token,
+            json!({"name":"Beyond the former tree ceiling"}),
+        )
+        .send()
+        .await
+        .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    let all = value(
+        get("/tags", &reader_token).send().await.unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    let tags = all.as_array().unwrap();
+    assert_eq!(tags.len(), tree.as_array().unwrap().len() + extra.len() + 1);
+    assert!(tags.iter().any(|tag| tag["id"] == last["id"]));
+    assert_eq!(
+        put(&classification, &reader_token, json!({"tags":extra}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let assigned: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.dataset_tag_assignments WHERE dataset_id=$1 AND tag_id=ANY($2)",
+    ).bind(doc).bind(&extra).fetch_one(&pool).await.unwrap();
+    assert_eq!(assigned, extra.len() as i64);
     server.abort();
 }

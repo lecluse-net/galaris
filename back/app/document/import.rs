@@ -25,6 +25,7 @@ use uuid::Uuid;
 mod archive;
 mod convert;
 pub(super) use convert::office_preview;
+pub(crate) use convert::markdown as markdown_for_print;
 mod maps;
 #[cfg(test)]
 pub(super) mod tests;
@@ -161,15 +162,14 @@ async fn parts(
     let (mut data, mut file) = (None, None);
     while let Some(mut part) = form.next_field().await.map_err(|_| malformed())? {
         let is_file = match part.name() {
-            Some("data") if data.is_none() && part.file_name().is_none() => false,
-            Some("file") if file.is_none() && part.file_name().is_some() => true,
-            _ => return Err(malformed()),
+            Some("data") if part.file_name().is_none() => false,
+            Some("file") if part.file_name().is_some() => true,
+            _ => continue,
         };
-        let bound = if is_file { limit } else { 64 * 1024 };
         let mut bytes = Vec::new();
         while let Some(chunk) = part.chunk().await.map_err(|_| malformed())? {
-            if chunk.len() > bound - bytes.len() {
-                return Err(too_large(bound));
+            if is_file && chunk.len() > limit.saturating_sub(bytes.len()) {
+                return Err(too_large(limit));
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -326,9 +326,6 @@ impl Reference {
             files.extend(
                 entries(retained).filter(|item| source.contains(&format!("{prefix}{}", item.id))),
             );
-            if files.len() > 50 {
-                return Err(invalid("A document accepts at most 50 attachments."));
-            }
             #[cfg(target_os = "linux")]
             if !files.is_empty() {
                 use super::attachment_metadata::stored;

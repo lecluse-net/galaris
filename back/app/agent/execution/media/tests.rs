@@ -58,7 +58,9 @@ async fn realtime_greeting_requires_acknowledged_audio_settings() {
             }
             assert!(socket.next().await.unwrap().unwrap().is_close());
         });
-        let result = profile.connect().await;
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), profile.connect())
+            .await
+            .expect("the handshake must resolve after a confirmation or a contradictory event");
         if acknowledge {
             result.unwrap().close().await.unwrap();
         } else {

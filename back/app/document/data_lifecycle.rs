@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::core::{
     authorize,
     http::{ApiError, AppState},
-    params::{stored_value, stored_value_in},
+    params::stored_value_in,
     user::{Actor, lock_account_sharing},
     websocket,
 };
@@ -130,16 +130,6 @@ fn conflict(message: &'static str) -> ApiError {
 
 fn forbidden(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, message)
-}
-
-// Encoded bytes round-trip JSON control characters and escaped non-ASCII.
-// The decoded source's byte quota is checked separately before any mutation.
-pub(crate) async fn request_limit(db: &sqlx::PgPool) -> Result<usize, ApiError> {
-    Ok(
-        source_limit(stored_value(db, "MEMORY_RESOURCE_MAX_BYTES").await?)
-            .saturating_mul(6)
-            .saturating_add(512 * 1024),
-    )
 }
 
 pub(super) fn source_limit(value: Option<String>) -> usize {
@@ -416,7 +406,7 @@ async fn replace_with_author(
         return Ok(false);
     }
     let bytes = i32::try_from(source.len()).unwrap_or(i32::MAX);
-    reserve_budget(tx, actor.user.id, row.id, bytes).await?;
+    record_write(tx, actor.user.id, row.id, bytes).await?;
     let pending = summary::pending(tx, row, normalized).await?;
     // The Document editor indexes the visible summary beside the source.
     // Dataset-specific writes retain their original source-only contract.
@@ -444,40 +434,25 @@ async fn replace_with_author(
     Ok(true)
 }
 
-pub(super) async fn reserve_budget(
+pub(super) async fn record_write(
     db: &mut PgConnection,
     user: i32,
     id: Uuid,
     bytes: i32,
 ) -> Result<(), ApiError> {
-    // The caller holds the source row. Document and Dataset operations share
-    // this budget, including the legacy HTML app surface.
-    if bytes > 4_000_000 {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Dataset write budget exhausted; retry after one minute",
-        ));
-    }
-    let admitted = sqlx::query_scalar::<_, bool>(
+    // Keep write accounting for both entry points. A full integer counter
+    // saturates at the column's capacity and never delays a valid edit.
+    sqlx::query(
         "INSERT INTO public.dataset_write_budgets(id,user_id,dataset_id,window_start,writes,bytes_written)
            VALUES($1,$2,$3,clock_timestamp(),1,$4)
          ON CONFLICT (user_id,dataset_id) DO UPDATE SET
            window_start=CASE WHEN dataset_write_budgets.window_start <= EXCLUDED.window_start - interval '60 seconds'
                THEN EXCLUDED.window_start ELSE dataset_write_budgets.window_start END,
            writes=CASE WHEN dataset_write_budgets.window_start <= EXCLUDED.window_start - interval '60 seconds'
-               THEN 1 ELSE dataset_write_budgets.writes+1 END,
+               THEN 1 ELSE LEAST(dataset_write_budgets.writes::bigint+1, 2147483647) END,
            bytes_written=CASE WHEN dataset_write_budgets.window_start <= EXCLUDED.window_start - interval '60 seconds'
-               THEN EXCLUDED.bytes_written ELSE dataset_write_budgets.bytes_written+EXCLUDED.bytes_written END
-         WHERE dataset_write_budgets.window_start <= EXCLUDED.window_start - interval '60 seconds'
-            OR (dataset_write_budgets.writes < 30 AND dataset_write_budgets.bytes_written+EXCLUDED.bytes_written <= 4000000)
-         RETURNING true")
-        .bind(Uuid::new_v4()).bind(user).bind(id).bind(bytes).fetch_optional(db).await?;
-    if admitted.is_none() {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Dataset write budget exhausted; retry after one minute",
-        ));
-    }
+               THEN EXCLUDED.bytes_written ELSE LEAST(dataset_write_budgets.bytes_written::bigint+EXCLUDED.bytes_written, 2147483647) END")
+        .bind(Uuid::new_v4()).bind(user).bind(id).bind(bytes).execute(db).await?;
     Ok(())
 }
 
@@ -572,11 +547,7 @@ async fn write_metadata(
     let keywords = values
         .keywords
         .map(|values| {
-            if values.len() > 100
-                || values
-                    .iter()
-                    .any(|value| value.chars().count() > 200 || value.contains('\0'))
-            {
+            if values.iter().any(|value| value.contains('\0')) {
                 return Err(invalid("Invalid Dataset keywords"));
             }
             Ok(json!(values))
@@ -584,10 +555,8 @@ async fn write_metadata(
         .transpose()?;
     let has_summary = values.summary.is_some();
     let summary = values.summary.as_ref().and_then(Option::as_deref);
-    if summary.is_some_and(|value| value.chars().count() > 8000 || value.contains('\0')) {
-        return Err(invalid(
-            "A Dataset summary must contain at most 8000 characters",
-        ));
+    if summary.is_some_and(|value| value.contains('\0')) {
+        return Err(invalid("Invalid Dataset summary"));
     }
     let summary = summary.map(str::trim).filter(|value| !value.is_empty());
     let mut baseline = None;
@@ -795,7 +764,7 @@ pub(crate) async fn history(
 }
 
 fn checked_page(page: i64, size: i64) -> Result<i64, ApiError> {
-    if page < 1 || !(1..=500).contains(&size) {
+    if page < 1 || size < 1 {
         return Err(invalid("Invalid Dataset pagination"));
     }
     (page - 1)

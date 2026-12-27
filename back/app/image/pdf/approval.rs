@@ -26,12 +26,11 @@ pub(crate) async fn snapshot(
     args: &Value,
 ) -> Result<Value, InferenceError> {
     let target = request(args)?;
-    let id = managed::file_id(target.source).ok_or(DENY)?;
     let root = crate::core::storage::configured_file_root().ok_or(DENY)?;
-    let file = open_managed_file(tx, &root, agent, id)
+    let (id, file) = managed::conversion_source(tx, &root, agent, target.source)
         .await
         .map_err(|_| DENY)?;
-    if file.media_type != "application/pdf" || !(1..=MAX_PDF).contains(&file.size) {
+    if file.size == 0 {
         return Err(DENY);
     }
     Ok(
@@ -46,9 +45,8 @@ pub(crate) async fn verify(
     content: &str,
 ) -> Result<(), InferenceError> {
     let target = request(args)?;
-    let id = managed::file_id(target.source).ok_or(DENY)?;
     let root = crate::core::storage::configured_file_root().ok_or(DENY)?;
-    let file = open_managed_file(tx, &root, agent, id)
+    let (_, file) = managed::conversion_source(tx, &root, agent, target.source)
         .await
         .map_err(|_| DENY)?;
     let context = Context {

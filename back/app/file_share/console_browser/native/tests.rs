@@ -93,6 +93,20 @@ async fn postgres_browser_native_permissions_and_memory_owner_are_rechecked() {
         .unwrap();
     assert_eq!(root["entries"].as_array().unwrap().len(), 1);
     assert_eq!(root["entries"][0]["uri"], "galaris://agent/");
+    for cursor in [0, usize::MAX] {
+        let agents: Value = request("entries", "galaris://agent/", &token)
+            .query(&[("limit", usize::MAX), ("cursor", cursor)])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(agents["entries"].as_array().unwrap().is_empty(), cursor != 0);
+        assert!(agents["next_cursor"].is_null());
+    }
     let listing: Value = request("entries", "memory://", &token)
         .send()
         .await

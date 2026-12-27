@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::app::dispatch::plan::{PlanLimits, repeated_work_requires_structure};
+use crate::app::dispatch::plan::PlanLimits;
 use crate::app::harness::{
     contracts::InferenceError,
     inference::OutputValidator,
@@ -27,15 +27,6 @@ fn validate_output(candidate: &Value, limits: PlanLimits) -> Result<(), Inferenc
         let depth = *depth;
         let children = children(step);
         let has_collection = !step["collection"].is_null();
-        if repeated_work_requires_structure(
-            !children.is_empty() || has_collection,
-            step["item_count"].as_u64(),
-            step["item_work"] == "mechanical",
-        ) {
-            return Err(InferenceError::InvalidOutput(
-                "Repeated or unbounded work needs substeps or a collection.",
-            ));
-        }
         too_deep |= depth + usize::from(has_collection) > limits.max_depth;
         if children.is_empty() {
             leaf_count += 1;

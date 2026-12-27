@@ -518,7 +518,13 @@ pub(super) async fn exercise(
     for rev in [1,2] {
         timed_input["draft"] = json!([timed,rev]);
         timed_input["idempotency_key"] = json!(format!("draft-{timed}-{rev}"));
-        timed_input["send_at"] = json!(Utc::now()+chrono::Duration::hours(1));
+        // An elapsed deadline remains a scheduled draft until the worker
+        // acquires it. Cancellation still wins before that claim.
+        timed_input["send_at"] = json!(if rev == 1 {
+            Utc::now() - chrono::Duration::seconds(1)
+        } else {
+            Utc::now() + chrono::Duration::hours(1)
+        });
         let queued: Value = send(owner_jwt,&timed_input).await.unwrap().error_for_status().unwrap().json().await.unwrap();
         assert_eq!(queued["status"],"scheduled");
         timeout(Duration::from_secs(2), changes.tick()).await.unwrap();

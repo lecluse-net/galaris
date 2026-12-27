@@ -17,6 +17,7 @@ mod direct;
 mod choice;
 mod files;
 mod mixed_media;
+mod process_wait;
 mod browser;
 mod recovery;
 mod summary;
@@ -28,6 +29,7 @@ enum Journey {
     Choice,
     Files,
     MixedMedia,
+    ProcessWait,
     Browser,
     Summary(Uuid),
     RigHistory,
@@ -188,7 +190,11 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let slot = Arc::new(Mutex::new(String::new()));
-    let upstream_app = if journey == Journey::Browser {
+    let upstream_app = if journey == Journey::ProcessWait {
+        Router::new()
+            .route("/v1/chat/completions", post(process_wait::serve))
+            .with_state(pool.clone())
+    } else if journey == Journey::Browser {
         Router::new()
             .route("/v1/chat/completions", post(browser::serve))
             .with_state((pool.clone(), slot.clone()))
@@ -339,6 +345,15 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let tool_journey: Option<futures_util::future::LocalBoxFuture<'_, ()>> = match journey {
+        Journey::ProcessWait => Some(Box::pin(process_wait::journey(
+            &pool,
+            client,
+            &base,
+            agent,
+            editor,
+            &owner_token,
+            standard_provider,
+        ))),
         Journey::Browser => Some(Box::pin(browser::journey(
             &pool, client, &base, agent, owner, &owner_token, slot,
         ))),

@@ -8,7 +8,7 @@ use super::summary_source::{editorial_space, editorial_text};
 
 const INVALID: &str = "The Document summary source is not a valid Mindmap";
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Map {
     version: u8,
@@ -19,7 +19,7 @@ struct Map {
     background_color: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Node {
     id: String,
@@ -43,7 +43,7 @@ fn required_parent<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>
     Option::deserialize(input)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Connector {
     source: String,
@@ -51,7 +51,7 @@ struct Connector {
     label: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Theme {
     id: String,
@@ -60,15 +60,13 @@ struct Theme {
 
 fn key(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 80
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn palette(value: &str) -> bool {
-    value.len() <= 64
-        && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+    value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
@@ -79,23 +77,14 @@ fn valid_node(node: &Node) -> bool {
     // summary. Validate the text and graph fields, without rendering icons.
     key(&node.id)
         && node.parent.as_deref().is_none_or(key)
-        && node.title.chars().count() <= 500
-        && node.note.chars().count() <= 16_000
-        && node.link.chars().count() <= 2048
-        && node.body_html.chars().count() <= 128_000
-        && node.icon.chars().count() <= 1_000_000
-        && node
-            .value
-            .as_ref()
-            .is_none_or(|value| value.chars().count() <= 2048)
 }
 
 pub(super) mod export;
+pub(super) mod selections;
 
 fn validate(map: &Map) -> Result<Vec<&Node>, &'static str> {
     if map.version != 1
-        || !(1..=2000).contains(&map.nodes.len())
-        || map.connectors.len() > 1000
+        || map.nodes.is_empty()
         || map.theme.as_ref().is_some_and(|theme| {
             !palette(&theme.id) || !(1..=(1 << 53) - 1).contains(&theme.version)
         })
@@ -122,15 +111,15 @@ fn validate(map: &Map) -> Result<Vec<&Node>, &'static str> {
     let Some(&[root]) = children.get(&None).map(Vec::as_slice) else {
         return Err(INVALID);
     };
-    let mut stack = vec![(root, 0)];
+    let mut stack = vec![root];
     let mut ordered = Vec::new();
-    while let Some((node, depth)) = stack.pop() {
-        if depth > 48 || ordered.len() >= ids.len() {
+    while let Some(node) = stack.pop() {
+        if ordered.len() >= ids.len() {
             return Err(INVALID);
         }
         ordered.push(node);
         if let Some(descendants) = children.get(&Some(node.id.as_str())) {
-            stack.extend(descendants.iter().rev().map(|&child| (child, depth + 1)));
+            stack.extend(descendants.iter().rev().copied());
         }
     }
     if ordered.len() != ids.len() {
@@ -144,7 +133,6 @@ fn validate(map: &Map) -> Result<Vec<&Node>, &'static str> {
         if pair[0] == pair[1]
             || !pair.iter().all(|id| ids.contains(id))
             || !pairs.insert(ordered)
-            || connector.label.chars().count() > 120
             || connector.label.trim_matches(editorial_space).is_empty()
         {
             return Err(INVALID);

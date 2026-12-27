@@ -13,7 +13,7 @@ pub(in crate::app::file_share) fn parse_path(raw: &str) -> Result<(&str, Vec<Str
         .strip_prefix("galaris://")
         .and_then(|s| s.split_once('/'))
         .ok_or_else(invalid)?;
-    if !extra_kind(kind) || rest.contains('\\') || rest.len() > 4096 {
+    if !extra_kind(kind) || rest.contains('\\') {
         return Err(invalid());
     }
     let mut parts = Vec::new();
@@ -94,6 +94,7 @@ pub(super) async fn fetch(
     offset: usize,
     size: usize,
 ) -> Result<Vec<Value>, ApiError> {
+    let (offset, size) = (sql_count(offset) as usize, sql_count(size) as usize);
     let rows = if kind == "project" {
         project::resources::browse_projects(tx, actor, None, q, offset, size).await?
     } else if kind == "task" {
@@ -200,7 +201,7 @@ async fn resolve(
                     kind,
                     p.query.unwrap_or("").trim(),
                     p.offset.saturating_sub(usize::from(prefix)),
-                    p.limit + 1 - result.rows.len(),
+                    p.limit.saturating_add(1) - result.rows.len(),
                 )
                 .await?;
                 result.rows.extend(rows);
@@ -357,8 +358,8 @@ async fn respond(
     cursor: Option<&str>,
     query: Option<&str>,
 ) -> Reply {
-    if !(1..=500).contains(&limit)
-        || query.is_some_and(|q| q.trim().is_empty() || q.chars().count() > 500)
+    if limit == 0
+        || query.is_some_and(|q| q.trim().is_empty())
     {
         return Err(invalid());
     }
@@ -370,8 +371,8 @@ async fn respond(
     } else {
         (cursor.unwrap_or("0"), "0")
     };
-    let offset = offset.parse::<u32>().map_err(|_| invalid())? as usize;
-    let file = file.parse::<u32>().map_err(|_| invalid())? as usize;
+    let offset = page_index(offset)?;
+    let file = page_index(file)?;
     let page = Page {
         offset,
         limit,
@@ -384,7 +385,8 @@ async fn respond(
         next,
         ..
     } = resolve(state, actor, agent, uri, management, Operation::List(page)).await?;
-    let next = next.or_else(|| (rows.len() > limit).then(|| (offset + limit).to_string()));
+    let next =
+        next.or_else(|| (rows.len() > limit).then(|| (offset.saturating_add(limit)).to_string()));
     rows.truncate(limit);
     Ok(Json(if let Some(q) = query {
         let hits:Vec<_>=rows.into_iter().map(|v|json!({"resource":v,"excerpt":v["metadata"]["label"].as_str().or_else(||v["name"].as_str())})).collect();
@@ -604,8 +606,8 @@ fn skills(
                 }
             }
         }
-        if packages.len() > page.offset + 50 {
-            result.next = Some(format!("{}/0", page.offset + 50))
+        if packages.len() > page.offset.saturating_add(50) {
+            result.next = Some(format!("{}/0", page.offset.saturating_add(50)))
         }
     } else if code.is_some() {
         let p = *packages.first().ok_or_else(missing)?;
@@ -613,21 +615,21 @@ fn skills(
             .files()?
             .into_iter()
             .skip(page.offset)
-            .take(page.limit + 1)
+            .take(page.limit.saturating_add(1))
             .map(|(path, size)| skill_file(p, &result.item, &path, size))
             .collect();
     } else if category.is_some() || owner.is_some() {
         result.rows = packages
             .into_iter()
             .skip(page.offset)
-            .take(page.limit + 1)
+            .take(page.limit.saturating_add(1))
             .map(package_descriptor)
             .collect();
     } else {
         result.rows = children
             .into_iter()
             .skip(page.offset)
-            .take(page.limit + 1)
+            .take(page.limit.saturating_add(1))
             .collect();
     }
     Ok(result)

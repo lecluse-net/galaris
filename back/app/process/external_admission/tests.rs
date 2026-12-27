@@ -67,6 +67,7 @@ async fn postgres_process_external_admission_serializes_replays_before_dispatch(
     let base = format!("http://{}/api/processes", listener.local_addr().unwrap());
     let app = routes()
         .merge(external_refresh::routes())
+        .merge(super::super::run_download::routes())
         .merge(crate::app::process::external_cancel::routes())
         .merge(external_callback::routes())
         .with_state(state.clone());
@@ -96,11 +97,6 @@ async fn postgres_process_external_admission_serializes_replays_before_dispatch(
         );
     }
     let mut invalid = body.clone();
-    invalid["idempotency_key"] = json!("calendar-trigger:1");
-    assert_eq!(
-        launch(&owner_token, &invalid).await.unwrap().status(),
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
     invalid["idempotency_key"] = json!("other");
     invalid["files"] = json!([{"uri":"file:///tmp/report.txt"}]);
     assert_eq!(
@@ -138,6 +134,29 @@ async fn postgres_process_external_admission_serializes_replays_before_dispatch(
          FROM public.process_runs r JOIN public.process_start_jobs j ON j.run_id=r.id WHERE process_id=$1"
     ).bind(definition).bind(owner.0).bind(&body["input"]).bind(owner.1.to_string()).fetch_one(&pool).await.unwrap();
     assert!(saved);
+    // Older versions accepted public keys with reserved prefixes. Only a
+    // matching public receipt is eligible for replay under the new spelling.
+    let mut legacy = body.clone();
+    legacy["idempotency_key"] = json!("goal-cycle:legacy");
+    sqlx::query("UPDATE public.process_runs SET idempotency_key=$2 WHERE id=$1")
+        .bind(Uuid::parse_str(id).unwrap())
+        .bind("goal-cycle:legacy")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let previous = launch(&owner_token, &legacy)
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(previous["deduplicated"], true);
+    assert_eq!(previous["run_id"], id);
+    sqlx::query("UPDATE public.process_runs SET idempotency_key='first' WHERE id=$1")
+        .bind(Uuid::parse_str(id).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
 
     external_dispatch::tests::verify(
         &state,
@@ -270,6 +289,44 @@ async fn postgres_process_external_admission_serializes_replays_before_dispatch(
             );
         }
     }
+    // Long acyclic histories remain admissible. A cycle cannot resolve
+    // an ancestor, and must fail without leaving a queued child.
+    let mut tx = pool.begin().await.unwrap();
+    let mut ancestor = parent;
+    for _ in 0..40 {
+        ancestor = sqlx::query_scalar(
+            "WITH next AS (
+               INSERT INTO public.process_runs(id,process_id,launcher_agent_id,engine_code,
+                  correlation_id,callback_token,status,launch_snapshot)
+               SELECT gen_random_uuid(),process_id,launcher_agent_id,engine_code,
+                  gen_random_uuid()::text,'synthetic-token','running','{}'
+               FROM public.process_runs WHERE id=$1 RETURNING id)
+             UPDATE public.process_runs SET parent_run_id=next.id FROM next
+             WHERE process_runs.id=$1 RETURNING next.id",
+        )
+        .bind(ancestor)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        validate_origin(&mut tx, work, agent).await.unwrap(),
+        Some((parent, parent, attempt))
+    );
+    sqlx::query("UPDATE public.process_runs SET parent_run_id=$2 WHERE id=$1")
+        .bind(ancestor)
+        .bind(parent)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        validate_origin(&mut tx, work, agent)
+            .await
+            .unwrap_err()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    tx.rollback().await.unwrap();
     let child = launch(&owner_token, &nested).await.unwrap();
     assert_eq!(child.status(), StatusCode::ACCEPTED);
     let child = child.json::<Value>().await.unwrap();

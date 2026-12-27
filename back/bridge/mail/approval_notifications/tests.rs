@@ -85,7 +85,7 @@ async fn postgres_mail_approval_notifications_retry_once_and_repair_without_smtp
          WHERE d.id=$1 AND d.approval_notified_at IS NOT NULL AND d.status='pending_approval'
            AND convert_from(d.raw_message,'UTF8')='private-MIME' AND i.kind='mail_approval'
            AND i.user_id='user:'||d.approver_user_id::text AND i.status='PENDING'
-           AND i.expires_at BETWEEN now()+interval '6 days' AND now()+interval '7 days'
+           AND i.expires_at IS NULL
            AND m.platform='internal' AND m.direction='outbound'"
     ).bind(id).fetch_one(&pool).await?;
     assert_eq!(options[0]["id"], "approve");

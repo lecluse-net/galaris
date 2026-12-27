@@ -121,6 +121,7 @@ fn draft(text: &str) -> Draft {
         visible: text.to_owned(),
         temporal: None,
         keywords: Some(vec!["Exemple".to_owned()]),
+        fields: Default::default(),
     }
 }
 

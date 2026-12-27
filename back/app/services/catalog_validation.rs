@@ -148,8 +148,7 @@ pub(crate) fn int(value: &Value) -> Option<i64> {
 fn integer_like(value: &Value) -> bool {
     match value {
         Value::Number(number) if !number.is_f64() => true,
-        Value::String(value) => number_text(value)
-            .is_some_and(|value| value.strip_prefix(['+', '-']).unwrap_or(&value).len() <= 4300),
+        Value::String(value) => number_text(value).is_some(),
         _ => int(value).is_some(),
     }
 }
@@ -164,10 +163,6 @@ fn boolean(value: &Value) -> bool {
         ),
         _ => false,
     }
-}
-
-fn length(value: &str, min: usize, max: usize) -> Result<()> {
-    check((min..=max).contains(&value.chars().count()))
 }
 
 fn version(value: &str) -> Result<()> {
@@ -194,11 +189,11 @@ fn catalog(fields: Fields<'_>) -> Result<()> {
     version(fields.text("version")?)?;
     version(fields.text_default("minimum_galaris_version", "0.1.0")?)?;
     fields.string_map("summary")?;
-    length(fields.text_default("documentation", "")?, 0, 2048)?;
-    length(fields.text_default("icon_credit", "")?, 0, 1024)?;
-    for (name, max) in [("plugin_code", 100), ("plugin_version", 32)] {
+    fields.text_default("documentation", "")?;
+    fields.text_default("icon_credit", "")?;
+    for name in ["plugin_code", "plugin_version"] {
         if fields.optional(name).is_some() {
-            length(fields.text(name)?, 0, max)?;
+            fields.text(name)?;
         }
     }
     Ok(())
@@ -206,11 +201,10 @@ fn catalog(fields: Fields<'_>) -> Result<()> {
 
 fn capability_selections(value: &Value) -> Result<()> {
     let values = value.as_array().ok_or(INVALID)?;
-    check(values.len() <= 100)?;
     let mut seen = HashSet::new();
     for value in values {
         let value = value.as_str().ok_or(INVALID)?.trim_matches(whitespace);
-        length(value, 1, 255)?;
+        check(!value.is_empty())?;
         check(seen.insert(value.rsplit('.').next().unwrap_or(value)))?;
     }
     Ok(())
@@ -365,7 +359,7 @@ fn rest(fields: Fields<'_>) -> Result<()> {
         "effect_receipt",
     ])?;
     let url = fields.text("base_url")?;
-    length(url, 1, 2048)?;
+    check(!url.is_empty())?;
     check(
         url.strip_prefix("${connection:")
             .and_then(|value| value.strip_suffix('}'))

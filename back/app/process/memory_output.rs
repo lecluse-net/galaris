@@ -1,5 +1,5 @@
 //! Render an external Process result for the private Memory projection.
-use super::export::sanitize_bounded;
+use super::export::sanitize;
 use crate::core::editorial::redact_secrets;
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
@@ -49,19 +49,16 @@ pub(crate) async fn memory_run(
     .await
 }
 
-/// Memory's retention pass ranks all successes, even those without output.
-pub(crate) const RECENT_SUCCESSES: &str =
+/// Keep every successful source that still exists for this owner.
+pub(crate) const AVAILABLE_SUCCESSES: &str =
     "SELECT 'process_run:'||id::text AS reference FROM public.process_runs
-     WHERE launcher_agent_id=$1 AND process_id=$2 AND status='success' AND deleted_at IS NULL
-     ORDER BY finished_at DESC NULLS LAST,created_at DESC,id DESC LIMIT 20";
+     WHERE launcher_agent_id=$1 AND process_id=$2 AND status='success' AND deleted_at IS NULL";
 
-const LIMIT: usize = 12_000;
 const OMITTED: &str = "[sensitive output omitted]";
 
-/// Redact structured fields before taking a byte preview. The final limit
-/// applies to characters after indentation and free-text redaction.
+/// Redact structured fields, then redact credentials embedded in free text.
 pub(crate) fn memory_output(value: &Value) -> String {
-    let Ok(mut cleaned) = sanitize_bounded(value.clone(), false, LIMIT) else {
+    let Ok(mut cleaned) = sanitize(value.clone(), false) else {
         return OMITTED.into();
     };
     cleaned.sort_all_objects();
@@ -71,12 +68,6 @@ pub(crate) fn memory_output(value: &Value) -> String {
     let Some(safe) = redact_secrets(&serialized) else {
         return OMITTED.into();
     };
-    let mut chars = safe.char_indices();
-    if let Some((cut, _)) = chars.nth(LIMIT - 1)
-        && chars.next().is_some()
-    {
-        return format!("{}…", safe[..cut].trim_end());
-    }
     safe
 }
 
@@ -110,20 +101,11 @@ mod tests {
     }
 
     #[test]
-    fn process_memory_output_bounds_utf8_before_rendering_and_characters_after() {
-        let preview = memory_output(&json!({"api-key":"synthetic","report":"🌿".repeat(4_000)}));
-        let parsed: Value = serde_json::from_str(&preview).unwrap();
-        assert_eq!(parsed["_truncated"], true);
-        let text = parsed["preview"].as_str().unwrap();
-        assert!(text.contains("***") && !text.contains("synthetic"));
-        assert!(text.ends_with("🌿...(truncated)"));
-        assert!(!text.contains('�'));
-
-        let exact = memory_output(&json!("x".repeat(LIMIT - 2)));
-        assert_eq!(exact.chars().count(), LIMIT);
-        assert!(exact.ends_with('"'));
-        let long = memory_output(&json!({"report":"x".repeat(LIMIT)}));
-        assert_eq!(long.chars().count(), LIMIT);
-        assert!(long.ends_with('…'));
+    fn process_memory_output_keeps_long_multibyte_text_after_redaction() {
+        let report = "🌿".repeat(12_001);
+        let text = memory_output(&json!({"api-key":"synthetic","report":report}));
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["api-key"], "***");
+        assert_eq!(parsed["report"], report);
     }
 }

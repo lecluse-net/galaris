@@ -14,8 +14,7 @@ pub(in crate::app::file_share) async fn affine_descriptor(blobs:&crate::bridge::
         .unwrap_or("application/octet-stream")
         .trim()
         .to_ascii_lowercase();
-    let path = uri::relative_path(path).ok_or_else(invalid)?;
-    let mut name = path.rsplit('/').next().ok_or_else(invalid)?.to_owned();
+    let mut name = blobs.name(path).ok_or_else(invalid)?;
     if !name.contains('.') {
         let extension = match raw.as_str() {
             "image/jpeg" => Some("jpg"),
@@ -36,7 +35,7 @@ pub(in crate::app::file_share) async fn affine_descriptor(blobs:&crate::bridge::
         .and_then(|v| v.to_str().ok());
     Ok(
         json!({"uri":reference,"is_collection":false,"media_type":raw,"size":response.content_length(),
-        "name":name,"entry_name":name,"capabilities":["info","read","copy"],"etag":etag,
+        "name":name,"entry_name":name,"capabilities":["info","read","copy","write"],"etag":etag,
         "metadata":{},"indexing_status":"excluded","modified_at":null,"revision":null,"checksum":null,"lock_version":null}),
     )
 }

@@ -14,7 +14,7 @@ use crate::core::{
 };
 
 use super::{
-    archive::{self, InvalidArchive, MAX_UPLOAD_BYTES, VerifiedArchive},
+    archive::{self, InvalidArchive, VerifiedArchive},
     catalogue::mirror,
     manifest,
     provider::ProviderPolicy,
@@ -40,7 +40,7 @@ pub(super) fn routes(policy: Result<ProviderPolicy, &'static str>) -> Router<App
         .route("/api/plugins/preview", post(preview))
         .route("/api/plugins/install", post(install))
         .route("/api/plugins/{code}/{version}/{operation}", post(change))
-        .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES + 64 * 1024))
+        .layer(DefaultBodyLimit::disable())
         .layer(Extension(policy))
 }
 
@@ -306,13 +306,16 @@ async fn read_upload(
     };
     while let Some(mut field) = form.next_field().await.map_err(part_error)? {
         match field.name() {
-            Some("file") if file.is_none() => {
+            Some("file") => {
                 let mut bytes = Vec::new();
                 while let Some(part) = field.chunk().await.map_err(part_error)? {
-                    if part.len() > MAX_UPLOAD_BYTES - bytes.len() {
+                    if bytes.try_reserve(part.len()).is_err() {
                         return Err(api_error(Error::Archive(InvalidArchive::TooLarge)));
                     }
                     bytes.extend_from_slice(&part);
+                }
+                if file.as_ref().is_some_and(|other| other != &bytes) {
+                    return Err(invalid_upload());
                 }
                 file = Some(bytes);
             }
@@ -323,16 +326,23 @@ async fn read_upload(
                     &mut host_identity
                 };
                 let value = field.text().await.map_err(part_error)?;
-                if target.is_some() || !manifest::digest(&value) {
+                if target.as_ref().is_some_and(|previous| previous != &value)
+                    || !manifest::digest(&value)
+                {
                     return Err(invalid_upload());
                 }
                 *target = Some(value);
             }
-            Some("force") if install && force.is_none() => {
-                force =
+            Some("force") if install => {
+                let value =
                     crate::core::http::query_flag(Some(&field.text().await.map_err(part_error)?))?;
+                if force.is_some() && force != value {
+                    return Err(invalid_upload());
+                }
+                force = value;
             }
-            _ => return Err(invalid_upload()),
+            // An unrecognized form part carries no authority.
+            _ => continue,
         }
     }
     Ok(Upload {

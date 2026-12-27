@@ -4,7 +4,7 @@ use super::*;
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
-async fn postgres_team_list_approver_quota_serializes_two_agents_without_blocking_readers()
+async fn postgres_team_list_serializes_approvals_without_rejecting_the_201st_request()
 -> Result<(), Box<dyn std::error::Error>> {
     let settings = crate::core::settings::Settings::from_env()?;
     assert_eq!(settings.app_env, "test");
@@ -69,7 +69,7 @@ async fn postgres_team_list_approver_quota_serializes_two_agents_without_blockin
         });
     }
     // Four other agents of the same owner contribute 199 unsettled requests.
-    // Neither candidate has reached its individual agent quota.
+    // Both new operations must be accepted even when they take the total past 200.
     sqlx::query(
         "INSERT INTO public.service_action_authorizations (
             id, operation_key, agent_id, approver_user_id, source, capability_kind, capability_name,
@@ -110,12 +110,15 @@ async fn postgres_team_list_approver_quota_serializes_two_agents_without_blockin
                 .is_err()
         );
         first.commit().await?;
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(3), competing).await?,
-            Err(InferenceError::BudgetExhausted)
-        );
+        let next = tokio::time::timeout(Duration::from_secs(3), competing).await??;
+        assert_eq!(next.status, ApprovalStatus::Pending);
+        assert_ne!(reserved.id, next.id);
     }
-    second.rollback().await?;
+    second.commit().await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM service_action_authorizations WHERE approver_user_id=$1 AND status='pending'",
+    ).bind(owner).fetch_one(&mut *reader).await?;
+    assert_eq!(count, 201);
     reader.rollback().await?;
 
     let mut cleanup = pool.begin().await?;

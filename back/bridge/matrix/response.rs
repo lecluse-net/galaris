@@ -1,4 +1,4 @@
-//! Deliver only the reply owned by an admitted direct conversation, using a
+//! Deliver only the reply owned by an admitted conversation, using a
 //! stable Matrix transaction ID and the same journal as other transports.
 use super::{
     active_identity, directory,
@@ -31,6 +31,28 @@ pub(crate) async fn admitted_binding(
     recipient: &str,
 ) -> Result<[u8; 32], InferenceError> {
     proof(db, scope, key, room, sender, recipient, None).await
+}
+
+pub(crate) async fn admitted_room_binding(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    key: &Encryption,
+    room: &str,
+    sender: &str,
+    recipient: &str,
+    direct: bool,
+) -> Result<[u8; 32], InferenceError> {
+    let binding = admitted_binding(db, scope, key, room, sender, recipient).await?;
+    Ok(for_room(key, binding, direct))
+}
+
+// A private reply cannot be transferred into a group after admission.
+fn for_room(key: &Encryption, binding: [u8; 32], direct: bool) -> [u8; 32] {
+    if direct {
+        binding
+    } else {
+        key.authenticate(b"galaris:matrix:group:v1", &binding)
+    }
 }
 
 async fn proof(
@@ -103,8 +125,8 @@ async fn validated(
     let scope = account.scope();
     let anchor = external_delivery::resolve_anchor(&mut db, scope, source).await?;
     let key = state.encryption.as_deref().ok_or(DeliveryError::Revoked)?;
-    if !matches!(anchor.room_kind(), RoomKind::Direct)
-        || proof(
+    let direct = matches!(anchor.room_kind(), RoomKind::Direct);
+    if proof(
             &mut db,
             scope,
             key,
@@ -114,7 +136,8 @@ async fn validated(
             Some(account),
         )
         .await
-            != Ok(expected)
+        .map(|binding| for_room(key, binding, direct))
+        != Ok(expected)
     {
         return Err(DeliveryError::Revoked);
     }
@@ -154,12 +177,13 @@ pub(crate) async fn reply_to_admitted(
         return Err(DeliveryError::Revoked);
     }
     let room = anchor.room_id();
-    if voice::direct_room(
+    if voice::joined_room(
         &account.client,
         url(&["rooms", room])?,
         &token,
         anchor.bot_id(),
         anchor.sender_id(),
+        matches!(anchor.room_kind(), RoomKind::Direct),
     )
     .await
         != Some(true)

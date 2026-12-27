@@ -209,6 +209,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn public_openapi_distinguishes_page_defaults_and_storage_constraints() {
+        let routes = Router::new()
+            .route("/api/conversations/messages", get(|| async {}))
+            .route(
+                "/api/conversations/rounds/{round_id}/delivery-resolution",
+                axum::routing::post(|| async {}),
+            );
+        let mut schema: Value = serde_json::from_str(include_str!("openapi/public.json")).unwrap();
+        let properties = &schema["components"]["schemas"];
+        assert_eq!(properties["DeliveryRepair"]["properties"]["evidence"]["maxLength"], 4000);
+        assert_eq!(
+            properties["WebRtcIceCandidate"]["properties"]["sdp_m_line_index"]["anyOf"][0]["maximum"],
+            u16::MAX
+        );
+        assert_eq!(properties["GraphCamera3d"]["properties"]["target"]["maxItems"], 3);
+        retain_mounted(&routes, &mut schema, &[]).await;
+        let parameters = schema["paths"]["/api/conversations/messages"]["get"]["parameters"]
+            .as_array()
+            .unwrap();
+        let page = &parameters.iter().find(|p| p["name"] == "page_size").unwrap()["schema"];
+        assert_eq!(page["default"], 50);
+        assert_eq!(page["minimum"].as_f64(), Some(1.0));
+        assert!(page.get("maximum").is_none());
+        let evidence = &schema["components"]["schemas"]["ConversationDeliveryResolve"]["properties"]["evidence"];
+        assert_eq!(evidence["minLength"], 1);
+        assert!(evidence.get("maxLength").is_none());
+    }
+
+    #[tokio::test]
     async fn public_openapi_only_advertises_mounted_methods_without_executing_them() {
         async fn unexpected() -> StatusCode {
             panic!("schema discovery invoked a handler");

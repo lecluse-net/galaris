@@ -2,6 +2,7 @@ use crate::modules::Module;
 
 mod admission;
 mod analysis_transport;
+pub(crate) use analysis_transport::{DescriptionInput, describe};
 #[cfg(target_os="linux")]
 pub(crate) mod analysis;
 pub(crate) mod contracts;

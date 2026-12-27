@@ -12,6 +12,10 @@ use crate::app::{
 use serde_json::Map;
 pub(crate) mod external;
 mod wait;
+
+fn delivered_answer(text: &str) -> String {
+    crate::core::editorial::redact_secrets(text).unwrap_or_else(|| "[redacted]".to_owned())
+}
 pub(crate) use wait::{advance, answer};
 
 #[derive(sqlx::FromRow)]
@@ -113,15 +117,20 @@ impl Question {
         if !q.scope.active {
             return Err(DENIED);
         }
-        let room:Uuid=sqlx::query_scalar("SELECT m.messenger_room_id FROM public.messenger_interactions i
+        let (room, original, delivered): (Uuid, String, String) = sqlx::query_as(
+            "SELECT m.messenger_room_id,m.text,i.resolution->>'text' FROM public.messenger_interactions i
             JOIN public.messenger_messages m ON m.id=CASE WHEN pg_input_is_valid(i.resolution->>'message_id','uuid')
                 THEN (i.resolution->>'message_id')::uuid END AND m.id::text=i.resolution->>'message_id'
             JOIN public.work w ON w.id=$1 AND w.data#>'{input_request,key}'=to_jsonb(i.id)
             WHERE i.status='RESOLVED' AND i.kind='goal_referrer_question' AND i.metadata->'native_referrer'=$2
               AND m.messenger_room_id::text=i.room_id AND m.deleted_at IS NULL AND m.user_id=i.user_id
-              AND m.text=i.resolution->>'text' AND i.service_id=m.service_id AND m.connection_id=i.connection_id
+              AND m.text IS NOT NULL AND i.resolution->>'text' IS NOT NULL
+              AND i.service_id=m.service_id AND m.connection_id=i.connection_id
               AND m.direction='inbound' AND i.connection_id=$3 FOR SHARE OF i,m")
             .bind(work).bind(json!(q.signature())).bind(q.scope.account).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+        if delivered_answer(&original) != delivered {
+            return Err(DENIED);
+        }
         q.verify_room(tx, room).await
     }
     async fn verify_room(&self, tx: &mut Tx<'_>, room: Uuid) -> Result<(), InferenceError> {
@@ -168,13 +177,10 @@ impl Question {
             .get("question")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| {
-                !s.is_empty()
-                    && s.chars().count() <= 8000
-                    && !s.contains('\0')
-                    && crate::core::editorial::safe_text(s)
-            })
+            .filter(|s| !s.is_empty() && !s.contains('\0'))
+            .and_then(crate::core::editorial::redact_secrets)
             .ok_or(INVALID)?;
+        let body = body.as_str();
         let id = Uuid::new_v5(&self.work, format!("referrer:{operation}").as_bytes());
         let child = Uuid::new_v5(&id, b"await");
         let s = &self.scope;
@@ -182,7 +188,7 @@ impl Question {
         if dispatch {
             if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.messenger_interactions WHERE kind='goal_referrer_question'
                 AND status='PENDING' AND metadata->'goal_id'=to_jsonb($1::uuid))").bind(s.goal).fetch_one(&mut **tx).await.map_err(storage)?{return Err(DENIED)}
-            let title = format!("Goal · {}", s.title.chars().take(175).collect::<String>());
+            let title = format!("Goal · {}", s.title);
             let room = match &self.recipient {
                 Destination::Chat(chat) => {
                     chat.send_goal(tx, id, &title, body, metadata.clone())

@@ -98,6 +98,28 @@ pub(crate) async fn serve_mail(
     (port, worker, on_list, resume)
 }
 
+pub(crate) async fn serve_reply() -> (
+    u16,
+    JoinHandle<()>,
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+) {
+    let (observed, on_list) = oneshot::channel();
+    let (resume, permit) = oneshot::channel();
+    let (port, server) = serve_scenario(
+        Security::Tls,
+        Some((observed, permit)),
+        false,
+        true,
+        true,
+        0,
+        None,
+        Some(FolderAction::MissingReceipt),
+    )
+    .await;
+    (port, server, on_list, resume)
+}
+
 async fn serve_with_gate(
     security: Security,
     gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
@@ -132,6 +154,7 @@ pub(in crate::bridge::mail) async fn serve_folder(command: &'static [u8], accept
 
 #[derive(Clone, Copy)]
 enum FolderAction {
+    MissingReceipt,
     Page,
     Idle,
     Edit(&'static [u8], bool),
@@ -147,8 +170,7 @@ pub(super) async fn serve_idle() -> (u16, JoinHandle<()>) {
 }
 
 fn page_round<S: Read + Write>(wire: &mut BufReader<S>, round: usize) {
-    let mut budget = MAX_LINE;
-    let first = read_line(wire, &mut budget).unwrap();
+    let first = read_line(wire).unwrap();
     if round >= 3 && first == b"I1 CAPABILITY" {
         reply(wire, b"* CAPABILITY IMAP4rev1\r\nI1 OK\r\n");
         expect(wire, b"A4 LOGOUT");
@@ -164,8 +186,7 @@ fn page_round<S: Read + Write>(wire: &mut BufReader<S>, round: usize) {
     reply(wire, format!("* SEARCH {ids}\r\nA5 OK found\r\n").as_bytes());
     let mut commands = 0;
     loop {
-        let mut budget = MAX_LINE;
-        let line = String::from_utf8(read_line(wire, &mut budget).unwrap()).unwrap();
+        let line = String::from_utf8(read_line(wire).unwrap()).unwrap();
         if line == "A4 LOGOUT" { break }
         if round >= 3 && line.starts_with("V1 UID FETCH ") {
             reply(wire, b"V1 NO previews unavailable\r\n");
@@ -320,11 +341,10 @@ async fn serve_scenario(
                     reply(&mut wire,b"* LIST (\\Sent) \"/\" Sent\r\nA3 OK listed\r\n");
                     expect(&mut wire,b"E1 EXAMINE \"Sent\"");
                     reply(&mut wire,b"* OK [UIDVALIDITY 701] stable\r\nE1 OK selected\r\n");
-                    let mut budget=4096;
-                    let search=read_line(&mut wire,&mut budget).unwrap();
+                    let search=read_line(&mut wire).unwrap();
                     assert!(search.starts_with(b"V1 UID SEARCH HEADER Message-ID \"<galaris-"));
                     reply(&mut wire,b"* SEARCH\r\nV1 OK checked\r\n");
-                    let append=read_line(&mut wire,&mut budget).unwrap();
+                    let append=read_line(&mut wire).unwrap();
                     let (command,size)=literal_size(&append).unwrap();
                     assert_eq!(command.trim_ascii_end(),b"P1 APPEND \"Sent\" (\\Seen)");
                     assert!(size<65536);
@@ -344,10 +364,8 @@ async fn serve_scenario(
                     reply(&mut wire,b"* LIST () \"/\" INBOX\r\nA3 OK listed\r\n");
                     expect(&mut wire,b"E1 EXAMINE \"INBOX\"");
                     reply(&mut wire,b"* OK [UIDVALIDITY 701] stable\r\nE1 OK [READ-ONLY] selected\r\n");
-                    if round>0{
+                    if round > 0 && !(round == 1 && matches!(folder_edit, Some(FolderAction::MissingReceipt))) {
                         let raw=b"Subject: =?utf-8?Q?Test_de_r=C3=A9ception?=\r\nFrom: Sender <sender@example.test>\r\nTo: fixture@example.test\r\nMessage-ID: <test-23@example.test>\r\nContent-Type: multipart/mixed; boundary=test\r\n\r\n--test\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhello world\r\n--test\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"demo file.txt\"\r\nContent-Transfer-Encoding: base64\r\n\r\naGk=\r\n--test--\r\n";
-                        expect(&mut wire,b"S1 UID FETCH 23 (UID RFC822.SIZE)");
-                        reply(&mut wire,format!("* 4 FETCH (UID 23 RFC822.SIZE {})\r\nS1 OK sized\r\n",raw.len()).as_bytes());
                         expect(&mut wire,b"B1 UID FETCH 23 (UID FLAGS BODY.PEEK[])");
                         reply(&mut wire,format!("* 4 FETCH (UID 23 FLAGS (\\Flagged) BODY[] {{{}}}\r\n",raw.len()).as_bytes());
                         reply(&mut wire,raw);
@@ -390,9 +408,8 @@ fn reply<S: Read + Write>(wire: &mut BufReader<S>, bytes: &[u8]) {
 
 fn expect<S: Read + Write>(wire: &mut BufReader<S>, expected: &[u8]) {
     // No transcript goes to a panic/log, including when a login mismatches.
-    let mut budget = MAX_LINE;
     assert!(
-        read_line(wire, &mut budget).unwrap() == expected,
+        read_line(wire).unwrap() == expected,
         "unexpected IMAP command"
     );
 }
@@ -522,9 +539,8 @@ async fn serve_submission(
                 expect(&mut wire, b"DATA");
                 reply(&mut wire, b"354 send\r\n");
                 let mut mime = Vec::new();
-                let mut budget = 1024 * 1024;
                 loop {
-                    let line = read_line(&mut wire, &mut budget).unwrap();
+                    let line = read_line(&mut wire).unwrap();
                     if line == b"." {
                         break;
                     }
@@ -558,14 +574,12 @@ pub(crate) async fn serve_edits() -> (u16, JoinHandle<()>) {
 }
 
 fn edit_round<S: Read + Write>(wire: &mut BufReader<S>, round: usize) {
-    reply(wire,b"* LIST () \"/\" INBOX\r\n* LIST (\\Trash) \"/\" Bin\r\n* LIST () \"/\" Archive\r\nA3 OK listed\r\n");
+    reply(wire,b"* LIST () \"/\" INBOX\r\n* LIST (\\Trash) \"/\" Bin\r\n* LIST (\\Trash) \"/\" OtherBin\r\n* LIST () \"/\" Archive\r\nA3 OK listed\r\n");
     expect(wire, b"E1 SELECT \"INBOX\"");
     reply(
         wire,
         b"* OK [UIDVALIDITY 701] stable\r\nE1 OK [READ-WRITE] selected\r\n",
     );
-    expect(wire, b"C0 UID SEARCH UID 23");
-    reply(wire, b"* SEARCH 23\r\nC0 OK found\r\n");
     if round == 0 {
         expect(wire, b"C1 UID STORE 23 +FLAGS.SILENT (\\Seen)");
         reply(wire, b"C1 OK set\r\n");
@@ -574,14 +588,17 @@ fn edit_round<S: Read + Write>(wire: &mut BufReader<S>, round: usize) {
         expect(wire, b"C3 UID FETCH 23 (UID FLAGS)");
         reply(
             wire,
-            b"* 4 FETCH (FLAGS (\\Seen) UID 23)\r\nC3 OK fetched\r\n",
+            b"* 4 FETCH (FLAGS (\\Flagged) UID 23)\r\n* 4 FETCH (FLAGS (\\Seen) UID 23)\r\nC3 OK fetched\r\n",
         );
     } else {
         expect(wire, b"C1 CAPABILITY");
         if round == 1 {
             reply(wire, b"* CAPABILITY MOVE UIDPLUS\r\nC1 OK listed\r\n");
             expect(wire, b"C2 UID MOVE 23 \"Archive\"");
-            reply(wire, b"* OK [COPYUID 702 23 78] moved\r\nC2 OK done\r\n");
+            reply(
+                wire,
+                b"* OK [COPYUID 702 23 78] moved\r\nC2 OK [COPYUID 702 23 78] done\r\n",
+            );
             expect(wire, b"E1 EXAMINE \"Archive\"");
             reply(wire, b"* OK [UIDVALIDITY 702] stable\r\nE1 OK selected\r\n");
         } else {

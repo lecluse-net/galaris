@@ -36,6 +36,10 @@ pub(crate) async fn authorize_observation(
     page: &Value,
 ) -> Result<(), InferenceError> {
     require_document_access(tx, requester).await?;
+    if page["selector"].is_string() {
+        let id = uuid(uri.strip_prefix("document://").ok_or(DENIED)?)?;
+        super::super::mindmap_summary::selections::scope(tx, agent, id).await?;
+    }
     let mut files = BTreeSet::new();
     let mut folders = BTreeSet::new();
     let in_folder = uri.starts_with("document://folders/");
@@ -69,8 +73,8 @@ pub(crate) async fn authorize_observation(
                   WHERE NOT EXISTS (SELECT FROM folders WHERE id=f.id))
               AND NOT EXISTS (SELECT FROM unnest($5::uuid[]) d(id)
                   WHERE NOT EXISTS (SELECT FROM readable r JOIN public.documents doc ON doc.id=r.id
-                    WHERE r.id=d.id AND NOT r.folder AND r.document_format='text'
-                      AND doc.provider_code='native' AND doc.storage_kind='text'))");
+                    WHERE r.id=d.id AND NOT r.folder AND (r.document_format IN ('text','mindmap') OR position('.' in r.document_format)>0)
+                      AND doc.provider_code='native' AND doc.storage_kind IN ('text','file')))");
         let allowed: bool = sqlx::query_scalar(&sql)
             .bind(base).bind(requester).bind(agent)
             .bind(folders.into_iter().collect::<Vec<_>>()).bind(&files)
@@ -87,8 +91,8 @@ pub(crate) async fn authorize_observation(
             SELECT d.*,s.global_access,s.group_access,false AS orphan_process
             FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
             WHERE d.id=ANY($1) AND d.deleted_at IS NULL AND s.deleted_at IS NULL
-              AND s.resource_kind='document' AND d.document_format='text'
-              AND d.provider_code='native' AND d.storage_kind='text'
+              AND s.resource_kind='document' AND (d.document_format IN ('text','mindmap') OR position('.' in d.document_format)>0)
+              AND d.provider_code='native' AND d.storage_kind IN ('text','file')
             ORDER BY d.id FOR SHARE OF d,s
         ) candidate CROSS JOIN LATERAL ({}) acl
         WHERE acl.allowed OR (candidate.owner_agent_id=$3 AND $4::text IS NOT NULL

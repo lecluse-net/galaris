@@ -9,7 +9,7 @@ pub(super) fn routes() -> Router<AppState> {
         "/api/chat/rooms/{room_id}/draft/files/{key}",
         delete(discard)
             .post(super::upload::receive)
-            .layer(axum::extract::DefaultBodyLimit::max(1_000_131_072)),
+            .layer(axum::extract::DefaultBodyLimit::disable()),
     )
 }
 
@@ -94,19 +94,21 @@ pub(super) async fn reconcile(
     db: &mut Tx<'_>,
     scope: Scope<'_>,
     previous: &[File],
-    selected: &[File],
+    selected: &mut [File],
     retired: &mut Vec<Uuid>,
 ) -> Result<(), Rejection> {
-    let mut keys = std::collections::HashSet::new();
-    for file in selected {
-        if !keys.insert(file.key) {
-            return Err(Rejection::Invalid("Duplicate Chat attachment."));
-        }
-    }
+    let keys: std::collections::HashSet<_> = selected.iter().map(|f| f.key).collect();
     let uploaded: Vec<_> = selected.iter().filter(|file| file.uploaded).map(|file| file.key).collect();
     let stored = promote::stored_files(db, scope, &uploaded, false).await?;
-    if !stored.iter().map(|(_, file)| file).eq(selected.iter().filter(|file| file.uploaded)) {
+    // The scoped alias, not client-side display metadata, identifies the bytes.
+    if stored.len() != uploaded.len() {
         return Err(unavailable());
+    }
+    for (selected, (_, canonical)) in selected.iter_mut().filter(|file| file.uploaded).zip(stored) {
+        if selected.key != canonical.key {
+            return Err(unavailable());
+        }
+        *selected = canonical;
     }
     let removed: Vec<_> = previous.iter()
         .filter(|file| !keys.contains(&file.key))

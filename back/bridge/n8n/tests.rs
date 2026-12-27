@@ -182,12 +182,95 @@ async fn invalid_catalogues_are_not_read_unboundedly_or_returned_partially() {
         "invalid_response"
     );
     assert_eq!(remote.lock().await.requests.len(), 2);
+    // A large proxy error is still an invalid catalogue regardless of size.
     remote.lock().await.large_page = true;
     assert_eq!(
         engine.health().await.unwrap_err().code,
-        "response_too_large"
+        "invalid_response"
     );
     assert_eq!(remote.lock().await.requests.len(), 3);
+}
+
+#[tokio::test]
+async fn catalogue_keeps_late_workflows_and_convertible_metadata_across_large_pages() {
+    let source = Router::new().fallback(|uri: axum::http::Uri| async move {
+        let page: usize = uri.query().map_or(0, |query| {
+            query.strip_prefix("cursor=").unwrap().parse().unwrap()
+        });
+        let rows: Vec<_> = (0..250).map(|row| {
+            let id = page * 250 + row;
+            match id {
+                0 => json!({"id":"   ","name":"Missing identity"}),
+                1 => json!({"id":id,"name":"   ","active":"ON"}),
+                2 => json!({"id":id,"name":"Second","active":0}),
+                3 => json!({"id":id,"name":"Third","active":1}),
+                _ => json!({"id":id.to_string(),"name":format!("Workflow {id}"),"active":"false"}),
+            }
+        }).collect();
+        let mut payload = json!({"data":rows,"nextCursor":(page < 200).then_some(page + 1)});
+        if page < 4 {
+            payload["data"][1]["description"] = Value::String("x".repeat(8 * 1024 * 1024 + 1));
+        }
+        Json(payload)
+    });
+    let server = start(source).await;
+    let mut config = configuration(&server.url);
+    config.timeout = Duration::from_secs(60);
+    let list = Engine::new(config).unwrap().sync_definitions().await.unwrap();
+    assert_eq!(list.len(), 50_249);
+    assert_eq!(list[0].engine_process_id, "1");
+    assert_eq!(list[0].label, "1");
+    assert!(list[0].active);
+    assert!(!list[1].active);
+    assert!(list[2].active);
+    assert_eq!(list.last().unwrap().label, "Workflow 50249");
+    assert!(!list.last().unwrap().active);
+}
+
+#[tokio::test]
+async fn webhook_encodes_path_segments_and_keeps_exact_ids_and_diagnostics() {
+    let server = start(Router::new().fallback(|request: Request| async move {
+        let uri = request.uri();
+        assert!(uri.query().is_some_and(|q| q.split('&').any(|p| p == "tenant=synthetic")));
+        match (request.method(), uri.path()) {
+            (&Method::GET, "/n8n/api/v1/workflows/7") => Json(json!({
+                "id":7,"nodes":[{"type":"n8n-nodes-base.webhook",
+                    "parameters":{"httpMethod":["GET","POST"],"path":"orders//100%?issue#7"}}]
+            })).into_response(),
+            (&Method::POST, "/n8n/webhook/orders//100%25%3Fissue%237") => {
+                let body = r#"{"executionId":18446744073709551616}"#;
+                body.into_response()
+            }
+            (&Method::GET, "/n8n/api/v1/executions/18446744073709551616") => {
+                Json(json!({"id":"18446744073709551616","status":"failed","data":{"resultData":{
+                    "error":{"name":"N".repeat(121),"node":{"name":"A".repeat(256)},
+                             "message":format!("{} {CALLBACK} end","M".repeat(2_001))}
+                }}})).into_response()
+            }
+            (&Method::POST, "/n8n/api/v1/executions/18446744073709551616/stop") =>
+                format!("{} {KEY} queued","S".repeat(2_001)).into_response(),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    })).await;
+    let mut config = configuration(&server.url);
+    config.api_base.push_str("?tenant=synthetic#ignored");
+    let engine = Engine::new(config).unwrap();
+    let mut run = RunReference {
+        id: Uuid::new_v4(),
+        engine_run_id: None,
+        correlation_id: "one",
+        callback_token: CALLBACK,
+    };
+    let receipt = engine.start_run("7", &run, Default::default(), &[]).await.unwrap();
+    assert_eq!(receipt.engine_run_id, "18446744073709551616");
+    run.engine_run_id = Some(&receipt.engine_run_id);
+    let error = engine.get_run(&run).await.unwrap().error.unwrap();
+    assert_eq!(error.code, "N".repeat(121));
+    assert_eq!(error.node_name.unwrap(), "A".repeat(256));
+    assert_eq!(error.message, format!("{} *** end", "M".repeat(2_001)));
+    let stop = engine.cancel_run(&run).await.unwrap();
+    assert_eq!(stop.status, RunStatus::Cancelling);
+    assert_eq!(stop.raw["text"], format!("{} *** queued", "S".repeat(2_001)));
 }
 
 fn configuration(base: &str) -> Configuration {

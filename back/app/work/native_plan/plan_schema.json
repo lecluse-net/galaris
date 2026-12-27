@@ -107,7 +107,7 @@
         "item_count": {
           "anyOf": [
             {
-              "minimum": 1,
+              "minimum": 0,
               "type": "integer"
             },
             {
@@ -115,7 +115,7 @@
             }
           ],
           "default": 1,
-          "description": "Number of independently processable items covered by this step; null if unknown. Count one for a coherent work, not its phases, chapters or implementation files. Substantial per-item work or large/unknown batches require substeps or collection. A mechanical batch of at most 5 known items may stay one leaf."
+          "description": "Number of independently processable items covered by this step; null if unknown. Count one for a coherent work, not its phases, chapters or implementation files. Use substeps or a collection when independent work would benefit from separate execution."
         },
         "item_work": {
           "default": "substantial",
@@ -178,14 +178,7 @@
         }
       },
       "required": [
-        "objective",
-        "label",
-        "effort",
-        "tools",
-        "steps",
-        "item_count",
-        "item_work",
-        "collection"
+        "objective"
       ],
       "title": "PlanStep",
       "type": "object"

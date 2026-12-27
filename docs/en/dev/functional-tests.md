@@ -3960,8 +3960,8 @@ change and on tab closure. The adjacent tab keeps its draft.
 Both tests substitute the portal and PipeWire stream. The
 `postgres_chat_text_post_reserves_one_inference` journey checks that control is
 unavailable without a grant, in another room or after disabling the connection.
-The Rust test `desktop_frames_require_a_complete_bounded_jpeg` covers invalid images
-and mismatched sessions or dimensions. `make tests-rust ARGS=postgres_services_desktop_vnc`
+The Rust test `desktop_frames_require_a_complete_jpeg_matching_the_active_session` accepts a
+1,601-pixel-wide frame and rejects invalid images and mismatched sessions or dimensions. `make tests-rust ARGS=postgres_services_desktop_vnc`
 exercises the agent MCP endpoint and PostgreSQL relay with a simulated desktop.
 The desktop opens a WebSocket on the server’s HTTP port. The test checks rejection
 of a wrong device token and offline presence after disconnect.

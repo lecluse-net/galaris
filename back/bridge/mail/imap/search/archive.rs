@@ -2,12 +2,11 @@
 //! Message-ID first and never force a second delivery to repair an archive.
 use super::*;
 
-fn present(wire: &mut Wire, budget: &mut usize, message_id: &str) -> Result<bool, Failure> {
+fn present(wire: &mut Wire, message_id: &str) -> Result<bool, Failure> {
     let mut found = false;
     let mut seen = false;
     command(
         wire,
-        budget,
         "V1",
         &format!("UID SEARCH HEADER Message-ID {}", quoted(message_id)?),
         |line, _| {
@@ -44,24 +43,21 @@ pub(in crate::bridge::mail) async fn save(
     let trust = fixture::trust();
     #[cfg(not(test))]
     let trust = system_client().await?;
-    session(settings, trust, move |wire, budget| {
-        let mut targets = BTreeSet::new();
-        command(wire, budget, "A3", "LIST \"\" *", |line, literal| {
+    session(settings, trust, move |wire| {
+        let mut target = None;
+        command(wire, "A3", "LIST \"\" *", |line, literal| {
             if let Some(item) = folder(line, literal)
                 && item.selectable
                 && item.role == Some("sent")
                 && (allowed.is_empty() || allowed.iter().any(|name| same(name, &item.name)))
             {
-                targets.insert(item.name);
+                target.get_or_insert(item.name);
             }
             Ok(())
         })?;
-        if targets.len() != 1 {
-            return Err(Failure::Configuration);
-        }
-        let target = targets.first().ok_or(Failure::Configuration)?;
-        open(wire, budget, target, false)?;
-        if present(wire, budget, &message_id)? {
+        let target = target.as_deref().ok_or(Failure::Configuration)?;
+        open(wire, target, false)?;
+        if present(wire, &message_id)? {
             return Ok(());
         }
         write_command(
@@ -69,7 +65,7 @@ pub(in crate::bridge::mail) async fn save(
             "P1",
             &format!("APPEND {} (\\Seen) {{{}}}", quoted(target)?, mime.len()),
         )?;
-        let prompt = read_line(wire, budget)?;
+        let prompt = read_line(wire)?;
         if prompt != b"+" && !prompt.starts_with(b"+ ") {
             return Err(Failure::Unavailable);
         }
@@ -78,7 +74,7 @@ pub(in crate::bridge::mail) async fn save(
         stream.write_all(b"\r\n")?;
         stream.flush()?;
         loop {
-            let reply = read_line(wire, budget)?;
+            let reply = read_line(wire)?;
             if let Some(state) = tagged(&reply, b"P1") {
                 if state.eq_ignore_ascii_case(b"OK") {
                     break;
@@ -89,7 +85,7 @@ pub(in crate::bridge::mail) async fn save(
                 return Err(Failure::Unavailable);
             }
         }
-        present(wire, budget, &message_id)?
+        present(wire, &message_id)?
             .then_some(())
             .ok_or(Failure::Unavailable)
     })

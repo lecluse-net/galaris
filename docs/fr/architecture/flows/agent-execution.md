@@ -25,7 +25,7 @@ natifs d'autorisation et de fraîcheur restent appliqués.
 ## Préparation et reprise sous charge
 
 Le serveur suit les Works actifs indépendamment des sessions ouvertes. Le
-planificateur natif charge jusqu’à 100 candidats et garde en mémoire des
+planificateur natif suit les tentatives en cours et garde en mémoire des
 identifiants de tentative, de bail et d’inférence, une révision, une échéance
 et des abonnements aux changements. Une demande de pause ou d’arrêt validée
 réveille la tentative concernée. Le résultat d’une inférence réveille aussi
@@ -33,22 +33,16 @@ son consommateur. Les autres tentatives encore à jour évitent de relire leur
 journal. Les transitions vérifient le bail et les droits en base. Après un
 redémarrage, la file durable permet de reconstruire ces références.
 
-Par défaut, chaque worker exécute au plus quatre tours de conversation simultanés.
-Même lorsque ces quatre places sont occupées, il peut livrer le résultat d'une
-mission. Le total des tours et livraisons en cours est limité à cinq. Les
-notifications de tour, de travail et de processus sont servies à tour de rôle.
-Une livraison devenue possible réveille le worker après le commit. Une
-vérification en base au démarrage puis toutes les trente secondes récupère les
-changements dont le signal a été perdu.
+Les notifications de tour, de travail et de processus deviennent disponibles
+après validation de leur transaction. Au redémarrage, la lecture de la file
+durable permet de retrouver les opérations dont le signal a été perdu.
 
-La sauvegarde d'un tour texte chiffre un instantané initial puis jusqu'à 31
-modifications successives. Chaque modification authentifie son prédécesseur. Le
-lecteur reconstruit le même historique après redémarrage et accepte les anciens
-instantanés. Pour une Work, PostgreSQL réutilise les préfixes du journal lorsque
-la révision correspond et conserve le checkpoint complet dans la tentative. Une
-modification concurrente déclenche une écriture complète sous le bail courant.
+Pour un travail, le serveur chiffre le journal des outils et enregistre un
+checkpoint lié à la tentative. L’écriture vérifie le bail actif. La reprise
+vérifie l’identité du travail et l’intégrité du checkpoint avant de réutiliser
+les résultats enregistrés.
 
-Pour une Work, les deux harnais embarqués enregistrent le checkpoint avant la
+Les deux harnais embarqués enregistrent le checkpoint avant la
 première inférence et conservent le résultat final réussi avant de le remettre au
 scheduler. Si le worker disparaît pendant le flux, une nouvelle tentative reprend
 le même run selon l’état des effets. Si le résultat final est déjà enregistré, elle
@@ -105,11 +99,12 @@ n'intervient. Les coordonnées enregistrées proviennent du détecteur, jamais d
 modèle. Une plateforme inconnue ou un nom sans preuve empêche l'écriture. Les noms des expéditeurs
 humains et IA restent disponibles sans leur attribuer automatiquement les coordonnées transmises.
 
-Le contexte est borné à cinquante messages et environ 32 000 caractères d'historique ; un extrait
-centré sur la coordonnée conserve les grandes entrées. Une identité encore incertaine est
-conservée dans le journal sans créer de fiche. Les erreurs transitoires disposent de cinq essais ;
-un bail expiré est repris, et une interruption ne consomme pas cet effort. Les preuves du
-propriétaire et la décision sont sauvegardées séparément avant l'application. Un verrou de carnet
+La détection porte sur le message courant. Le worker conserve aussi, comme contexte,
+le texte visible de chaque message humain ou IA de l’historique fourni. Une identité
+incertaine reste dans le journal sans créer de fiche. Le worker reprend les baux expirés
+et reprogramme les erreurs transitoires. Une interruption ou un budget indisponible
+ne consomme pas de tentative. Il enregistre séparément les preuves du
+propriétaire et la décision avant son application. Un verrou de carnet
 et une relecture des fiches protègent les traitements concurrents. Une édition humaine périmant
 la décision entraîne une nouvelle lecture. L'oubli d'une fiche annule ses anciennes observations
 en attente pour empêcher sa recréation.
@@ -179,7 +174,7 @@ les étapes. Une proposition du modèle seule ne prouve aucune exécution.
 La supervision d’un tour, d’un Travail ou d’un appel peut compléter les étapes
 avec les paramètres et le retour du reçu chiffré. Le serveur vérifie la portée
 de lecture, la tentative, l’agent, l’opération et les droits actuels de la
-connexion. Les valeurs sont bornées et les secrets masqués. Un reçu indisponible
+connexion. Il masque les secrets. Un reçu indisponible
 ne provoque aucun nouvel appel. Les décisions de routage restent rattachées à
 leur tentative de Travail, même si elles portent une référence de profil.
 
@@ -444,7 +439,8 @@ admission par `LLM_CALL_TIMEOUT_MINUTES` (30 minutes par défaut, réglable dans
 préférences des travaux). Texte, réflexion et arguments d’outils partiels ne réarment pas
 ce délai. Sans résultat terminal à l’échéance, le transport est fermé et la trace passe
 en erreur ; l’inférence durable termine en échec en conservant son journal et ses coûts.
-Les appels de décision natifs respectent également cette limite et leurs délais plus courts.
+Les décisions natives respectent aussi ce réglage. Si l’inférence a une échéance
+explicite plus proche, le temps restant prévaut.
 Un résultat terminal déjà reçu reste terminal même si la fin du transport tarde.
 Chaque nouvel appel reçoit son propre budget ; la durée totale d’un travail n’est pas bornée.
 
@@ -551,13 +547,14 @@ sans marqueur attendent l'opération suivante ou le résultat terminal, et les v
 LLM attendent `completed_at`. Les fragments internes restent disponibles aux gardes et
 checkpoints. Voir [0087](../../../../_bmad-output/decisions/0087-task-activity-snapshots.md).
 
-Le checkpoint visuel `WorkAttempt.data.live_activity` est limité à 40 messages de 4 000 caractères,
-sans prompts. Les arguments et retours structurés d’outils disposent chacun d’un aperçu de
-4 000 octets maximum, avec masquage des clés de secrets et indication de troncature. Le flux
-Travail autorisé conserve les mêmes détails, y compris à la reconnexion. Une écriture JSONB indépendante préserve les reçus
-et checkpoints d’effets. Le harnais personnalisé peut sélectionner les appels LLM corrélés avec
-`streams_ai_messages=false` ; les harnais intégrés conservent leurs messages natifs. Le frontend
-signale la limite de 500 appels chargés et n’additionne pas les deux sources.
+Pour les anciennes tentatives, la lecture de `WorkAttempt.data.live_activity` restitue
+les messages et les champs publics des outils sans couper les textes ni les listes.
+Elle masque les secrets et écarte les prompts et les métadonnées privées. Après une
+modification d’objectif, l’historique utilise le dernier checkpoint cumulatif de chaque
+exécution pour éviter les doublons à la reconnexion. Pour les outils natifs, le journal
+reste scellé. L’activité indique l’identité de l’opération, son nom et son résultat
+de succès ou de refus. Le client distingue les messages natifs des appels LLM corrélés
+sélectionnés par `streams_ai_messages=false` afin de ne pas les compter deux fois.
 
 La fiche montre la demande initiale conservée à l’admission des nouveaux travaux, la provenance
 et les ressources/reçus enregistrés. Les travaux historiques ne sont pas rétroactivement réécrites.
@@ -585,8 +582,8 @@ intervalles non attribués entre appels ; les appels simultanés comptent une se
 Les travail ajoutent le délai depuis leur admission et leur première prise en charge. Sans
 journal ou fin d'appel probante, la mesure concernée reste inconnue. Ces temps serveur ne
 mesurent ni le rendu client ni la livraison au destinataire.
-Voir la [décision 0087](../../../../_bmad-output/decisions/0087-task-activity-snapshots.md) pour les bornes,
-la réhydratation et la distinction avec le futur contrôle générique des effets.
+La [décision 0087](../../../../_bmad-output/decisions/0087-task-activity-snapshots.md)
+décrit la reconstitution de l’activité à la reconnexion.
 
 ## Autorité du demandeur
 
@@ -745,15 +742,14 @@ leur fin.
    unique reste une feuille, même complexe ou explicitement en PLAN ; ses phases, chapitres,
    composants et fichiers d'implémentation ne sont pas des unités autonomes. Le forçage PLAN
    change l'orchestration, jamais le résultat demandé en simple rédaction d'un plan.
-   Une feuille déclarée `item_work=mechanical` peut regrouper au plus cinq éléments connus
-   pour des opérations triviales et déterministes avec vérification simple du lot, sans découverte.
-   Le travail substantiel par élément (`substantial` par défaut), les lots plus grands ou de
-   taille inconnue exigent une décomposition. Cette règle ne modifie pas l'activation de PLAN.
-   Pour les collections, un travail de découverte prépare un inventaire Dataset complet et borné.
-   Le serveur vérifie son reçu et ses ACL, fige les éléments et développe un travail par élément,
-   par vagues limitées. Les workspaces et leurs documents restent séquentiels : l'ordre demandé
-   ne justifie jamais de fusionner une collection entière dans une feuille. Réessayer conserve
-   les succès, l'inventaire et les journaux d'effets, puis reprend l'élément en échec.
+   Le champ `item_work` distingue une opération mécanique d’un travail substantiel.
+   `item_count` est une estimation qui peut valoir zéro ou rester inconnue.
+   Pour une collection, le serveur vérifie le reçu du document Data, les droits de
+   lecture, la référence du travail, l’unicité des clés et la concordance du nombre
+   déclaré avec les éléments présents. Il fige l’inventaire et développe un travail
+   par élément. `WORK_PLAN_MAX_DEPTH` et `WORK_PLAN_MAX_LEAVES` encadrent le plan.
+   Le développement par vagues préserve tous les éléments d’un grand inventaire.
+   La reprise conserve les succès, les inventaires figés et les journaux d’effets.
    Voir [0140](../../../../_bmad-output/decisions/0140-progressive-plan-collections.md).
    Cette politique vient du Param Markdown `ai.planner-system-prompt`, également copié dans les
    datasets Planner du Lab. Ce prompt inclut les règles de découpage et de clarification.
@@ -801,17 +797,13 @@ leur fin.
    une session audio temps réel, ne possède pas de travail racine où figer une capsule : les
    providers recherchent alors les documents récents des travaux et des rounds terminés de cet agent
    et de ce contact, rendent leurs URI `document://` dans la section de continuité de la session et
-   excluent les fichiers temporaires ainsi que le texte libre non vérifié. Les travaux liées
-   présentées au contrôleur conservent toutes les entrées actives ou à venir, les pauses humaines
-   âgées d'au plus 24 heures et les deux dernières terminales si elles ont moins d'une heure. Chacune
-   expose sa date locale de création et `state_since`, fondé sur la dernière mise à jour avec repli
-   sur la création, avec un objectif limité à 250 caractères. Le prompt distingue cette section
-   `Continuity context` du rappel durable rendu
-   sous `Long-term memory`.
-   Le catalogue des Processes affectés suit une règle distincte : tous sont injectés jusqu’à dix ;
-   au-delà, exactement les dix plus pertinents pour la demande courante sont retenus par classement
-   sémantique multilingue avec repli lexical, sans seuil. Un Process correspondant a une priorité
-   absolue sur l’admission d’un travail.
+   excluent les fichiers temporaires ainsi que le texte libre non vérifié.
+   La vue des travaux en cours présente l’objectif complet, la date de création et
+   `state_since`, fondé sur la dernière mise à jour ou, à défaut, la création.
+   Elle écarte les travaux annulés et ceux suspendus par un humain ou un agent.
+   Le prompt distingue `Continuity context` du rappel durable sous `Long-term memory`.
+   Le catalogue présente les Process affectés à l’agent. Un Process correspondant
+   à la demande est prioritaire lors de l’admission d’un travail.
 6. Le resolver fige le modèle, la cible, ses capacités effectives, les limites, le contexte de
    trace et l'`AgentRunContext` dans l’`AgentRunRequest`. Le snapshot canonique de l’agent — nom,
    genre, poste, personnalité et fiche de poste — est rendu dans le socle du prompt système de
@@ -834,15 +826,8 @@ leur fin.
    `agent.exec`, indépendamment du Harness concret.
 7. La façade invoque le driver enregistré, normalise son mode streamé ou non streamé, impose le
    résultat terminal unique et projette les événements sémantiques dans la timeline de la
-   `WorkAttempt`. Les deltas de tokens ne sont pas persistés. Un garde-fou commun observe les
-   blocs de réflexion et le texte généré : au-delà de 30 répétitions consécutives d'un même motif
-   de 128 éléments lexicaux au maximum (y compris un motif fragmenté par le transport),
-   sans activité d'outil, il ferme le stream. Le harnais interne intercepte ce motif avant
-   la façade, retire le raisonnement répété du contexte et avertit le modèle pour qu'il
-   change d'approche avec ses outils autorisés. Deux récupérations au maximum partagent
-   le budget initial et le journal d'effets ; elles ne relancent pas les écritures acquises.
-   Une boucle persistante termine avec un diagnostic d'inachèvement. Les autres drivers
-   conservent l'arrêt terminal du garde commun. Voir [0176](../../../../_bmad-output/decisions/0176-guided-reasoning-recovery.md).
+   `WorkAttempt`. La reprise tient compte des effets déjà enregistrés pour éviter
+   de répéter une écriture confirmée.
    Les surfaces live Conversation et travail partagent strictement le même contrat de contenu :
    chaque interaction est un `AIMessage`, leur accumulation est un `AIResult`, et le résultat
    terminal autoritaire est encore un `AIResult`. Les enveloppes WebSocket peuvent ajouter des
@@ -866,13 +851,13 @@ leur fin.
    pas sur ce chemin.
 10. Le scheduler clôt la tentative, libère le lease et programme éventuellement la suite.
 
-La notification terminale sépare le texte requis des pièces jointes facultatives. La découverte,
-le transfert et l'enregistrement de leurs reçus peuvent échouer sans bloquer le texte ; leur
-préparation est bornée à 15 secondes pour préserver le bail de notification. Les références
-d'une pièce jointe non confirmée restent dans le texte. Un résultat exact déjà livré à la room
-n'est jamais renvoyé, même si des pièces jointes manquent encore. Une erreur du transport du texte
-reste une livraison `UNKNOWN` sans rejeu automatique, afin de préserver la protection contre les
-doublons ; les erreurs annexes seules ne produisent pas cet état.
+La notification terminale sépare le texte requis des pièces jointes facultatives.
+Une erreur de découverte, de transfert ou d’enregistrement d’un reçu de pièce jointe
+laisse passer le texte. Les références non confirmées y restent visibles.
+Si le salon a déjà reçu le résultat exact, le serveur évite de le renvoyer,
+même si des pièces jointes manquent. Une erreur de transport du texte donne
+l’état `UNKNOWN` sans rejeu automatique. Les erreurs des pièces jointes seules
+ne produisent pas cet état.
 
 ## Identité, enveloppe et timeline du run
 
@@ -883,11 +868,11 @@ conserve le run logique ; un changement de driver crée une nouvelle identité.
 
 `AgentRunEnvelopeV1` est la future frontière de transport. Elle ne contient ni configuration
 secrète du driver, ni connexion SQL, ni fonction de rappel, ni chemin hôte. Les ressources y sont
-référencées par URI canonique et les champs variables sont bornés. `AgentRunRequest` demeure le
+référencées par URI canonique. `AgentRunRequest` demeure le
 contrat local afin que les drivers actuels conservent leur control plane sans le rendre
 transportable par accident.
 
-La timeline durable est une projection bornée dans `WorkAttempt.data`. Elle conserve les
+La chronologie durable dans `WorkAttempt.data` conserve les
 identifiants, la séquence, le type d'événement, les résumés d'outils et le résultat terminal compact,
 avec l'usage normalisé lorsqu'il existe. Le `ExecutionResult` porté par le travail reste la source de
 vérité complète ; une erreur de projection de timeline ne transforme jamais un effet externe réussi
@@ -1091,8 +1076,8 @@ Les cartes d'outils sont des mises à jour d'invocation, pas des fragments de te
 `tool_call_external_id` (avec le numéro de retry éventuel), ou à défaut `stream_id`,
 rapproche les événements live et les snapshots sans concaténer ni compter deux fois le résultat.
 Hermès conserve cette identité depuis son historique et ses checkpoints. La projection terminale
-Travail inclut les AIMessages avec un contenu borné et sans arguments ni résultats structurés ;
-sa liste d'outils fait autorité, y compris pour les harnais sans identifiant d'invocation.
+Travail distingue les messages publics des arguments et résultats structurés des outils.
+Sa liste d’outils fait autorité, y compris pour les harnais sans identifiant d’invocation.
 Deux appels distincts au même outil restent deux cartes, même si leur contenu est identique.
 Hermès publie aussi ses blocs texte et `thinking` avec une identité persistée et
 `stream_mode="snapshot"` : leur contenu cumulatif remplace le bloc déjà reçu par HTTP.
@@ -1163,8 +1148,8 @@ Le profil conversationnel du dispatcher répond directement aux humains et arbit
 pour un message émis par une autre IA. Ce `END` termine uniquement le round conversationnel sans
 réponse ; `EXEC` lance toujours le contrôleur direct en effort `standard`. Ce profil n’expose ni
 `PLAN`, ni effort `high`. `END` n’appartient plus au contrat actif du dispatcher de
-Travail, limité à `EXEC`/`PLAN`. Les deux sorties structurées ne demandent aucune justification au
-modèle : elles ne contiennent que les champs de routage nécessaires et sont bornées à 256 tokens.
+Travail, limité à `EXEC` et `PLAN`. Le modèle fournit les champs de routage
+nécessaires, sans justification ni plafond local de sortie en tokens.
 Le champ historique de la décision durable reste réservé aux diagnostics et décisions
 déterministes produits localement.
 
@@ -1213,9 +1198,10 @@ court-circuite plus tôt encore le dispatcher et le runtime conversationnels. Da
 ces contrôles sont retirés du message visible et projetés en métadonnées avant admission ; les tags
 encore présents sur les transports externes restent parsés de façon déterministe, puis l'opération
 canonique crée un travail lié au round avant que sa confirmation ne soit publiée dans la room.
-Le prompt demande préventivement une formulation nouvelle en une seule passe. Pour les pairs IA,
-le dispatcher conserve ses limites anti-boucle et son choix `EXEC`/`END`. Il n'effectue aucun retry
-de validation : une sortie structurée invalide déclenche immédiatement son fallback `END`.
+Le prompt demande une formulation nouvelle en une seule passe. Pour un expéditeur IA
+vérifié, `messenger.ai-contribution-gate` active le choix entre `EXEC` et `END` si le
+modèle est disponible. La fréquence et le nombre des messages ne forcent pas `END`.
+Une sortie structurée invalide entraîne `END` sans nouvel appel au modèle.
 Toute nouvelle racine, y compris celle demandée par `work_run`, passe néanmoins
 par un appel structuré dédié au niveau `standard` du profil effectif. Cet appel reconstruit
 directement le `label` et l'`objective` autonomes depuis la chronologie canonique, le tour gelé,
@@ -1300,13 +1286,10 @@ troncature, identifiants et erreur éventuelle, sans recopier le contenu rappel�
 est conservée dans le `ExecutionResult`. La voix obtient la même projection par son
 `AgentRunRequest`. Le monitoring affiche donc toujours un onglet mémoire pour ces deux surfaces,
 y compris lorsque la mémoire est désactivée, vide ou non consultée. Les libellés techniques tels
-que `Conversation — <agent>` sont génériques : la requête de rappel utilise l'objectif utilisateur
-borné, afin de ne pas remplacer le sujet courant par le nom du runtime. La projection initiale des
-Travaux filtre les travaux anciens selon leur état et borne chaque objectif, sans plafonner le nombre
-de travaux encore actifs. Le modèle peut appeler `work_list` pour retrouver un travail
-plus ancienne. Cet appel reste limité aux
-Travaux racines du contexte conversationnel courant, omet leurs résultats volumineux et conserve les
-références actives du Working Set ; `work_get` fournit le détail borné par UUID.
+que `Conversation — <agent>` sont génériques. La requête de rappel utilise donc
+l’objectif utilisateur. La vue des travaux en cours conserve les objectifs complets.
+`work_list` retrouve les travaux racines du contexte conversationnel et les références
+actives du Working Set. `work_get` donne le détail autorisé par UUID.
 
 Galaris n’impose aucun plafond de sortie ni budget cumulé en tokens aux exécuteurs travail,
 conversation et voix, ni aux mécanismes LLM spécialisés. Un historique ou un prompt déjà
@@ -1315,34 +1298,22 @@ contexte physique et les limites propres au fournisseur restent applicables. Les
 n’ajoutent pas non plus de `request_limit` Rig Core : leurs reprises de validation restent
 bornées par le contrat de sortie ou par leur boucle métier explicite. Dans leur suivi, `attempts`
 compte les exécutions revendiquées du mécanisme, tandis que les requêtes LLM corrélées sont comptées
-et affichées séparément : une exécution peut en contenir plusieurs. Un round textuel, qui doit rester
-court et déléguer le travail substantiel, possède toutefois un timeout mural de cinq minutes : il
-empêche un runtime ou un outil suspendu de renouveler indéfiniment son lease et
-de bloquer tous les messages suivants de la room. Son scheduler renouvelle le lease durable pendant
-l'exécution et annule aussi le flux si le token de propriété disparaît ; un même round ne peut donc
-pas continuer dans deux appels provider.
-Chaque outil MCP natif possède en plus un délai mural borné par
-`WORK_TOOL_TIMEOUT_SECONDS` (300 secondes par défaut), inférieur au délai d'inactivité de l'action. Un
-provider de fichiers ou un appel réseau suspendu rend ainsi une erreur d'outil récupérable au
-runtime au lieu d'immobiliser toute le travail. `WORK_ACTION_TIMEOUT_SECONDS` est un watchdog de
-progression durable : chaque checkpoint ou événement sémantique le réarme. La durée totale n'est
-donc pas bornée et un travail peut rester active plusieurs jours ; seule une absence continue de
-progression pendant la durée configurée termine la tentative avec un diagnostic explicite.
-Le harnais interne réarme aussi ce contrôle pendant la génération d'arguments d'outil :
-un delta non vide déjà journalisé par la passerelle publie une progression durable, limitée
-en fréquence. Cela ne crée aucun résultat d'outil avant son exécution. Un renouvellement
-de lease ou un delta vide ne constitue pas une progression. La supervision des inférences,
-leur journal et leurs lecteurs de flux évitent de retransférer les requêtes et historiques
-complets à chaque passage ; les lectures détaillées restent disponibles.
+et affichées séparément. Une exécution peut en contenir plusieurs.
+
+Un tour textuel peut se poursuivre pendant les appels au modèle et aux outils.
+Le scheduler renouvelle le bail pendant l’exécution et tient compte des demandes
+d’arrêt. La perte du jeton de propriété interdit à l’ancien worker de poursuivre
+la tentative. `LLM_CALL_TIMEOUT_MINUTES` s’applique à chaque appel physique.
+`WORK_ACTION_TIMEOUT_SECONDS` intervient dans la détection des anciennes traces
+LLM abandonnées. Le catalogue conserve `WORK_TOOL_TIMEOUT_SECONDS`, sans imposer
+ce délai à l’ensemble du tour. La supervision lit les nouveautés du journal sans
+retransférer les requêtes et historiques complets à chaque passage.
 L'annulation d'un stream fournisseur finalise d'abord la trace `LLMCall` comme
 `cancelled` dans une portée protégée de l'annulation HTTP, puis ferme les transports avec un délai
 séparé ; la réconciliation des traces orphelines reste un filet de sécurité et non le chemin
 nominal.
-Le runtime temps réel interrompt aussi une prose significative répétée trois fois sans action, afin
-qu'un modèle qui boucle ne maintienne pas indéfiniment un stream ouvert. Au démarrage, le scheduler
-ferme aussi comme `cancelled` toute trace LLM restée `running` alors que son round est déjà
-terminal. Le job périodique applique immédiatement la même règle à un appel `agent.exec` dont la
-Travail est déjà `SUCCESS` ou `ERROR`.
+La réconciliation vérifie l’état de l’exécution associée avant de clôturer
+une trace LLM encore active pour un tour ou un travail déjà terminé.
 
 Une demande substantielle compare d'abord les travaux récentes du même contexte. Le contrôleur
 choisit explicitement de compléter le même livrable actif, de modifier un livrable encore en file,
@@ -1464,13 +1435,10 @@ les soumissions Claude déjà admises conservent leur cible jusqu’à la fin du
 y compris lorsqu’elles attendent une autorisation. Le prochain message admis après leur
 clôture ouvre une session avec le nouveau harnais.
 
-Une soumission en cours qui reste 15 minutes sans progression passe en échec. Deep
-renouvelle le bail et accepte l’arrêt pendant l’attente d’une place Claude. Le délai
-d’inactivité repart à l’obtention de la place. Si un outil gouverné est encore en cours
-lors d’une demande d’arrêt, il dispose de 15 secondes
-pour rendre son résultat. Au-delà, Deep clôt la soumission avec un résultat d’effet
-incertain et révoque le bail. Il conserve l’activité partielle, honore une réponse
-déjà enregistrée et permet au message suivant de démarrer. Deep ne rejoue pas l’effet.
+Deep vérifie le bail et la demande d’arrêt pendant l’exécution. Le renouvellement
+du bail permet de distinguer une réponse encore en cours d’une tentative abandonnée.
+La reprise conserve l’activité et les réponses enregistrées. Un effet dont l’issue
+reste incertaine ne doit pas être rejoué automatiquement.
 
 Un nouveau message Deep remplace les soumissions antérieures sans réponse finale.
 Une entrée encore en file est annulée sans appeler le harnais. Une exécution en

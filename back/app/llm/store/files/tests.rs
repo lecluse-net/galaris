@@ -63,7 +63,7 @@ async fn immutable_retries_preserve_only_the_referenced_payload() {
 }
 
 #[tokio::test]
-async fn links_and_excess_bytes_fail_closed_without_writing_the_target() {
+async fn links_are_rejected_but_large_runs_can_use_available_space() {
     let run = Uuid::new_v4();
     let blob = write_blob(run, &json!("intact")).await.unwrap();
     let name = Payload::Blob.name(digest(&blob).unwrap()).unwrap();
@@ -86,11 +86,13 @@ async fn links_and_excess_bytes_fail_closed_without_writing_the_target() {
         assert!(dir.open("../input.json", false).is_err());
         assert!(dir.open("input.json", true).is_err());
         let file = dir.open("synthetic.idx", true).unwrap().unwrap();
-        file.set_len(disk::RUN_BYTES).unwrap();
-        assert!(dir.reserve(1).is_err());
+        file.set_len(128 * 1024 * 1024).unwrap();
+        dir.reserve(1).unwrap();
         assert!(dir.reserve(u64::MAX).is_err());
     }
-    assert!(write_input(run, &json!("overflow")).await.is_err());
+    let large = Value::String("x".repeat(32 * 1024 * 1024 + 1));
+    let input = write_input(run, &large).await.unwrap();
+    assert_eq!(read_input(run, &input).await.unwrap(), large);
     assert_eq!(read_blob(run, &blob).await.unwrap(), "intact");
     cleanup_test_run(run);
 }

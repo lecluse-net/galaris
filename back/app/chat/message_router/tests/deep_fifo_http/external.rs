@@ -107,6 +107,15 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
     // Fail before send, while no external worker can pick up the reservation.
+    let topic = Uuid::new_v4();
+    let repository = Uuid::new_v4();
+    sqlx::query("INSERT INTO topics(id,title) VALUES($1,'External Deep discussion')")
+        .bind(topic)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code='TOPIC_EDIT' ON CONFLICT DO NOTHING")
+        .bind(role).execute(&pool).await.unwrap();
     let (_, missing) = accepted(client, &messages, &bearer, "@deep Missing input").await;
     let missing_run = submission(&pool, &missing).await.lease_token.unwrap();
     break_input_reference(&pool, missing_run).await;
@@ -180,8 +189,13 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
                 // Only the explicit quote can bring this input into context.
                 Uuid::parse_str(&queued).unwrap()
             };
-            let body =
+            let mut body =
                 json!({"client_message_id":Uuid::new_v4(),"text":text,"reply_to_message_id":quote});
+            if text == "Continue" {
+                body["displayed_repository_id"] = json!(repository);
+                body["topic_id"] = json!(topic);
+                body["context_text"] = json!("Synthetic selection");
+            }
             let (status, response) = send(client, &messages, Some(&bearer), &body).await;
             assert_eq!(status, StatusCode::CREATED, "{response:?}");
             (body, response["id"].as_str().unwrap().to_owned())
@@ -527,7 +541,16 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
             serde_json::from_str::<Value>(data).unwrap(),
             json!({"role":role,"text":quoted})
         );
-        assert_eq!(prompt, question);
+        if question == "Continue" {
+            assert_eq!(
+                prompt,
+                format!(
+                    "Continue\n\nSynthetic selection\n\n[Displayed repository: galaris://code/{repository}]"
+                )
+            );
+        } else {
+            assert_eq!(prompt, question);
+        }
     }
     assert!(!calls[3].to_string().contains("Stop"));
     assert_eq!(calls[8]["messages"].as_array().unwrap().len(), 2);

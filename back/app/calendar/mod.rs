@@ -27,7 +27,7 @@ mod sync;
 pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
     router::routes()
 }
-pub(crate) use dispatch::serve as serve_dispatch;
+pub(crate) use dispatch::{owns_process, serve as serve_dispatch};
 pub(crate) use sync::{authorization_changed, serve as serve_sync};
 
 pub(crate) const MODULE: Module = Module {

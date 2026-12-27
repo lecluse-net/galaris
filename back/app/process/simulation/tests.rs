@@ -135,7 +135,11 @@ async fn simulation_replays_declared_xml_entry_without_recompiling_for_execution
         "flows":[{"id":"a","source":"s","target":"e"}]});
     let xml = validation::authoring::prepare("invoice", &json!({"graph":graph})).unwrap();
     let mut body = json!({"xml":xml,"process_ref":"invoice","input":{"amount":55}});
+    let imported = xml.replace("<process ", r#"<import namespace="urn:book" location="book.bpmn" importType="http://www.omg.org/spec/BPMN/20100524/MODEL"/><process "#);
+    let mut bundled = json!({"xml":imported,"process_ref":"invoice","input":{"amount":55},
+        "imports":{"book.bpmn":r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:book"/>"#}});
     let parsed = profile::prepare(&mut body).await.unwrap();
+    assert_eq!(profile::prepare(&mut bundled).await.unwrap(), parsed);
     let result = comparison("invoice", &Definitions::new(), &parsed, None, &body);
     assert_eq!(
         result["draft"]["output"]["amount"],
@@ -150,7 +154,7 @@ async fn simulation_replays_declared_xml_entry_without_recompiling_for_execution
 }
 
 #[test]
-fn repeated_fixture_data_is_bounded_even_before_the_step_limit() {
+fn repeated_fixture_data_stops_only_on_a_repeated_state() {
     let graph = json!({"schema_version":"galaris.bpmn/v2",
         "variables":[{"name":"sample","type":"string","nullable":false}],
         "nodes":[{"kind":"start","id":"s"},{"kind":"task","id":"repeat","outputs":["sample"]},
@@ -162,5 +166,31 @@ fn repeated_fixture_data_is_bounded_even_before_the_step_limit() {
         json!({"simulation_context":{},"responses":{"repeat":{"sample":"z".repeat(128*1024)}}});
     let result = simulate("root", &models, &case);
     assert_eq!(result["status"], "error");
-    assert_eq!(result["error"], "Simulation exceeds the trace size limit");
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap()
+            .contains("repeats the same state")
+    );
+}
+
+#[test]
+fn long_finite_simulations_keep_their_output() {
+    let mut nodes = vec![json!({"kind":"start","id":"start"})];
+    let mut flows = vec![];
+    let mut previous = "start".to_owned();
+    for i in 0..600 {
+        let next = format!("node{i}");
+        nodes.push(json!({"kind":"event_none","id":next}));
+        flows.push(json!({"source":previous,"target":next}));
+        previous = next;
+    }
+    nodes.push(json!({"kind":"end","id":"end"}));
+    flows.push(json!({"source":previous,"target":"end"}));
+    let graph =
+        json!({"schema_version":"galaris.bpmn/v2","nodes":nodes,"flows":flows,"variables":[]});
+    let models = HashMap::from([("root".to_owned(), graph)]);
+    let result = simulate("root", &models, &json!({"simulation_context":{}}));
+    assert_eq!(result["status"], "success", "{}", result["error"]);
+    assert_eq!(result["steps"].as_array().unwrap().len(), 602);
 }

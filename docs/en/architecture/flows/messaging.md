@@ -311,12 +311,12 @@ is part of the identity because one Service may represent multiple accounts. A d
 already `admitted` is acknowledged according to the protocol but does not retrigger business
 processing.
 
-Before any interaction, round, or Work, canonical admission applies a permanent rule to instant
-messaging bridges: a message more than one hour old is marked `admitted` with the audited
-`dream_only` disposition, remains visible in the journal and eligible for Dream mechanisms, but
-does not trigger a Conversation or Work run. This rule also applies to crash recovery and complete
-history imports. Mail is explicitly exempt because its asynchronous contract is
-`inbound_admission="work"`.
+Pending messages remain eligible after an interruption. Time spent in the queue does
+not turn a live input into an import. Matrix keeps history from before the initial
+subscription and messages already classified as `dream_only` in the journal without
+triggering new work. Talk starts at each room’s checkpoint. Telegram applies
+`MESSENGER_TELEGRAM_UPDATE_MAX_AGE_SECONDS` on receipt. Both execution and delivery
+check the account, room and contact permission.
 
 A work item resulting directly from an admission additionally retains the canonical message UUID in a
 unique column. Journal status is therefore never the sole barrier: a redelivery after a crash
@@ -324,10 +324,8 @@ between Work creation and the `admitted` acknowledgment finds the same Work and 
 the business effect. Conversation admission has the same guarantee through the durable unique link
 from the message to its round.
 
-During cutover from the old journal, DbAdmin closes historical entries that remain at `received`
-before listeners start. It also quarantines still-active work items and rounds whose creation is more
-than one hour later than the canonical timestamp of the entry: because admission is synchronous,
-this gap proves historical readmission. Already-terminal results remain intact for auditing.
+Entries quarantined during migration from the old journal stay out of recovery.
+Terminal results never start new work.
 
 Human admission is part of the durable receipt: an exception after journaling marks the message
 `failed`, and a redelivery resumes admission until the round is actually created. The Nextcloud

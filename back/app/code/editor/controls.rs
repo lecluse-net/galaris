@@ -20,7 +20,10 @@ impl Request {
     pub(super) fn validate(&self) -> Result<(), ApiError> {
         if !matches!(self.mode.as_deref(), None | Some("edit" | "read"))
             || !matches!(self.view.as_deref(), None | Some("changes" | "files"))
-            || self.file.as_deref().is_some_and(|s| !s.is_empty() && !code::presentation::valid_file(s))
+            || self
+                .file
+                .as_deref()
+                .is_some_and(|s| !code::presentation::relative_file(s))
         {
             return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid editor request"));
         }

@@ -318,22 +318,23 @@ transport externe
 La clé durable d’un message est `(connection_id, remote_message_id, direction)`. La connexion
 fait partie de l’identité parce qu’un même outil peut représenter plusieurs comptes. Un
 webhook dupliqué déjà `admitted` est accusé selon le protocole mais ne redéclenche pas le métier.
-Avant toute interaction, tout round ou toute travail, l'admission canonique applique une règle
-permanente aux bridges de messagerie instantanée : un message âgé de plus d'une heure est marqué
-`admitted` avec la disposition auditée `dream_only`, reste visible dans le journal et éligible aux
-mécanismes Dream, mais ne déclenche aucun run Conversation ou travail. Cette règle s'applique aussi
-aux récupérations après crash et aux imports d'historique complet. Mail est explicitement exempté
-car son contrat asynchrone est `inbound_admission="work"`.
-Un travail issue directement d'une admission conserve en plus l'UUID canonique du message dans une
+
+Une entrée en attente reste admissible après une interruption. Le délai écoulé depuis sa
+réception ne la transforme pas en historique. Le premier instantané Matrix antérieur à
+l’écoute et les entrées déjà classées `dream_only` restent disponibles dans le journal
+sans lancer de traitement. Talk démarre au point de reprise de chaque salle. Telegram
+applique `MESSENGER_TELEGRAM_UPDATE_MAX_AGE_SECONDS` à la réception. Le consentement du
+contact, la salle et le compte sont vérifiés avant traitement et envoi.
+
+Un travail issu directement d'une admission conserve en plus l'UUID canonique du message dans une
 colonne unique. Le statut du journal n'est donc jamais l'unique barrière : une redelivery après un
 crash survenu entre la création du travail et l'accusé `admitted` retrouve le même travail et ne peut
 pas dupliquer l'effet métier. L'admission conversationnelle possède la même garantie par le lien
 durable unique du message à son round.
-Lors du cutover depuis l'ancien journal, DbAdmin ferme les entrées historiques restées à
-`received` avant le démarrage des listeners. Il met aussi en quarantaine les travaux et rounds
-encore actifs dont la création est postérieure de plus d'une heure à l'horodatage canonique de
-l'entrée : l'admission étant synchrone, cet écart prouve une réadmission d'historique. Les
-résultats déjà terminaux restent intacts pour audit.
+
+Les données déjà mises en quarantaine à la migration de l’ancien journal restent
+exclues de la reprise. Un résultat terminal ne relance aucun travail.
+
 L’admission humaine fait partie du reçu durable : une exception après journalisation marque le
 message `failed`, et une redelivery reprend l’admission jusqu’à la création effective du round.
 Le listener Nextcloud n’avance son curseur de room qu’après cette admission ; au redémarrage, il

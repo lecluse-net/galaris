@@ -76,16 +76,15 @@ can search authorized memories and record a preference or decision using
 
 ### Continuity in Deep conversations
 
-Deep reads the linked Console checkout's root UTF-8 `CLAUDE.md` through File Sharing,
-up to 32,000 bytes. Galaris checks access to the checkout before reading the file.
-Repository instructions remain subject to the agent's permissions.
+Deep reads the entire UTF-8 `CLAUDE.md` file at the root of the linked Console checkout.
+Galaris checks access to the checkout before and after reading the file. Repository
+instructions remain subject to the agent's permissions.
 
 `@steer` followed by an instruction asks the SDK to interrupt the active turn.
 The next turn handles the instruction in the same session. A branch from a
 completed response starts an independent SDK session at that point when a native
-transcript is available. Older responses without a native transcript use the copied
-conversation history, bounded to the last 50 terminal submissions up to and
-including the fork point.
+transcript is available. Without a native transcript, Deep uses all accessible,
+completed exchanges copied into the branch up to and including the selected response.
 
 ### Qualifying the backend image
 

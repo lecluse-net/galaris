@@ -21,7 +21,7 @@ use crate::{
     core::{http::{ApiError, AppState}, params::{self, crypto::Encryption}},
 };
 
-mod message;
+pub(super) mod message;
 type Tx<'a> = Transaction<'a, Postgres>;
 
 #[derive(Deserialize, Default)]
@@ -34,8 +34,6 @@ struct Envelope {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Entry {
-    #[serde(rename = "id")]
-    _id: String,
     changes: Vec<Change>,
 }
 
@@ -129,8 +127,8 @@ async fn receive(
             continue;
         }
         let value = Value::Object(change.value);
-        if let Some(phone) = value["metadata"]["phone_number_id"].as_str().filter(|s| !s.is_empty()) {
-            changes.entry(phone.to_owned()).or_default().push(value);
+        if let Some(phone) = message::identifier(&value["metadata"]["phone_number_id"]) {
+            changes.entry(phone).or_default().push(value);
         }
     }
     if !changes.is_empty() {
@@ -200,14 +198,14 @@ pub(super) async fn allowed_values(
 async fn process(db: &mut Tx<'_>, account: &Account, value: &Value) -> Result<(), ApiError> {
     let scope = account.scope;
     for status in value["statuses"].as_array().into_iter().flatten() {
-        let Some(id) = status["id"].as_str() else { continue };
+        let Some(id) = message::identifier(&status["id"]) else { continue };
         let next = status["status"].as_str().filter(|s| !s.is_empty()).unwrap_or("unknown");
         let reason = &status["errors"][0];
         let error = match &reason["code"] {
             Value::Number(code) => Some(code.to_string()),
             other => other.as_str().or_else(|| reason["title"].as_str()).map(str::to_owned),
         };
-        push::delivery(db, scope, id, next, error.as_deref()).await?;
+        push::delivery(db, scope, &id, next, error.as_deref()).await?;
     }
     let contacts = message::contacts(value);
     for raw in value["messages"].as_array().into_iter().flatten() {

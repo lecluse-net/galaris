@@ -872,6 +872,52 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
                 .unwrap();
         }
     }
+    // Draft admission is independent of model availability. Preserve all references
+    // and let the user clear the objective without retaining stale grants.
+    let mut extended = body.clone();
+    extended["forced_route"] = Value::Null;
+    extended["forced_effort"] = json!(" HIGH ");
+    extended["effort"] = json!("high");
+    extended["paused"] = json!(true);
+    extended["goal_id"] = Value::Null;
+    extended["messages"] = json!([]);
+    extended["data"] =
+        json!({"note":"retained", "native_initial":{"user":0}, "_agent_run_checkpoint":{}});
+    let refs = (0..1001)
+        .map(|i| format!("docs://fixture/{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let long = format!("<p>{} {refs}</p>", "é".repeat(100_001));
+    extended["objective"] = json!(long);
+    let admitted = response(
+        submit(&extended, Some(&owner_token), true),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(admitted["objective"], long);
+    assert_eq!(admitted["data"]["note"], "retained");
+    assert!(admitted["data"].get("native_initial").is_none());
+    assert_eq!(admitted["forced_effort"], "high");
+    assert_eq!(
+        admitted["data"]["execution_scope"]["grants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1001
+    );
+    let id = admitted["id"].as_str().unwrap();
+    let cleared = response(
+        client
+            .put(format!("{base}/{id}"))
+            .bearer_auth(&owner_token)
+            .header("X-Editorial-Profile-Version", "1")
+            .json(&json!({"expected_revision":admitted["revision"],"objective":null})),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(cleared["objective"].is_null());
+    assert_eq!(cleared["data"]["execution_scope"]["grants"], json!([]));
+    assert_eq!(cleared["data"]["_original_demand"], "<p>Synthetic Work</p>");
     server.abort();
     upstream_work.abort();
 }

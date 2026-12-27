@@ -129,7 +129,7 @@ fn prepare(
     if model.id != round.model_id
         || model.code != round.model_code
         || model.reasoning_effort != round.reasoning_effort
-        || round.request_limit != Some(1)
+        || round.request_limit.is_none_or(|n| n == 0)
         || inputs.proof["agent"] != round.agent_id
     {
         return Err(DENIED);
@@ -157,7 +157,7 @@ fn prepare(
         deadline_seconds: None,
     };
     let admission = json!({"model_id":model.id,"model_code":model.code,"reasoning_effort":model.reasoning_effort,
-        "request_limit":1,(inputs.channel.protocol):inputs.proof});
+        "request_limit":round.request_limit,(inputs.channel.protocol):inputs.proof});
     Ok((request, admission))
 }
 
@@ -178,7 +178,12 @@ pub(in crate::app::conversation) async fn dispatch(
         model_id: model.id,
         model_code: model.code.clone(),
         reasoning_effort: model.reasoning_effort.clone(),
-        request_limit: Some(1),
+        request_limit: Some(
+            crate::app::llm::embedded_limit::limits(tx, false)
+                .await
+                .map_err(storage)?
+                .0,
+        ),
     };
     let (request, admission) = prepare((model, system), &claim, &inputs)?;
     let lease: Option<DateTime<Utc>> = sqlx::query_scalar(
@@ -214,7 +219,7 @@ pub(in crate::app::conversation) async fn dispatch(
         room_id: inputs.room,
         requester_user_id: inputs.requester,
         lease_until,
-        request_limit: Some(1),
+        request_limit: claim.request_limit,
         correlation_ref: inputs.channel.reference(&claim),
         canonical_prompt_digest: None,
         checkout: None,
@@ -274,7 +279,6 @@ pub(in crate::app::conversation) async fn project(
         && result.success
         && !result.result.trim().is_empty()
         && result.tools_used.is_empty()
-        && result.result.chars().count() <= 100000
         && !result.result.contains('\0')
     {
         let accepted = projection::external_reply(round, result, digest);

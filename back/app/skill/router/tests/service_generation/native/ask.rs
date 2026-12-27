@@ -229,9 +229,15 @@ pub(super) async fn exercise(
             .rows_affected(),
         1
     );
+    // Editing the package after commit does not undo the authorized creation.
+    Box::pin(native::verify_approved_receipt(
+        &mut tx, context, binding, &call, ticket, key, &result,
+    ))
+    .await?;
+    let forged = json!("{\"uri\":\"galaris://skill/service-other/SKILL.md\"}");
     assert!(
         Box::pin(native::verify_approved_receipt(
-            &mut tx, context, binding, &call, ticket, key, &result
+            &mut tx, context, binding, &call, ticket, key, &forged,
         ))
         .await
         .is_err()

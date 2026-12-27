@@ -70,7 +70,7 @@ async fn postgres_mcp_timeout_after_dispatch_preserves_unknown_outcome_without_r
                 json!({"name":format!("{service}_write"),"arguments":{"label":label},
                        "_meta":{"galaris.execution/v1":{"operation_id":id}}}),
             )
-            // Let the real upstream request expire before the test client does.
+            // Only the synthetic gateway times out. The caller must not replay the effect.
             .timeout(Duration::from_secs(30))
         };
         if !restart {

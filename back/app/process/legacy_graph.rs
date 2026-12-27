@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 mod profile;
-pub(super) use profile::rest_config;
+pub(super) use profile::{executor, rest_config};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -170,6 +170,15 @@ pub(super) async fn finish(
             if !values.is_object() || !values["results"].is_object() {
                 return Ok(false);
             }
+            if let Some(files) = row.context["output_files"].as_array() {
+                let mut existing = values["files"].as_array().cloned().unwrap_or_default();
+                for file in files {
+                    if !existing.contains(file) {
+                        existing.push(file.clone());
+                    }
+                }
+                values["files"] = Value::Array(existing);
+            }
             values["data"] = row.data.clone();
             values["output"] = json!(row.receipt);
             values["results"][&row.node_key] = json!(row.receipt);
@@ -207,7 +216,7 @@ pub(super) async fn finish(
                 .receipt
                 .as_ref()
                 .and_then(|v| v["output"]["status_code"].as_u64())
-                .filter(|s| (400..=599).contains(s))
+                .filter(|s| (400..=999).contains(s))
             else {
                 return Ok(false);
             };
@@ -282,7 +291,7 @@ async fn enqueue_next(
     };
     let node = Uuid::new_v4();
     context["integration_baseline"] = row.data.clone();
-    context["input_files"] = json!([]);
+    context["input_files"] = context["values"]["files"].clone();
     sqlx::query("UPDATE public.process_node_runs SET status='success',output=$2,finished_at=clock_timestamp() WHERE id=$1")
         .bind(row.id).bind(&row.receipt).execute(&mut *db).await?;
     sqlx::query("INSERT INTO public.process_node_runs(id,run_id,node_key,occurrence,admission_order,status,context,started_at)

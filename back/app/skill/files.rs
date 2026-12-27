@@ -10,7 +10,6 @@ pub(crate) use generated::{
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
-pub(crate) const MAX_FILE_SIZE: u64 = super::storage::MAX_UPLOAD;
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct Package {
@@ -47,12 +46,7 @@ pub(crate) async fn catalogue(
     if package.is_some_and(|code| !valid_code(code)) {
         return Err(unavailable());
     }
-    if !runtime::try_read_catalogue(tx).await? {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "Skill catalogue is changing",
-        ));
-    }
+    runtime::read_catalogue(tx).await?;
     let scope = match caps::lock_skill_account(tx, agent).await? {
         Some(id) => caps::local_management_scope(tx, id)
             .await
@@ -169,12 +163,12 @@ impl Package {
             .collect())
     }
     pub(crate) fn read(&self, path: &str) -> Result<Vec<u8>, ApiError> {
-        self.read_limit(path, 64 * 1024 * 1024)
+        self.read_limit(path, u64::MAX)
     }
     pub(crate) fn read_limit(&self, path: &str, limit: u64) -> Result<Vec<u8>, ApiError> {
         self.library
             .package(&self.code, self.owner)
-            .and_then(|p| p.read_limit(path, limit.min(64 * 1024 * 1024)))
+            .and_then(|p| p.read_limit(path, limit))
             .map_err(|_| unavailable())
     }
 }

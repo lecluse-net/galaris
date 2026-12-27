@@ -52,9 +52,7 @@ fn with_library(library: Library) -> Router<AppState> {
         .merge(personal::routes())
         .merge(policy::routes())
         .merge(ownership::routes())
-        .layer(DefaultBodyLimit::max(
-            storage::MAX_UPLOAD as usize + 64 * 1024,
-        ))
+        .layer(DefaultBodyLimit::disable())
         .layer(Extension(library))
 }
 
@@ -543,13 +541,20 @@ async fn import(
     let mut requested_code = None;
     let mut requested_label = None;
     let mut overwrite = None;
+    fn assign<T: PartialEq>(field: &mut Option<T>, value: T) -> Result<(), ApiError> {
+        if field.as_ref().is_some_and(|previous| *previous != value) {
+            return Err(invalid("Conflicting fields in skill upload"));
+        }
+        *field = Some(value);
+        Ok(())
+    }
     while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|_| invalid("Formulaire invalide"))?
     {
         match field.name() {
-            Some("file") if upload.is_none() => {
+            Some("file") => {
                 let filename = field.file_name().unwrap_or("skill.zip").to_owned();
                 let mut data = Vec::new();
                 while let Some(chunk) = field
@@ -564,36 +569,35 @@ async fn import(
                         .map_err(|_| invalid("Skill upload cannot fit in memory"))?;
                     data.extend_from_slice(&chunk);
                 }
-                upload = Some((filename, data));
+                if upload.is_some() {
+                    memory.release(data.len());
+                }
+                assign(&mut upload, (filename, data))?;
             }
-            Some("code") if requested_code.is_none() => {
-                requested_code = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|_| invalid("Le code doit être du texte"))?,
-                )
+            Some("code") => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|_| invalid("Le code doit être du texte"))?;
+                assign(&mut requested_code, value)?;
             }
-            Some("label") if requested_label.is_none() => {
-                requested_label = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|_| invalid("Le libellé doit être du texte"))?,
-                )
+            Some("label") => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|_| invalid("Le libellé doit être du texte"))?;
+                assign(&mut requested_label, value)?;
             }
-            Some("overwrite") if overwrite.is_none() => {
+            Some("overwrite") => {
                 let value = field
                     .text()
                     .await
                     .map_err(|_| invalid("overwrite doit être un booléen"))?;
-                overwrite = Some(match value.to_ascii_lowercase().as_str() {
-                    "1" | "y" | "yes" | "on" | "t" | "true" => true,
-                    "0" | "n" | "no" | "off" | "f" | "false" => false,
-                    _ => return Err(invalid("overwrite doit être un booléen")),
-                });
+                let flag = crate::core::http::query_flag(Some(&value))?
+                    .ok_or_else(|| invalid("overwrite doit être un booléen"))?;
+                assign(&mut overwrite, flag)?;
             }
-            _ => return Err(invalid("Champ de formulaire inconnu ou répété")),
+            _ => continue,
         }
     }
     let (filename, data) = upload.ok_or_else(|| invalid("Fichier téléversé absent"))?;

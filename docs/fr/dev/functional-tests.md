@@ -4239,8 +4239,9 @@ l’onglet sans perdre le brouillon de l’onglet voisin. Les deux tests remplac
 portail et le flux PipeWire. Le parcours `postgres_chat_text_post_reserves_one_inference`
 vérifie l’absence de contrôle sans autorisation, pour un autre salon et après
 désactivation de la connexion.
-Le test Rust `desktop_frames_require_a_complete_bounded_jpeg` couvre les images invalides
-et les incohérences de session ou de dimensions. `make tests-rust ARGS=postgres_services_desktop_vnc`
+Le test Rust `desktop_frames_require_a_complete_jpeg_matching_the_active_session` accepte une
+image de 1 601 pixels de large et refuse les images invalides ainsi que les incohérences
+de session ou de dimensions. `make tests-rust ARGS=postgres_services_desktop_vnc`
 exerce le point d’entrée MCP de l’agent et le relais PostgreSQL avec un poste simulé.
 Le poste ouvre le WebSocket sur le port HTTP du serveur. Le test vérifie le refus
 d’un jeton de poste incorrect et la mise hors ligne à la déconnexion.

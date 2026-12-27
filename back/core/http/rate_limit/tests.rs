@@ -8,7 +8,7 @@ use super::*;
 
 #[test]
 fn endpoint_capacity_expires_without_evicting_active_counters() {
-    let limiter = RateLimit::new(1, 2);
+    let limiter = RateLimit::new(1);
     let first = "192.0.2.1".parse().unwrap();
     let second = "192.0.2.2".parse().unwrap();
     let third = "192.0.2.3".parse().unwrap();
@@ -16,7 +16,11 @@ fn endpoint_capacity_expires_without_evicting_active_counters() {
 
     assert_eq!(limiter.admit("/one", first, now).unwrap(), None);
     assert_eq!(limiter.admit("/one", second, now).unwrap(), None);
-    assert_eq!(limiter.admit("/one", third, now).unwrap(), Some((1, 60)));
+    for i in 0u32..=16_384 {
+        let ip = IpAddr::V4(std::net::Ipv4Addr::from(i));
+        assert_eq!(limiter.admit("/one", ip, now).unwrap(), None);
+    }
+    assert_eq!(limiter.admit("/one", third, now).unwrap(), None);
     assert_eq!(
         limiter.admit("/one", first, now + Duration::from_secs(5)).unwrap(),
         Some((1, 55)),
@@ -24,9 +28,11 @@ fn endpoint_capacity_expires_without_evicting_active_counters() {
     assert_eq!(limiter.admit("/two", third, now).unwrap(), None);
     assert_eq!(limiter.admit("/one", third, now + WINDOW).unwrap(), None);
 
+    assert_eq!(limiter.0.lock().unwrap().endpoints["/one"].clients.len(), 1);
     limiter.set_policy(3).unwrap();
     assert_eq!(limiter.admit("/one", third, now + WINDOW).unwrap(), None);
     assert_eq!(limiter.admit("/one", third, now + WINDOW).unwrap(), None);
+    assert_eq!(limiter.0.lock().unwrap().endpoints["/one"].clients.len(), 1);
     limiter.set_policy(3).unwrap();
     assert_eq!(limiter.admit("/one", third, now + WINDOW).unwrap(), None);
     assert_eq!(limiter.admit("/one", third, now + WINDOW).unwrap(), Some((3, 60)));
@@ -62,7 +68,7 @@ async fn middleware_counts_unauthorized_requests_by_route_and_client() {
         .route("/two", get(|| async { StatusCode::UNAUTHORIZED }))
         .route("/api/health/live", get(|| async { StatusCode::OK }))
         .route_layer(middleware::from_fn_with_state(
-            RateLimit::new(1, 10),
+            RateLimit::new(1),
             RateLimit::enforce,
         ));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

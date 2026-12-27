@@ -32,7 +32,7 @@
          THEN substring(item.search_text FROM greatest(1,pos.body-100) FOR 400) ELSE '' END
     FROM readable d JOIN public.documents item ON item.id=d.id
     CROSS JOIN LATERAL (SELECT CASE WHEN $8 THEN strpos(lower(item.search_text),lower($6)) ELSE 0 END AS body) pos
-    WHERE NOT d.folder AND d.document_format='text' AND item.provider_code='native' AND item.storage_kind='text' AND d.id IN (SELECT id FROM members)
+    WHERE NOT d.folder AND (d.document_format IN ('text','mindmap') OR position('.' in d.document_format)>0) AND item.provider_code='native' AND item.storage_kind IN ('text','file') AND d.id IN (SELECT id FROM members)
       AND ($6 IS NULL OR strpos(lower(d.name),lower($6))>0 OR pos.body>0)
 ), page AS (
     SELECT * FROM entries ORDER BY folder DESC, lower(name),id OFFSET $4 LIMIT $5

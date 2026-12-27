@@ -12,14 +12,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 async fn postgres_process_work_admission_keeps_one_assigned_activity()
 -> Result<(), Box<dyn std::error::Error>> {
     let pool = disposable_database().await;
-    for (ask, with_rest, deliver) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
-        (false, true, true),
+    for (ask, with_rest, deliver, assigned) in [
+        (false, false, false, false),
+        (false, false, false, true),
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
+        (false, true, true, false),
     ] {
-        let exercise = Box::pin(activity(pool.clone(), ask, with_rest, deliver));
+        let exercise = Box::pin(activity(pool.clone(), ask, with_rest, deliver, assigned));
         with_catalog_slot(&pool, "anthropic-api", exercise).await?;
     }
     Ok(())
@@ -30,6 +31,7 @@ async fn activity(
     ask: bool,
     with_rest: bool,
     deliver: bool,
+    assigned: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     crate::core::tls::install_default();
     let marker = Uuid::new_v4().simple().to_string();
@@ -69,17 +71,19 @@ async fn activity(
                             tools.iter().map(|t| &t["name"]).collect::<Vec<_>>()
                         );
                     assert_eq!(tools.len(), 1 + usize::from(ask));
-                    if ask && turn == 0 {
+                    if ask && turn < 2 {
                         return fixture::propose(
                             fixture::EXECUTOR,
                             turn,
                             &question,
-                            json!({"question":"How much?","variables":["amount"]}),
+                            json!({"question":if turn==0 {"How much?"} else {"Please confirm the adjusted amount."},
+                                "question_key":format!("{}-{turn}","stage".repeat(30)),"variables":["amount"]}),
                         );
                     }
-                    if turn == usize::from(ask) {
+                    if turn == 2*usize::from(ask) {
                         if ask {
                             assert!(body["messages"].to_string().contains("How much?"));
+                            assert!(body["messages"].to_string().contains("Please confirm the adjusted amount."));
                         }
                         return fixture::propose(
                             fixture::EXECUTOR,
@@ -131,6 +135,37 @@ async fn activity(
         sqlx::query("INSERT INTO public.connections(agent_id,service_id,active) SELECT $1,id,true FROM public.services WHERE code='chat'").bind(agent).execute(&pool).await?;
         sqlx::query("INSERT INTO public.role_privileges(role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='CHAT_SEND'").bind(owner.role).execute(&pool).await?;
     }
+    let (executor, other_manager) = if assigned {
+        let other = user(&pool, format!("other-{marker}"), Some("PROCESS_LAUNCH")).await;
+        sqlx::query(
+            "INSERT INTO public.role_privileges(role_id,privilege_id)
+            SELECT $1,id FROM public.privileges WHERE code='WORK_EDIT'",
+        )
+        .bind(other.role)
+        .execute(&pool)
+        .await?;
+        let (worker, _, _) =
+            seed_definition(&pool, owner.id, &Uuid::new_v4().simple().to_string()).await;
+        crate::app::skill::disable_shared_for_test(&pool, worker).await?;
+        sqlx::query(
+            "UPDATE public.agents a SET agent_driver=b.agent_driver,profile_id=b.profile_id
+            FROM public.agents b WHERE a.id=$1 AND b.id=$2",
+        )
+        .bind(worker)
+        .bind(agent)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO public.connections(agent_id,service_id,active)
+            SELECT $1,id,true FROM public.services WHERE code='process'",
+        )
+        .bind(worker)
+        .execute(&pool)
+        .await?;
+        (worker, Some(other.id))
+    } else {
+        (agent, None)
+    };
     let xml = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:g="https://galaris.ai/bpmn/v1">
  <process id="Process" isExecutable="true">
  <extensionElements><g:workflow>{"schema_version":"galaris.bpmn/v2","token_semantics":"galaris",
@@ -174,6 +209,18 @@ async fn activity(
     } else {
         xml.to_owned()
     };
+    let xml = if assigned {
+        xml.replace(
+            r#""variables":["#,
+            r#""actors":[{"id":"reviewer","name":"Reviewer","kind":"agent"}],"variables":["#,
+        )
+        .replace(
+            r#"{"prompt":"Add two"#,
+            r#"{"actor":"reviewer","prompt":"Add two"#,
+        )
+    } else {
+        xml
+    };
     sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
         .bind(definition)
         .bind(xml)
@@ -182,14 +229,42 @@ async fn activity(
     let mut tx = pool.begin().await?;
     let op = ProcessChange::Start;
     let operation = Uuid::new_v4();
-    let args =
+    let mut args =
         json!({"workflow_id":format!("realtime-process-{marker}"),"idempotency_key":operation});
+    if assigned {
+        args["actor_assignments"] = json!({"reviewer":executor});
+    }
     assert!(
         change::snapshot(&mut tx, agent, "usage", op, &args, operation, Some(&key))
             .await
             .is_err()
     );
     sqlx::query("INSERT INTO public.role_privileges(role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='WORK_EDIT'").bind(owner.role).execute(&mut *tx).await?;
+    if let Some(other) = other_manager {
+        let mut unknown = args.clone();
+        unknown["actor_assignments"] = json!({"reviewer":i32::MAX});
+        assert!(
+            change::snapshot(&mut tx, agent, "usage", op, &unknown, operation, Some(&key))
+                .await
+                .is_err()
+        );
+        // Both managers have the necessary privileges. A valid executor
+        // still cannot be borrowed from another account.
+        sqlx::query("UPDATE public.agents SET user_id=$2 WHERE id=$1")
+            .bind(executor)
+            .bind(other)
+            .execute(&mut *tx)
+            .await?;
+        assert!(matches!(
+            change::snapshot(&mut tx, agent, "usage", op, &args, operation, Some(&key)).await,
+            Err(crate::app::harness::contracts::InferenceError::Forbidden)
+        ));
+        sqlx::query("UPDATE public.agents SET user_id=$2 WHERE id=$1")
+            .bind(executor)
+            .bind(owner.id)
+            .execute(&mut *tx)
+            .await?;
+    }
     let before = change::snapshot(&mut tx, agent, "usage", op, &args, operation, Some(&key))
         .await
         .expect("admit Process after granting Work access");
@@ -233,6 +308,12 @@ async fn activity(
     }
     let rows:Vec<Uuid>=sqlx::query_scalar("SELECT a.work_id FROM public.process_node_attempts a JOIN public.process_node_runs n ON n.id=a.node_run_id WHERE n.run_id=$1 AND a.status='accepted'").bind(run).fetch_all(&pool).await?;
     assert_eq!(rows.len(), 1);
+    let account: (i32, i32) =
+        sqlx::query_as("SELECT agent_id,requester_agent_id FROM public.work WHERE id=$1")
+            .bind(rows[0])
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(account, (executor, agent));
     let stop = CancellationToken::new();
     let gateway = fixture::gateway(&pool, &key, &stop).await?;
     let work = tokio::spawn(native_text::serve(
@@ -242,10 +323,13 @@ async fn activity(
     ));
     let model = tokio::spawn(worker::serve(pool.clone(), Some(key.clone()), stop.clone()));
     let mut final_state = None;
-    let mut replied = false;
+    let mut replied = 0;
     for _ in 0..150 {
-        if ask && !replied {
-            replied = Box::pin(answer(&pool, rows[0], agent, owner.id, owner.role)).await?;
+        if ask
+            && replied < 2
+            && Box::pin(answer(&pool, rows[0], agent, owner.id, owner.role)).await?
+        {
+            replied += 1;
         }
         Box::pin(scheduled_worker::step_with_key(&pool, Some(&key))).await?;
         if deliver {
@@ -268,7 +352,7 @@ async fn activity(
     server.abort();
     gateway.abort();
     let _ = gateway.await;
-    assert_eq!(ask, replied, "final state {final_state:?}");
+    assert_eq!(2 * usize::from(ask), replied, "final state {final_state:?}");
     assert_eq!(
         final_state.as_ref().unwrap()["output"]["amount"]["value"],
         if deliver { 16 } else { 14 },
@@ -278,9 +362,17 @@ async fn activity(
         effects.load(Ordering::SeqCst),
         usize::from(with_rest) + usize::from(deliver)
     );
-    assert_eq!(count.load(Ordering::SeqCst), 2 + usize::from(ask));
+    assert_eq!(count.load(Ordering::SeqCst), 2 + 2 * usize::from(ask));
     if ask {
-        native_text::input::assert_answered_run(&pool, rows[0], 3).await?;
+        native_text::input::assert_answered_run(&pool, rows[0], 4, 3).await?;
+        let answered: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM messenger_interactions WHERE
+            metadata->>'run_id'=$1 AND status='RESOLVED'",
+        )
+        .bind(run.to_string())
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(answered, 2);
     }
     Ok(())
 }
@@ -371,6 +463,13 @@ pub(super) async fn submit(
         .await?;
         assert_eq!(result["applied"], expected);
     }
+    sqlx::query(
+        "UPDATE public.conversation_rounds SET status='SUCCESS',finished_at=clock_timestamp(),
+        lease_token=NULL,lease_expires_at=NULL WHERE id=$1",
+    )
+    .bind(round)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     if !candidate.is_null() {
         // Chat can verify the response after commit while the worker claims

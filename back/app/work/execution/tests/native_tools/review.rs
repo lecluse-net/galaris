@@ -87,6 +87,16 @@ async fn postgres_work_weekly_review_uses_the_bound_occurrence()
         sample["sources"],
         json!([{"work_uri":format!("galaris://work/{source}"),"status":"SUCCESS"}])
     );
+    sqlx::query("INSERT INTO public.work(id,label,ai,cost,agent_id,status,created_at,updated_at)
+        SELECT gen_random_uuid(),'Recent',true,0,$1,'SUCCESS',now()-interval '1 hour',now()-interval '1 hour'
+        FROM generate_series(1,14)").bind(agent).execute(&mut *tx).await?;
+    let (all, list) = tools("goal_retrospective_evidence", json!({}));
+    let Outcome::Completed(window) = invoke(&mut tx, &ctx, &all, &list).await? else {
+        panic!()
+    };
+    assert_eq!(window["sample_truncated"], false);
+    assert_eq!(window["sources"].as_array().unwrap().len(), 15);
+    assert_eq!(window["sources"][14], sample["sources"][0]);
     let root = std::env::temp_dir().join(format!("goal-review-{cycle}"));
     let folder = root.join(format!(".personal/{agent}/learned-review"));
     std::fs::create_dir_all(&folder)?;
@@ -100,11 +110,75 @@ async fn postgres_work_weekly_review_uses_the_bound_occurrence()
             "goal_retrospective_learn",
             json!({
                 "source_work_uri":format!("galaris://work/{source}"),
-                "operation":{"action":"REINFORCE","target_skill_id":package,"expected_revision":1,"evidence_refs":[reference],"rationale":"Verified by judgement.","confidence":0.95}
+                "operation":{"action":"REINFORCE","target_skill_id":package,"expected_revision":99,"code":"unused","label":"Keep unchanged","evidence_refs":[reference,reference],"rationale":format!("{} password=synthetic","x".repeat(1_201)),"confidence":0.95}
             }),
         )
     };
     let outcome = crate::app::skill::runtime::with_fixture(root.clone(), async {
+        use crate::app::mcp::native::service_skill::{direct, prepare};
+        let source_uri = format!("galaris://work/{source}");
+        let judgement_ref = format!("goal-cycle:{judgement}");
+        let code = format!("{}notes", sample["skill_code_prefix"].as_str().unwrap());
+        let approved = format!("---\nname: {code}\ndescription: Check records\n---\n{}", "x".repeat(65_537));
+        let path = root.join(format!(".personal/{agent}/{code}"));
+        let create = || tools("goal_retrospective_learn", json!({
+            "source_work_uri":source_uri,
+            "operation":{"action":"CREATE","code":code,"label":"Checklist","markdown":approved,
+                "evidence_refs":[judgement_ref,source_uri,judgement_ref],"rationale":"Validated.","confidence":0.95}
+        }));
+        let (binding, call) = create();
+        assert!(direct(&binding, &call));
+        let skills: i32 = sqlx::query_scalar("INSERT INTO public.connections(agent_id,service_id,active)
+            SELECT $1,id,true FROM public.services WHERE code='skills' RETURNING id")
+            .bind(agent).fetch_one(&mut *tx).await?;
+        let mut stage = tx.begin().await?;
+        let (result, guard) = prepare(&mut stage, &ctx, &binding, &call).await?;
+        let Outcome::Completed(value) = result else { panic!("expected creation") };
+        assert_eq!(value["changed"], 1);
+        assert!(guard.is_some());
+        assert_eq!(std::fs::read_to_string(path.join("SKILL.md"))?, approved);
+        verify_receipt(&mut stage, &ctx, &binding, &call, &value).await?;
+        let counts: (i32,i64) = sqlx::query_as(
+            "SELECT s.learning_evidence_count,jsonb_array_length(e.evidence_refs)::bigint FROM public.skills s
+             JOIN public.agent_skills a ON a.skill_id=s.id AND a.agent_id=s.owner_agent_id AND a.active
+             JOIN public.skill_learning_evidences e ON e.skill_id=s.id
+             WHERE s.code=$1 AND s.owner_agent_id=$2 AND e.operation='CREATE'"
+        ).bind(&code).bind(agent).fetch_one(&mut *stage).await?;
+        assert_eq!(counts, (1, 2));
+        let (retry_binding, retry) = create();
+        let (outcome, another) = prepare(&mut stage, &ctx, &retry_binding, &retry).await?;
+        assert!(matches!(outcome, Outcome::Completed(v) if v["changed"] == 0));
+        assert!(another.is_none());
+        sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
+            .bind(skills).execute(&mut *stage).await?;
+        assert!(verify_receipt(&mut stage, &ctx, &binding, &call, &value).await.is_err());
+        drop(guard);
+        stage.rollback().await?;
+        assert!(!path.exists());
+
+        let original = std::fs::read_to_string(folder.join("SKILL.md"))?;
+        let revised = format!("{original}\nUpdated.\n");
+        std::fs::write(folder.join("notes.txt"), "Keep this")?;
+        let revise = |revision: i32| tools("goal_retrospective_learn", json!({
+            "source_work_uri":source_uri,
+            "operation":{"action":"REVISE","target_skill_id":package,"expected_revision":revision,
+                "markdown":revised,"evidence_refs":[source_uri,judgement_ref],"confidence":1.0}
+        }));
+        let mut stage = tx.begin().await?;
+        for (revision, expected) in [(2, 0), (1, 1)] {
+            let (binding, call) = revise(revision);
+            let (result, guard) = prepare(&mut stage, &ctx, &binding, &call).await?;
+            let Outcome::Completed(value) = result else { panic!("expected revision") };
+            assert_eq!(value["changed"], expected);
+            assert_eq!(guard.is_some(), expected == 1);
+            let text = std::fs::read_to_string(folder.join("SKILL.md"))?;
+            assert_eq!(&text, if expected == 1 { &revised } else { &original });
+            assert_eq!(std::fs::read_to_string(folder.join("notes.txt"))?, "Keep this");
+            verify_receipt(&mut stage, &ctx, &binding, &call, &value).await?;
+            drop(guard);
+        }
+        stage.rollback().await?;
+        assert_eq!(std::fs::read_to_string(folder.join("SKILL.md"))?, original);
         let (binding, fake) = lesson(format!("goal-cycle:{cycle}"));
         assert!(matches!(
             invoke(&mut tx, &ctx, &binding, &fake).await?,
@@ -117,6 +191,7 @@ async fn postgres_work_weekly_review_uses_the_bound_occurrence()
                 panic!()
             };
             assert_eq!(value["changed"], expected);
+            std::fs::write(folder.join("SKILL.md"), format!("{original}Edited by owner"))?;
             verify_receipt(&mut tx, &ctx, &binding, &accepted, &value).await?;
         }
         Ok::<(), Box<dyn std::error::Error>>(())
@@ -126,9 +201,16 @@ async fn postgres_work_weekly_review_uses_the_bound_occurrence()
     outcome?;
     let totals:(i32,i64)=sqlx::query_as("SELECT learning_evidence_count,(SELECT count(*) FROM public.skill_learning_evidences WHERE skill_id=$1) FROM public.skills WHERE id=$1").bind(package).fetch_one(&mut *tx).await?;
     assert_eq!(totals, (1, 1));
+    let reason: String = sqlx::query_scalar(
+        "SELECT rationale FROM public.skill_learning_evidences WHERE skill_id=$1",
+    )
+    .bind(package)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(reason, format!("{} password=[redacted]", "x".repeat(1_201)));
     let (write, record) = tools(
         "goal_retrospective_record",
-        json!({"expected_revision":sample["goal_revision"],"tracking_content":"<p>First review.</p>"}),
+        json!({"expected_revision":sample["goal_revision"],"tracking_content":format!("<p>{}</p>", "x".repeat(8001))}),
     );
     let Outcome::Completed(stored) = invoke(&mut tx, &ctx, &write, &record).await? else {
         panic!()

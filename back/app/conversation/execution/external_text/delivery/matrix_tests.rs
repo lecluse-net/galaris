@@ -98,7 +98,12 @@ async fn fixture(
             remote_id: "$source",
             room_id: room,
             room_label: room,
-            room_kind: RoomKind::Direct,
+            // The original direct fixture with a third member must stay private.
+            room_kind: if room == "!authorized-group:test" {
+                RoomKind::Group
+            } else {
+                RoomKind::Direct
+            },
             sender_id: "@human:test",
             sender_label: "Synthetic",
             sender_profile: &Value::Null,
@@ -174,6 +179,8 @@ async fn postgres_matrix_delivery_rechecks_account_and_room_and_journals_effects
     let (_, success) = fixture(&mut db, &pool, &key, &base, "!direct:test").await?;
     let (_, encrypted) = fixture(&mut db, &pool, &key, &base, "!encrypted:test").await?;
     let (_, group) = fixture(&mut db, &pool, &key, &base, "!group:test").await?;
+    let (_, authorized_group) =
+        fixture(&mut db, &pool, &key, &base, "!authorized-group:test").await?;
     let (_, unknown) = fixture(&mut db, &pool, &key, &base, "!unknown:test").await?;
     let (scope, revoked) = fixture(&mut db, &pool, &key, &base, "!rotated:test").await?;
     sqlx::query(
@@ -188,7 +195,7 @@ async fn postgres_matrix_delivery_rechecks_account_and_room_and_journals_effects
         let (a, b) = tokio::join!(one(&state, Some(success)), one(&state, Some(success)));
         let claimed = a? ^ b?;
         let mut stable = !one(&state, Some(success)).await?;
-        for round in [encrypted, group, unknown, revoked] {
+        for round in [encrypted, group, authorized_group, unknown, revoked] {
             stable &= one(&state, Some(round)).await? && !one(&state, Some(round)).await?;
         }
         Ok::<_, sqlx::Error>((claimed, stable))
@@ -202,7 +209,7 @@ async fn postgres_matrix_delivery_rechecks_account_and_room_and_journals_effects
     assert_eq!(result?, (true, true));
     {
         let calls = puts.lock().unwrap();
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 3);
         let id = Uuid::new_v5(&success, b"galaris:conversation:matrix:reply/v1");
         assert!(calls[0].0.ends_with(&format!("/send/m.room.message/{id}")));
         assert_eq!(
@@ -210,12 +217,14 @@ async fn postgres_matrix_delivery_rechecks_account_and_room_and_journals_effects
             json!({"msgtype":"m.text","body":"Synthetic Matrix response",
             "m.relates_to":{"m.in_reply_to":{"event_id":"$source"}}})
         );
-        assert!(calls[1].0.contains("unknown"));
+        assert!(calls[1].0.contains("authorized-group"));
+        assert!(calls[2].0.contains("unknown"));
     }
     for (id, delivery) in [
         (success, "DELIVERED"),
         (encrypted, "UNKNOWN"),
         (group, "UNKNOWN"),
+        (authorized_group, "DELIVERED"),
         (revoked, "SKIPPED"),
         (unknown, "UNKNOWN"),
     ] {

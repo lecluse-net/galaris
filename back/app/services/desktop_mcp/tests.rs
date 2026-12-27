@@ -213,7 +213,7 @@ async fn postgres_services_desktop_mcp_retries_and_independent_credentials() {
     let path = format!("{base}/{relay}");
     let mcp = format!("{path}/mcp");
     let poll = format!("{path}/poll");
-    let init = json!({"jsonrpc":"2.0","id":42,"method":"initialize","params":{"test":"synthetic"}});
+    let init = json!({"jsonrpc":"2.0","id":42,"method":"initialize","params":{"test":"synthetic".repeat(120_000)}});
     let initialize = |credential: &str| client.post(&mcp).header(SERVICE, credential).json(&init);
     assert_eq!(initialize(&device).send().await.unwrap().status(), 403);
     assert_eq!(
@@ -234,7 +234,7 @@ async fn postgres_services_desktop_mcp_retries_and_independent_credentials() {
             .await
             .unwrap()
             .status(),
-        413
+        400
     );
     assert_eq!(
         initialize(&access)
@@ -282,6 +282,18 @@ async fn postgres_services_desktop_mcp_retries_and_independent_credentials() {
         .await
         .unwrap();
     assert_eq!(job["message"], init);
+    // Bring the current lease close to expiry and observe the caller
+    // renewing the existing claim instead of losing or replaying it.
+    let request_id = Uuid::parse_str(job["request"].as_str().unwrap()).unwrap();
+    sqlx::query("UPDATE desktop_mcp_requests SET expires_at=clock_timestamp()+interval '11 seconds' WHERE id=$1")
+        .bind(request_id).execute(&pool).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(9), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT claimed AND expires_at>clock_timestamp()+interval '12 seconds' FROM desktop_mcp_requests WHERE id=$1",
+        ).bind(request_id).fetch_one(&pool).await.unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
     let encrypted: String = sqlx::query_scalar(
         "SELECT message_ciphertext FROM desktop_mcp_requests WHERE relay_id=$1 AND claimed",
     )
@@ -302,7 +314,7 @@ async fn postgres_services_desktop_mcp_retries_and_independent_credentials() {
         403
     );
     assert_eq!(
-        finish(&device, &job, json!({"tools":{}}))
+        finish(&device, &job, json!({"tools":{"description":"é".repeat(524_289)}}))
             .await
             .unwrap()
             .status(),
@@ -320,7 +332,7 @@ async fn postgres_services_desktop_mcp_retries_and_independent_credentials() {
     assert_eq!(answer.headers()[SESSION], session);
     assert_eq!(
         answer.json::<Value>().await.unwrap(),
-        json!({"jsonrpc":"2.0","id":42,"result":{"tools":{}}})
+        json!({"jsonrpc":"2.0","id":42,"result":{"tools":{"description":"é".repeat(524_289)}}})
     );
     let event = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
     assert_eq!(
@@ -357,14 +369,26 @@ async fn postgres_services_desktop_mcp_retries_and_independent_credentials() {
     assert_eq!(close.await.unwrap().unwrap().status(), 204);
     sqlx::query(
         "INSERT INTO desktop_mcp_requests(id,relay_id,session_key,claimed,expires_at)
-        SELECT gen_random_uuid(),$1,gen_random_uuid(),false,clock_timestamp()+interval '20 seconds'
+        SELECT gen_random_uuid(),$1,gen_random_uuid(),true,clock_timestamp()+interval '20 seconds'
         FROM generate_series(1,16)",
     )
     .bind(relay)
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(initialize(&access).send().await.unwrap().status(), 503);
+    let extra = tokio::spawn(initialize(&access).send());
+    let job = receive(&device)
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(job["message"], init);
+    assert_eq!(
+        finish(&device, &job, json!({})).await.unwrap().status(),
+        204
+    );
+    assert_eq!(extra.await.unwrap().unwrap().status(), 200);
     assert_eq!(
         client
             .post(format!("{poll}?offline=true"))

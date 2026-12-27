@@ -3,7 +3,7 @@ mod directory;
 pub(crate) mod voice;
 mod incoming;
 mod response;
-pub(crate) use response::{admitted_binding, reply_to_admitted};
+pub(crate) use response::{admitted_binding, admitted_room_binding, reply_to_admitted};
 #[cfg(test)]
 pub(crate) use incoming::account_binding;
 use incoming::active_identity;

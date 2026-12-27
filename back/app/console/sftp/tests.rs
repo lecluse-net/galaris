@@ -2,6 +2,7 @@ use super::*;
 
 fn credentials(port: u16, known_host_key: String) -> ConsoleCredentials {
     ConsoleCredentials {
+        connect_timeout: None,
         host: "127.0.0.1".into(),
         port,
         username: "fixture".into(),
@@ -23,7 +24,15 @@ fn configured_pin_does_not_inherit_other_endpoints_or_ignore_revocations() {
         host_pins(&credentials(2222, format!("[127.0.0.1]:2222 {pin}"))),
         Ok(vec![key.to_vec()])
     );
+    let hosts = format!(
+        "#{}\n@revoked other.local {pin}\n!other,[127.0.0.?]:2222 {pin}",
+        "x".repeat(32_001)
+    );
+    assert_eq!(host_pins(&credentials(2222, hosts)), Ok(vec![key.to_vec()]));
+    assert!(valid_host(&"host.".repeat(80)));
     for rejected in [
+        format!("![127.0.0.?]:2222,* {pin}"),
+        format!("* {pin}\n@revoked [127.0.0.?]:2222 {pin}"),
         format!("127.0.0.1 {pin}"),
         format!("[127.0.0.1]:2223 {pin}"),
         format!("other.local {pin}"),
@@ -36,6 +45,26 @@ fn configured_pin_does_not_inherit_other_endpoints_or_ignore_revocations() {
             Err(ReadError::InvalidConfiguration)
         );
     }
+}
+
+#[tokio::test]
+async fn cancelling_a_stalled_host_preview_closes_its_handshake_socket() {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let task = tokio::spawn(scan_host("127.0.0.1".into(), port));
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut first = [0; 4];
+        socket.read_exact(&mut first).await.unwrap();
+        assert_eq!(&first, b"SSH-");
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let mut rest = Vec::new();
+        socket.read_to_end(&mut rest).await.unwrap();
+    })
+    .await
+    .expect("A cancelled libssh2 worker must release the socket");
 }
 
 #[tokio::test]

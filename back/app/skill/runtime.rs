@@ -62,7 +62,7 @@ impl EagerCatalogue {
                 return None;
             }
             let package = library.package(&row.code, None).ok()?;
-            let policy = String::from_utf8(package.read_limit("runtime.yaml", 4096).ok()?).ok()?;
+            let policy = String::from_utf8(package.read("runtime.yaml").ok()?).ok()?;
             (metadata::loading(&policy) == metadata::Loading::Eager)
                 .then(|| package.read_text("SKILL.md").ok().map(|file| file.content))
                 .flatten()
@@ -237,10 +237,10 @@ pub(super) fn runtime_library() -> Library {
     Library::default()
 }
 
-pub(crate) async fn try_read_catalogue(
+pub(crate) async fn read_catalogue(
     tx: &mut Transaction<'_, Postgres>,
-) -> Result<bool, sqlx::Error> {
-    super::service::try_read_catalogue(tx).await
+) -> Result<(), sqlx::Error> {
+    super::service::read_catalogue(tx).await
 }
 
 /// A checked caller supplies the live Galaris documentation grant. Passing
@@ -304,7 +304,7 @@ pub(super) async fn catalogue_in(
                 let eager = library
                     .package(code, source.private_owner)
                     .ok()
-                    .and_then(|package| package.read_limit("runtime.yaml", 4096).ok())
+                    .and_then(|package| package.read("runtime.yaml").ok())
                     .and_then(|bytes| String::from_utf8(bytes).ok())
                     .is_some_and(|policy| metadata::loading(&policy) == metadata::Loading::Eager);
                 Some(Skill {

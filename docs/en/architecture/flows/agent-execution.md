@@ -25,25 +25,20 @@ authorization and freshness checks still apply.
 ## Preparation and recovery under load
 
 The server tracks active Works independently of open sessions. The native
-scheduler reads up to 100 candidates and retains attempt, lease and inference
+scheduler monitors current attempts and retains attempt, lease and inference
 identifiers, a revision, a deadline and change subscriptions. A committed pause
 or stop request wakes the affected attempt. An inference result also wakes
 its consumer. Other current attempts can skip reading their journals.
 Transitions verify leases and access in the database. After a restart, the
 durable queue supplies the information needed to rebuild these references.
 
-By default each worker runs up to four conversation rounds at once. It can
-deliver a mission result even while all four rounds are busy. The combined
-limit is five active rounds and deliveries. The worker takes turns serving
-round, work and process notifications.
-The worker wakes after a commit makes a delivery eligible. It checks the
-database on startup and every thirty seconds to recover missed signals.
+Round, Work and Process notifications become available after the transaction
+commits. At startup the worker reads the durable queue to recover operations
+whose signals were lost.
 
-Text rounds encrypt an initial snapshot followed by up to 31 incremental records.
-Each record authenticates its predecessor. A fresh process reconstructs the history
-and can also read older single snapshots. For work items, PostgreSQL reuses journal
-prefixes when the revision matches and archives the complete checkpoint with the
-attempt. A concurrent change triggers a full write under the current lease.
+For Work, the server encrypts the tool journal and records a checkpoint tied
+to the attempt. The write checks the active lease. Recovery verifies Work
+identity and checkpoint integrity before reusing recorded results.
 
 For a work item, both embedded harnesses write a checkpoint before the first inference
 and persist a successful final result before handing it to the scheduler. If the
@@ -98,10 +93,11 @@ the detector, never generated model output. Unknown messaging platforms or unsup
 prevent writes. Human and AI speaker names remain available without assigning forwarded details
 to their sender automatically.
 
-Context is bounded to fifty messages and roughly 32,000 history characters; centered coordinate
-excerpts preserve long inputs. Unresolved identities remain in the journal without creating a
-contact. Transient failures receive five attempts, expired leases resume, and interruption does
-not consume failure budget. Owner evidence and the final decision are checkpointed separately
+Detection uses the current message. For context the worker keeps the visible text of every
+human and AI message in the supplied history. Unresolved identities remain in the journal
+without creating a contact. The worker recovers expired leases and reschedules transient
+failures. An interruption or unavailable budget does not count as an attempt.
+The worker records owner evidence and the final decision separately
 before application. Directory locking and fresh contact reads serialize concurrent work. Human
 edits that invalidate a decision cause reconsideration. Forgetting a contact cancels its queued
 old observations so they cannot recreate it.
@@ -167,7 +163,7 @@ Chat builds its header and steps from completed and rejected operations.
 A model proposal alone is insufficient evidence of execution. A supervised
 round, Work or call can include arguments and results from its sealed receipt.
 The server checks read scope, attempt, agent, operation and current account
-access. It limits the size of the values and redacts secrets. Missing receipts
+access. It redacts secrets. Missing receipts
 never trigger a replay. Dispatch decisions belong to their Work attempt even
 when the correlation field identifies a profile selection.
 
@@ -417,8 +413,9 @@ Each physical Chat/Responses call also has an absolute deadline, fixed at admiss
 `LLM_CALL_TIMEOUT_MINUTES` (30 minutes by default, configurable in Work preferences).
 Partial text, reasoning and tool arguments do not reset this deadline. Without a terminal
 result at expiry, the transport closes and the trace becomes an error; the durable inference
-fails while retaining its journal and costs. Native decision calls also respect this limit
-and their shorter deadlines. A terminal result already received remains terminal even if
+fails while retaining its journal and costs. Native decision calls also use this setting.
+If the inference has an earlier explicit deadline, the remaining time takes precedence.
+A terminal result already received remains terminal even if
 the transport trailer stalls. Each new call gets its own budget; total Work duration is unbounded.
 
 The Responses proxy completes only the missing function-argument suffix from
@@ -521,13 +518,13 @@ keep updating during execution. Legacy drivers without markers wait for the next
 or terminal result, and call-based views wait for `completed_at`. Internal fragments remain
 available to guards and checkpoints. See [0087](../../../../_bmad-output/decisions/0087-task-activity-snapshots.md).
 
-The visual `WorkAttempt.data.live_activity` checkpoint is limited to 40 messages of 4,000 characters,
-without prompts. Service arguments and structured results each retain a preview of at most
-4,000 bytes, with secret keys redacted and explicit truncation markers. The authorized Work
-stream preserves the same details, including after reconnection. An independent JSONB write preserves effect receipts
-and checkpoints. Custom Harnesses can select correlated LLM calls with `streams_ai_messages=false`;
-built-in Harnesses retain their native messages. The frontend indicates the 500 loaded call limit
-and never combines the two sources.
+For historical attempts, reading `WorkAttempt.data.live_activity` returns messages and
+public tool fields without cutting off text or lists. The server redacts secrets and
+excludes prompts and private metadata. After an objective amendment the history uses
+the latest cumulative checkpoint for each run to avoid duplicates on reconnection.
+Native tool journals remain sealed. Activity shows the operation identity, name and
+success or rejection. The client distinguishes native messages from correlated LLM
+calls selected through `streams_ai_messages=false` to avoid double counting.
 
 The detail shows the original demand preserved when new work items are admitted, their provenance,
 and recorded resources/receipts. Historical work items are not retroactively rewritten.
@@ -551,8 +548,8 @@ Work and Conversation separate time within LLM calls from unattributed time betw
 concurrent calls count only once. work items also show time from admission and their first claim.
 Missing journal or call-end evidence leaves the corresponding measurement unknown. These
 server timings measure neither client rendering nor delivery to the recipient.
-See [decision 0087](../../../../_bmad-output/decisions/0087-task-activity-snapshots.md) for limits,
-rehydration and the distinction from future generic effect authorization.
+[Decision 0087](../../../../_bmad-output/decisions/0087-task-activity-snapshots.md)
+describes how the client restores activity on reconnection.
 
 ## Requester authority
 
@@ -705,15 +702,13 @@ automatically; they remain flagged as blockers until completion.
    leaf, even when complex or explicitly routed to PLAN; its phases, chapters, components and
    implementation files are not autonomous units. Forcing PLAN changes orchestration, never
    the requested outcome into merely writing a plan.
-   A leaf declared `item_work=mechanical` can group up to five known items for trivial
-   deterministic operations with a simple batch check, without discovery. Substantial per-item
-   work (`substantial` by default), larger batches or unknown sizes require decomposition.
-   This rule does not change PLAN activation.
-   For collections, a discovery Work prepares a complete bounded Dataset inventory. The server
-   verifies its receipt and access rights, freezes the items and expands one work item per item in
-   bounded waves. Workspaces and their documents remain sequential: ordering never requires
-   merging an entire collection into one leaf. Retrying preserves successful items, the frozen
-   inventory and effect journals, then resumes the failed item.
+   The `item_work` field distinguishes mechanical operations from substantial work.
+   `item_count` is an estimate that may be zero or unknown. For a collection, the server
+   verifies the Data document receipt, read permissions, Work reference, unique keys
+   and agreement between the declared count and the actual items. It freezes the
+   inventory and expands one Work per item. `WORK_PLAN_MAX_DEPTH` and `WORK_PLAN_MAX_LEAVES`
+   govern the plan. Expansion in waves preserves every item in a large inventory.
+   Resuming preserves successful results, frozen inventories and effect journals.
    See [0140](../../../../_bmad-output/decisions/0140-progressive-plan-collections.md).
    This policy comes from the Markdown Param `ai.planner-system-prompt`, also copied into the
    Planner datasets in the Lab. This prompt includes decomposition and clarification guidance.
@@ -759,16 +754,12 @@ automatically; they remain flagged as blockers until completion.
    real-time audio session, has no root work item in which to freeze a capsule: providers then search
    recent documents from completed work items and rounds for that agent and contact, render their
    `document://` URIs in the session's continuity section, and exclude temporary files and
-   unverified free text. Related work items presented to the controller retain all active or upcoming
-   entries, human pauses no older than 24 hours, and the two most recent terminal ones if they are
-   less than an hour old. Each exposes its local creation date and `state_since`, based on the
-   latest update with creation as fallback, with an objective limited to 250 characters. The
-   prompt distinguishes this `Continuity context` section from durable recall rendered under
-   `Long-term memory`.
-   The catalog of assigned Processes follows a separate rule: all are injected up to ten; beyond
-   that, exactly the ten most relevant to the current request are retained through multilingual
-   semantic ranking with lexical fallback, without a threshold. A matching Process has absolute
-   priority during Work admission.
+   unverified free text. The active Work view shows the full objective, creation date
+   and `state_since`, based on the last update or, if unavailable, the creation date.
+   It excludes cancelled items and those paused by a human or agent.
+   The prompt separates `Continuity context` from durable recall under `Long-term memory`.
+   The catalogue lists Processes assigned to the agent. A Process matching the
+   request takes priority during Work admission.
 6. The resolver freezes the model, target, effective capabilities, limits, trace context, and
    `AgentRunContext` in the `AgentRunRequest`. The canonical agent snapshot—name, gender,
    position, personality, and job description—is rendered in the work item system prompt foundation.
@@ -790,15 +781,8 @@ automatically; they remain flagged as blockers until completion.
    distinguishes, in particular, `agent.dispatch`, `agent.planning`, and
    `agent.exec`, independently of the concrete Harness.
 7. The facade invokes the registered driver, normalizes its streamed or nonstreamed mode, enforces
-   a single terminal result, and projects semantic events into the `WorkAttempt` timeline. Token
-   deltas are not persisted. A shared safeguard observes reasoning blocks and generated text:
-   beyond 30 consecutive repetitions of the same pattern (up to 128 lexical elements,
-   including patterns split across transport fragments) without tool activity, it closes the
-   stream. The internal harness intercepts that pattern before the facade, removes repeated
-   reasoning from model history and warns the model to change approach using authorized tools.
-   At most two recoveries share the original budget and effect journal; completed writes are
-   preserved. A persistent loop terminates with an unfinished-work diagnostic. Other drivers
-   retain the shared guard's terminal failure. See [0176](../../../../_bmad-output/decisions/0176-guided-reasoning-recovery.md).
+   a single terminal result, and projects semantic events into the `WorkAttempt` timeline.
+   Recovery checks recorded effects to avoid repeating confirmed writes.
    The live Conversation and Work surfaces strictly share the same content contract: each
    interaction is an `AIMessage`, their accumulation is an `AIResult`, and the authoritative
    terminal result is also an `AIResult`. WebSocket envelopes may add ordered control signals
@@ -821,12 +805,12 @@ automatically; they remain flagged as blockers until completion.
    opportunistic `app.dream` scanner and does not run on this path.
 10. The scheduler closes the attempt, releases the lease, and optionally schedules the next step.
 
-The terminal notification separates required text from optional attachments. Discovery, transfer,
-and receipt persistence can fail without blocking the text; attachment preparation has a 15-second
-deadline to preserve the notification lease. References to unconfirmed attachments remain in the
-text. An exact result already delivered to the room is never sent again, even when attachments are
-still missing. A text transport error remains an `UNKNOWN` delivery without automatic replay to
-prevent duplicates; ancillary errors alone do not produce this state.
+The terminal notification separates required text from optional attachments.
+Attachment discovery, transfer or receipt storage can fail without blocking the text.
+References to unconfirmed attachments remain in the text. Once the room has
+received the exact result, the server avoids sending it again even if attachments
+are missing. A text transport error leaves the delivery in `UNKNOWN` without
+automatic replay. Attachment errors alone do not produce this state.
 
 ## Run Identity, Envelope, and Timeline
 
@@ -837,11 +821,11 @@ retains the logical run; changing the driver creates a new identity.
 
 `AgentRunEnvelopeV1` is the future transport boundary. It contains neither secret driver
 configuration, nor a SQL connection, nor a callback, nor a host path. Resources are
-referenced by canonical URI, and variable fields are bounded. `AgentRunRequest` remains the local
+referenced by canonical URI. `AgentRunRequest` remains the local
 contract so that current drivers retain their control plane without accidentally making it
 transportable.
 
-The durable timeline is a bounded projection in `WorkAttempt.data`. It retains identifiers,
+The durable timeline in `WorkAttempt.data` retains identifiers,
 sequence, event type, tool summaries, and the compact terminal result, with normalized usage when
 available. The `ExecutionResult` carried by the work item remains the complete source of truth; a
 timeline projection error never turns a successful external effect into a replayable failure.
@@ -1031,8 +1015,8 @@ retained within the context budget.
 Service cards represent invocation updates rather than text fragments. `tool_call_external_id`
 (together with the retry number when present), or otherwise `stream_id`, matches live events
 with snapshots without concatenating or double-counting the result. Hermes preserves this
-identity through session history and checkpoints. The terminal Work projection includes
-AIMessages with bounded content and without arguments or structured results; its tool list is
+identity through session history and checkpoints. The terminal Work projection separates
+public messages from structured tool arguments and results. Its tool list is
 authoritative, including for harnesses without invocation IDs. Distinct invocations of the
 same tool remain separate cards even when their content is identical.
 Hermes also publishes text and `thinking` blocks with a persisted identity and
@@ -1107,9 +1091,9 @@ The conversational dispatcher profile responds directly to humans and arbitrates
 for a message emitted by another AI. This `END` terminates only the conversational round without
 a response; `EXEC` always launches the direct controller with `standard` effort. This profile
 exposes neither `PLAN` nor `high` effort. `END` is no longer part of the active
-Work dispatcher contract, which is limited to `EXEC`/`PLAN`. Neither structured output asks the
-model for a justification: they contain only the routing fields that are needed and are capped at
-256 tokens. The historical field on the durable decision remains reserved for locally produced
+Work dispatcher contract, which only allows `EXEC` and `PLAN`. The model supplies the
+required routing fields without a justification or local output token cap.
+The historical field on the durable decision remains reserved for locally produced
 diagnostics and deterministic decisions.
 
 The conversational system prompt is distinct from the executor's, but reuses its identity
@@ -1156,9 +1140,10 @@ short-circuits the dispatcher and conversational runtime even earlier. In native
 controls are removed from the visible message and projected into metadata before admission;
 tags still present on external transports are parsed deterministically, then the canonical
 operation creates a work item linked to the round before its confirmation is published in the room.
-The prompt proactively requires fresh wording in a single pass. For AI peers, the dispatcher
-retains its loop limits and `EXEC`/`END` gate. It performs no validation retry: malformed
-structured output immediately triggers its deterministic `END` fallback.
+The prompt asks for fresh wording in a single pass. For a verified AI sender,
+`messenger.ai-contribution-gate` enables the `EXEC` or `END` choice when a model
+is available. Message count and frequency never force `END`. Invalid structured
+output leads to `END` without another model call.
 Every new root, including one requested by `work_run`, nevertheless goes through a
 dedicated structured call at the effective profile's `standard` level. This call directly
 reconstructs the standalone `label` and `objective` from the canonical chronology, frozen turn,
@@ -1238,12 +1223,10 @@ truncation, identifiers, and any error, without copying recalled content into me
 retained in the `ExecutionResult`. Voice receives the same projection through its
 `AgentRunRequest`. Monitoring therefore always displays a memory tab for both surfaces,
 including when memory is disabled, empty, or not consulted. Technical labels such as
-`Conversation — <agent>` are generic: the recall query uses the bounded user objective so that
-it does not replace the current subject with the runtime name. The initial Work projection
-filters older work by state and bounds each objective, without limiting the number of still-active
-Work items. The model may call `work_list` to find an older Work. This call remains
-limited to root work items in the current conversational context, omits their large results, and
-retains active Working Set references; `work_get` provides bounded detail by UUID.
+`Conversation — <agent>` are generic, so recall uses the user’s objective.
+The active Work view includes full objectives. `work_list` finds root work items
+in the current conversational context and their active Working Set references.
+`work_get` returns authorized details by UUID.
 
 Galaris imposes no output cap or cumulative token budget on Work, conversation, and voice
 executors, or on specialized LLM mechanisms. An already assembled history or prompt must never
@@ -1251,32 +1234,21 @@ prevent a response because of an application bound. The physical context window 
 specific limits still apply. Dream mechanisms likewise do not add a Rig Core
 `request_limit`: their validation retries remain bounded by the output contract or by their
 explicit business loop. In their tracking, `attempts` counts claimed executions of the mechanism,
-while correlated LLM requests are counted and displayed separately: one execution may contain
-several. A text round, which must remain short and delegate substantive work, nevertheless has a
-five-minute wall-clock timeout: it prevents a suspended runtime or tool from renewing its lease
-indefinitely and blocking all subsequent room messages. Its scheduler renews the durable lease
-during execution and also cancels the stream if the ownership token disappears; a single round
-therefore cannot continue in two provider calls.
-Each native MCP tool additionally has a wall-clock timeout bounded by
-`WORK_TOOL_TIMEOUT_SECONDS` (300 seconds by default), shorter than the action inactivity timeout.
-A suspended file provider or network call thus returns a recoverable tool error to the runtime
-instead of immobilizing the entire Work. `WORK_ACTION_TIMEOUT_SECONDS` is a durable progress
-watchdog: each checkpoint or semantic event resets it. Total duration is therefore not bounded,
-and a work item may remain active for several days; only continuous absence of progress for the
-configured duration ends the attempt with an explicit diagnostic.
-The internal harness also resets this watchdog while generating tool arguments: a nonempty
-delta already journaled by the gateway publishes throttled durable progress. This does not
-create a tool result before execution. Lease renewal and empty deltas do not count as
-progress. Inference supervision, journal writes and stream polling avoid transferring full
-requests and call histories on every iteration; detailed reads remain available.
+while the system counts and displays correlated LLM requests separately.
+One execution can contain several requests.
+
+A text round can continue through model and tool calls. The scheduler renews the lease
+during execution and honors stop requests. Losing the ownership token prevents the
+previous worker from continuing the attempt. `LLM_CALL_TIMEOUT_MINUTES` applies to each
+physical call. `WORK_ACTION_TIMEOUT_SECONDS` helps identify abandoned historical LLM
+traces. The catalogue retains `WORK_TOOL_TIMEOUT_SECONDS` without applying it to the
+entire round. Supervision reads journal updates without transferring complete requests
+and histories on every pass.
 When a provider stream is canceled, the `LLMCall` trace is first finalized as
 `cancelled` within a cancellation-protected HTTP scope, then transports are closed with a
 separate timeout; reconciliation of orphaned traces remains a safety net, not the nominal path.
-The real-time runtime also interrupts significant prose repeated three times without action, so
-that a looping model cannot keep a stream open indefinitely. At startup, the scheduler also closes
-as `cancelled` any LLM trace still marked `running` while its round is already terminal. The
-periodic job immediately applies the same rule to an `agent.exec` call whose Work is already
-`SUCCESS` or `ERROR`.
+Reconciliation checks the associated execution state before closing a running
+LLM trace for a round or Work that has already finished.
 
 A substantive request first compares recent work items in the same context. The controller explicitly
 chooses to complete the same active deliverable, modify a deliverable still in the queue, create
@@ -1377,13 +1349,9 @@ same voice-session persistence.
 
 ### Deep Mode
 
-A running submission fails after 15 minutes without progress. Deep renews the lease
-and accepts stop requests while waiting for a Claude process slot. The inactivity timer
-restarts when a slot is acquired. When a stop is requested during a governed tool call,
-the tool has 15 seconds to return an outcome. After that,
-Deep records an uncertain effect and revokes the lease. It retains partial activity,
-honors an already recorded reply, and allows the next message to start. Deep does not
-replay the effect.
+Deep checks the lease and stop requests during execution. Lease renewal distinguishes
+an ongoing reply from an abandoned attempt. Recovery preserves recorded activity and
+replies. An effect whose outcome remains uncertain must never be replayed automatically.
 
 A new Deep message replaces earlier submissions without a final reply. A queued
 input is cancelled without calling the harness. A running submission follows the

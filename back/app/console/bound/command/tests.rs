@@ -1,5 +1,78 @@
 use super::*;
 
+#[test]
+fn command_arguments_follow_the_request_without_arbitrary_cutoffs() {
+    let path = "dir\\".repeat(1_100);
+    let command = format!("echo {}", "a".repeat(32_769));
+    let input = json!({"command":command, "cwd":path, "timeout_s":86400.5});
+    let CommandRequest::Launch {
+        command: actual,
+        cwd,
+        timeout,
+        ..
+    } = CommandRequest::parse(Operation::Exec, &input).unwrap()
+    else {
+        panic!("Expected a launch");
+    };
+    assert_eq!(actual, command);
+    assert_eq!(cwd, path.replace('\\', "/"));
+    assert_eq!(timeout, Some(Duration::from_millis(86_400_500)));
+    let input = json!({"command":"true", "cwd":"", "timeout_s":0.5});
+    assert!(matches!(
+        CommandRequest::parse(Operation::Exec, &input),
+        Ok(CommandRequest::Launch { cwd, timeout, .. })
+            if cwd == "." && timeout == Some(Duration::from_millis(500))
+    ));
+    for input in [
+        json!({"command":"echo\0x"}),
+        json!({"command":"true","cwd":"dir\\..\\outside"}),
+    ] {
+        assert!(CommandRequest::parse(Operation::Start, &input).is_err());
+    }
+    let id = Uuid::nil().urn().to_string();
+    for data in [String::new(), "a\0b".repeat(20_000)] {
+        let input = json!({"run_id":id,"data":data});
+        assert!(matches!(
+            CommandRequest::parse(Operation::Write, &input),
+            Ok(CommandRequest::Write { run, data: bytes }) if run.is_nil() && bytes == data
+        ));
+    }
+    for (cursor, expected) in [(json!(-1), 0), (json!(1.0e24), u64::MAX)] {
+        let input = json!({"run_id":id,"cursor":cursor});
+        assert!(matches!(
+            CommandRequest::parse(Operation::Poll, &input),
+            Ok(CommandRequest::Poll { cursor, .. }) if cursor == expected
+        ));
+    }
+    let input = json!({"run_id":"unknown","cursor":0});
+    assert!(CommandRequest::parse(Operation::Poll, &input).is_err());
+}
+
+#[test]
+fn receipts_preserve_output_and_enforce_identity_and_directory() {
+    let run = Uuid::new_v4();
+    let home = Path::new("/home/test");
+    let mut reply = json!({
+        "run_id":run, "status":"completed", "exit_code":null, "cursor":0,
+        "duration_ms":0, "cwd":"/home/test/folder",
+        "stdout":"x".repeat(600_000), "stderr":"y".repeat(100_000),
+        "stdout_truncated":false, "stderr_truncated":false
+    });
+    let parse = |value: &Value, id| decode_reply(&serde_json::to_vec(value).unwrap(), id, home);
+    let completed = parse(&reply, run).unwrap();
+    assert_eq!(completed["stdout"], reply["stdout"]);
+    assert_eq!(completed["stderr"], reply["stderr"]);
+    assert_eq!(completed["cwd"], "folder");
+    assert_eq!(completed["status"], "completed");
+    assert!(parse(&reply, Uuid::new_v4()).is_err());
+    reply["exit_code"] = json!(1);
+    assert_eq!(parse(&reply, run).unwrap()["status"], "failed");
+    for path in ["/home/test-other", "../test", "dir\\..\\private"] {
+        reply["cwd"] = json!(path);
+        assert!(parse(&reply, run).is_err());
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires the isolated OpenSSH fixture"]
 async fn official_ssh_standard_console_drains_both_streams_and_refuses_sessions() {
@@ -60,8 +133,8 @@ async fn official_ssh_standard_console_drains_both_streams_and_refuses_sessions(
     assert_eq!(result["status"], "failed");
     assert_eq!(result["exit_code"], 9);
     assert_eq!(result["stdout"], "a'b");
-    assert_eq!(result["stderr"], "e".repeat(32 * 1024));
-    assert_eq!(result["stderr_truncated"], true);
+    assert_eq!(result["stderr"], "e".repeat(2_097_152));
+    assert_eq!(result["stderr_truncated"], false);
     assert_eq!(result["stdout_truncated"], false);
     assert!(result["run_id"].is_null());
 }
@@ -139,6 +212,41 @@ async fn embedded_ssh_console_preserves_command_identity() {
     .await
     .unwrap();
     assert_eq!(observed["stdout"], "x");
+    let interactive = Uuid::new_v4();
+    let input = "x\0".repeat(5_000);
+    let started = run(
+        work,
+        interactive,
+        Operation::Start,
+        json!({"command":format!("head -c {} | wc -c", input.len())}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(started["status"], "running");
+    let mut response = run(
+        work,
+        Uuid::new_v4(),
+        Operation::Write,
+        json!({"run_id": interactive, "data":input}),
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while response["status"] == "running" {
+            response = run(
+                work,
+                Uuid::new_v4(),
+                Operation::Poll,
+                json!({"run_id":interactive}),
+            )
+            .await
+            .unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(response["status"], "completed");
+    assert_eq!(response["stdout"].as_str().unwrap().trim(), "10000");
     let timed = run(
         work,
         Uuid::new_v4(),

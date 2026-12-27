@@ -12,8 +12,6 @@ pub(in crate::app::document) use icons::validated as validate_personal_icon;
 mod order;
 pub(crate) use order::{PlacementMove, move_placement, sort};
 
-pub(crate) const MAX_REQUEST_BYTES: usize = icons::MAX_BYTES * 4 / 3 + 1024 * 1024;
-
 #[derive(Serialize, sqlx::FromRow)]
 pub(crate) struct Tag {
     id: Uuid,

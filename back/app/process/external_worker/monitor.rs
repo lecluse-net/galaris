@@ -16,13 +16,17 @@ use crate::{
     },
 };
 
+// Native launches can have a Work waiting for their result too. They are
+// never candidates for an external poll or a submission.
+const NATIVE_WAIT: &str = "r.deleted_at IS NULL AND r.engine_code='galaris'
+                         AND r.launch_snapshot->>'mcp_dispatch_runtime'='rust'";
 const WAIT: &str = "r.status IN ('success','error','cancelled')
                      AND r.await_work_id IS NOT NULL AND r.await_resolved_at IS NULL";
 
 async fn resolve(pool: &PgPool, id: Uuid) -> Result<(), ApiError> {
     let mut tx = pool.begin().await?;
     if sqlx::query_scalar::<_, Uuid>(&format!(
-        "SELECT id FROM public.process_runs r WHERE r.id=$1 AND {SCOPE} AND {WAIT}
+        "SELECT id FROM public.process_runs r WHERE r.id=$1 AND (({SCOPE}) OR ({NATIVE_WAIT})) AND {WAIT}
          FOR UPDATE SKIP LOCKED"
     ))
     .bind(id)
@@ -64,7 +68,7 @@ async fn discover(pool: &PgPool, stale: u64) -> Result<Batch, ApiError> {
          ), due AS (
              SELECT id,version,changed FROM active WHERE delay<=0 ORDER BY changed,id LIMIT 4
          )
-         SELECT ARRAY(SELECT id FROM public.process_runs r WHERE {SCOPE} AND {WAIT}
+         SELECT ARRAY(SELECT id FROM public.process_runs r WHERE (({SCOPE}) OR ({NATIVE_WAIT})) AND {WAIT}
                       ORDER BY finished_at,id LIMIT 100) AS waits,
                 coalesce((SELECT jsonb_agg(jsonb_build_array(id,version) ORDER BY changed,id) FROM due),'[]') AS polls,
                 (SELECT min(delay) FROM active WHERE delay>0) AS delay"

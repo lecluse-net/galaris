@@ -71,6 +71,38 @@ fn package_identity_bounds_reads_and_cannot_follow_links() {
 }
 
 #[test]
+fn large_skill_can_be_inspected_downloaded_and_reimported() {
+    let fixture = Fixture::new();
+    let base = fixture.package("project-notes", Some(7));
+    let markdown = format!(
+        "---\nname: project-notes\ndescription: {}\n---\n{}",
+        "s".repeat(65_537),
+        "x".repeat(2_097_153)
+    );
+    fs::write(base.join("SKILL.md"), &markdown).unwrap();
+    let path = format!("{}extra.txt", "long-folder/".repeat(90));
+    fs::create_dir_all(base.join(&path).parent().unwrap()).unwrap();
+    fs::write(base.join(&path), "nested").unwrap();
+    for index in 0..4_001 {
+        fs::write(base.join(format!("note-{index}")), []).unwrap();
+    }
+    let package = fixture.library().package("project-notes", Some(7)).unwrap();
+    assert_eq!(
+        package.read_text("SKILL.md").unwrap().content.len(),
+        markdown.len()
+    );
+    assert_eq!(package.read_text(&path).unwrap().content, "nested");
+    let status = fixture.library().inspect("project-notes", Some(7));
+    assert!(status.valid);
+    assert_eq!(status.file_count, 4_003);
+    let bytes = crate::app::skill::archives::make_download("project-notes", &package).unwrap();
+    let contents = crate::app::skill::archives::read_upload("notes.zip", bytes).unwrap();
+    assert_eq!(contents.len(), 4_003);
+    assert_eq!(contents["SKILL.md"].len(), markdown.len());
+    assert_eq!(contents[&path], b"nested");
+}
+
+#[test]
 fn inspection_keeps_invalid_and_missing_packages_distinct() {
     let fixture = Fixture::new();
     let library = fixture.library();
@@ -150,7 +182,7 @@ fn ownership_restart_restores_or_commits_and_preserves_a_changed_destination() {
             None,
         );
         library
-            .prepare_ownership(marker, files, MAX_EXPANDED)
+            .prepare_ownership(marker, files)
             .unwrap();
         let markers = library.pending_ownership().unwrap();
         assert_eq!(markers.len(), 1);

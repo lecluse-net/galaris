@@ -392,7 +392,7 @@ pub(super) async fn reply_anchor(
     reply: Option<Uuid>,
 ) -> Result<Option<Anchor>, sqlx::Error> {
     sqlx::query_as::<_, Anchor>(
-        "SELECT id, remote_message_id, CASE WHEN $1::uuid IS NULL THEN '' ELSE left(text, 100000) END AS text,
+        "SELECT id, remote_message_id, CASE WHEN $1::uuid IS NULL THEN '' ELSE text END AS text,
                 direction, metadata ? 'native_clarification' AS clarification
          FROM public.messenger_messages
          WHERE ($1::uuid IS NULL OR id = $1) AND messenger_room_id = $2 AND connection_id = $3 AND service_id = $4
@@ -814,19 +814,22 @@ pub(crate) fn visible_message_text(text: &str) -> String {
     visible.trim().to_owned()
 }
 
-/// Resolve only an admitted text input owned by this requester. Deep
-/// execution cannot inherit a topic or silently drop embedded resources.
+/// Only resolve the authenticated requester's own admitted text. Keep a
+/// digest of the references so the frozen prompt can include their context
+/// without copying editor content into the Chat journal.
 pub(crate) async fn lock_deep_message(
     db: &mut sqlx::PgConnection,
     message: Uuid,
     room: Uuid,
     requester: i32,
-) -> Result<Option<(String, Option<String>)>, sqlx::Error> {
+) -> Result<Option<(String, Option<String>, String)>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT text,reply_to FROM public.messenger_messages
+        "SELECT text,reply_to,encode(sha256(convert_to(jsonb_build_array(
+                  topic_id,metadata->'resource_uris',metadata->'rust_chat_displayed_repository',
+                  metadata->'chat_context_hash',metadata->'project_task_id')::text,'UTF8')),'hex')
+         FROM public.messenger_messages
          WHERE id=$1 AND messenger_room_id=$2 AND requester_user_id=$3 AND text IS NOT NULL
            AND platform='internal' AND direction='inbound' AND status='admitted' AND deleted_at IS NULL
-           AND topic_id IS NULL AND coalesce(metadata->'resource_uris','[]')='[]'
          FOR SHARE",
     )
     .bind(message)
@@ -861,10 +864,10 @@ pub(crate) async fn history(
     current: Uuid,
 ) -> Result<Vec<PromptMessage>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT m.direction, left(m.text || CASE
+        "SELECT m.direction, m.text || CASE
              WHEN m.direction='inbound' AND jsonb_typeof(m.metadata->'resource_uris')='array'
                THEN E'\\n\\n[Attached resources: ' || (m.metadata->'resource_uris')::text || ']'
-             ELSE '' END, 8000)
+             ELSE '' END
          FROM public.messenger_messages m
          WHERE m.messenger_room_id = $1 AND m.connection_id = $2 AND m.service_id = $3
            AND m.platform = 'internal' AND m.deleted_at IS NULL AND m.id <> $6
@@ -873,7 +876,7 @@ pub(crate) async fn history(
            AND ((m.direction = 'inbound' AND m.status = 'admitted' AND m.sender_messenger_user_id = $4)
              OR (m.direction = 'outbound' AND m.status IN ('accepted','sent') AND m.sender_messenger_user_id = $5))
            AND NOT EXISTS (SELECT FROM public.deep_submissions d WHERE d.message_id = m.id AND d.state = 'toggle')
-         ORDER BY m.journal_position DESC LIMIT 24 FOR SHARE OF m",
+         ORDER BY m.journal_position DESC FOR SHARE OF m",
     ).bind(target.room_id).bind(target.connection_id).bind(target.service_id)
      .bind(target.sender_id).bind(target.agent_identity).bind(current).fetch_all(&mut **db).await?;
     Ok(rows

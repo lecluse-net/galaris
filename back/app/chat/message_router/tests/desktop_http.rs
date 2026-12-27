@@ -136,9 +136,14 @@ impl<'a> Tab<'a> {
         .unwrap();
         assert!(!receipt.to_string().contains(&source.to_string()));
         let mut photo = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new(&mut photo)
-            .encode(&[92; 32 * 24 * 3], 32, 24, image::ExtendedColorType::Rgb8)
+        // A genuine wide screenshot must remain usable above both former limits.
+        let pixels: Vec<u8> = (0..1921 * 1200 * 3u32)
+            .map(|n| (n.wrapping_mul(2654435761).rotate_left(n % 31) >> 24) as u8)
+            .collect();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut photo, 98)
+            .encode(&pixels, 1921, 1200, image::ExtendedColorType::Rgb8)
             .unwrap();
+        assert!(photo.len() > 1_500_000);
         use crate::app::{chat::desktop_screen::consent, conversation::inference::RoundClaim};
         let origin: Value = sqlx::query_scalar("SELECT (i.authority->'origin_claim')-'kind' FROM llm_inferences i JOIN conversation_round_attempts a ON a.id=i.id WHERE a.round_id=$1").bind(round).fetch_one(pool).await.unwrap();
         let claim: RoundClaim = serde_json::from_value(origin).unwrap();
@@ -229,12 +234,7 @@ impl<'a> Tab<'a> {
                         .unwrap();
                     assert_eq!(closed.status(), StatusCode::NO_CONTENT);
                 }
-                let mut wide = Vec::new();
-                image::codecs::jpeg::JpegEncoder::new(&mut wide)
-                    .encode(&[0; 1921 * 3], 1921, 1, image::ExtendedColorType::Rgb8)
-                    .unwrap();
                 for (mime, data, status) in [
-                    ("image/jpeg", wide, StatusCode::UNSUPPORTED_MEDIA_TYPE),
                     (
                         "image/png",
                         photo.clone(),
@@ -248,7 +248,7 @@ impl<'a> Tab<'a> {
                     (
                         "image/jpeg",
                         vec![0; 1_500_001],
-                        StatusCode::PAYLOAD_TOO_LARGE,
+                        StatusCode::UNSUPPORTED_MEDIA_TYPE,
                     ),
                 ] {
                     let reply = self

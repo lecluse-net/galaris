@@ -1,5 +1,8 @@
 use super::*;
-use tokio::net::TcpListener;
+use tokio::{
+    net::TcpListener,
+    time::{Duration, timeout},
+};
 use tokio_tungstenite::{
     accept_hdr_async,
     tungstenite::handshake::server::{Request, Response},
@@ -136,9 +139,7 @@ async fn elevenlabs_scribe_shares_a_turn_across_segments_without_replaying_silen
         Some(Ok(Transcript::Partial("partial".into())))
     );
     let send_rest = tokio::spawn(async move {
-        for _ in 0..199 {
-            sender.send(pcm(3200, true)).await.unwrap();
-        }
+        sender.send(pcm(3200 * 199, true)).await.unwrap();
         for speech in [true, false, true] {
             sender.send(pcm(3200, speech)).await.unwrap();
             sender.send(Input::Commit).await.unwrap();
@@ -166,5 +167,58 @@ async fn elevenlabs_scribe_shares_a_turn_across_segments_without_replaying_silen
     assert_eq!(transcript.next().await, Some(Err(Error::Protocol)));
     assert_eq!(transcript.next().await, None);
     send_rest.await.unwrap();
+    provider.await.unwrap();
+}
+
+#[tokio::test]
+async fn provider_commit_keeps_a_large_transcript_until_the_manual_end_of_turn() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let provider = tokio::spawn(async move {
+        let mut ws = accept(listener, "/v1/speech-to-text/realtime?model_id=scribe_v2_realtime&audio_format=pcm_16000&commit_strategy=manual").await;
+        send(&mut ws, json!({"message_type":"session_started"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            read(&mut ws).await.unwrap()["message_type"],
+            "input_audio_chunk"
+        );
+        send(
+            &mut ws,
+            json!({"message_type":"committed_transcript","text":"x".repeat(1_048_577)}),
+        )
+        .await
+        .unwrap();
+        let _ = ws.next().await;
+    });
+    let (sender, mut rx) = tokio::sync::mpsc::channel(1);
+    let input = async_stream::stream! {while let Some(chunk) = rx.recv().await {yield chunk;}};
+    let transcript = transcribe(
+        &base,
+        "synthetic-only",
+        "scribe_v2_realtime",
+        "",
+        16000,
+        1,
+        input,
+    )
+    .unwrap();
+    tokio::pin!(transcript);
+    sender
+        .send(Input::Audio {
+            pcm: vec![0; 3200],
+            speech_detected: true,
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(transcript.next().await, Some(Ok(Transcript::Partial(text))) if text.len() == 1_048_577)
+    );
+    sender.send(Input::Commit).await.unwrap();
+    assert!(
+        matches!(transcript.next().await, Some(Ok(Transcript::Committed(text))) if text.len() == 1_048_577)
+    );
+    drop(sender);
+    assert!(transcript.next().await.is_none());
     provider.await.unwrap();
 }

@@ -53,10 +53,10 @@ async fn import_image(
     let bytes = if let Some(axum::Extension(images)) = provider {
         images.get(&url).await
     } else {
-        download(&url).await?
+        download(&url, limit).await?
     };
     #[cfg(not(test))]
-    let bytes = download(&url).await?;
+    let bytes = download(&url, limit).await?;
     if bytes.len() as u64 > limit {
         return Err(too_large(limit));
     }
@@ -83,8 +83,8 @@ async fn import_image(
     destination.publish(entry, staged).await
 }
 
-async fn download(url: &url::Url) -> Result<Vec<u8>, ApiError> {
-    match fetch_web(url, 10_000_000, false).await {
+async fn download(url: &url::Url, limit: u64) -> Result<Vec<u8>, ApiError> {
+    match fetch_web(url, Some(limit)).await {
         Ok((_, _, bytes)) => Ok(bytes),
         Err(error) if error.status() == StatusCode::BAD_GATEWAY => {
             Err(invalid("The pasted image could not be downloaded"))

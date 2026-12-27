@@ -57,7 +57,11 @@ fn simulation_expressions_match_numeric_and_container_semantics() {
 fn simulation_expressions_reject_unsupported_syntax_before_evaluation() {
     let large = json!({"value":"x".repeat(1_000_000)});
     let repeated = format!("[{}]", ["data"; 12].join(","));
-    assert!(evaluate(&repeated, &large, &Value::Null, &Value::Null, &Value::Null).is_err());
+    assert!(
+        evaluate(&repeated, &large, &Value::Null, &Value::Null, &Value::Null)
+            .unwrap()
+            .0
+    );
     for expr in [
         "true or missing()",
         "false and data.__class__",
@@ -77,6 +81,26 @@ fn simulation_expressions_reject_unsupported_syntax_before_evaluation() {
         assert!(route(expr).is_err());
     }
     assert!(!valid(&"1+".repeat(10_000)));
-    assert!(!valid(&vec!["true"; 512].join(" or ")));
-    assert!(!valid(&format!("{}1{}", "(".repeat(200), ")".repeat(200))));
+    assert!(route(&vec!["true"; 513].join(" or ")).unwrap().0);
+    assert!(
+        route(&format!("{}1{}", "(".repeat(10_001), ")".repeat(10_001)))
+            .unwrap()
+            .0
+    );
+    assert!(
+        route(&format!("{}1 == 10001", "1+".repeat(10_000)))
+            .unwrap()
+            .0
+    );
+    assert!(
+        route(&format!(
+            "{}1{} == 1",
+            "[".repeat(5000),
+            "]".repeat(5000) + &"[0]".repeat(5000)
+        ))
+        .unwrap()
+        .0
+    );
+    let factor = "9".repeat(6000);
+    assert!(route(&format!("{factor} * {factor} > {factor}")).unwrap().0);
 }

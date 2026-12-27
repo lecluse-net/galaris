@@ -17,9 +17,9 @@ pub(super) async fn attach(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let Path(id) = path.map_err(|_| data::invalid("Invalid Dataset identifier"))?;
-    let input: Attach = payload(&state, &actor, &headers, request, false).await?;
+    let input: Attach = payload(&state, &actor, &headers, request).await?;
     if input.agent_id <= 0
-        || input.uri.chars().count() > 2000
+        || input.uri.contains('\0')
         || input
             .name
             .as_ref()

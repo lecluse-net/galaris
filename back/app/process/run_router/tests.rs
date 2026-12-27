@@ -404,6 +404,31 @@ impl User {
     }
 }
 
+pub(in crate::app::process) async fn operation_fixture(pool: &PgPool) -> (i32, i32, i32, i32) {
+    let marker = Uuid::new_v4().simple().to_string();
+    let owner = user(pool, format!("broker-{marker}"), Some("PROCESS_LAUNCH")).await;
+    let (agent, definition, _) = realtime::seed_definition(pool, owner.id, &marker).await;
+    crate::app::skill::disable_shared_for_test(pool, agent)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO public.role_privileges(role_id,privilege_id)
+        SELECT $1,id FROM privileges WHERE code='WORK_EDIT'",
+    )
+    .bind(owner.role)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO public.services(code,label,description,connection_schema)
+        VALUES('agent','Agent','','{}') ON CONFLICT(code) DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    (owner.id, owner.role, agent, definition)
+}
+
 async fn user(pool: &PgPool, name: String, privilege: Option<&str>) -> User {
     let email = format!("{name}@example.invalid");
     let (id, role): (i32, i32) = sqlx::query_as(

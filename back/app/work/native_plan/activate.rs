@@ -126,15 +126,16 @@ async fn reserve_with_driver(
            AND deleted_at IS NULL AND NOT cancel_requested AND plan IS NULL AND messages IS NULL
            AND data->'execution_scope'=$5 AND data->>'language'=$6
            AND data->'plan_step'=to_jsonb($8::integer)
-           AND data @> '{\"plan_depth\":1,
-                         \"artifact_policy\":\"none\",\"delivery_policy\":\"forbidden\"}'::jsonb
+           AND data @> '{\"plan_depth\":1}'::jsonb
            AND data->'organization'=$9 AND effort=$10 AND objective_media_type='text/html' AND objective IS NOT NULL
            AND source_work_id IS NULL AND goal_id IS NULL AND topic_id IS NULL
            AND requester_agent_id IS NULL AND contact_memory_item_id IS NULL
            AND messenger_connection_id IS NULL AND messenger_message_id IS NULL
            AND message_platform IS NULL AND message_group_id IS NULL
            AND NOT EXISTS (SELECT FROM public.work nested
-                           WHERE nested.parent_id=work.id OR nested.source_work_id=work.id)",
+                           WHERE (nested.parent_id=work.id OR nested.source_work_id=work.id)
+                           AND NOT COALESCE(NOT nested.ai AND nested.parent_id=nested.source_work_id
+                               AND NOT nested.data ? 'plan_step' AND nested.data#>>'{awaiting_reply,kind}'='process',false))",
     )
     .bind(current)
     .bind(evidence.work_id)
@@ -153,6 +154,7 @@ async fn reserve_with_driver(
     .await?
     .ok_or(PlanPublishError::Forbidden)?;
     if leaf.label != expected.label
+        || !super::validate::policy_matches(&leaf.data, expected)
         || leaf.data["tool_catalog_version"] != plan.plan["tool_catalog_version"]
         || leaf
             .data
@@ -206,7 +208,7 @@ async fn reserve_with_driver(
     )?;
     let mut metadata = json!({
         "plan_tools": expected.tools,
-        "plan_root_steps":if plan.plan.get("collection").is_some(){json!([expected])}
+        "plan_root_steps":if plan.plan.get("collection").is_some() || plan.plan.get("collection_series").is_some(){json!([expected])}
             else{plan.plan.get("step_tree").unwrap_or(&plan.plan["steps"]).clone()},
         "plan_path":plan.plan.get("leaf_paths").map_or_else(||json!([cursor]),|paths| paths[cursor].clone()),
         "plan_context":context.plan_context,

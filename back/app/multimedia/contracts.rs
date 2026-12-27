@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub(crate) const MAX_OUTPUT_BYTES: usize = 100_000_000;
-pub(crate) const MAX_OUTPUTS: usize = 4;
+// Receipt ordinals and the corresponding SQL range use signed integers.
+pub(crate) const MAX_OUTPUTS: usize = i32::MAX as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,38 +74,26 @@ impl Request {
     }
 
     pub(crate) fn valid(&self) -> bool {
-        fn length(text: &str, min: usize, max: usize) -> bool {
-            !text.contains('\0') && (min..=max).contains(&text.chars().count())
-        }
-        let styles = |styles: &Vec<String>| {
-            styles.len() <= 16 && styles.iter().all(|text| length(text, 1, 200))
-        };
-        length(&self.model, 1, 255)
+        let field = |text: &str| !text.contains('\0');
+        let styles = |list: &[String]| list.iter().all(|text| field(text));
+        !self.model.trim().is_empty()
             && !self.model.chars().any(char::is_control)
-            && length(&self.prompt, 1, 10_000)
+            && field(&self.prompt)
             && !self.prompt.trim().is_empty()
-            && length(&self.title, 0, 100)
-            && length(&self.style, 0, 1000)
-            && self
-                .lyrics
-                .as_deref()
-                .is_none_or(|value| length(value, 0, 5000))
-            && self.duration.is_none_or(|n| (1..=600).contains(&n))
+            && field(&self.title)
+            && field(&self.style)
+            && self.lyrics.as_deref().is_none_or(field)
+            && self.duration.is_none_or(|n| n > 0)
             && self.composition.as_ref().is_none_or(|plan| {
-                (1..=30).contains(&plan.sections.len())
+                !plan.sections.is_empty()
                     && styles(&plan.styles)
                     && styles(&plan.avoid_styles)
                     && plan.sections.iter().all(|section| {
-                        length(&section.name, 1, 100)
-                            && !section.name.contains(['\n', '\r', '[', ']'])
-                            && (3000..=120_000).contains(&section.duration_ms)
+                        field(&section.name)
+                            && section.duration_ms > 0
                             && styles(&section.styles)
                             && styles(&section.avoid_styles)
-                            && section.lyrics.len() <= 30
-                            && section
-                                .lyrics
-                                .iter()
-                                .all(|line| length(line, 1, 200) && !line.contains(['\n', '\r']))
+                            && section.lyrics.iter().all(|line| field(line))
                     })
             })
     }
@@ -145,7 +133,7 @@ impl MediaType {
     }
 
     pub(crate) fn valid(self, bytes: &[u8]) -> bool {
-        if bytes.is_empty() || bytes.len() > MAX_OUTPUT_BYTES {
+        if bytes.is_empty() {
             return false;
         }
         match self {

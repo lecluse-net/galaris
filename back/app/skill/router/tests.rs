@@ -259,7 +259,7 @@ async fn postgres_skill_shared_archive_and_lifecycle_enforce_privileges_and_keep
     let imported_code = format!("uploaded-{code}");
     let input = |overwrite| {
         format!(
-            "--skill-fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"SKILL.md\"\r\n\r\n---\nname: {imported_code}\ndescription: Synthetic upload\n---\n\r\n--skill-fixture\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\n{overwrite}\r\n--skill-fixture--\r\n"
+            "--skill-fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"SKILL.md\"\r\n\r\n---\nname: {imported_code}\ndescription: Synthetic upload\n---\n\r\n--skill-fixture\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\n{overwrite}\r\n--skill-fixture\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\n{overwrite}\r\n--skill-fixture\r\nContent-Disposition: form-data; name=\"notes\"\r\n\r\nextra\r\n--skill-fixture--\r\n"
         )
     };
     let import = |overwrite| {

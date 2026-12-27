@@ -70,10 +70,21 @@ async fn starttls_denial_never_sends_login_in_cleartext() {
 
 #[test]
 fn response_bounds_and_mailbox_filenames_are_not_interchangeable() {
-    let mut input = BufReader::new(io::Cursor::new(vec![b'x'; MAX_LINE + 1]));
-    let mut budget = MAX_RESPONSE;
+    let mut input = BufReader::new(io::Cursor::new(vec![b'x'; 16 * 1024 + 1]));
     assert_eq!(
-        read_line(&mut input, &mut budget),
+        read_line(&mut input),
+        Err(Failure::Unavailable)
+    );
+    let mut large = vec![b'x'; 2 * 1024 * 1024 + 1];
+    let size = large.len();
+    large.extend_from_slice(b"\r\nnext\r\n");
+    let mut input = BufReader::new(io::Cursor::new(large));
+    assert_eq!(read_line(&mut input).unwrap().len(), size);
+    assert_eq!(read_line(&mut input).unwrap(), b"next");
+    assert_eq!(quoted(""), Ok("\"\"".into()));
+    assert_eq!(quoted(&"x".repeat(4097)).unwrap().len(), 4099);
+    assert_eq!(
+        read_literal(&mut io::Cursor::new(b"short"), usize::MAX),
         Err(Failure::Unavailable)
     );
     assert_eq!(quoted("credential\r\nA2 LIST"), Err(Failure::Configuration));

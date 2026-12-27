@@ -154,7 +154,7 @@ async fn postgres_lab_call_candidates_filter_history_and_refresh_manager_scope()
     );
     assert_eq!(
         get("planner", &own, 501).await?.status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        StatusCode::OK
     );
     let list = get("planner", &own, 50)
         .await?
@@ -194,24 +194,20 @@ async fn postgres_lab_call_candidates_filter_history_and_refresh_manager_scope()
     assert!(page["next_offset"].is_null());
     let owner: i32 = sqlx::query_scalar("SELECT user_id FROM agents WHERE id=$1")
         .bind(agent).fetch_one(&mut *tx).await?;
-    // Both unmatched prompts and offset rows consume the same scan budget.
     for mode in [Listing::Http(Some(owner)), Listing::Mcp(1)] {
         let missing = format!("%absent-{work}%");
-        let result = select(&mut tx, "planner", &missing, 10, mode, ScanBudget { calls: 1, ..SCAN }).await;
-        assert!(matches!(result, Err(SearchError::Exhausted)));
+        let result = select(&mut tx, "planner", &missing, 10, mode).await?;
+        assert!(result.is_empty());
     }
-    // The full input includes private history. The matching HTTP response
-    // must fit in the remaining bytes before it can be opened.
-    let selected = trace_references(&mut tx, &[linked]).await?.remove(&linked).unwrap();
-    let input_bytes = selected.prompt_bytes().await?;
-    assert!(input_bytes > (compact.len() + planner.len()) as u64);
-    for bytes in [input_bytes - 1, input_bytes] {
-        let result = select(
-            &mut tx, "planner", &format!("%{keyword}%"), 1, Listing::Http(Some(owner)),
-            ScanBudget { bytes, ..SCAN },
-        ).await;
-        assert!(matches!(result, Err(SearchError::Exhausted)));
-    }
+    let result = select(
+        &mut tx,
+        "planner",
+        &format!("%{keyword}%"),
+        1,
+        Listing::Http(Some(owner)),
+    )
+    .await?;
+    assert_eq!(result[0].source_id, linked);
     tx.rollback().await?;
     assert!(!json!(list).to_string().contains("private-reason"));
     assert_eq!(

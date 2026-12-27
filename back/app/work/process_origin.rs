@@ -45,3 +45,23 @@ pub(crate) async fn lock_process_origin(
     .await?;
     Ok(row.is_some())
 }
+
+/// A Process wait is a coordination record owned by a Work, not another
+/// leaf in its frozen plan. Keep an active lease alive while it runs, and
+/// wait for any outstanding contribution before advancing the parked plan.
+pub(super) async fn plan_waiting(
+    tx: &mut Transaction<'_, Postgres>,
+    root: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.work w
+            JOIN public.work c ON c.parent_id=w.id AND c.source_work_id=w.id
+            WHERE (w.id=$1 OR (w.parent_id=$1 AND w.data ? 'plan_step'))
+              AND NOT c.ai AND c.deleted_at IS NULL AND NOT c.data ? 'plan_step'
+              AND c.data#>>'{awaiting_reply,kind}'='process'
+              AND c.status NOT IN ('SUCCESS','ERROR'))",
+    )
+    .bind(root)
+    .fetch_one(&mut **tx)
+    .await
+}

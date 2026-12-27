@@ -135,16 +135,15 @@ fn pdf_conversion_key_matches_the_legacy_unicode_json_encoding() {
 }
 
 #[tokio::test]
-async fn pdf_page_renders_only_the_requested_page_and_bounds_resolution() {
+async fn pdf_page_renders_only_the_requested_page_at_the_requested_resolution() {
     let cancel = CancellationToken::new();
     let small = render::page(pdf(80, 40), 2, &cancel).await.unwrap();
     assert_eq!((small.pages, small.width, small.height), (2, 160, 80));
     assert_blue(&small.png, 160, 80);
 
     let large = render::page(pdf(2000, 1000), 2, &cancel).await.unwrap();
-    assert_eq!((large.pages, large.width, large.height), (2, 3000, 1500));
-    assert_blue(&large.png, 3000, 1500);
-    assert!(large.png.len() <= MAX_PNG);
+    assert_eq!((large.pages, large.width, large.height), (2, 4000, 2000));
+    assert_blue(&large.png, 4000, 2000);
 }
 
 #[tokio::test]

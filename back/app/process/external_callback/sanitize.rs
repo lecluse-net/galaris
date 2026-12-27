@@ -1,5 +1,5 @@
 //! Use a single live size limit for the event journal, output and error message.
-//! Diagnostic exports have a separate fixed limit and hide launch URLs as well.
+//! Diagnostic exports also hide temporary download URLs.
 use serde_json::Value;
 use sqlx::PgConnection;
 
@@ -59,11 +59,13 @@ mod tests {
             json!({"_truncated": true, "preview": "{\"x\": \"...(truncated)"})
         );
         assert_eq!(clean(json!("abcdef"), 4).unwrap(), "abcd...(truncated)");
-        let nested = (0..10).fold(json!("hidden"), |value, _| json!([value]));
+        let nested = (0..10).fold(json!({"token":"hidden","value":42}), |value, _| {
+            json!([value])
+        });
         let bounded = clean(nested, 1024).unwrap();
         assert_eq!(
             bounded.pointer(&"/0".repeat(10)),
-            Some(&json!("...(truncated)"))
+            Some(&json!({"token":"***","value":42}))
         );
     }
 }

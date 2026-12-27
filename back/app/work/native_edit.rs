@@ -166,14 +166,19 @@ pub(super) async fn apply(
     let topic = patch.topic_id.unwrap_or(row.topic_id);
     let route = patch
         .forced_route
-        .unwrap_or_else(|| row.forced_route.clone());
+        .unwrap_or_else(|| row.forced_route.clone())
+        .map(|v| v.trim().to_ascii_uppercase())
+        .filter(|v| !v.is_empty());
     let effort = patch
         .forced_effort
-        .unwrap_or_else(|| row.forced_effort.clone());
+        .unwrap_or_else(|| row.forced_effort.clone())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
     let override_effort = patch
         .reasoning_effort_override
         .unwrap_or_else(|| row.reasoning_effort_override.clone());
     let objective = match patch.objective {
+        Some(Some(value)) if value.trim().is_empty() => None,
         Some(Some(value)) if row.python => Some(native_create::normalize_objective(&value)?),
         Some(Some(value)) if Some(value.as_str()) != row.objective.as_deref() => Some(
             native_create::editorial_html(&value)
@@ -189,6 +194,8 @@ pub(super) async fn apply(
         || effort != row.forced_effort
         || override_effort != row.reasoning_effort_override;
     let label_changed = label != row.label;
+    let execution_changed = execution_changed
+        || (label_changed && objective.is_none() && row.editable_draft && !row.python);
     if execution_changed
         && (!row.editable_draft && !row.python || row.status != "CREATE" || row.leased)
         || label_changed && row.leased
@@ -270,15 +277,16 @@ pub(super) async fn apply(
                 )?;
                 fields.insert("execution_scope".into(), scope);
             }
-        } else if objective != row.objective {
-            let edited = objective.as_deref().ok_or(LaunchError::Unsupported)?;
+        } else if objective != row.objective || (label_changed && objective.is_none()) {
+            let fallback = native_create::label_demand(label);
+            let edited = objective.as_deref().unwrap_or(&fallback);
             let data = data.as_mut().expect("validated standalone native metadata");
             let revision = data["execution_scope"]["revision"]
                 .as_i64()
                 .unwrap_or(0)
                 .saturating_add(1);
             data["_original_demand"] = edited.into();
-            data["execution_scope"] = native_create::draft_scope(id, edited, revision);
+            data["execution_scope"] = native_create::admitted_scope(id, edited, revision)?;
         }
     }
     let media = if objective == row.objective {

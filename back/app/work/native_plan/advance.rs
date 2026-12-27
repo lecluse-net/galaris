@@ -507,8 +507,7 @@ pub(super) async fn terminal_leaf_in(
          WHERE t.id=$1 AND t.parent_id=$2 AND t.requester_user_id=$3 AND t.agent_id=$4
            AND t.data->'execution_scope'=$5 AND t.data->'language'=$6
            AND t.data->'plan_step'=$10::jsonb
-           AND t.data @> '{\"plan_depth\":1,
-                           \"artifact_policy\":\"none\",\"delivery_policy\":\"forbidden\"}'::jsonb
+           AND t.data @> '{\"plan_depth\":1}'::jsonb
            AND NOT (t.data ? 'plan_skipped')
            AND (t.data->'plan_blocked_recovered') IS NOT DISTINCT FROM $13::jsonb
            AND t.status=$9::text::workstatus AND t.lease_owner=$7 AND t.lease_token IS NULL
@@ -523,7 +522,9 @@ pub(super) async fn terminal_leaf_in(
                        WHERE requirement->>'instruction'=m.instruction AND requirement->>'source_reference'=
                            'galaris://work/'||t.parent_id::text||'/amendment/'||m.idempotency_key))))
            AND NOT EXISTS (SELECT FROM public.work related
-                           WHERE related.parent_id=t.id OR related.source_work_id IN (t.id,t.parent_id))
+                           WHERE (related.parent_id=t.id OR related.source_work_id IN (t.id,t.parent_id))
+                           AND NOT COALESCE(NOT related.ai AND related.parent_id=related.source_work_id
+                               AND NOT related.data ? 'plan_step' AND related.data#>>'{awaiting_reply,kind}'='process',false))
            AND t.attempt_count=$14 AND a.attempt_number=t.attempt_count AND a.phase='DISPATCH'
            AND a.worker_id=$7 AND a.status=$9 AND a.finished_at IS NOT NULL
            AND a.retryable IS FALSE AND a.data->'native_plan_parent'=$8
@@ -550,6 +551,7 @@ pub(super) async fn terminal_leaf_in(
         return Ok(None);
     };
     if leaf.label != expected_leaf.label
+        || !super::validate::policy_matches(&leaf.data, expected_leaf)
         || leaf.objective != expected_leaf.objective
         || leaf.data["_original_demand"] != expected_leaf.objective
     {
@@ -671,7 +673,7 @@ async fn validate_leaf_receipt(
     Ok((
         run,
         blocked
-            .map(|reason| format!("BLOCKED: {reason}"))
+            .map(|reason| format!("BLOCKED: {reason}\n{}", result.result))
             .unwrap_or(result.result),
         feedback,
     ))

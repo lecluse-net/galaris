@@ -81,6 +81,9 @@ pub(super) struct Candidate {
     pub urgent: bool,
 }
 
+/// The watcher set is replaced from this snapshot. Process waits keep their
+/// lease without consuming a scheduler slot, so a partial snapshot can hide
+/// the same expired attempt indefinitely behind live reservations.
 pub(super) async fn owned_work_items(pool: &PgPool) -> Result<Vec<Candidate>, sqlx::Error> {
     sqlx::query_as(
         "SELECT t.id,t.lease_token AS lease,a.id AS attempt,t.revision,
@@ -91,6 +94,9 @@ pub(super) async fn owned_work_items(pool: &PgPool) -> Result<Vec<Candidate>, sq
               AND (t.lease_expires_at IS NULL OR t.lease_expires_at<=statement_timestamp()))) AS retired,
             CASE WHEN pg_input_is_valid(run.inference,'uuid') THEN run.inference::uuid END AS inference,
             (t.deleted_at IS NOT NULL OR t.cancel_requested OR t.paused OR coalesce(a.data ? 'native_wait',false)
+             OR (a.data ? 'native_process_wait' AND NOT EXISTS (
+                 SELECT FROM public.work c WHERE c.parent_id=t.id AND c.id::text=a.data->>'native_process_wait'
+                     AND c.status NOT IN ('SUCCESS','ERROR') AND c.deleted_at IS NULL))
              OR t.lease_expires_at IS NULL OR t.lease_expires_at<=clock_timestamp()+interval '20 seconds') AS urgent
          FROM public.work t
          JOIN public.work_attempts a ON a.work_id=t.id AND a.lease_token=t.lease_token

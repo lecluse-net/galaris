@@ -18,7 +18,8 @@ impl Emptied {
 fn selected_number(line: &[u8], prefix: &[u8], slot: &mut Option<u32>) -> Result<(), Failure> {
     if let Some(value) = line.strip_prefix(prefix) {
         let end = value.iter().position(|b| *b == b']').ok_or(Failure::Unavailable)?;
-        if slot.replace(number(&value[..end])?).is_some() {
+        let number = number(&value[..end])?;
+        if slot.replace(number).is_some_and(|prior| prior != number) {
             return Err(Failure::Unavailable);
         }
     }
@@ -38,13 +39,13 @@ pub(in crate::bridge::mail) async fn empty_special(
     let trust = fixture::trust();
     #[cfg(not(test))]
     let trust = system_client().await?;
-    session(settings, trust, move |wire, budget| {
+    session(settings, trust, move |wire| {
         let mut found = false;
-        command(wire, budget, "A3", "LIST \"\" *", |line, literal| {
+        command(wire, "A3", "LIST \"\" *", |line, literal| {
             if let Some(item) = folder(line, literal)
                 && item.name == mailbox
             {
-                if found || !item.selectable || item.role != Some(role.as_str()) {
+                if !item.selectable || item.role != Some(role.as_str()) {
                     return Err(Failure::Configuration);
                 }
                 found = true;
@@ -55,7 +56,7 @@ pub(in crate::bridge::mail) async fn empty_special(
             return Err(Failure::Configuration);
         }
         let mut targeted = false;
-        command(wire, budget, "P1", "CAPABILITY", |line, _| {
+        command(wire, "P1", "CAPABILITY", |line, _| {
             if let Some(caps) = line.to_ascii_uppercase().strip_prefix(b"* CAPABILITY ") {
                 targeted = caps.split(u8::is_ascii_whitespace)
                     .any(|s| s == b"UIDPLUS" || s == b"IMAP4REV2");
@@ -69,7 +70,7 @@ pub(in crate::bridge::mail) async fn empty_special(
         // Bound both mutations to the same UID range. Never use '*' or a global
         // EXPUNGE, which could also remove messages delivered after SELECT.
         let (mut validity, mut next) = (None, None);
-        command(wire, budget, "P2", &select, |line, _| {
+        command(wire, "P2", &select, |line, _| {
             let line = line.to_ascii_uppercase();
             selected_number(&line, b"* OK [UIDVALIDITY ", &mut validity)?;
             selected_number(&line, b"* OK [UIDNEXT ", &mut next)
@@ -78,11 +79,11 @@ pub(in crate::bridge::mail) async fn empty_special(
         let last = next.ok_or(Failure::Unavailable)? - 1;
         if last > 0 {
             let mark = format!("UID STORE 1:{last} +FLAGS.SILENT (\\Deleted)");
-            command(wire, budget, "P3", &mark, |_, _| Ok(()))?;
+            command(wire, "P3", &mark, |_, _| Ok(()))?;
             let expunge = format!("UID EXPUNGE 1:{last}");
-            command(wire, budget, "P4", &expunge, |_, _| Ok(()))?;
+            command(wire, "P4", &expunge, |_, _| Ok(()))?;
             let mut empty = false;
-            command(wire, budget, "P5", &format!("UID SEARCH UID 1:{last}"), |line, _| {
+            command(wire, "P5", &format!("UID SEARCH UID 1:{last}"), |line, _| {
                 if line.trim_ascii().eq_ignore_ascii_case(b"* SEARCH") {
                     empty = true;
                 }

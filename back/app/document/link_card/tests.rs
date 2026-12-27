@@ -44,17 +44,15 @@ fn public_metadata_uses_first_values_and_never_promotes_page_markup() {
 
 static FETCHES: AtomicUsize = AtomicUsize::new(0);
 
-fn fixture(url: Url, limit: usize, truncate: bool) -> BoxFuture<'static, Content> {
+fn fixture(url: Url) -> BoxFuture<'static, Content> {
     Box::pin(async move {
         FETCHES.fetch_add(1, Ordering::SeqCst);
         match url.host_str().unwrap() {
             "www.youtube.com" => {
                 assert_eq!(url.path(), "/oembed");
-                assert_eq!(limit, 128 * 1024);
                 Ok((url,"application/json".into(),serde_json::to_vec(&json!({"title":"Synthetic <video>","author_name":"Example","thumbnail_url":"https://images.example.invalid/preview.png"})).unwrap()))
             }
             "images.example.invalid" => {
-                assert_eq!(limit, 5 * 1024 * 1024);
                 let mut bytes = std::io::Cursor::new(Vec::new());
                 image::DynamicImage::new_rgba8(20, 10)
                     .write_to(&mut bytes, image::ImageFormat::Png)
@@ -62,7 +60,6 @@ fn fixture(url: Url, limit: usize, truncate: bool) -> BoxFuture<'static, Content
                 Ok((url, "image/png".into(), bytes.into_inner()))
             }
             "example.invalid" => {
-                assert!(truncate);
                 Ok((url, "application/pdf".into(), b"Synthetic".to_vec()))
             }
             _ => panic!("Unexpected preview destination"),

@@ -85,7 +85,7 @@ impl Recipient {
             let reference = id.simple().to_string()[..8].to_ascii_uppercase();
             sqlx::query("INSERT INTO public.messenger_interactions(id,reference,kind,agent_id,connection_id,
                         service_id,room_id,user_id,title,body,options,free_text,metadata,expires_at)
-                VALUES($1,$2,'mail_approval',$3,$4,$5,$6,$7,$8,$9,$10,false,$11,clock_timestamp()+interval '7 days')")
+                VALUES($1,$2,'mail_approval',$3,$4,$5,$6,$7,$8,$9,$10,false,$11,NULL)")
                 .bind(id).bind(&reference).bind(self.agent).bind(connection).bind(service).bind(room.to_string())
                 .bind(external).bind(title).bind(body).bind(&options)
                 .bind(json!({"delivery_id":delivery,"idempotency_key":locator,"language":language,"interpretation_required":false}))

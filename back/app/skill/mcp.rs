@@ -79,7 +79,7 @@ impl Read {
         let properties = match self {
             Self::List => json!({"agent_id":id,"administration":boolean(delegated),
                 "include_unavailable":boolean(extended),"offset":{"type":"integer","minimum":0,"default":0},
-                "limit":{"type":"integer","minimum":1,"maximum":500,"default":50}}),
+                "limit":{"type":"integer","minimum":1,"default":50}}),
             Self::Guide => {
                 json!({"skill_id":id,"owner_agent_id":id,"skill_code":{"type":["string","null"],"default":null},
                 "administration":boolean(delegated)})
@@ -93,12 +93,9 @@ impl Read {
         tx: &mut Tx<'_>,
         agent: i32,
     ) -> Result<Permit, InferenceError> {
-        if !runtime::try_read_catalogue(tx)
+        runtime::read_catalogue(tx)
             .await
-            .map_err(|_| InferenceError::Storage)?
-        {
-            return Err(InferenceError::Forbidden);
-        }
+            .map_err(|_| InferenceError::Storage)?;
         let (manager, account) = caps::skill_service_access(tx, agent, self.declaration()).await?;
         Ok(Permit {
             account,
@@ -274,7 +271,7 @@ impl Permit {
                     return Err(InferenceError::Forbidden);
                 }
                 let limit = args.limit.unwrap_or(50);
-                if !(1..=500).contains(&limit) {
+                if limit == 0 {
                     return Err(INVALID);
                 }
                 let visibility = runtime::Visibility::current(tx, self.agent, docs)
@@ -303,7 +300,7 @@ async fn page(
     mut skip: usize,
     limit: usize,
 ) -> Result<Value, InferenceError> {
-    let mut page = Vec::with_capacity(limit);
+    let mut page = Vec::new();
     let mut after = None;
     while page.len() < limit {
         let batch = skip.saturating_add(limit - page.len()).clamp(64, 500);

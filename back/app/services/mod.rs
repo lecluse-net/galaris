@@ -7,7 +7,9 @@ pub(crate) fn process_administration_sql() -> &'static str {
 }
 
 mod administration;
-pub(crate) use administration::catalogue::{base_preset_codes, catalogue_preset};
+pub(crate) use administration::catalogue::{
+    base_preset_codes, catalogue_preset, yaml as parse_catalogue_yaml,
+};
 mod assistant_installation;
 pub(crate) mod authorization_read;
 pub(crate) mod authorization_read_router;

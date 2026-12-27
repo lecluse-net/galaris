@@ -58,7 +58,7 @@ async fn postgres_process_http_launch_executes_frozen_plan_and_replays() {
         );
     }
     for request in [
-        json!({"agent_id":agent,"idempotency_key":"lab-process-case:reserved"}),
+        json!({"agent_id":agent,"bpmn_participant":{"id":"unknown","collaboration":"group"}}),
         json!({"agent_id":agent,"start_event_id":"Missing"}),
         json!({"agent_id":agent,"input":{"amount":{"type":"int","value":"invalid"}}}),
         json!({"agent_id":agent,"actor_assignments":{"unknown":1}}),
@@ -95,7 +95,7 @@ async fn postgres_process_http_launch_executes_frozen_plan_and_replays() {
     // must not also lock the existing run, since the worker locks the run
     // before checking that same authorization.
     {
-        use crate::app::process::native_launch::{admit, authorize_launch};
+        use crate::app::process::native_launch::{admit_in, authorize_launch};
         let actor = Actor {
             user: crate::core::user::profile(&pool, owner.id).await.unwrap(),
             role_id: Some(owner.role),
@@ -109,8 +109,8 @@ async fn postgres_process_http_launch_executes_frozen_plan_and_replays() {
         let (id, row, archived) =
             authorize_launch(&mut replay, &actor, &Default::default(), &code, agent)
                 .await.unwrap();
-        let receipt = Box::pin(admit(&mut replay, &actor, agent, id, row, input.as_object().unwrap(),
-            Some("explicit"), Some("Start"), None, archived)).await.unwrap();
+        let receipt = Box::pin(admit_in(&mut replay, &actor, agent, id, row, input.as_object().unwrap(),
+            Some("explicit"), Some("Start"), None, archived, None, None, None, &[], None)).await.unwrap();
         assert!(receipt.deduplicated);
         assert_eq!(receipt.id, run);
         let mut worker = pool.begin().await.unwrap();
@@ -147,6 +147,42 @@ async fn postgres_process_http_launch_executes_frozen_plan_and_replays() {
     assert_eq!(origins["amount"]["actor_user_id"], owner.id);
     assert_eq!(start, "Start");
     assert_eq!(jobs, 1);
+    sqlx::query(r#"UPDATE public.process_definitions SET bpmn_xml=replace(bpmn_xml,
+        '</definitions>', '<collaboration id="team"><participant id="desk" processRef="Process"/></collaboration></definitions>') WHERE id=$1"#)
+        .bind(definition).execute(&pool).await.unwrap();
+    for public in [
+        "lab-process-case:reserved",
+        "retry:external",
+        &"long".repeat(100),
+    ] {
+        let request = json!({"agent_id":agent,"idempotency_key":public,
+            "bpmn_participant":{"id":"desk","collaboration":"team"}});
+        let first = send(&owner, &request)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        let second = send(&owner, &request)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(first["run_id"], second["run_id"]);
+        assert_eq!(second["deduplicated"], true);
+        let stored: String =
+            sqlx::query_scalar("SELECT idempotency_key FROM public.process_runs WHERE id=$1")
+                .bind(serde_json::from_value::<Uuid>(first["run_id"].clone()).unwrap())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_ne!(stored, public);
+    }
     let new_run = send(
         &owner,
         &json!({"agent_id":agent,"idempotency_key":"pending"}),

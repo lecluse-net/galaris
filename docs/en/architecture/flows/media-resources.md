@@ -28,10 +28,9 @@ revision sidecars and captures; the next view regenerates them.
 For a PDF attachment, the [local renderer](../../../../back/app/file_share/downloads/thumbnail.rs)
 runs `pdftoppm` on the first page. For DOCX and ODS Document attachments, the
 [extractor](../../../../back/app/document/import/convert.rs) reads an excerpt up to
-the first explicit page break or from the first sheet. Limits are 16 MiB per archive
-and 2 MiB and 100,000 nodes per XML part. The isolated browser receives escaped
-paragraphs. The thumbnail omits the original page layout. The original remains
-downloadable if the text is missing or a limit is exceeded.
+the first explicit page break or from the first sheet. The isolated browser receives escaped
+paragraphs. The thumbnail omits the original page layout. The original remains downloadable
+if the text is missing.
 
 The [thumbnail service](../../../../back/app/document/thumbnail/attachment.rs)
 checks the source and access rights before rendering and before writing to the cache.
@@ -68,7 +67,7 @@ screen. Chat bubbles share a URL while mounted. Cancelling one reader preserves 
 the last cancellation aborts transport. Agent selections share only simultaneous reads,
 partitioned by scope (`management`, `dialogue`, `teams`), with no retained result between openings.
 
-Galaris separates a resource's canonical identity, its bounded transfer, and the strictly technical temporary files required by certain libraries.
+Galaris separates a resource's canonical identity, its transfer and temporary files required by certain libraries.
 
 ## Nextcloud files
 
@@ -76,22 +75,17 @@ The WebDAV bridge preserves decoded names; the facade encodes each segment once 
 a URI. Listing and search walk folders with `Depth: 1`, without depending on `Depth: infinity`.
 Cursors are bound to the account, folder and traversal mode; search also binds the agent and
 query. An entry fingerprint prevents silently continuing a page whose folder changed.
-DAV metadata responses are limited to 8 MiB; one page visits at most 64 folders and 64 levels.
-A collection whose response exceeds this limit produces an explicit error.
 
 Creation and copying without replacement use `If-None-Match: *`. Replacements, edits and text
 appends use a strong ETag and `If-Match`. `file_read` and `file_info` expose `etag`, which is
 passed as `expected_etag` to mutations. Without an explicit token, an edit still protects its
-own read-modify-write cycle. Reads intended for the model are bounded to 16 MB; edits are
-bounded to 500,000 characters. Transfers retain their separate byte budget. A Nextcloud source
-changed during a move to another provider is preserved: the result reports that only the copy
-succeeded.
+own read-modify-write cycle. If a Nextcloud source changes during a move to another provider,
+Galaris preserves the source and reports that only the copy succeeded.
 
-Generic Nextcloud operations neither delete nor relocate directories. Calls have finite
-deadlines, interrupted downloads remove their temporary file, and mutations are not retried
-automatically after an ambiguous network outcome. An OCS sharing response must confirm success
-and supply a usable link before being reported successful. Text search reports skipped files
-that are unreadable, binary or too large.
+Generic Nextcloud operations neither delete nor relocate directories. Interrupted downloads
+remove their temporary file. After a network failure leaves the outcome unclear, Galaris
+does not automatically replay the mutation. An OCS sharing response must confirm success
+and supply a usable link. Text search reports unreadable and binary files it skipped.
 
 ## Source search
 
@@ -125,7 +119,7 @@ to run again; it does not implicitly mount new functions in the run.
 Canonical attachment
   → <service.code>://<room-locator-provider>/<attachment-uuid-local>
   → prompt and tools with this exact URI
-  → bounded temporary materialization only if a consumer requires bytes
+  → temporary materialization only if a consumer requires bytes
   → deletion of the temporary file
 ```
 
@@ -181,8 +175,7 @@ The reference exchanged between tools, work items, and providers is canonical: `
 `<code-tool>://locator`. `file_schemes`
 and the other `file_*` functions belong to the built-in `file_sharing` Service, even for the
 `galaris://` provider. `file_schemes` announces the effective capabilities, `file_write` writes complete UTF-8 or base64-encoded binary content, and `file_copy` streams between two schemes. Relative paths and former implicit local schemes are rejected: no implicit conversion chooses storage on behalf of the agent.
-The `galaris://` provider exposes only name and text search; semantic search belongs to `memory://`. A copy from `galaris://`, `memory://`, or `document://`
-uses the file's general binary limit rather than the limit for a single text write.
+The `galaris://` provider exposes name and text search. Semantic search belongs to `memory://`.
 
 On `document://`, `file_search(mode="name")` filters titles and filenames under ACLs,
 with SQL pagination and compact metadata without body excerpts or passages. Modes `text`
@@ -199,31 +192,36 @@ remain downloadable.
 
 This HTTP transport belongs to the Galaris bridge and does not depend on the external
 AFFiNE MCP server's lifecycle. Calls reuse cookies for ten minutes per AFFiNE instance
-and credentials, in a cache limited to 128 sessions. Concurrent clients share their
+and credentials. The cache keeps up to 128 idle sessions. Concurrent clients share their
 login. HTTP 401 invalidates the session for the next explicit call, without replaying
 a download or upload. Other failures retain their HTTP status in the tool diagnostic
 without exposing the remote response body, so HTTP 429 remains identifiable as a rate limit.
-A rate-limited login defers new authentication according to `Retry-After` in seconds
-(60 seconds by default, at most ten minutes), without blocking waits or automatic replay.
+When AFFiNE returns a valid `Retry-After` during login, the bridge respects the delay in
+seconds or the HTTP date without blocking waits or automatic replay.
 
 A collection destination of `file_copy` or `file_move` preserves the source name. Provider metadata makes it possible to recognize an existing directory even when the caller omits the trailing `/`. A provider space such as an AFFiNE workspace or a Messenger room is likewise completed with the source name; `/` remains necessary to unambiguously declare a collection that does not yet exist. A move rejects, before copying, any source that the generic façade cannot delete, so as never to produce a partial move presented as a failure.
 
-The preserved name is that of the source `ResourceDescriptor`, not necessarily the last segment of the locator: an attachment addressed by UUID thus retains its actual name. Specialized image, audio, and Messenger tools also receive canonical URIs. If they require a local path, they call `materialize_resource` into a bounded temporary file that they delete after the call. A `nextcloud://`, `console://`, HTTPS, Mail, or Messenger URI is therefore consumed directly. Outputs are written by `resource_create`/`resource_write`
+The preserved name comes from the source `ResourceDescriptor`. An attachment addressed
+by UUID thus retains its actual name. Specialized image, audio and Messenger tools also
+receive canonical URIs. If they require a local path, they call `materialize_resource`
+to create a temporary file and delete it after the call. A `nextcloud://`, `console://`,
+HTTPS, Mail or Messenger URI can therefore be used directly. Outputs are written by `resource_create`/`resource_write`
 and expose the canonical URI that was created or delivered.
 
 `image_from_pdf` renders one physical PDF page as a faithful PNG without inference or OCR.
-It materializes at most 64 MB of an authorized source, runs PDFium in a child process bounded
-by time, memory and output size, then creates the image through `resource_create` at an explicit
-destination. The whole page is retained at up to 144 dpi, with a 3000-pixel longest side.
-The result includes source and derivative URIs, page, page count, dimensions and MIME.
-The source is unchanged and existing destinations are never overwritten. Cancellation kills
+After the source access check, `pdfinfo` reads the dimensions and page count. `pdftoppm`
+renders the whole page at 144 dpi. Resolution decreases only if the dimensions exceed
+Poppler's supported range or the RGB pixels would exceed available memory. The result
+includes the source URI, the PNG URI created in `file://`, the page number, page count,
+dimensions and MIME type. Existing files remain unchanged. Cancellation kills
 and drains the worker before removing temporaries. The tool runs in a work item and checks the
 Multimedia function grant and both resources' permissions. A Process requiring `image/*` receives the PNG URI,
 never a renamed PDF.
 
 The [Rust implementation](../../../../back/app/file_share/pdf.rs) of `file_to_pdf` creates
-a single-page PDF from a readable PNG, JPEG or WebP image with a `file://` URI.
-The destination is `file://`. Input and output are each limited to 64 MB.
+a PDF in `file://`. It processes images frame by frame, converts Office documents with
+LibreOffice and uses the isolated browser for UTF-8 text, HTML, SVG and Markdown.
+A PDF supplied as input retains its original content.
 This operation is independent of DOCX and ODS thumbnail generation.
 
 Descriptors distinguish `name`, the displayed source filename or title, from `entry_name`,
@@ -260,10 +258,9 @@ text/image transport and existing fallbacks.
 When the model or transport cannot accept the media, preparation automatically supplies
 an image description from the configured vision model, a transcript from a 96 kbit/s MP3 copy, or a specialist
 video analysis. The conversation model stays unchanged. For PDFs and Office documents without
-compatible file input, it supplies extracted/OCR text and at most eight rendered pages:
-images when vision is available, otherwise textual descriptions from the vision specialist.
-Incomplete visual coverage is explicit. Video analysis requires a video track and a duration
-of at most twenty minutes.
+compatible file input, preparation supplies extracted or OCR text and rendered pages.
+The model receives images if supported, otherwise descriptions from the vision specialist.
+Preparation reports incomplete visual coverage. Video analysis requires a video track.
 
 Automatic preparation and `image_read`, `audio_transcribe`, `audio_listen`, and `video_read`
 check Memory before running inference. Results are private to the agent and tied to the
@@ -275,20 +272,22 @@ a new destination. `video_read` can reuse the transcript when only the visual pr
 When the video uses speech-to-text, both tools can reuse the same complete segments for the
 same file and language.
 
-The Multimedia `video_read` tool enriches analysis with spoken text: an explicitly supplied
-SRT/WebVTT `subtitles_uri` (authorized canonical URI, at most 1 MB), then embedded text
-subtitles, then isolated `app.audio` normalization and the Agent's STT model. Temporary files
-and segments are removed after success, error or cancellation. Subtitle authorization denials
-stop the call; unreadable tracks can fall back. Image subtitle tracks and burned-in captions
-are not OCRed. The result preserves `analysis` and adds `transcript`: timestamped text,
-provenance, language, status and warnings. Text is bounded to 120,000 characters with explicit
-truncation. A quoted, untrusted-data excerpt is added within the specialist's existing
-10,000-character prompt limit; `specialist_context_truncated` signals reduced coverage.
-Without audio, without an STT model or after STT failure, visual analysis remains available
-with an explicit status. The STT fallback has a five-minute total timeout and retains segments
-already transcribed after a later failure. `cost` covers media analysis only; STT calls have
-their own LLM accounting. This addition concerns the `video_read` tool; native attachment
-preparation retains its existing contract.
+`audio_listen` analyzes sound from a 128 kbit/s stereo MP3 copy. `audio_transcribe`
+processes long recordings in segments of about ten minutes. The optional `minutes`
+parameter limits transcription to the start of the recording. A standalone call saves
+the transcript before attempting an optional summary. The transcript remains available
+if the summary model is unavailable.
+
+`video_read` first tries the SRT or WebVTT subtitles specified by `subtitles_uri`, then
+embedded text subtitles, then the agent's speech-to-text model. A subtitle access denial
+stops the call. An unreadable track allows the next source to be tried. The tool does not
+perform OCR on image subtitles or burned-in captions. The video specialist receives the
+available transcript as untrusted data. The result separates `analysis` from `transcript`,
+which contains timestamped text, provenance, language, status and warnings. If speech
+recognition fails, previously transcribed segments remain available. Visual analysis can
+proceed even without audio or a speech-to-text model. The `cost` field covers media
+analysis. Speech-to-text calls are accounted for separately. Temporary files are removed
+after success, error or cancellation.
 
 During model discovery, an absent modality stays unknown until catalog enrichment. Chat defaults
 must not fabricate image, file, audio or video refusals; explicit provider values take precedence.
@@ -301,9 +300,8 @@ and other settings are preserved. Newly created models use the discovered capabi
 No schema change or automatic migration is required.
 
 `PYDANTIC_AI_BINARY_INPUT_MAX_BYTES` bounds the total unique native bytes per run (20,000,000 by
-default), including media staged for specialist fallback. Non-document media transcripts are limited to 120,000
-characters per run, prioritizing current messages. Oversized or inaccessible files,
-unavailable fallback and empty analysis carry an explicit notice.
+default), including media staged for specialist fallback. Current messages take priority.
+Oversized or inaccessible files, unavailable fallback and empty analysis carry an explicit notice.
 `image_read`, `audio_listen`, `video_read`, `audio_transcribe` and appropriate file
 readers remain available with their existing effects, including image descriptions in Memory.
 A URI alone is never treated as already observed content. Automatic STT is skipped only for
@@ -311,12 +309,12 @@ audio whose format and declared size qualify for native input. Preflight countin
 approximate 4096 tokens per media item instead of counting base64 as prose; actual consumption
 comes from the provider's reported usage.
 
-PDF, Office and text documents are prepared before admission. The reader locally compares
-their complete text and visual pages against the model's context capacity, after conversation,
-static tools, output and a 20% margin. Unknown capacity uses a 32,000-token fallback.
-A complete document is supplied when it fits; otherwise RAG selects cited passages within
-an input budget shared between files. No LLM decides this routing. Configured embeddings
-complement lexical ranking; failure retains lexical retrieval with a warning. Selected
+When handling a text document, the gateway estimates how much room remains in the model's
+published context after accounting for the request and its requested output. This estimate
+guides the choice between sending the full text and selecting cited passages. It cannot
+by itself cause rejection. Without a known context size, the gateway sends the full text.
+Configured embeddings complement lexical ranking. If they fail, retrieval falls back to
+lexical matches with a warning. Selected
 passages are not exhaustive evidence. `document_analyze` retains resumable full traversal
 and visual analysis.
 
@@ -332,14 +330,13 @@ drained before deletion; short source-locked registration prevents late workspac
 Cleanup callbacks run no SQL. Cache eviction on rollback is rebuildable. Immutable reads
 reuse the manifest after checking access, metadata and the file fingerprint (size, inode,
 device and modification/change timestamps). Changed fingerprints and remote sources require
-fresh materialization. Prepared text stays in RAM only during a read; disk cache is bounded
-by seven days, 2 GiB and 256 entries per agent. See decision 0261.
+fresh materialization. Prepared text stays in RAM only during a read. See decision 0261.
 
 `file_search` also accepts an exact documentary file URI with `mode="semantic"` or
 `mode="text"`, allowing follow-up questions without attaching the source again.
-One result represents the file and its structured passages (physical page, character
-offsets and text), within a 1,800-token budget before the JSON envelope. Lexical
-search makes no embedding calls and does not replace the vector index. Collection
+Each result identifies the file and provides passages with physical page numbers, character
+offsets and text. Overlapping passages cover the source. `max_results` controls how many
+matches are returned. Lexical search makes no embedding calls and preserves the vector index. Collection
 searches and Document/Memory/Data body searches retain their existing contracts.
 `file_info` advertises `content_search` for managed documentary files, and automatic
 RAG inputs explain how to query their source URI again. Access is rechecked after
@@ -348,8 +345,10 @@ Application composition binds the reader port, without a File Sharing business
 dependency on the LLM domain. Removing a current attachment retains its source for
 revisions; deleting the owning Document retires these references and purges its index.
 
-Semantic ranking filters candidates below cosine 0.5; lexical matches remain independently
-eligible. Rank alone is not relevance or answer evidence. A `file_read` base64 result does
+Hybrid ranking combines lexical and semantic ranks without a similarity threshold.
+Equal similarities carry equal semantic weight. When combined scores tie, passages
+closest to the strongest match come first. Rank alone does not establish relevance
+or prove an answer. A `file_read` base64 result does
 not prove decoded text or exhaustive coverage. Confirmed external deletion retains
 `state=deleted` if extraction cleanup fails, with `indexing_status=failed`, so callers
 are not encouraged to replay the source mutation.

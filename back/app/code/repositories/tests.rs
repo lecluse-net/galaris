@@ -11,6 +11,14 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+#[test]
+fn repository_uri_accepts_long_relative_paths_and_rejects_escape() {
+    let path = "src/".repeat(1_025) + "repo";
+    assert_eq!(console_directory(&format!("console://{path}/")), Some(path));
+    assert!(console_directory("console://nested/%2e%2e/security").is_none());
+    assert!(console_directory("console://user@elsewhere/path").is_none());
+}
+
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
@@ -54,8 +62,8 @@ async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
     .bind(room)
     .fetch_one(&mut *tx)
     .await?;
-    // Only the newest and oldest workspaces have a human grant. The older
-    // grant must not pull the 51st repository into the room history.
+    // Both accessible repositories must appear even if 49 inaccessible
+    // entries separate them. Revocation must hide only the affected item.
     let workspace: Uuid = sqlx::query_scalar(
         "WITH w AS (
            INSERT INTO code_workspaces(id,connection_id,agent_id,owner_user_id,label,
@@ -87,6 +95,7 @@ async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
                  VALUES($1,$2,$3,$4,true,$5,0,'read','opening',now()+interval '1 minute')")
         .bind(session).bind(workspace).bind(user).bind(role).bind(&nonce).execute(&mut *tx).await?;
     tx.commit().await?;
+    crate::app::code::editor::tests::exercise_ticket(&pool, session).await?;
 
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
@@ -123,7 +132,19 @@ async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
     let detail = read().send().await?.error_for_status()?.bytes().await?;
     assert_eq!(serde_json::from_slice::<Value>(&detail)?, expected);
     let rows = list().send().await?.error_for_status()?.bytes().await?;
-    assert_eq!(serde_json::from_slice::<Value>(&rows)?, json!([expected]));
+    let oldest: Uuid = sqlx::query_scalar(
+        "SELECT id FROM code_workspaces WHERE connection_id=$1 AND generation='51'",
+    )
+    .bind(connection)
+    .fetch_one(&pool)
+    .await?;
+    let earlier = json!({
+        "id":oldest, "uri":format!("galaris://code/{oldest}"), "label":"team/51", "mode":"read"
+    });
+    assert_eq!(
+        serde_json::from_slice::<Value>(&rows)?,
+        json!([expected, earlier])
+    );
     room::exercise(&state, &client, &base, &token, agent, user, room).await?;
     let heartbeat = || client.post(format!("{base}/sessions/{session}/heartbeat")).bearer_auth(&token);
     let resume = || client.post(format!("{base}/sessions/{session}/resume?automatic=true")).bearer_auth(&token);
@@ -188,8 +209,8 @@ async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
         ).bind(session).fetch_one(&pool).await?;
         assert!(revoked);
     }
-    // A user with eight live reservations cannot add a ninth, even before
-    // the external runtime is consulted.
+    // The ninth reservation reaches the runtime. Its own unavailability
+    // must not be confused with an application-wide session quota.
     let reservations: Vec<Uuid> = sqlx::query_scalar(
         "INSERT INTO public.code_sessions(id,workspace_id,user_id,role_id,role_bound,session_family,
              auth_version,mode,state,expires_at)
@@ -198,10 +219,20 @@ async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
     )
     .bind(user).bind(role).bind(&nonce).bind(connection).bind(workspace).fetch_all(&pool).await?;
     assert_eq!(reservations.len(), 8);
-    let busy = client.post(format!("{base}/workspaces/{workspace}/sessions"))
+    let ninth = client.post(format!("{base}/workspaces/{workspace}/sessions"))
         .bearer_auth(&token).json(&json!({"mode":"read"})).send().await?;
-    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert!(busy.text().await?.contains("code_editor_busy"));
+    assert!(!ninth.status().is_success());
+    assert!(!ninth.text().await?.contains("code_editor_busy"));
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM code_sessions WHERE workspace_id=$1 AND state='failed'
+         AND cookie_digest IS NULL AND ticket_digest IS NULL)"
+        )
+        .bind(workspace)
+        .fetch_one(&pool)
+        .await?
+    );
+    tokio::time::timeout(Duration::from_secs(3), cleanup.tick()).await?;
     sqlx::query("DELETE FROM public.code_sessions WHERE id=ANY($1)")
         .bind(&reservations).execute(&pool).await?;
     // A failed editor launch on this synthetic non-console account still
@@ -221,6 +252,12 @@ async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
         .execute(&pool)
         .await?;
     assert_eq!(read().send().await?.status(), StatusCode::NOT_FOUND);
+    let rows = list().send().await?.error_for_status()?.bytes().await?;
+    assert_eq!(serde_json::from_slice::<Value>(&rows)?, json!([earlier]));
+    sqlx::query("DELETE FROM code_grants WHERE workspace_id=$1")
+        .bind(oldest)
+        .execute(&pool)
+        .await?;
     let rows = list().send().await?.error_for_status()?.bytes().await?;
     assert_eq!(serde_json::from_slice::<Value>(&rows)?, json!([]));
     sqlx::query("DELETE FROM role_privileges WHERE role_id=$1")

@@ -119,7 +119,7 @@ pub(in crate::app::process) async fn verify(
         SELECT gen_random_uuid(),id,3,$2,$3 FROM saved").bind(id).bind(&imported).bind(&sources).execute(pool).await.unwrap();
     for change in [
         json!({"expected_revision":3,"graph":graph}),
-        json!({"expected_revision":3,"xml":xml,"imports":{}}),
+        json!({"expected_revision":3,"xml":imported,"imports":{}}),
     ] {
         assert_eq!(
             update(owner, change).await.unwrap().status(),
@@ -154,6 +154,18 @@ pub(in crate::app::process) async fn verify(
     .unwrap();
     assert_eq!(unchanged["revision"], 3);
     assert_eq!(unchanged["imports"], sources["imports"]);
+    let edited = imported.replace("<process ", "<process name=\"Updated\" ");
+    let updated = update(owner, json!({"expected_revision":3,"xml":edited}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(updated["revision"], 4);
+    assert_eq!(updated["imports"], sources["imports"]);
+    assert_eq!(updated["xml"], edited);
 
     let owned = create(
         owner,

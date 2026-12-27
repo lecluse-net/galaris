@@ -1,5 +1,5 @@
 WITH document_refs AS MATERIALIZED (/* references */)
-SELECT m.node_kind,m.source_managed,d.document_format,
+SELECT m.node_kind,m.source_managed,m.revision,d.document_format,
        coalesce(CASE m.node_kind
            WHEN 'attachment' THEN attachment.owner_agent_id=$1 OR attachment.owner_user_id=$3
            WHEN 'folder' THEN EXISTS (SELECT FROM public.document_tags t

@@ -132,8 +132,14 @@ async fn postgres_skill_service_package_create_is_exclusive_and_replay_rechecks_
             .await
             .unwrap();
         std::fs::write(&file, vec![b'x'; bytes.len()])?;
+        verify_service_skill(&mut tx, caller, &path, bytes, &receipt)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&file)?, vec![b'x'; bytes.len()]);
+        let mut forged = receipt.clone();
+        forged["size"] = serde_json::json!(bytes.len() + 1);
         assert!(
-            verify_service_skill(&mut tx, caller, &path, bytes, &receipt)
+            verify_service_skill(&mut tx, caller, &path, bytes, &forged)
                 .await
                 .is_err()
         );
@@ -142,11 +148,9 @@ async fn postgres_skill_service_package_create_is_exclusive_and_replay_rechecks_
             .bind(&code)
             .execute(&mut *tx)
             .await?;
-        assert!(
-            verify_service_skill(&mut tx, caller, &path, bytes, &receipt)
-                .await
-                .is_err()
-        );
+        verify_service_skill(&mut tx, caller, &path, bytes, &receipt)
+            .await
+            .unwrap();
         tx.rollback().await?;
         sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
             .bind(connection)

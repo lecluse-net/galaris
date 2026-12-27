@@ -27,7 +27,6 @@ use super::{
 };
 
 pub(super) const PURPOSE: &str = "agent.synthesis";
-const REQUEST_LIMIT: u32 = 2;
 
 #[derive(FromRow)]
 struct Parent {
@@ -127,7 +126,9 @@ pub(super) async fn lock_active_in(
         reasoning_effort: Option::deserialize(&identity["reasoning_effort"])
             .map_err(|_| PlanPublishError::Conflict)?,
         executor_profile_effort: Some("high".into()),
-        request_limit: Some(REQUEST_LIMIT),
+        request_limit: Some(
+            u32::deserialize(&identity["request_limit"]).map_err(|_| PlanPublishError::Conflict)?,
+        ),
         driver: WorkDriver::Internal,
     };
     let authority = authorize_work_step(tx, &claim, WorkStep::Synthesis).await?;
@@ -275,7 +276,7 @@ async fn start_locked(
         model_code: target.model_code,
         reasoning_effort: target.reasoning_effort,
         executor_profile_effort: Some("high".into()),
-        request_limit: Some(REQUEST_LIMIT),
+        request_limit: Some(crate::app::llm::embedded_limit::limits(tx, false).await?.0),
         driver: WorkDriver::Internal,
     };
     let identity = json!({

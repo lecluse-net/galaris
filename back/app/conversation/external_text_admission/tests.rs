@@ -129,8 +129,7 @@ async fn postgres_external_telegram_round_keeps_consent_scope_and_freezes_exact_
         &mut db, Some(before),
     ).await?;
     assert!(candidates.iter().any(|row| row.source == second));
-    assert!(!candidates.iter().any(|row| row.source == media));
-    assert_eq!(admit_observed_text(&mut db, scope, media).await?, Admission::Unavailable);
+    assert!(candidates.iter().any(|row| row.source == media));
     assert!(matches!(
         admit_observed_text(&mut db, other, first).await,
         Err(IngressError::Revoked)
@@ -140,7 +139,7 @@ async fn postgres_external_telegram_round_keeps_consent_scope_and_freezes_exact_
     else {
         panic!("one new canonical observation must await contact consent");
     };
-    for source in [first, second, first] {
+    for source in [first, second, media, first] {
         assert_eq!(
             admit_observed_text(&mut db, scope, source).await?,
             Admission::AwaitingConsent { round, decision }
@@ -182,7 +181,10 @@ async fn postgres_external_telegram_round_keeps_consent_scope_and_freezes_exact_
         admit_observed_text(&mut db, scope, first).await?,
         Admission::Frozen { round }
     );
-    assert_eq!(admit_observed_text(&mut db, scope, media).await?, Admission::Unavailable);
+    assert_eq!(
+        admit_observed_text(&mut db, scope, media).await?,
+        Admission::AlreadyLinked { round }
+    );
     assert_eq!(
         admit_observed_text(&mut db, scope, second).await?,
         Admission::AlreadyLinked { round }
@@ -208,7 +210,8 @@ async fn postgres_external_telegram_round_keeps_consent_scope_and_freezes_exact_
         sources,
         [
             (first, "admitted".into(), None, 1),
-            (second, "admitted".into(), None, 2)
+            (second, "admitted".into(), None, 2),
+            (media, "admitted".into(), None, 3)
         ]
     );
     let anchor = resolve_anchor(&mut db, scope, second).await?;
@@ -257,29 +260,57 @@ async fn postgres_external_telegram_round_keeps_consent_scope_and_freezes_exact_
     .await?;
     assert_eq!(attempts, 0);
 
-    let stale = receive(&mut db, scope, Some(4), 5, "72").await?;
+    // The polling policy already accepted this update. A durable backlog
+    // must not silently turn it into a history-only message.
+    let delayed = receive(&mut db, scope, Some(4), 5, "72").await?;
     sqlx::query(
-        "UPDATE public.messenger_messages SET created_at=created_at-interval '2 hours' WHERE id=$1",
+        "UPDATE messenger_messages SET created_at=created_at-interval '2 hours' WHERE id=$1",
     )
-    .bind(stale)
+    .bind(delayed)
     .execute(&mut *db)
     .await?;
     assert_eq!(
-        admit_observed_text(&mut db, scope, stale).await?,
-        Admission::Unavailable
+        admit_observed_text(&mut db, scope, delayed).await?,
+        Admission::Frozen { round }
     );
-    let disposition = sqlx::query_scalar::<_, String>(
-        "SELECT metadata#>>'{inbound_admission,disposition}' FROM public.messenger_messages
-         WHERE id=$1 AND NOT EXISTS (SELECT FROM public.conversation_round_messages WHERE message_id=$1)",
-    )
-    .bind(stale)
-    .fetch_one(&mut *db)
-    .await?;
-    assert_eq!(disposition, "dream_only");
-    assert!(matches!(
-        resolve_anchor(&mut db, scope, stale).await,
-        Err(DeliveryError::Revoked)
-    ));
+    assert!(resolve_anchor(&mut db, scope, delayed).await.is_ok());
+    let busy = receive(&mut db, scope, Some(5), 6, "72").await?;
+    sqlx::query("UPDATE conversation_rounds SET attempt_count=1 WHERE id=$1")
+        .bind(round)
+        .execute(&mut *db)
+        .await?;
+    assert_eq!(
+        admit_observed_text(&mut db, scope, busy).await?,
+        Admission::Deferred
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT metadata ? 'rust_deferred_input' FROM messenger_messages WHERE id=$1"
+        )
+        .bind(busy)
+        .fetch_one(&mut *db)
+        .await?
+    );
+    sqlx::query("UPDATE conversation_rounds SET attempt_count=0 WHERE id=$1")
+        .bind(round)
+        .execute(&mut *db)
+        .await?;
+    assert_eq!(
+        admit_observed_text(&mut db, scope, busy).await?,
+        Admission::Frozen { round }
+    );
+    assert_eq!(
+        admit_observed_text(&mut db, scope, busy).await?,
+        Admission::AlreadyLinked { round }
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT metadata ? 'rust_deferred_input' FROM messenger_messages WHERE id=$1"
+        )
+        .bind(busy)
+        .fetch_one(&mut *db)
+        .await?
+    );
     db.rollback().await?;
     Ok(())
 }
@@ -304,7 +335,22 @@ pub(in crate::app::conversation) async fn fixture(
     sqlx::query("INSERT INTO public.connection_params(connection_id,param_name,param_value) VALUES($1,'token',$2)")
         .bind(scope.connection_id).bind(key.encrypt("507:synthetic_token")).execute(&mut **db).await?;
     bind_polling_identity(db, scope, "507").await?;
-    let source = receive(db, scope, None, 1, "72").await?;
+    let source = receive_files(
+        db,
+        scope,
+        None,
+        1,
+        "72",
+        &[ReceivedFile {
+            id: "synthetic-attachment".into(),
+            name: "private-name.txt".into(),
+            mime: "text/plain".into(),
+            url: None,
+            size: Some(12),
+            kind: "document",
+        }],
+    )
+    .await?;
     external_text::observe(db, key, scope, source).await?;
     let Admission::AwaitingConsent { round, decision } =
         admit_observed_text(db, scope, source).await?
@@ -406,7 +452,7 @@ pub(in crate::app::conversation) async fn complete_round(
         if scope.protocol == "matrix" {
             "Synthetic direct message"
         } else {
-            "A synthetic Telegram message."
+            "A synthetic Telegram message.\n\n[Attachment content unavailable in this text conversation.]"
         }
     );
     let authorized = execution::authorize_call(db, id, &request, &authority, Some(key)).await?;

@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     app::messenger::external_ingress::{
         self, ObservedText,
-        input::{archive_stale, contact_authority, ensure_pending_contact, mark_admitted},
+        input::{archive_import, contact_authority, ensure_pending_contact, mark_admitted},
     },
     core::settings::Settings,
 };
@@ -238,6 +238,21 @@ async fn postgres_external_delivery_requires_admitted_anchor_and_keeps_exact_rec
     Ok(())
 }
 
+#[test]
+fn journal_accepts_large_external_replies_and_preserves_every_part_in_the_digest() {
+    let delivery = Uuid::new_v4();
+    let large = "🌊".repeat(100_001);
+    let mut parts = vec!["Synthetic segment"; 129];
+    parts.push(large.as_str());
+    let batch = DeliveryBatch::new(delivery, &parts).unwrap();
+    assert_eq!(batch.part_count(), 130);
+    assert_ne!(
+        batch.digest,
+        DeliveryBatch::new(delivery, &parts[..129]).unwrap().digest
+    );
+    assert!(DeliveryBatch::new(delivery, &["\0"]).is_err());
+}
+
 #[tokio::test]
 #[ignore = "requires synchronized disposable Rust integration PostgreSQL"]
 async fn postgres_external_input_keeps_pending_contact_and_admits_one_exact_round_after_consent()
@@ -250,7 +265,6 @@ async fn postgres_external_input_keeps_pending_contact_and_admits_one_exact_roun
     let (scope, source) = anchor_fixture(&mut db).await?;
     let input = lock_input(&mut db, scope, source).await?;
     assert_eq!(input.status(), InputStatus::Received);
-    assert!(!input.is_stale());
     let ContactAuthority::NeedsConsent { key, manager } =
         contact_authority(&mut db, scope, &input).await?
     else {
@@ -296,9 +310,9 @@ async fn postgres_external_input_keeps_pending_contact_and_admits_one_exact_roun
     .bind(source)
     .execute(&mut *db)
     .await?;
-    // Both rows were created on time. The manager only answers much later.
+    // A late manager reply must still bind the same pending input, once.
     sqlx::query(
-        "UPDATE public.messenger_messages SET created_at=clock_timestamp()-interval '2 hours' WHERE id=$1",
+        "UPDATE public.messenger_messages SET created_at=clock_timestamp()-interval '24 hours' WHERE id=$1",
     )
     .bind(source)
     .execute(&mut *db)
@@ -309,8 +323,7 @@ async fn postgres_external_input_keeps_pending_contact_and_admits_one_exact_roun
     .bind(round)
     .execute(&mut *db)
     .await?;
-    assert!(lock_input(&mut db, scope, source).await?.is_stale());
-    assert!(!archive_stale(&mut db, scope, &input).await?);
+    assert!(!archive_import(&mut db, scope, &input).await?);
     assert!(matches!(
         mark_admitted(&mut db, scope, &input, round).await,
         Err(IngressError::Revoked)

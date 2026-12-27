@@ -38,7 +38,10 @@ async fn mock(
         if method == Method::GET {
             return (
                 [("set-cookie", "sid=initial; Path=/cloud")],
-                r#"<input name="requesttoken" value="sample">"#,
+                format!(
+                    r#"{}<input name="requesttoken" value="sample">"#,
+                    " ".repeat(1_048_577)
+                ),
             )
                 .into_response();
         }
@@ -60,13 +63,25 @@ async fn mock(
         .unwrap();
     let mut state = mock.lock().unwrap();
     if headers.contains_key("authorization") {
-        assert!(method == Method::GET && matches!(path, "v4/room" | "v4/call/test"));
+        assert!(
+            method == Method::GET
+                && matches!(path, "v4/room" | "v4/call/test" | "v4/call/no%20peer")
+        );
     } else {
         assert_eq!(headers["cookie"], "sid=authenticated");
     }
     let payload = match (method, path) {
-        (Method::GET, "v4/room") => json!([room(),{"token":"inactive","hasCall":false},
-           {"token":"blocked","hasCall":true,"permissions":1},{"token":"../untrusted","hasCall":true}]),
+        (Method::GET, "v4/room") => {
+            let mut rows = vec![json!({"token":"no peer","hasCall":true}); 16];
+            rows.extend([
+                room(),
+                json!({"token":"inactive","hasCall":false}),
+                json!({"token":"blocked","hasCall":true,"permissions":1}),
+                json!({"token":"../untrusted","hasCall":true}),
+            ]);
+            Value::Array(rows)
+        }
+        (Method::GET, "v4/call/no%20peer") => json!([]),
         (Method::GET, "v4/room/test") => {
             let mut data = room();
             data["hasCall"] = json!(!state.outgoing);

@@ -10,7 +10,7 @@ Output contract: return a non-empty `steps` array and a complete `brief`, or ess
 
 Every executable step explicitly supplies `tools`, `effort`, `item_count` and `item_work`; do not rely on their defaults. Choose ONE shape before writing its objective:
 - Coherent work: `{"item_count":1,"item_work":"substantial","steps":[],"collection":null}`.
-- Small known mechanical batch: `{"item_count":3,"item_work":"mechanical","steps":[],"collection":null}` (use the actual count within the authorized limit).
+- Small known mechanical batch: `{"item_count":3,"item_work":"mechanical","steps":[],"collection":null}` (use the actual count).
 - Repeated substantial or unknown/large batch: use `collection` with `inventory_objective`, `inventory_tools` including `file_create` and `file_read`, and the complete `item_objective`; leave `steps:[]`. A collection's own `tools` and `effort` apply to each item.
 - Static group: put complete independent work units in `steps`; leave `collection:null`.
 These fragments describe shape only: each actual step also needs its concrete `label`, HTML `objective` and authorized tools. Naming a batch or describing its loop in prose never replaces `item_work` or `collection`. After validation feedback, correct the identified field or shape instead of duplicating the rejected step.
@@ -41,7 +41,7 @@ Tree structure:
 - An explicitly requested independent closing action, such as updating an existing durable report with failures, may use a trailing leaf with `run_after_failure=true`. It runs even when earlier work fails, records observed results and preserves the failure. Never use it to retry failed work, resume migration, assume missing outputs, or create a final-text answer step. Closing leaves must follow all dependent work.
 - A step without substeps is a leaf executed directly.
 - A step with substeps is a group whose children execute sequentially.
-- Several targets alone do not justify decomposition. Keep a small known batch of trivial deterministic operations in one leaf with `item_work="mechanical"` and its exact `item_count`, within the server's mechanical batch limit. For example, applying three supplied document names and checking them is one work item; do not add discovery or one work item per rename. Use `item_work="substantial"` when each item needs reading and transformation, judgment, or substantial validation, even with standard effort.
+- Several targets alone do not justify decomposition. Keep a small known batch of trivial deterministic operations in one leaf with `item_work="mechanical"` and its exact `item_count`. For example, applying three supplied document names and checking them is one work item; do not add discovery or one work item per rename. Use `item_work="substantial"` when each item needs reading and transformation, judgment, or substantial validation, even with standard effort.
 - A `collection` is a group for substantial repeated work on documents, records, or other independent items, or for large or unknown batches. Declare `item_count` (null when unknown), inventory discovery instructions and tools, and the complete workflow for ONE item. The server creates and validates a durable inventory, then materializes item work items in bounded waves. Never hide an oversized collection in a leaf to fit the static plan limits. Small known substantial workloads may use explicit substeps instead.
 - "One workspace at a time" constrains order, not granularity. Keep workspace groups ordered and choose a small mechanical leaf, explicit substeps, or a collection according to the work. Reading, transforming, checking and recording one document stays in one item work. Shared tracking updates remain sequential; cross-document reconciliation may follow the collection.
 - Count independently processable items or autonomous requested outcomes, never the phases, chapters, components, source files or tool calls of one coherent work.
@@ -80,7 +80,7 @@ Examples (adapt them; do not copy mechanically):
 - Produce one complex report from many sources: one leaf researches, writes, revises and verifies the whole report, and shares it if requested. Chapters and source documents are not separate work items.
 - Build one website or fix one bug across several files: one leaf owns the complete implementation and its checks.
 
-Use the request language for every user-facing field. Every leaf identifies requirement_ids. Cover every requirement and use only exact granted target_refs. Select only the exact available tool names needed in each leaf's tools array. Leave tools empty on groups. Reserve file_create exclusively for inventory_tools on a collection.
+Use the request language for every user-facing field. Every leaf identifies requirement_ids. Cover every requirement and use only exact granted target_refs. Select only the exact available tool names needed in each leaf's tools array. Leave tools empty on groups. Use file_create in inventory_tools for discovery and in a leaf when that leaf must create an authorized file.
 
 When allow_clarification is true and essential information cannot be inferred, ask up to three concise questions in clarification_questions and leave brief and steps empty. Otherwise produce the plan using recorded answers and state any necessary assumptions in the brief's constraints. Never infer permission. Respect max_depth and max_leaves.
 
@@ -103,7 +103,7 @@ coordination leaves. Each collection item's organization follows its collection 
 
 Classify the independent items of every step in item_count (null if unknown). Sequential
 execution constrains order, not granularity. Prefer the simplest meaningful work unit.
-A small batch of at most 5 known items may stay ONE leaf with
+A batch of known items may stay ONE leaf with
 item_work="mechanical" only for trivial deterministic operations with a simple batch check,
 such as renaming three documents to supplied names. Do not add inventory discovery or per-item
 work_items for that batch. Several targets alone do not justify decomposition or activating PLAN.
@@ -117,7 +117,7 @@ read/transform/verify/record workflow. The step's tools and effort apply to each
 The server discovers a durable JSON Dataset inventory and expands item work_items in bounded waves;
 do not enumerate hundreds of steps in this response or hide a loop in an executor objective.
 Static plan limits apply to this skeleton and each materialization wave, not to the total
-number of collection items. Each collection allows at most 1000 items and a 2 MB inventory.
+number of collection items.
 Collection groups need one extra depth level for inventory and item leaves. Keep workspace
 groups sequential when requested; item work_items are sequential too, including shared tracking
 updates. Separate any cross-item link reconciliation after the collection. A document's own

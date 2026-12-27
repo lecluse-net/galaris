@@ -1,6 +1,8 @@
 use crate::app::llm::provider_catalog::ProviderProfile;
 use crate::modules::Module;
 
+pub(crate) mod native_image;
+
 pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
     code: "mammouth",
     display_name: "Mammouth AI",

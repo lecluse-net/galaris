@@ -714,9 +714,7 @@ fn unavailable_reason(failure: &DecisionFailure) -> DecisionUnavailableReason {
     match failure {
         DecisionFailure::HttpStatus(status) => DecisionUnavailableReason::Http(status.as_u16()),
         DecisionFailure::Transport => DecisionUnavailableReason::Transport,
-        DecisionFailure::ResponseTooLarge
-        | DecisionFailure::InvalidResponse
-        | DecisionFailure::IncompleteDecision(_)
+        DecisionFailure::InvalidResponse
         | DecisionFailure::InvalidDecision { .. } => DecisionUnavailableReason::InvalidResponse,
     }
 }
@@ -826,8 +824,7 @@ impl InferenceDriver for NativeDecisionDriver {
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     if let DecisionError::Unavailable(
-                        DecisionFailure::InvalidDecision { evidence, .. }
-                        | DecisionFailure::IncompleteDecision(evidence),
+                        DecisionFailure::InvalidDecision { evidence, .. },
                     ) = &error
                     {
                         proof.model.clone_from(&evidence.effective_model);

@@ -33,11 +33,12 @@ impl Drop for Root {
 
 const XML: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:g="https://galaris.ai/bpmn/v1" targetNamespace="urn:fixture">
 <process id="Child" isExecutable="true">
-<extensionElements><g:workflow>{"schema_version":"galaris.bpmn/v2","token_semantics":"bpmn","variables":[
+<extensionElements><g:workflow>{"schema_version":"galaris.bpmn/v2","token_semantics":"bpmn","actors":[{"id":"reviewer","name":"Reviewer","kind":"agent"}],"variables":[
 {"name":"amount","type":"int","nullable":false},
+{"name":"notes","type":"string","nullable":false},
 {"name":"report","type":"File","nullable":false,"mime_type":"text/*"}
 ]}</g:workflow></extensionElements>
-<startEvent id="Start"><extensionElements><g:variables>{"inputs":["amount","report"],"outputs":[]}</g:variables><g:config>{}</g:config></extensionElements></startEvent>
+<startEvent id="Start"><extensionElements><g:variables>{"inputs":["amount","notes","report"],"outputs":[]}</g:variables><g:config>{}</g:config></extensionElements></startEvent>
 <endEvent id="End"><extensionElements><g:variables>{"inputs":[],"outputs":["report"]}</g:variables><g:config>{}</g:config></extensionElements></endEvent>
 <sequenceFlow id="Next" sourceRef="Start" targetRef="End"/>
 </process></definitions>"#;
@@ -74,14 +75,14 @@ async fn postgres_process_run_inputs_upload_revision_revalidation_and_release_on
         .bind(&code).bind(owner.0).fetch_one(&pool).await.unwrap();
     let (_, graph) = Plan::compile_with_files(XML, run).expect("native File plan");
     let snapshot = json!({"version":1,"workflow_id":code,"process_label":"Fixture","service_code":"galaris","start_event_id":"Start",
-        "participant_agents":[agent],"definition":{"graph":graph,"xml":XML,"revision":1},"input":{},"files":[]});
+        "participant_agents":[agent],"actor_assignments":{"reviewer":agent},"definition":{"graph":graph,"xml":XML,"revision":1},"input":{},"files":[]});
     sqlx::query("WITH config AS (INSERT INTO public.share_configs(id,resource_kind) VALUES(gen_random_uuid(),'process') RETURNING id),
         definition AS (INSERT INTO public.process_definitions(agent_id,service_id,engine_process_id,label,code,bpmn_xml,share_id,share_kind)
         SELECT $1,s.id,$2,'Fixture',$2,$3,config.id,'process' FROM config,public.services s WHERE s.code='galaris' RETURNING id)
         INSERT INTO public.process_runs(id,process_id,launcher_agent_id,requester_user_id,engine_code,correlation_id,callback_token,launch_snapshot,status,input,data,engine_metadata)
         SELECT $4,id,$1,$5,'galaris',$2,'synthetic',$6,'waiting','{}','{}',$7 FROM definition")
         .bind(agent).bind(&code).bind(XML).bind(run).bind(owner.0).bind(snapshot)
-        .bind(json!({"input_preparation":{"status":"collecting","issues":{},"names":["amount","report"]}})).execute(&pool).await.unwrap();
+        .bind(json!({"input_preparation":{"status":"collecting","issues":{},"names":["amount","notes","report"]}})).execute(&pool).await.unwrap();
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
     let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
@@ -162,7 +163,8 @@ async fn postgres_process_run_inputs_upload_revision_revalidation_and_release_on
             .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    let amount = send(json!({"expected_revision":1,"values":{"amount":7}}))
+    let notes = "a".repeat(2_000_001);
+    let amount = send(json!({"expected_revision":1,"values":{"amount":7,"notes":notes}}))
         .await
         .unwrap()
         .error_for_status()
@@ -188,6 +190,7 @@ async fn postgres_process_run_inputs_upload_revision_revalidation_and_release_on
         .await
         .unwrap();
     assert_eq!(uploaded["revision"], 3);
+    assert_eq!(uploaded["data"]["notes"]["value"], notes);
     let file_id: Uuid =
         sqlx::query_scalar("SELECT file_id FROM public.process_run_files WHERE run_id=$1")
             .bind(run)
@@ -227,23 +230,48 @@ async fn postgres_process_run_inputs_upload_revision_revalidation_and_release_on
         .bind(run).fetch_one(&pool).await.unwrap();
     assert_eq!((jobs, files), (1, 1));
     assert_eq!(origin["report"]["actor_user_id"], owner.0);
-    let mut db = pool.acquire().await.unwrap();
+    let mut db = pool.begin().await.unwrap();
     assert!(
-        verify_files(&mut db, run, &graph, &uploaded["data"])
+        verify_resources(&mut db, run, agent, graph["variables"].as_array().unwrap(), uploaded["data"].as_object().unwrap())
             .await
             .unwrap()
     );
+    // The URI alone is not a grant. A typed document can be passed
+    // through the plan while both principals have read access.
+    let doc=Uuid::new_v4();
+    sqlx::query("WITH access AS (
+        INSERT INTO role_privileges(role_id,privilege_id)
+        SELECT $3,id FROM privileges WHERE code='DOCUMENT_ACCESS' ON CONFLICT DO NOTHING
+    ), share AS (
+        INSERT INTO share_configs(id,resource_kind) VALUES ($1,'document') RETURNING id
+    )
+    INSERT INTO documents(id,share_id,share_kind,title,provider_code,resource_id,content_hash,owner_user_id,content)
+    SELECT id,id,'document','Synthetic Process result','native',id::text,'synthetic',$2,
+        '<p>Committed value</p>' FROM share")
+        .bind(doc).bind(owner.0).bind(owner.1).execute(&mut *db).await.unwrap();
+    let mut field=json!({"name":"doc","type":"Document","document_format":"text"});
+    let selected=json!({"doc":{"type":"Document","value":format!("document://{doc}")}});
+    let values=selected.as_object().unwrap();
+    let grant=Uuid::new_v4();
+    sqlx::query("INSERT INTO share_grants(id,share_id,agent_id,can_write) VALUES($1,$2,$3,false)")
+        .bind(grant).bind(doc).bind(agent).execute(&mut *db).await.unwrap();
+    assert!(verify_resources(&mut db,run,agent,&[field.clone()],values).await.unwrap());
+    field["document_format"]=json!("process");
+    assert!(!verify_resources(&mut db,run,agent,&[field.clone()],values).await.unwrap());
+    field["document_format"]=json!("text");
+    sqlx::query("DELETE FROM share_grants WHERE id=$1").bind(grant).execute(&mut *db).await.unwrap();
+    assert!(!verify_resources(&mut db,run,agent,&[field],values).await.unwrap());
     sqlx::query("UPDATE public.process_run_files SET deleted_at=clock_timestamp() WHERE run_id=$1")
         .bind(run)
         .execute(&mut *db)
         .await
         .unwrap();
     assert!(
-        !verify_files(&mut db, run, &graph, &uploaded["data"])
+        !verify_resources(&mut db, run, agent, graph["variables"].as_array().unwrap(), uploaded["data"].as_object().unwrap())
             .await
             .unwrap()
     );
-    drop(db);
+    db.commit().await.unwrap();
     assert!(
         crate::app::process::scheduled_worker::step_selected(&pool, None, Some(run))
             .await

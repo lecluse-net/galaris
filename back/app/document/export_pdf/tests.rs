@@ -6,27 +6,19 @@ use tokio_util::sync::CancellationToken;
 const UNSAVED: &str = "<p>Édition synthétique</p><p style='break-before:page'>Page 2</p>";
 
 #[test]
-fn document_export_pdf_bounds_utf8_input_and_binary_output() {
-    for (symbol, count) in [("é", HTML_BYTES / 2), ("x", HTML_CHARS)] {
-        assert!(
-            Snapshot {
-                html: symbol.repeat(count)
-            }
-            .render_request()
-            .is_ok()
-        );
-        assert!(
-            Snapshot {
-                html: symbol.repeat(count + 1)
-            }
-            .render_request()
-            .is_err()
-        );
+fn document_export_pdf_preserves_large_utf8_input_and_binary_output() {
+    for (symbol, count) in [("é", 6 * 1024 * 1024 + 1), ("x", 12_000_001)] {
+        let html = symbol.repeat(count);
+        let expected = html.len();
+        let body = Snapshot { html }.render_request().unwrap();
+        assert_eq!(body["html"].as_str().unwrap().len(), expected);
     }
+    assert!(Snapshot { html: " ".into() }.render_request().is_err());
     let mut huge = b"%PDF-".to_vec();
-    huge.resize(PDF_BYTES + 1, 0);
+    huge.resize(16 * 1024 * 1024 + 1, 0);
+    assert!(pdf_response(Ok(huge)).is_ok());
     assert_eq!(
-        pdf_response(Ok(huge)).unwrap_err().status(),
+        pdf_response(Ok(b"invalid".to_vec())).unwrap_err().status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
 }
@@ -37,7 +29,7 @@ async fn renderer(
     limit: usize,
 ) -> Result<Vec<u8>, ApiError> {
     assert_eq!(operation, "render-pdf");
-    assert_eq!(limit, 16 * 1024 * 1024);
+    assert_eq!(limit, usize::MAX);
     assert_eq!(request["first_page_only"], false);
     match request["html"].as_str().unwrap() {
         UNSAVED => Ok(b"%PDF-synthetic".to_vec()),

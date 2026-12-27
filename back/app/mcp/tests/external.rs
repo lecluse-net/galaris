@@ -73,8 +73,13 @@ async fn upstream(
         "tools/call" => {
             assert_eq!(data["params"]["name"], "write");
             state.calls.fetch_add(1, Ordering::SeqCst);
-            if let Some(gate) = &state.hold_ack {
-                gate.cancelled().await;
+            if state
+                .hold_ack
+                .as_ref()
+                .is_some_and(|gate| !gate.is_cancelled())
+            {
+                // A gateway can lose the acknowledgement after dispatch.
+                return StatusCode::GATEWAY_TIMEOUT.into_response();
             }
             let label = &data["params"]["arguments"]["label"];
             if label == "interrupt" {

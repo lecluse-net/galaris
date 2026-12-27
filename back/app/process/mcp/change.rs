@@ -92,7 +92,7 @@ pub(crate) async fn snapshot(
         return sharing::snapshot(tx, agent, args).await;
     }
     if op.owner() {
-        return definitions::snapshot(tx, agent, op, args).await;
+        return definitions::snapshot(tx, agent, level, op, args).await;
     }
     for key in ["workflow_id", "label"] {
         if let Some(value) = args[key].as_str()
@@ -139,7 +139,7 @@ pub(crate) async fn snapshot(
     if let Some(id) = id {
         current=sqlx::query_scalar("SELECT jsonb_build_object('agent',d.agent_id,'service',s.code,'workflow',d.engine_process_id,
           'native',d.code IS NOT NULL,'deleted',d.deleted_at IS NOT NULL,'stamp',encode(sha256(convert_to(to_jsonb(d)::text,'UTF8')),'hex'))
-          FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id WHERE d.id=$1 AND ($2::int[] IS NULL OR d.agent_id=ANY($2)) FOR UPDATE OF d NOWAIT")
+          FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id WHERE d.id=$1 AND ($2::int[] IS NULL OR d.agent_id=ANY($2)) FOR UPDATE OF d")
           .bind(id).bind(&allowed).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
         if current["native"] == true && op != Change::Delete {
             return Err(DENIED);
@@ -192,7 +192,7 @@ pub(crate) async fn snapshot(
         .or(current["workflow"].as_str())
         .ok_or(INVALID)?;
     let conflict:Option<String>=sqlx::query_scalar("SELECT encode(sha256(convert_to(to_jsonb(d)::text,'UTF8')),'hex') FROM public.process_definitions d
-        WHERE service_id=$1 AND engine_process_id=$2 AND deleted_at IS NULL AND id IS DISTINCT FROM $3 FOR SHARE NOWAIT")
+        WHERE service_id=$1 AND engine_process_id=$2 AND deleted_at IS NULL AND id IS DISTINCT FROM $3 FOR SHARE")
         .bind(service).bind(workflow).bind(id).fetch_optional(&mut **tx).await.map_err(database)?;
     Ok(
         json!({"eligible":conflict.is_none()&&current["deleted"]!=true,"conflict":conflict,"current":current,"target":owner,"service":service,"stamp":stamp}),

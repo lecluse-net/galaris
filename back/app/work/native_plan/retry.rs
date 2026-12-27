@@ -272,7 +272,9 @@ async fn reopen(
            AND (id IN ($3,$6) OR (status='ERROR' AND attempt_count=0 AND cost=0 AND data->'plan_skipped'='true'::jsonb
                 AND data->'plan_skipped_after_work_id'=to_jsonb($3::uuid)))
            AND NOT EXISTS (SELECT FROM public.work_attempts a WHERE a.work_id=w.id AND a.finished_at IS NULL)
-           AND NOT EXISTS (SELECT FROM public.work nested WHERE nested.parent_id=w.id OR nested.source_work_id=w.id)")
+           AND NOT EXISTS (SELECT FROM public.work nested WHERE (nested.parent_id=w.id OR nested.source_work_id=w.id)
+                           AND NOT COALESCE(NOT nested.ai AND nested.parent_id=nested.source_work_id
+                               AND NOT nested.data ? 'plan_step' AND nested.data#>>'{awaiting_reply,kind}'='process',false))")
         .bind(root).bind(&old.children[resume..]).bind(old.children[resume]).bind(user).bind(WORKER).bind(child)
         .execute(&mut **tx).await?;
     if updated.rows_affected() != (old.children.len() - resume) as u64 {

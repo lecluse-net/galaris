@@ -71,6 +71,14 @@ async fn sync(
     Query(params): Query<HashMap<String, String>>,
 ) -> Json<Value> {
     let next = match params.get("since").map(String::as_str) {
+        None => {
+            return Json(json!({"next_batch":"legacy/since","rooms":{"join":{
+                "!direct:test":{"timeline":{"events":[
+                    {"event_id":"$history","type":"m.room.message","sender":"@person:test",
+                     "origin_server_ts":1,"content":{"body":"Imported history"}}
+                ]}}
+            }}}));
+        }
         Some("legacy/since") => "next+1",
         Some("next+1") => {
             sqlx::query("UPDATE permission_decisions SET allowed=true WHERE agent_id=(SELECT agent_id FROM connections WHERE id=$1)")
@@ -101,7 +109,8 @@ async fn sync(
                 "content":{"msgtype":"m.audio","body":"sample.ogg","url":"mxc://home.test/recording","info":{"size":45}}},
             {"event_id":"$old","type":"m.room.message","sender":"@person:test","origin_server_ts":now-7_200_000,"content":{"body":"Archive"}},
             {"event_id":"$old-call","type":"m.call.invite","sender":"@person:test","origin_server_ts":1,"content":{}},
-            {"event_id":"$signal","type":"m.call.invite","sender":"@person:test","origin_server_ts":now,"content":{}}
+            {"event_id":"$signal","type":"m.call.invite","sender":"@person:test","origin_server_ts":now-10000,
+              "content":{"version":"1","lifetime":120000,"call_id":"c","offer":{"type":"offer","sdp":"v=0"}}}
         ]}}}}}),
     )
 }
@@ -110,6 +119,11 @@ async fn sync(
 #[ignore = "requires synchronized disposable PostgreSQL and exclusive Messenger settings"]
 async fn postgres_matrix_sync_journals_before_ack_and_stops_on_revocation()
 -> Result<(), Box<dyn std::error::Error>> {
+    exercise_sync(None).await?;
+    exercise_sync(Some("legacy/since")).await
+}
+
+async fn exercise_sync(resume: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     crate::core::tls::install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     assert_eq!(
@@ -143,9 +157,10 @@ async fn postgres_matrix_sync_journals_before_ack_and_stops_on_revocation()
      .bind(agent_id).fetch_one(&pool).await?;
     sqlx::query(
         "INSERT INTO messenger_listener_state(connection_id,platform,cursor,protocol_cursors)
-        VALUES($1,'matrix','legacy/since','{\"mail\":\"untouched\"}')",
+        VALUES($1,'matrix',$2,'{\"mail\":\"untouched\"}')",
     )
     .bind(connection_id)
+    .bind(resume)
     .execute(&pool)
     .await?;
     let scope = Scope {
@@ -208,7 +223,12 @@ async fn postgres_matrix_sync_journals_before_ack_and_stops_on_revocation()
     .bind(connection_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!((total, admitted, archived, linked), (3, 3, 1, 2));
+    // The existing sync cursor also covers delayed live messages.
+    let imports = i64::from(resume.is_none());
+    assert_eq!(
+        (total, admitted, archived, linked),
+        (3 + imports, 3 + imports, imports, 3)
+    );
     let media:Value=sqlx::query_scalar("SELECT attachments FROM messenger_messages WHERE connection_id=$1 AND remote_message_id='$file'").bind(connection_id).fetch_one(&pool).await?;
     assert_eq!(media[0]["url"], "mxc://home.test/recording");
     assert_eq!(media[0]["size"], 45);

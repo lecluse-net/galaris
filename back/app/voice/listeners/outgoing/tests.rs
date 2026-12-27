@@ -113,6 +113,12 @@ async fn postgres_voice_outbound_claim_is_single_use_and_rechecks_account() {
     .unwrap();
     assert!(second.contains("already active") && second.contains(&id.to_string()));
     tx.commit().await.unwrap();
+    // A delayed worker must still recheck the account and dial exactly once.
+    sqlx::query("UPDATE voice_sessions SET started_at=started_at - interval '1 day' WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (a, b) = tokio::join!(claim(&state, id), claim(&state, id));
     let (a, b) = (a.unwrap(), b.unwrap());
     assert_ne!(a.is_some(), b.is_some());

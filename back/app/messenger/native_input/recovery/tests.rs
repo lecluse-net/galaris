@@ -99,7 +99,9 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     }
     let mut old = db.begin().await?;
     sqlx::query(
-        "UPDATE public.messenger_messages SET created_at=now()-interval '2 hours' WHERE id=$1",
+        "UPDATE public.messenger_messages SET created_at=now()-interval '2 hours',
+            metadata=metadata || '{\"inbound_admission\":{\"disposition\":\"dream_only\"}}'
+         WHERE id=$1",
     )
     .bind(id)
     .execute(&mut *old)
@@ -116,6 +118,12 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     .await?;
     assert!(archived);
     old.rollback().await?;
+    sqlx::query(
+        "UPDATE public.messenger_messages SET created_at=now()-interval '2 hours' WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&mut *db)
+    .await?;
     // Both a leading command and a confirmed Deep composer must enqueue
     // exactly one Deep request, even if the journal receipt is lost.
     for (enabled, text) in [

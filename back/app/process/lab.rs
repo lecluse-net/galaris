@@ -151,11 +151,12 @@ pub(crate) async fn launch_lab_case(
         .and_then(|value| Uuid::parse_str(value).ok())
         .ok_or_else(invalid)?;
     let input = case["input"].as_object().ok_or_else(invalid)?;
-    if input.len() > 500
-        || case
-            .get("files")
-            .is_some_and(|files| !files.as_array().is_some_and(Vec::is_empty))
-        || case.get("responses").is_some_and(|responses| {
+    let files = match &case["files"] {
+        Value::Array(files) => files.as_slice(),
+        Value::Null => &[],
+        _ => return Err(invalid()),
+    };
+    if case.get("responses").is_some_and(|responses| {
             !responses
                 .as_object()
                 .is_some_and(|object| object.is_empty())
@@ -167,7 +168,7 @@ pub(crate) async fn launch_lab_case(
     let (definition, row, archived) =
         native_launch::authorize_launch(tx, actor, &HeaderMap::new(), code, agent).await?;
     let key = format!("lab-process-case:{id}");
-    let receipt = native_launch::admit(
+    let receipt = native_launch::admit_in(
         tx,
         actor,
         agent,
@@ -178,6 +179,11 @@ pub(crate) async fn launch_lab_case(
         None,
         None,
         archived,
+        None,
+        None,
+        None,
+        files,
+        None,
     )
     .await?;
     Ok(receipt.id)

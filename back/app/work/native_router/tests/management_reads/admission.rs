@@ -23,12 +23,16 @@ pub(super) async fn journey(
             .header("x-editorial-profile-version", "1")
             .json(&body)
     };
-    for links in [
+    let forged = [
         json!({"requester_agent_id":agents[1]}),
         json!({"source_work_id":private}),
         json!({"parent_id":private}),
         json!({"data":{"execution_scope":{"grants":[{"target":"forged"}]}}}),
-    ] {
+        json!({"data":{"parent_id":private}}),
+        json!({"data":{"source_work_id":private}}),
+        json!({"data":{"requester_agent_id":agents[1]}}),
+    ];
+    for links in &forged {
         let mut payload = json!({"label":"Synthetic hidden origin","agent_id":agents[0],"objective":"<p>Inspect.</p>"});
         payload
             .as_object_mut()
@@ -36,7 +40,8 @@ pub(super) async fn journey(
             .extend(links.as_object().unwrap().clone());
         assert_eq!(
             create(payload).send().await.unwrap().status(),
-            StatusCode::UNPROCESSABLE_ENTITY
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "create accepted {links}"
         );
     }
     assert_eq!(
@@ -75,6 +80,62 @@ pub(super) async fn journey(
             .json(&json!({"expected_revision":1,"objective":objective}))
     };
     let draft = response(read_path(&format!("/{draft_id}")), StatusCode::OK).await;
+    for mut patch in forged {
+        patch["expected_revision"] = json!(1);
+        patch["objective"] = json!("<p>Invalid update.</p>");
+        let response = client
+            .put(format!("{base}/{draft_id}"))
+            .bearer_auth(owner_token)
+            .header("x-editorial-profile-version", "1")
+            .json(&patch)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "update accepted {patch}");
+    }
+    // Both mail views must retain the whole authorized lineage. The extra
+    // branch belongs to another agent owner, even though its requester matches.
+    let mut tx = pool.begin().await.unwrap();
+    let owner: i32 = sqlx::query_scalar("SELECT user_id FROM public.agents WHERE id=$1")
+        .bind(agents[0])
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let branches: Vec<(Uuid, i32)> = sqlx::query_as(
+        "INSERT INTO public.work
+            (id,agent_id,parent_id,requester_user_id,label,objective_media_type,status,ai,cost,data)
+         SELECT gen_random_uuid(),CASE WHEN i=502 THEN $2 ELSE $1 END,$3,$4,
+                'Synthetic mail branch','text/html','SUCCESS',false,0,'{}'::jsonb
+         FROM generate_series(1,502) AS n(i) RETURNING id,agent_id",
+    )
+    .bind(agents[0])
+    .bind(agents[1])
+    .bind(draft_id)
+    .bind(owner)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    let ids: Vec<_> = branches.iter().map(|(id, _)| *id).collect();
+    let foreign = branches
+        .iter()
+        .find(|(_, agent)| *agent == agents[1])
+        .unwrap()
+        .0;
+    let requested = crate::app::work::requested_mail_operations(&mut tx, &ids, owner, false)
+        .await
+        .unwrap();
+    let linked = crate::app::work::mail_operations(&mut tx, &[draft_id], agents[0], Some(owner))
+        .await
+        .unwrap();
+    assert_eq!(requested.len(), 501);
+    assert_eq!(linked.len(), 502);
+    assert!(
+        requested
+            .iter()
+            .chain(&linked)
+            .all(|(id, _)| *id != foreign)
+    );
+    tx.rollback().await.unwrap();
     let edited = response(edit(draft_id, "<p>Review docs://item</p>"), StatusCode::OK).await;
     let activity: Vec<Value> = client
         .post(format!("{base}/activity"))
@@ -251,6 +312,51 @@ pub(super) async fn journey(
         history[0]["message"]["tool_result"],
         json!({"uri":"sample://file","access_token":"[REDACTED]"})
     );
+    // Keep distinct runtimes and every completed operation. The original
+    // cumulative pair must still appear only once, in chronological order.
+    let prefix = "call".repeat(130);
+    for number in 3_i32..=6 {
+        let count = if number == 6 { 41 } else { 1 };
+        let effects: Vec<_> = (0..count)
+            .map(|index| {
+                json!({"status":"completed","tool_name":"file_read",
+                    "id":format!("{prefix}-{index}"),"tool_call_id":format!("{prefix}-{index}"),
+                    "result":{"index":index,"password":"hidden-test-secret"}})
+            })
+            .collect();
+        let record = json!({"agent_checkpoint":{"driver_code":"internal",
+            "runtime_run_id":format!("sample-{number}"),"status":"interrupted",
+            "data":{"effects":effects}}});
+        sqlx::query("INSERT INTO public.work_attempts
+            (id,work_id,attempt_number,phase,status,worker_id,lease_token,started_at,finished_at,data)
+            VALUES($1,$2,$3,'DISPATCH','CANCELLED','synthetic-worker',$4,
+                   (SELECT min(applied_at) FROM public.work_amendments WHERE work_id=$2),now(),$5)")
+            .bind(Uuid::new_v4()).bind(draft_id).bind(number).bind(Uuid::new_v4()).bind(record)
+            .execute(pool).await.unwrap();
+    }
+    let complete: Vec<Value> = snapshot()
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let all = complete[0]["amended_tool_history"].as_array().unwrap();
+    assert_eq!(all.len(), 45);
+    assert_eq!(all[0], history[0]);
+    assert!(!complete[0].to_string().contains("hidden-"));
+    for (index, row) in all[4..].iter().enumerate() {
+        let message = &row["message"];
+        assert_eq!(message["tool_result"]["index"], index);
+        assert_eq!(message["tool_result"]["password"], "[REDACTED]");
+        assert_eq!(message["stream_id"], format!("sample-6:{prefix}-{index}"));
+        assert_eq!(
+            message["tool_call_external_id"],
+            format!("{prefix}-{index}")
+        );
+    }
     sqlx::query("DELETE FROM public.work_attempts WHERE work_id=$1")
         .bind(draft_id)
         .execute(pool)

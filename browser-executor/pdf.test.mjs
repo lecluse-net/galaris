@@ -3,7 +3,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import test from 'node:test';
 import { chromium } from 'playwright';
-import { PDF_HTML_MAX_BYTES, renderStaticPdf } from './pdf.mjs';
+import { renderStaticPdf } from './pdf.mjs';
 
 test('static PDF preserves pagination and inline images without scripts, network or retained contexts', { timeout: 30_000 }, async () => {
   let requests = 0;
@@ -22,9 +22,12 @@ test('static PDF preserves pagination and inline images without scripts, network
     const firstPage = await renderStaticPdf(browser, '<h1>Beginning</h1><p style="break-before:page">End</p>', { firstPageOnly: true });
     assert.match(firstPage.toString('latin1'), /\/Count 1\b/);
     assert.doesNotMatch(firstPage.toString('latin1'), /\/Count 2\b/);
-    await assert.rejects(renderStaticPdf(browser, '<img src="data:image/png;base64,broken">'));
+    const partial = await renderStaticPdf(browser, '<p>Still readable</p><img src="data:image/png;base64,broken">');
+    assert.equal(partial.subarray(0, 5).toString(), '%PDF-');
     assert.equal(browser.contexts().length, 0);
-    await assert.rejects(renderStaticPdf(browser, 'x'.repeat(PDF_HTML_MAX_BYTES + 1)), { code: 'invalid_pdf_html' });
+    const large = await renderStaticPdf(browser, '<!--' + 'x'.repeat(12 * 1024 * 1024 + 1) + '--><p>Last paragraph</p>');
+    assert.equal(large.subarray(0, 5).toString(), '%PDF-');
+    await assert.rejects(renderStaticPdf(browser, '  '), { code: 'invalid_pdf_html' });
     assert.equal(browser.contexts().length, 0);
   } finally {
     await browser.close();

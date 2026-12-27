@@ -184,7 +184,7 @@ async fn prepare_in(
     tx: &mut Transaction<'_, Postgres>,
     encryption: Option<&Encryption>,
     job: Job,
-    sources: Vec<native::Source>,
+    sources: Vec<native::Reference>,
 ) -> Result<Prepared, Error> {
     let (model, driver) = selection(tx, encryption, job.source).await?;
     let attempt = driver

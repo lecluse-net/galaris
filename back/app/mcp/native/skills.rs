@@ -13,14 +13,10 @@ pub(super) async fn definitions(
     context: &Context,
     selected: Option<&runtime::Identity>,
 ) -> Result<Vec<Definition>, InferenceError> {
-    // Agent rows can already be locked by Work. Never wait here on an
-    // administrator holding the catalogue lock while changing assignments.
-    if !runtime::try_read_catalogue(tx)
+    // A concurrent catalogue writer does not revoke the caller's guides.
+    runtime::read_catalogue(tx)
         .await
-        .map_err(|_| InferenceError::Storage)?
-    {
-        return Ok(Vec::new());
-    }
+        .map_err(|_| InferenceError::Storage)?;
     match caps::skill_access(tx, agent).await {
         Ok(()) => (),
         Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => return Ok(Vec::new()),
@@ -107,9 +103,6 @@ pub(super) async fn dispatch(
         "" if !section.is_empty() => "SKILL.md",
         path => path,
     };
-    if path.len() > 1024 || section.len() > 2048 {
-        return reject("Invalid skill path or heading.");
-    }
     if !section.is_empty()
         && !matches!(
             path.to_lowercase().rsplit('.').next(),
@@ -138,9 +131,6 @@ pub(super) async fn dispatch(
         let Some(value) = markdown(&content, section) else {
             let mut hint = String::from(MISSING_SECTION);
             for (_, title) in content.lines().filter_map(heading).filter(|(_, t)| !t.is_empty()) {
-                if hint.len() + title.len() + 3 > 2048 {
-                    break;
-                }
                 hint.push_str("\n- ");
                 hint.push_str(title);
             }

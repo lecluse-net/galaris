@@ -8,12 +8,56 @@ use super::{
     provider::{Transport, cost},
 };
 
-const MAX_INPUT_BYTES: usize = 32_000_000;
+pub(crate) enum DescriptionInput {
+    Text(String),
+    Image(String, Vec<u8>),
+    Document(String, String, Vec<u8>),
+    Speech(Vec<u8>),
+}
+
+/// One private, already admitted call. Data is supplied by the owning
+/// resource adapter, never by asking the remote provider to dereference it.
+pub(crate) async fn describe(
+    model: crate::app::llm::model_admission::specialist::Model,
+    input: DescriptionInput,
+    instruction: String,
+) -> Result<(String, Option<f64>), crate::app::harness::contracts::InferenceError> {
+    use crate::app::harness::contracts::InferenceError;
+    let unavailable = || InferenceError::Unavailable("Media description unavailable.");
+    let part = match input {
+        DescriptionInput::Speech(bytes) => return model.transcribe(bytes, String::new()).await,
+        DescriptionInput::Text(text) => json!(text),
+        DescriptionInput::Image(media, bytes) => json!([{
+            "type":"image_url","image_url":{"url":format!("data:{media};base64,{}", STANDARD.encode(bytes))}
+        }]),
+        DescriptionInput::Document(name, media, bytes) => json!([{
+            "type":"file","file":{"filename":name,"file_data":format!("data:{media};base64,{}",STANDARD.encode(bytes))}
+        }]),
+    };
+    let driver = Driver::for_provider(&model.binding.provider_code).ok_or_else(unavailable)?;
+    let transport = driver
+        .transport(&model.binding.provider_base_url, model.credential)
+        .map_err(|_| unavailable())?;
+    let request = json!({"model":model.binding.model,"stream":false,"messages":[
+        {"role":"system","content":instruction},{"role":"user","content":part}
+    ]});
+    let reply = transport
+        .json(&["chat", "completions"], &[], Some(request))
+        .await
+        .map_err(|_| unavailable())?;
+    let output = reply["choices"][0]["message"]["content"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(unavailable)?;
+    Ok((output.to_owned(), cost(&reply["usage"]["cost"])))
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Driver {
     OpenRouter,
     Mammouth,
+    OpenAi,
 }
 
 impl Driver {
@@ -21,6 +65,7 @@ impl Driver {
         match code {
             "openrouter" => Some(Self::OpenRouter),
             "mammouth" => Some(Self::Mammouth),
+            "openai-api" | "openai" | "openai_compatible" => Some(Self::OpenAi),
             _ => None,
         }
     }
@@ -72,46 +117,25 @@ impl Driver {
         media_type: &str,
         content: &[u8],
     ) -> Result<Value, ExchangeError> {
-        if !input.valid() || content.is_empty() || content.len() > MAX_INPUT_BYTES {
+        if !input.valid() || content.is_empty() {
             return Err(ExchangeError::InvalidRequest);
         }
         let media = match input.operation {
-            Operation::ImageRead
-                if matches!(media_type, "image/png" | "image/jpeg" | "image/webp") =>
-            {
+            Operation::ImageRead if media_type.starts_with("image/") => {
                 json!({"type":"image_url","image_url":{"url":format!("data:{media_type};base64,{}",STANDARD.encode(content))}})
             }
             Operation::AudioRead => {
-                let format = match (self, media_type) {
-                    (_, "audio/mpeg") => "mp3",
-                    (_, "audio/wav" | "audio/x-wav") => "wav",
-                    (Self::OpenRouter, "audio/flac") => "flac",
-                    (Self::OpenRouter, "audio/ogg") => "ogg",
-                    (Self::OpenRouter, "audio/mp4") => "mp4",
-                    (Self::OpenRouter, "audio/webm") => "webm",
-                    _ => return Err(ExchangeError::InvalidRequest),
+                let format = match media_type {
+                    "audio/mpeg" => "mp3",
+                    "audio/x-wav" => "wav",
+                    _ => media_type
+                        .strip_prefix("audio/")
+                        .filter(|format| !format.is_empty())
+                        .ok_or(ExchangeError::InvalidRequest)?,
                 };
                 json!({"type":"input_audio","input_audio":{"data":STANDARD.encode(content),"format":format}})
             }
-            Operation::VideoRead
-                if matches!(
-                    media_type,
-                    "video/mp4"
-                        | "video/webm"
-                        | "video/quicktime"
-                        | "video/mpeg"
-                        | "video/ogg"
-                        | "video/x-matroska"
-                        | "video/x-msvideo"
-                        | "video/x-ms-wmv"
-                        | "video/3gpp"
-                ) =>
-            {
-                if matches!(self, Self::Mammouth)
-                    && !matches!(media_type, "video/mp4" | "video/webm" | "video/quicktime")
-                {
-                    return Err(ExchangeError::InvalidRequest);
-                }
+            Operation::VideoRead if media_type.starts_with("video/") => {
                 json!({"type":"video_url","video_url":{"url":format!("data:{media_type};base64,{}",STANDARD.encode(content))}})
             }
             _ => return Err(ExchangeError::InvalidRequest),
@@ -160,7 +184,7 @@ mod tests {
         let audio = other.transport(&base, "synthetic-api".into()).unwrap();
         assert_eq!(
             other
-                .analyze(&audio, &input("audio_read"), "audio/ogg", &[1, 2, 3])
+                .analyze(&audio, &input("audio_read"), "text/plain", &[1, 2, 3])
                 .await
                 .err(),
             Some(ExchangeError::InvalidRequest)
@@ -189,6 +213,34 @@ mod tests {
             .unwrap();
         assert_eq!(image.text, "Synthetic finding");
         assert_eq!(image.cost, Some(0.001));
+        provider.abort();
+    }
+
+    #[tokio::test]
+    async fn compatible_vision_sends_full_instructions_and_omits_absent_key() {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert!(!headers.contains_key("authorization"));
+                let parts = &body["messages"][0]["content"];
+                assert_eq!(parts[0]["text"], "x".repeat(10_001));
+                assert_eq!(parts[1]["image_url"]["url"], "data:image/gif;base64,AQID");
+                Json(json!({"choices":[{"message":{"content":"Synthetic finding"}}]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let provider = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let input = serde_json::from_value::<Request>(json!({"operation":"image_read",
+            "model":"synthetic","prompt":"x".repeat(10_001)}))
+        .unwrap();
+        let driver = Driver::for_provider("openai_compatible").unwrap();
+        let client = driver.transport(&base, String::new()).unwrap();
+        let result = driver
+            .analyze(&client, &input, "image/gif", &[1, 2, 3])
+            .await
+            .unwrap();
+        assert_eq!(result.text, "Synthetic finding");
         provider.abort();
     }
 }

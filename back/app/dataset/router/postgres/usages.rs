@@ -143,10 +143,14 @@ async fn postgres_dataset_usage_http() {
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(
-        get("?page_size=501").await.unwrap().status(),
+        get("?page_size=0").await.unwrap().status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
     let docs = value(get("").await.unwrap(), StatusCode::OK).await;
+    assert_eq!(
+        value(get("?page_size=501").await.unwrap(), StatusCode::OK).await["items"],
+        docs["items"]
+    );
     assert_eq!(docs["total"], 1);
     assert_eq!(docs["items"][0]["id"], format!("document:{source}"));
     let agents = value(get("?kind=agents").await.unwrap(), StatusCode::OK).await;

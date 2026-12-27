@@ -134,6 +134,17 @@ async fn postgres_file_catalogue_respects_live_connections_and_media_cookie_scop
         list().await,
         json!([{"id":entry,"name":"demo.txt","uri":uri,"media_type":"text/plain","size_bytes":5}])
     );
+    let extended = client
+        .get(format!("{url}&limit=501"))
+        .bearer_auth(&reader)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(extended.status(), StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&extended.bytes().await.unwrap()).unwrap(),
+        list().await
+    );
     sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
         .bind(connection)
         .execute(&pool)

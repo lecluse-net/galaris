@@ -24,8 +24,6 @@ use crate::{
     },
 };
 
-const MAX_BYTES: u64 = 512 * 1024 * 1024;
-
 #[derive(Clone)]
 struct Root(Option<PathBuf>);
 
@@ -43,6 +41,8 @@ fn with_root(root: Option<PathBuf>) -> Router<AppState> {
 struct Input {
     #[serde(alias = "path")]
     uri: String,
+    #[serde(default)]
+    provider_resource: bool,
     filename: String,
     content_type: String,
     expires_at: DateTime<Utc>,
@@ -75,6 +75,33 @@ async fn download(
     };
     check_expiry()?;
     let unavailable = || ApiError::new(StatusCode::NOT_FOUND, "Run resource unavailable");
+    if input.provider_resource {
+        let actor =
+            super::external_admission::external_resources::actor(&mut tx, run, agent).await?;
+        tx.commit().await?;
+        let (_, response) = Box::pin(file_share::process_source(
+            &state,
+            Some(&actor),
+            agent,
+            &input.uri,
+        ))
+        .await?;
+        // A provider may be slow. Recheck the token, expiry and scope
+        // before any response bytes leave Galaris.
+        let mut tx = state.pool.begin().await?;
+        let (current, reference) = Input::authorized(&mut tx, run, &file_id, &headers).await?;
+        if current != agent
+            || reference.uri != input.uri
+            || !reference.provider_resource
+            || reference.expires_at < Utc::now()
+        {
+            return Err(unavailable());
+        }
+        super::external_admission::external_resources::actor(&mut tx, run, agent).await?;
+        tx.commit().await?;
+        check_expiry()?;
+        return Ok(response);
+    }
     let file = file_share::managed::file_id(&input.uri).ok_or_else(unavailable)?;
     let name = storage::display_name(&input.filename).ok_or_else(unavailable)?;
     // The launch capability never substitutes for live access to the source.
@@ -83,12 +110,6 @@ async fn download(
         .ok_or_else(unavailable)?;
     let source =
         file_share::open_managed_file(&mut tx, &root.ok_or_else(unavailable)?, agent, file).await?;
-    if source.size > MAX_BYTES {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Resource exceeds the size limit",
-        ));
-    }
     check_expiry()?;
     tx.commit().await?;
     file_response::serve(

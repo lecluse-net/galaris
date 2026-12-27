@@ -19,6 +19,12 @@ async fn postgres_work_http_plan_inventory_expands_verified_items_in_order() {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
+async fn postgres_work_http_plan_inventory_after_a_prefix_and_inside_two_groups() {
+    planner_http(Scenario::Series).await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_plan_inventory_retries_only_the_blocked_item() {
     planner_http(Scenario::Retry).await
 }
@@ -39,6 +45,7 @@ async fn postgres_work_http_plan_inventory_closes_unverified_discovery() {
 enum Scenario {
     Standard,
     Inventory,
+    Series,
     Retry,
     Closing,
     InvalidDiscovery,
@@ -60,6 +67,21 @@ async fn planner_http(scenario: Scenario) {
 }
 
 async fn exercise(pool: PgPool, scenario: Scenario) {
+    if scenario == Scenario::Series {
+        // The second inventory writes private files to the disposable disk store.
+        let root = crate::core::storage::configured_file_root()
+            .filter(|root| root.starts_with(std::env::temp_dir()))
+            .expect("disposable file store");
+        let store: Uuid = sqlx::query_scalar(
+            "INSERT INTO public.file_stores(id,code) VALUES(gen_random_uuid(),'disk')
+             ON CONFLICT(code) DO UPDATE SET code=excluded.code RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".store-uuid"), store.to_string()).unwrap();
+    }
     let fixture = Uuid::new_v4().simple();
     let (owner, email) = user(&pool, &format!("plan-owner-{fixture}"), "en").await;
     let role = role(&pool, &format!("plan-edit-{fixture}")).await;
@@ -482,9 +504,10 @@ async fn exercise(pool: PgPool, scenario: Scenario) {
         );
         sqlx::query(
             "INSERT INTO public.role_privileges (role_id,privilege_id)
-        SELECT $1,id FROM public.privileges WHERE code='DOCUMENT_ACCESS'",
+        SELECT $1,id FROM public.privileges WHERE code='DOCUMENT_ACCESS' OR (code='FILE_EDIT' AND $2)",
         )
         .bind(role)
+        .bind(scenario == Scenario::Series)
         .execute(&pool)
         .await
         .unwrap();
@@ -504,11 +527,16 @@ async fn exercise(pool: PgPool, scenario: Scenario) {
     .execute(&pool)
     .await
     .unwrap();
-        // Three items and their reconciliation require two successive waves.
+        // The series has four static leaves and two distinct inventories.
         sqlx::query(
-            "INSERT INTO public.params(name,value) VALUES('WORK_PLAN_MAX_LEAVES','2')
-        ON CONFLICT(name) DO UPDATE SET value='2'",
+            "INSERT INTO public.params(name,value) VALUES('WORK_PLAN_MAX_LEAVES',$1)
+             ON CONFLICT(name) DO UPDATE SET value=EXCLUDED.value",
         )
+        .bind(if scenario == Scenario::Series {
+            "4"
+        } else {
+            "2"
+        })
         .execute(&pool)
         .await
         .unwrap();
@@ -533,7 +561,40 @@ async fn exercise(pool: PgPool, scenario: Scenario) {
                 .await
                 .unwrap();
         }
-        if scenario.closing() {
+        if scenario == Scenario::Series {
+            assert_eq!(
+                state["status"], "SUCCESS",
+                "cursor {}, feedback {}",
+                state["plan"]["cursor"], state["feedback"]
+            );
+            assert_eq!(state["plan"]["cursor"], 10);
+            let plan = &state["plan"];
+            assert_eq!(plan["inventories"].as_object().unwrap().len(), 2);
+            assert_eq!(plan["steps"][0]["label"], "Preparation");
+            assert_eq!(plan["steps"][9]["label"], "Reconcile");
+            for start in [1, 5] {
+                assert_eq!(plan["steps"][start]["discovery"], true);
+                for (offset, key) in ["item-b", "item-a", "item-c"].into_iter().enumerate() {
+                    assert_eq!(plan["steps"][start + offset + 1]["collection_key"], key);
+                }
+            }
+            assert_ne!(
+                plan["inventories"]["1"]["inventory_uri"],
+                plan["inventories"]["2"]["inventory_uri"]
+            );
+            let count: (i64, i64) = sqlx::query_as(
+                "SELECT count(*), count(DISTINCT data->'plan_step') FROM public.work WHERE parent_id=$1 AND status='SUCCESS'"
+            ).bind(parent).fetch_one(&pool).await.unwrap();
+            assert_eq!(count, (10, 10));
+            // One inventory for each discovery, plus one explicit file per item of group two.
+            assert_eq!(
+                state["data"]["working_set"]["resources"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                5
+            );
+        } else if scenario.closing() {
             let invalid = scenario == Scenario::InvalidDiscovery;
             assert_eq!(state["status"], "ERROR", "{state}");
             assert_eq!(
@@ -653,13 +714,27 @@ async fn model(
         let arguments = if model == "fixture-plan-low" {
             json!({"route":"PLAN","effort":"high","organization":"direct","language":"en"})
         } else if planning_messages.contains("Collection fixture.") {
-            json!({"steps":[{"requirement_ids":["demand"],"label":"Inventory","objective":"<p>Review items.</p>",
+            let pair = json!({"steps":[{"requirement_ids":["demand"],"label":"Inventory","objective":"<p>Review items.</p>",
                 "tools":[],"steps":[],"effort":"standard","item_count":null,"item_work":"substantial",
                 "collection":{"inventory_objective":"<p>Enumerate the three synthetic items.</p>",
                     "inventory_tools":["file_read","file_create"],"item_objective":"<p>Summarize this item.</p>"}},
                 {"requirement_ids":["demand"],"label":"Reconcile","objective":"<p>Reconcile synthetic reports.</p>",
                  "run_after_failure":scenario.closing(),
-                 "tools":[],"steps":[],"effort":"standard","item_count":1,"item_work":"substantial","collection":null}]})
+                 "tools":[],"steps":[],"effort":"standard","item_count":1,"item_work":"substantial","collection":null}]});
+            if scenario == Scenario::Series {
+                let mut first = pair["steps"][1].clone();
+                first["label"] = json!("Preparation");
+                first["objective"] = json!("<p>Check initial access.</p>");
+                let group = |name: &str, item: Value| {
+                    json!({"label":name,"objective":"<p>Review the group.</p>",
+                    "requirement_ids":["demand"],"steps":[item],"tools":["file_read","file_read"]})
+                };
+                let mut second = pair["steps"][0].clone();
+                second["tools"] = json!(["file_create", "file_create"]);
+                json!({"steps":[first,group("A",pair["steps"][0].clone()),group("B",second),pair["steps"][1]]})
+            } else {
+                pair
+            }
         } else if planning_messages.contains("method fixture.") {
             assert_eq!(model, "fixture-plan-high");
             let step = |label: &str, objective: &str| {

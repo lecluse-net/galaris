@@ -13,13 +13,14 @@ pub(crate) mod resource_directory;
 pub(crate) mod skill_directory;
 #[cfg(target_os = "linux")]
 pub(crate) use catalogue_resources::{
-    catalogue_thumbnail, publish_thumbnail, render_thumbnail, thumbnail_cache,
+    CatalogueMedia, catalogue_thumbnail, publish_thumbnail, render_thumbnail, thumbnail_cache,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use downloads::thumbnail::resource_thumbnail;
 #[cfg(target_os = "linux")]
 pub(crate) use downloads::{
-    managed_metadata, open as open_managed_file, present as present_managed_file, verified_manifests,
+    managed_metadata, open as open_managed_file, open_export, present as present_managed_file,
+    verified_manifests,
 };
 pub(crate) mod tools;
 pub(crate) mod creation;
@@ -45,7 +46,7 @@ mod console_browser;
 #[cfg(target_os = "linux")]
 pub(crate) use console_browser::dataset_attachment;
 #[cfg(target_os = "linux")]
-pub(crate) use console_browser::{agent_resource, youtube_thumbnail};
+pub(crate) use console_browser::{agent_resource, process_descriptor, process_source, youtube_thumbnail};
 pub(crate) use console_browser::{can_attach_in_chat, import_resource, internal_attachment, internal_descriptors};
 /// An audit reference grants no access. Resolve it as a human browser read
 /// and check the provider's current capabilities without returning metadata.
@@ -79,7 +80,7 @@ mod media;
 mod media_admission;
 mod media_console;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 pub(crate) use media_admission::{documentation_sources_match, media_analysis_admission_sql};
 mod connected;
 mod plugin_files;

@@ -12,7 +12,7 @@ pub(crate) fn prompt(args: &Map<String, Value>) -> Result<String, InferenceError
     match args.get("prompt") {
         None | Some(Value::Null) => Ok(DEFAULT.to_owned()),
         Some(Value::String(s)) if s.trim().is_empty() => Ok(DEFAULT.to_owned()),
-        Some(Value::String(s)) if s.trim().chars().count() <= 10_000 && !s.contains('\0') => {
+        Some(Value::String(s)) if !s.contains('\0') => {
             Ok(s.trim().to_owned())
         }
         _ => Err(INVALID),
@@ -21,10 +21,11 @@ pub(crate) fn prompt(args: &Map<String, Value>) -> Result<String, InferenceError
 pub(crate) fn options(media: &str, language: &str, prompt: &str) -> Vec<Value> {
     vec![json!(media), json!(language), json!(prompt)]
 }
-pub(crate) fn validate(bytes: Vec<u8>, media: &str) -> Result<Vec<u8>, InferenceError> {
-    let image = super::native::Source::parse(bytes).map_err(|_| INVALID)?;
-    if image.media_type() != media {
-        return Err(INVALID);
-    }
-    Ok(image.into_bytes())
+pub(crate) fn reference(
+    bytes: Vec<u8>,
+    media: &str,
+    name: &str,
+) -> Result<(String, Vec<u8>), InferenceError> {
+    let image = super::native::Reference::new(bytes, media, name).map_err(|_| INVALID)?;
+    Ok((image.media_type().to_owned(), image.into_bytes()))
 }

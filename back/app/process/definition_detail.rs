@@ -110,13 +110,7 @@ pub(crate) fn compiled(xml: &str) -> Option<Value> {
     let mut result = validation::validate(&json!({"xml":xml}))?;
     let doc = roxmltree::Document::parse(xml).ok()?;
     let root = doc.root_element();
-    let mut processes = root
-        .children()
-        .filter(|n| n.has_tag_name(("http://www.omg.org/spec/BPMN/20100524/MODEL", "process")));
-    let process = processes.next()?;
-    if processes.next().is_some() {
-        return None;
-    }
+    let process = super::bpmn_linear_compiler::selected_process(root)?;
     result.as_object_mut()?.remove("valid");
     result["target_namespace"] = json!(root.attribute("targetNamespace"));
     result["declared_executable"] = json!(

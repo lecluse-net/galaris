@@ -166,6 +166,48 @@ pub(crate) async fn admitted_binding(
     Ok(snapshot.fingerprint)
 }
 
+/// For groups the bridge also rechecks both allowlists and the original
+/// mention or reply before using an observation under the current policy.
+pub(crate) async fn observed_binding(
+    db: &mut Transaction<'_, Postgres>,
+    scope: Scope,
+    encryption: &Encryption,
+    input: &external_ingress::input::ExternalInput,
+) -> Result<[u8; 32], Error> {
+    if input.is_direct() {
+        return admitted_binding(
+            db,
+            scope,
+            encryption,
+            input.room_id(),
+            input.sender_id(),
+            input.recipient_id(),
+        )
+        .await;
+    }
+    let denied = Error::NoLongerAuthorized;
+    let chat = input
+        .room_id()
+        .parse::<i64>()
+        .map_err(|_| Error::NoLongerAuthorized)?;
+    let sender = input
+        .sender_id()
+        .parse::<i64>()
+        .map_err(|_| Error::NoLongerAuthorized)?;
+    let (snapshot, token) = load(db, scope, encryption).await?;
+    if scope.protocol != "telegram"
+        || !snapshot
+            .policy
+            .allowed_group(chat, sender, input.directed())
+        || !token
+            .split_once(':')
+            .is_some_and(|(bot, secret)| bot == input.recipient_id() && !secret.is_empty())
+    {
+        return Err(denied);
+    }
+    Ok(snapshot.fingerprint)
+}
+
 impl AccountJournal {
     async fn fenced(&self) -> Result<Transaction<'_, Postgres>, Error> {
         let mut db = self.pool.begin().await.map_err(|_| Error::Journal)?;
@@ -245,6 +287,20 @@ impl Journal for AccountJournal {
         let receipt = external_ingress::record_locked_poll(&mut db, self.scope, expected, next, observed)
             .await
             .map_err(ingress_error)?;
+        if receipt.inserted
+            && let (Some(source), Some(message)) = (receipt.message, input.as_ref())
+            && (message.omitted_attachment || (!message.direct && message.directed))
+        {
+            external_ingress::input::annotate_poll(
+                &mut db,
+                self.scope,
+                source,
+                message.directed,
+                message.omitted_attachment,
+            )
+            .await
+            .map_err(ingress_error)?;
+        }
         db.commit().await.map_err(|_| Error::Journal)?;
         tracing::trace!(advanced = receipt.cursor == next, observed = receipt.message.is_some(), inserted = receipt.inserted, "Telegram poll committed");
         Ok(())

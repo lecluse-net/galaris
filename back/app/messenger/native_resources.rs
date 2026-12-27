@@ -196,12 +196,12 @@ pub(crate) async fn resolve_chat_files(
 /// A tool running on behalf of the managed agent has no interactive role
 /// switch. Require its owner's active default role and a published message.
 #[cfg(target_os = "linux")]
-pub(crate) async fn published_pdf(
+pub(crate) async fn published_attachment(
     db: &mut Transaction<'_, Postgres>,
     agent: i32,
     requester: i32,
     uri: &str,
-) -> Result<Option<(Uuid, String)>, InferenceError> {
+) -> Result<Option<(Uuid, String, String)>, InferenceError> {
     let Some((locator, file)) = attachment_reference(uri) else {
         return Ok(None);
     };
@@ -232,16 +232,13 @@ pub(crate) async fn published_pdf(
     else {
         return Ok(None);
     };
-    if item.mime_type != "application/pdf" || !(1..=64_000_000).contains(&item.size) {
+    if item.size < 0 {
         return Ok(None);
     }
-    Ok(Some((file, item.sha256)))
+    Ok(Some((file, item.sha256, item.mime_type)))
 }
 
 fn attachment_reference(uri: &str) -> Option<(&str, Uuid)> {
-    if uri.len() > 2048 {
-        return None;
-    }
     let (locator, attachment) = uri.strip_prefix("chat://")?.split_once('/')?;
     // Native direct locators use ordinary unescaped characters, including the
     // colon separators in Chat's generated locators.

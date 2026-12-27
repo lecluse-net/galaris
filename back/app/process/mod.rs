@@ -58,7 +58,7 @@ mod variable_content;
 mod export;
 mod memory_output;
 pub(crate) use memory_output::{
-    MemoryDefinition, RECENT_SUCCESSES, memory_definition, memory_output, memory_run,
+    AVAILABLE_SUCCESSES, MemoryDefinition, memory_definition, memory_output, memory_run,
 };
 mod external_edits;
 mod external_callback;
@@ -74,6 +74,7 @@ mod variable_history;
 pub(crate) use run_router::{room_runs, work_evidence};
 mod scheduled_control;
 mod native_launch;
+mod launch_files;
 mod rest_start;
 mod native_retry;
 mod simulation;
@@ -231,7 +232,7 @@ pub(crate) async fn visible_mail_runs(
         "(r.work_id=ANY($1::uuid[]) OR (r.id=ANY($6::uuid[]) AND r.requester_user_id=$2)) AND d.deleted_at IS NULL",
     );
     sqlx::query_scalar(&format!(
-        "{query} ORDER BY r.created_at DESC,r.id LIMIT 500"
+        "{query} ORDER BY r.created_at DESC,r.id"
     ))
     .bind(work)
     .bind(actor.user.id)

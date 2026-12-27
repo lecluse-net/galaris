@@ -480,8 +480,11 @@ fn plan_normalizes_artifacts_and_rejects_missing_exact_tools() {
     );
     production["artifact_policy"] = json!("final");
     assert_eq!(
-        plan(json!({"steps":[production]}), limits(2, 2)),
-        Err(PlanError::ArtifactPolicy)
+        plan(json!({"steps":[production]}), limits(2, 2))
+            .unwrap()
+            .steps[0]
+            .artifact_policy,
+        ArtifactPolicy::Final
     );
     production["tools"] = json!(["File_Write"]);
     assert_eq!(
@@ -492,25 +495,13 @@ fn plan_normalizes_artifacts_and_rejects_missing_exact_tools() {
 
 #[test]
 fn plan_work_and_recovery_cannot_expand_past_their_admitted_shape() {
-    let mut batch = leaf();
-    batch["item_count"] = json!(5);
-    assert_eq!(
-        plan(json!({"steps":[batch]}), limits(2, 3)),
-        Err(PlanError::RepeatedWork)
-    );
-    batch["item_work"] = json!("mechanical");
-    assert!(plan(json!({"steps":[batch]}), limits(2, 3)).is_ok());
-    batch["item_count"] = json!(6);
-    assert_eq!(
-        plan(json!({"steps":[batch]}), limits(2, 3)),
-        Err(PlanError::RepeatedWork)
-    );
-    batch["item_count"] = Value::Null;
-    assert_eq!(
-        plan(json!({"steps":[batch]}), limits(2, 3)),
-        Err(PlanError::RepeatedWork)
-    );
-
+    for count in [json!(5), json!(6), json!(1001), Value::Null] {
+        let mut batch = leaf();
+        batch["item_count"] = count;
+        assert!(plan(json!({"steps":[batch]}), limits(2, 3)).is_ok());
+        batch["item_work"] = json!("mechanical");
+        assert!(plan(json!({"steps":[batch]}), limits(2, 3)).is_ok());
+    }
     let mut closing = leaf();
     closing["run_after_failure"] = json!(true);
     assert_eq!(
@@ -608,12 +599,34 @@ fn inventory_binds_the_work_and_preserves_input_order_without_duplicate_allocati
         ("/complete", json!(false)),
         ("/items/1/key", json!("z")),
         ("/items/0/inputs/uri", json!(1)),
-        ("/items/1/inputs", json!({"long":"x".repeat(4001)})),
     ] {
         let mut bad = data.clone();
         *bad.pointer_mut(path).unwrap() = wrong;
         assert!(Inventory::parse(&bad.to_string(), root).is_none(), "{path}");
     }
+    let mut large = data.clone();
+    large["items"] = json!(
+        (0..1001)
+            .map(|i| json!({
+                "key":format!("{}-{i}", "k".repeat(501)),
+                "label": "l".repeat(401),
+                "inputs":{"text":"t".repeat(1100)}
+            }))
+            .collect::<Vec<_>>()
+    );
+    large["items"][1000]["inputs"]["text"] = json!("t".repeat(4001));
+    for n in 0..33 {
+        large["items"][1000]["inputs"][format!("extra{n}")] = json!("additional");
+    }
+    large["item_count"] = json!(1001);
+    let text = large.to_string();
+    assert!(text.len() > 2_000_000);
+    let full = Inventory::parse(&text, root).unwrap();
+    assert_eq!(
+        full.wave(1000, 3).unwrap()[0].key,
+        format!("{}-1000", "k".repeat(501))
+    );
+    assert_eq!(json!(full), large);
     let mut bad = data;
     bad["items"][0]["tools"] = json!(["file_create"]);
     assert!(Inventory::parse(&bad.to_string(), root).is_none());

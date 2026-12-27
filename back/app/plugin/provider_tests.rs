@@ -110,9 +110,18 @@ fn zip(
 }
 
 pub(super) fn signed_zip(manifest: &[u8], files: &[(&str, &[u8])], extra: bool) -> Vec<u8> {
+    compressed_zip(manifest, files, extra, CompressionMethod::Deflated)
+}
+
+fn compressed_zip(
+    manifest: &[u8],
+    files: &[(&str, &[u8])],
+    extra: bool,
+    method: CompressionMethod,
+) -> Vec<u8> {
     let signature = SigningKey::from_bytes(&[39; 32]).sign(manifest).to_bytes();
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let options = SimpleFileOptions::default().compression_method(method);
     for (name, data) in [
         ("manifest.json", manifest),
         ("manifest.sig", signature.as_slice()),
@@ -129,6 +138,33 @@ pub(super) fn signed_zip(manifest: &[u8], files: &[(&str, &[u8])], extra: bool) 
         zip.write_all(b"{}").unwrap();
     }
     zip.finish().unwrap().into_inner()
+}
+
+fn many_templates(code: &str, data: &[u8]) -> Vec<u8> {
+    let labels = json!({"en":"Fixture","fr":"Exemple"});
+    let mut entries = Vec::new();
+    let mut files = Vec::new();
+    for index in 0..35 {
+        let name = format!("{code}.item-{index}");
+        let bytes = if index == 34 { data } else { b"{}" };
+        entries.push(json!({
+            "family":"data_template", "code":name, "label": labels,
+            "contract_version":1, "sha256":hex::encode(Sha256::digest(bytes)),
+        }));
+        files.push((format!("data/{name}.json"), bytes));
+    }
+    let manifest = serde_json::to_vec(&json!({
+        "format_version":2, "code":code, "version":"3.0.0", "label":labels, "description":labels,
+        "minimum_galaris_version":"0.1.0", "maximum_galaris_version_exclusive":"0.3.0",
+        "python_requirements":[], "runtime_requirements":[],
+        "contributions":entries,
+    }))
+    .unwrap();
+    let entries: Vec<_> = files
+        .iter()
+        .map(|(name, data)| (name.as_str(), *data))
+        .collect();
+    compressed_zip(&manifest, &entries, false, CompressionMethod::Stored)
 }
 
 fn content_bundle(code: &str, data: &[u8], module: Option<&[u8]>) -> Vec<u8> {
@@ -892,13 +928,13 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
     withdrawn.catalogue = Some(std::sync::Arc::new(cache));
     // Replace only the HTTPS boundary. No catalogue read in the UI is needed
     // to withdraw this release. An invalid signature cannot disable it.
-    let response = |url: String, limit: usize, signature: &[u8]| {
+    let response = |url: String, limit: Option<usize>, signature: &[u8]| {
         let body = match url.as_str() {
             "https://catalogue.example.invalid/index.sig" => signature.to_vec(),
             "https://catalogue.example.invalid/index.json" => index.clone(),
             _ => panic!("a refresh must not download or execute plugin bundles"),
         };
-        assert!(body.len() <= limit);
+        assert!(limit.is_none_or(|size| body.len() <= size));
         Some(body)
     };
     let invalid = async |url, limit| response(url, limit, &[0; 64]);
@@ -1110,7 +1146,9 @@ async fn postgres_plugin_mutations_keep_samples_and_signed_selection_separate() 
     sample_state(true).await;
 
     let code = format!("synthetic.data-{}", Uuid::new_v4().simple());
-    let bytes = content_bundle(&code, br#"{"fixture":true}"#, None);
+    let content = serde_json::to_vec(&json!({"fixture":"z".repeat(4_194_305)})).unwrap();
+    let bytes = many_templates(&code, &content);
+    assert!(bytes.len() > 4_194_304);
     let preview = receive(
         client
             .post(format!("{base}/preview"))
@@ -1119,6 +1157,13 @@ async fn postgres_plugin_mutations_keep_samples_and_signed_selection_separate() 
         StatusCode::OK,
     )
     .await;
+    assert_eq!(
+        preview["manifest"]["contributions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        35
+    );
     let digest = preview["digest"].as_str().unwrap();
     let host = preview["host_identity"].as_str().unwrap();
     let install = async |token: &str, expected: &str, status| {
@@ -1128,6 +1173,8 @@ async fn postgres_plugin_mutations_keep_samples_and_signed_selection_separate() 
                 .bearer_auth(token)
                 .multipart(
                     upload(&bytes)
+                        .text("comment", "additional metadata")
+                        .text("digest", expected.to_owned())
                         .text("digest", expected.to_owned())
                         .text("host_identity", host.to_owned())
                         .text("force", "False"),
@@ -1159,6 +1206,16 @@ async fn postgres_plugin_mutations_keep_samples_and_signed_selection_separate() 
     };
     assert_eq!(change("activate", StatusCode::OK).await["active"], true);
     assert_eq!(change("activate", StatusCode::OK).await["active"], true);
+    let received = client
+        .get(format!("{base}/{code}/templates/{code}.item-34"))
+        .bearer_auth(&reader)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(received.status(), StatusCode::OK);
+    let received = received.bytes().await.unwrap();
+    assert_eq!(received.len(), content.len());
+    assert_eq!(Sha256::digest(&received), Sha256::digest(&content));
     assert_eq!(
         change("remove", StatusCode::CONFLICT).await["detail"],
         "deactivate_first"
@@ -1209,6 +1266,15 @@ fn signed_protocols_limit_preview_types_and_readable_files() {
         )
     };
     assert_eq!(files("note.txt").unwrap().files[code], ["note.txt"]);
+    let names = (1..=17)
+        .map(|id| format!("File {id}-{}.txt", "a".repeat(128)))
+        .collect::<Vec<_>>();
+    let extended = build(
+        "file_share_protocol",
+        json!({"transport":"http_bearer","names":names}),
+    )
+    .unwrap();
+    assert_eq!(extended.files[code], names);
     for name in [
         "..",
         "/secret",

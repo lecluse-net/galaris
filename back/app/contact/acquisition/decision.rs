@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::super::{
-    comparison::{directory_fingerprint, fingerprint, name_key, similarity, snapshot},
+    comparison::{fingerprint, name_key, similarity, snapshot},
     directory,
     keys::{Kind, Observation},
 };
@@ -55,21 +55,16 @@ fn strings<'a>(value: &'a Value, items: &mut Vec<&'a str>) {
 
 impl Owner {
     pub(super) fn validate(&mut self, context: &Value, info: &Observation) -> Result<(), Failure> {
-        if self.display_name.chars().count() > 500 || self.evidence_quotes.len() > 6 {
-            return Err(Failure::Invalid);
-        }
         let mut parts = Vec::new();
         strings(context, &mut parts);
         let text = parts.join("\n");
         let folded = name_key(&text);
+        self.evidence_quotes
+            .retain(|q| !q.trim().is_empty() && text.contains(q.as_str()));
         if self.status == Status::Identified
             && (self.display_name.trim().is_empty()
                 || self.evidence_quotes.is_empty()
-                || !folded.contains(&name_key(&self.display_name))
-                || self
-                    .evidence_quotes
-                    .iter()
-                    .any(|q| q.trim().is_empty() || !text.contains(q)))
+                || !folded.contains(&name_key(&self.display_name)))
         {
             self.status = Status::Unresolved;
             self.display_name.clear();
@@ -105,7 +100,9 @@ pub(super) struct Plan {
     pub(super) action: Action,
     pub(super) contact_item_id: Option<Uuid>,
     pub(super) expected_contact_fingerprint: Option<String>,
-    pub(super) expected_directory_fingerprint: Option<String>,
+    // Accepted for jobs prepared before per-coordinate deduplication.
+    #[serde(default, skip_serializing, rename = "expected_directory_fingerprint")]
+    _legacy_directory: Option<String>,
     pub(super) owner: Option<Owner>,
     #[serde(default = "empty")]
     pub(super) decision: Value,
@@ -121,7 +118,7 @@ impl Plan {
             action: Action::Known,
             contact_item_id: Some(id),
             expected_contact_fingerprint: None,
-            expected_directory_fingerprint: None,
+            _legacy_directory: None,
             owner: None,
             decision: empty(),
         }
@@ -131,15 +128,12 @@ impl Plan {
 pub(super) struct Proposal {
     pub(super) prompt: Value,
     pub(super) choices: Vec<String>,
-    directory_hash: String,
     selected: Vec<(Uuid, String)>,
-    omitted: bool,
     unsupported: bool,
 }
 
 impl Proposal {
-    /// Rank bounded pages after attribution. The model call retains only
-    /// the selected prompt, its witnesses and one directory fingerprint.
+    /// Read by page, then rank every eligible contact once.
     pub(super) async fn load(
         db: &mut sqlx::PgConnection,
         job: &Job,
@@ -147,23 +141,19 @@ impl Proposal {
         owner: &Owner,
     ) -> Result<Self, Failure> {
         let name = name_key(&owner.display_name);
-        let mut hashes = Vec::new();
         let mut ranked = Vec::new();
-        let mut omitted = false;
         let mut scan = directory::scan(job.agent_id);
         while let Some(page) = scan.next(db).await? {
             for card in page {
                 let key = name_key(&card.display_name);
                 let hash = fingerprint(&card);
-                hashes.push(hash.clone());
-                ranked.push((card, similarity(&name, &key), key == name, hash));
+                ranked.push((card, similarity(&name, &key), hash));
             }
-            ranked.sort_by(|a, b| {
-                b.1.total_cmp(&a.1).then(a.0.memory_item_id.cmp(&b.0.memory_item_id))
-            });
-            omitted |= ranked.iter().skip(40).any(|entry| entry.2);
-            ranked.truncate(40);
         }
+        ranked.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then(a.0.memory_item_id.cmp(&b.0.memory_item_id))
+        });
         let mut choices = vec!["ignore".into(), "unresolved".into(), "create".into()];
         choices.extend(ranked.iter().map(|entry| entry.0.memory_item_id.to_string()));
         let messaging = info.kind == Kind::InstantMessaging;
@@ -173,9 +163,10 @@ impl Proposal {
         Ok(Self {
             prompt,
             choices,
-            directory_hash: directory_fingerprint(hashes),
-            selected: ranked.into_iter().map(|(card, _, _, hash)| (card.memory_item_id, hash)).collect(),
-            omitted,
+            selected: ranked
+                .into_iter()
+                .map(|(card, _, hash)| (card.memory_item_id, hash))
+                .collect(),
             unsupported: messaging && info.platform.is_none() && owner.messaging_platform.is_none(),
         })
     }
@@ -188,7 +179,7 @@ impl Proposal {
             action: Action::Unresolved,
             contact_item_id: None,
             expected_contact_fingerprint: None,
-            expected_directory_fingerprint: None,
+            _legacy_directory: None,
             owner: None,
             decision: trace,
         };
@@ -197,11 +188,7 @@ impl Proposal {
         } else if owner.status == Status::Identified && choice != "unresolved" && !self.unsupported
         {
             if choice == "create" {
-                if !self.omitted {
-                    plan.action = Action::Create;
-                    plan.expected_directory_fingerprint =
-                        Some(self.directory_hash);
-                }
+                plan.action = Action::Create;
             } else {
                 let (id, hash) = self.selected.into_iter()
                     .find(|(id, _)| id.to_string() == choice)

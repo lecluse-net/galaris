@@ -322,6 +322,10 @@ async fn postgres_chat_push_queue_fences_commits_authority_and_attempts() {
         .unwrap();
 
     let sent = fixture.next().await;
+    sqlx::query("UPDATE chat_push_deliveries SET attempts=8,locked_at=now()-interval '6 minutes' WHERE id=$1")
+        .bind(sent.id).execute(&pool).await.unwrap();
+    let sent = fixture.take(sent.id).await;
+    assert_eq!(sent.attempts, 9);
     let mut dispatch = pool.begin().await.unwrap();
     assert!(prepare(&mut dispatch, &sent).await.unwrap().is_some());
     assert!(finish(&mut dispatch, &sent, Outcome::Sent).await.unwrap());

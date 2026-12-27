@@ -25,7 +25,7 @@ pub(in crate::app::process) fn normalize(field: &Value, raw: &Value, typed: bool
     };
     if value["type"] != field["type"]
         || value["value"].is_null() && field["nullable"] != true
-        || !bpmn_linear_compiler::call_profile::envelope(&value, 0, &mut 20_000, &mut 0)
+        || !crate::app::process::bpmn_linear_compiler::call_profile::envelope(&value)
     {
         return None;
     }

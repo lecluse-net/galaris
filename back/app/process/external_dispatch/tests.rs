@@ -61,7 +61,15 @@ async fn webhook(
 ) -> Json<Value> {
     provider.starts.fetch_add(1, Ordering::SeqCst);
     let response = std::mem::take(&mut *provider.next_start.lock().unwrap());
-    assert_eq!(input, json!({"count":1}));
+    if input["count"] == 2 {
+        let file = &input["files"][0];
+        assert_eq!(file["slot"], "evidence");
+        assert_eq!(file["filename"], "Synthetic shared document");
+        assert!(file.get("uri").is_none());
+        assert!(!input.to_string().contains("document://"));
+    } else {
+        assert_eq!(input, json!({"count":1}));
+    }
     assert!(headers.get("x-n8n-api-key").is_none());
     let run = headers["x-galaris-run-id"].to_str().unwrap();
     assert!(
@@ -360,6 +368,8 @@ pub(in crate::app::process) async fn verify(
         terminal_before_start_reply(state, &provider, callback, run).await;
         #[cfg(target_os = "linux")]
         file_revocation::verify(state,&provider,agent,workflow,base,token).await;
+        #[cfg(target_os = "linux")]
+        Box::pin(shared_document(state,agent,owner.1,workflow,base,token)).await;
         retry::verify(state,&provider,owner,(base,token),rotated,cancelled).await;
         sqlx::query("DELETE FROM public.process_runs WHERE id=ANY($1)")
             .bind(&[lost,early,expired,future,denied,cancelled,rotated][..]).execute(pool).await.unwrap();
@@ -384,4 +394,94 @@ pub(in crate::app::process) async fn verify(
     if let Err(panic) = checks {
         std::panic::resume_unwind(panic);
     }
+}
+
+#[cfg(target_os = "linux")]
+async fn shared_document(
+    state: &AppState,
+    agent: i32,
+    role: i32,
+    workflow: &str,
+    base: &str,
+    token: &str,
+) {
+    let pool = &state.pool;
+    let id = Uuid::new_v4();
+    sqlx::query("WITH access AS (
+        INSERT INTO role_privileges(role_id,privilege_id)
+        SELECT $3,id FROM privileges WHERE code='DOCUMENT_ACCESS' ON CONFLICT DO NOTHING
+    ), share AS (
+        INSERT INTO share_configs(id,resource_kind) VALUES ($1,'document') RETURNING id
+    )
+    INSERT INTO documents(id,share_id,share_kind,title,provider_code,resource_id,content_hash,owner_agent_id,content)
+    SELECT id,id,'document','Synthetic shared document','native',id::text,'synthetic',$2,
+        '<p>Committed attachment</p>' FROM share")
+        .bind(id).bind(agent).bind(role).execute(pool).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let start = || {
+        client.post(format!("{base}/runs")).bearer_auth(token)
+        .json(&json!({"workflow_id":workflow,"agent_id":agent,"idempotency_key":"calendar-trigger:".repeat(23),
+            "input":{"count":2},"files":[{"uri":format!("document://{id}"),"slot":"evidence"}]})).send()
+    };
+    let receipt = start()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let run: Uuid = serde_json::from_value(receipt["run_id"].clone()).unwrap();
+    let (job, secret, slot): (i32, String, String) = sqlx::query_as(
+        "SELECT j.id,r.callback_token,r.launch_snapshot#>>'{files,0,id}' FROM process_runs r
+         JOIN process_start_jobs j ON j.run_id=r.id WHERE r.id=$1",
+    )
+    .bind(run)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(
+        dispatch(state, base.strip_suffix("/api/processes").unwrap(), job)
+            .await
+            .unwrap()
+    );
+    assert_eq!(outcome(pool, run).await.0, "running");
+    let get = || {
+        client
+            .get(format!("{base}/runs/{run}/files/{slot}"))
+            .bearer_auth(&secret)
+            .send()
+    };
+    let response = get().await.unwrap().error_for_status().unwrap();
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains("Committed attachment")
+    );
+    sqlx::query(
+        "DELETE FROM role_privileges WHERE role_id=$1 AND privilege_id=(
+        SELECT id FROM privileges WHERE code='DOCUMENT_ACCESS')",
+    )
+    .bind(role)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(get().await.unwrap().status(), StatusCode::FORBIDDEN);
+    let replay = start()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(replay["run_id"], receipt["run_id"]);
+    assert_eq!(replay["deduplicated"], true);
+    sqlx::query("DELETE FROM process_runs WHERE id=$1")
+        .bind(run)
+        .execute(pool)
+        .await
+        .unwrap();
 }

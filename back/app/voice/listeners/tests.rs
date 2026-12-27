@@ -43,6 +43,11 @@ async fn postgres_voice_listener_requires_opt_in_and_deduplicates_an_incoming_ro
     assert!(!current(&state, scope, &account).await);
     sqlx::query("INSERT INTO connection_params(connection_id,param_name,param_value) VALUES($1,'voice.auto_answer','true')")
         .bind(chat).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE agents SET agent_driver='claude_embedded' WHERE id=$1")
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert!(current(&state, scope, &account).await);
     let incoming = async || {
         Call::start(

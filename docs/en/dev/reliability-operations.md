@@ -57,8 +57,9 @@ preview reports eligible calls without changing their data.
 
 `runtime_event_loop_lag_seconds` records event-loop lag.
 `scheduler_periodic_*` metrics record maintenance duration and failures.
-Readiness includes `loop_lag_seconds` and `monitor_age_seconds`: an alive monitor with no tick for
-more than 30 seconds (or three intervals) is not ready. When work waits despite available workers,
+Readiness exposes `loop_lag_seconds` and `monitor_age_seconds` for diagnosis. A delayed tick
+alone does not change readiness. A stopped supervisor makes the service unavailable.
+When work waits despite available workers,
 inspect leases, budgets and harness limits. Investigate repeated maintenance exceptions and
 provider availability. Do not automatically replay external effects to clear a health signal.
 

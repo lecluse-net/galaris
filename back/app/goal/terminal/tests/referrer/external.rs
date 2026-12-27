@@ -55,8 +55,35 @@ pub(super) async fn upstream(
             return ocs(json!([
                 {"type":1,"token":"review","actorId":"helper","lastMessage":{"id":last}},
                 {"type":1,"token":"old","isArchived":true,"lastMessage":{"id":50}},
-                {"type":2,"token":"group","lastMessage":{"id":80}}
+                {"type":2,"token":"group","lastMessage":{"id":if last == 15 {80} else {81}}}
             ]));
+        }
+        if path.ends_with("/room/group") {
+            return ocs(json!({"token":"group","type":2,"actorId":"helper"}));
+        }
+        if path.ends_with("/room/group/participants") {
+            return ocs(json!([{"actorType":"users","actorId":"helper"},
+                {"actorType":"users","actorId":"reviewer"},{"actorType":"users","actorId":"newcomer"}]));
+        }
+        if path.ends_with("/chat/group") {
+            assert_eq!(request.method(), axum::http::Method::GET);
+            assert!(
+                request
+                    .uri()
+                    .query()
+                    .unwrap()
+                    .contains("lastKnownMessageId=80")
+            );
+            let mut rows: Vec<_> = (1..=80)
+                .map(|id| {
+                    json!({"id":id, "actorType":"users",
+                "actorId":"old","message":"History"})
+                })
+                .collect();
+            rows.extend((1..=21).map(|_| json!({"id":80, "actorId":"old","message":"Old"})));
+            rows.push(json!({"id":81,"actorType":"users","actorId":"newcomer",
+                "message":"## Question","timestamp":chrono::Utc::now().timestamp()}));
+            return ocs(json!(rows));
         }
         if path.ends_with("/room/review") {
             return ocs(json!({"token":"review","type":1,"actorId":"helper"}));

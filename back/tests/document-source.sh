@@ -48,7 +48,12 @@ document_history=$(document_http --fail "${document_owner[@]}" "$document_histor
    "$document_history" == *'"limit":50'* && "$document_history" == *'"has_more":false'* &&
    "$document_history" != *'"revision":2'* && "$document_history" != *'Current résumé'* ]]
 [[ "$(document_http --fail "${document_owner[@]}" "$document_history_url?limit=500&offset=1")" == *'"items":[]'* ]]
-test "$(document_status "${document_owner[@]}" "$document_history_url?limit=501")" = 422
+document_history_large=$(document_http --fail "${document_owner[@]}" "$document_history_url?limit=501")
+[[ "$document_history_large" == *'"limit":501'* && "$document_history_large" == *'"total":1'* &&
+   "$document_history_large" == *'"revision":1'* && "$document_history_large" != *'"revision":2'* &&
+   "$document_history_large" == *'"has_more":false'* ]]
+test "$(document_status "${document_owner[@]}" "$document_history_url?limit=0")" = 422
+test "$(document_status "${document_owner[@]}" "$document_history_url?offset=-1")" = 422
 document_revision=$(document_http --fail "${document_owner[@]}" "$document_history_url/1")
 [[ "$document_revision" == *'"base64":"AEH/"'* && "$document_revision" == *'"application/octet-stream"'* ]]
 test "$(document_status "${document_owner[@]}" "$document_history_url/2")" = 404

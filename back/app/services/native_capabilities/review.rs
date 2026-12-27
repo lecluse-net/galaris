@@ -17,7 +17,7 @@ impl ReviewOperation {
             },
             Self::Learn => &Tool {
                 name: "goal_retrospective_learn",
-                description: "Apply one verified judgement to an existing personal skill. Use the exact source_work_uri and operation {action:REINFORCE or WEAKEN,target_skill_id,expected_revision,evidence_refs,rationale,confidence}. Use only the corresponding nonempty learning_evidence_refs from the source Work.",
+                description: "Apply one judgement to your personal skills. Supply source_work_uri and an operation with action, evidence_refs from the corresponding learning_evidence_refs, rationale and confidence (0 to 1). CREATE requires a code using the returned skill_code_prefix and a complete SKILL.md in markdown. REINFORCE, WEAKEN and REVISE use target_skill_id. REVISE also needs expected_revision and the complete revised markdown. A zero changed count means no change was applied.",
                 default: State::Enabled,
                 conversation: false,
             },
@@ -38,7 +38,7 @@ impl ReviewOperation {
                 serde_json::json!({"additionalProperties":false,"properties":{"source_work_uri":{"type":"string"},"operation":{"additionalProperties":true,"type":"object"}},"required":["source_work_uri","operation"],"type":"object"})
             }
             Self::Record => {
-                serde_json::json!({"additionalProperties":false,"properties":{"expected_revision":{"minimum":1,"type":"integer"},"tracking_content":{"maxLength":8000,"minLength":1,"type":"string"}},"required":["expected_revision","tracking_content"],"type":"object"})
+                serde_json::json!({"additionalProperties":false,"properties":{"expected_revision":{"minimum":1,"type":"integer"},"tracking_content":{"minLength":1,"type":"string"}},"required":["expected_revision","tracking_content"],"type":"object"})
             }
         }
     }

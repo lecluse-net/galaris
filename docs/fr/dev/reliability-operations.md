@@ -63,8 +63,9 @@ indique combien d’appels sont éligibles sans modifier leurs données.
 
 `runtime_event_loop_lag_seconds` mesure le retard de boucle, et les métriques
 `scheduler_periodic_*` les délais et erreurs de
-maintenance. La readiness expose `loop_lag_seconds` et `monitor_age_seconds` ; un moniteur vivant
-mais sans passage depuis plus de 30 secondes (ou trois intervalles) n’est pas prêt.
+maintenance. La sonde expose `loop_lag_seconds` et `monitor_age_seconds` pour le diagnostic.
+Un retard de mesure, à lui seul, ne change pas la disponibilité du service. L’arrêt du superviseur
+entraîne un état indisponible.
 Une file qui attend longtemps avec des workers disponibles invite à inspecter les baux, les
 budgets et les limites de harnais. Une maintenance répétitivement en échec nécessite d’inspecter
 son exception et la disponibilité de son fournisseur. Ne pas redémarrer automatiquement une

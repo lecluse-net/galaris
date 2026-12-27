@@ -48,9 +48,8 @@ async fn list(
         .filter(|page| *page >= 0)
         .and_then(|page| page.checked_mul(query.page_size))
         .ok_or_else(|| invalid("Pagination invalide"))?;
-    if !(1..=500).contains(&query.page_size)
+    if query.page_size < 1
         || query.search.contains('\0')
-        || query.search.chars().count() > 255
         || query.owner_agent_id.is_some_and(|id| id <= 0)
     {
         return Err(invalid("Filtre ou pagination invalide"));
@@ -283,16 +282,12 @@ async fn write_admitted(
     id: i32,
     payload: FileChange,
 ) -> Result<Json<NewRevision>, ApiError> {
-    if payload.content.chars().count() > 10_000_000 {
-        return Err(invalid("Ce contenu est trop volumineux"));
-    }
-    storage::check_relative(&payload.path).map_err(storage_error)?;
+    let path = storage::relative_name(&payload.path).map_err(storage_error)?;
     let (mut db, row) = mutation(&state, &actor, &headers, id, payload.expected_revision).await?;
-    let siblings = catalogue::sibling_codes(&mut db, &row).await?;
     let label = payload.label.as_deref().map(personal_label).transpose()?;
     let revision = catalogue::update(&mut db, &row, label, None, false, actor.user.id).await?;
     let change = io(move || {
-        if payload.path == "SKILL.md" {
+        if path == "SKILL.md" {
             metadata::from_markdown(&payload.content, Some(&row.code))?;
         }
         let owner = Some(row.owner_agent_id);
@@ -300,19 +295,8 @@ async fn write_admitted(
         // create files, including a missing SKILL.md.
         let mut files = library.package(&row.code, owner)?.snapshot()?;
         *files
-            .get_mut(&payload.path)
+            .get_mut(&path)
             .ok_or(storage::Error::Missing)? = payload.content.into_bytes();
-        let own_bytes = files
-            .values()
-            .fold(0_u64, |sum, data| sum.saturating_add(data.len() as u64));
-        let total = siblings.iter().fold(own_bytes, |total, code| {
-            total.saturating_add(library.inspect(code, owner).total_size)
-        });
-        if total > storage::MAX_EXPANDED {
-            return Err(storage::Error::Invalid(
-                "Personal skill storage budget exceeded",
-            ));
-        }
         library.publish(&row.code, owner, files, true)
     })
     .await?;

@@ -4,8 +4,8 @@ use crate::app::contact::acquisition::{
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[derive(Default)]
 struct Models {
+    pool: sqlx::PgPool,
     owners: AtomicUsize,
     decisions: AtomicUsize,
 }
@@ -23,6 +23,22 @@ impl Provider for Models {
                 .unwrap()
                 .contains(prompt["coordinate"]["value"].as_str().unwrap())
         );
+        if job.source_ref == "large" {
+            let history = prompt["conversation"]["history"].as_array().unwrap();
+            assert_eq!(history.len(), 53);
+            assert_eq!(history[0]["text"], "Synthetic Person");
+            assert!(prompt["conversation"]["current"].as_str().unwrap().len() > 32000);
+            sqlx::query(
+                "UPDATE public.contact_discovery_jobs SET lease_expires_at=now()+interval '10 seconds'
+                  WHERE id=$1"
+            ).bind(job.id).execute(&self.pool).await?;
+            job.renew(&self.pool).await?;
+            let held: bool = sqlx::query_scalar(
+                "SELECT lease_expires_at > now()+interval '4 minutes' FROM public.contact_discovery_jobs
+                  WHERE id=$1 AND lease_token=$2"
+            ).bind(job.id).bind(job.token).fetch_one(&self.pool).await?;
+            assert!(held);
+        }
         let name = if job.source_ref == "invented" {
             "Invented"
         } else {
@@ -32,7 +48,7 @@ impl Provider for Models {
             Owner {
                 status: Status::Identified,
                 display_name: name.into(),
-                evidence_quotes: vec![name.into()],
+                evidence_quotes: vec![name.into(), "unobserved".into()],
                 messaging_platform: Some("telegram".into()),
             },
             0.1,
@@ -49,6 +65,14 @@ impl Provider for Models {
         self.decisions.fetch_add(1, Ordering::SeqCst);
         if job.source_ref == "initial" && self.decisions.load(Ordering::SeqCst) == 1 {
             return Err(Failure::Provider);
+        }
+        if job.source_ref == "large" {
+            assert_eq!(prompt["contacts"].as_array().unwrap().len(), 43);
+            assert_eq!(choices.len(), 46);
+            assert_eq!(
+                prompt["proposed_owner"]["evidence_quotes"],
+                json!(["Synthetic Person"])
+            );
         }
         let choice = if job.source_ref == "enrich" {
             prompt["contacts"][0]["id"].as_str().unwrap()
@@ -89,7 +113,11 @@ async fn postgres_capture_recovers_owner_deduplicates_and_preserves_observations
     let initial = || source("initial", "email", "initial@example.org");
     assert_eq!(enqueue(&pool, initial()).await.unwrap(), 1);
     assert_eq!(enqueue(&pool, initial()).await.unwrap(), 0);
-    let models = Models::default();
+    let models = Models {
+        pool: pool.clone(),
+        owners: AtomicUsize::new(0),
+        decisions: AtomicUsize::new(0),
+    };
     let stop = CancellationToken::new();
     let run = || process(&pool, &models, &stop);
     assert_eq!(run().await.unwrap(), 1);
@@ -180,12 +208,49 @@ async fn postgres_capture_recovers_owner_deduplicates_and_preserves_observations
         process(&pool, &models, &CancellationToken::new())
             .await
             .unwrap(),
-        0
+        1
     );
-    let exhausted:String = sqlx::query_scalar(
-        "SELECT status FROM public.contact_discovery_jobs WHERE agent_id=$1 AND source_ref='cancel'"
+    let recovered: (String, i32) = sqlx::query_as(
+        "SELECT status,attempts FROM public.contact_discovery_jobs
+          WHERE agent_id=$1 AND source_ref='cancel'",
+    )
+    .bind(agent)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(recovered, ("success".into(), 6));
+    // A bad coordinate can be skipped without losing its valid neighbour,
+    // the beginning of a long message, the full history or a late candidate.
+    sqlx::query(
+        "INSERT INTO public.memory_items
+           (id,owner_agent_id,resource_id,title,content_hash,read_only,source_managed,
+            managed_source_kind,managed_source_ref)
+         SELECT gen_random_uuid(),$1,gen_random_uuid()::text,'Different name',repeat('0',64),
+                true,true,'messenger_contact',gen_random_uuid()::text
+         FROM generate_series(1,41)",
+    )
+    .bind(agent)
+    .execute(&pool)
+    .await?;
+    let mut batch = source("large", "email", "long@example.org");
+    batch.current_text.push_str(&" ".repeat(33000));
+    batch
+        .messages
+        .extend((0..52).map(|_| json!({"text":"x".repeat(900)})));
+    let mut bogus = batch.coordinates[0].clone();
+    bogus["start"] = json!(1);
+    bogus["end"] = json!(bogus["end"].as_u64().unwrap() + 1);
+    batch.coordinates.insert(0, bogus);
+    assert_eq!(enqueue(&pool, batch).await.unwrap(), 1);
+    assert_eq!(
+        process(&pool, &models, &CancellationToken::new())
+            .await
+            .unwrap(),
+        1
+    );
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM public.contact_discovery_jobs WHERE agent_id=$1 AND source_ref='large'"
     ).bind(agent).fetch_one(&pool).await?;
-    assert_eq!(exhausted, "error");
+    assert_eq!(status, "success");
     Ok(())
 }
 

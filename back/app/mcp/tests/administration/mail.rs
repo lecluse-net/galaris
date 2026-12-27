@@ -486,7 +486,9 @@ async fn smtp(
     ] {
         let replying = name == "mail_reply";
         let (port, server, submitted) = serve_outgoing(lost, replying).await;
-        let mut original = if name != "mail_send" {
+        let mut original = if replying {
+            Some(crate::bridge::mail::agent::serve_reply().await)
+        } else if name != "mail_send" {
             Some(serve_mail(true, true).await)
         } else {
             None
@@ -542,11 +544,33 @@ async fn smtp(
             let reference = &page["result"]["structuredContent"]["messages"][0]["ref"];
             sqlx::query("INSERT INTO connection_function_state(connection_id,function_name,enabled,state) VALUES($1,'mail_process',true,'enabled')")
                 .bind(account).execute(pool).await?;
-            let content=response(legacy(client,url,token,"tools/call",json!({"name":"mail_get","arguments":{"service_code":code,"message_ref":reference}})),StatusCode::OK).await;
-            assert_eq!(
-                content["result"]["structuredContent"]["body"],
-                "hello world"
-            );
+            if replying {
+                // A reference alone grants no read access. After processing is
+                // enabled the server must observe the exact header and body.
+                let deleted = sqlx::query(
+                    "DELETE FROM mail_inbound_receipts
+                    WHERE connection_id=$1 AND status='received' AND authorized_at IS NULL",
+                )
+                .bind(account)
+                .execute(pool)
+                .await?;
+                assert_eq!(deleted.rows_affected(), 1);
+            } else {
+                let content = response(
+                    legacy(
+                        client,
+                        url,
+                        token,
+                        "tools/call",
+                        json!({"name":"mail_get","arguments":{"service_code":code,
+                        "message_ref":reference,"body_limit":5}}),
+                    ),
+                    StatusCode::OK,
+                )
+                .await;
+                assert_eq!(content["result"]["structuredContent"]["body"], "hello");
+                args["include_original_attachments"] = json!(true);
+            }
             args["message_ref"] = reference.clone();
             let map = args.as_object_mut().unwrap();
             map.remove("subject");
@@ -612,7 +636,12 @@ async fn smtp(
                 )
             }
             if name == "mail_forward" {
-                assert!(mime.body_text(0).unwrap().contains("hello world"))
+                use mail_parser::MimeHeaders;
+                assert!(mime.body_text(0).unwrap().contains("hello world"));
+                assert_eq!(mime.attachment_count(), 1);
+                let file = mime.attachment(0).unwrap();
+                assert_eq!(file.attachment_name(), Some("demo file.txt"));
+                assert_eq!(file.contents(), b"hi");
             }
             assert!(mime.bcc().is_none());
             assert!(!String::from_utf8_lossy(&frozen).contains("blind@example.test"));
@@ -620,6 +649,19 @@ async fn smtp(
                 assert!(text.contains("Ce message a été envoyé"));
                 assert!(text.contains("This message was sent"));
             }
+        }
+        // The authorized MIME is now frozen. The server is deliberately
+        // offline for approval, submission and both idempotent replays.
+        if let Some(origin) = original_server {
+            origin.await.unwrap();
+            let body: String = sqlx::query_scalar(
+                "SELECT content->>'body' FROM mail_inbound_receipts
+                 WHERE connection_id=$1 AND authorized_at IS NOT NULL AND read_at IS NOT NULL",
+            )
+            .bind(account)
+            .fetch_one(pool)
+            .await?;
+            assert_eq!(body, "hello world");
         }
         let decider = if let Some((person, jwt)) = &reviewer {
             let assigned: i32 = sqlx::query_scalar(
@@ -678,9 +720,6 @@ async fn smtp(
             );
             worker.await.unwrap();
             assert_eq!(copy.await.unwrap(), frozen);
-        }
-        if let Some(origin) = original_server {
-            origin.await.unwrap()
         }
         for again in [meta, &json!({})] {
             let replay = response(invoke(&args, again), StatusCode::OK).await;

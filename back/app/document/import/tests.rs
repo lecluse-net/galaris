@@ -18,6 +18,32 @@ fn office_preview_escapes_text_and_stops_before_later_pages_and_sheets() {
     assert!(office_preview(b"invalid archive", "ods").is_none());
 }
 
+#[test]
+fn office_preview_keeps_long_first_sheet_and_nested_text() {
+    let source = format!(
+        "<sheet><table>{}<p>{}{}end{}</p></table></sheet>",
+        "<n/>".repeat(100_001),
+        "<span>".repeat(24),
+        "a".repeat(2_100_000),
+        "</span>".repeat(24),
+    );
+    let ods = archive_bytes(&[("content.xml", source.as_bytes())]);
+    assert!(office_preview(&ods, "ods").unwrap().ends_with("end</p>"));
+}
+
+#[test]
+fn archive_keeps_deep_entries_and_large_file_counts() {
+    let mut names: Vec<_> = (0..2_001).map(|id| format!("file-{id}")).collect();
+    names.push(format!("{}file", "folder/".repeat(35)));
+    let files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), &b"x"[..]))
+        .collect();
+    let bytes = archive_bytes(&files);
+    let quota = bytes.len();
+    assert!(archive::expand(bytes, quota).is_ok());
+}
+
 fn archive_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, data) in files {
@@ -92,7 +118,10 @@ async fn postgres_document_import_keeps_original_revision_and_enforces_scope()
         .build()?;
     let send = |suffix: &str, data: &Value, name: &str, bytes: &[u8]| {
         client.post(format!("{url}{suffix}")).multipart(
-            Form::new().text("data", data.to_string()).part(
+            Form::new()
+                .text("extra", "ignored")
+                .text("data", format!("{}{data}", " ".repeat(65_537)))
+                .part(
                 "file",
                 Part::bytes(bytes.to_vec()).file_name(name.to_string()),
             ),

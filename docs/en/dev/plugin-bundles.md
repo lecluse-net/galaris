@@ -13,19 +13,19 @@ The [Plugin API](plugin-api.md) documents the preview, installation and activati
 
 The ZIP contains a UTF-8 `manifest.json`, its binary Ed25519 signature `manifest.sig`
 and the declared files. Sign the exact manifest bytes after computing the SHA-256
-of each file. The server reads archives without extraction. Limits are 2 MiB for
-the ZIP, 4 MiB expanded and 512 KiB per file.
+of each file. The server reads archives without extraction. It verifies the sizes recorded in
+the ZIP and the digest of every declared file.
 
 The manifest contains the following fields.
 
 | Field | Value |
 |---|---|
-| `format_version` | `1` |
+| `format_version` | `1`. Legacy version `2` archives remain readable for YAML presets and JSON templates without runtime dependencies. |
 | `code` | Stable publisher-qualified code, such as `example.studio` |
 | `version` | Stable `MAJOR.MINOR.PATCH` version |
 | `label`, `description` | Objects with `en` and `fr` text |
 | `minimum_galaris_version`, `maximum_galaris_version_exclusive` | Inclusive lower and exclusive upper bounds |
-| `contributions` | 1 to 16 entries with distinct codes, each with `family`, `code`, bilingual `label`, `contract_version: 1`, hexadecimal `sha256` and family-specific fields |
+| `contributions` | One or more entries with distinct codes, each with `family`, `code`, bilingual `label`, `contract_version: 1`, hexadecimal `sha256` and family-specific fields |
 
 Each YAML Service preset follows the catalogue contract, including its `catalog`
 metadata and at least one available protocol. Its code must match the contribution.
@@ -63,8 +63,8 @@ Except for Service presets, use the plugin code itself or append a dot-separated
 | `data_template` | `data/<code>.json` contains data to import. |
 | `document_format` | `backend/<code>.json` contains `{"codec":"png"}`. Declare the format version and `frontend_sha256` for `frontend/<code>.mjs`. |
 | `llm_provider` | `backend/<code>.json` declares `base_url`, `auth_type` (`api_key` or `optional_api_key`), `protocol: "chat_completions"` and optional `aliases`. |
-| `preview_converter` | `backend/<code>.json` can declare `{"converter":"utf8","extension":".sample-note"}`. UTF-8 notes up to 16 KiB are served as plain text. |
-| `file_share_protocol` | `backend/<code>.json` can declare `{"transport":"http_bearer","names":["note.txt"]}`. The protocol reads up to 16 root names using HEAD and GET without redirects. |
+| `preview_converter` | `backend/<code>.json` can declare `{"converter":"utf8","extension":".sample-note"}`. UTF-8 notes are checked through the last byte and served as plain text. |
+| `file_share_protocol` | `backend/<code>.json` can declare `{"transport":"http_bearer","names":["note.txt"]}`. The protocol reads the declared files at the root using HEAD and GET without redirects. |
 
 For the last four families also authorize the publisher in the JSON list
 `PLUGIN_EXECUTABLE_PUBLISHERS`. Rust validates declarations. The browser imports the active
@@ -72,8 +72,8 @@ public module exporting `createFormat(host)` and runs it in the application orig
 Only authorize trusted publishers. Signatures establish provenance without verifying
 browser behavior.
 
-Documents retains PNG files and revisions after removal. Images must have a single frame
-up to 2,048 pixels per side and 8 MiB within the instance quota. File sharing uses the
+Documents retains PNG files and revisions after removal. The codec verifies frames row by row.
+The instance quota applies to the original file. File sharing uses the
 Service HTTPS endpoint and a secret Connection parameter mapped to `token`. The development
 fixture also accepts HTTP on 127.0.0.1.
 
@@ -89,8 +89,8 @@ The operator manages this mirror.
 Set `PLUGIN_CATALOG_REMOTE_URL` to an operator-managed HTTPS directory and configure the
 hexadecimal Ed25519 public key with `PLUGIN_CATALOG_REMOTE_PUBLIC_KEY`. The directory serves
 `index.json`, `index.sig`, and `archives/<sha256>.zip`. The index has `format_version: 1`,
-a strictly increasing integer `sequence`, UTC `issued_at` and `expires_at` with a lifetime
-of up to seven days, `releases` with `manifest`, `digest`, and `signer` from the inspected
+a strictly increasing integer `sequence`, UTC `issued_at` and `expires_at`,
+`releases` with `manifest`, `digest`, and `signer` from the inspected
 approved ZIPs, and `revoked`, the cumulative list of withdrawn digests. Sign the index bytes
 with a key separate from the publisher keys.
 

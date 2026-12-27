@@ -160,6 +160,7 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
             secure_cookies: false,
             shutdown: cancellation.clone(),
         });
+    let mut downloads = app.clone();
     let server = tokio::spawn(async move {
         axum::serve(listener, app)
             .with_graceful_shutdown(stop.cancelled_owned())
@@ -390,6 +391,26 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
     assert_eq!(response.headers()["content-range"], "bytes 1-1/2");
     assert_eq!(response.bytes().await.unwrap().as_ref(), b"i");
     provider.await.unwrap();
+
+    // Retain the bodies on the server side so that a fast network reader
+    // cannot mask a rejection while two downloads are still outstanding.
+    let mut pending = Vec::new();
+    for _ in 0..3 {
+        let (port, provider) = imap::fixture::serve_browser().await;
+        save_protocol(&pool, service, protocol(port, "tls")).await;
+        let request = files(&owner_jwt, "content", attachment).build().unwrap();
+        let request = axum::http::Request::get(request.url().as_str())
+            .header("Authorization", format!("Bearer {owner_jwt}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = tower_service::Service::call(&mut downloads, request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        pending.push(response.into_body());
+        provider.await.unwrap();
+    }
+    for body in pending {
+        assert_eq!(axum::body::to_bytes(body, 2).await.unwrap().as_ref(), b"hi");
+    }
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM public.mail_inbound_receipts WHERE agent_id=$1"

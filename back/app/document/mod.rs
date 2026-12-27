@@ -30,6 +30,7 @@ mod file_search;
 mod goal_tracking;
 mod human_memory;
 mod import;
+pub(crate) use import::markdown_for_print;
 pub(crate) use human_memory::human_memory_access;
 mod library;
 mod library_facets;

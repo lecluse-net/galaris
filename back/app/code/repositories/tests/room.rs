@@ -195,6 +195,75 @@ pub(super) async fn exercise(
                 .fetch_one(pool)
                 .await?;
         assert_eq!(count, 0);
+        // A Chat presentation can be the first registration. Its replay
+        // uses the same durable display without contacting the SSH server.
+        let mut tx = pool.begin().await?;
+        let round = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO conversation_rounds(id,room_id,requester_user_id)
+                     VALUES($1,$2,$3)",
+        )
+        .bind(round)
+        .bind(room)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+        let (service, connection): (i32, i32) = sqlx::query_as(
+            "SELECT c.service_id,c.id FROM messenger_rooms r
+             JOIN connections c ON c.id=r.connection_id WHERE r.id=$1",
+        )
+        .bind(room)
+        .fetch_one(&mut *tx)
+        .await?;
+        let scope = crate::app::code::presentation::Scope {
+            room,
+            agent,
+            user,
+            round,
+            work: None,
+            service,
+            connection,
+        };
+        let args = json!({"repository":uri,"file":"","view":"files"});
+        let requested = Box::pin(scope.show(&mut tx, args.clone(), None, Some(key))).await?;
+        assert_eq!(requested["status"], "requested");
+        assert_eq!(requested["source"], uri);
+        let replay = Box::pin(scope.show(&mut tx, args.clone(), Some(&requested), None)).await?;
+        assert_eq!(requested, replay);
+        assert!(
+            Box::pin(scope.show(
+                &mut tx,
+                json!({"repository":"console://other/","view":"files"}),
+                Some(&requested),
+                None,
+            ))
+            .await
+            .is_err()
+        );
+        let rows: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT workspace_id FROM code_display_requests WHERE room_id=$1 AND file IS NULL",
+        )
+        .bind(room)
+        .fetch_all(&mut *tx)
+        .await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(requested["uri"], format!("galaris://code/{}", rows[0]));
+        sqlx::query("DELETE FROM code_grants WHERE workspace_id=$1 AND user_id=$2")
+            .bind(rows[0])
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        assert!(
+            Box::pin(scope.show(&mut tx, args.clone(), Some(&requested), None))
+                .await
+                .is_err()
+        );
+        assert!(
+            Box::pin(scope.show(&mut tx, args, None, Some(key)))
+                .await
+                .is_err()
+        );
+        tx.rollback().await?;
         let opened: Value =
             serde_json::from_slice(&open(uri).send().await?.error_for_status()?.bytes().await?)?;
         assert_eq!(opened["label"], "second-projet");

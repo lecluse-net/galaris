@@ -6,6 +6,7 @@ async fn official_ssh_files_preserve_boundaries_pages_and_published_bytes() {
     let root = PathBuf::from(std::env::var("GALARIS_TEST_SFTP_FIXTURE").unwrap());
     let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
     let files = ConsoleFiles(ConsoleCredentials {
+        connect_timeout: None,
         host: "127.0.0.1".into(),
         port: read("port").trim().parse().unwrap(),
         username: "fixture-code".into(),
@@ -51,7 +52,23 @@ async fn official_ssh_files_preserve_boundaries_pages_and_published_bytes() {
         (text.content.as_str(), text.start, text.end, text.total),
         ("té\n", 1, 4, 10)
     );
-    let entry = files.file_info(first.clone(), true, 128).await.unwrap();
+    let entry = files
+        .file_info(first.replace('/', "\\"), true, 128)
+        .await
+        .unwrap();
+    assert!(matches!(
+        files.file_info("..\\outside".into(), false, 0).await,
+        Err(FileError::Ssh(ReadError::UnsafePath))
+    ));
+    // A previous batch quota rejected the valid last path before opening it.
+    let mut batch = vec!["../excluded".to_owned(); 1_000];
+    batch.push(first.clone());
+    let sums = files.media_file_checksums(batch).await.unwrap();
+    assert!(matches!(
+        sums.first(),
+        Some(Err(FileError::Ssh(ReadError::UnsafePath)))
+    ));
+    assert_eq!(sums.last().unwrap().as_ref().unwrap(), &entry.sha256);
     assert_eq!(entry.sha256, hex::encode(Sha256::digest("été\nstable")));
     let (slice, size) = files
         .download_to(first.clone(), Vec::new(), 0, Some(2), 128, true)
@@ -79,6 +96,12 @@ async fn official_ssh_files_preserve_boundaries_pages_and_published_bytes() {
     assert!(page.truncated);
     assert_eq!(page.entries[0].path, first);
     let cursor = page.next_cursor;
+    let large_cursor = format!("{}{}", " ".repeat(8193), cursor.as_ref().unwrap());
+    let tail = files
+        .file_list(base.into(), false, 1, Some(large_cursor))
+        .await
+        .unwrap();
+    assert_eq!(tail.entries[0].path, second);
     let page = files
         .file_list(base.into(), false, 1, cursor.clone())
         .await

@@ -24,7 +24,7 @@ pub(super) async fn save(
     headers: HeaderMap,
     Path((code, identity)): Path<(String, String)>,
     input: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Catalogue>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, WRITE).await?;
     let Json(edit) = input.map_err(|_| invalid(INPUT))?;
     let expected = request(&edit)?;
@@ -35,12 +35,12 @@ pub(super) async fn save(
     let content = update(previous, &identity, &edit)?;
     if content == *previous {
         tx.commit().await?;
-        return catalogue(previous, expected).map(Json);
+        return projection(previous, expected).map(Json);
     }
     let revision = expected
         .checked_add(1)
         .ok_or_else(|| invalid("Process revision limit reached"))?;
-    let result = catalogue(&content, revision)?;
+    let result = projection(&content, revision)?;
     let sources = validate(&content, &identity, previous, current.sources.as_ref()).await?;
     let changes = Save {
         id: current.id,
@@ -142,13 +142,13 @@ fn list<'a>(edit: &'a Value, key: &str) -> &'a [Value] {
 }
 
 fn valid_name(name: &Value) -> bool {
-    name.is_null() || name.as_str().is_some_and(|s| s.chars().count() <= 1000)
+    name.is_null() || name.is_string()
 }
 
 fn checked_id(value: &Value) -> Result<&str, ApiError> {
     value
         .as_str()
-        .filter(|s| !s.is_empty() && s.chars().count() <= 2048)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| invalid(INPUT))
 }
 
@@ -169,7 +169,7 @@ fn request(edit: &Value) -> Result<i32, ApiError> {
     let mut ids = HashSet::new();
     for key in LISTS {
         if let Some(value) = edit.get(key)
-            && value.as_array().is_none_or(|a| a.len() > 1000)
+            && !value.is_array()
         {
             return Err(invalid(INPUT));
         }
@@ -269,7 +269,7 @@ fn ensure_collaboration(xml: &str, identity: &str, edit: &Value) -> Result<Strin
 }
 
 fn update(xml: &str, identity: &str, edit: &Value) -> Result<String, ApiError> {
-    catalogue(xml, 1)?;
+    projection(xml, 1)?;
     let content = ensure_collaboration(xml, identity, edit)?;
     let content = pools_and_flows(&content, identity, edit)?;
     let content = conversation::edit(&content, identity, edit)?;

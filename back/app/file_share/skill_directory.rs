@@ -20,7 +20,6 @@ pub(crate) mod search;
 mod tests;
 
 const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Skill resource arguments.");
-const BINARY_LIMIT: u64 = 512 * 1024;
 
 pub(super) fn collection() -> Value {
     native::folder("skill")
@@ -127,23 +126,13 @@ fn content(
         .find(|p| p.owner == owner && &p.code == code)
         .ok_or(InferenceError::Forbidden)?;
     let path = tail.join("/");
-    let (_, size, text) = selected
+    let (_, _, text) = selected
         .files_with_types()
         .map_err(failure)?
         .into_iter()
         .find(|(file, _, _)| file == &path)
         .ok_or(InferenceError::Forbidden)?;
-    let maximum = if text {
-        files::MAX_FILE_SIZE
-    } else {
-        BINARY_LIMIT
-    };
-    if size > maximum {
-        return Err(InferenceError::InvalidRequest(
-            "Skill file exceeds the inline read limit.",
-        ));
-    }
-    let bytes = selected.read_limit(&path, maximum).map_err(failure)?;
+    let bytes = selected.read(&path).map_err(failure)?;
     let media = mime_guess::from_path(&path)
         .first_raw()
         .unwrap_or("application/octet-stream");

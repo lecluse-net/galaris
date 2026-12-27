@@ -18,7 +18,7 @@ pub(crate) async fn fetch(
     name: &str,
     metadata_only: bool,
 ) -> Result<Value, InferenceError> {
-    if name.is_empty() || name.contains('\0') || name.chars().count() > 200 {
+    if name.is_empty() || name.contains('\0') {
         return Err(InferenceError::Forbidden);
     }
     runs::authorize(tx, agent, run).await?;
@@ -95,7 +95,7 @@ pub(crate) async fn fetch(
                     if resource[key].is_i64()
                         || resource[key]
                             .as_str()
-                            .is_some_and(|s| s.len() <= 256 && !s.contains("://"))
+                            .is_some_and(|s| !s.contains("://"))
                     {
                         item[key] = resource[key].clone();
                     }
@@ -111,7 +111,7 @@ pub(crate) async fn fetch(
                         visible["page"] = conversion["page"].clone();
                     }
                     if let Some(key) = conversion["operation_key"].as_str()
-                        && key.len() <= 256
+
                         && !key.contains("://")
                     {
                         visible["operation_key"] = json!(key);
@@ -136,7 +136,7 @@ async fn reference(
     let hidden = json!({"accessible":false});
     let Some(uri) = part["reference"]
         .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 2048)
+        .filter(|s| !s.is_empty())
     else {
         return Ok(hidden);
     };
@@ -187,7 +187,7 @@ async fn allowed(
     let expected = part.get("checksum");
     #[cfg(target_os = "linux")]
     if let Some(id) = file_share::managed::file_id(uri) {
-        let digest = file_share::managed::owned_digest(tx, agent, id, 100_000_000)
+        let digest = file_share::managed::owned_digest(tx, agent, id)
             .await
             .map_err(storage)?;
         return Ok(digest.is_some_and(|actual| {

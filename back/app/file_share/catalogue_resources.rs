@@ -19,7 +19,7 @@ pub(super) use preview::indexed_descriptor;
 #[cfg(target_os = "linux")]
 pub(crate) use preview::cache as thumbnail_cache;
 #[cfg(target_os = "linux")]
-pub(crate) use preview::{catalogue_thumbnail, publish_thumbnail, render_thumbnail};
+pub(crate) use preview::{CatalogueMedia, catalogue_thumbnail, publish_thumbnail, render_thumbnail};
 pub(super) fn routes() -> Router<AppState> {
     let routes = Router::new().route("/api/file-share/items/{item_id}/resources", get(list));
     #[cfg(target_os = "linux")]
@@ -56,7 +56,7 @@ async fn list(
     })?;
     let Query(filters) = query
         .ok()
-        .filter(|q| (1..=500).contains(&q.limit.unwrap_or(500)))
+        .filter(|q| q.limit.is_none_or(|limit| limit > 0))
         .ok_or_else(|| {
             ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -86,12 +86,12 @@ async fn list(
     ))
     .bind(filters.agent_id)
     .bind(item)
-    .bind(filters.limit.unwrap_or(500))
+    .bind(filters.limit)
     .bind(mail)
     .fetch_all(&mut *db)
     .await?;
     db.commit().await?;
-    // The limit is a scan budget, including directory entries.
+    // An explicit limit is a scan budget, including directory entries.
     resources.retain(|entry| !entry.collection);
     Ok(Json(resources))
 }

@@ -162,16 +162,14 @@ pub(super) async fn avatar_digest(
     tx: &mut Transaction<'_, Postgres>,
     actor: i32,
     id: i32,
-    max_bytes: i32,
 ) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar(concat!(
         "SELECT encode(sha256(a.avatar),'hex') ",
         include_str!("resource_scope.sql"),
-        " AND octet_length(a.avatar) BETWEEN 1 AND $3 FOR SHARE OF a,actor",
+        " AND octet_length(a.avatar) > 0 FOR SHARE OF a,actor",
     ))
     .bind(id)
     .bind(actor)
-    .bind(max_bytes)
     .fetch_optional(&mut **tx)
     .await
 }
@@ -229,7 +227,7 @@ pub(crate) async fn resources(
     // literal and applies the same live directory scope before pagination.
     sqlx::query_as(
         "SELECT a.id, a.first_name || ' ' || a.last_name,
-                CASE WHEN $4 <> '' THEN left(a.job_title,240) END
+                CASE WHEN $4 <> '' THEN a.job_title END
          FROM public.agents a JOIN public.agents actor ON actor.id=$1 AND actor.deleted_at IS NULL
          WHERE a.deleted_at IS NULL
            AND ($4 = '' OR strpos(lower(a.first_name || ' ' || a.last_name),lower($4)) > 0)
@@ -237,7 +235,7 @@ pub(crate) async fn resources(
     )
     .bind(actor)
     .bind(offset.max(0))
-    .bind(limit.clamp(0, 501))
+    .bind(limit.max(0))
     .bind(query)
     .fetch_all(&mut **tx)
     .await

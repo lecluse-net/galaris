@@ -25,11 +25,13 @@ pub(super) async fn fetch(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<Value>, ApiError> {
+    let (skip, fetch) = (sql_count(offset), sql_count(limit));
+    let (offset, limit) = (skip as usize, fetch as usize);
     match kind {
         "contact" => match id {
             Some(value) => Ok(contact::resources::read(tx, agent, value.parse().map_err(|_| invalid())?)
                 .await?.into_iter().collect()),
-            None => contact::resources::list(tx, agent, query, limit as i64, offset as i64).await,
+            None => contact::resources::list(tx, agent, query, fetch, skip).await,
         },
         "memory" => Ok(crate::app::memory::browse_files(tx, agent, id, query, offset, limit).await?),
         "work" => Ok(crate::app::work::browse_files(tx, agent, id, query, offset, limit).await?),
@@ -43,7 +45,7 @@ pub(super) async fn fetch(
         "code" => {
             let id = id.map(str::parse).transpose().map_err(|_| invalid())?;
             Ok(crate::app::code::resources::directory(
-                tx, agent, id, query, offset as i64, limit as i64,
+                tx, agent, id, query, skip, fetch,
             ).await?)
         }
         "agent" => Ok(profile::browse(tx, agent, id, query, offset, limit).await?),
@@ -74,13 +76,17 @@ pub(super) async fn content(
     let kind = reference.kind;
     match kind {
         "memory" => {
-            return Ok(Bytes::from(
-                row["content"]
-                    .take()
-                    .as_str()
-                    .ok_or_else(missing)?
-                    .to_owned(),
-            ));
+            if let Some(text) = row["content"].take().as_str() {
+                return Ok(Bytes::copy_from_slice(text.as_bytes()));
+            }
+            let bytes = crate::app::memory::console_file_bytes(
+                tx,
+                agent,
+                id.parse().map_err(|_| invalid())?,
+                row["checksum"].as_str().ok_or_else(missing)?,
+            )
+            .await?;
+            return Ok(Bytes::from(bytes));
         }
         "agent" => {
             let target = id.parse::<i32>().map_err(|_| invalid())?;

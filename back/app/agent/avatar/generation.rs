@@ -22,8 +22,6 @@ use crate::{
     },
 };
 
-const MAX_INSTRUCTIONS: usize = 4000;
-
 pub(super) fn availability() -> Router<AppState> {
     Router::new().route("/api/agents/avatar-generation", get(available))
 }
@@ -31,9 +29,7 @@ pub(super) fn availability() -> Router<AppState> {
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/agents/{id}/avatar/generate", post(generate))
-        // A 4000-character JSON string may use twelve ASCII escapes per
-        // supplementary Unicode character.
-        .layer(DefaultBodyLimit::max(MAX_INSTRUCTIONS * 12 + 2048))
+        .layer(DefaultBodyLimit::disable())
 }
 
 #[derive(Deserialize)]
@@ -91,11 +87,11 @@ async fn generate(
         .and_then(|Json(request)| request)
         .map(|request| request.instructions)
         .unwrap_or_default();
-    if instructions.chars().count() > MAX_INSTRUCTIONS || instructions.contains('\0') {
+    if instructions.contains('\0') {
         return Err(ApiError::body_validation(
             "instructions",
-            "string_too_long",
-            "Use at most 4000 characters and no NUL bytes",
+            "value_error",
+            "Instructions cannot contain NUL bytes",
         ));
     }
 
@@ -297,9 +293,6 @@ fn visible_text(raw: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .chars()
-        .take(4000)
-        .collect()
 }
 
 fn conflict(headers: &HeaderMap) -> ApiError {

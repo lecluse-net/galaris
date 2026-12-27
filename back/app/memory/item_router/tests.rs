@@ -60,6 +60,16 @@ fn rich_text_preserves_formatting_and_checks_visible_content() {
         text: Some(text),
         base64: None,
     };
+    let prepare = |payload: &Payload,
+                   media_type: Option<&str>,
+                   title: Option<&str>,
+                   keywords: Option<&[String]>| {
+        let fields = items::Fields {
+            media_type: media_type.unwrap_or("text/html").to_owned(),
+            ..Default::default()
+        };
+        write::prepare(Some(payload), fields, title, keywords)
+    };
     let draft = prepare(
         &build("<p>Le groupe préfère le thé.</p><p>Un retour<br>est prévu.</p>".into()),
         Some("text/html"),
@@ -74,6 +84,7 @@ fn rich_text_preserves_formatting_and_checks_visible_content() {
     assert_eq!(draft.keywords, Some(vec!["Plan".into()]));
     for html in [
         "<p>Open <strong><a href=\"https://example.invalid\">source</a></strong></p>",
+        "https://example.invalid\r\n![partial",
     ] {
         assert!(prepare(&build(html.into()), Some("text/html"), None, None).is_ok());
     }
@@ -129,7 +140,9 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
         encryption: Some(encryption),
         shutdown: CancellationToken::new(),
     };
-    let routes = crate::app::memory::routes().with_state(state.clone());
+    let routes = crate::app::memory::routes()
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, routes).await });
     crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build()?;
@@ -145,6 +158,275 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
             request
         }
     };
+    // The administrative API accepts imports as well as native editorial bodies.
+    // A metadata-only edit must not change the stored bytes or their identity.
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let markdown = "**Notes**\r\n\r\n[reference](https://example.invalid/path) ![unfinished";
+    let import = json!({
+        "owner_agent_id":agent,"media_type":"text/markdown","content_type":"text",
+        "payload":{"base64":STANDARD.encode(markdown)},"filename":"reference.md",
+        "valid_from":"2025-01-01T04:03:00Z","valid_until":"2030-01-01T00:00:00Z",
+        "metadata":{"language":"en","group":"notes"},
+        "source":{"source_kind":"import","source_ref":"manual-sample","metadata":{"origin":"example"}}
+    });
+    let imported = unpack(
+        send(Method::POST, &endpoint, &edit_token, &import, false)
+            .send()
+            .await?,
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(imported["media_type"], "text/html");
+    assert_eq!(imported["metadata"]["language"], "en");
+    assert_eq!(imported["filename"], "reference.md");
+    let sample = imported["id"].as_str().unwrap();
+    let edit_sample = format!("{endpoint}/{sample}?actor_agent_id={agent}");
+    let show_sample = format!("{endpoint}/{sample}?agent_id={agent}");
+    let read_sample = || client.get(&show_sample).bearer_auth(&read_token).send();
+    let original = unpack(read_sample().await?, StatusCode::OK).await?;
+    assert!(
+        original["payload"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("<strong>Notes</strong>")
+    );
+    assert!(
+        original["payload"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("https://example.invalid/path")
+    );
+    assert_eq!(original["source_refs"], json!(["manual-sample"]));
+    let words = (0..51)
+        .map(|i| format!("{}-{i}", "z".repeat(120)))
+        .collect::<Vec<_>>();
+    // The revision stores the filename in varchar(500), counted in characters.
+    let filename = format!("{}.md", "é".repeat(497));
+    let too_long = json!({"expected_revision":1,"filename":format!("x{filename}")});
+    assert_eq!(
+        send(Method::PUT, &edit_sample, &edit_token, &too_long, false)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let patch = json!({"expected_revision":1,"keywords":words,"metadata":{"group":"edited"},
+        "filename":filename,"valid_until":null, "visibility":"private"});
+    let updated = unpack(
+        send(Method::PUT, &edit_sample, &edit_token, &patch, false)
+            .send()
+            .await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(updated["keywords"], json!(words));
+    assert_eq!(updated["metadata"]["group"], "edited");
+    assert_eq!(updated["filename"], filename);
+    assert!(updated["valid_until"].is_null());
+    assert_eq!(updated["valid_from"], original["valid_from"]);
+    assert_eq!(updated["content_hash"], original["content_hash"]);
+    let after = unpack(read_sample().await?, StatusCode::OK).await?;
+    assert_eq!(after["payload"], original["payload"]);
+    let prior = unpack(
+        client
+            .get(format!("{show_sample}&revision=1"))
+            .bearer_auth(&read_token)
+            .send()
+            .await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(prior["filename"], "reference.md");
+    assert_eq!(prior["metadata"]["group"], "notes");
+    let forged = json!({"metadata":{"evidence_validator":"synthetic"}});
+    assert_eq!(
+        send(Method::PUT, &edit_sample, &edit_token, &forged, false)
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let freeze = json!({"read_only":true});
+    unpack(
+        send(Method::PUT, &edit_sample, &edit_token, &freeze, false)
+            .send()
+            .await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(
+        send(
+            Method::PUT,
+            &edit_sample,
+            &edit_token,
+            &json!({"read_only":false}),
+            false
+        )
+        .send()
+        .await?
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let body = format!("{} end", "x".repeat(2_097_153));
+    let plain = json!({"owner_agent_id":agent,"media_type":"text/plain","payload":{"text":body}});
+    let rich = unpack(
+        send(Method::POST, &endpoint, &edit_token, &plain, false)
+            .send()
+            .await?,
+        StatusCode::CREATED,
+    )
+    .await?;
+    let text = unpack(
+        client
+            .get(format!(
+                "{endpoint}/{}?agent_id={agent}",
+                rich["id"].as_str().unwrap()
+            ))
+            .bearer_auth(&read_token)
+            .send()
+            .await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(
+        text["payload"]["text"].as_str().unwrap().len(),
+        body.len() + 7
+    );
+    assert!(
+        text["payload"]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(" end</p>")
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        let root = crate::core::storage::configured_file_root().expect("Synthetic store");
+        std::fs::create_dir_all(&root)?;
+        let marker = root.join(".store-uuid");
+        if !marker.exists() {
+            let store: Uuid = sqlx::query_scalar(
+                "INSERT INTO file_stores(id,code) VALUES(gen_random_uuid(),'disk')
+                ON CONFLICT(code) DO UPDATE SET code=excluded.code RETURNING id",
+            )
+            .fetch_one(&pool)
+            .await?;
+            std::fs::write(&marker, store.to_string())?;
+        }
+        let blob = STANDARD.encode([0, 1, 200, 3, 255, 0]);
+        let raw = json!({"owner_agent_id":agent,"content_type":"binary","filename":"bytes.bin",
+            "media_type":"application/octet-stream","payload":{"base64":blob}});
+        let binary = unpack(
+            send(Method::POST, &endpoint, &edit_token, &raw, false)
+                .send()
+                .await?,
+            StatusCode::CREATED,
+        )
+        .await?;
+        let binary_id = binary["id"].as_str().unwrap();
+        let change = json!({"payload":{"base64":STANDARD.encode([0, 5, 9])}});
+        unpack(
+            send(
+                Method::PUT,
+                &format!("{endpoint}/{binary_id}?actor_agent_id={agent}"),
+                &edit_token,
+                &change,
+                false,
+            )
+            .send()
+            .await?,
+            StatusCode::OK,
+        )
+        .await?;
+        let mut check = pool.begin().await?;
+        let read = crate::app::memory::read_file(
+            &mut check,
+            owner,
+            agent,
+            None,
+            "file_read",
+            json!({"uri":format!("memory://{binary_id}"),"offset":1,"max_chars":1}),
+            false,
+        )
+        .await?;
+        assert_eq!(read["encoding"], "base64");
+        assert_eq!(read["offset_unit"], "byte");
+        assert_eq!(read["content"], STANDARD.encode([5]));
+        assert_eq!(read["next_offset"], 2);
+        let row = crate::app::memory::browse_files(&mut check, agent, Some(binary_id), "", 0, 1)
+            .await?
+            .pop()
+            .unwrap();
+        let data = crate::app::memory::console_file_bytes(
+            &mut check,
+            agent,
+            binary_id.parse()?,
+            row["checksum"].as_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(data, [0, 5, 9]);
+        assert!(
+            crate::app::memory::console_file_bytes(
+                &mut check,
+                foreign,
+                binary_id.parse()?,
+                row["checksum"].as_str().unwrap(),
+            )
+            .await
+            .is_err()
+        );
+        check.rollback().await?;
+        for (version, expected) in [(1, blob), (2, STANDARD.encode([0, 5, 9]))] {
+            let result = unpack(
+                client
+                    .get(format!(
+                        "{endpoint}/{binary_id}?agent_id={agent}&revision={version}"
+                    ))
+                    .bearer_auth(&read_token)
+                    .send()
+                    .await?,
+                StatusCode::OK,
+            )
+            .await?;
+            assert_eq!(result["payload"]["base64"], expected);
+        }
+    }
+
+    let masked = json!({"owner_agent_id":agent,"media_type":"text/plain",
+        "payload":{"text":"Synthetic password=private-fixture. Other details remain."}});
+    let accepted = unpack(
+        send(Method::POST, &endpoint, &edit_token, &masked, false)
+            .send()
+            .await?,
+        StatusCode::CREATED,
+    )
+    .await?;
+    let item: Uuid = serde_json::from_value(accepted["id"].clone())?;
+    let body: String = sqlx::query_scalar("SELECT content FROM public.memory_items WHERE id=$1")
+        .bind(item)
+        .fetch_one(&pool)
+        .await?;
+    assert!(body.contains("password=[redacted] Other details remain."));
+    assert!(!body.contains("private-fixture"));
+    let clean: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT FROM public.memory_candidates c
+         WHERE target_item_id=$1 AND to_jsonb(c)::text LIKE '%private-fixture%')",
+    )
+    .bind(item)
+    .fetch_one(&pool)
+    .await?;
+    assert!(clean);
+    let refused = json!({"owner_agent_id":agent,"media_type":"text/plain",
+        "payload":{"text":"-----BEGIN PRIVATE KEY-----"}});
+    assert_eq!(
+        send(Method::POST, &endpoint, &edit_token, &refused, false)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     let old_text = "<p>Bring 2 cups in 2026.</p>";
     let new_text = "<p>Bring <strong>3 cups</strong> in 2027.</p>";
     let input = json!({"owner_agent_id":agent,"media_type":"text/html","node_kind":"memory",

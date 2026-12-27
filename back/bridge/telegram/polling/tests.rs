@@ -297,8 +297,13 @@ async fn telegram_settles_album_from_pending_cursor_and_filters_attachments() {
         Ok(Some(14))
     );
     let log = fixture.log.lock().unwrap();
-    assert_eq!(log.messages.len(), 1);
+    assert_eq!(log.messages.len(), 3);
     let message = &log.messages[0];
+    assert!(message.directed);
+    for caption in &log.messages[1..] {
+        assert!(caption.files.is_empty() && caption.omitted_attachment);
+        assert_eq!(caption.text, message.text);
+    }
     assert_eq!(message.text, "préfixe@ProofBot  synthétique");
     assert_eq!(message.reply_to.as_deref(), Some("-33:15"));
     assert_eq!(message.remote_message_id, "-33:18");
@@ -308,5 +313,33 @@ async fn telegram_settles_album_from_pending_cursor_and_filters_attachments() {
     assert_eq!(log.requests[2].1["offset"], 10);
     assert_eq!(log.requests[3].1["offset"], 10);
     assert_eq!(log.requests[2].1["timeout"], 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn telegram_accepts_a_large_envelope_and_defers_to_the_bot_api_for_token_length() {
+    assert!(BotApi::at("https://bot.invalid", &format!("123:{}", "a".repeat(300))).is_ok());
+    let fixture = Fixture::default();
+    let (api, server) = api(fixture.clone()).await;
+    let bot = api.get_me(&fixture).await.unwrap();
+    let policy = Policy::new("20", "-33", true, 0, 1000).unwrap();
+    let mut observation = update(120, -33, "group", 20, "@ProofBot Hello");
+    observation["message"]["extra"] = json!("x".repeat(16 * 1024 * 1024 + 1));
+    let mut batch = vec![observation];
+    batch.extend((121..=220).map(|id| json!({"update_id":id})));
+    fixture
+        .log
+        .lock()
+        .unwrap()
+        .batches
+        .push_back((batch, false));
+    assert_eq!(
+        poll_once(&api, &fixture, &bot, &policy, None, 30, || NOW).await,
+        Ok(Some(221))
+    );
+    let log = fixture.log.lock().unwrap();
+    assert_eq!(log.messages.len(), 1);
+    assert!(log.messages[0].directed);
+    assert!(!log.messages[0].direct);
     server.abort();
 }

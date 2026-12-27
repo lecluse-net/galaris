@@ -369,11 +369,6 @@ async fn lock_goal(
 }
 
 impl LockedGoal {
-    pub(super) fn managed_mode(&self) -> bool {
-        !self.is_weekly_retrospective
-            && (self.cycle_delay_seconds.is_some() || self.recurrence.is_some())
-            && self.parent_goal_id.is_none()
-    }
 
     pub(super) fn review_mode(&self) -> bool {
         self.is_weekly_retrospective
@@ -469,11 +464,11 @@ pub(super) async fn apply_as(
             "Goal revision conflict. Read the current Goal before retrying.",
         ));
     }
-    if target.is_weekly_retrospective && !matches!(action, Action::Pause | Action::Complete) {
+    if target.is_weekly_retrospective && matches!(action, Action::RunNow) {
         if !target.review_mode() {
             return Err(conflict("Invalid self-learning Goal configuration."));
         }
-        if matches!(action, Action::RunNow) && target.status == "PAUSED" {
+        if target.status == "PAUSED" {
             return Err(conflict("Resume the Goal before starting another cycle."));
         }
     }

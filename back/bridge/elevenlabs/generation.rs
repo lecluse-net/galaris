@@ -1,6 +1,6 @@
 use crate::app::multimedia::{
     contracts::{
-        Artifact, ArtifactSource, Composition, ExchangeError, MAX_OUTPUT_BYTES, MediaType,
+        Artifact, ArtifactSource, Composition, ExchangeError, MediaType,
         Observation, Operation, Request,
     },
     provider::Transport,
@@ -14,7 +14,7 @@ pub(crate) async fn submit(
     let mut wire = json!({"model_id":input.model});
     let path = match input.operation {
         Operation::SoundGenerate
-            if input.model == "eleven_text_to_sound_v2"
+            if input.model.starts_with("eleven_text_to_sound")
                 && input.composition.is_none()
                 && input.lyrics.is_none()
                 && input.duration.is_none_or(|n| n <= 30) =>
@@ -27,7 +27,7 @@ pub(crate) async fn submit(
             "sound-generation"
         }
         Operation::MusicGenerate
-            if matches!(input.model.as_str(), "music_v1" | "music_v2" | "music_v2_5") =>
+            if input.model.starts_with("music_") =>
         {
             if let Some(plan) = &input.composition {
                 if input.lyrics.is_some()
@@ -35,12 +35,11 @@ pub(crate) async fn submit(
                     || !input.title.is_empty()
                     || input.instrumental
                     || input.duration.is_some()
-                    || input.prompt.chars().count() > 200
                     || plan
                         .sections
                         .iter()
-                        .map(|section| section.duration_ms)
-                        .sum::<u32>()
+                        .map(|section| u64::from(section.duration_ms))
+                        .sum::<u64>()
                         > 600_000
                 {
                     return Err(ExchangeError::InvalidRequest);
@@ -54,7 +53,7 @@ pub(crate) async fn submit(
                     .join("\n");
                 if prompt.chars().count() > 4100
                     || input.lyrics.is_some()
-                    || input.duration.is_some_and(|n| n < 3)
+                    || input.duration.is_some_and(|n| !(3..=600).contains(&n))
                 {
                     return Err(ExchangeError::InvalidRequest);
                 }
@@ -75,7 +74,6 @@ pub(crate) async fn submit(
             Some(wire),
             true,
             "audio/mpeg",
-            MAX_OUTPUT_BYTES,
         )
         .await?;
     if !MediaType::Mp3.valid(&bytes) {

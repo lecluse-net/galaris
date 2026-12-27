@@ -25,6 +25,9 @@ fn python_workspace_fingerprints_preserve_unicode_secrets_and_directories() {
         })
         .unwrap()
     };
+    assert_eq!(timeout_value(Some("86401".into()), 300.0), Ok(86401.0));
+    assert_eq!(timeout_value(Some("0.25".into()), 10.0), Ok(0.25));
+    assert!(timeout_value(Some("NaN".into()), 10.0).is_err());
     let fingerprint = make(false).fingerprint;
     assert_eq!(
         fingerprint,
@@ -88,7 +91,21 @@ async fn official_ssh_reads_the_registered_checkout_but_refuses_a_replacement_at
         make().read_checkout_note(checkout.clone()).await,
         Ok(Some("Authorized synthetic checkout note\n".into()))
     );
+    let nested = ".hidden/node_modules/a/b/c/d/e/f/g/h/i/j";
+    let nested_path = fixture.join("code-home").join(nested);
+    std::fs::create_dir_all(nested_path.join(".git")).unwrap();
+    // The test runner is root with umask 077. The SSH user must own
+    // every newly created parent of the synthetic deep checkout.
+    assert!(
+        std::process::Command::new("chown")
+            .args(["-R", "fixture-code:fixture-code"])
+            .arg(fixture.join("code-home/.hidden"))
+            .status()
+            .unwrap()
+            .success()
+    );
     let listing = make().list_repositories().await.unwrap();
+    assert!(listing.paths.contains(&nested.to_owned()));
     assert!(listing.paths.contains(&"projet d'atelier".to_owned()));
     assert!(listing.paths.contains(&"second-projet".to_owned()));
     let discovered = make()
@@ -167,7 +184,7 @@ async fn official_ssh_reads_only_terminal_receipts_for_the_original_work() {
     }
     let file = release.join("record.json");
     let native_record = |state| {
-        json!({"request":{"cwd":home,"work":work},"state":state,
+        json!({"request":{"cwd":home,"work":work,"command":"x".repeat(262_145)},"state":state,
         "started_ms":100,"finished_ms":130,"exit_code":0})
     };
     fs::write(&file, native_record("completed").to_string()).unwrap();

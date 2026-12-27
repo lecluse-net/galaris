@@ -22,7 +22,6 @@ pub(crate) use router::{routes, service_skill_target};
 pub(crate) use service::{
     deactivate_owned_assignments, has_configured_skills, initialize_agent_assignments,
     initialize_galaris_agent_skills, lock_agent_assignment_catalogue,
-    try_lock_agent_assignment_catalogue,
 };
 
 pub(crate) const MODULE: Module = Module {

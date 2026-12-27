@@ -30,7 +30,21 @@ pub(super) async fn serve(
     let mut calls = observed.lock().unwrap();
     let step = calls.len();
     let context = request.to_string();
-    let response = if tools.contains(&"file_create") {
+    let response = if scenario == Scenario::Series && tools == ["file_create"] {
+        assert!(context.contains("<collection_item>"));
+        if let Some(receipt) = receipt {
+            let page: Value = serde_json::from_str(fixture::prompt(&receipt["content"])).unwrap();
+            assert!(page["uri"].as_str().unwrap().starts_with("file://"));
+            fixture::answer(fixture::EXECUTOR, step, "Synthetic leaf result")
+        } else {
+            fixture::propose(
+                fixture::EXECUTOR,
+                step,
+                "mcp__galaris__file_create",
+                json!({"path":"file://","name":format!("item-{step}.txt"),"content":"Synthetic result"}),
+            )
+        }
+    } else if tools.contains(&"file_create") {
         assert_eq!(tools.len(), 2);
         assert!(tools.contains(&"file_read"));
         if let Some(receipt) = receipt {

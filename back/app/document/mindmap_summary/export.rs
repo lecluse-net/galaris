@@ -14,7 +14,7 @@ fn portable(link: &str) -> bool {
             link.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme))))
 }
 
-fn topic(node: &Node, tree: &Branches<'_>) -> Value {
+fn topic(node: &Node) -> Value {
     let mut value = json!({"id":node.id,"class":"topic","title":node.title});
     if !node.note.is_empty() {
         value["notes"] = json!({"plain":{"content":node.note}});
@@ -22,22 +22,43 @@ fn topic(node: &Node, tree: &Branches<'_>) -> Value {
     if portable(&node.link) {
         value["href"] = Value::String(node.link.clone());
     }
-    if let Some(children) = tree.get(node.id.as_str()) {
-        let mut branches = json!({});
-        branches["attached"] = Value::Array(children.iter().map(|child| topic(child,tree)).collect());
-        value["children"] = branches;
-    }
     value
 }
 
 fn xmind(root: &Node, tree: &Branches<'_>) -> Result<Export, &'static str> {
-    let mut sheet = json!({"id":Uuid::new_v4().simple().to_string(),"class":"sheet","title":root.title});
-    sheet["rootTopic"] = topic(root, tree);
-    let bytes = serde_json::to_vec(&[sheet]).map_err(|_| INVALID)?;
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err("This mind map exceeds the XMind export size limit");
+    // Emit nested topics directly. A deeply nested map must not recurse
+    // through serialization or through the destructor of a nested JSON tree.
+    enum Event<'a> {
+        Node(&'a Node),
+        Literal(&'static str),
     }
-    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut bytes = vec![b'['];
+    let sheet =
+        json!({"id":Uuid::new_v4().simple().to_string(),"class":"sheet","title":root.title});
+    serde_json::to_writer(&mut bytes, &sheet).map_err(|_| INVALID)?;
+    bytes.pop();
+    bytes.extend_from_slice(br#","rootTopic":"#);
+    let mut events = vec![Event::Literal("}]"), Event::Node(root)];
+    while let Some(event) = events.pop() {
+        match event {
+            Event::Literal(text) => bytes.extend_from_slice(text.as_bytes()),
+            Event::Node(node) => {
+                serde_json::to_writer(&mut bytes, &topic(node)).map_err(|_| INVALID)?;
+                if let Some(children) = tree.get(node.id.as_str()) {
+                    bytes.pop();
+                    bytes.extend_from_slice(br#","children":{"attached":["#);
+                    events.push(Event::Literal("]}}"));
+                    for (i, child) in children.iter().enumerate().rev() {
+                        events.push(Event::Node(child));
+                        if i > 0 {
+                            events.push(Event::Literal(","));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new())).set_auto_large_file();
     for (path,content) in [
         ("content.json",bytes.as_slice()),
         ("metadata.json",br#"{"creator":{"name":"Galaris"}}"#.as_slice()),
@@ -56,6 +77,12 @@ fn xml(value: &str) -> String {
 }
 
 fn branch(node: &Node, tree: &Branches<'_>, opml: bool, output: &mut String) {
+    let mut pending = vec![(node, false)];
+    while let Some((node, end)) = pending.pop() {
+    if end {
+        output.push_str(if opml { "</outline>" } else { "</node>" });
+        continue;
+    }
     let title = xml(&node.title);
     if opml {
         output.push_str(&format!(r#"<outline text="{title}""#));
@@ -77,12 +104,11 @@ fn branch(node: &Node, tree: &Branches<'_>, opml: bool, output: &mut String) {
         }
         output.push_str("</body></html></richcontent>");
     }
+    pending.push((node,true));
     if let Some(children) = tree.get(node.id.as_str()) {
-        for child in children {
-            branch(child,tree,opml,output);
-        }
+        pending.extend(children.iter().rev().map(|&child| (child, false)));
     }
-    output.push_str(if opml { "</outline>" } else { "</node>" });
+    }
 }
 
 pub(in crate::app::document) fn convert(bytes: &[u8], target: &str) -> Result<Export,&'static str> {

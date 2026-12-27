@@ -61,7 +61,7 @@ pub(super) async fn poll(state: &AppState) -> Result<bool, InferenceError> {
         CASE WHEN metadata ? 'nextcloud_talk_delivery' THEN '{}'::jsonb
              ELSE jsonb_build_object('talk_cursor',$3::text) END
         WHERE id=$1 AND status='PENDING' AND metadata->'talk_poll_at'=$2 AND metadata->'native_referrer'=$4
-          AND NOT metadata ? 'nextcloud_talk_answer' AND expires_at>clock_timestamp()")
+          AND NOT metadata ? 'nextcloud_talk_answer' AND (expires_at IS NULL OR expires_at>clock_timestamp())")
         .bind(id).bind(lease).bind(cursor.to_string()).bind(signature).execute(&mut *tx).await.map_err(storage)?;
     if held.rows_affected() != 1 {
         return Err(DENIED);

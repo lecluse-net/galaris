@@ -7,6 +7,15 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
+#[test]
+fn keywords_retain_long_values_and_large_collections() {
+    let list: Vec<_> = (0..60)
+        .map(|id| format!("{}-{id}", "a".repeat(150)))
+        .collect();
+    assert_eq!(normalize_keywords(list.clone()).unwrap(), list);
+    assert!(normalize_keywords(vec!["invalid\0keyword".to_owned()]).is_err());
+}
+
 async fn user(pool: &PgPool, privileges: &[&str]) -> (i32, String) {
     let nonce = Uuid::new_v4().simple().to_string();
     let user = sqlx::query_scalar(

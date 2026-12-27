@@ -223,7 +223,13 @@ pub(crate) async fn authorize_decision(
            AND (a.prompt IS NOT NULL OR a.input=$6)
            AND n.context->>'llm_inference_id'=$7 AND (r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
                   OR (r.launch_snapshot->>'http_dispatch_runtime'='rust' AND r.requester_user_id=$5)
-                  OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'native_dossier'
+                  OR ((r.launch_snapshot->>'event_dispatch_runtime'='rust' OR r.launch_snapshot->>'calendar_dispatch_runtime'='rust')
+                      AND r.launch_snapshot->'native_scheduled_requester'=to_jsonb(r.requester_user_id)
+                      AND r.launch_snapshot->'native_work_requester'=to_jsonb(r.requester_user_id))
+               OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'mcp_request'
+                      AND r.launch_snapshot->'native_mcp_requester'=to_jsonb(r.requester_user_id)
+                      AND r.launch_snapshot->'native_work_requester'=to_jsonb(r.requester_user_id))
+               OR (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' AND r.launch_snapshot ? 'native_dossier'
                       AND r.requester_user_id=$5 AND r.launch_snapshot->'native_participant'=to_jsonb(r.requester_user_id)))
            AND r.engine_metadata#>>'{native,execution_profile}'=$8
            AND (r.engine_metadata#>'{native,cancel_requested}') IS DISTINCT FROM 'true'::jsonb

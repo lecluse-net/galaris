@@ -167,6 +167,13 @@ async fn postgres_work_planner_reserves_high_and_bounds_physical_output_correcti
         tx.commit().await.expect("commit planning reservation");
         evidence
     };
+    let prior_requests: Option<String> =
+        sqlx::query_scalar("SELECT value FROM public.params WHERE name='WORK_AGENT_MAX_REQUESTS'")
+            .fetch_one(&pool)
+            .await?;
+    sqlx::query("UPDATE public.params SET value='17' WHERE name='WORK_AGENT_MAX_REQUESTS'")
+        .execute(&pool)
+        .await?;
     let (planning, retry) = tokio::join!(reserve(recoverable), reserve(recoverable));
     assert_eq!(planning, retry);
     let exhausted = reserve(exhausted).await;
@@ -181,6 +188,10 @@ async fn postgres_work_planner_reserves_high_and_bounds_physical_output_correcti
     .execute(&pool)
     .await?;
     let over_limit = reserve(over_limit).await;
+    sqlx::query("UPDATE public.params SET value=$1 WHERE name='WORK_AGENT_MAX_REQUESTS'")
+        .bind(prior_requests)
+        .execute(&pool)
+        .await?;
     sqlx::query("UPDATE public.params SET value='3' WHERE name='WORK_PLAN_MAX_LEAVES'")
         .execute(&pool)
         .await?;
@@ -190,7 +201,7 @@ async fn postgres_work_planner_reserves_high_and_bounds_physical_output_correcti
         assert_eq!(frozen.request["purpose"], "agent.planning");
         assert_eq!(
             frozen.request["api_request"],
-            json!({"request_limit":4,"output_retries":2})
+            json!({"request_limit":17,"output_retries":2})
         );
     }
 
@@ -236,7 +247,11 @@ async fn postgres_work_planner_reserves_high_and_bounds_physical_output_correcti
         failed.attempts
     );
     assert_eq!(failed.attempts[0].call_ids.len(), 3);
-    for corrected in [&recovered, &size_corrected] {
+    assert_eq!(recovered.status, InferenceState::Completed);
+    assert_eq!(recovered.attempts[0].call_ids.len(), 1);
+    assert!((recovered.cost - 0.013).abs() < 1e-9);
+    {
+        let corrected = &size_corrected;
         assert_eq!(
             corrected.status,
             InferenceState::Completed,
@@ -289,7 +304,7 @@ async fn postgres_work_planner_reserves_high_and_bounds_physical_output_correcti
     ));
     let children = publish_in(&store, &mut tx, planning)
         .await
-        .expect("publish corrected plan");
+        .expect("publish a valid two-item leaf without a correction");
     let capped_children = publish_in(&store, &mut tx, over_limit)
         .await
         .expect("publish plan corrected under its frozen limit");
@@ -300,7 +315,7 @@ async fn postgres_work_planner_reserves_high_and_bounds_physical_output_correcti
         .bind(planning.work_id)
         .fetch_one(&pool)
         .await?;
-    assert!((root_cost - 0.036).abs() < 1e-9);
+    assert!((root_cost - 0.023).abs() < 1e-9);
     let failed_children: i64 =
         sqlx::query_scalar("SELECT count(*) FROM public.work WHERE parent_id=$1")
             .bind(exhausted.work_id)
@@ -314,7 +329,7 @@ async fn postgres_work_planner_reserves_high_and_bounds_physical_output_correcti
     .bind(&[planning.work_id, exhausted.work_id, over_limit.work_id][..])
     .fetch_all(&pool)
     .await?;
-    assert_eq!(journal.len(), 7);
+    assert_eq!(journal.len(), 6);
     assert!(journal.iter().all(|(id, purpose, model)| {
         [
             planning.attempt_id,
@@ -326,17 +341,15 @@ async fn postgres_work_planner_reserves_high_and_bounds_physical_output_correcti
             && *model == high_model
     }));
     let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 7);
+    assert_eq!(requests.len(), 6);
     for raw in requests.iter() {
         assert_eq!(raw["model"], "fixture-planner-high");
         assert_eq!(raw["temperature"], 0.0);
         assert!(raw["max_tokens"].is_null() && raw["max_completion_tokens"].is_null());
         assert_eq!(raw["tools"][0]["function"]["name"], "final_result");
     }
-    for (feedback, expected_tool) in [
-        ("Repeated or unbounded work", "call_fixture"),
-        ("Plan too large", "call_fixture_limit"),
-    ] {
+    {
+        let (feedback, expected_tool) = ("Plan too large", "call_fixture_limit");
         let correction = requests
             .iter()
             .find_map(|request| {

@@ -7,6 +7,7 @@ mod actions;
 pub(crate) mod events;
 mod findings;
 mod manual;
+mod media;
 mod structure;
 mod thumbnail;
 #[cfg(target_os = "linux")]

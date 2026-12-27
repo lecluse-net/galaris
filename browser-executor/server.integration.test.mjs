@@ -94,7 +94,9 @@ test('Chromium crash exits with failure and a fresh executor serves new sessions
     assert.equal(svg.headers.get('content-type'), 'image/png');
     const svgPng = Buffer.from(await svg.arrayBuffer());
     assert.deepEqual([svgPng.readUInt32BE(16), svgPng.readUInt32BE(20)], [80, 40]);
-    const html = Buffer.from('<body style="margin:0;height:1600px"><p>' + 'Readable text '.repeat(300) + '</p></body>').toString('base64');
+    const description = 'M'.repeat(601);
+    const html = Buffer.from(`<meta name="description" content="${description}"><body style="margin:0;height:1600px">
+      <textarea oninput="document.title = String(this.value.length)"></textarea><p>${'Readable text '.repeat(300)}</p></body>`).toString('base64');
     const captures = await Promise.all([500, 1000].map(height => post('/v1/render-html', {
       owner: { agent_id: 1 }, html_base64: html,
       settings: { viewport_width: 800, screenshot_tile_height: height, screenshot_max_tiles: 1 },
@@ -103,6 +105,20 @@ test('Chromium crash exits with failure and a fresh executor serves new sessions
       return response.json();
     })));
     assert.deepEqual(captures.map(result => result.captured_height), [500, 1000], 'concurrent captures retain their own preferences');
+    assert.equal(captures[0].description, description);
+    const act = async args => {
+      const response = await post('/v1/action', {
+        owner: { agent_id: 1 }, session_id: captures[1].session_id, executor_timeout_seconds: 65.5, ...args,
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const small = await act({ action: 'content', max_chars: 64 });
+    assert.equal(small.content.length, 64);
+    const ref = small.content.match(/textbox[^\n]*?ref=(e\d+)/)?.[1];
+    assert.ok(ref);
+    assert.equal((await act({ action: 'type', ref, text: 'a'.repeat(20001) })).title, '20001');
+    assert.equal((await act({ action: 'press', key: '.' })).title, '20002');
     for (const limit of [1000, 2000]) {
       const response = await post('/v1/action', {
         owner: { agent_id: 1 }, session_id: captures[0].session_id,

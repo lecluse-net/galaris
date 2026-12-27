@@ -131,7 +131,7 @@ async fn postgres_chat_deep_steer_promotes_acknowledged_replacement() {
             StatusCode::NO_CONTENT
         );
     }
-    let body = json!({"client_message_id":Uuid::new_v4(),"text":format!("@steer {replacement_text}"),"expected_deep":true});
+    let body = json!({"client_message_id":Uuid::new_v4(),"text":format!("@steer {replacement_text}"),"expected_deep":true,"reply_to_message_id":original_input});
     let (status, receipt) = send(client, &messages, Some(&bearer), &body).await;
     assert_eq!(status, StatusCode::CREATED, "{receipt:?}");
     let replacement_input: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
@@ -196,6 +196,7 @@ async fn postgres_chat_deep_steer_promotes_acknowledged_replacement() {
         .request;
     let prompt = request["prompt"].as_str().unwrap();
     assert!(prompt.contains(original_text) && prompt.contains(replacement_text));
+    assert!(prompt.contains("Reply reference (quoted Chat message)"));
     assert!(!prompt.contains("@steer"));
     assert_eq!(submission(&pool, stopped_input).await.state, "cancelled");
     let mut origin: Value = sqlx::query_scalar(

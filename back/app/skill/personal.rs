@@ -275,19 +275,6 @@ pub(super) async fn evidence(db: &mut PgConnection, id: i32) -> Result<Vec<Evide
         .bind(id).fetch_all(db).await
 }
 
-pub(super) async fn sibling_codes(
-    db: &mut PgConnection,
-    record: &Row,
-) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT code FROM public.skills WHERE deleted_at IS NULL AND owner_agent_id=$1 AND id<>$2",
-    )
-    .bind(record.owner_agent_id)
-    .bind(record.id)
-    .fetch_all(db)
-    .await
-}
-
 pub(super) async fn update(
     db: &mut PgConnection,
     row: &Row,

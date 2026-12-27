@@ -59,9 +59,14 @@ async fn postgres_document_browser_rechecks_domain_and_agent_rights() {
     };
     let doc = format!("document://{report}");
     let data = format!("data://{dataset}");
-    for (auth, expect_data) in [(&token, true), (&text_token, false)] {
+    for (auth, expect_data, limit) in [
+        (&token, true, 500),
+        (&text_token, false, 500),
+        (&token, true, usize::MAX),
+        (&text_token, false, i64::MAX as usize),
+    ] {
         let result: Value = request("entries", "document://", first, auth)
-            .query(&[("limit", 500)])
+            .query(&[("limit", limit)])
             .send()
             .await
             .unwrap()

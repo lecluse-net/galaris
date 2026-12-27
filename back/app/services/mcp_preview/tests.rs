@@ -132,6 +132,46 @@ async fn mcp_preview_negotiates_pages_and_reports_sanitized_errors() {
         params: BTreeMap::from([("token".into(), Some(token.into()))]),
         mcp_config: candidate(url, 4)["definition"]["mcp_config"].clone(),
     };
+    let (long_base, long_server) = serve(Router::new().route(
+        "/rpc",
+        post(|Json(body): Json<Value>| async move {
+            let id = &body["id"];
+            let result = match body["method"].as_str() {
+                Some("initialize") => {
+                    json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}}})
+                }
+                Some("notifications/initialized") => return StatusCode::ACCEPTED.into_response(),
+                Some("tools/list") => {
+                    let page = body["params"]["cursor"]
+                        .as_str()
+                        .unwrap_or("1")
+                        .parse::<u64>()
+                        .unwrap();
+                    assert_eq!(id, &(page + 1));
+                    let mut data = json!({"tools":[{"name":format!("page_{page}")}]});
+                    if page == 12 {
+                        data["tools"][0]["description"] = json!("d".repeat(2 * 1024 * 1024 + 1));
+                    } else {
+                        data["nextCursor"] = json!((page + 1).to_string());
+                    }
+                    data
+                }
+                _ => return StatusCode::BAD_REQUEST.into_response(),
+            };
+            Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+        }),
+    ))
+    .await;
+    let large = input(&format!("{long_base}/rpc"), SECRET);
+    let all = diagnose(&pool, &key, &HeaderMap::new(), &large, &Value::Null).await;
+    assert_eq!(all["success"], true);
+    assert_eq!(all["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(
+        all["tools"][11]["description"].as_str().unwrap().len(),
+        2 * 1024 * 1024 + 1
+    );
+    assert_eq!(all["truncated"], false);
+    long_server.abort();
     let url = format!("{base}/rpc");
     let headers = HeaderMap::new();
     let mut valid = input(&url, SECRET);

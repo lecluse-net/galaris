@@ -76,6 +76,24 @@ pub(in crate::app::process) async fn verify(
                 .unwrap()
         }
     };
+    let packaged = xml.replace("<process ", r#"<import namespace="urn:book" location="book.bpmn" importType="http://www.omg.org/spec/BPMN/20100524/MODEL"/>
+        <process id="another" isExecutable="true"><startEvent id="begin"/><endEvent id="stop"/>
+            <sequenceFlow id="finish" sourceRef="begin" targetRef="stop"/>
+        </process><process "#);
+    let imports = json!({"book.bpmn":xml.replace("urn:detail","urn:book")});
+    let chosen = ok(&json!({"xml":packaged,"process_ref":"example","imports":imports})).await;
+    assert_eq!(chosen["graph"]["nodes"][0]["id"], "start");
+    let other = ok(&json!({"xml":chosen["xml"],"process_ref":"another","imports":imports})).await;
+    assert_eq!(other["graph"]["nodes"][0]["id"], "begin");
+    let reopened = ok(&json!({"xml":other["xml"],"imports":imports})).await;
+    assert_eq!(other, reopened);
+    assert_eq!(
+        send(owner, &json!({"xml":packaged,"imports":{}}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     let saved = ok(&body).await;
     assert_eq!(saved["valid"], true);
     assert_eq!(saved["xml"], xml);
@@ -92,7 +110,7 @@ pub(in crate::app::process) async fn verify(
         json!({"xml":xml,"process_ref":"not_the_selected_process"}),
         json!({"xml":xml.replace("isExecutable=\"true\"","isExecutable=\"false\"")}),
         json!({"xml":xml.replace("<startEvent","<unknownElement/> <startEvent")}),
-        json!({"xml":xml,"imports":{"extra.bpmn":xml}}),
+        json!({"xml":xml,"imports":{"extra.bpmn":false}}),
         json!({"xml":xml.replace("targetRef=\"end\"","targetRef=\"unknown\"")}),
     ] {
         let response = send(owner, &invalid).await.unwrap();

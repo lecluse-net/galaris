@@ -6,7 +6,8 @@ const CARD: &str = "urn:ietf:params:xml:ns:carddav";
 const QUERY: &str = r#"<c:addressbook-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><c:address-data/></d:prop><c:filter/></c:addressbook-query>"#;
 
 fn parse(base: &Url, content: &[u8]) -> Result<Vec<Value>, Error> {
-    let doc = multistatus(content)?;
+    let content = xml_text(content)?;
+    let doc = multistatus(&content)?;
     let mut rows = BTreeMap::new();
     for entry in responses(&doc) {
         let href = text(entry, DAV, "href").ok_or(Error::InvalidResponse)?;
@@ -16,24 +17,14 @@ fn parse(base: &Url, content: &[u8]) -> Result<Vec<Value>, Error> {
             .rsplit('/')
             .next()
             .ok_or(Error::InvalidResponse)?;
-        let etag = property(entry, DAV, "getetag")
-            .and_then(|v| v.text())
-            .ok_or(Error::InvalidResponse)?;
+        let etag = property(entry, DAV, "getetag").and_then(|v| v.text());
         let vcard = property(entry, CARD, "address-data")
             .and_then(|v| v.text())
             .ok_or(Error::InvalidResponse)?;
-        if rows.len() >= MAX_RESOURCES || vcard.len() > 1024 * 1024 {
-            return Err(Error::Bounds);
-        }
-        if rows
-            .insert(
-                key.to_owned(),
-                json!({"locator":key,"etag":etag,"vcard":vcard}),
-            )
-            .is_some()
-        {
-            return Err(Error::InvalidResponse);
-        }
+        let card = json!({"locator":key,"etag":etag,"vcard":vcard});
+        // Read-through list. An extra entry for the same key cannot
+        // discard all the other cards.
+        rows.insert(key.to_owned(), card);
     }
     Ok(rows.into_values().collect())
 }
@@ -62,9 +53,6 @@ pub(crate) async fn read(provider: &Provider<'_>, url: &Url) -> Result<Value, Er
     let response = provider
         .send(Method::GET, url, HeaderMap::new(), None, &[], false)
         .await?;
-    if response.content.len() > 1024 * 1024 {
-        return Err(Error::Bounds);
-    }
     let vcard = std::str::from_utf8(&response.content).map_err(|_| Error::InvalidResponse)?;
     let etag = response
         .headers
@@ -101,7 +89,10 @@ fn personal_workspace_carddav_collection_preserves_card_and_rejects_neighbour() 
     let xml = r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/book/a.vcf</d:href><d:propstat><d:prop><d:getetag>"1"</d:getetag><c:address-data>BEGIN:VCARD
 FN:Example
 END:VCARD</c:address-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
-    let items = parse(&base, xml.as_bytes()).unwrap();
+    let full = "x".repeat(1_048_577);
+    let large = xml.replace("FN:Example", &format!("FN:Example\nPHOTO:{full}"));
+    let items = parse(&base, large.as_bytes()).unwrap();
+    assert!(items[0]["vcard"].as_str().unwrap().contains(&full));
     assert_eq!(items[0]["locator"], "a.vcf");
     assert_eq!(items[0]["etag"], "\"1\"");
     assert!(parse(&base, xml.replace("/book/", "/other/").as_bytes()).is_err());

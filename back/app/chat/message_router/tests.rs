@@ -58,14 +58,16 @@ fn chat_message_accepts_only_the_canonical_work_request_field() {
     }))
     .unwrap();
     assert!(request.work().unwrap().requested());
-    assert!(
-        serde_json::from_value::<MessageCreate>(json!({
-            "client_message_id": client_message_id,
-            "text": "Prépare le rapport synthétique.",
-            "task_requested": true
-        }))
-        .is_err()
-    );
+    let extension = serde_json::from_value::<MessageCreate>(json!({
+        "client_message_id": client_message_id,
+        "text": "Prepare the report.",
+        "task_requested": true,
+        "future_client_field": [1,2,3]
+    }))
+    .unwrap();
+    // Only the canonical field can request a Work, unknown client fields
+    // do not reject an otherwise valid Chat message.
+    assert!(!extension.work().unwrap().requested());
 }
 
 #[test]
@@ -403,6 +405,14 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     // Sending a task reference does not require Project privileges or grant read access.
     draft["object_uri"] = json!("galaris://task/2147483647");
     draft["context_text"] = json!("Selected excerpt.");
+    let document = Uuid::new_v4();
+    let repository = Uuid::new_v4();
+    draft["displayed_document_id"] = json!(document);
+    draft["document_editor"] = json!(true);
+    draft["document_focus"] = json!({"quote":"Quoted selection"});
+    draft["process_editor_context"] = json!({"code":"demo-process"});
+    draft["displayed_repository_id"] = json!(repository);
+    draft["project_task_id"] = json!(123);
     draft["draft_revision"] = json!(drafts.sent_revision);
     draft["draft_file_keys"] = json!([]);
     draft["topic_id"] = json!(topic);
@@ -424,6 +434,12 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     unclassified["topic_id"] = Value::Null;
     assert_eq!(
         desktop.send(&endpoint, &unclassified).await.0,
+        StatusCode::CONFLICT
+    );
+    let mut changed_focus = draft.clone();
+    changed_focus["document_focus"] = json!({"quote":"Different selection"});
+    assert_eq!(
+        desktop.send(&endpoint, &changed_focus).await.0,
         StatusCode::CONFLICT
     );
     assert_eq!(receipt["sender"]["id"], json!(sender));
@@ -548,7 +564,14 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         assert_eq!(requests.len(), 2);
         let first = requests[0]["messages"].as_array().unwrap();
         let next = requests[1]["messages"].as_array().unwrap();
-        assert_eq!(first.last().unwrap()["content"], "Sample greeting.\n\n[Current object: galaris://task/2147483647]\n\nSelected excerpt.");
+        let prompt = first.last().unwrap()["content"].as_str().unwrap();
+        assert!(prompt.starts_with(
+            "Sample greeting.\n\n[Current object: galaris://task/2147483647]\n\nSelected excerpt."
+        ));
+        assert!(prompt.contains("galaris://task/123"));
+        assert!(prompt.contains(&format!("document://{document}")));
+        assert!(prompt.contains(&format!("galaris://code/{repository}")));
+        assert!(prompt.contains("Quoted selection") && prompt.contains("demo-process"));
         assert!(
             next.last().unwrap()["content"]
                 .as_str()

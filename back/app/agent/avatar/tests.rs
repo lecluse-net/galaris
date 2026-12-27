@@ -59,9 +59,12 @@ fn normalizes_real_images_and_preserves_canvas_without_upscaling() {
         }
     }
     assert!(normalize(b"\x89PNG\r\n\x1a\nnot an image").is_none());
-    assert!(normalize(&vec![0; MAX_BYTES + 1]).is_none());
-    assert!(dimensions((8193, 1)).is_none());
-    assert!(dimensions((4001, 4000)).is_none());
+    let mut large = png_image();
+    large.resize(15 * 1024 * 1024 + 1, 0);
+    assert!(normalize(&large).is_some());
+    assert!(dimensions((8193, 1)).is_some());
+    assert!(dimensions((4001, 4000)).is_some());
+    assert!(dimensions((u32::MAX, u32::MAX)).is_none());
 
     let mut jpeg = Cursor::new(Vec::new());
     DynamicImage::new_rgb8(7, 3)

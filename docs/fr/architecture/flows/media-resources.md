@@ -2,8 +2,8 @@
 
 # Flux des médias et ressources
 
-Galaris sépare l'identité canonique d'une ressource, son transfert borné et les temporaires
-strictement techniques requis par certaines bibliothèques.
+Galaris sépare l'identité canonique d'une ressource, son transfert et les fichiers temporaires
+requis par certaines bibliothèques.
 
 Les miniatures des documents et des discussions partagent `core.preview.thumbnails`.
 Une URL/URI canonique donne une seule clé SHA-256 et un fichier WebP sans perte sous
@@ -33,10 +33,9 @@ ne télécharge pas les ressources qu'il référence par URL et ne réécrit pas
 Pour une pièce jointe PDF, le [rendu local](../../../../back/app/file_share/downloads/thumbnail.rs)
 utilise `pdftoppm` sur la première page. Pour les pièces jointes DOCX et ODS d’un
 Document, [l’extracteur](../../../../back/app/document/import/convert.rs) lit un extrait
-du texte jusqu’au premier saut de page explicite ou sur la première feuille. Il limite
-l’archive à 16 Mio et la partie XML à 2 Mio et 100 000 nœuds. Le navigateur isolé
-reçoit les paragraphes échappés. La miniature ignore la mise en page bureautique.
-Si le texte manque ou si une limite est dépassée, l’original reste téléchargeable.
+du texte jusqu’au premier saut de page explicite ou sur la première feuille. Le navigateur
+isolé reçoit les paragraphes échappés. La miniature ignore la mise en page bureautique.
+Si le texte manque, l’original reste téléchargeable.
 
 Le [service de miniatures](../../../../back/app/document/thumbnail/attachment.rs)
 vérifie la source et les droits avant le rendu et avant l'écriture en cache.
@@ -83,23 +82,20 @@ Le bridge WebDAV conserve les noms décodés ; la façade encode chaque segment 
 lorsqu’elle produit une URI. Lister et rechercher parcourent les dossiers avec `Depth: 1`,
 sans dépendre de `Depth: infinity`. Les curseurs sont liés au compte, au dossier et au mode de
 parcours ; ceux de recherche incluent aussi l’agent et la requête. Une empreinte des entrées
-empêche de continuer silencieusement une page dont le dossier a changé. Les réponses DAV de
-métadonnées sont limitées à 8 Mio ; une page parcourt au plus 64 dossiers et 64 niveaux.
-Une collection dont la réponse dépasse cette limite produit une erreur explicite.
+empêche de continuer silencieusement une page dont le dossier a changé.
 
 Les créations et copies sans remplacement utilisent `If-None-Match: *`. Les remplacements,
 éditions et ajouts de texte utilisent un ETag fort et `If-Match`. `file_read` et `file_info`
 exposent `etag`, transmis ensuite comme `expected_etag` aux mutations. Sans jeton explicite,
-une édition protège quand même son propre cycle lecture/écriture. Une lecture destinée au modèle
-est bornée à 16 Mo ; les éditions sont bornées à 500 000 caractères. Les transferts conservent
-leur budget distinct. Une source Nextcloud modifiée pendant un déplacement vers un autre
-provider n’est pas supprimée : le résultat signale que seule la copie a abouti.
+une édition protège quand même son propre cycle lecture/écriture. Si la source Nextcloud
+change pendant un déplacement vers un autre fournisseur, Galaris la conserve et signale
+que seule la copie a abouti.
 
 Les dossiers ne sont ni supprimés ni déplacés par les opérations génériques Nextcloud.
-Les appels ont des délais finis, les téléchargements interrompus effacent leur temporaire et
-aucune mutation n’est rejouée automatiquement après une issue réseau ambiguë. Une réponse OCS
-de partage doit confirmer le succès et fournir un lien exploitable avant d’être annoncée réussie.
-La recherche textuelle signale les fichiers illisibles, binaires ou trop volumineux ignorés.
+Un téléchargement interrompu entraîne la suppression du fichier temporaire. Après une erreur
+réseau qui laisse le résultat incertain, Galaris ne rejoue pas automatiquement la mutation.
+Une réponse OCS de partage doit confirmer le succès et fournir un lien exploitable.
+La recherche textuelle signale les fichiers illisibles ou binaires ignorés.
 
 ## Recherche de sources
 
@@ -135,7 +131,7 @@ fonction déjà montée ; elle ne monte pas implicitement de nouvelles fonctions
 Attachment canonique
   → <service.code>://<room-locator-provider>/<attachment-uuid-local>
   → prompt et outils avec cette URI exacte
-  → matérialisation temporaire bornée seulement si un consommateur exige des octets
+  → matérialisation temporaire seulement si un consommateur exige des octets
   → suppression du temporaire
 ```
 
@@ -204,9 +200,8 @@ provider `galaris://`. `file_schemes` annonce les capacités effectives, `file_w
 contenu complet UTF-8 ou binaire encodé en
 base64 et `file_copy` streame entre deux schémas. Les chemins relatifs et les anciens schémas locaux implicites sont
 refusés : aucune conversion implicite ne choisit un stockage à la place de l'agent.
-Le provider `galaris://` expose uniquement la recherche par nom et par texte ; la recherche
-sémantique appartient à `memory://`. Une copie depuis `galaris://`, `memory://` ou `document://`
-utilise la limite binaire générale du fichier et non la limite d'une écriture texte unitaire.
+Le fournisseur `galaris://` expose la recherche par nom et par texte. La recherche
+sémantique appartient à `memory://`.
 
 Sur `document://`, `file_search(mode="name")` filtre les titres et noms de fichiers, sous ACL,
 avec pagination SQL et métadonnées compactes sans extrait ni passage du corps. Les modes
@@ -223,13 +218,13 @@ explicitement comme pièces jointes restent téléchargeables.
 
 Ce transport HTTP appartient au bridge Galaris ; il ne dépend pas du cycle de vie du
 serveur MCP AFFiNE externe. Les appels réutilisent les cookies pendant dix minutes,
-par instance et identifiants AFFiNE, dans un cache borné à 128 sessions. Les connexions
-concurrentes mutualisent leur login. Un refus HTTP 401 invalide la session pour le
+par instance et identifiants AFFiNE. Le cache conserve jusqu’à 128 sessions inactives.
+Les connexions concurrentes mutualisent leur login. Un refus HTTP 401 invalide la session pour le
 prochain appel explicite, sans rejouer un téléchargement ni un upload. Les autres
 refus conservent leur statut HTTP dans le diagnostic d'outil, sans exposer le corps
 de réponse distant ; un HTTP 429 reste ainsi identifiable comme une limite de fréquence.
-Un login limité reporte les nouvelles connexions selon `Retry-After` en secondes
-(60 secondes par défaut, au plus dix minutes), sans attente bloquante ni rejeu automatique.
+Si AFFiNE fournit un en-tête `Retry-After` valide lors de l’authentification, le bridge
+respecte le délai en secondes ou la date HTTP, sans attente bloquante ni rejeu automatique.
 
 Une destination collection de `file_copy` ou `file_move` conserve le nom de la source. Les
 métadonnées du provider permettent de reconnaître un répertoire existant même lorsque l'appelant
@@ -242,24 +237,25 @@ un échec.
 Le nom conservé est celui du `ResourceDescriptor` source, pas nécessairement le dernier segment du
 locator : une pièce jointe adressée par UUID garde ainsi son véritable nom. Les outils spécialisés
 image, audio et Messenger reçoivent eux aussi des URI canoniques. S'ils exigent un chemin local,
-ils appellent `materialize_resource` vers un temporaire borné qu'ils détruisent après l'appel. Une
+ils appellent `materialize_resource` pour créer un fichier temporaire supprimé après l'appel. Une
 URI `nextcloud://`, `console://`, HTTPS, Mail ou Messenger est donc consommée directement. Les
 sorties sont écrites par `resource_create`/`resource_write`
 et exposent l'URI canonique créée ou livrée.
 
 `image_from_pdf` rend une seule page physique de PDF en PNG fidèle, sans inférence ni OCR.
-Il matérialise au plus 64 Mo de source autorisée, exécute le rendu PDFium dans un sous-processus
-borné (temps, mémoire, taille de sortie), puis crée l’image via `resource_create` dans une
-destination explicite. Le rendu conserve la page entière à 144 dpi au plus, avec 3000 pixels
-sur le plus grand côté. Le résultat expose URI source et dérivée, page, nombre de pages,
-dimensions et MIME. L’original reste inchangé et aucune destination existante n’est remplacée.
+Après vérification des droits sur la source, `pdfinfo` lit les dimensions et le nombre de
+pages. `pdftoppm` rend la page entière à 144 dpi. La résolution baisse uniquement si
+les dimensions dépassent la plage de Poppler ou si les pixels RVB ne tiennent pas en mémoire.
+Le résultat fournit les URI de la source et du PNG créé dans `file://`, le numéro de page,
+le nombre de pages, les dimensions et le type MIME. Les fichiers existants restent intacts.
 L’annulation tue et attend le worker avant de supprimer les temporaires. L’outil s’exécute en travail
 avec les autorisations du service Multimédia et les droits des deux ressources. Un processus
 exigeant `image/*` reçoit l’URI PNG, jamais le PDF renommé.
 
 Le [convertisseur Rust](../../../../back/app/file_share/pdf.rs) de `file_to_pdf` crée un PDF
-d’une page à partir d’une image PNG, JPEG ou WebP accessible par URI `file://`.
-La destination est `file://`. L’entrée et la sortie sont limitées chacune à 64 Mo.
+dans `file://`. Il traite les images trame par trame, convertit les documents bureautiques
+avec LibreOffice et utilise le navigateur isolé pour le texte UTF-8, le HTML, le SVG et
+le Markdown. Un PDF fourni en entrée conserve son contenu.
 Cette opération est indépendante de la génération des miniatures DOCX et ODS.
 
 Les descripteurs distinguent `name`, le nom source ou titre affiché, et `entry_name`, la clé de
@@ -301,11 +297,11 @@ annulation. Un checkpoint reprend son historique multimodal sans rajouter les m�
 Quand le modèle ou le transport ne prend pas en charge le média, la préparation fournit
 automatiquement une description d'image par le modèle de vision configuré, une transcription
 audio à partir d'une copie MP3 à 96 kbit/s ou une analyse vidéo spécialisée. Le modèle de
-conversation reste inchangé. Pour un PDF
-ou un document bureautique sans entrée fichier compatible, elle fournit le texte extrait/OCR
-et au plus huit pages rendues : images si la vision est disponible, sinon descriptions
-textuelles par le spécialiste de vision. La couverture visuelle incomplète est signalée.
-L'analyse vidéo exige une piste vidéo et une durée maximale de vingt minutes.
+conversation reste inchangé. Pour les PDF et les documents bureautiques sans entrée fichier
+compatible, la préparation fournit le texte extrait ou reconnu par OCR et les pages rendues.
+Le modèle reçoit les images s'il les accepte, sinon il reçoit les descriptions du spécialiste
+de vision. La préparation signale toute couverture visuelle incomplète. L’analyse vidéo
+nécessite une piste vidéo.
 
 La préparation automatique et les outils `image_read`, `audio_transcribe`, `audio_listen`
 et `video_read` consultent Memory avant une nouvelle inférence. Le résultat est privé
@@ -318,21 +314,23 @@ Les droits sur les sources, y compris les sous-titres externes, sont vérifiés 
 Quand la vidéo passe par la reconnaissance vocale, les deux outils peuvent réutiliser
 les mêmes segments complets pour le même fichier et la même langue.
 
-L'outil Multimédia `video_read` enrichit son analyse avec le texte parlé : un fichier SRT/WebVTT
-fourni par `subtitles_uri` (URI canonique autorisée, au plus 1 Mo), puis une piste textuelle
-intégrée, puis la normalisation audio isolée de `app.audio` et le modèle STT de l'agent.
-Le temporaire et ses segments sont supprimés après succès, erreur ou annulation. Les refus
-d'accès au fichier de sous-titres interrompent l'appel ; une piste illisible peut conduire
-au repli suivant. Les pistes image et les sous-titres incrustés ne font pas l'objet d'OCR.
-Le résultat conserve `analysis` et ajoute `transcript` : texte horodaté, provenance, langue,
-statut et avertissements. Le budget de texte est de 120 000 caractères ; les troncatures sont
-explicites. Un extrait cité comme données non fiables est injecté dans le prompt du spécialiste,
-dans sa limite existante de 10 000 caractères ; `specialist_context_truncated` signale une
-couverture plus petite. Sans audio, sans modèle STT ou après erreur STT, l'analyse visuelle
-reste disponible avec un statut explicite. Le repli STT a un délai total de cinq minutes et
-conserve les segments déjà transcrits en cas d'échec tardif. Le champ `cost` porte seulement
-l'analyse multimédia ; les appels STT ont leur comptabilisation LLM séparée. Ce complément
-concerne l'outil `video_read` ; la préparation native des pièces jointes conserve son contrat.
+`audio_listen` analyse le son à partir d'une copie MP3 stéréo à 128 kbit/s.
+`audio_transcribe` traite les enregistrements longs par segments d'environ dix minutes.
+Le paramètre facultatif `minutes` restreint la transcription au début de l'enregistrement.
+Lors d'un appel autonome, la transcription est enregistrée avant la synthèse facultative.
+Elle reste disponible si le modèle de synthèse est indisponible.
+
+`video_read` cherche d'abord les sous-titres SRT ou WebVTT indiqués par `subtitles_uri`,
+puis une piste textuelle intégrée, puis la reconnaissance vocale de l'agent. Un refus
+d'accès aux sous-titres interrompt l'appel. Une piste illisible permet de passer à la
+source suivante. Les sous-titres en image ou incrustés ne font pas l'objet d'OCR.
+Le spécialiste vidéo reçoit la transcription disponible comme donnée non fiable.
+Le résultat distingue `analysis` de `transcript`, qui contient le texte horodaté,
+sa provenance, la langue, le statut et les avertissements. Si la reconnaissance vocale
+échoue, les segments déjà transcrits restent disponibles. L'analyse visuelle reste
+possible même sans audio ou sans modèle de reconnaissance vocale. Le champ `cost`
+couvre l'analyse multimédia. Les appels de reconnaissance vocale sont comptabilisés
+séparément. Les fichiers temporaires sont supprimés après succès, erreur ou annulation.
 
 À la découverte des modèles, une modalité absente reste inconnue jusqu'à l'enrichissement
 par le catalogue. Un défaut de conversation ne doit pas fabriquer un refus d'image, de fichier,
@@ -347,24 +345,23 @@ sont pas actualisés par cette action. Les modèles créés ensuite utilisent di
 capacités découvertes. Aucun changement de schéma ni migration automatique n'est nécessaire.
 
 `PYDANTIC_AI_BINARY_INPUT_MAX_BYTES` borne le total des octets natifs uniques préparés pour un run
-(20 000 000 par défaut), y compris les médias préparés pour un repli spécialisé. Les transcriptions
-des médias hors documents sont limitées à 120 000 caractères par run. La priorité va aux messages courants. Un dépassement,
-un repli indisponible ou une analyse vide produit un avis explicite dans le contexte ;
-l'agent peut appeler `image_read`, `audio_listen`,
-`video_read`, `audio_transcribe` ou un lecteur adapté. Ces outils restent disponibles et gardent
+(20 000 000 par défaut), y compris les médias préparés pour un repli spécialisé. La priorité
+va aux messages courants. Un dépassement, un repli indisponible ou une analyse vide produit
+un avis explicite dans le contexte. Dans ce cas, l'agent peut appeler `image_read`,
+`audio_listen`, `video_read`, `audio_transcribe` ou un lecteur adapté.
+Ces outils restent disponibles et gardent
 leurs effets, notamment la description Memory de `image_read`. Une URI seule n'est jamais présentée
 comme du contenu déjà vu. La transcription automatique n'est évitée que pour un audio dont le
 format et la taille annoncée permettent l'entrée native. Le comptage préalable ne traite pas le
 base64 comme du texte : il réserve approximativement 4096 tokens par média ; seuls les usages
 renvoyés par le fournisseur font foi pour la consommation réelle.
 
-Les PDF et documents bureautiques ou texte sont préparés avant admission. Le lecteur compare
-localement leur texte complet et leurs pages visuelles à la capacité de contexte du modèle,
-moins conversation, outils statiques, réponse et marge de 20 %. Sans capacité connue, le
-repli est de 32 000 tokens. Le document complet est fourni s'il tient ; sinon le lecteur RAG
-sélectionne des passages cités dans un budget partagé entre les fichiers. Aucun LLM ne décide
-du routage. Les embeddings configurés complètent le classement lexical ; une panne conserve
-la recherche lexicale avec un avertissement. Les passages ne prouvent aucune lecture exhaustive.
+Pour un document texte, la passerelle estime la place disponible dans la fenêtre de contexte
+annoncée par le modèle, en tenant compte de la requête et de la taille de réponse demandée.
+Cette estimation guide le choix entre texte intégral et passages cités. Elle ne suffit pas
+à refuser le document. Si la capacité est inconnue, la passerelle fournit le texte complet.
+Les embeddings configurés complètent le classement lexical. En cas d'échec, la recherche
+lexicale reste disponible avec un avertissement. Les passages ne prouvent aucune lecture exhaustive.
 `document_analyze` conserve le parcours complet reprenable et le traitement visuel.
 
 `app.llm` possède le classement et `app.file_share` applique les droits de l'URI exacte.
@@ -382,14 +379,14 @@ de nettoyage n'exécutent aucune requête SQL. Une éviction sur rollback est re
 Les lectures immuables réutilisent le manifeste après vérification des droits, métadonnées
 et empreinte de fichier (taille, inode, périphérique et horodatages de modification/changement).
 Une empreinte différente ou une source distante impose une nouvelle matérialisation.
-Le texte préparé n'est conservé en RAM que pendant une lecture ; le cache disque est borné
-à sept jours, 2 Gio et 256 entrées par agent. Voir la décision 0261.
+Le texte préparé n'est conservé en RAM que pendant une lecture. Voir la décision 0261.
 
 `file_search` accepte aussi une URI exacte de fichier documentaire avec `mode="semantic"`
 ou `mode="text"`. Ce parcours permet des questions successives sans nouvelle pièce jointe.
-Un résultat représente le fichier et ses passages structurés (page physique, offsets en
-caractères, texte) dans un budget de 1 800 tokens avant l'enveloppe JSON. La recherche
-lexicale ne fait aucun appel d'embedding et ne remplace pas l'index vectoriel. Les recherches
+Chaque résultat identifie le fichier et fournit des passages avec leur numéro de page
+physique, leurs positions en caractères et leur texte. Les passages se chevauchent pour
+couvrir la source. `max_results` détermine le nombre de correspondances renvoyées. La recherche
+lexicale ne fait aucun appel d'embedding et préserve l'index vectoriel. Les recherches
 de collections et des corps Document/Memory/Data conservent leurs contrats existants.
 `file_info` annonce `content_search` pour les fichiers documentaires gérés, et les entrées
 RAG automatiques indiquent comment réinterroger leur URI. Les droits sont revérifiés après
@@ -399,8 +396,10 @@ sans dépendance du métier File Sharing vers le domaine LLM. Retirer une pièce
 de la version courante conserve sa source pour les révisions ; la suppression du Document
 propriétaire retire ces références et purge aussi son index.
 
-Le classement sémantique filtre les candidats de cosinus inférieur à 0,5 ; les correspondances
-lexicales restent indépendantes. Un rang ne constitue pas une preuve de pertinence ou de réponse.
+Le classement hybride combine les rangs lexicaux et sémantiques sans seuil de similarité.
+À similarité égale, les passages reçoivent le même poids sémantique. Si les scores combinés
+sont égaux, les passages les plus proches du meilleur résultat passent en premier.
+Un rang ne constitue pas une preuve de pertinence ou de réponse.
 Le retour base64 de `file_read` ne prouve pas un texte décodé ni une couverture exhaustive.
 Une suppression externe confirmée reste `state=deleted` si le nettoyage d'extraction échoue,
 avec `indexing_status=failed`, afin de ne pas inciter à rejouer la mutation.

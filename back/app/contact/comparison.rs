@@ -56,20 +56,6 @@ pub(super) fn fingerprint(item: &Card) -> String {
     digest(&canonical(&snapshot(item)))
 }
 
-/// Keep only fixed-size digests while scanning the directory. Stream the
-/// historical sorted, pipe-separated representation into the hash.
-pub(super) fn directory_fingerprint(mut hashes: Vec<String>) -> String {
-    hashes.sort_unstable();
-    let mut state = Sha256::new();
-    for (index, hash) in hashes.into_iter().enumerate() {
-        if index != 0 {
-            state.update(b"|");
-        }
-        state.update(hash.as_bytes());
-    }
-    hex::encode(state.finalize())
-}
-
 /// difflib.SequenceMatcher ratio over Unicode scalar values. Select the first
 /// longest common contiguous run and independently match either side. Popular
 /// characters may extend a run but cannot start one for long right operands.

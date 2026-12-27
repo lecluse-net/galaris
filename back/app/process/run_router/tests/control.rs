@@ -456,15 +456,14 @@ async fn postgres_process_cancel_confirms_only_local_stops_under_live_control_ri
     assert_eq!(before["nodes"][0]["status"], "success");
     assert_eq!(before["nodes"][1]["status"], "ready");
 
-    // An unsupported, live lease cannot be reported as a physical stop.
+    // A live lease must neither block cancellation nor claim that the
+    // remote effect was physically stopped.
     sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,
         '{native,lease_until}',to_jsonb(now()+interval '1 hour')) WHERE id=$1")
         .bind(running).execute(&pool).await.unwrap();
-    assert_eq!(inspect(running).await["operational"]["available_actions"], json!(["resume","step"]));
-    assert_eq!(cancel(running, &owner).await.unwrap().status(), StatusCode::CONFLICT);
+    assert_eq!(inspect(running).await["operational"]["available_actions"], json!(["resume","step","cancel"]));
+    assert_eq!(cancel(running, &viewer).await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(inspect(running).await["event_cursor"], before["event_cursor"]);
-    sqlx::query("UPDATE public.process_runs SET engine_metadata=engine_metadata#-'{native,lease_until}' WHERE id=$1")
-        .bind(running).execute(&pool).await.unwrap();
     sqlx::query("UPDATE public.share_grants SET can_write=true WHERE id=$1")
         .bind(grant).execute(&pool).await.unwrap();
 
@@ -474,6 +473,9 @@ async fn postgres_process_cancel_confirms_only_local_stops_under_live_control_ri
         assert_eq!(reply.json::<Value>().await.unwrap(), json!({"id":running,"status":"cancelled"}));
     }
     let stopped = inspect(running).await;
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT engine_metadata->'remote_may_continue'='true'::jsonb FROM public.process_runs WHERE id=$1"
+    ).bind(running).fetch_one(&pool).await.unwrap());
     assert_eq!(stopped["status"], "cancelled");
     assert_eq!(stopped["operational"]["phase"], "cancelled");
     assert_eq!(stopped["can_control"], false);

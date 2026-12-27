@@ -88,13 +88,8 @@ impl Edit {
                 if parent.delimiter != delimiter { return Err(invalid); }
                 path = format!("{}{}{path}", parent.name, sep.ok_or(invalid)?);
             }
-            if path.len() > 512 || path.eq_ignore_ascii_case("INBOX")
+            if path.eq_ignore_ascii_case("INBOX")
                 || folders.iter().any(|f| inside(&f.name, &path, sep)) {
-                return Err(invalid);
-            }
-            if let Some(from) = original
-                && folders.iter().any(|f| inside(&f.name, &from.name, sep)
-                    && path.len() + f.name.len() - from.name.len() > 512) {
                 return Err(invalid);
             }
             Some(path)
@@ -115,8 +110,8 @@ impl Plan {
         let trust = super::fixture::trust();
         #[cfg(not(test))]
         let trust = super::system_client().await?;
-        session(settings, trust, move |wire, budget| {
-            command(wire, budget, "A3", &self.request, |_, _| Ok(()))
+        session(settings, trust, move |wire| {
+            command(wire, "A3", &self.request, |_, _| Ok(()))
         }).await
     }
 }
@@ -134,6 +129,13 @@ fn commands_follow_the_list_delimiter_and_protect_special_mailboxes() {
     use serde_json::json;
     assert_eq!(plan(json!({"action":"create","parent":"Projects","name":"B"})).unwrap().request, "CREATE \"Projects.B\"");
     assert_eq!(plan(json!({"action":"delete","source":"Projects.Z"})).unwrap().request, "DELETE \"Projects.Z\"");
+    let leaf = "x".repeat(4097);
+    assert_eq!(
+        plan(json!({"action":"rename","source":"Projects","name":leaf}))
+            .unwrap()
+            .target,
+        Some(leaf)
+    );
     for invalid in [
         json!({"action":"create","name":"Bad.name"}),
         json!({"action":"create","name":"Foo\r\nA4 LOGOUT"}),

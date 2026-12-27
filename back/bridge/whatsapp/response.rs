@@ -113,7 +113,7 @@ async fn post(mut request: archive::Request, payload: Value) -> Option<String> {
     let endpoint = &mut request.identity.endpoint;
     endpoint.set_query(None);
     endpoint.path_segments_mut().ok()?.push("messages");
-    let mut response = Client::builder()
+    let response = Client::builder()
         .redirect(Policy::none())
         .no_proxy()
         .timeout(request.timeout)
@@ -125,22 +125,16 @@ async fn post(mut request: archive::Request, payload: Value) -> Option<String> {
         .send()
         .await
         .ok()?;
-    if !response.status().is_success() {
+    let data = crate::app::messenger::remote::response_json(response).await?;
+    let messages = data["messages"].as_array()?;
+    let id = super::receive::message::identifier(&messages.first()?["id"])?;
+    if messages.iter().any(|message| {
+        message["message_status"] == "failed"
+            || super::receive::message::identifier(&message["id"]).as_ref() != Some(&id)
+    }) {
         return None;
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if chunk.len() > 65536 - bytes.len() {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let data: Value = serde_json::from_slice(&bytes).ok()?;
-    if data["messages"].as_array()?.len() != 1 || data["messages"][0]["message_status"] == "failed"
-    {
-        return None;
-    }
-    Some(data["messages"][0]["id"].as_str()?.to_owned())
+    Some(id)
 }
 
 pub(crate) async fn reply_to_admitted(
@@ -182,7 +176,12 @@ pub(crate) async fn reply_to_admitted(
             &mut tx, scope, peer, bot,
         ).await?;
         let mut payload =
-            json!({"messaging_product":"whatsapp","recipient_type":"individual","to":peer});
+            json!({"messaging_product":"whatsapp","recipient_type":"individual"});
+        if receive::message::scoped_id(peer) {
+            payload["recipient"] = json!(peer);
+        } else {
+            payload["to"] = json!(peer);
+        }
         if recent {
             payload["type"] = json!("text");
             payload["text"] = json!({"preview_url":false,"body":part});
@@ -190,7 +189,7 @@ pub(crate) async fn reply_to_admitted(
                 payload["context"] = json!({"message_id":anchor.remote_id()});
             }
         } else {
-            let (name, language) = live.template.filter(|_| parts.len() == 1).ok_or(DENIED)?;
+            let (name, language) = live.template.ok_or(DENIED)?;
             payload["type"] = json!("template");
             payload["template"] = json!({"name":name,"language":{"code":language},"components":[
                 {"type":"body","parameters":[{"type":"text","text":part}]}]});

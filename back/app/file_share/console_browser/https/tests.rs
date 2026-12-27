@@ -71,17 +71,10 @@ fn remote(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Remote {
 
 #[tokio::test]
 async fn snapshot_checks_declared_and_observed_length_and_rewinds_the_file() {
-    for src in [
-        remote(200, &[("content-length", "6")], b""),
-        remote(200, &[], b"abcdef"),
-    ] {
-        assert_eq!(
-            snapshot(src, 5).await.unwrap_err().status(),
-            StatusCode::PAYLOAD_TOO_LARGE
-        );
-    }
+    let src = remote(200, &[], b"abcdef");
+    assert_eq!(snapshot(src).await.unwrap().1, 6);
     assert!(
-        snapshot(remote(200, &[("content-length", "4")], b"ab"), 5)
+        snapshot(remote(200, &[("content-length", "4")], b"ab"))
             .await
             .is_err()
     );
@@ -90,7 +83,7 @@ async fn snapshot_checks_declared_and_observed_length_and_rewinds_the_file() {
         &[("content-type", "Text/HTML; charset=utf-8")],
         b"abcde",
     );
-    let (mut file, size, media) = snapshot(src, 5).await.unwrap();
+    let (mut file, size, media) = snapshot(src).await.unwrap();
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).await.unwrap();
     assert_eq!(bytes, b"abcde");

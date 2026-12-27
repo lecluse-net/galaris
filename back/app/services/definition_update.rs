@@ -762,7 +762,7 @@ impl LockedDefinition {
     }
 }
 
-/// Delegated edits already hold their NOWAIT row lock and approval proof.
+/// Delegated edits already hold their row lock and approval proof.
 pub async fn write_locked(
     tx: &mut Transaction<'_, Postgres>,
     id: i32,

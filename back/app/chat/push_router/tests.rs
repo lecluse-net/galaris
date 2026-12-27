@@ -40,7 +40,8 @@ fn endpoint_validation_keeps_the_opaque_identity_without_accepting_other_schemes
             .timestamp_micros(),
         1_234_125
     );
-    for rejected in [-0.1, f64::NAN, f64::INFINITY, 253_402_300_800_000.0] {
+    assert!(push_service::expiration(253_402_300_800_000.0).is_some());
+    for rejected in [-0.1, f64::NAN, f64::INFINITY, f64::MAX] {
         assert!(push_service::expiration(rejected).is_none());
     }
 }

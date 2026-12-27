@@ -49,6 +49,12 @@ fn message_flow_requires_exact_qualified_route_and_receiver() {
         None
     ));
     assert!(!route.matches(&xml, Some(&json!({"id":"orders"}))));
+    let xml = xml.replace("</collaboration>", r#"<correlationKey id="order"/></collaboration>"#)
+        .replace(r#"<message id="Notice"/>"#,r#"<message id="Notice"/>
+        <interface id="api"><operation id="notice"><inMessageRef>t:Notice</inMessageRef></operation></interface>"#)
+        .replace(r#"<receiveTask id="receive""#,r#"<receiveTask operationRef="t:notice" id="receive""#);
+    assert!(route.matches(&xml, None));
+    assert!(!route.matches(&xml.replace("t:notice", "t:unknown"), None));
 }
 
 #[tokio::test]
@@ -143,6 +149,12 @@ async fn postgres_process_message_flows_recheck_owners_defer_ambiguity_and_deliv
         FROM process_message_dispatches d JOIN process_node_runs n ON n.id=$2 WHERE d.id=$1")
         .bind(dispatch).bind(occurrence).bind(run).fetch_one(&pool).await?);
     let start = emit(true).await?;
+    let payload = json!({"type":"int","value":42});
+    sqlx::query("UPDATE process_message_dispatches SET payload=$2 WHERE id=$1")
+        .bind(start)
+        .bind(&payload)
+        .execute(&pool)
+        .await?;
     assert!(attempt(&pool, Some(start)).await?);
     assert!(!attempt(&pool, Some(start)).await?);
     let launched: Uuid =
@@ -158,7 +170,7 @@ async fn postgres_process_message_flows_recheck_owners_defer_ambiguity_and_deliv
             "SELECT EXISTS(SELECT FROM process_message_dispatches d
         JOIN process_runs r ON r.id=d.target_run_id WHERE d.id=$1 AND d.delivered_at IS NOT NULL
         AND r.status='success' AND r.process_id=$2 AND r.idempotency_key='bpmn-message:'||d.id::text
-        AND r.launch_snapshot#>>'{start_message,event_id}'=d.id::text)"
+        AND r.launch_snapshot#>>'{start_message,event_id}'=d.id::text AND r.launch_snapshot#>'{start_message,payload}'=d.payload)"
         )
         .bind(start)
         .bind(target)

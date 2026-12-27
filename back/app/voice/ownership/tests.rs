@@ -117,7 +117,7 @@ async fn postgres_voice_ownership_survives_revocation_until_all_finalizers_exit(
         .await
         .unwrap();
     assert!(
-        timeout(Duration::from_millis(330), a.revoked())
+        tokio::time::timeout(Duration::from_millis(330), a.revoked())
             .await
             .is_err()
     );
@@ -136,7 +136,7 @@ async fn postgres_voice_ownership_survives_revocation_until_all_finalizers_exit(
     .execute(&pool)
     .await
     .unwrap();
-    timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(2), async {
         tokio::join!(a.revoked(), b.revoked());
     })
     .await

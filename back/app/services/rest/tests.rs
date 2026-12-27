@@ -37,6 +37,20 @@ async fn postgres_services_rest_requires_one_live_account_and_forced_credentials
     .await?;
     sqlx::query("INSERT INTO public.connection_params(connection_id,param_name,param_value) VALUES($1,'api_token',$2)")
         .bind(connection).bind(key.encrypt("local")).execute(&mut *tx).await?;
+    let form = json!({"method":"POST","form":{"tags":["a & b","é"]}});
+    let request = prepare(&mut tx, Some(&key), agent, &code, &form)
+        .await
+        .unwrap()
+        .request;
+    assert_eq!(request.url().path(), "/api/");
+    assert_eq!(
+        request.headers()["content-type"],
+        "application/x-www-form-urlencoded"
+    );
+    assert_eq!(
+        request.body().unwrap().as_bytes().unwrap(),
+        b"tags=a+%26+b&tags=%C3%A9"
+    );
     let input = json!({"path":"/records","headers":{"Authorization":"caller"}});
     assert!(matches!(
         prepare(&mut tx, None, agent, &code, &input).await,
@@ -163,6 +177,12 @@ fn services_rest_rejects_non_relative_targets_and_transport_overrides() {
         configuration_fields::rest(&json!({"base_url":"https://synthetic.invalid/api"})).unwrap();
     let valid =
         |input: Value| request::build(&config, &BTreeMap::new(), BTreeSet::new(), &input).is_some();
+    assert!(valid(json!({})));
+    assert!(valid(json!({"path":"path/".repeat(2000)})));
+    assert!(valid(json!({"path":"%FF"})));
+    let encoded = |suffix: &str| format!("%{}{suffix}", "25".repeat(12));
+    assert!(valid(json!({"path":encoded("61")})));
+    assert!(!valid(json!({"path":encoded("2e./escape")})));
     for path in [
         "https://other.invalid",
         "//other.invalid",

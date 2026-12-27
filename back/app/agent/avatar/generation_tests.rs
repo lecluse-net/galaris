@@ -31,7 +31,10 @@ async fn provider(
     assert_eq!(body["model"], "gpt-image-1");
     assert_eq!(body["size"], "1024x1024");
     let prompt = body["prompt"].as_str().unwrap();
-    assert!(prompt.ends_with("Appearance, framing and atmosphere: Natural light"));
+    assert!(prompt.ends_with(&format!(
+        "Appearance, framing and atmosphere: {}Natural light",
+        "x".repeat(64_001)
+    )));
     let portrait: Value = serde_json::from_str(prompt.lines().nth(1).unwrap()).unwrap();
     assert_eq!(portrait["personality"], "Patient observer.");
     assert_eq!(portrait["gender"], "F");
@@ -234,7 +237,7 @@ async fn postgres_public_portrait_generation_admits_journals_and_guards_publicat
         client
             .post(format!("{origin}/api/agents/{id}/avatar/generate"))
             .bearer_auth(auth)
-            .json(&json!({"instructions":"Natural light"}))
+            .json(&json!({"instructions":format!("{}Natural light", "x".repeat(64_001))}))
     };
     let avatar = || {
         client
@@ -258,7 +261,7 @@ async fn postgres_public_portrait_generation_admits_journals_and_guards_publicat
     );
     assert_eq!(
         generate(agent, token)
-            .json(&json!({"instructions":"x".repeat(4001)}))
+            .json(&json!({"instructions":"invalid\0instruction"}))
             .send()
             .await?
             .status(),
