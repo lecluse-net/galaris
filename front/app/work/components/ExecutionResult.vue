@@ -529,9 +529,25 @@ const normalizedToolName = (name: string | undefined): string => {
     return value
 }
 
-const memoryCalls = computed(() => displayedMessages.value
-    .map((message, index) => ({ message, index, operation: normalizedToolName(message.tool_name) }))
-    .filter(({ message, operation }) => message.type === 'tool' && memoryToolNames.has(operation)))
+const memoryCalls = computed(() => {
+    const operations = displayedExecutionResult.value?.metadata?.memory_operations
+    const confirmed = operations && typeof operations === 'object' && !Array.isArray(operations)
+        ? operations as Record<string, unknown> : {}
+    return displayedMessages.value.flatMap((message, index) => {
+        if (message.type !== 'tool') return []
+        const name = normalizedToolName(message.tool_name)
+        const ids = message.tool_call_external_id ? confirmed[message.tool_call_external_id] : undefined
+        const uri = message.tool_arguments?.uri ?? message.tool_result?.uri
+        let operation = name
+        if (name === 'file_search' && (Array.isArray(ids) || uri === 'memory://')) operation = 'memory_search'
+        if (name === 'file_read' && (Array.isArray(ids) || (typeof uri === 'string' && uri.startsWith('memory://')))) {
+            operation = 'memory_get'
+        }
+        if (!memoryToolNames.has(operation)) return []
+        const itemIds = Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : undefined
+        return [{ message, index, operation, itemIds, fileRead: name === 'file_read' }]
+    })
+})
 
 const memoryContext = computed<MemoryContextTrace | null>(() => {
     const raw = displayedExecutionResult.value?.metadata?.memory_context

@@ -137,6 +137,8 @@ interface MemoryCall {
     message: AIMessage
     index: number
     operation: string
+    itemIds?: string[]
+    fileRead?: boolean
 }
 
 interface PresentedCall {
@@ -191,11 +193,21 @@ function stringValue(value: unknown): string {
     return typeof value === 'string' ? value.trim() : ''
 }
 
+function memoryUriId(value: unknown): string {
+    return /^memory:\/\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.exec(stringValue(value))?.[1] || ''
+}
+
 function resultMemoryIds(result: Record<string, unknown> | null): string[] {
     if (!result) return []
     const ids: string[] = []
     const directId = stringValue(result.memory_id)
     if (directId) ids.push(directId)
+    if (Array.isArray(result.hits)) {
+        for (const hit of result.hits) {
+            const id = memoryUriId(hit?.resource?.uri)
+            if (id) ids.push(id)
+        }
+    }
     if (Array.isArray(result.memories)) {
         for (const rawMemory of result.memories) {
             if (!rawMemory || typeof rawMemory !== 'object' || Array.isArray(rawMemory)) continue
@@ -263,13 +275,14 @@ function operationIcon(operation: string): string {
 }
 
 const presentedCalls = computed<PresentedCall[]>(() => props.calls.map(call => {
-    const result = parseResult(call.message.content)
-    const argumentId = ['memory_get'].includes(call.operation)
-        ? stringValue(call.message.tool_arguments?.memory_id)
+    // A file's contents can themselves be JSON. Only the read URI identifies the item.
+    const result = call.fileRead ? null : parseResult(call.message.content) ?? call.message.tool_result ?? null
+    const argumentId = call.operation === 'memory_get'
+        ? stringValue(call.message.tool_arguments?.memory_id) || memoryUriId(call.message.tool_arguments?.uri ?? call.message.tool_result?.uri)
         : ''
-    const memoryIds = call.operation === 'memory_forget'
+    const memoryIds = call.operation === 'memory_forget' || (call.fileRead && call.message.success === false)
         ? []
-        : [...new Set([argumentId, ...resultMemoryIds(result)].filter(Boolean))]
+        : [...new Set(call.itemIds ?? [argumentId, ...resultMemoryIds(result)].filter(Boolean))]
     const previews = searchPreviews(result)
     const createdPreview = argumentPreview(call)
     if (createdPreview) previews.push(createdPreview)

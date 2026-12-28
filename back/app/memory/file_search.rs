@@ -141,6 +141,7 @@ pub(crate) enum FileOrigin {
     Personal,
     Work(Uuid),
     Round(Uuid),
+    RoundContext(Uuid),
     Deep(Uuid),
 }
 
@@ -180,7 +181,7 @@ impl FileOrigin {
             Self::Work(id) => {
                 crate::app::work::file_memory_scope(tx, agent, id, user, private_file).await
             }
-            Self::Deep(id) | Self::Round(id) => {
+            Self::Deep(id) | Self::Round(id) | Self::RoundContext(id) => {
                 crate::app::conversation::memory_scope(
                     tx,
                     agent,
@@ -193,6 +194,16 @@ impl FileOrigin {
         }
         .map_err(|_| STORAGE)?
         .ok_or(DENIED)?;
+        // Ordinary Chat inputs do not pin a contact. Resolve it only for
+        // this recall, without changing the message or the scope of a Work.
+        if contact.is_none() && matches!(self, Self::RoundContext(_)) {
+            use crate::app::contact::reference::{ChatIdentity, chat_identity};
+            let linked = match chat_identity(tx, agent, user).await.map_err(|_| STORAGE)? {
+                ChatIdentity::Linked(id) => Some(id),
+                ChatIdentity::Unlinked | ChatIdentity::Conflict => None,
+            };
+            return Ok((linked, topic));
+        }
         if let Some(id) = contact
             && !crate::app::contact::reference::matches_chat_identity(tx, agent, user, id)
                 .await
@@ -541,7 +552,8 @@ pub(crate) async fn indexed_query(
     query: &str,
 ) -> Option<(String, String)> {
     let (contact, _) = origin.scope(tx, agent, user, false).await.ok()?;
-    let scope = criteria(query.trim(), contact);
+    let mut scope = criteria(query.trim(), contact);
+    scope["exclude_temporal"] = json!(matches!(origin, FileOrigin::RoundContext(_)));
     if scope["personal_subject"] == true || !scope["exact_id"].is_null() {
         return None;
     }
@@ -585,11 +597,23 @@ pub(crate) async fn ranked_files(
     capabilities: &[&str],
     embedding: Option<(String, Vec<Vec<f64>>)>,
 ) -> Result<String, InferenceError> {
+    ranked_page(tx, agent, user, origin.into(), input, capabilities, embedding)
+        .await.map(|page| page.to_string())
+}
+
+pub(in crate::app::memory) async fn ranked_page(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    user: i32,
+    origin: FileOrigin,
+    input: &Value,
+    capabilities: &[&str],
+    embedding: Option<(String, Vec<Vec<f64>>)>,
+) -> Result<Value, InferenceError> {
     if input["uri"] != "memory://" {
         return Err(INVALID);
     }
     // Even name mode performs ranked recall with excerpts.
-    let origin = origin.into();
     let work = origin.work();
     let options = search_options(input);
     // For a valid request the Work owner checks delegation and scope in
@@ -615,6 +639,7 @@ pub(crate) async fn ranked_files(
         .await
         .map_err(|_| STORAGE)?;
     let mut criteria = criteria(query, contact);
+    criteria["exclude_temporal"] = json!(matches!(origin, FileOrigin::RoundContext(_)));
     let mut exhausted = false;
     let mut degradation = None;
     let mut passages = std::collections::BTreeMap::new();
@@ -710,7 +735,7 @@ pub(crate) async fn ranked_files(
     Ok(json!({"uri":"memory://","query":query,"mode":mode,"hits":hits,"truncated":more,"next_cursor":cursor,
         "retrieval_mode":if hybrid {"hybrid"} else {"lexical"},"degraded":degradation.is_some(),"degradation_reason":degradation,
         "relevance_status":if hits.is_empty(){"no_sufficient_evidence"}else{"matched"},
-        "candidate_window_exhausted":exhausted && !more}).to_string())
+        "candidate_window_exhausted":exhausted && !more}))
 }
 
 #[cfg(test)]

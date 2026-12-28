@@ -156,6 +156,7 @@ impl OriginClaim {
 
 pub(crate) struct CallScope {
     pub directory: Option<crate::app::mcp::native::Context>,
+    pub memory_requester: Option<i32>,
     pub agent_id: i32,
     pub conversation_round_id: Option<Uuid>,
     pub deep_session_id: Option<Uuid>,
@@ -482,7 +483,13 @@ pub(crate) async fn authorize_bound_call(
                 deep.driver == DeepDriver::Internal && deep.request_limit.is_some_and(|n| n > 1)
             }
         };
-    if directory_candidate {
+    // Transcribed audio and typed messages share this native round. Private
+    // context also applies when the model cannot make a follow-up tool call.
+    let memory_candidate = matches!(claim, OriginClaim::Round(_))
+        && authority.has_conversation_inputs()
+        && !external_text::bound(authority)
+        && request.purpose == "conversation.text";
+    if directory_candidate || memory_candidate {
         super::inference::lock_directory_room(transaction, request.origin).await?;
     }
     let mut current = if external_text::bound(authority) {
@@ -515,7 +522,7 @@ pub(crate) async fn authorize_bound_call(
     // The origin, room and requester are already locked together. Check
     // membership once for the authorized scope, without loading the round or
     // decoding the Deep admission a second time.
-    let owner = if directory_candidate && !current.has_checkout()
+    let owner = if (directory_candidate || memory_candidate) && !current.has_checkout()
         && let Some(requester) = current.requester_user_id
         && super::inference::owns_directory_room(
             transaction, current.room_id, claim.agent_id(), requester,
@@ -534,7 +541,8 @@ pub(crate) async fn authorize_bound_call(
     };
     Ok(match claim {
         OriginClaim::Round(claim) => CallScope {
-            directory: owner.map(|requester| crate::app::mcp::native::Context::Conversation {
+            memory_requester: owner.filter(|_| memory_candidate),
+            directory: owner.filter(|_| directory_candidate).map(|requester| crate::app::mcp::native::Context::Conversation {
                 terminal_at: None,
                 claim: claim.clone(),
                 requester,
@@ -546,6 +554,7 @@ pub(crate) async fn authorize_bound_call(
             lease_until: current.lease_until,
         },
         OriginClaim::Deep(claim) => CallScope {
+            memory_requester: None,
             directory: owner.map(|requester| crate::app::mcp::native::Context::Deep {
                 terminal_at: None,
                 key: None,
@@ -1102,6 +1111,10 @@ async fn project_round(
         return Ok(Projection::Recorded);
     }
     let mut execution = serde_json::to_value(result).map_err(|_| InferenceError::Storage)?;
+    let memory = projection::memory_operations(verified.as_deref().unwrap_or_default());
+    if !memory.is_empty() {
+        execution["metadata"]["memory_operations"] = Value::Object(memory);
+    }
     if current.requester_user_id.is_some() {
         execution["metadata"]["dispatch_result"] = super::routing::human_trace(
             active.objective.as_deref().unwrap_or_default(),

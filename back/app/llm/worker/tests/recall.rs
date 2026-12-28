@@ -16,12 +16,32 @@ pub(crate) async fn server()
     let app=Router::new().route("/v1/embeddings",post(move |Json(body):Json<Value>| {
         let calls=calls.clone();
         async move {
+            if body["input"] == json!(["Which specimen?"]) || body["input"] == json!(["Describe the specimen."]) {
+                calls.fetch_add(1,Ordering::SeqCst);
+                return Json(json!({"data":[{"index":0,"embedding":[1.,0.]}],"model":"recall-vector","usage":{"prompt_tokens":2,"total_tokens":2}}));
+            }
             assert_eq!(body["input"],json!(["botanical specimen","mineral sample"]));
             calls.fetch_add(1,Ordering::SeqCst);
             Json(json!({"data":[{"index":1,"embedding":[0.,1.]},{"index":0,"embedding":[1.,0.]}],"model":"recall-vector","usage":{"prompt_tokens":4,"total_tokens":4}}))
         }
     })).route("/v1/chat/completions",post(|Json(body):Json<Value>|async move {
-        let last=body["messages"].as_array().unwrap().last().unwrap();
+        let messages=body["messages"].as_array().unwrap();
+        let last=messages.last().unwrap();
+        let user = messages.iter().find(|msg| msg["role"]=="user").unwrap();
+        let system: String = messages.iter().filter(|msg| msg["role"] == "system")
+            .map(|msg| match &msg["content"] {
+                Value::String(text) => text.clone(),
+                Value::Array(parts) => parts.iter().map(|part| part["text"].as_str().unwrap()).collect(),
+                _ => panic!("Expected a system message with text"),
+            }).collect();
+        let chat = matches!(user["content"].as_str(), Some("Which specimen?" | "Describe the specimen."));
+        assert_eq!(system.matches("Long-term memory").count(), usize::from(chat));
+        if chat {
+            assert!(system.contains("memory://") && system.contains("Quartzpetal"));
+            if user["content"] == "Describe the specimen." {
+                return super::stream_answer("recall-chat","Found a flower").into_response();
+            }
+        }
         if last["role"]=="tool" {
             let replies:Vec<_>=body["messages"].as_array().unwrap().iter().filter(|m|m["role"]=="tool").collect();
             assert_eq!(replies.len(),4);

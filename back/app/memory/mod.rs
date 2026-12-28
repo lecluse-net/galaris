@@ -4,6 +4,7 @@ use axum::Router;
 mod access;
 pub(crate) mod acquisition;
 mod browse;
+pub(crate) mod round_context;
 pub(crate) use browse::file_search::{browse_files, console_file_bytes, file_search, file_search_allowed, read_file};
 pub(crate) use browse::file_search::{FileOrigin, admit_file_search, authorize_files, indexed_query, ranked_files};
 #[cfg(test)]

@@ -3,19 +3,62 @@ use crate::{app::llm::worker::tests::recall, core::params::crypto::Encryption};
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_conversation_memory_search_rechecks_settings_and_grants()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{app::memory::round_context, core::params::set_value_if_changed};
+
+    let pool = test_pool().await;
+    let room = Room::create(&pool, "https://example.invalid").await;
+    let round = room.round(&pool).await.round_id;
+    let mut tx = pool.begin().await?;
+    let (agent, user) = (room.agent_id, room.requester);
+    let (_, item) = recall::seed(&mut tx, room.provider_id, room.model_id, agent).await?;
+    let query = "Quartzpetal";
+    let context = round_context::recall(&mut tx, agent, user, round, query, None).await?;
+    assert_eq!(context.trace["retrieval_mode"], "lexical", "{}", context.trace);
+    assert_eq!(context.trace["memory_ids"], json!([item]));
+    assert!(context.prompt.contains(query));
+
+    set_value_if_changed(&mut tx, "MEMORY_CONTEXT_ENABLED", "false").await?;
+    assert!(round_context::semantic_query(&mut tx, agent, user, round, query).await.is_none());
+    let disabled = round_context::recall(&mut tx, agent, user, round, query, None).await?;
+    assert!(disabled.prompt.is_empty());
+    assert_eq!(disabled.trace, json!({"enabled":false}));
+
+    set_value_if_changed(&mut tx, "MEMORY_CONTEXT_ENABLED", "true").await?;
+    sqlx::query("DELETE FROM role_privileges p USING assignments a, privileges grant_type
+        WHERE p.role_id=a.role_id AND a.user_id=$1 AND grant_type.id=p.privilege_id
+          AND grant_type.code='MEMORY_ACCESS'")
+        .bind(user).execute(&mut *tx).await?;
+    let denied = round_context::recall(&mut tx, agent, user, round, query, None).await?;
+    assert!(denied.prompt.is_empty());
+    assert_eq!(denied.trace, json!({"enabled":false}));
+    tx.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_conversation_memory_search_keeps_private_results_bound_to_the_round()
 -> Result<(), Box<dyn std::error::Error>> {
-    Box::pin(exercise(false)).await
+    Box::pin(exercise(false, false)).await
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_conversation_memory_search_transcribed_round_resolves_the_live_contact()
+-> Result<(), Box<dyn std::error::Error>> {
+    Box::pin(exercise(false, true)).await
 }
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_conversation_memory_search_requires_live_deep_contact()
 -> Result<(), Box<dyn std::error::Error>> {
-    Box::pin(exercise(true)).await
+    Box::pin(exercise(true, false)).await
 }
 
-async fn exercise(deep: bool) -> Result<(), Box<dyn std::error::Error>> {
+async fn exercise(deep: bool, voice: bool) -> Result<(), Box<dyn std::error::Error>> {
     crate::core::tls::install_default();
     let pool = test_pool().await;
     let store = InferenceStore::new(pool.clone());
@@ -54,14 +97,19 @@ async fn exercise(deep: bool) -> Result<(), Box<dyn std::error::Error>> {
         OriginClaim::Round(round) => {
             sqlx::query("UPDATE conversation_round_attempts SET worker_id=$3,inference_admission=inference_admission||$2 WHERE id=$1")
                 .bind(round.attempt_id).bind(budget).bind(NATIVE_TEXT_WORKER).execute(&mut *tx).await?;
-            sqlx::query(
-                "UPDATE public.conversation_rounds SET contact_memory_item_id=$2 WHERE id=$1",
-            )
-            .bind(round.round_id)
-            .bind(contact)
-            .execute(&mut *tx)
-            .await?;
-            let request = room.request(round.origin(), round.round_id, "conversation.text");
+            let mut request = room.request(round.origin(), round.round_id, "conversation.text");
+            if voice {
+                let message = native_input_ids(&mut tx, round).await?[0];
+                crate::app::messenger::native_input::mark_voice_input(&mut tx, message, Uuid::new_v4()).await?;
+                request.prompt = "Describe the specimen.".into();
+            } else {
+                sqlx::query("UPDATE public.conversation_rounds SET contact_memory_item_id=$2 WHERE id=$1")
+                    .bind(round.round_id).bind(contact).execute(&mut *tx).await?;
+                request.prompt = "Which specimen?".into();
+            }
+            sqlx::query("UPDATE messenger_messages SET text=$2 WHERE id IN
+                (SELECT message_id FROM conversation_round_messages WHERE round_id=$1)")
+                .bind(round.round_id).bind(&request.prompt).execute(&mut *tx).await?;
             let id = enqueue_round(&mut tx, &store, round.clone(), &request).await?;
             (
                 id,
@@ -166,6 +214,30 @@ async fn exercise(deep: bool) -> Result<(), Box<dyn std::error::Error>> {
     .bind(run)
     .fetch_one(&mut *tx)
     .await?;
+    if let OriginClaim::Round(round) = &claim {
+        let mut detail: Value = sqlx::query_scalar("SELECT execution_result FROM conversation_rounds WHERE id=$1")
+            .bind(round.round_id).fetch_one(&mut *tx).await?;
+        projection::hydrate(&mut tx, round.round_id, &mut detail).await?;
+        let trace = &detail["metadata"]["memory_context"];
+        assert_eq!(trace["memory_ids"], json!([item]), "{trace}");
+        assert_eq!(trace["count"], 1);
+        assert_eq!(trace["retrieval_mode"], "hybrid");
+        assert!(!trace.to_string().contains("Quartzpetal"));
+        if voice {
+            assert_eq!(admission["tool_calls_used"], 0);
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            return Ok(());
+        }
+        crate::app::conversation::activity::receipts::attach(&mut tx, round.round_id, &mut detail).await?;
+        let searches = detail["metadata"]["memory_operations"].as_object().unwrap();
+        assert_eq!(searches.len(), 3);
+        assert!(searches.values().any(|ids| ids == &json!([item])));
+        for operation in searches.keys() {
+            assert!(detail["messages"].as_array().unwrap().iter().any(|msg|
+                msg["tool_name"] == "file_search" && msg["tool_call_external_id"].as_str() == Some(operation.as_str())
+            ));
+        }
+    }
     assert_eq!(admission["tool_calls_used"], 4);
     assert_eq!(admission["native_directory"].is_object(), !deep);
     let sealed = directory::sealed_record(id, &admission["native_directory"]).await?;
@@ -174,7 +246,8 @@ async fn exercise(deep: bool) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(saved, expected);
     assert_eq!(user, room.requester);
     assert_eq!(reads.iter().filter(|r| r.memory_query.is_some()).count(), 3);
-    assert_eq!(count.load(Ordering::SeqCst), 1);
+    // Both text calls share the first vector. The explicit batch embeds once.
+    assert_eq!(count.load(Ordering::SeqCst), if deep { 1 } else { 2 });
     if let OriginClaim::Deep(submission) = claim {
         let context = crate::app::mcp::native::Context::Deep {
             terminal_at: None,

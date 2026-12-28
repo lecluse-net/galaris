@@ -10,6 +10,40 @@ use std::collections::BTreeSet;
 
 const REFERENCE: &str = "native_result";
 
+/// The public tool journal omits arguments and output. Bind only the item
+/// references to confirmed operations in the authorized round detail.
+pub(super) fn memory_operations(reads: &[ToolReceipt]) -> serde_json::Map<String, Value> {
+    let mut operations = serde_json::Map::new();
+    for read in reads.iter().filter(|r| !r.rejected) {
+        let Some(uri) = read.call.arguments.get("uri").and_then(Value::as_str) else {
+            continue;
+        };
+        let ids = match (read.call.tool_name.as_str(), uri) {
+            ("file_search", "memory://") => {
+                let parsed;
+                let page = if let Some(text) = read.content.as_str() {
+                    let Ok(value) = serde_json::from_str::<Value>(text) else { continue };
+                    parsed = value;
+                    &parsed
+                } else {
+                    &read.content
+                };
+                let Some(hits) = page["hits"].as_array() else { continue };
+                hits.iter().filter_map(crate::app::memory::round_context::item_id).collect::<Vec<_>>()
+            }
+            ("file_read", uri) => {
+                let Some(id) = uri.strip_prefix("memory://").and_then(|s| Uuid::parse_str(s).ok()) else {
+                    continue;
+                };
+                vec![id]
+            }
+            _ => continue,
+        };
+        operations.insert(read.call.operation_id.to_string(), json!(ids));
+    }
+    operations
+}
+
 fn document_tool(name: &str) -> bool {
     name.starts_with("document_") || matches!(
         name, "file_create" | "file_read" | "file_info" | "file_write" | "file_append"

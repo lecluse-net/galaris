@@ -53,6 +53,7 @@ use super::{
 
 mod compact;
 mod chat_journal;
+mod round_memory;
 pub(super) mod arbitration;
 pub(crate) use arbitration::capacity_wakeup;
 mod tools;
@@ -128,6 +129,8 @@ struct CallScope {
     origin_lease_until: Option<DateTime<Utc>>,
     output_validator: Option<OutputValidator>,
     eager_system_prompt: Option<String>,
+    memory_requester: Option<i32>,
+    memory_trace: Option<Value>,
 }
 
 pub(crate) async fn serve(
@@ -473,6 +476,9 @@ pub(crate) async fn execute(
         Ok(tools::Resume::Waiting)=>return Ok(()),
         Err(error)=>return end_without_call(store,pool,encryption,&claim,&request,error,false).await,
     };
+    let embedding = Box::pin(round_memory::prepare(
+        store, pool, encryption, &claim, &request, shutdown,
+    )).await;
     let mut use_perplexity_chat = false;
     let mut restoring_batch = false;
     if let Some(NextCall::Tools(turn, _)) = &next_call
@@ -602,6 +608,7 @@ pub(crate) async fn execute(
             &request,
             &model,
             next_call.as_ref(),
+            embedding.as_ref(),
             shutdown,
         ))
         .await;
@@ -955,6 +962,7 @@ async fn wait_for_call(
     request: &InferenceRequest,
     model: &AdmittedModel,
     next_call: Option<&NextCall>,
+    embedding: Option<&crate::app::memory::round_context::Embedding>,
     shutdown: &CancellationToken,
 ) -> Result<Option<Admission>, StoreError> {
     if external_protocol(claim, request) != Some(ExternalProtocol::Compact)
@@ -986,7 +994,7 @@ async fn wait_for_call(
             return Ok(None);
         }
         let candidate = if ticket.try_turn() {
-            Some(admit_call(store, pool, encryption, claim, request, model, next_call).await)
+            Some(admit_call(store, pool, encryption, claim, request, model, next_call, embedding).await)
         } else {
             None
         };
@@ -1094,6 +1102,7 @@ async fn admit_call(
     request: &InferenceRequest,
     model: &AdmittedModel,
     next_call: Option<&NextCall>,
+    embedding: Option<&crate::app::memory::round_context::Embedding>,
 ) -> Result<Admission, StoreError> {
     let mut transaction = pool.begin().await?;
     let catalogue = if native_skills::applies(request) {
@@ -1298,6 +1307,7 @@ async fn admit_call(
             CallScope {
                 agent_id: Some(scope.agent_id),
                 round_id: scope.conversation_round_id,
+                memory_requester: scope.memory_requester,
                 deep_session_id: scope.deep_session_id,
                 deep_submission_id: scope.deep_submission_id,
                 origin_lease_until: Some(scope.lease_until),
@@ -1497,17 +1507,24 @@ async fn admit_call(
                 hints.append(prompt.get_or_insert_with(|| request.system_prompt.clone()));
             }
         }
-        if let Some(prompt) = &prompt {
-            store
-                .record_effective_system_prompt_in(&mut transaction, &claim.lease, call_id, prompt)
-                .await?;
-        }
         scope.eager_system_prompt = prompt;
+    }
+    if let (Some(agent), Some(user), Some(round)) = (scope.agent_id, scope.memory_requester, scope.round_id) {
+        let context = Box::pin(crate::app::memory::round_context::recall(
+            &mut transaction, agent, user, round, &request.prompt, embedding,
+        )).await?;
+        if !context.prompt.is_empty() {
+            scope.eager_system_prompt.get_or_insert_with(|| request.system_prompt.clone())
+                .push_str(&context.prompt);
+        }
+        scope.memory_trace = Some(context.trace);
     }
     if matches!(next_call, Some(NextCall::RecoverWork(_))) {
         let prompt=scope.eager_system_prompt.get_or_insert_with(||request.system_prompt.clone());
         prompt.push_str("\n\nRecovery context: previous generation interrupted by the user.");
-        store.record_effective_system_prompt_in(&mut transaction,&claim.lease,call_id,prompt).await?;
+    }
+    if let Some(prompt) = &scope.eager_system_prompt {
+        store.record_effective_system_prompt_in(&mut transaction, &claim.lease, call_id, prompt).await?;
     }
     if scope.work_lease.is_some() {
         work::execution::check_in_flight_in(
@@ -1763,6 +1780,9 @@ async fn drive(
                     store.append_message(&claim.lease, call_id, &message).await?;
                 }
                 Some(PhysicalAgentEvent::Result { mut result, retry }) => {
+                    if let Some(trace) = scope.memory_trace.take() {
+                        result.metadata.insert("memory_context".into(), trace);
+                    }
                     chat.flush().await?;
                     if let Some(mut writer)=journal.take(){
                         if !cancellation.is_cancelled() && writer.flush().await.is_err(){

@@ -2,6 +2,52 @@ import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 import { agent, call, document, result } from './data.mjs'
 
 for (const width of [390, 1280]) {
+  test(`conversation memory shows injected and confirmed file results (${width})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const ids = ['a', 'b', 'c', 'd'].map(suffix => `00000000-0000-4000-8000-00000000000${suffix}`)
+    for (const [index, id] of ids.entries()) {
+      await jsonRoute(page, `**/api/memory/items/${id}?*`, { ...document, id, node_kind: 'memory',
+        media_type: 'text/html', keywords: [], payload: { text: `<p>Specimen ${index}</p>` } })
+    }
+    await jsonRoute(page, '**/api/topics?*', { items: [], total: 0 })
+    const message = { id: 'memory-input', agent_id: 7, agent_name: 'Alice', channel_kind: 'chat',
+      payload: { text: 'Which specimen?' }, round_id: 'memory-round', round_status: 'COMPLETED',
+      created_at: call.started_at, responded_at: call.completed_at }
+    const search = { type: 'tool', tool_name: 'file_search', success: true, content: '' }
+    const round = { id: message.round_id, status: 'COMPLETED', rendered_input: [message.payload],
+      created_at: call.started_at, finished_at: call.completed_at, delivery_state: 'DELIVERED',
+      execution_result: {
+        ...result, metadata: { memory_context: { enabled: true, retrieved_count: 2, count: 1, memory_ids: [ids[0]] },
+          memory_operations: { sealed: [ids[1]] } },
+        messages: [{ ...search, tool_call_external_id: 'sealed' },
+          { ...search, tool_arguments: { uri: 'document://', query: 'Unrelated search' } },
+          { ...search, tool_arguments: { uri: 'memory://', query: 'Specimen search' },
+            tool_result: { hits: [{ resource: { uri: `memory://${ids[2]}` } }] } },
+          { ...search, tool_name: 'file_read', tool_arguments: { uri: `memory://${ids[3]}` },
+            content: JSON.stringify({ memory_id: ids[0] }) }],
+      },
+    }
+    await mount(page, 'app/conversation/components/ConversationRoundDetail.vue', { shell: true, props: {
+      message, round, calls: [call], loading: false, error: '', callsLoading: false, callsError: '',
+    } })
+    if (width === 390) await page.locator('.q-drawer__backdrop').click({ position: { x: width - 10, y: 180 } })
+    const tab = page.getByRole('tab', { name: 'Memory', exact: true })
+    if (width === 390) await tab.click()
+    else await tab.press('Enter')
+    const panel = page.getByRole('tabpanel').filter({ hasText: 'Memory interactions during execution' })
+    await expect(panel).toContainText('2 candidate(s) retrieved, 1 actually injected')
+    await expect(panel.getByText('Searched memories', { exact: true })).toHaveCount(2)
+    await expect(panel.getByText('Consulted a memory', { exact: true })).toHaveCount(1)
+    await expect(panel.getByText('Unrelated search')).toHaveCount(0)
+    for (const index of ids.keys()) await expect(panel.getByText(`Specimen ${index}`, { exact: true })).toBeVisible()
+    await expect(page.getByRole('tabpanel')).toHaveCount(1)
+    await page.screenshot({ path: `/artifacts/round-memory-${width}.png`, fullPage: true })
+    await page.evaluate(() => window.testApp.dark(true))
+    await page.screenshot({ path: `/artifacts/round-memory-dark-${width}.png`, fullPage: true })
+  })
+}
+
+for (const width of [390, 1280]) {
   test(`tool details survive live updates and reopening (${width})`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     const message = { type: 'tool', tool_name: 'file_read', tool_call_external_id: 'synthetic-call',

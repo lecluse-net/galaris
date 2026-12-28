@@ -1226,6 +1226,13 @@
       },
       {
         "files": [
+          "back/app/conversation/execution/projection.rs"
+        ],
+        "source": "app.conversation",
+        "target": "app.memory"
+      },
+      {
+        "files": [
           "back/app/conversation/deep_text_admission.rs",
           "back/app/conversation/execution.rs",
           "back/app/conversation/execution/external_text/binding.rs",
@@ -4085,7 +4092,8 @@
           "back/app/memory/indexing.rs",
           "back/app/memory/items.rs",
           "back/app/memory/lab_recall.rs",
-          "back/app/memory/projection/sources.rs"
+          "back/app/memory/projection/sources.rs",
+          "back/app/memory/round_context.rs"
         ],
         "source": "app.memory",
         "target": "core.params"
@@ -7328,6 +7336,10 @@
         ],
         [
           "app.conversation",
+          "app.memory"
+        ],
+        [
+          "app.conversation",
           "app.process"
         ],
         [
@@ -7691,7 +7703,7 @@
           "bridge.openai"
         ]
       ],
-      "domain_edges": 464,
+      "domain_edges": 465,
       "fan_in": [
         {
           "count": 39,
@@ -8017,12 +8029,13 @@
           ]
         },
         {
-          "count": 13,
+          "count": 14,
           "module": "app.memory",
           "modules": [
             "app.agent",
             "app.calendar",
             "app.contact",
+            "app.conversation",
             "app.document",
             "app.dream",
             "app.file_share",
@@ -8745,7 +8758,7 @@
           ]
         },
         {
-          "count": 20,
+          "count": 21,
           "module": "app.conversation",
           "modules": [
             "app.agent",
@@ -8759,6 +8772,7 @@
             "app.incident",
             "app.llm",
             "app.mcp",
+            "app.memory",
             "app.messenger",
             "app.process",
             "app.services",
@@ -13418,6 +13432,7 @@
           "rebuild.rs",
           "recall.rs",
           "reference_integrity.rs",
+          "round_context.rs",
           "router.rs",
           "storage_retention.rs",
           "topic_projection.rs"
