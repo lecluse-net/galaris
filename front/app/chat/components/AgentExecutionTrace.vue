@@ -20,6 +20,7 @@
           <div v-if="loadError" class="trace-error">{{ loadError }}</div>
           <ExecutionResultComponent
             :execution-result="displayedExecutionResult"
+            :agent-id="roundDetail?.agent_id"
             :failure-message="failureMessage"
             :running="Boolean(liveRound?.active)"
             :suspended="waitingForAuthorization"

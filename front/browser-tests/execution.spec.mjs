@@ -1,6 +1,24 @@
 import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 import { agent, call, document, result } from './data.mjs'
 
+test('chat execution loads injected memory for the round agent', async ({ page }) => {
+  const id = '00000000-0000-4000-8000-00000000000a'
+  const activity = { id: 'round-a', status: 'SUCCEEDED', tools_used: [], cost: 0, execution_time: 1 }
+  await jsonRoute(page, '**/api/conversations/rounds/round-a', {
+    ...activity, agent_id: 7, execution_result: { ...result, metadata: {
+      memory_context: { enabled: true, retrieved_count: 1, count: 1, memory_ids: [id] },
+    } },
+  })
+  await jsonRoute(page, `**/api/memory/items/${id}?agent_id=7`, { ...document, id, node_kind: 'memory',
+    media_type: 'text/html', keywords: [], payload: { text: '<p>Recalled specimen</p>' } })
+  await mount(page, 'app/chat/components/AgentExecutionTrace.vue', {
+    privileges: ['CONVERSATION_ACCESS'], props: { roomId: 'room-a', activity },
+  })
+  await page.locator('.trace-summary').click()
+  await page.getByRole('tab', { name: 'Memory', exact: true }).click()
+  await expect(page.getByText('Recalled specimen', { exact: true })).toBeVisible()
+})
+
 for (const width of [390, 1280]) {
   test(`conversation memory shows injected and confirmed file results (${width})`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
