@@ -1113,6 +1113,15 @@ test('navigation controls follow the active tab and the menu remains accessible 
 
 test('integrated tabs keep navigation and content reachable through menu, theme, viewport and tab changes', async () => {
   const first = await openServer(await launch())
+  // Native window borders can leave less than 1024 CSS pixels on a Windows runner.
+  const resizeWorkspace = async (width: number) => {
+    await client!.evaluate(({ BrowserWindow }, width) => {
+      const owner = BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === 'about:blank#galaris-workspace')!
+      owner.setContentSize(width, 640)
+    }, width)
+    await expect.poll(() => first.evaluate(() => window.innerWidth)).toBe(width)
+  }
+  await resizeWorkspace(1024)
   await first.goto(`${origin}/shell`)
   const chrome = client!.windows().find(page => page.url().endsWith('?tabs'))!
   const bounds = async () => client!.evaluate(({ BrowserWindow, WebContentsView }) => {
@@ -1163,7 +1172,7 @@ test('integrated tabs keep navigation and content reachable through menu, theme,
   await chrome.getByRole('tab', { name: 'Synthetic workspace', exact: true }).click()
   await expect.poll(async () => (await bounds()).chrome.x).toBe(await padding())
   await expect(first.getByRole('textbox', { name: 'Workspace draft' })).toHaveValue('Preserved synthetic content')
-  await client!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === 'about:blank#galaris-workspace')!.setSize(800, 720))
+  await resizeWorkspace(800)
   await expect(first.locator('html')).not.toHaveAttribute('data-galaris-desktop-shell')
   await expect.poll(async () => (await bounds()).page.y).toBeGreaterThan(0)
   await expect.poll(async () => (await bounds()).chrome.x).toBe(0)
@@ -1181,7 +1190,7 @@ test('integrated tabs keep navigation and content reachable through menu, theme,
   await first.getByRole('button', { name: 'Close full screen preview' }).click()
   await expect.poll(async () => (await bounds()).chrome.visible).toBe(true)
   await expect.poll(async () => (await bounds()).page.y).toBeGreaterThan(0)
-  await client!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === 'about:blank#galaris-workspace')!.setSize(1280, 900))
+  await resizeWorkspace(1024)
   await expect(first.locator('html')).toHaveAttribute('data-galaris-desktop-shell', '')
   await first.getByRole('link', { name: 'Leave shell' }).click()
   await expect(first).toHaveURL(`${origin}/second`)
