@@ -145,17 +145,26 @@ pub(super) async fn publish(
     let other = draft_http::browser(pool, fixture).await;
     let key = Uuid::new_v4();
     let client_id = Uuid::new_v4();
-    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, PNG).unwrap();
+    let (bytes, name, mime) = if selection == Selection::Explicit {
+        let mut photo = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut photo)
+            .encode(&[10, 20, 30], 1, 1, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        (photo, "private.jpg", "image/jpeg")
+    } else {
+        let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, PNG).unwrap();
+        (png, "private.png", "image/png")
+    };
     let declared = if selection == Selection::Snapshot {
         "image/x-png"
     } else {
-        "image/png"
+        mime
     };
     let upload = async |key: Uuid| {
         let file = Part::bytes(bytes.clone())
             .mime_str(declared)
             .unwrap()
-            .file_name("private.png");
+            .file_name(name);
         client
             .post(format!("{url}/files/{key}"))
             .bearer_auth(&owner)
@@ -170,7 +179,7 @@ pub(super) async fn publish(
             .unwrap()
     };
     let file = upload(key).await;
-    assert_eq!(file["mime"], "image/png");
+    assert_eq!(file["mime"], mime);
     // The first browser adopts the cleared legacy draft from the preceding send.
     let previous = draft_http::request(client, url, &owner, None).await;
     let revision = if selection == Selection::Explicit { 2 } else { 0 };
@@ -229,7 +238,7 @@ pub(super) async fn publish(
     let id: Uuid = serde_json::from_value(file["id"].clone()).unwrap();
     let uri = file["uri"].as_str().unwrap();
     assert!(uri.starts_with("chat://") && uri.ends_with(&format!("/{id}")));
-    assert_eq!(file["name"], "private.png");
+    assert_eq!(file["name"], name);
     assert_eq!(file["size_bytes"], bytes.len());
     if matches!(
         selection,
@@ -290,7 +299,7 @@ pub(super) async fn publish(
             .as_ref(),
         bytes.as_slice()
     );
-    delivered_image(pool, provider, &receipt).await;
+    delivered_image(pool, provider, &receipt, mime, &bytes).await;
     assert_eq!(provider.seen.lock().unwrap().len(), before + 1);
 }
 
@@ -307,14 +316,21 @@ async fn delivery_ids(pool: &sqlx::PgPool, receipt: &Value) -> (Uuid, Uuid) {
     .unwrap()
 }
 
-async fn delivered_image(pool: &sqlx::PgPool, provider: &Provider, receipt: &Value) {
+async fn delivered_image(
+    pool: &sqlx::PgPool,
+    provider: &Provider,
+    receipt: &Value,
+    mime: &str,
+    bytes: &[u8],
+) {
     assert_eq!(receipt["files"].as_array().unwrap().len(), 1);
     let uri = receipt["files"][0]["uri"].as_str().unwrap();
     let (round, attempt) = delivery_ids(pool, receipt).await;
     wait_fragment(pool, attempt).await;
     let sent = provider.seen.lock().unwrap().last().unwrap()["input"].to_string();
     assert!(sent.contains(uri));
-    assert!(sent.contains(&format!("data:image/png;base64,{PNG}")));
+    let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+    assert!(sent.contains(&format!("data:{mime};base64,{encoded}")));
     provider.release.notify_one();
     wait_round(pool, round, "SUCCEEDED").await;
 }
@@ -392,7 +408,7 @@ pub(super) async fn fallback(
             .unwrap(),
         receipt
     );
-    let mut changed = bytes;
+    let mut changed = bytes.clone();
     changed.push(0);
     assert_eq!(
         upload(&owner, changed, "image/png").await.unwrap().status(),
@@ -403,7 +419,7 @@ pub(super) async fn fallback(
         draft_http::request(client, url, &owner, None).await,
         (StatusCode::OK, json!({"revision":2,"content":null}))
     );
-    delivered_image(pool, provider, &receipt).await;
+    delivered_image(pool, provider, &receipt, "image/png", &bytes).await;
     assert_eq!(provider.seen.lock().unwrap().len(), before + 1);
 
     let reference = &receipt["files"][0]["uri"];
@@ -465,10 +481,8 @@ pub(super) async fn fallback(
         StatusCode::FORBIDDEN
     );
     assert_eq!(private_count().await.unwrap(), 2);
-    // Multiple attachments are passed as references. This text turn can
-    // receive sensitive skill descriptions, in which case even the disk
-    // journal must wait for final tool authorization. Observe the provider
-    // boundary independently of whether a draft frame can be persisted.
+    // Multiple attachments are passed as references. This is a text turn,
+    // so the requester can see live text before the message is published.
     let preview = provider.preview_sent.notified();
     let mixed = upload_mixed("second", json!([reference]))
         .await
@@ -520,7 +534,7 @@ pub(super) async fn fallback(
     assert!(!serde_json::to_string(&snapshot).unwrap().contains(FRAGMENT));
     assert!(snapshot.get("latest").is_none());
     let activity = format!("{}/activity", url.strip_suffix("/draft").unwrap());
-    let page = client
+    let mut page = client
         .get(activity)
         .bearer_auth(&owner)
         .send()
@@ -531,7 +545,9 @@ pub(super) async fn fallback(
         .json::<Value>()
         .await
         .unwrap();
-    assert_eq!(page["runtime"]["round_id"], json!(round));
+    let runtime = page["runtime"].take();
+    assert_eq!(runtime["round_id"], json!(round));
+    assert_eq!(runtime["streaming"], true);
     assert!(!page.to_string().contains(FRAGMENT));
     let current = page["items"]
         .as_array()

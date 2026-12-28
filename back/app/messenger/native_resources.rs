@@ -1,6 +1,6 @@
 //! Resolve a published local image for the authenticated authors of native Chat turns.
 
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -236,6 +236,20 @@ pub(crate) async fn published_attachment(
         return Ok(None);
     }
     Ok(Some((file, item.sha256, item.mime_type)))
+}
+
+impl native_input::ConversationImage {
+    /// Only the execution envelope requires an RFC 3986 authority. A colon in
+    /// a Chat room locator is data, not a port separator. Keep the exact URI
+    /// for the journal, access checks and model input.
+    pub(crate) fn execution_uri(&self) -> Cow<'_, str> {
+        match attachment_reference(&self.uri) {
+            Some((locator, file)) if locator.contains(':') => {
+                Cow::Owned(format!("chat://{}/{file}", locator.replace(':', "%3A")))
+            }
+            _ => Cow::Borrowed(&self.uri),
+        }
+    }
 }
 
 fn attachment_reference(uri: &str) -> Option<(&str, Uuid)> {

@@ -3,6 +3,34 @@ use sqlx::Acquire;
 use crate::{app::messenger::native_room, core::settings::Settings};
 
 #[test]
+fn chat_image_execution_escapes_only_the_room_locator_in_the_envelope() {
+    let room = Uuid::new_v4();
+    let file_id = Uuid::new_v4();
+    let image = |uri| native_input::ConversationImage {
+        message_id: Uuid::new_v4(),
+        uri,
+        binding: native_input::ImageBinding { file_id, role_id: 1 },
+    };
+    for (locator, encoded) in [
+        ("chat:direct:12:34".to_owned(), "chat%3Adirect%3A12%3A34".to_owned()),
+        (format!("chat:direct:12:34:{room}"), format!("chat%3Adirect%3A12%3A34%3A{room}")),
+    ] {
+        let uri = format!("chat://{locator}/{file_id}");
+        let bound = image(uri.clone());
+        let envelope = bound.execution_uri();
+        assert_eq!(envelope, format!("chat://{encoded}/{file_id}"));
+        assert!(attachment_reference(&envelope).is_none());
+        assert_eq!(bound.uri, uri);
+    }
+    for uri in [
+        format!("chat://{room}/{file_id}"),
+        format!("document://{room}/attachments/{file_id}"),
+    ] {
+        assert_eq!(image(uri.clone()).execution_uri(), uri);
+    }
+}
+
+#[test]
 fn native_chat_attachment_accepts_the_published_canonical_reference() {
     let locator = "chat:direct:12:34:6c9d7582-4c0d-4c81-a1de-dfb2ba74cfe5";
     let attachment = "f552cbc0-9c2a-486f-a07a-2db1bc0c99e2";

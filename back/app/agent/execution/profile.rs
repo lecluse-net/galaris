@@ -177,9 +177,8 @@ impl<'a, 'db> Profile<'a, 'db> {
             current.push(json!({"kind":"text","format":"plain","text":frozen["prompt"]}));
         }
         if let Some(image) = &authority.conversation_image {
-            // The URI stays opaque. Authority over the original file and
-            // message lives only in the private, rechecked owner binding.
-            current.push(json!({"kind":"resource","resource":{"uri":image.uri}}));
+            // The envelope never supplies the URI used to authorize or open the image.
+            current.push(json!({"kind":"resource","resource":{"uri":image.execution_uri()}}));
         }
         prompts.push(json!({"kind":"current","parts":current}));
         // The wire ceiling expresses the caller's cap. A managed driver

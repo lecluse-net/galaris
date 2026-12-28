@@ -80,6 +80,14 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     let provider_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/v1", provider_listener.local_addr().unwrap());
     let (agent, connection, _, _) = create_room(&pool, room, owner, &upstream_url).await;
+    // Use the native direct locator so the image crosses admission with its real Chat URI.
+    let locator = format!("chat:direct:{agent}:{owner}:{room}");
+    sqlx::query("UPDATE messenger_rooms SET external_id=$2 WHERE id=$1")
+        .bind(room)
+        .bind(&locator)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (model_id, provider_id): (i32, i32) = sqlx::query_as(
         "UPDATE llms SET input_image=true,llm_name='gpt-4o' WHERE id=(SELECT p.text_low_llm_id
          FROM agents a JOIN llm_profiles p ON p.id=a.profile_id WHERE a.id=$1) RETURNING id,llm_provider_id",
@@ -93,6 +101,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     let selected = named_role(&pool, owner, &format!("selected-{room}"), true).await;
     let text_only = named_role(&pool, owner, &format!("text-{room}"), false).await;
     let uri = publish_image(&pool, &root, room, owner, connection).await;
+    assert!(uri.starts_with(&format!("chat://{locator}/")));
     {
         use crate::app::messenger::native_resources::published_attachment;
         // Check the published attachment grant independently of the file decoder.
