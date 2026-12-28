@@ -5,16 +5,17 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{Acquire, FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
-    execution::NATIVE_TEXT_WORKER,
+    execution::{NATIVE_TEXT_WORKER, OriginClaim, directory},
     round_control::{NATIVE_ATTEMPT_FROM, NATIVE_ATTEMPT_WHERE, NATIVE_INPUT_LINKS, STOPPABLE},
     work_command::PREPARATION_WORKER,
 };
 use crate::app::harness::contracts::{AIMessage, AIResult, StreamMode};
-use crate::app::llm::store::stream;
+use crate::app::llm::store::{Changes, stream};
+use crate::core::params::crypto::Encryption;
 
 mod persisted;
 pub(super) mod receipts;
@@ -211,6 +212,7 @@ pub(crate) async fn list(
     page: i64,
     page_size: i64,
     coexist: bool,
+    viewer: Option<(i32, &Encryption)>,
 ) -> Result<Page, sqlx::Error> {
     let total =
         sqlx::query_scalar("SELECT count(*) FROM public.conversation_rounds WHERE room_id=$1")
@@ -218,8 +220,12 @@ pub(crate) async fn list(
             .fetch_one(&mut **db)
             .await?;
     let offset = (page - 1).saturating_mul(page_size);
+    let runtime = if total > 0 && !coexist {
+        runtime(db, room, viewer, None).await?
+    } else {
+        None
+    };
     if offset >= total {
-        let runtime = if total > 0 && !coexist { runtime(db, room).await? } else { None };
         return Ok(Page { items: Vec::new(), total, page, page_size, runtime });
     }
     let rows = if coexist {
@@ -227,7 +233,7 @@ pub(crate) async fn list(
     } else {
         native_rounds(db, room, offset, page_size).await?
     };
-    build_page(db, room, rows, page, page_size, total, coexist).await
+    build_page(db, room, rows, page, page_size, total, coexist, runtime).await
 }
 
 async fn native_rounds(
@@ -284,6 +290,7 @@ async fn build_page(
     page_size: i64,
     total: i64,
     coexist: bool,
+    runtime: Option<Runtime>,
 ) -> Result<Page, sqlx::Error> {
     let ids = rows.iter().map(|round| round.id).collect::<Vec<_>>();
     let mut links = message_links(db, room, &ids, coexist).await?;
@@ -325,12 +332,6 @@ async fn build_page(
             finished_at: round.finished_at,
         });
     }
-    // The Python worker owns its live stream in process memory.
-    let runtime = if coexist {
-        None
-    } else {
-        runtime(db, room).await?
-    };
     if !coexist {
         receipts::include_history(db, &mut items, runtime.as_ref().map(|live| live.round_id)).await?;
     }
@@ -472,7 +473,7 @@ fn interaction(kind: &'static str, content: String, success: bool) -> Interactio
 }
 
 #[derive(Serialize)]
-struct Runtime {
+pub(crate) struct Runtime {
     round_id: Uuid,
     kind: &'static str,
     sequence: i32,
@@ -481,6 +482,39 @@ struct Runtime {
     message: Option<AIMessage>,
     result: AIResult,
     success: bool,
+    streaming: bool,
+    #[serde(skip)]
+    updates: Option<Updates>,
+}
+
+struct Updates {
+    data: tokio::sync::watch::Receiver<u64>,
+    private: Option<tokio::sync::watch::Receiver<u64>>,
+    control: tokio::sync::watch::Receiver<()>,
+    changes: Changes,
+}
+
+impl Runtime {
+    pub(crate) async fn wait_for_change(&mut self) -> bool {
+        let Some(updates) = &mut self.updates else { return false };
+        let changed = stream::wait_for_change(&mut updates.data, &mut updates.control, &mut updates.changes);
+        if let Some(private) = &mut updates.private {
+            // Admission may commit between taking the room snapshot and
+            // subscribing. The first grant-bound frame also wakes readers
+            // that still see the queued or tool-free call.
+            if *private.borrow() == 0 {
+                tokio::select! {
+                    _ = changed => {},
+                    // A pre-start slot can be evicted. A closed receiver
+                    // must not cause a tight loop of room reads.
+                    Ok(()) = private.changed() => {},
+                }
+            }
+        } else {
+            changed.await;
+        }
+        true
+    }
 }
 
 #[derive(FromRow)]
@@ -492,6 +526,9 @@ struct CurrentRound {
     inference_id: Uuid,
     attempt_id: Uuid,
     latest_call: Option<Uuid>,
+    requester_user_id: i32,
+    origin_claim: Value,
+    directory: Option<Value>,
     file_backed: bool,
     event_sequence: i32,
     live_lease: bool,
@@ -502,11 +539,53 @@ struct CurrentRound {
     reply: Option<String>,
 }
 
-async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::Error> {
+impl CurrentRound {
+    async fn private_draft(
+        &self,
+        db: &mut Tx<'_>,
+        viewer: Option<(i32, &Encryption)>,
+        attempt: Uuid,
+        call: Uuid,
+    ) -> Result<String, sqlx::Error> {
+        let Some((user, key)) = viewer.filter(|(user, _)| *user == self.requester_user_id) else {
+            return Ok(String::new());
+        };
+        let Some(proof) = &self.directory else { return Ok(String::new()) };
+        let Ok(claim @ OriginClaim::Round(_)) = serde_json::from_value(self.origin_claim.clone()) else {
+            return Ok(String::new());
+        };
+        // Check the exact text already available at this read. A tool-only
+        // turn has no draft and needs no additional grant locks.
+        let (_, text) = stream_snapshot(self.inference_id, attempt, call).await?;
+        if text.is_empty() {
+            return Ok(text);
+        }
+        // The verifier maps database errors to inference errors. Isolate a
+        // concurrent grant/lease edit so it can't abort the room history read.
+        let mut check = db.begin().await?;
+        let grants = directory::verify_at(&mut check, &claim, Some(user), proof, Some(key), None);
+        if Box::pin(grants).await.is_ok() {
+            check.commit().await?;
+            Ok(text)
+        } else {
+            check.rollback().await?;
+            Ok(String::new())
+        }
+    }
+}
+
+pub(crate) async fn runtime(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    viewer: Option<(i32, &Encryption)>,
+    follow: Option<Uuid>,
+) -> Result<Option<Runtime>, sqlx::Error> {
     // The latest visible terminal reply is useful even without WebSocket: the
     // browser reads messages first, so that request may predate its commit.
     let row = sqlx::query_as::<_, CurrentRound>(&format!(
         "SELECT r.id, r.topic_id, r.status, r.attempt_count, i.id AS inference_id,
+                r.requester_user_id, i.authority->'origin_claim' AS origin_claim,
+                a.inference_admission->'native_directory' AS directory,
                 ia.id AS attempt_id, i.event_sequence, i.request ? 'run_file' AS file_backed,
                 r.execution_result->'execution_time' AS execution_time,
                 r.execution_result->'cost' AS cost,
@@ -560,11 +639,35 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
     let Some(row) = row else {
         return Ok(None);
     };
+    if follow.is_some_and(|round| round != row.id) {
+        return Ok(None);
+    }
     let finished = !matches!(row.status.as_str(), "FROZEN" | "CLAIMED" | "RUNNING");
     let success = !finished || matches!(row.status.as_str(), "SUCCEEDED" | "PAUSED");
+    // The inference may have settled just before the room publishes its
+    // durable message. Do not send an empty draft over the last visible one.
+    let streaming = !finished && row.file_backed && !row.image_input
+        && (row.live_lease || row.latest_call.is_none())
+        && (row.directory.is_none() || viewer.is_some_and(|(user, _)| user == row.requester_user_id));
+    if follow.is_some() && !finished && !streaming {
+        return Ok(None);
+    }
+    let attempt = if row.directory.is_some() {
+        stream::conversation_preview(row.attempt_id)
+    } else {
+        row.attempt_id
+    };
+    let updates = (streaming && follow.is_some()).then(|| Updates {
+        data: stream::subscribe(row.inference_id, attempt),
+        private: row.directory.is_none().then(|| {
+            stream::subscribe(row.inference_id, stream::conversation_preview(row.attempt_id))
+        }),
+        control: stream::controls(row.inference_id, attempt),
+        changes: Changes::new(row.inference_id),
+    });
     let mut sequence = row.event_sequence;
-    let draft = match row.reply {
-        Some(text) if finished => text,
+    let draft = match &row.reply {
+        Some(text) if finished => text.clone(),
         // Image-derived text becomes visible after the source owner has checked
         // the attachment and the selected role for final publication.
         _ if row.image_input || finished || row.status == "FROZEN" || !row.live_lease => {
@@ -572,6 +675,11 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
         }
         _ => match row.latest_call {
             None => String::new(),
+            Some(call) if row.file_backed && row.directory.is_some() => {
+                // This cursor is private. It must not advance the public
+                // sequence past a later tool event or the terminal result.
+                row.private_draft(db, viewer, attempt, call).await?
+            }
             Some(call) if row.file_backed => {
                 let (cursor, text) =
                     stream_snapshot(row.inference_id, row.attempt_id, call).await?;
@@ -599,6 +707,8 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
         messages.push(message);
     }
     Ok(Some(Runtime {
+        streaming,
+        updates,
         round_id: row.id,
         kind: if finished { "finished" } else { "snapshot" },
         sequence,

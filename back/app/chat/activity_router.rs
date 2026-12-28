@@ -2,11 +2,13 @@
 
 use axum::{
     Json, Router,
+    body::Body,
     extract::{
         Path, Query, State,
         rejection::{PathRejection, QueryRejection},
     },
     http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::Deserialize;
@@ -24,10 +26,15 @@ use crate::{
 };
 
 pub(crate) fn routes() -> Router<AppState> {
-    reads::<false>().route(
-        "/api/chat/rooms/{room_id}/activity/{round_id}/control",
-        post(control::apply),
-    )
+    reads::<false>()
+        .route(
+            "/api/chat/rooms/{room_id}/activity/{round_id}/control",
+            post(control::apply),
+        )
+        .route(
+            "/api/chat/rooms/{room_id}/activity/{round_id}/stream",
+            get(follow),
+        )
 }
 
 #[cfg(test)]
@@ -85,15 +92,64 @@ async fn read<const COEXIST: bool>(
         &headers,
         room,
         query.agent_id,
-        |db, _, _, _| {
+        |db, _, actor, _| {
+            let key = state.encryption.clone();
             Box::pin(async move {
+                let viewer = key.as_deref().map(|key| (actor.user.id, key));
                 Ok(Json(
-                    activity::list(db, room, query.page, query.page_size, COEXIST).await?,
+                    activity::list(db, room, query.page, query.page_size, COEXIST, viewer).await?,
                 ))
             })
         },
     )
     .await
+}
+
+async fn follow(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path((room, round)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Query(query): Query<DetailQuery>,
+) -> Result<Response, ApiError> {
+    // Each projection rechecks the session, room and tool grants. Drop the
+    // transaction before waiting on either the provider or the HTTP client.
+    let mut current = snapshot(&state, &actor, &headers, room, round, query.agent_id).await?;
+    let body = async_stream::stream! {
+        while let Some(mut page) = current {
+            let Ok(mut line) = serde_json::to_vec(&page) else { break };
+            line.push(b'\n');
+            yield Ok::<_, std::convert::Infallible>(line);
+            tokio::select! {
+                _ = state.shutdown.cancelled() => break,
+                active = page.wait_for_change() => if !active { break },
+            }
+            let Ok(next) = snapshot(&state, &actor, &headers, room, round, query.agent_id).await else { break };
+            current = next;
+        }
+    };
+    Ok(([
+        ("content-type", "application/x-ndjson"),
+        ("cache-control", "private, no-store"),
+        ("x-accel-buffering", "no"),
+    ], Body::from_stream(body)).into_response())
+}
+
+async fn snapshot(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    room: Uuid,
+    round: Uuid,
+    agent_id: Option<i32>,
+) -> Result<Option<activity::Runtime>, ApiError> {
+    read_room_snapshot(state, actor, headers, room, agent_id, |db, _, actor, _| {
+        let key = state.encryption.clone();
+        Box::pin(async move {
+            let viewer = key.as_deref().map(|key| (actor.user.id, key));
+            Ok(activity::runtime(db, room, viewer, Some(round)).await?)
+        })
+    }).await
 }
 
 async fn read_detail<const COEXIST: bool>(

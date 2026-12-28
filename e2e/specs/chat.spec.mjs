@@ -235,9 +235,26 @@ test('autosave outages never hold local text and file publication', async ({ pag
 
 test('progress is visible before completion and survives durable handoff and reload', async ({ page, progressiveChat }, testInfo) => {
   const started = performance.now()
-  await openChat(page, await progressiveChat.seed())
+  await openChat(page, await progressiveChat.seedWithContext())
   const prepareMs = performance.now() - started
+  const stream = page.waitForResponse(response => /\/activity\/[^/]+\/stream$/.test(new URL(response.url()).pathname))
   const timing = await send(page)
+  expect((await stream).headers()['content-type']).toBe('application/x-ndjson')
+  // Hold back periodic HTTP reconciliation. The open stream alone must
+  // advance the same row while the provider still withholds its last frame.
+  const polling = Promise.withResolvers()
+  await page.route(/\/activity\?/, async route => {
+    await polling.promise
+    await route.continue()
+  })
+  try {
+    progressiveChat.continueReply()
+    await expect(page.locator('.message-timeline')).toContainText('Réponse progressive terminée')
+    await expect(page.locator('.message-timeline')).not.toContainText('terminée.')
+  } finally {
+    polling.resolve()
+    await page.unrouteAll({ behavior: 'wait' })
+  }
   await page.evaluate(() => {
     window.handoffViolations = []
     const timeline = document.querySelector('.message-timeline')
@@ -332,8 +349,34 @@ for (const mode of embeddedWorkHarnessModes) test(
     expect(cancelled.map(call => call.id)).not.toContain(completed[0].id)
   })
 
+test('revoking a shared skill withdraws the live draft and prevents delivery', async ({ page, request, progressiveChat }) => {
+  const fixture = await openChat(page, await progressiveChat.seedWithContext())
+  const room = fixture.rooms[0]
+  const headers = { Authorization: 'Bearer ' + fixture.token }
+  await send(page)
+  const db = fixtureClient()
+  await db.connect()
+  try {
+    await db.query(`INSERT INTO agent_skills(agent_id,skill_id,active)
+      SELECT $1,id,false FROM skills WHERE owner_agent_id IS NULL AND deleted_at IS NULL
+      ON CONFLICT(agent_id,skill_id) DO UPDATE SET active=false`, [fixture.agent_id])
+  } finally {
+    await db.end()
+  }
+  progressiveChat.continueReply()
+  const activity = await request.get(`/api/chat/rooms/${room}/activity`, { headers })
+  expect(activity.ok()).toBe(true)
+  expect((await activity.json()).runtime.result.result).toBe('')
+  await expect(page.locator('.message-timeline')).not.toContainText('Réponse progressive')
+  progressiveChat.release()
+  await expect.poll(async () => (await chatRounds(room))[0]?.status).toBe('ERROR_RESOLVED')
+  const history = await request.get(`/api/chat/rooms/${room}/messages`, { headers })
+  expect(history.ok()).toBe(true)
+  expect(await history.text()).not.toContain('Réponse progressive')
+})
+
 test('a second tab opened during execution catches up without duplicate messages', async ({ page, context, progressiveChat }) => {
-  const fixture = await openChat(page, await progressiveChat.seed())
+  const fixture = await openChat(page, await progressiveChat.seedWithContext())
   await send(page)
   const second = await context.newPage()
   await second.goto(`/chat?room=${fixture.rooms[0]}`)
@@ -343,6 +386,8 @@ test('a second tab opened during execution catches up without duplicate messages
   await second.reload()
   await expect(second.locator('.message-timeline')).toContainText('Réponse progressive')
   await expect(second.locator('.message-timeline')).not.toContainText('terminée.')
+  progressiveChat.continueReply()
+  await expect(second.locator('.message-timeline')).toContainText('Réponse progressive terminée')
   progressiveChat.release()
   await final(page)
   await final(second)
@@ -632,6 +677,9 @@ test('tool progress and final text survive persistence', async ({ page, request,
   const temporaryReads = captureTemporaryReads(page)
   await send(page, 'Vérifie le scénario de streaming document://00000000-0000-4000-8000-000000000399')
   progressiveChat.release(2)
+  await expect(page.locator('.message-timeline')).toContainText('Réponse progressive terminée')
+  await expect(page.locator('.message-timeline')).not.toContainText('terminée.')
+  progressiveChat.continueReply()
   await final(page)
   await page.reload()
   await final(page)

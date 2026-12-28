@@ -13,7 +13,9 @@ export function collectPageErrors(page, { waitForRequest = () => true } = {}) {
       replacingDocument = true
       for (const pendingRequest of pending) cancellations.push({ url: pendingRequest.url(), at: Date.now() })
       pending.clear()
-    } else if (new URL(request.url()).pathname.startsWith('/api/') && waitForRequest(request)) {
+    } else if (new URL(request.url()).pathname.startsWith('/api/')
+      && !/\/activity\/[^/]+\/stream$/.test(new URL(request.url()).pathname)
+      && waitForRequest(request)) {
       if (replacingDocument) cancellations.push({ url: request.url(), at: Date.now() })
       else pending.add(request)
     }
@@ -39,7 +41,7 @@ export function collectPageErrors(page, { waitForRequest = () => true } = {}) {
       cancelled.url === error.url && Math.abs(cancelled.at - error.at) < 250,
     )).map(error => error.message)
   // Wait for finite API responses before deliberately replacing their document.
-  // Socket.IO long polling is excluded; no arbitrary idle delay is required.
+  // Socket.IO polling and live conversation streams can span a human approval.
   observed.settle = async () => {
     do {
       const requests = new Set(pending)

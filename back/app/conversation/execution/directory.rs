@@ -234,6 +234,19 @@ pub(in crate::app::conversation) async fn verify(
     key: Option<&Encryption>,
     completed_at: DateTime<Utc>,
 ) -> Result<Vec<ToolReceipt>, InferenceError> {
+    verify_at(tx, claim, requester, proof, key, Some(completed_at)).await
+}
+
+/// A provisional response must still own its live lease. Only terminal
+/// projection can rely on authority at a recorded completion time.
+pub(in crate::app::conversation) async fn verify_at(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &OriginClaim,
+    requester: Option<i32>,
+    proof: &Value,
+    key: Option<&Encryption>,
+    terminal_at: Option<DateTime<Utc>>,
+) -> Result<Vec<ToolReceipt>, InferenceError> {
     let key = key.ok_or(InferenceError::Forbidden)?;
     let record = sealed_record(claim.inference_id(), proof).await?;
     let text = key
@@ -246,12 +259,12 @@ pub(in crate::app::conversation) async fn verify(
     }
     let context = match claim {
         OriginClaim::Round(claim) => Context::Conversation {
-            terminal_at: Some(completed_at),
+            terminal_at,
             claim: claim.clone(),
             requester: user,
         },
         OriginClaim::Deep(claim) => Context::Deep {
-            terminal_at: Some(completed_at),
+            terminal_at,
             key: None,
             claim: claim.clone(),
             requester: user,

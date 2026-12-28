@@ -139,6 +139,12 @@ fn active(key: Key) -> Option<Arc<Live>> {
     ACTIVE.lock().unwrap().get(&key).cloned()
 }
 
+/// Drafts derived from revocable context must never enter the public replay
+/// cursor, including on interruption, retries or recovery.
+pub(crate) fn conversation_preview(attempt: Uuid) -> Uuid {
+    Uuid::new_v5(&attempt, b"conversation-preview")
+}
+
 /// Subscribe before reading the initial page. Closure or eviction requires
 /// rereading the durable cursor; neither implies an execution outcome.
 pub(crate) fn subscribe(run: Uuid, attempt: Uuid) -> watch::Receiver<u64> {
@@ -215,6 +221,11 @@ pub(super) fn invalidate(run: Option<Uuid>) {
 }
 
 pub(crate) fn fence(run: Uuid, attempt: Uuid) {
+    fence_stream(run, attempt);
+    fence_stream(run, conversation_preview(attempt));
+}
+
+fn fence_stream(run: Uuid, attempt: Uuid) {
     if let Some(live) = active(Key { run, attempt }) {
         let mut window = live.window.lock().unwrap();
         if window.writing {

@@ -73,8 +73,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
         async move { axum::serve(upstream_listener, server).await.unwrap() }
     });
     let (agent, connection, _, _) = create_room(&pool, room, owner, &upstream).await;
-    // Cancellation must interrupt an already visible fragment. Revocable
-    // skill context would withhold that fragment until final authorization.
+    // Keep cancellation coverage for an already visible public fragment.
     crate::app::skill::disable_shared_for_test(&pool, agent)
         .await
         .unwrap();

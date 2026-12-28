@@ -115,6 +115,7 @@ enum NextCall {
 struct CallScope {
     provider_turn: Option<arbitration::Ticket>,
     tools: Option<tools::Turn>,
+    private_preview: bool,
     client_functions: Option<super::rig::ToolTurn>,
     opaque_input: Option<Vec<Value>>,
     agent_id: Option<i32>,
@@ -1474,6 +1475,17 @@ async fn admit_call(
                 .await?
         }
     };
+    // Bind the grants to the round before its first private text frame.
+    // Tool receipts are already sealed when each batch commits.
+    if scope.round_id.is_some() && request.purpose == "conversation.text"
+        && claim.authority.conversation_image.is_none() && claim.authority.work_gateway.is_none()
+        && claim.request.get("run_file").is_some()
+        && let Some(turn) = scope.tools.as_ref().filter(|turn| turn.contains_receipts())
+    {
+        turn.seal_context(&mut transaction, encryption).await
+            .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
+        scope.private_preview = true;
+    }
     if let (Some(catalogue), Some(agent)) = (catalogue, scope.agent_id) {
         let mut prompt =
             native_skills::project(catalogue, &mut transaction, agent, &request.system_prompt)
@@ -1592,8 +1604,13 @@ async fn drive(
         .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
     let mut chat = chat_journal::ChatJournal::new(store, claim, call_id);
     let mut journal = if claim.request.get("run_file").is_some() {
+        let attempt = if scope.private_preview {
+            super::store::stream::conversation_preview(claim.lease.attempt_id)
+        } else {
+            claim.lease.attempt_id
+        };
         match super::store::stream::Writer::open(
-            claim.lease.inference_id,claim.lease.attempt_id,call_id
+            claim.lease.inference_id, attempt, call_id
         ).await {
             Ok(writer)=>Some(writer),
             Err(error)=>{
@@ -1681,9 +1698,9 @@ async fn drive(
                 }
             }
             event = events.next(), if !awaiting_grant || cancellation.is_cancelled() => match event {
-                // Tool output may be revoked while the provider answers.
-                // Keep the text private until the final receipt check.
-                Some(PhysicalAgentEvent::Message { .. }) if recovering || claim.authority.work_gateway.is_some() || scope.tools.as_ref().is_some_and(tools::Turn::contains_receipts) => {}
+                // Only the private conversation reader rechecks grants on each read.
+                Some(PhysicalAgentEvent::Message { .. }) if recovering || claim.authority.work_gateway.is_some()
+                    || (!scope.private_preview && scope.tools.as_ref().is_some_and(tools::Turn::contains_receipts)) => {}
                 Some(PhysicalAgentEvent::Message { message }) if lab_started.is_some() => {
                     if let Some(started) = lab_started {
                         let text = message.message_type == crate::app::harness::contracts::MessageType::Text
@@ -1910,7 +1927,7 @@ async fn drive(
                                 }
                             } else if result.messages.iter().any(|message|message.tool_arguments.is_some()) {
                                 result.fail(InferenceError::Protocol("Incomplete native tool response"));
-                            } else if let Err(error)=turn.seal_context(&mut tx,encryption).await {
+                            } else if !scope.private_preview && let Err(error)=turn.seal_context(&mut tx,encryption).await {
                                 tx.rollback().await?;
                                 tx=pool.begin().await?;
                                 result.fail(error);

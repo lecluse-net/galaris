@@ -163,6 +163,7 @@ pub(crate) async fn prune_one(
         let dir = RunDir::existing(run)?;
         for &attempt in committed.keys() {
             stream::purge(&dir, run, attempt)?;
+            stream::purge(&dir, run, stream::conversation_preview(attempt))?;
             stream::purge(&dir, run, super::super::InferenceStore::responses_stream_id(attempt))?;
         }
         discard_files(&dir, Some(&committed))

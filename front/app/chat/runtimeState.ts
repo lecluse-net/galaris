@@ -76,8 +76,11 @@ export function applyConversationRuntimeEvent(
   }
   if (kind === 'snapshot') {
     if (!data.result) return null
+    // The live HTTP projection replaces the draft when the call changes
+    // or its grants are withdrawn. Never merge the old text back into it.
+    const result = data.streaming ? data.result : reconcileAIResult(baseline.ai_result, data.result)
     return {
-      round: { ...next, active: true, ai_result: reconcileAIResult(baseline.ai_result, data.result) ?? baseline.ai_result },
+      round: { ...next, active: true, ai_result: result ?? baseline.ai_result },
       finished: false,
     }
   }

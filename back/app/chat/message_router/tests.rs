@@ -134,12 +134,6 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         .bind(owner).bind(send_role).bind(unprivileged_role).bind(stranger).execute(&pool).await.unwrap();
     let (agent_id, connection_id, service_id) =
         seed_chat_agent(&pool, &unique, owner, &upstream_url).await;
-    // This journey exercises live text before provider completion. An inherited
-    // skill exposes revocable context, which keeps the response private until
-    // final authorization. Opt only this synthetic agent out of global skills.
-    crate::app::skill::disable_shared_for_test(&pool, agent_id)
-        .await
-        .unwrap();
     let client = provider_transport().unwrap();
     let client = client.inner().unwrap();
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
@@ -490,6 +484,15 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         sequence = activity.check_partial(&client) => sequence,
         result = &mut call => panic!("Worker stopped before the provider was released {result:?}"),
     };
+    // The requester can see the draft, but the public inference cursor must
+    // never replay text derived from the inherited skill catalogue.
+    let active_attempt: Uuid = sqlx::query_scalar(
+        "SELECT a.id FROM llm_inference_attempts a JOIN llm_inferences i
+         ON i.id=a.inference_id AND i.generation=a.number
+         JOIN conversation_round_attempts c ON c.id=i.id
+         WHERE i.id=$1 AND c.inference_admission ? 'native_directory'",
+    ).bind(attempt).fetch_one(&pool).await.unwrap();
+    assert_eq!(crate::app::llm::store::stream::highwater(attempt, active_attempt).await.unwrap(), 0);
     release_first.notify_one();
     call.await.unwrap();
     let (reply_id, reply_remote, reply_text): (Uuid, String, String) = sqlx::query_as(
@@ -510,6 +513,10 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     assert!(isolated);
     activity.check_finished(&client, sequence, reply_id).await;
     assert_eq!(prompts.lock().unwrap().len(), 1);
+    // The remaining scenarios exercise the tool-free transcript.
+    crate::app::skill::disable_shared_for_test(&pool, agent_id)
+        .await
+        .unwrap();
     // A single, unambiguous card is not a reason to attach a Chat either.
     sqlx::query("DELETE FROM memory_contact_identities WHERE contact_item_id=$1")
         .bind(cards[1]).execute(&pool).await.unwrap();

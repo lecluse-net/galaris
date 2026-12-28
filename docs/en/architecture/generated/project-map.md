@@ -11,13 +11,13 @@ tests remain authoritative for behavior.
 
 - 76 declared backend modules;
 - 39 declared frontend modules;
-- 787 backend dependency edges;
+- 788 backend dependency edges;
 - 239 frontend dependency edges;
-- 463 edges between `app`/`bridge` domains;
+- 464 edges between `app`/`bridge` domains;
 - 121 directly bidirectional domain pairs;
 - 1 strongly connected components;
 - 0 directly bidirectional frontend pairs;
-- 881 detected HTTP/WebSocket handlers;
+- 882 detected HTTP/WebSocket handlers;
 - 249 detected DbAdmin tables;
 - 219 detected native MCP tools;
 - 66 detected Vue pages.
@@ -181,6 +181,7 @@ tests remain authoritative for behavior.
 | `app.audio` | `core.allocation_capacity` | `back/app/audio/mod.rs` |
 | `app.browser` | `app.connection` | `back/app/browser/mod.rs` |
 | `app.browser` | `app.file_share` | `back/app/browser/session.rs` |
+| `app.browser` | `app.work` | `back/app/browser/session.rs` |
 | `app.browser` | `core.http` | `back/app/browser/render.rs` |
 | `app.browser` | `core.params` | `back/app/browser/render.rs` |
 | `app.browser` | `core.storage` | `back/app/browser/session.rs` |
@@ -970,7 +971,7 @@ tests remain authoritative for behavior.
 | `app/chat` | `app/topic` | `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/Composer.vue`, `front/app/chat/components/MessageTimeline.vue`, `front/app/chat/components/RoomCreateDialog.vue`, `front/app/chat/components/RoomPreferencesDialog.vue` |
 | `app/chat` | `app/work` | `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/CompactWorkOperations.vue`, `front/app/chat/liveState.ts`, `front/app/chat/runtimeState.ts`, `front/app/chat/types.ts`, `front/app/chat/useChatHomeActivity.ts` |
 | `app/chat` | `core/api` | `front/app/chat/availability.ts`, `front/app/chat/code/services/codeService.ts`, `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/ChatIdentityMappings.vue`, `front/app/chat/components/ChatNotificationBootstrap.vue`, `front/app/chat/components/ConversationDocumentsPanel.vue`, `front/app/chat/components/ConversationProcessesPanel.vue`, `front/app/chat/components/EmbeddedConversationPanel.vue`, `front/app/chat/components/MessageTimeline.vue`, `front/app/chat/pages/index.vue`, `front/app/chat/services/chatService.ts`, `front/app/chat/stores/chat.ts`, `front/app/chat/stores/inbox.ts`, `front/app/chat/useChatAvatar.ts`, `front/app/chat/useChatHomeActivity.ts`, `front/app/chat/useComposerDraft.ts` |
-| `app/chat` | `core/authorize` | `front/app/chat/availability.ts`, `front/app/chat/code/components/CodeWorkspaceDialog.vue`, `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/ChatNotificationBootstrap.vue`, `front/app/chat/components/Composer.vue`, `front/app/chat/components/EmbeddedConversationPanel.vue`, `front/app/chat/components/MessageResourcePreviews.vue`, `front/app/chat/components/MessageTimeline.vue`, `front/app/chat/navigation.ts`, `front/app/chat/pages/index.vue`, `front/app/chat/stores/chat.ts` |
+| `app/chat` | `core/authorize` | `front/app/chat/availability.ts`, `front/app/chat/code/components/CodeWorkspaceDialog.vue`, `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/ChatNotificationBootstrap.vue`, `front/app/chat/components/Composer.vue`, `front/app/chat/components/EmbeddedConversationPanel.vue`, `front/app/chat/components/InteractionChoice.vue`, `front/app/chat/components/MessageResourcePreviews.vue`, `front/app/chat/components/MessageTimeline.vue`, `front/app/chat/navigation.ts`, `front/app/chat/pages/index.vue`, `front/app/chat/stores/chat.ts` |
 | `app/chat` | `core/navigation` | `front/app/chat/navigation.ts`, `front/app/chat/pages/index.vue` |
 | `app/chat` | `core/params` | `front/app/chat/settings.ts` |
 | `app/chat` | `core/user` | `front/app/chat/code/components/CodeEditorHost.vue`, `front/app/chat/components/ChatProfilePreferences.vue`, `front/app/chat/components/MessageResourcePreviews.vue`, `front/app/chat/components/RoomList.vue`, `front/app/chat/pages/index.vue`, `front/app/chat/useComposerDraft.ts` |
@@ -1220,13 +1221,13 @@ tests remain authoritative for behavior.
 | `app.code` | 4 | `app.console`, `app.conversation`, `app.harness`, `app.signals` |
 | `app.skill` | 4 | `app.agent`, `app.connection`, `app.services`, `app.work` |
 | `bridge.claude_agent` | 4 | `app.conversation`, `app.harness`, `app.llm`, `app.services` |
+| `app.browser` | 3 | `app.connection`, `app.file_share`, `app.work` |
 | `app.signals` | 3 | `app.dream`, `app.memory`, `app.realtime` |
 | `bridge.nextcloud` | 3 | `app.messenger`, `app.signals`, `bridge.file_locator` |
 | `bridge.one_bot` | 3 | `app.conversation`, `app.messenger`, `app.signals` |
 | `bridge.openai` | 3 | `app.image`, `app.llm`, `app.voice` |
 | `bridge.openrouter` | 3 | `app.image`, `app.llm`, `app.multimedia` |
 | `bridge.whatsapp` | 3 | `app.connection`, `app.messenger`, `app.services` |
-| `app.browser` | 2 | `app.connection`, `app.file_share` |
 | `app.console` | 2 | `app.connection`, `app.llm` |
 | `app.dataset` | 2 | `app.document`, `app.share` |
 | `bridge.elevenlabs` | 2 | `app.llm`, `app.multimedia` |
@@ -1269,7 +1270,7 @@ tests remain authoritative for behavior.
 | `app.services` | 23 | `app.agent`, `app.calendar`, `app.chat`, `app.connection`, `app.contact`, `app.conversation`, `app.document`, `app.file_share`, `app.goal`, `app.image`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.multimedia`, `app.plugin`, `app.process`, `app.project`, `app.skill`, `app.work`, `bridge.claude_agent`, `bridge.mail`, `bridge.whatsapp` |
 | `app.signals` | 22 | `app.agent`, `app.calendar`, `app.chat`, `app.code`, `app.conversation`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `app.voice`, `app.work`, `bridge.mail`, `bridge.nextcloud`, `bridge.one_bot` |
 | `app.messenger` | 20 | `app.chat`, `app.connection`, `app.conversation`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.process`, `app.services`, `app.topic`, `app.voice`, `app.work`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.one_bot`, `bridge.telegram`, `bridge.whatsapp` |
-| `app.work` | 19 | `app.calendar`, `app.chat`, `app.contact`, `app.conversation`, `app.file_share`, `app.goal`, `app.harnesses`, `app.image`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `app.skill`, `app.topic`, `bridge.mail` |
+| `app.work` | 20 | `app.browser`, `app.calendar`, `app.chat`, `app.contact`, `app.conversation`, `app.file_share`, `app.goal`, `app.harnesses`, `app.image`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `app.skill`, `app.topic`, `bridge.mail` |
 | `app.connection` | 17 | `app.agent`, `app.browser`, `app.calendar`, `app.console`, `app.contact`, `app.document`, `app.file_share`, `app.lab`, `app.mcp`, `app.messenger`, `app.multimedia`, `app.services`, `app.skill`, `app.work`, `bridge.mail`, `bridge.telegram`, `bridge.whatsapp` |
 | `app.conversation` | 16 | `app.chat`, `app.code`, `app.contact`, `app.document`, `app.dream`, `app.file_share`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.process`, `app.services`, `app.topic`, `app.work`, `bridge.claude_agent`, `bridge.one_bot` |
 | `app.file_share` | 16 | `app.agent`, `app.browser`, `app.chat`, `app.connection`, `app.conversation`, `app.document`, `app.dream`, `app.image`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.project`, `app.services` |
@@ -1590,7 +1591,8 @@ No cyclic component detected.
 | POST | `/api/calendars/{id}/events/{event}/actions` | `app.calendar` | `event_commands::add_action` | `back/app/calendar/router.rs:73` |
 | PUT | `/api/calendars/{id}/events/{event}/actions/{action}` | `app.calendar` | `event_commands::update_action` | `back/app/calendar/router.rs:77` |
 | GET | `/api/chat/rooms/active-agents` | `app.chat` | `read` | `back/app/chat/active_agents.rs:15` |
-| POST | `/api/chat/rooms/{room_id}/activity/{round_id}/control` | `app.chat` | `control::apply` | `back/app/chat/activity_router.rs:27` |
+| POST | `/api/chat/rooms/{room_id}/activity/{round_id}/control` | `app.chat` | `control::apply` | `back/app/chat/activity_router.rs:30` |
+| GET | `/api/chat/rooms/{room_id}/activity/{round_id}/stream` | `app.chat` | `follow` | `back/app/chat/activity_router.rs:34` |
 | GET | `/api/chat/rooms/{room_id}/calls/status` | `app.chat` | `status` | `back/app/chat/calls.rs:114` |
 | GET | `/api/chat/rooms/{room_id}/calls/active` | `app.chat` | `active` | `back/app/chat/calls.rs:115` |
 | POST | `/api/chat/rooms/{room_id}/calls` | `app.chat` | `start` | `back/app/chat/calls.rs:116` |

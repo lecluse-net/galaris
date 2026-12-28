@@ -33,6 +33,8 @@ impl<'a> Journey<'a> {
                 get(client, &self.activity, denied).await.0,
                 StatusCode::FORBIDDEN
             );
+            let stream = format!("{}/{}/stream", self.activity, self.round);
+            assert_eq!(get(client, &stream, denied).await.0, StatusCode::FORBIDDEN);
         }
         let (status, large) = get(
             client,
@@ -86,6 +88,7 @@ impl<'a> Journey<'a> {
         .await
         .unwrap_or_else(|_| panic!("No partial text while the provider was open. Last status, sequence and text length {last:?}"));
         let current = &page["runtime"];
+        assert_eq!(current["streaming"], true);
         assert_eq!(current["kind"], "snapshot");
         assert_eq!(current["attempt"], 1);
         assert_eq!(current["result"]["prompt"], "");

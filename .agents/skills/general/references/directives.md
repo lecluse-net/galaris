@@ -234,6 +234,7 @@ et [les aperçus](../../../../front/browser-tests/attachment-previews.spec.mjs).
 | R130 | 28/12 | Active | Comme pour les appels audio, permettre à l’agent de démarrer et d’arrêter le partage par ses outils MCP, en complément du bouton manuel. Seul l’utilisateur rend cette possibilité disponible dans Desktop. Sans cette autorisation locale, l’agent ne peut pas lancer de partage. Cette action relève de l’agent du chat privé, indépendamment du modèle utilisé. |
 | R131 | 28/12 | Active | Rétablir l’[interruption par un message texte](../../../../_bmad-output/decisions/0029-unified-conversation-rounds.md) dans le Chat natif. L’utilisateur doit pouvoir préciser sa demande pendant la génération de la réponse sans devoir appuyer sur Pause ni recevoir un conflit HTTP 409 du seul fait de cette génération. |
 | R135 | 28/12 | Active | Dans le panneau des Works du Chat, conserver les Works en pause et en erreur de l’agent pour ses gestionnaires afin de retrouver les tâches interrompues. Garder les succès hors conversation exclus et préserver les droits sur les Works liés. |
+| R137 | 28/12 | Active | Rétablir l’affichage progressif des réponses pendant les rounds de conversation du Chat natif. Le texte arrivait en bloc à la fin du round, notamment avec les compétences partagées ou Projet actifs. |
 
 ## Interface
 

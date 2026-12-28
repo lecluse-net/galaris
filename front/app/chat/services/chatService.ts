@@ -7,7 +7,7 @@ import type { ChatParticipant, MessengerInteraction } from '../types'
 import type { McpTable } from '../mcpApps'
 import { isAxiosError } from 'axios'
 import type { CodeWorkspace } from '../code/types'
-import type { ComposerTextFormat, DeepEvent, DeepRoom } from '../types'
+import type { ComposerTextFormat, DeepEvent, DeepRoom, RealtimeRuntimeEvent } from '../types'
 import type { ChatEditorContext, ActiveCall, ChatCommandCatalog, ChatIdentityMapping, ChatInboxSummary, ChatViewerAgent, ConversationActivityPage, ConversationActivityDetail, ConversationDocumentDetail, ConversationDocumentList, ConversationDocumentReference, ConversationDocumentUpdate, ConversationProcessList, ConversationWorkTree, DictationResult, FrequentEmojiList, MessagePage, MessageResourcePreview, MessageSpeechStatus, MessageTopicChangeScope, MessageTopicUpdateResult, MessengerMessage, MessengerRoom, MessengerStatus, Page, PushConfiguration, PushSubscriptionPayload, PushSubscriptionRead, ReasoningEffort, RecipientCatalog, VoiceCallStatus, WebRtcIceCandidate } from '../types'
 
 const base = '/chat'
@@ -54,6 +54,28 @@ export function deepModeFromConflict(error: unknown): boolean | undefined {
   if (detail?.code === 'chat_mode_changed' && typeof detail.deep_enabled === 'boolean') return detail.deep_enabled
 }
 
+async function followLines<T>(url: string, params: Record<string, number | null>, signal: AbortSignal,
+  receive: (value: T) => void): Promise<void> {
+  const response = await api.get<ReadableStream<BufferSource>>(url, {
+    adapter: 'fetch', responseType: 'stream', params, headers: { Accept: 'application/x-ndjson' }, signal,
+  })
+  const reader = response.data.pipeThrough(new TextDecoderStream()).getReader()
+  let remaining = ''
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const lines = (remaining + value).split('\n')
+      remaining = lines.pop() ?? ''
+      for (const line of lines) if (line.trim()) receive(JSON.parse(line))
+    }
+    // Older servers return one JSON page without a terminating newline.
+    if (!signal.aborted && remaining.trim()) receive(JSON.parse(remaining))
+  } finally {
+    await reader.cancel()
+  }
+}
+
 export const chatService = {
   async deepRoom(roomId: string, signal: AbortSignal): Promise<DeepRoom> {
     return (await api.get<DeepRoom>(`${base}/rooms/${roomId}/deep`, { signal })).data
@@ -63,24 +85,11 @@ export const chatService = {
   },
   async followDeepEvents(roomId: string, submissionId: string, after: number, signal: AbortSignal,
     receive: (events: DeepEvent[]) => void): Promise<void> {
-    const response = await api.get<ReadableStream<BufferSource>>(`${base}/rooms/${roomId}/deep/${submissionId}/events`, {
-      adapter: 'fetch', responseType: 'stream', params: { after }, headers: { Accept: 'application/x-ndjson' }, signal,
-    })
-    const reader = response.data.pipeThrough(new TextDecoderStream()).getReader()
-    let remaining = ''
-    try {
-      while (!signal.aborted) {
-        const { done, value } = await reader.read()
-        if (done) break
-        const lines = (remaining + value).split('\n')
-        remaining = lines.pop() ?? ''
-        for (const line of lines) if (line.trim()) receive(JSON.parse(line))
-      }
-      // Older servers return one JSON page without a terminating newline.
-      if (!signal.aborted && remaining.trim()) receive(JSON.parse(remaining))
-    } finally {
-      await reader.cancel()
-    }
+    return followLines(`${base}/rooms/${roomId}/deep/${submissionId}/events`, { after }, signal, receive)
+  },
+  async followRound(roomId: string, roundId: string, agentId: number | null, signal: AbortSignal,
+    receive: (data: NonNullable<RealtimeRuntimeEvent['data']>) => void): Promise<void> {
+    return followLines(`${base}/rooms/${roomId}/activity/${roundId}/stream`, { agent_id: agentId }, signal, receive)
   },
   async stopDeep(roomId: string, submissionId: string): Promise<void> {
     await api.post(`${base}/rooms/${roomId}/deep/${submissionId}/stop`)

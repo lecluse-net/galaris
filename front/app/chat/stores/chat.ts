@@ -137,6 +137,27 @@ export function useChatState(objectUri: () => string | null = () => null) {
     }
   }
   let catchUpTimer: ReturnType<typeof setTimeout> | null = null
+  let following: { roundId: string; controller: AbortController } | undefined
+
+  function stopFollowing(): void {
+    following?.controller.abort()
+    following = undefined
+  }
+  function followRound(roomId: string, roundId: string): void {
+    if (!connected || following?.roundId === roundId) return
+    stopFollowing()
+    const controller = new AbortController()
+    following = { roundId, controller }
+    void service.followRound(roomId, roundId, viewerAgentId.value, controller.signal, data => {
+      if (!controller.signal.aborted && data.round_id === roundId && liveRound.value?.round_id === roundId) {
+        onRuntime({ data: { ...data, room_id: roomId } })
+      }
+    }).catch(() => {
+      // The next activity snapshot reconnects after a transport failure.
+    }).finally(() => {
+      if (following?.controller === controller) following = undefined
+    })
+  }
   const needsCatchUp = computed(() => {
     const roomId = selectedRoom.value?.id
     const round = liveRound.value
@@ -161,7 +182,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
       catch { /* A temporary HTTP failure keeps the same durable catch-up pending. */ }
       finally { scheduleCatchUp() }
   }
-  watch(needsCatchUp, needed => { if (needed) scheduleCatchUp(); else stopCatchUp() })
+  watch(needsCatchUp, needed => { if (needed) scheduleCatchUp(); else { stopCatchUp(); stopFollowing() } })
   onScopeDispose(disconnect)
 
   const enabled = computed(() => status.value?.enabled === true)
@@ -297,6 +318,12 @@ export function useChatState(objectUri: () => string | null = () => null) {
     if (result.runtime && runtimeRevisionAtRequest === runtimeEventRevision) {
       const update = applyConversationRuntimeEvent(liveRound.value, { ...result.runtime, room_id: roomId })
       if (update) liveRound.value = update.round
+      if (result.runtime.streaming && result.runtime.round_id && liveRound.value?.active
+        && liveRound.value.round_id === result.runtime.round_id) {
+        followRound(roomId, result.runtime.round_id)
+      } else {
+        stopFollowing()
+      }
     }
   }
 
@@ -478,6 +505,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
       return
     }
     if (!current()) return
+    stopFollowing()
     selectedRoomGeneration += 1
     if (subscribedRoom) websocket.leaveRoom(subscribedRoom)
     loadingRoomId.value = room.id
@@ -1014,6 +1042,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
     clearRuntimeProjection()
     readAcknowledgement = null
     stopCatchUp()
+    stopFollowing()
     signalRefresh = null
     stopAvatarRefresh?.()
     stopAvatarRefresh = undefined
@@ -1054,6 +1083,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
     pendingVoiceTranscriptions.value = []
   }
   function purge(): void {
+    stopFollowing()
     ++initialization
     roomsPending.value = false
     loading.value = false
@@ -1101,6 +1131,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
   async function setActivityPage(page: number, pageSize = activityPageSize.value): Promise<void> { activityPage.value = page; activityPageSize.value = pageSize; await refreshSelected() }
   async function setViewerAgent(agentId: number | null): Promise<void> {
     if (viewerAgentId.value === agentId) return
+    stopFollowing()
     selectedRoomGeneration += 1
     if (subscribedRoom) websocket.leaveRoom(subscribedRoom)
     subscribedRoom = null

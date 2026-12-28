@@ -23,6 +23,21 @@ test('one cumulative block covers only its own range of fragments', () => {
   assert.equal(applyConversationRuntimeEvent(next.round, event), null)
 })
 
+test('authorized draft snapshots advance and withdraw text before the public terminal event', () => {
+  const snapshot = content => ({
+    kind: 'snapshot', sequence: 1, streaming: true,
+    result: { ...emptyAIResult(), result: content, messages: content ? [{ type: 'text', content }] : [] },
+  })
+  let round = apply(null, snapshot('First'))
+  round = apply(round, snapshot('First and second'))
+  assert.equal(currentAIResponse(round.ai_result), 'First and second')
+  round = apply(round, snapshot(''))
+  assert.equal(currentAIResponse(round.ai_result), '')
+  round = apply(round, { kind: 'finished', sequence: 2, success: false })
+  assert.equal(round.active, false)
+  assert.strictEqual(apply(round, snapshot('Late')), round)
+})
+
 test('an authorization wait ends on resume without masking the next failure', () => {
   let round = apply(null, { kind: 'started', sequence: 0 })
   round = apply(round, { kind: 'finished', sequence: 1, success: false,

@@ -249,6 +249,13 @@
       },
       {
         "files": [
+          "back/app/browser/session.rs"
+        ],
+        "source": "app.browser",
+        "target": "app.work"
+      },
+      {
+        "files": [
           "back/app/browser/render.rs"
         ],
         "source": "app.browser",
@@ -7684,7 +7691,7 @@
           "bridge.openai"
         ]
       ],
-      "domain_edges": 463,
+      "domain_edges": 464,
       "fan_in": [
         {
           "count": 39,
@@ -7874,9 +7881,10 @@
           ]
         },
         {
-          "count": 19,
+          "count": 20,
           "module": "app.work",
           "modules": [
+            "app.browser",
             "app.calendar",
             "app.chat",
             "app.contact",
@@ -9155,6 +9163,15 @@
         },
         {
           "count": 3,
+          "module": "app.browser",
+          "modules": [
+            "app.connection",
+            "app.file_share",
+            "app.work"
+          ]
+        },
+        {
+          "count": 3,
           "module": "app.signals",
           "modules": [
             "app.dream",
@@ -9205,14 +9222,6 @@
             "app.connection",
             "app.messenger",
             "app.services"
-          ]
-        },
-        {
-          "count": 2,
-          "module": "app.browser",
-          "modules": [
-            "app.connection",
-            "app.file_share"
           ]
         },
         {
@@ -16113,8 +16122,16 @@
         "declared_path": "/api/chat/rooms/{room_id}/activity/{round_id}/control",
         "file": "back/app/chat/activity_router.rs",
         "handler": "control::apply",
-        "line": 27,
+        "line": 30,
         "method": "POST",
+        "module": "app.chat"
+      },
+      {
+        "declared_path": "/api/chat/rooms/{room_id}/activity/{round_id}/stream",
+        "file": "back/app/chat/activity_router.rs",
+        "handler": "follow",
+        "line": 34,
+        "method": "GET",
         "module": "app.chat"
       },
       {
@@ -23010,6 +23027,7 @@
           "front/app/chat/components/ChatNotificationBootstrap.vue",
           "front/app/chat/components/Composer.vue",
           "front/app/chat/components/EmbeddedConversationPanel.vue",
+          "front/app/chat/components/InteractionChoice.vue",
           "front/app/chat/components/MessageResourcePreviews.vue",
           "front/app/chat/components/MessageTimeline.vue",
           "front/app/chat/navigation.ts",

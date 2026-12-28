@@ -39,8 +39,7 @@ async function seedProgressiveChat(workDriver = 'internal', workTools = false, p
   const db = fixtureClient()
   await db.connect()
   try {
-    // Shared skills and project lists carry revocable context. Output stays private until
-    // authorization at completion. Use a plain text agent for live streaming.
+    // Keep a plain agent for journeys that exercise the public text journal.
     await db.query(`INSERT INTO agent_skills(agent_id,skill_id,active)
       SELECT $1,id,false FROM skills WHERE owner_agent_id IS NULL AND deleted_at IS NULL
       ON CONFLICT(agent_id,skill_id) DO UPDATE SET active=false`, [account.agent_id])
@@ -100,6 +99,8 @@ export async function chatRounds(room) {
 export const test = base.extend({
   progressiveChat: async ({}, use, testInfo) => {
     const { promise: released, resolve: release } = Promise.withResolvers()
+    const { promise: continued, resolve: continueReply } = Promise.withResolvers()
+    let withContext = false
     const { promise: workReleased, resolve: finishWork } = Promise.withResolvers()
     let receiptReady = false
     let failure
@@ -229,6 +230,10 @@ export const test = base.extend({
         const usage = { prompt_tokens: 11, completion_tokens: 5, total_tokens: 16 }
         const finish = (delta, reason = 'stop') => res.end(frame(delta) + frame({}, reason, usage) + 'data: [DONE]\n\n')
         const available = tools.map(item => item.function.name)
+        if (withContext) {
+          expect(available).toContain('skill_galaris_read_file')
+          expect(available).toContain('project_list')
+        }
         if (tool && calls === 1 && !available.includes(tool)) throw new Error('Missing tool ' + tool + ' in ' + available)
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'x-request-id': id })
         if (processSteps) {
@@ -308,9 +313,20 @@ export const test = base.extend({
             if (!result.created || !result.id) throw new Error('No Work was created')
             submittedWork = result.id
           }
+          if (tool === 'work_list') {
+            res.write(frame({ role: 'assistant', content: 'Réponse progressive terminée' }))
+            await continued
+            return finish({ content: '.' })
+          }
           return finish({ role: 'assistant', content: 'Réponse progressive terminée.' })
         }
         res.write(frame({ role: 'assistant', content: 'Réponse progressive' }))
+        if (withContext) {
+          await continued
+          res.write(frame({ content: ' terminée' }))
+          await released
+          return finish({ content: '.' })
+        }
         await released
         if (tool) {
           const args = tool === 'work_list' ? {} : {
@@ -334,6 +350,11 @@ export const test = base.extend({
     try {
       await use({
         seed: seedProgressiveChat,
+        seedWithContext() {
+          withContext = true
+          return seedAccount()
+        },
+        continueReply,
         async seedReview() {
           const account = await seedProgressiveChat()
           const db = fixtureClient()
@@ -426,6 +447,7 @@ export const test = base.extend({
         expect(calls, 'physical generation count').toBe(expectedCalls)
       }
     } finally {
+      continueReply()
       release()
       finishWork()
       const closed = once(server, 'close')
