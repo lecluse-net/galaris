@@ -1,6 +1,6 @@
 import { markRaw } from 'vue'
 import api, { sessionGeneration } from '@/core/api'
-import { privileges, usePrivilegeStore } from '@/core/authorize'
+import { orderedAuthorizationOptions, privileges, usePrivilegeStore } from '@/core/authorize'
 import type { AgentSelectionOption } from '@/app/agent'
 import { toolMessageKey } from '@/app/services/facade'
 import type { Composer } from 'vue-i18n'
@@ -173,7 +173,7 @@ export function createPermissionDashboard(t: Composer['t'], agents: AgentSelecti
           const control: PermissionControl = row.allowed === null ? {
             id: 'policy', label: t('permissions.decision'), value: 'pending',
             options: [{ value: 'pending', label: t('permissions.dashboard.states.pending'), disable: true },
-              ...(row.options ?? []).map(option => ({ value: option.id, label: option.label, disable: !row.can_answer || !canDecide() }))],
+              ...orderedAuthorizationOptions(row.options ?? []).map(option => ({ value: option.id, label: option.label, disable: !row.can_answer || !canDecide() }))],
             save: value => answerPermission(row.id, value),
           } : {
             id: 'policy', label: t('permissions.decision'), value: row.allowed ? 'enabled' : 'disabled',

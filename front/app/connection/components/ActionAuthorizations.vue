@@ -118,15 +118,16 @@ const decisionControl = computed<PermissionControl | null>(() => {
   const legacyChoice = row.status === 'denied' || allowed ? `${allowed ? 'allow' : 'deny'}${row.remembered ? '_always' : ''}` : null
   const value = (row.selected_option_id === undefined ? legacyChoice : row.selected_option_id) ?? row.status
   const choices = [
-    { value: 'allow', label: t('permissions.allowAction') }, { value: 'deny', label: t('permissions.denyAction') },
     { value: 'allow_always', label: t(row.source === 'runtime' ? 'permissions.allowRuntimeAction' : 'permissions.allowFunction') },
+    { value: 'allow', label: t('permissions.allowAction') },
+    { value: 'deny', label: t('permissions.denyAction') },
     { value: 'deny_always', label: t(row.source === 'runtime' ? 'permissions.denyRuntimeAction' : 'permissions.denyFunction') },
   ]
   const statusOption = { value: row.status, label: t(`permissions.actionStatus.${row.status}`), disable: true }
   return { id: 'decision', label: t('permissions.oneAction'), value,
     disabled: !row.can_answer || !canAnswer.value,
     options: row.status === 'pending'
-      ? [statusOption, ...(row.can_remember ? choices : choices.slice(0, 2))]
+      ? [statusOption, ...choices.filter(option => row.can_remember || !option.value.endsWith('_always'))]
       : [choices.find(option => option.value === value) ?? statusOption],
     save: async next => {
       if (next !== value && row.can_answer && canAnswer.value && ['allow', 'deny', 'allow_always', 'deny_always'].includes(next)) {

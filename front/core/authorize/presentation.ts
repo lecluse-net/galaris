@@ -1,5 +1,13 @@
 import { i18n } from '@/core/i18n'
 
+const authorizationOrder = ['allow_always', 'allow', 'deny', 'deny_always']
+
+/** Keep the original options and ids intact, including on requests already in progress. */
+export function orderedAuthorizationOptions<T extends { id: string }>(options: T[]): T[] {
+  if (!options.every(option => authorizationOrder.includes(option.id))) return options
+  return [...options].sort((a, b) => authorizationOrder.indexOf(a.id) - authorizationOrder.indexOf(b.id))
+}
+
 export interface AuthorizeLabel {
   code: string
   display_name?: string | null

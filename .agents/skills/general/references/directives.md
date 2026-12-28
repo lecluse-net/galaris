@@ -251,3 +251,4 @@ et [la palette Solaire](../../../../docs/fr/dev/palette-solaire.md).
 | R117 | 13/11 | Active | Placer la recherche textuelle de liste au-dessus des éléments pour préserver la disposition de l’élément sélectionné. |
 | R118 | 19/11 | Active | Dans les cartes mentales, conserver l’épaisseur des bordures entre les états normal et sélectionné. |
 | R119 | 10/09 | Active | Utiliser le gris neutre `gray` de la palette Solaire. |
+| R133 | 28/12 | Active | Dans le Chat et dans Permissions, présenter les choix d’autorisation dans l’ordre « Toujours autoriser », « Autoriser », « Interdire », « Toujours interdire » pour regrouper les accords et les refus, avec les choix permanents aux extrémités. |

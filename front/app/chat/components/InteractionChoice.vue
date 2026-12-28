@@ -39,6 +39,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { orderedAuthorizationOptions } from '@/core/authorize'
 import { ApprovalProcessDiagram, RichText } from '@/core/util'
 import { chatService } from '../services/chatService'
 import type { MessengerInteraction } from '../types'
@@ -69,9 +70,11 @@ watch(deadline, (at, _, cleanup) => {
 const status = computed(() => expired.value ? 'EXPIRED' : choice.value.status)
 const visibleOptions = computed(() => {
   const current = choice.value
-  return current.is_authorization && current.selected_option_id && (status.value === 'PROCESSING' || status.value === 'RESOLVED')
-    ? current.options.filter(option => option.id === current.selected_option_id)
-    : current.options
+  if (!current.is_authorization) return current.options
+  if (current.selected_option_id && (status.value === 'PROCESSING' || status.value === 'RESOLVED')) {
+    return current.options.filter(option => option.id === current.selected_option_id)
+  }
+  return orderedAuthorizationOptions(current.options)
 })
 const canAnswer = computed(() => !props.readonly && props.interaction.can_answer && choice.value.can_answer && status.value === 'PENDING')
 let generation = 0
