@@ -569,6 +569,37 @@ test('conversation activity bursts retain new messages without concurrent histor
   expect(roomLists).toBe(0)
 })
 
+for (const supervised of [true, false]) {
+  test(`Chat shows the recorded failure without model steps (supervision ${supervised})`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: supervised ? 1280 : 390, height: 900 })
+    const reply = { id: 'notice', external_id: 'notice', room_id: 'room-a',
+      text: 'Unable to reply.', files: [], sender: null, direction: 'outbound',
+      created_at: '2026-09-01T12:00:02Z', is_mine: false, status: 'sent' }
+    const activity = { id: 'failed-round', status: 'ERROR_RESOLVED', attempt: 2,
+      response_message_id: reply.id, message_ids: ['message-room-a', reply.id],
+      tools_used: [], execution_time: 2, cost: 0, created_at: '2026-09-01T12:00:00Z' }
+    const failure = 'The model provider rejected the request. (HTTP 400)'
+    if (supervised) {
+      await jsonRoute(page, '**/api/conversations/rounds/failed-round', {
+        ...activity, last_error: failure, execution_result: { ...activity, messages: [],
+          result: '', success: false, prompt: '', system_prompt: '', metadata: { error: 'private' } },
+      })
+    } else {
+      await jsonRoute(page, '**/api/chat/rooms/room-a/activity/failed-round', {
+        ...activity, result: '', success: false, interactions: [{ kind: 'error', content: failure }],
+      })
+    }
+    await conversation(page, supervised ? ['CHAT_SEND', 'CONVERSATION_ACCESS'] : ['CHAT_SEND'],
+      null, route => route.fulfill({ json: { items: [activity], total: 1 } }), { reply })
+    await page.locator('.trace-summary').press('Enter')
+    const detail = page.locator('.trace-detail')
+    await expect(detail.getByRole('alert')).toHaveText(failure)
+    await expect(detail.locator('.timeline-item--pending')).toHaveCount(0)
+    await expect(detail).not.toContainText('private')
+    await page.screenshot({ path: testInfo.outputPath('chat-failure.png') })
+  })
+}
+
 for (const width of [390, 1280]) {
   test(`Chat tool receipts remain visible in the header and the steps after delivery and reopening (${width})`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })

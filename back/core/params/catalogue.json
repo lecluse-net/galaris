@@ -1040,8 +1040,20 @@
     }
   },
   {
+    "name": "MESSENGER_SESSION_MAX_CHARS_PER_MESSAGE",
+    "default": "8000",
+    "privileges": [
+      "MEMORY_CONFIG_ACCESS",
+      "MEMORY_CONFIG_EDIT"
+    ],
+    "runtime": {
+      "kind": "integer",
+      "ge": 1
+    }
+  },
+  {
     "name": "MESSENGER_SESSION_MAX_MESSAGES",
-    "default": "40",
+    "default": "24",
     "privileges": [
       "MEMORY_CONFIG_ACCESS",
       "MEMORY_CONFIG_EDIT"

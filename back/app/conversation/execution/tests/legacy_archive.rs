@@ -463,3 +463,75 @@ async fn answer(
         .collect();
     ([("content-type", "text/event-stream")], body)
 }
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_deep_history_counts_messages_and_freezes_the_window() {
+    use crate::app::conversation::deep_text_admission::{self as deep, canonical_history};
+
+    let pool = test_pool().await;
+    let room = Room::create(&pool, "http://127.0.0.1:1/v1").await;
+    let key = Encryption::from_master_key(Some("synthetic history master passphrase"), false).unwrap();
+    let driver = DeepDriver::ClaudeEmbedded;
+    let (claim, input) = room.deep(&pool, driver).await;
+    let session = claim.session_id;
+    finish_python_turn(&pool, &room, &claim, input, &key).await;
+    for index in 1..=12 {
+        let (claim, input) = room.deep_in_session(&pool, driver, session).await;
+        finish_python_turn(&pool, &room, &claim, input, &key).await;
+        sqlx::query("UPDATE messenger_messages SET text=$2 WHERE id=$1")
+            .bind(input)
+            .bind(format!("@deep Question {index}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let (active, current) = room.deep_in_session(&pool, driver, session).await;
+    let scope = canonical_history::Scope {
+        room: room.id,
+        agent: room.agent_id,
+        requester: room.requester,
+        archive: None,
+        successor: session,
+        input: current,
+        workspace: None,
+    };
+    let mut db = pool.begin().await.unwrap();
+    let initial = deep::pair_limit(&mut db).await.unwrap();
+    sqlx::query("UPDATE deep_sessions SET target=$2 WHERE id=$1")
+        .bind(session)
+        .bind(deep::native_target(room.agent_id, driver.code()))
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE deep_submissions SET inference_admission=inference_admission || $2 WHERE id=$1")
+        .bind(active.submission_id)
+        .bind(json!({"history_pairs":initial}))
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    let capture = crate::app::conversation::execution::claude_history::prepare(&mut db, &active, &key)
+        .await.unwrap().unwrap();
+    assert!(capture.previous.is_none());
+    let first = canonical_history::snapshot(&mut db, &scope, Some(initial), None).await.unwrap();
+    assert_eq!(first.messages.len(), 24);
+    assert_eq!(first.messages[0].content, "Question 1");
+    assert_eq!(first.messages[22].content, "Question 12");
+    assert_eq!(first.messages[23].content, OLD_REPLY);
+    for (count, pairs) in [(5, 2), (1, 0), (26, 13)] {
+        sqlx::query("UPDATE params SET value=$1 WHERE name='MESSENGER_SESSION_MAX_MESSAGES'")
+            .bind(count.to_string())
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        let limit = deep::pair_limit(&mut db).await.unwrap();
+        assert_eq!(limit, pairs);
+        let plain = deep::history(&mut db, room.id, session, false, Some(limit)).await.unwrap();
+        let fresh = canonical_history::snapshot(&mut db, &scope, Some(limit), None).await.unwrap();
+        assert_eq!(plain.len(), pairs as usize * 2);
+        assert_eq!(fresh.messages.len(), plain.len());
+        let replay = canonical_history::snapshot(&mut db, &scope, Some(initial), Some(&first.digest)).await.unwrap();
+        assert_eq!(replay.digest, first.digest);
+    }
+    db.rollback().await.unwrap();
+}

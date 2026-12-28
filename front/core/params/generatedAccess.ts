@@ -316,6 +316,10 @@ export const parameterAccess: Record<string, readonly string[]> = {
     "MEMORY_CONFIG_ACCESS",
     "MEMORY_CONFIG_EDIT"
   ],
+  "MESSENGER_SESSION_MAX_CHARS_PER_MESSAGE": [
+    "MEMORY_CONFIG_ACCESS",
+    "MEMORY_CONFIG_EDIT"
+  ],
   "MESSENGER_SESSION_MAX_MESSAGES": [
     "MEMORY_CONFIG_ACCESS",
     "MEMORY_CONFIG_EDIT"

@@ -97,6 +97,8 @@ for (const [section, name, label, initial, saved, rejected, tab = 'internal', sc
   ['work_items', 'WORK_PLAN_MAX_DEPTH', 'Maximum plan depth', '3', '4', '5'],
   ['memory', 'AGENDA_CONTEXT_DAYS', 'Agenda horizon (days)', '10', '14', '20'],
   ['memory', 'AGENDA_CONTEXT_MAX_EVENTS', 'Maximum events presented to agents', '10', '15', '25'],
+  ['memory', 'MESSENGER_SESSION_MAX_MESSAGES', 'Recent messages per session', '24', '36', '12'],
+  ['memory', 'MESSENGER_SESSION_MAX_CHARS_PER_MESSAGE', 'Characters per history message', '8000', '12000', '4000'],
   ['work_items', 'WORK_PLAN_MAX_LEAVES', 'Maximum leaves in one plan', '12', '30', '40'],
   ['work_items', 'WORK_AGENT_MAX_REQUESTS', 'Maximum model requests per execution', '120', '150', '200'],
   ['work_items', 'LLM_CALL_TIMEOUT_MINUTES', 'Maximum LLM call duration (minutes)', '30', '45', '60'],

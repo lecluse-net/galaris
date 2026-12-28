@@ -225,6 +225,8 @@ et [les aperçus](../../../../front/browser-tests/attachment-previews.spec.mjs).
 | R105 | 23/12 | Active | Utiliser le navigateur isolé pour produire une miniature fidèle des pages HTML, scripts compris. Respecter les restrictions de chargement en vigueur. |
 | R106 | 23/12 | Adaptée | Pour la présentation automatique des pièces HTML, distinguer contenu statique affichable et contenu scripté présenté en carte avec miniature. Préserver l’ouverture explicite dans le lecteur isolé et le contrat distinct des applications documentaires. |
 | R107 | 23/12 | Active | Traiter les références CDN redondantes des bibliothèques déjà fournies par Galaris dans le rendu interne. Préserver la source pour un usage externe sans imposer cette adaptation au modèle. |
+| R126 | 28/12 | Active | Rétablir la sélection des derniers messages éligibles du Chat natif après le dépassement de contexte provoqué par sa suppression le 27/12. Rendre les deux limites réglables dans Préférences → Mémoire, avec 24 messages et 8 000 caractères par message par défaut. Réutiliser exclusivement le réglage existant « Messages récents par session » (MESSENGER_SESSION_MAX_MESSAGES), sans doublon. Appliquer ce nombre partout où Galaris injecte un historique de conversation, y compris dans Deep en comptant deux messages par paire complète (24 messages pour 12 paires). Respecter les valeurs enregistrées et conserver le journal complet et le message courant. |
+| R128 | 28/12 | Active | Dans le Chat, expliquer les échecs du fournisseur dans le message et le détail du round, même sans étape de réflexion. Utiliser le statut HTTP et les codes connus disponibles, sans exposer de réponse brute ni déduire une cause précise du seul statut. |
 
 ## Interface
 

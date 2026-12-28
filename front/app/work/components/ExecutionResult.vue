@@ -112,6 +112,9 @@
                 <q-tab-panels v-model="activeTab" animated>
                     <!-- Trace Tab -->
                     <q-tab-panel name="trace">
+                        <div v-if="failureMessage" class="text-negative q-mb-sm text-body2" role="alert">
+                            {{ failureMessage }}
+                        </div>
                         <div v-if="displayedMessages.length" class="trace-timeline">
                             <div
                                 v-for="(step, index) in displayedMessages"
@@ -216,7 +219,7 @@
                                 </div>
                             </div>
                         </div>
-                        <div v-else class="trace-timeline">
+                        <div v-else-if="!failureMessage" class="trace-timeline">
                             <div class="timeline-item timeline-item--pending">
                                 <div class="timeline-connector">
                                     <div class="timeline-dot timeline-dot-pending"></div>
@@ -315,6 +318,7 @@ const props = withDefaults(defineProps<{
     executionResult: ExecutionResult | null
     /** Durable domain outcome, authoritative over failed intermediate LLM attempts. */
     executionSuccess?: boolean
+    failureMessage?: string
     workOutcome?: WorkOutcome
     /** Whether the work item is running; show this block immediately with live feedback. */
     running?: boolean

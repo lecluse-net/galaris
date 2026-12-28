@@ -141,8 +141,14 @@ pub(super) async fn prepare(
     claim: &DeepClaim,
     encryption: &Encryption,
 ) -> Result<Option<CaptureContext>, InferenceError> {
-    let (requester_id, target, history, redirected): (i32, serde_json::Value, Option<String>, bool) = sqlx::query_as(
-        "SELECT s.requester_user_id, s.target, s.native_history, d.redirects_submission_id IS NOT NULL
+    let (requester_id, target, history, journal_only): (i32, serde_json::Value, Option<String>, bool) = sqlx::query_as(
+        "SELECT s.requester_user_id, s.target, s.native_history,
+                d.redirects_submission_id IS NOT NULL OR
+                (d.inference_admission ? 'history_pairs' AND EXISTS (
+                    SELECT FROM public.deep_submissions prior
+                    WHERE prior.session_id = s.id AND prior.state = 'completed'
+                    OFFSET (d.inference_admission->>'history_pairs')::bigint
+                ))
          FROM public.deep_sessions s JOIN public.deep_submissions d ON d.session_id = s.id
          WHERE s.id = $1 AND d.id = $2 AND s.target#>'{metadata,rust_native_text}' = 'true'::jsonb",
     )
@@ -152,9 +158,10 @@ pub(super) async fn prepare(
     .await
     .map_err(|_| InferenceError::Storage)?
     .ok_or(InferenceError::Forbidden)?;
-    if canonical_history::source(&target, claim.agent_id)?.is_some() || redirected {
-        // The gateway admits the canonical transcript and the original redirect
-        // input independently. Reusing an opaque tape would bypass those checks.
+    if canonical_history::source(&target, claim.agent_id)?.is_some() || journal_only {
+        // A retained SDK session replaces the supplied history. Once the
+        // window slides, use the admitted journal without replaying or
+        // promoting a tape containing earlier turns.
         return Ok(Some(CaptureContext {
             previous: None,
             promotion: None,

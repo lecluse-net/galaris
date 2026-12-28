@@ -1219,6 +1219,7 @@
       },
       {
         "files": [
+          "back/app/conversation/deep_text_admission.rs",
           "back/app/conversation/execution.rs",
           "back/app/conversation/execution/external_text/binding.rs",
           "back/app/conversation/external_text_admission.rs",

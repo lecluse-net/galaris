@@ -823,6 +823,7 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
     #[derive(PartialEq)]
     enum Scenario {
         Failed,
+        ProviderRejected,
         Deadline,
         Expired,
         StorageFailure,
@@ -834,6 +835,7 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
     use Scenario::*;
     for scenario in [
         Failed,
+        ProviderRejected,
         Deadline,
         Expired,
         StorageFailure,
@@ -870,6 +872,10 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
         } else {
             InferenceError::Provider("Synthetic provider failure")
         });
+        if scenario == ProviderRejected {
+            failure.metadata.insert("provider_http_status".into(), json!(400));
+            failure.metadata.insert("provider_error_code".into(), json!("private diagnostic"));
+        }
         if matches!(scenario, PaidRetry(_)) {
             room.infer_with_cost(&pool, &store, first, &request, 0.02, false)
                 .await;
@@ -1051,7 +1057,17 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
             ).bind(round.round_id).fetch_one(&pool).await.unwrap());
             continue;
         }
-        assert_failure_notice(&pool, round.round_id, scenario == Deadline).await;
+        if scenario == ProviderRejected {
+            let replies: Vec<(String, String)> = sqlx::query_as(
+                "SELECT m.text,r.last_error FROM conversation_rounds r
+                 JOIN conversation_round_messages l ON l.round_id=r.id AND l.role='output'
+                 JOIN messenger_messages m ON m.id=l.message_id WHERE r.id=$1",
+            ).bind(round.round_id).fetch_all(&pool).await.unwrap();
+            let expected = "Le fournisseur du modèle a refusé la requête. Le motif précis n’est pas disponible. (HTTP 400)";
+            assert_eq!(replies, [(expected.to_owned(), expected.to_owned())]);
+        } else {
+            assert_failure_notice(&pool, round.round_id, scenario == Deadline).await;
+        }
         if late_success {
             let outcome: Value = sqlx::query_scalar(
                 "SELECT execution_result FROM public.conversation_rounds WHERE id=$1"

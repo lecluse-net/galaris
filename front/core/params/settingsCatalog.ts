@@ -168,6 +168,13 @@ export const memorySessionFields: SettingField[] = [
         max: 500,
     },
     {
+        name: 'MESSENGER_SESSION_MAX_CHARS_PER_MESSAGE',
+        labelKey: 'memorySettings.fields.sessionMessageChars',
+        descriptionKey: 'memorySettings.fields.sessionMessageCharsHint',
+        input: 'integer',
+        min: 1,
+    },
+    {
         name: 'MESSENGER_SESSION_MAX_CHARS',
         labelKey: 'memorySettings.fields.sessionChars',
         descriptionKey: 'memorySettings.fields.sessionCharsHint',

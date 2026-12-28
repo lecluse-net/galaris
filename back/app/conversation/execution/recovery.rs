@@ -218,6 +218,7 @@ async fn decide_retry(
         agent_id,
         authority.requester_user_id,
         false,
+        None,
     )
     .await?;
     sqlx::query(
@@ -259,6 +260,7 @@ pub(super) async fn failure_notice(
     agent_id: i32,
     requester: Option<i32>,
     timed_out: bool,
+    provider_notice: Option<&str>,
 ) -> Result<Option<Uuid>, InferenceError> {
     let Some(user) = requester else { return Ok(None) };
     let anchor = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>, String)>(
@@ -295,7 +297,7 @@ pub(super) async fn failure_notice(
         _ => "An error prevented me from replying. Please try again.",
     };
     match super::publish_round_reply(
-        transaction, round_id, agent_id, room_id, anchor_id, contact_id, text,
+        transaction, round_id, agent_id, room_id, anchor_id, contact_id, provider_notice.unwrap_or(text),
     )
     .await
     {

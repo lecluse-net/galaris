@@ -44,6 +44,7 @@ struct Trace {
     #[sqlx(flatten)]
     round: Round,
     execution_result: Option<Value>,
+    language: String,
     last_error: Option<String>,
 }
 
@@ -54,7 +55,7 @@ pub(super) async fn detail(
 ) -> Result<Option<Detail>, sqlx::Error> {
     let Some(trace) = sqlx::query_as::<_, Trace>(&format!(
         "SELECT {ROUND_COLUMNS},false AS can_stop,false AS can_pause,false AS can_resume,
-                r.execution_result,r.last_error
+                r.execution_result,r.language,r.last_error
          FROM public.conversation_rounds r CROSS JOIN (SELECT $3::text AS pattern) redaction
          WHERE r.room_id=$1 AND r.id=$2"
     ))
@@ -115,10 +116,13 @@ pub(super) async fn detail(
         answer.sequence = interactions.len();
         interactions.push(answer);
     }
-    let error = execution["metadata"]["error"]
+    let provider_error = trace.last_error.as_deref()
+        .filter(|_| execution["metadata"]["error_code"] == "provider")
+        .map(|stored| super::super::execution::round_error(&trace.language, &execution, stored));
+    let error = provider_error.as_deref().or_else(|| execution["metadata"]["error"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty()))
         .or(trace.last_error.as_deref())
         .filter(|s| !s.is_empty());
     if let Some(error) = error {

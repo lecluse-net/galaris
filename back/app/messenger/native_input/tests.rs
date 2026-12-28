@@ -71,6 +71,68 @@ pub(crate) async fn fixture(db: &mut Tx<'_>) -> Result<Target, Box<dyn std::erro
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_chat_history_limits_only_the_model_context()
+-> Result<(), Box<dyn std::error::Error>> {
+    let settings = Settings::from_env()?;
+    assert_eq!(settings.app_env, "test");
+    assert_eq!(settings.database.name, "rust_test");
+    let pool = crate::core::database::pool(&settings.database);
+    let mut db = pool.begin().await?;
+    let target = fixture(&mut db).await?;
+    let long = "界".repeat(8_001);
+    let mut ids = Vec::new();
+    for index in 0..26 {
+        let label = format!("Message {index}");
+        let input = TextInput {
+            client_id: Uuid::new_v4(),
+            text: if index == 24 { &long } else { &label },
+            format: None,
+            expected_deep: None,
+            reply: None,
+            language: "en",
+            resource_uris: &[],
+            displayed_repository: None,
+            project_task_id: None,
+            context_hash: None,
+            context_service: None,
+        };
+        ids.push(insert(&mut db, &target, &input, None).await?.unwrap());
+    }
+    let context = history(&mut db, &target, ids[25]).await?;
+    assert_eq!(context.len(), 24);
+    for (index, message) in context[..23].iter().enumerate() {
+        assert_eq!(message.content, format!("Message {}", index + 1));
+    }
+    assert_eq!(context[23].content, "界".repeat(8_000));
+    for (messages, chars) in [(2, 3), (25, 8_001)] {
+        for (name, value) in [
+            ("MESSENGER_SESSION_MAX_MESSAGES", messages),
+            ("MESSENGER_SESSION_MAX_CHARS_PER_MESSAGE", chars),
+        ] {
+            sqlx::query("UPDATE public.params SET value=$2 WHERE name=$1")
+                .bind(name)
+                .bind(value.to_string())
+                .execute(&mut *db)
+                .await?;
+        }
+        let updated = history(&mut db, &target, ids[25]).await?;
+        assert_eq!(updated.len(), messages);
+        assert_eq!(updated.last().unwrap().content, "界".repeat(chars));
+    }
+    let stored: Vec<String> = sqlx::query_scalar(
+        "SELECT text FROM public.messenger_messages WHERE id=ANY($1) ORDER BY journal_position",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *db)
+    .await?;
+    assert_eq!(stored.len(), 26);
+    assert_eq!(stored[24], long);
+    db.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_chat_room_creation_shares_current_identities_with_membership_readers()
 -> Result<(), Box<dyn std::error::Error>> {
     let settings = Settings::from_env()?;

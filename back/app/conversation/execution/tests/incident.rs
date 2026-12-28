@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn historical_provider_notice_uses_only_the_recorded_status_and_known_code() {
+    let mut result = json!({"metadata":{"error_code":"provider","provider_http_status":400,
+        "provider_error_code":"context_length_exceeded","error":"private content"}});
+    for language in ["fr", "en", "zh"] {
+        let notice = round_error(language, &result, CANNOT_COMPLETE);
+        assert!(notice.contains("HTTP 400") && notice.contains("context_length_exceeded"));
+        assert!(!notice.contains("private"));
+    }
+    result["metadata"]["error_code"] = json!("deadline");
+    assert_eq!(round_error("fr", &result, CANNOT_COMPLETE), CANNOT_COMPLETE);
+}
+
+#[test]
 fn deep_failure_only_projects_known_diagnostics() {
     for (metadata, expected) in [
         (json!({"error_code":"deadline","provider_http_status":502}), "timeout"),

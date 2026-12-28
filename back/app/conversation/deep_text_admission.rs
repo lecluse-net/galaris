@@ -308,7 +308,8 @@ pub(crate) async fn admit_for_requester_role(
     }
     let session = open_session(db, target, driver, &model, encryption, checkout.as_ref()).await?;
     let session_id = session.id;
-    let (history, canonical_digest) = freeze_history(db, target, &session, message_id).await?;
+    let limit = pair_limit(db).await?;
+    let (history, canonical_digest) = freeze_history(db, target, &session, message_id, limit).await?;
     let (request_limit, tool_limit) =
         embedded_limit::limits(db, image_uri.is_none() && checkout.is_none()).await?;
     if driver != DeepDriver::ClaudeEmbedded {
@@ -327,7 +328,7 @@ pub(crate) async fn admit_for_requester_role(
     };
     let mut admission = json!({"model_id": claim.model_id, "model_code": claim.model_code,
         "reasoning_effort": claim.reasoning_effort, "request_limit": request_limit,
-        "claim": claim.lease_token});
+        "claim": claim.lease_token, "history_pairs": limit});
     if let Some(binding) = &checkout {
         admission[deep_checkout::FIELD] = json!(binding);
     }
@@ -852,11 +853,17 @@ fn legacy_embedded_target(saved: &Value, native: &Value) -> bool {
             .is_some_and(Vec::is_empty)
 }
 
+pub(super) async fn pair_limit(db: &mut Tx<'_>) -> Result<i64, sqlx::Error> {
+    let limits = crate::app::messenger::native_input::history_limits(db).await?;
+    Ok(limits.messages / 2)
+}
+
 pub(super) async fn history(
     db: &mut Tx<'_>,
     room_id: Uuid,
     session_id: Uuid,
     legacy: bool,
+    pairs_limit: Option<i64>,
 ) -> Result<Vec<PromptMessage>, sqlx::Error> {
     let pairs = sqlx::query_as::<_, (String, Option<String>, bool)>(
         "SELECT input.text, reply.text, d.redirects_submission_id IS NOT NULL
@@ -872,13 +879,10 @@ pub(super) async fn history(
               AND reply.status IN ('accepted','sent') AND reply.deleted_at IS NULL
          WHERE d.session_id = $1 AND d.state = 'completed'
          ORDER BY coalesce(reply.journal_position, input.journal_position) DESC
+         LIMIT $3
          FOR SHARE OF d, input",
-    ).bind(session_id).bind(room_id).fetch_all(&mut **db).await?;
-    // Only reconstitute a short v1 prompt when checking a legacy receipt.
-    let mut pairs = pairs;
-    if legacy {
-        pairs.truncate(50);
-    }
+    ).bind(session_id).bind(room_id).bind(if legacy { Some(50) } else { pairs_limit })
+     .fetch_all(&mut **db).await?;
     let mut history = Vec::with_capacity(pairs.len().saturating_mul(2));
     for (input, reply, redirected) in pairs.into_iter().rev() {
         let input = if legacy {
@@ -915,9 +919,11 @@ async fn freeze_history(
     target: &Target,
     session: &SessionContext,
     message_id: Uuid,
+    limit: i64,
 ) -> Result<(Vec<PromptMessage>, Option<String>), TextRejection> {
     let History::Canonical { archive, workspace } = session.history else {
-        return Ok((history(db, target.room_id, session.id, false).await?, None));
+        let messages = history(db, target.room_id, session.id, false, Some(limit)).await?;
+        return Ok((messages, None));
     };
     let history = canonical_history::snapshot(
         db,
@@ -930,6 +936,7 @@ async fn freeze_history(
             input: message_id,
             workspace,
         },
+        Some(limit),
         None,
     )
     .await

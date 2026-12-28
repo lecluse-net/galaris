@@ -186,6 +186,11 @@ async fn detail(
         .await?
         .ok_or_else(|| missing(headers))?;
     super::execution::projection::hydrate(&mut tx, id, &mut body["execution_result"]).await?;
+    if let Some(error) = body["last_error"].as_str() {
+        body["last_error"] = Value::String(super::execution::round_error(
+            body["language"].as_str().unwrap_or_default(), &body["execution_result"], error,
+        ));
+    }
     super::activity::receipts::attach(&mut tx, id, &mut body["execution_result"]).await?;
     let calls = crate::app::llm::store::conversation_calls(&mut tx, id, agent).await?;
     let (timing, startup) = work::round_timings(&mut tx, id, agent, &calls).await?;

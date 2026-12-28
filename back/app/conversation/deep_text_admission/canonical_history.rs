@@ -131,6 +131,7 @@ pub(super) async fn source_target(
 pub(in crate::app::conversation) async fn snapshot(
     db: &mut Tx<'_>,
     scope: &Scope,
+    limit: Option<i64>,
     previous: Option<&str>,
 ) -> Result<Snapshot, InferenceError> {
     if let Some(archive) = scope.archive {
@@ -191,7 +192,7 @@ pub(in crate::app::conversation) async fn snapshot(
          WHERE r.id = $1 AND r.deleted_at IS NULL AND r.kind = 'direct' AND r.conversation_type = 'text'
            AND s.id IN ($4, $5)
          ORDER BY CASE WHEN $4::uuid IS NULL THEN reply.journal_position ELSE input.journal_position END DESC
-         FOR SHARE OF d, input, reply, human, agent, human_member, agent_member",
+         LIMIT $8 FOR SHARE OF d, input, reply, human, agent, human_member, agent_member",
     )
     .bind(scope.room)
     .bind(scope.agent)
@@ -200,13 +201,12 @@ pub(in crate::app::conversation) async fn snapshot(
     .bind(scope.successor)
     .bind(scope.input)
     .bind(scope.workspace)
+    .bind(limit)
     .fetch_all(&mut **db)
     .await
     .map_err(|_| InferenceError::Storage)?;
     pairs.reverse();
-    // The full journal is authoritative for new admissions. A v1 proof
-    // must still reconstruct exactly its previously admitted prompt.
-    let mut legacy = previous.map(|_| {
+    let mut legacy = previous.filter(|_| limit.is_none()).map(|_| {
         pairs
             .iter()
             .rev()

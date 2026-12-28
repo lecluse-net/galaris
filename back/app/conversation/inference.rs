@@ -661,6 +661,7 @@ async fn check_deep(
                     input: active.message_id,
                     workspace: active.checkout.as_ref().map(|binding| binding.workspace),
                 },
+                active.admission.get("history_pairs").and_then(Value::as_i64),
                 proof.as_str(),
             )
             .await?;
@@ -827,6 +828,11 @@ pub(super) fn matches_binding(
     }
     admission.remove("tool_call_limit");
     admission.remove("tool_calls_used");
+    if admission.remove("history_pairs").is_some_and(|count| {
+        lease_token.is_none() || count.as_i64().is_none_or(|value| value < 0)
+    }) {
+        return false;
+    }
     // An ordinary Chat attempt may carry one sealed human decision. Its
     // identity, session, scope and message are verified by Messenger at use.
     if admission.remove("native_choice").is_some_and(|proof| {

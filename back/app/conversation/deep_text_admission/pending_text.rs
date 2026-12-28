@@ -444,7 +444,8 @@ async fn launch_head(
     if session.id != room.session_id {
         return Err(TextRejection::Unsupported);
     }
-    let (history, digest) = freeze_history(db, &target, &session, head.message_id).await?;
+    let limit = super::pair_limit(db).await?;
+    let (history, digest) = freeze_history(db, &target, &session, head.message_id, limit).await?;
     pending.request.history = history;
     let mut redirect_proof = None;
     if let Some(source) = pending.redirect {
@@ -478,7 +479,7 @@ async fn launch_head(
     };
     let mut admission = json!({
         "model_id":claim.model_id, "model_code":claim.model_code, "reasoning_effort":claim.reasoning_effort,
-        "request_limit":pending.request_limit, "claim":claim.lease_token,
+        "request_limit":pending.request_limit, "claim":claim.lease_token, "history_pairs":limit,
     });
     if let Some(binding) = &pending.checkout {
         admission[deep_checkout::FIELD] = json!(binding);

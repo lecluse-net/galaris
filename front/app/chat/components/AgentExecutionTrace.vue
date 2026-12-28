@@ -20,6 +20,7 @@
           <div v-if="loadError" class="trace-error">{{ loadError }}</div>
           <ExecutionResultComponent
             :execution-result="displayedExecutionResult"
+            :failure-message="failureMessage"
             :running="Boolean(liveRound?.active)"
             :suspended="waitingForAuthorization"
             :llm-calls="canReadCalls ? llmCalls : undefined"
@@ -101,7 +102,7 @@ const expanded = ref(false)
 const loading = ref(false)
 const loadError = ref('')
 const roundDetail = ref<ConversationRoundDetail | null>(null)
-const publicResult = ref<ExecutionResult | null>(null)
+const publicResult = ref<(ExecutionResult & { failureMessage?: string }) | null>(null)
 const bufferedExecutionResult = ref<{ roundId: string; result: ExecutionResult } | null>(null)
 const llmCalls = ref<Awaited<ReturnType<typeof conversationService.llmCalls>>>([])
 const llmCallsLoading = ref(false)
@@ -136,6 +137,9 @@ const hasError = computed(() => !waitingForAuthorization.value && !['PAUSED', 'C
   || props.activity && ['FAILED', 'ERROR_RESOLVED', 'CANCELLED'].includes(props.activity.status),
 ))
 const summaryIcon = computed(() => props.activity?.status === 'PAUSED' ? 'pause' : props.activity?.status === 'CANCELLED' ? 'stop' : waitingForAuthorization.value ? 'hourglass_top' : rewriting.value ? 'autorenew' : hasError.value ? 'error' : props.liveRound?.active ? 'psychology' : 'settings_suggest')
+const failureMessage = computed(() => hasError.value && !loading.value
+  ? roundDetail.value?.last_error || publicResult.value?.failureMessage || undefined
+  : undefined)
 const summaryLabel = computed(() => {
   if (props.activity?.control_action === 'pause') return t('chat.responseControl.pausing')
   if (props.activity?.control_action === 'stop') return t('chat.responseControl.stopping')
@@ -238,7 +242,8 @@ async function readTrace(room: string, id: string) {
     }
   }
   const activity = await chatService.activityDetail(room, id, props.viewerAgentId)
-  const messages = activity.interactions.map((step): AIMessage => {
+  const failureMessage = activity.interactions.find(step => step.kind === 'error')?.content
+  const messages = activity.interactions.filter(step => step.kind !== 'error').map((step): AIMessage => {
     const tool = step.kind === 'tool_call' || step.kind === 'thinking'
     return {
       type: tool ? 'tool' : 'text',
@@ -255,7 +260,7 @@ async function readTrace(room: string, id: string) {
     tools_used: activity.tools_used, result: activity.result, success: activity.success,
     execution_time: activity.execution_time, cost: activity.cost,
   }
-  return { round: null, result }
+  return { round: null, result: { ...result, failureMessage } }
 }
 
 async function loadDetail(): Promise<void> {

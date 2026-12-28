@@ -49,6 +49,16 @@ pub(super) const LEASE_SECONDS: i32 = 45;
 const MAX_ROUND_FAILURES: i64 = 2;
 const CANNOT_COMPLETE: &str = "The native conversation inference did not complete.";
 
+pub(super) fn round_error(language: &str, result: &Value, stored: &str) -> String {
+    if stored == CANNOT_COMPLETE && result["metadata"]["error_code"] == "provider"
+        && let Some(metadata) = result["metadata"].as_object()
+        && let Some(message) = incident::provider_notice(language, metadata)
+    {
+        return message;
+    }
+    stored.to_owned()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum OriginClaim {
@@ -1229,6 +1239,9 @@ async fn project_round(
             ).bind(round.round_id).fetch_one(&mut **transaction)
              .await.map_err(|_| InferenceError::Storage)?;
             let exhausted = failed + 1 >= MAX_ROUND_FAILURES;
+            let provider_notice = result.metadata.get("error_code")
+                .filter(|code| *code == "provider")
+                .and_then(|_| incident::provider_notice(&active.language, &result.metadata));
             let notice = if exhausted {
                 recovery::failure_notice(
                     transaction,
@@ -1236,6 +1249,7 @@ async fn project_round(
                     round.agent_id,
                     authority.requester_user_id,
                     result.metadata.get("error_code").is_some_and(|code| code == "deadline"),
+                    provider_notice.as_deref(),
                 )
                 .await?
             } else {
@@ -1256,7 +1270,7 @@ async fn project_round(
                     (true, None) => "SKIPPED",
                 },
                 &execution,
-                Some(CANNOT_COMPLETE),
+                Some(provider_notice.as_deref().unwrap_or(CANNOT_COMPLETE)),
                 exhausted,
             )
             .await?;

@@ -261,7 +261,8 @@ export default {
         automatic: 'Automatique — Dream détecte et applique',
       },
       fields: {
-        sessionMessages: 'Messages récents par session', sessionMessagesHint: 'Nombre maximal de messages canoniques conservés dans le contexte immédiat.',
+        sessionMessages: 'Messages récents par session', sessionMessagesHint: 'Nombre maximal de messages récents transmis au modèle. En mode Deep, 24 messages correspondent à 12 paires question-réponse complètes.',
+        sessionMessageChars: 'Caractères par message d’historique', sessionMessageCharsHint: 'Le Chat transmet au modèle le début de chaque ancien message. Le message en cours et les originaux restent intacts.',
         sessionChars: 'Caractères récents par session', sessionCharsHint: 'Budget cumulé appliqué après la limite de messages.',
         contextEnabled: 'Activer le rappel durable', contextEnabledHint: 'Prépare un brief mémoire borné avant chaque exécution agentique.',
         contextItems: 'Souvenirs maximaux dans le brief', contextItemsHint: 'Comprend les souvenirs cœur permanents et les résultats pertinents.',
@@ -734,7 +735,8 @@ export default {
         automatic: 'Automatic — Dream detects and applies',
       },
       fields: {
-        sessionMessages: 'Recent messages per session', sessionMessagesHint: 'Maximum number of canonical messages kept in immediate context.',
+        sessionMessages: 'Recent messages per session', sessionMessagesHint: 'Maximum number of recent messages sent to the model. In Deep mode, 24 messages allow 12 complete question and answer pairs.',
+        sessionMessageChars: 'Characters per history message', sessionMessageCharsHint: 'Chat sends the beginning of each previous message to the model. The current message and saved originals stay intact.',
         sessionChars: 'Recent characters per session', sessionCharsHint: 'Cumulative budget applied after the message limit.',
         contextEnabled: 'Enable durable recall', contextEnabledHint: 'Prepares a bounded memory brief before each agent execution.',
         contextItems: 'Maximum memories in the brief', contextItemsHint: 'Includes permanent core memories and relevant search results.',
@@ -1097,7 +1099,8 @@ export default {
       dreamExecution: { title: '记忆控制，梦境执行', description: 'Galaris 空闲时，梦境会运行手动和自动检测并执行自动操作。这些确定性操作不调用生成式 LLM，也不计入梦境指标。', openSettings: '配置梦境' },
       maintenanceModes: { off: '禁用', manual: '手动 — 梦境检测，由您决定', automatic: '自动 — 梦境检测并应用' },
       fields: {
-        sessionMessages: '每个会话的近期消息数', sessionMessagesHint: '即时上下文中保留的规范消息最大数量。', sessionChars: '每个会话的近期字符数', sessionCharsHint: '应用消息数量限制后的累计字符预算。',
+        sessionMessages: '每个会话的近期消息数', sessionMessagesHint: '发送给模型的近期消息数量上限。在 Deep 模式下，24 条消息对应 12 组完整问答。', sessionChars: '每个会话的近期字符数', sessionCharsHint: '应用消息数量限制后的累计字符预算。',
+        sessionMessageChars: '每条历史消息的字符数', sessionMessageCharsHint: '聊天会将每条历史消息的开头发送给模型。当前消息和保存的原文保持完整。',
         contextEnabled: '启用长期召回', contextEnabledHint: '每次智能体执行前准备有界的记忆简报。', contextItems: '简报中的最大记忆数', contextItemsHint: '包括永久核心记忆和相关搜索结果。',
         contextChars: '简报最大字符数', contextCharsHint: '严格限制注入驱动的记忆上下文。', recallCandidates: '每次搜索分析的候选数', recallCandidatesHint: '在保留最佳记忆前，对词法、向量和图谱候选池排序。',
         temporalHours: '时间预览（小时）', temporalHoursHint: '包括当前或此时间范围内匹配的记忆。零表示仅包括当前匹配。',

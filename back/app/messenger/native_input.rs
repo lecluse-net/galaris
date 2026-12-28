@@ -858,16 +858,39 @@ pub(crate) async fn lock_images(
     .await
 }
 
+pub(crate) struct HistoryLimits {
+    pub messages: i64,
+    chars: i32,
+}
+
+pub(crate) async fn history_limits(db: &mut Tx<'_>) -> Result<HistoryLimits, sqlx::Error> {
+    use crate::core::params;
+    const MESSAGES: &str = "MESSENGER_SESSION_MAX_MESSAGES";
+    const CHARS: &str = "MESSENGER_SESSION_MAX_CHARS_PER_MESSAGE";
+    let settings = params::stored_values_in(&mut **db, &[MESSAGES, CHARS]).await?;
+    let limit = |name: &str| {
+        params::normalized_runtime_value(name, settings.get(name).and_then(Option::as_deref))
+            .and_then(|value| value.parse::<i64>().ok())
+            .expect("integer history limit in parameter catalogue")
+    };
+    // PostgreSQL left() accepts int4, which already covers every stored text value.
+    Ok(HistoryLimits {
+        messages: limit(MESSAGES),
+        chars: i32::try_from(limit(CHARS)).unwrap_or(i32::MAX),
+    })
+}
+
 pub(crate) async fn history(
     db: &mut Tx<'_>,
     target: &Target,
     current: Uuid,
 ) -> Result<Vec<PromptMessage>, sqlx::Error> {
+    let limits = history_limits(db).await?;
     let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT m.direction, m.text || CASE
+        "SELECT m.direction, left(m.text || CASE
              WHEN m.direction='inbound' AND jsonb_typeof(m.metadata->'resource_uris')='array'
                THEN E'\\n\\n[Attached resources: ' || (m.metadata->'resource_uris')::text || ']'
-             ELSE '' END
+             ELSE '' END, $7)
          FROM public.messenger_messages m
          WHERE m.messenger_room_id = $1 AND m.connection_id = $2 AND m.service_id = $3
            AND m.platform = 'internal' AND m.deleted_at IS NULL AND m.id <> $6
@@ -876,9 +899,10 @@ pub(crate) async fn history(
            AND ((m.direction = 'inbound' AND m.status = 'admitted' AND m.sender_messenger_user_id = $4)
              OR (m.direction = 'outbound' AND m.status IN ('accepted','sent') AND m.sender_messenger_user_id = $5))
            AND NOT EXISTS (SELECT FROM public.deep_submissions d WHERE d.message_id = m.id AND d.state = 'toggle')
-         ORDER BY m.journal_position DESC FOR SHARE OF m",
+         ORDER BY m.journal_position DESC LIMIT $8 FOR SHARE OF m",
     ).bind(target.room_id).bind(target.connection_id).bind(target.service_id)
-     .bind(target.sender_id).bind(target.agent_identity).bind(current).fetch_all(&mut **db).await?;
+     .bind(target.sender_id).bind(target.agent_identity).bind(current)
+     .bind(limits.chars).bind(limits.messages).fetch_all(&mut **db).await?;
     Ok(rows
         .into_iter()
         .rev()
