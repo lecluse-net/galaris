@@ -430,23 +430,27 @@ pub(super) async fn reconcile(
                     .bind(id).bind(WORKER).execute(&mut *tx).await?;
                 tx.commit().await?;
             }
-            Err(
+            Err(error @ (
                 LaunchError::Unsupported
                 | LaunchError::Forbidden
                 | LaunchError::Inference(
                     InferenceError::Forbidden
                     | InferenceError::ModelNotFound
+                    | InferenceError::MissingModel(_)
                     | InferenceError::Unavailable(_)
                     | InferenceError::BudgetExhausted,
-                ),
-            ) => {
+                )
+            )) => {
+                let messages = error.missing_model().map(ModelSetting::messages)
+                    .unwrap_or(["Native Work retry could not acquire execution authority."; 3]);
                 let changed = sqlx::query("UPDATE public.work SET status='ERROR',lease_owner=NULL,next_attempt_at=NULL,
                     data=data-'native_retry',revision=revision+1,updated_at=clock_timestamp(),
-                    last_error='Native Work retry could not acquire execution authority.',
-                    feedback='Native Work retry could not acquire execution authority.'
+                    last_error=CASE data->>'language' WHEN 'fr' THEN $4 WHEN 'zh' THEN $5 ELSE $3 END,
+                    feedback=CASE data->>'language' WHEN 'fr' THEN $4 WHEN 'zh' THEN $5 ELSE $3 END
                     WHERE id=$1 AND lease_owner=$2 AND status='DISPATCH' AND lease_token IS NULL
                       AND NOT paused AND NOT cancel_requested AND deleted_at IS NULL AND data ? 'native_retry'")
-                    .bind(id).bind(WORKER).execute(&mut *tx).await?.rows_affected();
+                    .bind(id).bind(WORKER).bind(messages[0]).bind(messages[1]).bind(messages[2])
+                    .execute(&mut *tx).await?.rows_affected();
                 if changed == 1 {
                     super::delegation::close_failed_contribution(&mut tx, id).await?;
                     // A decision may already have been granted while the

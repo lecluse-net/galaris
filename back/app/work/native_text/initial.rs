@@ -2,7 +2,7 @@
 //! durable queue entry. The normal launch transaction still owns every lease,
 //! budget reservation, dispatch and inference identity.
 use super::{
-    Encryption, InferenceError, LaunchError, Tx, WORKER, authorize, json, launch_draft_in,
+    Encryption, InferenceError, LaunchError, ModelSetting, Tx, WORKER, authorize, json, launch_draft_in,
 };
 use sqlx::{Acquire, PgPool};
 use std::{sync::Arc, time::Duration};
@@ -12,8 +12,13 @@ use uuid::Uuid;
 pub(in crate::app::work) mod coexist;
 pub(super) use coexist::adopt;
 
-pub(super) const BLOCKED: &str =
+const BLOCKED: &str =
     "Automatic launch unavailable. Check permissions and configuration before resuming.";
+
+pub(super) fn blocked_messages() -> Vec<&'static str> {
+    [ModelSetting::Profile, ModelSetting::Standard, ModelSetting::High, ModelSetting::Low]
+        .into_iter().flat_map(ModelSetting::messages).chain([BLOCKED]).collect()
+}
 
 const ELIGIBLE: &str = "w.status='CREATE' AND w.attempt_count=0
     AND (w.lease_owner=$1 OR (w.lease_owner IS NULL AND w.revision=1
@@ -96,9 +101,10 @@ pub(in crate::app::work) async fn claim(
     encryption: Option<&Encryption>,
 ) -> Result<bool, LaunchError> {
     let mut tx = pool.begin().await?;
-    let Some((user, editor, mut ticket, unowned)) =
-        sqlx::query_as::<_, (i32, Option<i32>, serde_json::Value,bool)>(&format!(
-            "SELECT w.requester_user_id,w.updated_by,w.data->'native_initial',w.lease_owner IS NULL FROM public.work w
+    let Some((user, editor, mut ticket, unowned, language)) =
+        sqlx::query_as::<_, (i32, Option<i32>, serde_json::Value,bool, String)>(&format!(
+            "SELECT w.requester_user_id,w.updated_by,w.data->'native_initial',w.lease_owner IS NULL,
+                    coalesce(w.data->>'language','en') FROM public.work w
          WHERE {ELIGIBLE} AND w.id=$2 FOR NO KEY UPDATE OF w SKIP LOCKED"
         ))
         .bind(WORKER)
@@ -151,16 +157,17 @@ pub(in crate::app::work) async fn claim(
         Err(
             error @ (LaunchError::Storage(_) | LaunchError::Inference(InferenceError::Storage)),
         ) => Err(error),
-        Err(_) => {
+        Err(error) => {
             // Roll back any partial admission. Preserve the editable draft
             // and require an explicit human resume after a lasting refusal.
             reservation.rollback().await?;
+            let feedback = error.missing_model().map(|setting| setting.message(&language)).unwrap_or(BLOCKED);
             sqlx::query(
                 "UPDATE public.work SET paused=true,revision=revision+1,updated_at=clock_timestamp(),
                  feedback=coalesce(feedback,$2),
                  data=(data-'native_initial')||jsonb_build_object('pause_reasons',jsonb_build_array('user'))
                  WHERE id=$1"
-            ).bind(id).bind(BLOCKED).execute(&mut *tx).await?;
+            ).bind(id).bind(feedback).execute(&mut *tx).await?;
             crate::core::websocket::notify(&mut tx, "task.update", None, json!({"id":id})).await?;
             tx.commit().await?;
             Ok(false)

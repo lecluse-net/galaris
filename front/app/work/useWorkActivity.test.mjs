@@ -40,7 +40,9 @@ function setup(getActivity, getCalls = async () => []) {
       onConnect: callback => on('connect', callback), offConnect: callback => events.get('connect')?.delete(callback),
     } },
     '@/app/llm': { llmCallService, callExecutionResult },
-    './services/workService': loadTypescript(new URL('./services/workService.ts', import.meta.url), transport),
+    './services/workService': loadTypescript(new URL('./services/workService.ts', import.meta.url), {
+      ...transport, '@/core/i18n': { i18n: {} },
+    }),
     './aiResult': aiResult, './activity': activity,
   }, {
     document: visibility, setTimeout: callback => { timers.set(++timerId, callback); return timerId },

@@ -542,6 +542,23 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     assert_eq!(stopped_full["id"], json!(stopped));
     assert_eq!(stopped_full["outcome"], "ERROR");
 
+    sqlx::query("UPDATE public.llm_profiles SET text_standard_llm_id=NULL WHERE id=$1")
+        .bind(profile).execute(&pool).await.unwrap();
+    let missing = response(
+        client.post(&run_url).bearer_auth(&owner_token).header("Accept-Language", "fr-FR"),
+        StatusCode::CONFLICT,
+    ).await;
+    assert_eq!(missing["code"], "work_model_unconfigured");
+    let detail = missing["detail"].as_str().unwrap();
+    assert!(detail.contains("Texte standard") && detail.contains("Modèles utilisés"));
+    assert!(!native_text::initial::claim(&pool, work, Some(&encryption)).await.unwrap());
+    let held: (bool, String, i32) = sqlx::query_as(
+        "SELECT paused,feedback,attempt_count FROM public.work WHERE id=$1"
+    ).bind(work).fetch_one(&pool).await.unwrap();
+    assert_eq!(held, (true, detail.to_owned(), 0));
+    sqlx::query("UPDATE public.llm_profiles SET text_standard_llm_id=$2 WHERE id=$1")
+        .bind(profile).bind(llm).execute(&pool).await.unwrap();
+
     let first = client
         .post(&run_url)
         .bearer_auth(&owner_token)

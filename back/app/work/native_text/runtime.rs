@@ -962,9 +962,9 @@ async fn settle_dispatch(
         match catalog::dispatch_targets(tx, work.agent_id).await {
             Ok(current) if dispatch.targets.as_ref() == Some(&current) => {}
             Err(LaunchError::Storage(_)) => return Err(InferenceError::Storage),
-            _ => {
+            outcome => {
                 return deferred::deny(tx, work, dispatch_result.as_ref(), result,
-                    attempt_cost, total_cost).await;
+                    attempt_cost, total_cost, outcome.err().and_then(|error| error.missing_model())).await;
             }
         }
     }
@@ -1026,7 +1026,7 @@ async fn settle_dispatch(
             Err(LaunchError::Storage(_) | LaunchError::Inference(InferenceError::Storage)) => {
                 return Err(InferenceError::Storage);
             }
-            Err(_) => {
+            Err(error) => {
                 return deferred::deny(
                     tx,
                     work,
@@ -1034,6 +1034,7 @@ async fn settle_dispatch(
                     result,
                     attempt_cost,
                     total_cost,
+                    error.missing_model(),
                 )
                 .await;
             }
@@ -1061,7 +1062,10 @@ async fn settle_dispatch(
             Ok(()) => return Ok(()),
             Err(InferenceError::Storage) => return Err(InferenceError::Storage),
             Err(reason) => {
-                let message = reason.to_string();
+                let message = match reason {
+                    InferenceError::MissingModel(setting) => setting.message(language_code(dispatch.language)).to_owned(),
+                    _ => reason.to_string(),
+                };
                 projection["policy_notes"] = json!([message]);
                 error = Some(message);
             }

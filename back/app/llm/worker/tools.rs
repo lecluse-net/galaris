@@ -614,6 +614,9 @@ impl Turn {
             self.verify(tx, Some(key)).await?;
             let (call, binding) = batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             let id = match native::delegate(tx, &self.context, &binding, &call, key, store).await {
+                Err(InferenceError::MissingModel(setting)) => {
+                    return self.reject_local(tx, key, chain, call, binding, setting.message("en")).await;
+                }
                 Err(InferenceError::InvalidRequest(_)) if call.tool_name == "work_run"
                     && matches!(&self.context, Context::Work { claim, .. }
                         if claim.driver == work::inference::WorkDriver::ClaudeEmbedded) => {

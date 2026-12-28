@@ -12,7 +12,7 @@ use crate::{
             Effort, Language, Organization, Route, WorkConstraints, work_dispatch,
         },
         harness::{
-            contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
+            contracts::{InferenceError, InferenceRequest, ModelParameters, ModelSetting, Output},
             decision::DecisionQuestions,
         },
         llm::store::InferenceStore,
@@ -113,6 +113,15 @@ impl From<sqlx::Error> for LaunchError {
 impl From<InferenceError> for LaunchError {
     fn from(error: InferenceError) -> Self {
         Self::Inference(error)
+    }
+}
+
+impl LaunchError {
+    fn missing_model(&self) -> Option<ModelSetting> {
+        match self {
+            Self::Inference(InferenceError::MissingModel(setting)) => Some(*setting),
+            _ => None,
+        }
     }
 }
 
@@ -372,9 +381,9 @@ pub(super) async fn launch_draft_in(
         // The draft is locked and still unstarted. Clearing the hold and claiming
         // its first attempt are atomic, including when admission is refused.
         sqlx::query("UPDATE public.work SET paused=false,data=data-'pause_reasons',
-                         feedback=NULLIF(feedback,$2) WHERE id=$1")
+                         feedback=CASE WHEN feedback=ANY($2) THEN NULL ELSE feedback END WHERE id=$1")
             .bind(work_id)
-            .bind(initial::BLOCKED)
+            .bind(initial::blocked_messages())
             .execute(&mut **tx)
             .await?;
         data.as_object_mut()
@@ -663,6 +672,7 @@ async fn reserve_dispatch_in(
             clarification_questions: vec![],
         };
         let mut trace = deterministic_dispatch(&decision, start.executor_driver.code(), policy, &start.contact_infos);
+        tracing::warn!(profile = start.profile, "Neither Decision model nor Low text is set. Starting direct execution without a dispatcher model.");
         trace["decision"]["reasoning"] =
             json!("No dispatcher model is configured; using the simplest permitted choice.");
         trace["policy_notes"] = json!(["Dispatcher model not configured"]);

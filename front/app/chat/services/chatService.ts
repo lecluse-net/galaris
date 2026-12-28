@@ -1,4 +1,4 @@
-import { api, AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
+import { api, apiErrorDetail, AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
 import { createSessionReadCache, invalidateSessionReads, saveBlobAsResource } from '@/core/util/facade'
 import { agentDialogueService } from '@/app/agent/facade'
 import type { DocumentFocus } from '@/core/util'
@@ -52,6 +52,23 @@ export function deepModeFromConflict(error: unknown): boolean | undefined {
   if (!isAxiosError<{ detail?: { code?: string; deep_enabled?: boolean } }>(error) || error.response?.status !== 409) return
   const detail = error.response.data?.detail
   if (detail?.code === 'chat_mode_changed' && typeof detail.deep_enabled === 'boolean') return detail.deep_enabled
+}
+
+export function chatErrorDetail(error: unknown, t: (key: string) => string): string {
+  if (isAxiosError<{ code?: string }>(error) && error.response?.status === 409) {
+    switch (error.response.data?.code) {
+      case 'chat_low_model_unavailable': return t('chat.sendErrors.lowModel')
+      case 'chat_standard_model_unavailable': return t('chat.sendErrors.standardModel')
+      case 'chat_high_model_unavailable': return t('chat.sendErrors.highModel')
+      case 'chat_profile_unavailable': return t('chat.sendErrors.profile')
+      case 'chat_deep_model_unavailable': return t('chat.sendErrors.deep')
+      case 'chat_work_model_unavailable': return t('chat.sendErrors.work')
+      case 'chat_image_input_unavailable': return t('chat.sendErrors.image')
+      case 'chat_channel_disabled': return t('chat.sendErrors.channel')
+      case 'chat_attachment_storage_unavailable': return t('chat.sendErrors.storage')
+    }
+  }
+  return apiErrorDetail(error) ?? t('chat.error')
 }
 
 async function followLines<T>(url: string, params: Record<string, number | null>, signal: AbortSignal,

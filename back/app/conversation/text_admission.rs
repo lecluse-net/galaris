@@ -13,7 +13,7 @@ use super::{
     },
 };
 use crate::app::{
-    harness::contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
+    harness::contracts::{InferenceError, InferenceRequest, ModelParameters, ModelSetting, Output},
     llm::{embedded_limit, profile_selection, store::InferenceStore},
     messenger::native_input::{self, Anchor, Target},
 };
@@ -28,7 +28,7 @@ pub(crate) enum TextRejection {
     ModeChanged(bool),
     Unsupported,
     Busy,
-    ModelUnavailable,
+    ModelUnavailable(ModelIssue),
     Storage(sqlx::Error),
     Inference(InferenceError),
 }
@@ -192,10 +192,18 @@ pub(super) async fn deep_pending(db: &mut Tx<'_>, room_id: Uuid) -> Result<bool,
     .await
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(super) enum TextTier {
     Conversation,
     StandardExecution,
+}
+
+#[derive(Debug)]
+pub(crate) enum ModelIssue {
+    Setting(ModelSetting),
+    ImageInput,
+    Deep,
+    Work,
 }
 
 pub(super) async fn model_context(
@@ -221,11 +229,14 @@ pub(super) async fn model_context_for_room(
         Some(id) => Some(id),
         None => profile_selection::lock_current_profile_id(db).await?,
     }
-    .ok_or(TextRejection::ModelUnavailable)?;
+    .ok_or(TextRejection::ModelUnavailable(ModelIssue::Setting(ModelSetting::Profile)))?;
     let standard = matches!(tier, TextTier::StandardExecution);
     let mut model = profile_selection::lock_text_model(db, profile_id, standard)
         .await?
-        .ok_or(TextRejection::ModelUnavailable)?;
+        .ok_or_else(|| {
+            let setting = if standard { ModelSetting::Standard } else { ModelSetting::Low };
+            TextRejection::ModelUnavailable(ModelIssue::Setting(setting))
+        })?;
     model.reasoning_effort = model
         .reasoning_effort
         .and_then(|effort| normalized_effort(&effort).map(str::to_owned));
@@ -275,7 +286,7 @@ pub(crate) async fn can_embed_image(
         Some(id) => Some(id),
         None => profile_selection::lock_current_profile_id(db).await?,
     }
-    .ok_or(TextRejection::ModelUnavailable)?;
+    .ok_or(TextRejection::ModelUnavailable(ModelIssue::Setting(ModelSetting::Profile)))?;
     Ok(profile_selection::lock_text_model(db, id, deep)
         .await?
         .is_some_and(|model| model.input_image))
@@ -339,7 +350,7 @@ pub(crate) async fn admit(
         }
     };
     if turn.image_uri.is_some() && !plan.model.input_image {
-        return Err(TextRejection::ModelUnavailable);
+        return Err(TextRejection::ModelUnavailable(ModelIssue::ImageInput));
     }
     let round_id = Uuid::new_v4();
     let source_round = plan.paused.as_ref().map(|paused| paused.id);

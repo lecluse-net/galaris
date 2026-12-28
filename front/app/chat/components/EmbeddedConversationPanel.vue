@@ -67,11 +67,11 @@ import { useI18n } from 'vue-i18n'
 import { isAxiosError } from 'axios'
 import { useQuasar } from 'quasar'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
-import { apiErrorDetail, sessionGeneration } from '@/core/api'
+import { sessionGeneration } from '@/core/api'
 import { websocket } from '@/core/websocket'
 import { ListPagination, StatusBadge, type ConversationPanelProps } from '@/core/util'
 import { useChatState } from '../stores/chat'
-import { chatService } from '../services/chatService'
+import { chatErrorDetail, chatService } from '../services/chatService'
 import { useDeepConversation } from '../useDeepConversation'
 import ConversationMessages from './ConversationMessages.vue'
 import Composer from './Composer.vue'
@@ -111,7 +111,7 @@ function reportError(failure?: unknown, retry?: () => Promise<unknown>): void {
   if (disposed || !visible) return
   const generation = contextGeneration
   $q.notify({
-    type: 'negative', message: apiErrorDetail(failure) ?? t('chat.error'),
+    type: 'negative', message: chatErrorDetail(failure, t),
     actions: retry ? [{ label: t('common.retry'), handler: () => {
       if (!disposed && visible && generation === contextGeneration) void run(retry)
     } }] : [],

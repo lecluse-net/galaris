@@ -54,6 +54,17 @@ export default {
       },
     },
     chat: {
+      sendErrors: {
+        lowModel: 'Le profil de cet agent n’a aucun modèle utilisable pour « Texte low ». Dans Fournisseurs & modèles → Modèles utilisés, ouvrez ce profil et choisissez un modèle pour cet usage.',
+        standardModel: 'Cette demande nécessite un modèle « Texte standard ». Dans Fournisseurs & modèles → Modèles utilisés, choisissez un modèle pour cet usage dans le profil de l’agent.',
+        highModel: 'Cette demande nécessite un modèle « Texte high ». Dans Fournisseurs & modèles → Modèles utilisés, choisissez un modèle pour cet usage dans le profil de l’agent.',
+        profile: 'Aucun profil de modèles n’est actif pour cet agent. Sélectionnez un profil dans Fournisseurs & modèles → Modèles utilisés.',
+        deep: 'Deep ne peut pas utiliser le modèle « Texte standard » de cet agent. Vérifiez le modèle et la configuration du fournisseur.',
+        work: 'Cet agent ne peut pas démarrer le travail. Vérifiez les modèles d’exécution et de routage de son profil.',
+        image: 'Cette conversation ne peut pas traiter l’image. Choisissez un modèle qui accepte les images ou envoyez le message sans celle-ci.',
+        channel: 'Le Chat est désactivé pour cet agent. Vérifiez sa connexion Chat.',
+        storage: 'Le Chat ne peut pas accéder aux pièces jointes. Demandez à un administrateur de vérifier le stockage des fichiers.',
+      },
       documentPanel: { title: 'Conversation', hide: 'Masquer la conversation', choose: 'Ouvrir une conversation', empty: 'Aucune conversation trouvée.', more: 'Charger la suite', context: 'Le document ouvert accompagne votre prochain message. Ses droits restent indépendants.', start: 'Choisissez une conversation ou démarrez-en une avec un agent.' },
       home: {
         back: "Accueil des discussions",
@@ -517,6 +528,17 @@ export default {
       },
     },
     chat: {
+      sendErrors: {
+        lowModel: 'This agent has no usable Low text model for Chat. Open Providers & models → Models in use and choose a Low text model in the agent’s profile.',
+        standardModel: 'This request needs a Standard text model. Open Providers & models → Models in use and choose a Standard text model in the agent’s profile.',
+        highModel: 'This request needs a High text model. Open Providers & models → Models in use and choose a High text model in the agent’s profile.',
+        profile: 'This agent has no active model profile. Select one under Providers & models → Models in use.',
+        deep: 'Deep cannot use this agent’s Standard text model. Check the model and provider settings.',
+        work: 'This agent cannot start the work. Check the execution and dispatch models in its profile.',
+        image: 'This conversation cannot process the image. Choose a model that accepts images or send the message without it.',
+        channel: 'Chat is disabled for this agent. Check the agent’s Chat connection.',
+        storage: 'Chat cannot access attachments. Ask an administrator to check file storage.',
+      },
       documentPanel: { title: 'Conversation', hide: 'Hide conversation', choose: 'Open a conversation', empty: 'No conversations found.', more: 'Load more', context: 'The open document accompanies your next message. Its permissions remain independent.', start: 'Choose a conversation or start one with an agent.' },
       sources: {
         nextcloudTalk: "Nextcloud Talk",
@@ -970,6 +992,17 @@ export default {
       },
     },
     chat: {
+      sendErrors: {
+        lowModel: '此智能体的配置方案中没有可用于聊天的“低成本文本”模型。请前往“服务商与模型 → 使用的模型”，打开该配置方案并选择“低成本文本”模型。',
+        standardModel: '此请求需要“标准文本”模型。请前往“服务商与模型 → 使用的模型”，在此智能体的配置方案中选择“标准文本”模型。',
+        highModel: '此请求需要“高性能文本”模型。请前往“服务商与模型 → 使用的模型”，在此智能体的配置方案中选择“高性能文本”模型。',
+        profile: '此智能体没有可用的模型配置方案。请前往“服务商与模型 → 使用的模型”选择配置方案。',
+        deep: 'Deep 无法使用此智能体的“标准文本”模型。请检查模型和服务商设置。',
+        work: '此智能体无法启动工作。请检查其配置方案中的执行模型和调度模型。',
+        image: '当前对话无法处理此图片。请选择支持图片的模型，或移除图片后再发送。',
+        channel: '此智能体的聊天渠道已停用。请检查其聊天连接。',
+        storage: '聊天无法访问附件。请联系管理员检查文件存储。',
+      },
       documentPanel: { title: '对话', hide: '隐藏对话', choose: '打开对话', empty: '未找到对话。', more: '加载更多', context: '当前文档将随下一条消息提供。其权限保持独立。', start: '选择对话或与智能体开始新对话。' },
       sources: { nextcloudTalk: "Nextcloud Talk", telegram: "Telegram", matrix: "Matrix", oneBot: "OneBot", whatsApp: "WhatsApp", other: "外部" },
       responseControl: {

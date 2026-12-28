@@ -91,6 +91,7 @@ pub(crate) struct QueueKey {
 #[derive(Clone, Copy)]
 pub(crate) enum QueueFailure {
     SourceChanged,
+    MissingModel(&'static str),
     ModelUnavailable,
 }
 
@@ -98,6 +99,7 @@ impl QueueFailure {
     fn reason(self) -> &'static str {
         match self {
             Self::SourceChanged => "The accepted Chat Work source is no longer available.",
+            Self::MissingModel(message) => message,
             Self::ModelUnavailable => "The configured model for this Work is no longer available.",
         }
     }
@@ -565,6 +567,9 @@ pub(crate) async fn claim_queued_in(
                 | LaunchError::NotFound
                 | LaunchError::Conflict
                 | LaunchError::Inference(InferenceError::Forbidden) => QueueFailure::SourceChanged,
+                LaunchError::Inference(InferenceError::MissingModel(setting)) => {
+                    QueueFailure::MissingModel(setting.message(draft.language))
+                }
                 _ => QueueFailure::ModelUnavailable,
             };
             reject_queued_in(db, key, cause).await

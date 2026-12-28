@@ -54,7 +54,10 @@ async fn recover(
                     "StorageError"
                 }
                 TextRejection::Busy => "ConversationBusy",
-                TextRejection::ModelUnavailable => "ModelUnavailable",
+                TextRejection::ModelUnavailable(text_admission::ModelIssue::Setting(setting)) => {
+                    setting.message("en")
+                }
+                TextRejection::ModelUnavailable(_) => "ModelUnavailable",
                 TextRejection::ModeChanged(_) => "ModeChanged",
                 TextRejection::Inference(_) => "AdmissionDenied",
                 TextRejection::Unsupported => "UnsupportedAdmission",

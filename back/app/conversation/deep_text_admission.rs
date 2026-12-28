@@ -8,7 +8,7 @@ use super::{
     deep_checkout::{self, CheckoutBinding},
     execution,
     inference::{DeepClaim, DeepDriver},
-    text_admission::{self, Model, TextRejection, TextTier},
+    text_admission::{self, Model, ModelIssue, TextRejection, TextTier},
 };
 use crate::{
     app::{
@@ -151,7 +151,7 @@ pub(crate) async fn command_available(
     }
     match check_enable(db, target, language, encryption).await {
         Ok(()) => Ok(true),
-        Err(TextRejection::Unsupported | TextRejection::ModelUnavailable) => Ok(false),
+        Err(TextRejection::Unsupported | TextRejection::ModelUnavailable(_)) => Ok(false),
         Err(error) => Err(error),
     }
 }
@@ -391,7 +391,7 @@ async fn check_image(
     image: &ConversationImage,
 ) -> Result<(), TextRejection> {
     if driver != DeepDriver::ClaudeEmbedded || !input_image {
-        return Err(TextRejection::ModelUnavailable);
+        return Err(TextRejection::ModelUnavailable(ModelIssue::ImageInput));
     }
     let allowed = crate::core::storage::lock_image(db, image.binding.file_id).await?;
     allowed.then_some(()).ok_or(TextRejection::Unsupported)
@@ -477,9 +477,9 @@ async fn check_model(
     let selected = crate::app::llm::model_admission::work::load_embedded_model(db, model.id, requester)
         .await?
         .filter(|selected| selected.code == model.code)
-        .ok_or(TextRejection::ModelUnavailable)?;
+        .ok_or(TextRejection::ModelUnavailable(ModelIssue::Deep))?;
     // configured_driver has already required encryption for this driver.
-    selected.check_supported(true).map_err(|_| TextRejection::ModelUnavailable)?;
+    selected.check_supported(true).map_err(|_| TextRejection::ModelUnavailable(ModelIssue::Deep))?;
     Ok(())
 }
 

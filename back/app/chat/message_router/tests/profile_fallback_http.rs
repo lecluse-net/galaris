@@ -185,6 +185,26 @@ async fn postgres_chat_text_profile_fallback_preserves_live_rights_quota_and_att
         let body = json!({"client_message_id":Uuid::new_v4(),"text":"Synthetic profile selection", "expected_deep":false});
         let bearer = token(requester, &email, role, &auth_key);
         if scenario == Scenario::Eligible {
+            // Neither the standard tier nor a fallback profile fills an empty Chat tier.
+            sqlx::query("UPDATE llm_profiles p SET text_standard_llm_id=p.text_low_llm_id,
+                text_low_llm_id=NULL FROM agents a WHERE a.id=$1 AND a.profile_id=p.id")
+                .bind(agent).execute(&pool).await.unwrap();
+            assert_eq!(
+                send(client, &endpoint, Some(&stranger_token), &body).await.0,
+                StatusCode::FORBIDDEN
+            );
+            let (status, error) = send(client, &endpoint, Some(&bearer), &body).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(error["code"], "chat_low_model_unavailable", "{error}");
+            assert!(error["detail"].as_str().unwrap().contains("Low text"));
+            assert!(!sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM messenger_messages WHERE messenger_room_id=$1)
+                    OR EXISTS(SELECT FROM conversation_rounds WHERE room_id=$1)",
+            ).bind(room).fetch_one(&pool).await.unwrap());
+            assert!(models.is_empty());
+            sqlx::query("UPDATE llm_profiles p SET text_low_llm_id=p.text_standard_llm_id,
+                text_standard_llm_id=NULL FROM agents a WHERE a.id=$1 AND a.profile_id=p.id")
+                .bind(agent).execute(&pool).await.unwrap();
             // A conflicting link is never a historical unlinked Chat owner.
             sqlx::query("UPDATE messenger_users SET galaris_user_id=$2 WHERE id=$1")
                 .bind(sender).bind(stranger).execute(&pool).await.unwrap();

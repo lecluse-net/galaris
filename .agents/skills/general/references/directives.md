@@ -146,6 +146,7 @@ et [le cycle du Work](../../../../_bmad-output/decisions/0336-work-domain.md).
 | R127 | 28/12 | Active | Dans la [pile agentique](../../galaris-agent-execution/SKILL.md), avertir avant l’envoi si la taille estimée du prompt dépasse la fenêtre de contexte renseignée pour le modèle. Afficher l’estimation et la limite configurée en jetons pour faciliter le diagnostic d’une erreur de paramétrage. Si le maximum est absent ou non positif, ne rien supposer, même pour un modèle reconnu par le catalogue. L’estimation ne justifie ni blocage ni troncature. |
 | R132 | 28/12 | Adaptée | Corriger l’échec récurrent des [Work exécutés via Claude Agent et Fireworks](../../../../back/app/work/native_router/tests/claude.rs). Transmettre au fournisseur le choix d’appels d’outils séquentiels déjà fait par la passerelle. Préserver les résultats volumineux des outils dans leur intégralité, y compris après une pause, sans perdre la vérification des reçus. |
 | R134 | 28/12 | Active | Pendant une demande d’autorisation du navigateur, maintenir uniquement la session concernée tant que la demande et son propriétaire restent actifs. Revérifier la page avant l’action et conserver l’expiration normale hors attente. |
+| R139 | 28/12 | Active | Quand l’exécution agentique doit sélectionner un modèle non renseigné, signaler explicitement l’usage manquant et où le configurer. Un échec générique de lancement ou de commande masque la cause réelle. |
 
 ## Services
 
@@ -236,6 +237,7 @@ et [les aperçus](../../../../front/browser-tests/attachment-previews.spec.mjs).
 | R135 | 28/12 | Active | Dans le panneau des Works du Chat, conserver les Works en pause et en erreur de l’agent pour ses gestionnaires afin de retrouver les tâches interrompues. Garder les succès hors conversation exclus et préserver les droits sur les Works liés. |
 | R136 | 28/12 | Active | Rétablir le rappel et l’injection des souvenirs pour les rounds de conversation texte et audio, absents du Chat natif. Montrer les items transmis et les recherches explicites sur `memory://` dans le détail du round. Conserver les réglages et les droits en vigueur. Cette injection ne concerne pas les Works. |
 | R137 | 28/12 | Active | Rétablir l’affichage progressif des réponses pendant les rounds de conversation du Chat natif. Le texte arrivait en bloc à la fin du round, notamment avec les compétences partagées ou Projet actifs. |
+| R138 | 28/12 | Active | Quand le Chat refuse un envoi faute de modèle de conversation, expliquer dans la langue de l’interface quel usage du profil de l’agent est à configurer et où le trouver. Le diagnostic HTTP 409 générique ne permettait pas d’identifier le réglage manquant. |
 
 ## Interface
 

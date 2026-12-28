@@ -251,6 +251,7 @@ import {
   WorkActivitySummary,
   useWorkActivity,
   useWorkStore,
+  workModelError,
   type Work,
 } from '@/app/work'
 import { TopicBadge, useTopicRefs } from '@/app/topic'
@@ -475,7 +476,7 @@ async function startWork(work: Work, action: 'run' | 'retry'): Promise<void> {
     scheduleRefresh()
   } catch (caught) {
     $q.notify({
-      message: apiErrorDetail(caught) || t(`work.notify.${action}Error`),
+      message: workModelError(caught) || apiErrorDetail(caught) || t(`work.notify.${action}Error`),
       color: 'negative',
       icon: 'error',
       timeout: 5000,
@@ -529,7 +530,7 @@ async function resumeWork(work: Work): Promise<void> {
     scheduleRefresh()
   } catch (caught) {
     $q.notify({
-      message: apiErrorDetail(caught) || t('work.notify.resumeError'),
+      message: workModelError(caught) || apiErrorDetail(caught) || t('work.notify.resumeError'),
       color: 'negative',
       icon: 'error',
       timeout: 5000,

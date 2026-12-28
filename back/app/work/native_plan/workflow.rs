@@ -475,6 +475,7 @@ async fn reconcile_parked(
                 | LaunchError::Inference(
                     InferenceError::InvalidRequest(_)
                     | InferenceError::ModelNotFound
+                    | InferenceError::MissingModel(_)
                     | InferenceError::ConnectionDenied
                     | InferenceError::Unavailable(_),
                 ),

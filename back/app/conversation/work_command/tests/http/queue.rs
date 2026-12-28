@@ -568,13 +568,12 @@ async fn qualify_queue(pool: sqlx::PgPool) {
         delivered.iter().map(|row| row.id).collect::<Vec<_>>(),
         expected
     );
-    assert!(
-        delivered
-            .last()
-            .unwrap()
-            .text
-            .contains("could not start because no compatible model is available")
-    );
+    let failure = &delivered.last().unwrap().text;
+    assert!(failure.contains("could not start"));
+    assert!(failure.contains("Standard text") && failure.contains("Models in use"));
+    let feedback: String = sqlx::query_scalar("SELECT feedback FROM public.work WHERE id=$1")
+        .bind(missing.id).fetch_one(&pool).await.unwrap();
+    assert!(feedback.contains("Standard text"));
     assert_eq!(
         *provider.calls.lock().unwrap(),
         [

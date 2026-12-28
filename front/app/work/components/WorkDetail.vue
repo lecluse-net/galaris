@@ -125,6 +125,12 @@
         </q-card-section>
 
         <q-card-section>
+            <q-banner v-if="missingDispatcher || usedStandardModel" rounded role="alert" class="work-model-warning q-mb-md">
+                <template #avatar><q-icon name="warning_amber" /></template>
+                <div v-if="missingDispatcher">{{ t('work.detail.missingDispatcher') }}</div>
+                <div v-if="usedStandardModel">{{ t('work.detail.usedStandardModel') }}</div>
+                <div>{{ t('work.detail.checkModelProfile') }}</div>
+            </q-banner>
             <q-banner v-if="mailProfileRouting" rounded role="alert" class="work-mail-profile q-mb-md">
                 <template #avatar><q-icon name="warning_amber" /></template>
                 <div class="text-h6">{{ t(`work.detail.mailProfile.${mailProfileRouting}.title`) }}</div>
@@ -487,7 +493,7 @@ import { computed, ref, watch } from 'vue'
 import { useInterval, useQuasar } from 'quasar'
 import { isAxiosError } from 'axios'
 import type { AIResult, Work, WorkChildSummary, WorkContextCapsule, WorkContextKind, WorkFull } from '../types'
-import { workService } from '../services/workService'
+import { workModelError, workService } from '../services/workService'
 import {
   getWorkDisplayStatus,
   canRetryWork,
@@ -606,7 +612,7 @@ async function onRun() {
     } catch (err) {
         console.error('Failed to run work:', err)
         $q.notify({
-            message: t('work.notify.runError'),
+            message: workModelError(err) || t('work.notify.runError'),
             color: 'negative',
             icon: 'error',
             timeout: 5000,
@@ -666,7 +672,7 @@ async function onRetry() {
         })
     } catch (err) {
         $q.notify({
-            message: apiErrorDetail(err) || t('work.notify.retryError'),
+            message: workModelError(err) || apiErrorDetail(err) || t('work.notify.retryError'),
             color: 'negative',
             icon: 'error',
             timeout: 5000,
@@ -692,7 +698,7 @@ async function onResume() {
     } catch (err) {
         console.error('Failed to resume work:', err)
         $q.notify({
-            message: t('work.notify.resumeError'),
+            message: workModelError(err) || t('work.notify.resumeError'),
             color: 'negative',
             icon: 'error',
             timeout: 5000,
@@ -872,6 +878,8 @@ function onDelete() {
 const work = ref<WorkFull | null>(null)
 const { snapshots: activitySnapshots, unavailable: activityUnavailable, resultFor } = useWorkActivity(() => work.value ? [work.value] : [])
 const mailProfileRouting = computed(() => work.value ? activitySnapshots.value[work.value.id]?.mail_profile_routing : null)
+const missingDispatcher = computed(() => work.value?.dispatch_result?.policy_notes?.includes('Dispatcher model not configured'))
+const usedStandardModel = computed(() => work.value?.execution_result?.metadata?.model_fallback_used === true)
 const executionResultForDisplay = computed<AIResult | null>(() => work.value ? resultFor(work.value) : null)
 const working = computed(() => Boolean(work.value && shouldAnimateWorkStatus({ ...work.value,
     operationalState: activitySnapshots.value[work.value.id]?.operational.operational_state })))
@@ -1285,12 +1293,12 @@ function getHeaderBgClass(status?: string | null): string {
 </script>
 
 <style scoped>
-.work-mail-profile {
+.work-model-warning, .work-mail-profile {
     background: var(--solaire-orange-light);
     color: inherit;
 }
-.work-mail-profile :deep(.q-banner__avatar) { color: var(--solaire-orange-accent); }
-:global(.body--dark) .work-mail-profile { background: var(--solaire-orange-dark); }
+.work-model-warning :deep(.q-banner__avatar), .work-mail-profile :deep(.q-banner__avatar) { color: var(--solaire-orange-accent); }
+:global(.body--dark) .work-model-warning, :global(.body--dark) .work-mail-profile { background: var(--solaire-orange-dark); }
 
 .work-objective-blocker {
     white-space: pre-line;

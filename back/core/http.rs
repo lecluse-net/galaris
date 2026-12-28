@@ -72,6 +72,7 @@ pub struct AppState {
 pub struct ApiError {
     status: StatusCode,
     detail: ErrorDetail,
+    code: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -94,7 +95,13 @@ impl ApiError {
         Self {
             status,
             detail: ErrorDetail::Message(detail.into()),
+            code: None,
         }
+    }
+
+    pub(crate) fn with_code(mut self, code: &'static str) -> Self {
+        self.code = Some(code);
+        self
     }
 
     /// Opt in to the legacy field-validation envelope using only static metadata.
@@ -122,6 +129,7 @@ impl ApiError {
     fn validation(loc: Vec<&'static str>, kind: &'static str, msg: &'static str) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: None,
             detail: ErrorDetail::Validation([ValidationIssue { loc, msg, kind }]),
         }
     }
@@ -158,7 +166,11 @@ impl From<sqlx::Error> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let mut response = (self.status, Json(json!({"detail":self.detail}))).into_response();
+        let mut body = json!({"detail":self.detail});
+        if let Some(code) = self.code {
+            body["code"] = json!(code);
+        }
+        let mut response = (self.status, Json(body)).into_response();
         if self.status == StatusCode::UNAUTHORIZED {
             response.headers_mut().insert(
                 header::WWW_AUTHENTICATE,

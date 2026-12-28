@@ -7,7 +7,7 @@ export { default as WorkActivitySummary } from './components/WorkActivitySummary
 export { default as WorkStartupTimingPanel } from './components/WorkStartupTiming.vue'
 export type { WorkStartupTiming } from './activity'
 export { useWorkActivity } from './useWorkActivity'
-export { workService } from './services/workService'
+export { workService, workModelError } from './services/workService'
 export { useWorkStore } from './stores/workStore'
 export { workResourceUri } from './resourceUri'
 export {

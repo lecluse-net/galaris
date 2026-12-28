@@ -114,8 +114,11 @@ pub(super) async fn deny(
     result: &AIResult,
     attempt_cost: f64,
     total_cost: f64,
+    missing: Option<crate::app::harness::contracts::ModelSetting>,
 ) -> Result<(), InferenceError> {
-    let message = "The next Work phase can no longer be admitted.";
+    let language = dispatch.and_then(|d| d["decision"]["language"].as_str()).unwrap_or("en");
+    let message = missing.map(|setting| setting.message(language))
+        .unwrap_or("The next Work phase can no longer be admitted.");
     let mut failure = result.clone();
     failure.success = false;
     failure.result.clear();

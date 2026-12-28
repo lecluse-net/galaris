@@ -117,6 +117,9 @@ async fn context(
     .await
     .map_err(|error| match error {
         text_admission::TextRejection::Storage(_) => InferenceError::Storage,
+        text_admission::TextRejection::ModelUnavailable(text_admission::ModelIssue::Setting(setting)) => {
+            InferenceError::MissingModel(setting)
+        }
         _ => InferenceError::ModelNotFound,
     })
 }

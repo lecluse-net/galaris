@@ -73,16 +73,18 @@ pub(crate) async fn invoke_submission(
                 .map_err(|_| InferenceError::Storage)?;
             Ok(Outcome::Completed(value))
         }
-        Err(error @ (InferenceError::InvalidRequest(_) | InferenceError::ModelNotFound)) => {
+        Err(error @ (InferenceError::InvalidRequest(_) | InferenceError::ModelNotFound
+            | InferenceError::MissingModel(_))) => {
             transaction
                 .rollback()
                 .await
                 .map_err(|_| InferenceError::Storage)?;
             let reason = match error {
-                InferenceError::InvalidRequest(_) => INVALID_TOOL_ARGUMENTS,
-                _ => MODEL_UNAVAILABLE,
+                InferenceError::InvalidRequest(_) => INVALID_TOOL_ARGUMENTS.to_owned(),
+                InferenceError::MissingModel(_) => format!("Work was not created. {error}"),
+                _ => MODEL_UNAVAILABLE.to_owned(),
             };
-            Ok(Outcome::Rejected(Value::String(reason.into())))
+            Ok(Outcome::Rejected(Value::String(reason)))
         }
         Err(error) => Err(error),
     }

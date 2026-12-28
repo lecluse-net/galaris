@@ -113,6 +113,7 @@ pub(crate) async fn invoke(
                 | crate::app::work::LaunchError::Inference(InferenceError::Storage) => {
                     Err(InferenceError::Storage)
                 }
+                crate::app::work::LaunchError::Inference(error @ InferenceError::MissingModel(_)) => Err(error),
                 _ => Err(InferenceError::InvalidRequest(
                     "Peer Work unavailable or invalid objective",
                 )),

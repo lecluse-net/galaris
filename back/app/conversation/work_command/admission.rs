@@ -14,7 +14,7 @@ use crate::{
     app::{
         conversation::{
             inference::RoundClaim,
-            text_admission::{self, TextRejection, TextTier},
+            text_admission::{self, ModelIssue, TextRejection, TextTier},
         },
         dispatch::Effort,
         harness::{
@@ -55,6 +55,17 @@ pub(crate) async fn ready(
     }
 }
 
+fn model_rejection(error: LaunchError, other: TextRejection) -> TextRejection {
+    match error {
+        LaunchError::Storage(error) => TextRejection::Storage(error),
+        LaunchError::Inference(InferenceError::Storage) => storage(),
+        LaunchError::Inference(InferenceError::MissingModel(setting)) => {
+            TextRejection::ModelUnavailable(ModelIssue::Setting(setting))
+        }
+        _ => other,
+    }
+}
+
 /// Share the admitting room lock with Messenger and commit the source with its
 /// exact pending inference so a client replay cannot start another preparation.
 pub(crate) async fn admit(
@@ -81,15 +92,11 @@ pub(crate) async fn admit(
             encryption,
         )
         .await
-        .map_err(|error| match error {
-            LaunchError::Storage(error) => TextRejection::Storage(error),
-            LaunchError::Inference(InferenceError::Storage) => storage(),
-            _ => TextRejection::Unsupported,
-        })?;
-    } else if command.effort.is_none()
-        && !ready(db, target, encryption).await?
-    {
-        return Err(TextRejection::ModelUnavailable);
+        .map_err(|error| model_rejection(error, TextRejection::Unsupported))?;
+    } else if command.effort.is_none() {
+        validate_auto_models_in(db, target.agent_id, target.requester, encryption)
+            .await
+            .map_err(|error| model_rejection(error, TextRejection::ModelUnavailable(ModelIssue::Work)))?;
     }
     let (model, _) = text_admission::model_context(
         db,

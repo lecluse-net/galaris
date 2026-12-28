@@ -5942,6 +5942,7 @@
           "back/app/work/native_text/context.rs",
           "back/app/work/native_text/decision.rs",
           "back/app/work/native_text/external.rs",
+          "back/app/work/native_text/runtime/deferred.rs",
           "back/app/work/progress.rs",
           "back/app/work/project.rs",
           "back/app/work/scheduled_admission.rs"
@@ -24952,6 +24953,7 @@
       },
       {
         "files": [
+          "front/app/work/services/workService.ts",
           "front/app/work/services/workStatusService.ts"
         ],
         "source": "app/work",

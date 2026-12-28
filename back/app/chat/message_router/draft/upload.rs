@@ -32,7 +32,7 @@ fn disk_error(error: DiskError) -> Error {
     match error {
         DiskError::Database(error) => error.into(),
         DiskError::Io(error) if error.raw_os_error() == Some(libc::ENOSPC) => full(),
-        _ => Rejection::Unavailable.into(),
+        _ => Rejection::AttachmentStorageUnavailable.into(),
     }
 }
 
@@ -185,7 +185,7 @@ pub(super) async fn receive(
     headers: HeaderMap,
     mut input: Multipart,
 ) -> Result<Json<File>, Error> {
-    let root = configured_file_root().ok_or(Rejection::Unavailable)?;
+    let root = configured_file_root().ok_or(Rejection::AttachmentStorageUnavailable)?;
     let mut db = authorize_draft(&state, &actor, room, &headers).await?;
     let scope = Scope::for_actor(&actor, room);
     lock_draft(&mut db, scope).await?;
@@ -327,7 +327,7 @@ impl Incoming {
         // The serialized quota includes committed aliases. Direct files get
         // their aliases later in this transaction, so charge this batch here.
         lock_capacity(db).await?;
-        let root = configured_file_root().ok_or(Rejection::Unavailable)?;
+        let root = configured_file_root().ok_or(Rejection::AttachmentStorageUnavailable)?;
         let mut limits = capacity(db).await?;
         let disk = DiskIdentity::select(db, &root).await.map_err(disk_error)?;
         let mut batch = Vec::with_capacity(files.len());
@@ -375,7 +375,7 @@ impl Incoming {
             StagedFile::commit_uploads(db, uploads, disk_error).await
         })
         .await
-        .map_err(|_| Rejection::Unavailable)?
+        .map_err(|_| Rejection::AttachmentStorageUnavailable)?
         .map_err(Rejection::from)
     }
 }
@@ -400,7 +400,7 @@ pub(super) async fn direct(
 ) -> Result<Response, Error> {
     use serde_json::{Map, Value};
     let mut db = authorize_draft(&state, &actor, room, &headers).await?;
-    let root = configured_file_root().ok_or(Rejection::Unavailable)?;
+    let root = configured_file_root().ok_or(Rejection::AttachmentStorageUnavailable)?;
     let limits = capacity(&mut db).await?;
     let disk = DiskIdentity::select(&mut db, &root).await.map_err(disk_error)?;
     db.commit().await?;

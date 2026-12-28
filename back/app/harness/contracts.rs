@@ -289,12 +289,58 @@ pub(crate) trait InferenceDriver: Send + Sync {
     fn stream(&self, request: InferenceRequest) -> DriverStream;
 }
 
+/// A required profile setting, distinct from an inaccessible model or provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelSetting {
+    Profile,
+    Low,
+    Standard,
+    High,
+}
+
+impl ModelSetting {
+    pub(crate) fn messages(self) -> [&'static str; 3] {
+        match self {
+            Self::Profile => [
+                "This agent has no active model profile. Select one under Providers & models → Models in use.",
+                "Aucun profil de modèles n’est actif pour cet agent. Sélectionnez un profil dans Fournisseurs & modèles → Modèles utilisés.",
+                "此智能体没有可用的模型配置方案。请前往“服务商与模型 → 使用的模型”选择配置方案。",
+            ],
+            Self::Low => [
+                "This agent has no usable Low text model. In Providers & models → Models in use, select a Low text model in the agent’s profile.",
+                "Le profil de cet agent n’a aucun modèle utilisable pour « Texte low ». Dans Fournisseurs & modèles → Modèles utilisés, ouvrez ce profil et choisissez un modèle pour cet usage.",
+                "此智能体没有可用的“低成本文本”模型。请前往“服务商与模型 → 使用的模型”，在此智能体的配置方案中选择“低成本文本”模型。",
+            ],
+            Self::Standard => [
+                "This request needs a Standard text model. In Providers & models → Models in use, select a Standard text model in the agent’s profile.",
+                "Cette demande nécessite un modèle « Texte standard ». Dans Fournisseurs & modèles → Modèles utilisés, choisissez un modèle pour cet usage dans le profil de l’agent.",
+                "此请求需要“标准文本”模型。请前往“服务商与模型 → 使用的模型”，在此智能体的配置方案中选择“标准文本”模型。",
+            ],
+            Self::High => [
+                "This request needs a High text model. In Providers & models → Models in use, select a High text model in the agent’s profile.",
+                "Cette demande nécessite un modèle « Texte high ». Dans Fournisseurs & modèles → Modèles utilisés, choisissez un modèle pour cet usage dans le profil de l’agent.",
+                "此请求需要“高性能文本”模型。请前往“服务商与模型 → 使用的模型”，在此智能体的配置方案中选择“高性能文本”模型。",
+            ],
+        }
+    }
+
+    pub(crate) fn message(self, language: &str) -> &'static str {
+        let [en, fr, zh] = self.messages();
+        match language {
+            "fr" => fr,
+            "zh" => zh,
+            _ => en,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InferenceError {
     InvalidRequest(&'static str),
     Forbidden,
     ConnectionDenied,
     ModelNotFound,
+    MissingModel(ModelSetting),
     Unavailable(&'static str),
     Provider(&'static str),
     Protocol(&'static str),
@@ -320,6 +366,7 @@ impl fmt::Display for InferenceError {
                 "This inference cannot use the configured model connection."
             }
             Self::ModelNotFound => "The requested model was not found.",
+            Self::MissingModel(setting) => setting.message("en"),
             Self::Cancelled => "The inference was cancelled.",
             Self::Deadline => "The inference deadline expired.",
             Self::BudgetExhausted => "The available inference budget is exhausted.",
@@ -346,7 +393,7 @@ impl InferenceError {
         match self {
             Self::InvalidRequest(_) => "invalid_request",
             Self::Forbidden | Self::ConnectionDenied => "forbidden",
-            Self::ModelNotFound => "model_not_found",
+            Self::ModelNotFound | Self::MissingModel(_) => "model_not_found",
             Self::Unavailable(_) => "unavailable",
             Self::Provider(_) => "provider",
             Self::Protocol(_) => "protocol",

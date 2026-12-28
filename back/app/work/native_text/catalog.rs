@@ -12,7 +12,7 @@ use crate::{
             DispatchSelection, DriverPolicy, Effort, WorkConstraints, plan::PlanLimits,
             work_dispatch,
         },
-        harness::contracts::{InferenceError, Output},
+        harness::contracts::{InferenceError, ModelSetting, Output},
         harnesses::configuration::{self, ExecutionPolicy, ReadError},
         llm::{
             model_admission::decision::{
@@ -137,6 +137,9 @@ pub(in crate::app::work) async fn resolve_target(
     let profile = effective_profile_id(tx, agent.profile_id).await?;
     let model = load_model(tx, profile, requester, tier).await?;
     let protocol = model.check_supported(encryption.is_some())?;
+    if requested == Effort::High && !model.executor_high {
+        tracing::warn!(agent_id, profile, "No active High text model. Using the profile's Standard text model for execution.");
+    }
     // The provider determines the physical transport, never the Work harness.
     // Dispatch remains a structured inference. Existing turns keep their driver.
     let executor_driver = WorkDriver::ClaudeEmbedded;
@@ -326,7 +329,11 @@ async fn effective_profile_id(
             .await?
             .and_then(|value| value.trim().parse::<i32>().ok()),
     }
-    .ok_or(LaunchError::Inference(InferenceError::ModelNotFound))
+    .ok_or_else(|| {
+        let error = InferenceError::MissingModel(ModelSetting::Profile);
+        tracing::warn!(%error, "Cannot select the Work model profile");
+        LaunchError::Inference(error)
+    })
 }
 
 async fn load_model(
@@ -335,9 +342,24 @@ async fn load_model(
     requester: i32,
     tier: Tier,
 ) -> Result<Model, LaunchError> {
-    work::load_model(tx, profile, requester, tier.code())
-        .await?
-        .ok_or(LaunchError::Inference(InferenceError::ModelNotFound))
+    if let Some(model) = work::load_model(tx, profile, requester, tier.code()).await? {
+        return Ok(model);
+    }
+    // A configured but inaccessible provider must remain indistinguishable
+    // from an unavailable model. Only diagnose an unassigned slot.
+    let setting = match work::dispatch_targets(tx, profile).await? {
+        None => ModelSetting::Profile,
+        Some(targets) => match tier {
+            Tier::Standard if targets.standard.is_none() => ModelSetting::Standard,
+            Tier::Planner if targets.high.is_none() => ModelSetting::High,
+            Tier::ExecutorHigh if targets.high.is_none() && targets.standard.is_none() => ModelSetting::High,
+            Tier::Dispatch if targets.low.is_none() && targets.decision.is_none() => ModelSetting::Low,
+            _ => return Err(LaunchError::Inference(InferenceError::ModelNotFound)),
+        },
+    };
+    let error = InferenceError::MissingModel(setting);
+    tracing::warn!(profile, phase = tier.code(), %error, "Cannot select the required Work model");
+    Err(error.into())
 }
 
 pub(super) async fn load_policy(
@@ -541,11 +563,11 @@ mod tests {
         .await?;
         assert!(matches!(
             resolve_planner(&mut tx, agent, requester, None, None).await,
-            Err(LaunchError::Inference(InferenceError::ModelNotFound))
+            Err(LaunchError::Inference(InferenceError::MissingModel(ModelSetting::High)))
         ));
         assert!(matches!(
             resolve_synthesis(&mut tx, agent, requester, None, None).await,
-            Err(LaunchError::Inference(InferenceError::ModelNotFound))
+            Err(LaunchError::Inference(InferenceError::MissingModel(ModelSetting::High)))
         ));
         let fallback = resolve_execution(&mut tx, agent, requester, Effort::High, None, None)
             .await
@@ -553,6 +575,15 @@ mod tests {
         assert_eq!(fallback.model_id, standard);
         assert_eq!(fallback.executor_profile_effort, Effort::Standard);
         assert_eq!(fallback.reasoning_effort.as_deref(), Some("low"));
+
+        sqlx::query("UPDATE public.llm_profiles SET text_standard_llm_id=NULL WHERE id=$1")
+            .bind(assigned).execute(&mut *tx).await?;
+        assert!(matches!(
+            resolve(&mut tx, agent, requester, None, None).await,
+            Err(LaunchError::Inference(InferenceError::MissingModel(ModelSetting::Standard)))
+        ));
+        sqlx::query("UPDATE public.llm_profiles SET text_standard_llm_id=$2 WHERE id=$1")
+            .bind(assigned).bind(standard).execute(&mut *tx).await?;
 
         sqlx::query("UPDATE public.agents SET profile_id=NULL WHERE id=$1")
             .bind(agent)

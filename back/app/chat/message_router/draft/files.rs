@@ -67,12 +67,12 @@ async fn retire(
     let entries: Vec<_> = removed.into_iter()
         .map(|(file, key)| (file, alias(scope, key)))
         .collect();
-    let root = configured_file_root().ok_or(Rejection::Unavailable)?;
+    let root = configured_file_root().ok_or(Rejection::AttachmentStorageUnavailable)?;
     retire_aliases(db, &root, &entries, Some(scope.user))
         .await
         .map_err(|error| match error {
             PurgeError::InvalidReference => unavailable(),
-            _ => Rejection::Unavailable,
+            _ => Rejection::AttachmentStorageUnavailable,
         })
 }
 

@@ -281,7 +281,7 @@ import { ListPagination, documentNavigationKey, resolveWorkingDocument, useDocum
 import type { ChatParticipant, ConversationDocumentReference } from '../types'
 import { useChatInboxStore } from '../stores/inbox'
 import { sourceTranslationKey } from '../sourcePresentation'
-import { useChatStore } from '../stores/chat'; import { chatService as service } from '../services/chatService'; import type { ChatViewerAgent, MessageTopicChange, MessengerMessage, MessengerRoom, ReasoningEffort, RecipientCatalog } from '../types'
+import { useChatStore } from '../stores/chat'; import { chatErrorDetail, chatService as service } from '../services/chatService'; import type { ChatViewerAgent, MessageTopicChange, MessengerMessage, MessengerRoom, ReasoningEffort, RecipientCatalog } from '../types'
 
 const $q=useQuasar(); const {t,locale}=useI18n(); const route=useRoute(); const store=useChatStore(); const inboxStore=useChatInboxStore(); const privilegeStore=usePrivilegeStore(); const mobileView=ref<'conversation'|'details'>('details'); const createDialog=ref(false); const creatingRoom=ref(false); const preferencesDialog=ref(false); const savingRoomPreferences=ref(false); const archivingRoom=ref(false); const conversationsExpanded=ref(false); const workItemsExpanded=ref(false); const documentsExpanded=ref(false); const processesExpanded=ref(false); const recipients=ref<RecipientCatalog>({agents:[]}); const viewerAgents=ref<ChatViewerAgent[]>([]); const roomSearch=ref(''); const replyingTo=ref<MessengerMessage|null>(null); const selectedTopicId=ref<string|null>(null)
 const homeCache = usePageSnapshot<{ agents: RecipientCatalog['agents']; total: number }>(
@@ -779,7 +779,7 @@ watch(canReadDocuments, allowed => {
   if (!allowed) documentSearchOpen.value = false
 })
 async function report(action:()=>Promise<void>){try{await action()}catch(error){$q.notify({type:'negative',message:apiErrorDetail(error) ?? t('chat.error')})}}
-function reportError(error:unknown){$q.notify({type:'negative',message:apiErrorDetail(error) ?? t('chat.error')})}
+function reportError(error:unknown){$q.notify({type:'negative',message:chatErrorDetail(error, t)})}
 async function copyRoomId():Promise<void>{const roomId=store.selectedRoom?.id;if(!roomId)return;try{await copyToClipboard(roomId);$q.notify({type:'positive',icon:'content_copy',message:t('chat.roomIdCopied'),timeout:1600})}catch{$q.notify({type:'negative',message:t('chat.copyRoomIdError')})}}
 function refreshAfterCallEnded(){void store.refreshSelected().catch(()=>undefined)}
 function refreshMessageTopics(change:MessageTopicChange){store.applyMessageTopicChange(change);void report(()=>store.refreshSelected())}

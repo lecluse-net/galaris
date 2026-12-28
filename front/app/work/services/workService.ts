@@ -1,7 +1,20 @@
-import { api } from '@/core/api'
+import { api, apiResponseDetail } from '@/core/api'
+import { i18n } from '@/core/i18n'
 import type { WorkActivitySnapshot, WorkCallRecoveryState } from '../activity'
 import type { Work, WorkChildSummary, WorkCreate, WorkUpdate, WorkWithAssignments, WorkFull, WorkPage } from '../types'
 import type { Agent } from '@/app/agent/contracts'
+
+export function workModelError(error: unknown): string | null {
+  const response = (error as { response?: { status?: number; data?: { code?: string } } } | null)?.response
+  return response?.status === 409 && response.data?.code === 'work_model_unconfigured'
+    ? apiResponseDetail(error)
+    : null
+}
+
+function commandLanguage() {
+  return { headers: { 'Accept-Language': i18n.global.locale.value } }
+}
+
 export interface CostSummary {
   calls: number; estimated_calls: number; unknown_calls: number; running_calls: number
   failed_calls: number; subscription_calls: number; recorded_cost: number
@@ -115,7 +128,7 @@ export class WorkService {
 
   /** Start or continue a work item in CREATE or paused state. */
   async run(id: string): Promise<Work> {
-      const response = await api.post(`/work/${id}/run`)
+      const response = await api.post(`/work/${id}/run`, undefined, commandLanguage())
       return response.data
   }
 
@@ -125,7 +138,7 @@ export class WorkService {
   }
 
   async resume(id: string): Promise<Work> {
-    const response = await api.post(`/work/${id}/resume`)
+    const response = await api.post(`/work/${id}/resume`, undefined, commandLanguage())
     return response.data
   }
 
@@ -139,7 +152,7 @@ export class WorkService {
   async retry(id: string, expectedRevision: number): Promise<Work> {
     const response = await api.post(`/work/${id}/retry`, {
       expected_revision: expectedRevision,
-    })
+    }, commandLanguage())
     return response.data
   }
 

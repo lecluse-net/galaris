@@ -19,10 +19,10 @@ use crate::{
         agent::dialogue::lock_human_dialogue_for_role,
         conversation::{
             deep_text_admission::{self as deep, Mode},
-            text_admission::{self, TextRejection, Turn},
+            text_admission::{self, ModelIssue, TextRejection, Turn},
             work_command::{self, admission as work_admission},
         },
-        harness::contracts::InferenceError,
+        harness::contracts::{InferenceError, ModelSetting},
         llm::store::InferenceStore,
         messenger::native_input::{self as journal, PendingInteraction, Receipt, TextInput, WorkInput},
     },
@@ -244,7 +244,9 @@ enum Rejection {
     Upload(ApiError),
     IdConflict,
     ModeChanged(bool),
-    Unavailable,
+    ChannelDisabled,
+    AttachmentStorageUnavailable,
+    ModelUnavailable(ModelIssue),
     Storage(sqlx::Error),
     Inference(InferenceError),
 }
@@ -261,11 +263,43 @@ impl From<TextRejection> for Rejection {
             TextRejection::ModeChanged(enabled) => Self::ModeChanged(enabled),
             TextRejection::Unsupported => Self::Unsupported,
             TextRejection::Busy => Self::Busy,
-            TextRejection::ModelUnavailable => Self::Unavailable,
+            TextRejection::ModelUnavailable(issue) => Self::ModelUnavailable(issue),
             TextRejection::Storage(error) => Self::Storage(error),
             TextRejection::Inference(error) => Self::Inference(error),
         }
     }
+}
+
+// Keep a readable detail for API clients and a stable reason for translated Chat notices.
+fn configuration_error(code: &'static str, detail: &str) -> Response {
+    ApiError::new(StatusCode::CONFLICT, detail).with_code(code).into_response()
+}
+
+fn model_error(issue: ModelIssue) -> Response {
+    let (code, detail) = match issue {
+        ModelIssue::Setting(setting) => {
+            let code = match setting {
+                ModelSetting::Profile => "chat_profile_unavailable",
+                ModelSetting::Low => "chat_low_model_unavailable",
+                ModelSetting::Standard => "chat_standard_model_unavailable",
+                ModelSetting::High => "chat_high_model_unavailable",
+            };
+            (code, setting.message("en"))
+        }
+        ModelIssue::Deep => (
+            "chat_deep_model_unavailable",
+            "Deep cannot use the agent’s Standard text model. Check the model and provider settings.",
+        ),
+        ModelIssue::Work => (
+            "chat_work_model_unavailable",
+            "This agent cannot start the Work. Check the execution and dispatch models in its profile.",
+        ),
+        ModelIssue::ImageInput => (
+            "chat_image_input_unavailable",
+            "This conversation cannot process the image. Choose a model that accepts images or send the message without it.",
+        ),
+    };
+    configuration_error(code, detail)
 }
 
 impl IntoResponse for Rejection {
@@ -315,9 +349,14 @@ impl IntoResponse for Rejection {
                     Json(json!({"detail": {"code": "chat_mode_changed", "deep_enabled": enabled}})),
                 )
                     .into_response(),
-                Self::Unavailable => (
-                    StatusCode::CONFLICT,
-                    "The room agent or its conversation model is unavailable.",
+                Self::ModelUnavailable(issue) => return model_error(issue),
+                Self::ChannelDisabled => return configuration_error(
+                    "chat_channel_disabled",
+                    "Chat is disabled for this agent. Check the agent’s Chat connection.",
+                ),
+                Self::AttachmentStorageUnavailable => return configuration_error(
+                    "chat_attachment_storage_unavailable",
+                    "Chat cannot access attachment storage. Ask an administrator to check file storage.",
                 ),
                 Self::Storage(error) => return ApiError::from(error).into_response(),
                 Self::Inference(error) => {
@@ -457,7 +496,7 @@ async fn submit(
         return Err(Rejection::Disabled);
     }
     if !journal::target_enabled(&mut db, &target).await? {
-        return Err(Rejection::Unavailable);
+        return Err(Rejection::ChannelDisabled);
     }
     if let Some(ctx) = voice {
         ctx.authorize_in(&mut db).await.map_err(|_| Rejection::Denied)?;

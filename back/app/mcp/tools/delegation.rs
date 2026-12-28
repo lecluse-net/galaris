@@ -70,6 +70,9 @@ pub(super) async fn call(
                 LaunchError::InvalidInput => Ok(invalid_call(schema, params)),
                 LaunchError::Storage(e) => Err(e.into()),
                 LaunchError::Inference(InferenceError::Storage) => Err(ApiError::internal()),
+                LaunchError::Inference(InferenceError::MissingModel(setting)) => {
+                    Ok(tool_error(setting.message("en")))
+                }
                 LaunchError::Conflict => Ok(tool_error("Operation conflict or no free Work slot.")),
                 _ => Ok(tool_error(NOT_AVAILABLE)),
             }

@@ -247,7 +247,7 @@ pub(super) async fn expire(
                         tracing::warn!(work_id=%pending.work,"Planner reservation will retry after a storage error");
                     }
                 } else {
-                    unavailable(&mut tx, &pending, &label, &language).await?;
+                    unavailable(&mut tx, &pending, &label, &language, &error).await?;
                 }
             }
         }
@@ -263,13 +263,16 @@ async fn unavailable(
     pending: &Pending,
     label: &str,
     language: &str,
+    error: &LaunchError,
 ) -> Result<(), InferenceError> {
-    let message = match language {
-        "fr" => {
-            "Travail arrêté. Le planificateur n’est plus disponible après expiration de la question."
+    let message = if let Some(setting) = error.missing_model() {
+        setting.message(language)
+    } else {
+        match language {
+            "fr" => "Travail arrêté. Le planificateur n’est plus disponible après expiration de la question.",
+            "zh" => "澄清问题已过期，规划器不再可用，工作已停止。",
+            _ => "Work stopped because the planner was unavailable when the question expired.",
         }
-        "zh" => "澄清问题已过期，规划器不再可用，工作已停止。",
-        _ => "Work stopped because the planner was unavailable when the question expired.",
     };
     let result = crate::app::work::native_plan::workflow::failure(
         label,

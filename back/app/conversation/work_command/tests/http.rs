@@ -171,10 +171,10 @@ async fn explicit_chat(pool: PgPool) {
         "client_message_id":Uuid::new_v4(),"text":format!("@work @plan {SOURCE_TEXT}"),
         "text_format":"composer","expected_deep":false,"language":"en",
     });
-    assert_eq!(
-        send(client, &endpoint, &sender, &unsupported_plan).await.0,
-        StatusCode::CONFLICT
-    );
+    let (status, error) = send(client, &endpoint, &sender, &unsupported_plan).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["code"], "chat_high_model_unavailable", "{error}");
+    assert!(error["detail"].as_str().unwrap().contains("High text"));
     assert!(messages(&pool, source.room).await.is_empty());
     assert_eq!(
         sqlx::query_scalar::<_, i64>(

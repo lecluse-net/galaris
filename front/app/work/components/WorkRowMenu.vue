@@ -8,6 +8,7 @@ import { showConfirmationDialog, useResourceCopy } from '@/core/util'
 import { ActionContextMenu, type ContextAction } from '@/core/util'
 import type { Work } from '../types'
 import { useWorkStore } from '../stores/workStore'
+import { workModelError } from '../services/workService'
 import { canRetryWork, isManuallyPaused } from '../services/workStatusService'
 const { work } = defineProps<{ work: Work }>()
 const emit = defineEmits<{ select: [id: string]; changed: [] }>()
@@ -24,6 +25,10 @@ async function command(action: 'run' | 'pause' | 'resume' | 'retry' | 'terminate
     else if (action === 'retry') await store.retryWork(work.id, work.revision)
     else await store.forceTerminateWork(work.id, work.revision)
     emit('changed')
+  } catch (error) {
+    const message = workModelError(error)
+    if (!message) throw error
+    $q.notify({ type: 'negative', message })
   } finally { busy.value = false }
 }
 function terminate(): void {

@@ -191,6 +191,7 @@ export interface DispatchDecision {
 }
 
 export interface DispatchResult {
+  policy_notes?: string[]
   prompt: string
   system_prompt: string
   execution_time: number

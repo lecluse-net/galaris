@@ -161,7 +161,11 @@ async fn postgres_work_http_explicit_plan_skips_dispatch_and_reuses_the_active_a
         .send()
         .await;
     set_high_model(&pool, agent, Some(high)).await;
-    assert_eq!(rejected.unwrap().status(), StatusCode::CONFLICT);
+    let rejected = rejected.unwrap();
+    assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    let error = rejected.json::<Value>().await.unwrap();
+    assert_eq!(error["code"], "work_model_unconfigured");
+    assert!(error["detail"].as_str().unwrap().contains("High text"));
     let unchanged = json_response(
         client
             .get(format!("{base}/{high_draft}/full"))

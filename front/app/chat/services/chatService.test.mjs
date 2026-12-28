@@ -8,6 +8,25 @@ function setup() { return serviceRecorder(new URL('./chatService.ts', import.met
   '@/app/agent/facade': { agentDialogueService: {} }, axios: { isAxiosError: () => false },
 }) }
 
+test('only recognized Chat configuration conflicts replace HTTP diagnostics with a localized reason', () => {
+  const { chatErrorDetail } = loadTypescript(new URL('./chatService.ts', import.meta.url), {
+    '@/core/api': { apiErrorDetail: () => 'original diagnostic' },
+    '@/core/util/facade': sessionReadCache(),
+    '@/app/agent/facade': { agentDialogueService: {} },
+    axios: { isAxiosError: error => Boolean(error.response) },
+  })
+  const explain = (code, status = 409) =>
+    chatErrorDetail({ response: { status, data: { code } } }, key => key)
+  assert.equal(explain('chat_low_model_unavailable'), 'chat.sendErrors.lowModel')
+  assert.equal(explain('chat_standard_model_unavailable'), 'chat.sendErrors.standardModel')
+  assert.equal(explain('chat_high_model_unavailable'), 'chat.sendErrors.highModel')
+  assert.equal(explain('chat_channel_disabled'), 'chat.sendErrors.channel')
+  assert.equal(explain('chat_attachment_storage_unavailable'), 'chat.sendErrors.storage')
+  assert.equal(explain('chat_low_model_unavailable', 403), 'original diagnostic')
+  assert.equal(explain('other_conflict'), 'original diagnostic')
+  assert.equal(explain(undefined), 'original diagnostic')
+})
+
 test('voice callbacks retained across a development reload can still send ICE candidates', async () => {
   const { service, requests } = setup()
   const candidate = { candidate: 'candidate:1 1 udp 1 192.0.2.10 50000 typ host', sdp_mid: '0', sdp_m_line_index: 0 }

@@ -222,6 +222,9 @@ export default {
       },
       detail: {
         detailedState: 'État détaillé',
+        missingDispatcher: 'Le travail a démarré en exécution directe. Aucun modèle n’est renseigné pour « Modèle de décision » ou « Texte low ».',
+        usedStandardModel: 'L’agent a utilisé « Texte standard » car aucun modèle « Texte high » n’était disponible.',
+        checkModelProfile: 'Vérifiez le profil de l’agent dans Fournisseurs & modèles → Modèles utilisés.',
         objectiveNextAction: 'Prochaine action — {action}',
         mailProfile: {
           fallback: {
@@ -605,6 +608,9 @@ export default {
       },
       detail: {
         detailedState: 'Detailed state',
+        missingDispatcher: 'The work started with direct execution. Neither Decision model nor Low text was configured.',
+        usedStandardModel: 'The agent used Standard text because no High text model was available.',
+        checkModelProfile: 'Check the agent’s profile under Providers & models → Models in use.',
         objectiveNextAction: 'Next action — {action}',
         mailProfile: {
           fallback: {
@@ -901,6 +907,9 @@ export default {
       },
       detail: {
         detailedState: '详细状态',
+        missingDispatcher: '此工作已直接执行。未设置“决策模型”或“低成本文本”模型。',
+        usedStandardModel: '由于没有可用的“高性能文本”模型，智能体使用了“标准文本”模型。',
+        checkModelProfile: '请前往“服务商与模型 → 使用的模型”检查此智能体的配置方案。',
         objectiveNextAction: '下一步 — {action}',
         mailProfile: {
           fallback: {

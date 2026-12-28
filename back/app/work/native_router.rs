@@ -708,6 +708,10 @@ pub(crate) fn map_error(error: LaunchError, headers: &HeaderMap) -> ApiError {
                 ],
             ),
         ),
+        LaunchError::Inference(InferenceError::MissingModel(setting)) => {
+            ApiError::new(StatusCode::CONFLICT, localized(headers, setting.messages()))
+                .with_code("work_model_unconfigured")
+        }
         LaunchError::Inference(InferenceError::BudgetExhausted) => ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             localized(

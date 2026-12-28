@@ -223,10 +223,11 @@ async fn claim_one(
     .await
     .map_err(admission_error)?;
     if let QueuedClaim::Failed(reason) = claim {
-        let message = if matches!(reason, QueueFailure::ModelUnavailable) {
-            failure_reply_in(&mut db, key, &scope, &prepared).await?
-        } else {
-            None
+        let message = match reason {
+            QueueFailure::SourceChanged => None,
+            QueueFailure::ModelUnavailable | QueueFailure::MissingModel(_) => {
+                failure_reply_in(&mut db, key, &scope, &prepared, reason).await?
+            }
         };
         acknowledge_failure_in(&mut db, key, message).await?;
     }
@@ -327,6 +328,7 @@ async fn failure_reply_in(
     key: QueueKey,
     scope: &AcceptedScope,
     prepared: &Prepared,
+    reason: QueueFailure,
 ) -> Result<Option<Uuid>, InferenceError> {
     let Some(target) = lock_target(db, scope.room_id, scope.requester).await? else {
         return Ok(None);
@@ -343,13 +345,21 @@ async fn failure_reply_in(
         return Ok(None);
     }
     let label = &prepared.label;
-    let text = if prepared.language == "fr" {
-        format!(
-            "Le travail « {label} » n’a pas pu démarrer, car aucun modèle compatible n’est disponible."
-        )
-    } else {
-        format!("The Work “{label}” could not start because no compatible model is available.")
+    let text = match prepared.language.as_str() {
+        "fr" => format!("Le travail « {label} » n’a pas pu démarrer."),
+        "zh" => format!("工作事项“{label}”无法启动。"),
+        _ => format!("The Work “{label}” could not start."),
     };
+    let detail = match reason {
+        QueueFailure::MissingModel(message) => message,
+        QueueFailure::ModelUnavailable => match prepared.language.as_str() {
+            "fr" => "Aucun modèle compatible n’est disponible.",
+            "zh" => "没有可用的兼容模型。",
+            _ => "No compatible model is available.",
+        },
+        QueueFailure::SourceChanged => return Ok(None),
+    };
+    let text = format!("{text} {detail}");
     match publish_reply(
         db,
         Reply {
