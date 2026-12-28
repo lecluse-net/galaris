@@ -79,9 +79,19 @@ pub(super) async fn browser_token() -> Result<String, ApiError> {
 
 pub(crate) async fn render_browser(
     operation: &'static str,
-    mut body: Value,
+    body: Value,
     limit: usize,
 ) -> Result<Vec<u8>, ApiError> {
+    request(operation, body, limit).await?.ok_or_else(failed)
+}
+
+/// Only an explicit executor refusal confirms that no close was dispatched.
+/// A lost response or a routing 404 still has an unknown outcome.
+pub(super) async fn request(
+    operation: &'static str,
+    mut body: Value,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, ApiError> {
     if !matches!(
         operation,
         "render-pdf"
@@ -122,7 +132,8 @@ pub(crate) async fn render_browser(
         .send()
         .await
         .map_err(|_| failed())?;
-    if !response.status().is_success()
+    let missing = operation == "close" && response.status() == StatusCode::NOT_FOUND;
+    if (!response.status().is_success() && !missing)
         || response
             .content_length()
             .is_some_and(|size| size > limit as u64)
@@ -137,7 +148,14 @@ pub(crate) async fn render_browser(
         bytes.try_reserve(chunk.len()).map_err(|_| failed())?;
         bytes.extend_from_slice(&chunk);
     }
-    Ok(bytes)
+    if missing {
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| failed())?;
+        if value["error"]["code"] != "session_not_found" {
+            return Err(failed());
+        }
+        return Ok(None);
+    }
+    Ok(Some(bytes))
 }
 
 #[test]

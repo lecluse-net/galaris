@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use crate::app::mcp::native::console::work::{WorkTool, Grant as WorkGrant};
 
 mod console;
-pub(super) use console::console_history;
+pub(super) use console::{console_history, normalize_results};
 
 use crate::app::{
     harness::claude::{

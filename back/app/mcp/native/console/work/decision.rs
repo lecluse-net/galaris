@@ -30,7 +30,7 @@ impl Grant {
         (expected == observed).then_some(()).ok_or(DENIED)
     }
 
-    pub(super) async fn after_decision(
+    pub(crate) async fn after_decision(
         self,
         tx: &mut Tx<'_>,
         context: &Context,

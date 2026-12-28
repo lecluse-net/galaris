@@ -194,7 +194,8 @@ impl ToolTurn {
             && (matches!(
                 protocol,
                 RigProtocol::OpenAiChat | RigProtocol::OpenAiResponses | RigProtocol::Codex { .. }
-            ) || matches!(protocol,RigProtocol::Compatible{dialect,..} if dialect==&CUSTOM))
+            ) || matches!(protocol, RigProtocol::Compatible { dialect, .. }
+                if dialect == &CUSTOM || dialect == &fireworks::DIALECT))
         {
             request = request.additional_params(serde_json::json!({"parallel_tool_calls":enabled}));
         }

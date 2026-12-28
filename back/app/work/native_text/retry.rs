@@ -592,6 +592,16 @@ async fn reserve(
         run.claim.request_limit = old.request_limit;
         request.run_id = old.run_id;
         previous_request.origin = run.claim.origin();
+        // A forced execution may have included live Work links at admission.
+        // Rebuild them with today's permissions before comparing the full
+        // request. Never add new hints to a turn that started without them.
+        if !work.dispatched && data.get("native_service_skill").is_none()
+            && previous_request.system_prompt != request.system_prompt
+        {
+            context::append_live(
+                tx, work.agent_id, requester, id, &request.prompt, None, &mut request.system_prompt,
+            ).await?;
+        }
         if json!(previous_request) != json!(request) {
             return Err(LaunchError::Unsupported);
         }

@@ -122,7 +122,7 @@ impl Pending {
         if now.signature() != signature {
             return Err(DENIED);
         }
-        let (result, rejected) = match result {
+        let (result, mut rejected) = match result {
             Outcome::Completed(value) => (value, false),
             Outcome::Rejected(message) if matches!(now, Probe::Search(_) | Probe::File(_)) => (message, true),
             _ => return Err(DENIED),
@@ -149,6 +149,9 @@ impl Pending {
                 .await
                 .map_err(|_| STORAGE)?;
             tx.commit().await.map_err(|_| STORAGE)?;
+            if let Probe::Observation(plan) = now {
+                native::browser::keep_pending(pool, &plan, id);
+            }
             return Ok(None);
         }
         let attachment = match &now {
@@ -170,6 +173,7 @@ impl Pending {
                 return Err(DENIED);
             };
             let result = Box::pin(plan.publish(&mut tx, call.operation_id, result)).await?;
+            rejected = plan.refused(&result);
             work::inference::tool_effects::finish(&mut tx, claim, &call, &binding, &result).await?;
             result
         } else {

@@ -794,9 +794,7 @@ async fn submit(
             .await?;
         }
         (Mode::Standard, pending) => {
-            if let Some(ctx) = voice {
-                text_admission::pause_spoken_turn(&mut db, &store, &target, ctx.session).await?;
-            }
+            text_admission::pause_for_input(&mut db, &store, &target, voice.map(|ctx| ctx.session)).await?;
             let plan = text_admission::prepare(&mut db, &store, &target, language).await?;
             text_admission::admit(
                 &mut db,

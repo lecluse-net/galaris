@@ -875,7 +875,10 @@ impl EmbeddedOrigin {
                 return Err(InferenceError::Forbidden);
             }
             let context = self.tool_context(expected_requester, encryption)?;
-            Box::pin(grant.verify_history(transaction, &context, encryption, &wire::console_history(body)?, body)).await?;
+            Box::pin(grant.verify_history(
+                transaction, &context, encryption, &wire::console_history(body)?, body,
+                self.claims.restored_tools,
+            )).await?;
             return Ok(authority);
         }
         let mixed = (self.claims.team_members_proposal.is_some()

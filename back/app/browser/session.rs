@@ -47,6 +47,35 @@ fn validate(name: &str, schema: &Value, arguments: &Value) -> Result<(), Inferen
     Ok(())
 }
 
+pub(crate) struct ApprovalSession {
+    owner: (Uuid, Uuid, i32, i32),
+    id: Uuid,
+    ttl: u64,
+    inspect: Value,
+}
+
+impl ApprovalSession {
+    pub(crate) fn interval(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.ttl) / 2
+    }
+
+    pub(crate) async fn refresh(&self, pool: &PgPool) -> Result<bool, InferenceError> {
+        if crate::app::work::active_browser_owners(pool, &[self.owner])
+            .await.map_err(|_| STORAGE)?.is_empty()
+        {
+            return Ok(false);
+        }
+        let raw = render_browser("action", self.inspect.clone(), usize::MAX)
+            .await.map_err(|_| BAD)?;
+        let snapshot: Value = serde_json::from_slice(&raw).map_err(|_| BAD)?;
+        if snapshot["session_id"] != self.inspect["session_id"] {
+            return Err(BAD);
+        }
+        owners::track(pool, self.owner, self.id, self.ttl);
+        Ok(true)
+    }
+}
+
 pub(crate) struct Plan {
     agent: i32,
     work: Uuid,
@@ -147,6 +176,18 @@ impl Plan {
         self.expected = Some(digest);
     }
 
+    /// Keep only the session identity and settings while the reviewer decides.
+    /// No page target, input or navigation is executed by an idle refresh.
+    pub(crate) fn approval_session(&self) -> Option<ApprovalSession> {
+        Some(ApprovalSession {
+            owner: (self.work, self.run, self.connection, self.agent),
+            id: Uuid::parse_str(self.body["session_id"].as_str()?).ok()?,
+            ttl: self.body["settings"]["session_ttl_seconds"].as_u64()?,
+            inspect: json!({"action":"inspect", "owner":self.body["owner"],
+                "session_id":self.body["session_id"], "settings":self.body["settings"]}),
+        })
+    }
+
     pub(crate) async fn observe(&self) -> Result<Value, InferenceError> {
         let body = json!({
             "action":"inspect", "owner":self.body["owner"], "session_id":self.body["session_id"],
@@ -191,8 +232,12 @@ impl Plan {
         }
         // Settings apply to content and decoded image bytes, not the JSON
         // envelope, escaped metadata or base64 transport.
-        let raw=render_browser(self.operation,body,usize::MAX).await
-            .map_err(|_|InferenceError::Unavailable("Browser operation failed. Check the session and destination policy before retrying."))?;
+        let Some(raw) = super::render::request(self.operation, body, usize::MAX).await
+            .map_err(|_|InferenceError::Unavailable("Browser operation failed. Check the session and destination policy before retrying."))?
+        else {
+            return Ok(json!({"session_id":self.body["session_id"],"closed":false,
+                "error":"session_not_found"}));
+        };
         let result: Value = serde_json::from_slice(&raw).map_err(|_| BAD)?;
         let id = result["session_id"].as_str().ok_or(BAD)?;
         let id = Uuid::parse_str(id).map_err(|_| BAD)?;
@@ -220,6 +265,10 @@ impl Plan {
             return Err(BAD);
         }
         Ok(result)
+    }
+
+    pub(crate) fn refused(&self, result: &Value) -> bool {
+        self.operation == "close" && result["closed"] == false && result["error"] == "session_not_found"
     }
 
     pub(crate) async fn publish(

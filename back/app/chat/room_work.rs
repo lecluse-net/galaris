@@ -236,10 +236,29 @@ async fn postgres_chat_room_work_reads_external_history_under_live_membership()
         get(&format!("{detail}?agent_id={agent}")).await?.status(),
         StatusCode::FORBIDDEN
     );
-    // Global management may widen the ongoing set, never substitute for membership.
+    // A standalone Work stays visible through manual holds and failure, but
+    // membership alone still only exposes the conversation tree.
+    let standalone: Uuid = sqlx::query_scalar(
+        "UPDATE work SET paused=true,data='{\"pause_reasons\":[\"user\"]}'
+         WHERE agent_id=$1 AND label='Unrelated' RETURNING id",
+    ).bind(agent).fetch_one(&pool).await?;
+    assert_eq!(read("").await?.json::<Value>().await?["total"], 1);
     sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code='AGENT_MANAGE_ALL'")
         .bind(role).execute(&pool).await?;
-    assert_eq!(read("").await?.json::<Value>().await?["total"], 2);
+    let page = read("").await?.json::<Value>().await?;
+    assert_eq!(page["total"], 2);
+    assert!(page["items"].as_array().unwrap().iter().any(|w|
+        w["id"] == json!(standalone) && w["paused"] == true && w["directly_linked"] == false));
+    sqlx::query("UPDATE work SET status='ERROR',paused=false,data='{}' WHERE id=$1")
+        .bind(standalone).execute(&pool).await?;
+    let page = read("").await?.json::<Value>().await?;
+    assert!(page["items"].as_array().unwrap().iter().any(|w|
+        w["id"] == json!(standalone) && w["status"] == "ERROR"));
+    sqlx::query("UPDATE work SET status='SUCCESS' WHERE id=$1")
+        .bind(standalone).execute(&pool).await?;
+    let page = read("").await?.json::<Value>().await?;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["id"], json!(root));
     sqlx::query("UPDATE messenger_users SET galaris_user_id=NULL WHERE id=$1")
         .bind(member)
         .execute(&pool)

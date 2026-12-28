@@ -56,19 +56,30 @@ struct NewRound {
     paused: Option<PausedSource>,
 }
 
-/// Interrupt only a response to this caller in this live session. Normal
-/// admission will append to the paused source, preserving effect checkpoints.
-pub(crate) async fn pause_spoken_turn(
-    db: &mut Tx<'_>, store: &InferenceStore, target: &Target, session: Uuid,
+/// Interrupt only this sender's native reply in the same medium and session.
+/// Admission and the pause commit together, including when the worker is still streaming.
+pub(crate) async fn pause_for_input(
+    db: &mut Tx<'_>,
+    store: &InferenceStore,
+    target: &Target,
+    voice_session: Option<Uuid>,
 ) -> Result<(), TextRejection> {
     let previous = sqlx::query_as::<_, (Uuid, i32)>(
         "SELECT r.id,r.attempt_count FROM conversation_rounds r
+         JOIN conversation_round_attempts a ON a.round_id=r.id AND a.attempt_number=r.attempt_count
          WHERE r.room_id=$1 AND r.requester_user_id=$2 AND r.status IN ('CLAIMED','RUNNING')
-           AND r.control_action IS NULL AND EXISTS (
+           AND a.worker_id=$4 AND r.voice_session_id IS NULL AND r.control_action IS NULL AND EXISTS (
              SELECT FROM conversation_round_messages l JOIN messenger_messages m ON m.id=l.message_id
-             WHERE l.round_id=r.id AND l.role='input' AND m.metadata->>'voice_session_id'=$3)
-         FOR UPDATE"
-    ).bind(target.room_id).bind(target.requester).bind(session.to_string()).fetch_optional(&mut **db).await?;
+             WHERE l.round_id=r.id AND l.role='input'
+               AND m.metadata->>'voice_session_id' IS NOT DISTINCT FROM $3)
+         FOR UPDATE OF r",
+    )
+    .bind(target.room_id)
+    .bind(target.requester)
+    .bind(voice_session.map(|id| id.to_string()))
+    .bind(NATIVE_TEXT_WORKER)
+    .fetch_optional(&mut **db)
+    .await?;
     if let Some((id, attempt)) = previous {
         round_control::request(db, store, target.room_id, id, target.requester, None, attempt,
             round_control::Action::Pause).await.map_err(TextRejection::Inference)?;
@@ -247,7 +258,7 @@ pub(crate) async fn can_embed_image(
              JOIN public.conversation_round_messages l ON l.round_id=r.id AND l.role='input'
              JOIN public.messenger_messages m ON m.id=l.message_id
              WHERE r.room_id=$1 AND r.requester_user_id=$2 AND m.metadata ? 'rust_native_image'
-             AND (r.status IN ('FROZEN','PAUSED') OR r.control_action='pause'))",
+             AND r.status IN ('FROZEN','PAUSED','CLAIMED','RUNNING'))",
         )
         .bind(target.room_id)
         .bind(target.requester)

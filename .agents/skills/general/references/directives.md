@@ -144,6 +144,8 @@ et [le cycle du Work](../../../../_bmad-output/decisions/0336-work-domain.md).
 | R062 | 25/09 | Active | L’[agent proposé à l’initialisation](../../../../back/app/agent/defaults/tests.rs) reste modifiable et supprimable. Ne pas le rétablir lors d’une synchronisation ultérieure. |
 | R125 | 27/12 | Active | Tester la pile agentique directement avec des tests dédiés. À demande, droits et état identiques, la provenance du Work peut fournir du contexte au prompt, mais ne doit modifier ni l’exécution ni la reprise. Cette règle évite qu’un même échec soit récupérable selon le seul point d’entrée. |
 | R127 | 28/12 | Active | Dans la [pile agentique](../../galaris-agent-execution/SKILL.md), avertir avant l’envoi si la taille estimée du prompt dépasse la fenêtre de contexte renseignée pour le modèle. Afficher l’estimation et la limite configurée en jetons pour faciliter le diagnostic d’une erreur de paramétrage. Si le maximum est absent ou non positif, ne rien supposer, même pour un modèle reconnu par le catalogue. L’estimation ne justifie ni blocage ni troncature. |
+| R132 | 28/12 | Adaptée | Corriger l’échec récurrent des [Work exécutés via Claude Agent et Fireworks](../../../../back/app/work/native_router/tests/claude.rs). Transmettre au fournisseur le choix d’appels d’outils séquentiels déjà fait par la passerelle. Préserver les résultats volumineux des outils dans leur intégralité, y compris après une pause, sans perdre la vérification des reçus. |
+| R134 | 28/12 | Active | Pendant une demande d’autorisation du navigateur, maintenir uniquement la session concernée tant que la demande et son propriétaire restent actifs. Revérifier la page avant l’action et conserver l’expiration normale hors attente. |
 
 ## Services
 
@@ -230,6 +232,8 @@ et [les aperçus](../../../../front/browser-tests/attachment-previews.spec.mjs).
 | R128 | 28/12 | Active | Dans le Chat, expliquer les échecs du fournisseur dans le message et le détail du round, même sans étape de réflexion. Utiliser le statut HTTP et les codes connus disponibles, sans exposer de réponse brute ni déduire une cause précise du seul statut. |
 | R129 | 28/12 | Active | Dans Desktop, l’agent demande les captures ponctuelles via l’outil MCP `chat_screenshot`, sans bouton de capture dans le Chat. Placer la commande de partage en haut de la conversation, juste à gauche de l’appel, pour dégager la zone de saisie. Pendant le partage autorisé, l’agent doit pouvoir demander des images à sa convenance et piloter la souris selon ses droits. |
 | R130 | 28/12 | Active | Comme pour les appels audio, permettre à l’agent de démarrer et d’arrêter le partage par ses outils MCP, en complément du bouton manuel. Seul l’utilisateur rend cette possibilité disponible dans Desktop. Sans cette autorisation locale, l’agent ne peut pas lancer de partage. Cette action relève de l’agent du chat privé, indépendamment du modèle utilisé. |
+| R131 | 28/12 | Active | Rétablir l’[interruption par un message texte](../../../../_bmad-output/decisions/0029-unified-conversation-rounds.md) dans le Chat natif. L’utilisateur doit pouvoir préciser sa demande pendant la génération de la réponse sans devoir appuyer sur Pause ni recevoir un conflit HTTP 409 du seul fait de cette génération. |
+| R135 | 28/12 | Active | Dans le panneau des Works du Chat, conserver les Works en pause et en erreur de l’agent pour ses gestionnaires afin de retrouver les tâches interrompues. Garder les succès hors conversation exclus et préserver les droits sur les Works liés. |
 
 ## Interface
 

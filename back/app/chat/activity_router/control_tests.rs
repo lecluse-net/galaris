@@ -2,7 +2,7 @@ use std::{
     convert::Infallible,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -153,6 +153,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
         get_during_write(&pool, reservation, get(client, &activity, &owner_token)).await;
     assert_eq!(status, StatusCode::OK, "{page:?}");
     assert_eq!(page["items"][0]["id"], json!(running));
+    provider.hold_next.store(true, Ordering::SeqCst);
     let call = tokio::spawn({
         let pool = pool.clone();
         let store = store.clone();
@@ -368,6 +369,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
         "Pause while the test provider streams",
     )
     .await;
+    provider.hold_next.store(true, Ordering::SeqCst);
     let live_pause = tokio::spawn({
         let pool = pool.clone();
         let store = store.clone();
@@ -833,6 +835,53 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
             .unwrap();
     assert_eq!((status.as_str(), attempts), ("CANCELLED", 2));
 
+    // A normal composer post interrupts a live reply without a separate Pause request.
+    let (active, active_attempt) =
+        send(&pool, client, &endpoint, &owner_token, room, "Draft a short note").await;
+    provider.hold_next.store(true, Ordering::SeqCst);
+    let interrupt = async {
+        loop {
+            let (_, page) = get(client, &activity, &owner_token).await;
+            if page["runtime"]["result"]["result"] == "Unfinished synthetic draft" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let body = json!({"client_message_id":Uuid::new_v4(),"text":"Use a formal tone",
+            "text_format":"composer","expected_deep":false});
+        for token in [&reader_token, &other_token] {
+            assert_eq!(post_json(client, &messages_path, token, body.clone()).await.0, StatusCode::FORBIDDEN);
+        }
+        let receipt = post_json(client, &messages_path, &owner_token, body.clone()).await;
+        assert_eq!(receipt.0, StatusCode::CREATED, "{:?}", receipt.1);
+        assert_eq!(post_json(client, &messages_path, &owner_token, body).await, receipt);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(execute(active_attempt), interrupt)
+    }).await.expect("the new text must interrupt the open provider stream");
+    result.unwrap();
+    check_control_boundary(&pool, active_attempt, "pausing", "paused").await;
+    let next: Uuid = sqlx::query_scalar(
+        "SELECT a.id FROM conversation_rounds r JOIN conversation_rounds s ON s.id=r.resolved_by_round_id
+         JOIN conversation_round_attempts a ON a.round_id=s.id AND a.attempt_number=s.attempt_count
+         WHERE r.id=$1 AND r.status='SUPERSEDED' AND s.status='CLAIMED'
+           AND NOT EXISTS (SELECT FROM conversation_round_messages WHERE round_id=r.id AND role='output')",
+    ).bind(active).fetch_one(&pool).await.unwrap();
+    assert_eq!(store.read(next).await.unwrap().request["prompt"],
+        "Draft a short note\n\nNew message from the same user:\nUse a formal tone");
+
+    // Also interrupt the queued successor before it contacts the provider.
+    let (last, last_attempt) =
+        send(&pool, client, &endpoint, &owner_token, room, "Address the team").await;
+    assert_eq!(store.read(next).await.unwrap().status, InferenceState::Stopped);
+    assert_eq!(store.read(last_attempt).await.unwrap().request["prompt"],
+        "Draft a short note\n\nNew message from the same user:\nUse a formal tone\n\nNew message from the same user:\nAddress the team");
+    execute(last_attempt).await.unwrap();
+    let (_, page) = get(client, &activity, &owner_token).await;
+    assert_eq!(page["items"][0]["id"], json!(last));
+    assert_eq!(page["items"][0]["status"], "SUCCEEDED");
+    assert_eq!(page["runtime"]["result"]["result"], "Only the new reply is delivered");
+
     // Python-owned attempts retain their authority and are never cancelled here.
     let legacy = Uuid::new_v4();
     let lease = Uuid::new_v4();
@@ -967,6 +1016,7 @@ async fn role(pool: &PgPool, label: &str, privileges: &[&str]) -> i32 {
 #[derive(Default)]
 struct Provider {
     calls: AtomicUsize,
+    hold_next: AtomicBool,
     closed: Notify,
 }
 
@@ -999,7 +1049,7 @@ async fn model(
             "chat-fixture-model"
         }
     );
-    let waits_for_control = call == 0 || call == 2;
+    let waits_for_control = provider.hold_next.swap(false, Ordering::SeqCst);
     let stream = async_stream::stream! {
         let _close = CloseNotice(provider);
         let content = if waits_for_control { "Unfinished synthetic draft" } else { "Only the new reply is delivered" };

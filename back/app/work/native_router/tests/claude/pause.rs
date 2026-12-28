@@ -25,14 +25,14 @@ pub(super) async fn serve(
         assert!(results[0]["content"].to_string().contains("Private amber marker"));
     }
     match turn {
-        0 | 2 | 4 => {
+        0 | 2 | 4 | 6 => {
             tokio::time::sleep(Duration::from_secs(60)).await;
             tool_response(&request, turn as u64, "", json!({}))
         }
         1 => tool_response(&request, 1, "skill_read", json!({"skill_id": skill.lock().unwrap().parse::<i32>().unwrap()})),
         3 => tool_response(&request, 3, "memory_remember", json!({"fact":{"predicate":"favorite_color","value":"Amber"}})),
         5 => tool_response(&request, 5, "team_list", json!({"limit":1})),
-        6 => tool_response(&request, 6, "", json!({})),
+        7 => tool_response(&request, 7, "", json!({})),
         _ => panic!("unexpected generation"),
     }
 }
@@ -62,21 +62,45 @@ pub(super) async fn park(
         .bind(work).fetch_one(pool).await.unwrap());
 }
 
+pub(super) async fn remember_team_list(
+    pool: &sqlx::PgPool, client: &reqwest::Client, base: &str, bearer: &str, work: Uuid,
+) {
+    let approvals = base.replace("/work", "/services/action-authorizations");
+    for _ in 0..300 {
+        let id = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM service_action_authorizations WHERE context_key=$1
+             AND capability_name='team_list' AND status='pending'",
+        ).bind(format!("work:{work}")).fetch_optional(pool).await.unwrap();
+        if let Some(id) = id {
+            let answer = response(
+                client.post(format!("{approvals}/{id}/answer")).bearer_auth(bearer)
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(json!({"approved":true,"remember":true}).to_string()),
+                StatusCode::OK,
+            ).await;
+            assert_eq!(answer["accepted"], true);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("Missing team approval for {work}");
+}
+
 pub(super) async fn finish(pool: &sqlx::PgPool, work: Uuid, calls: &AtomicUsize) {
     wait(pool, work, |status| status == "SUCCESS").await;
-    assert_eq!(calls.load(Ordering::SeqCst), 7);
+    assert_eq!(calls.load(Ordering::SeqCst), 8);
     let counts: (i64,i64,i64,i64) = sqlx::query_as(
         "SELECT count(*),count(DISTINCT agent_run_id),count(DISTINCT agent_id),
          count(*) FILTER(WHERE tool_calls#>>'{0,name}'='memory_remember')
          FROM public.llm_calls WHERE work_id=$1 AND purpose='agent.exec'")
         .bind(work).fetch_one(pool).await.unwrap();
-    assert_eq!(counts, (7,1,1,1));
+    assert_eq!(counts, (8,1,1,1));
     let (writes, attempts, limits, cost): (i64, i64, i64, f64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM public.memory_items WHERE owner_agent_id=w.agent_id),
                 count(*),count(DISTINCT a.data#>'{agent_run,request_limit}'),w.cost::float8
          FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id
          WHERE w.id=$1 AND a.phase='DISPATCH' GROUP BY w.id")
         .bind(work).fetch_one(pool).await.unwrap();
-    assert_eq!((writes, attempts, limits), (1, 4, 1));
+    assert_eq!((writes, attempts, limits), (1, 5, 1));
     assert!((cost - 4.0 * 0.000034).abs() < 1e-10);
 }

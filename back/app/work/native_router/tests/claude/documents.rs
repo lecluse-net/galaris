@@ -34,7 +34,7 @@ async fn intercept(
             .await
             .unwrap();
         let request: Value = serde_json::from_slice(&body).unwrap();
-        state["uri"] = creation_uri(tool_result(&request, 1));
+        state["reference"] = json!(tool_result(&request, 1));
         *slot.lock().unwrap() = state.to_string();
         return (
             StatusCode::BAD_REQUEST,
@@ -126,6 +126,7 @@ pub(super) async fn journey(
     agent: i32,
     token: &str,
     slot: Arc<Mutex<String>>,
+    key: &Encryption,
 ) {
     let account: i32 = sqlx::query_scalar(
         "INSERT INTO public.connections(service_id,agent_id,active)
@@ -214,7 +215,23 @@ pub(super) async fn journey(
         assert_eq!(revisions.len(), 1);
         assert_eq!(revisions[0].1, TITLE);
         assert_eq!(revisions[0].2, BODY);
-        assert_eq!(state()["uri"], format!("document://{}", revisions[0].0));
+        let uri = if interrupt {
+            // The interruption precedes expansion of the SDK's private reference.
+            let mut tx = pool.begin().await.unwrap();
+            let (attempt, run, proof): (Uuid, Uuid, Value) = sqlx::query_as(
+                "SELECT id, (data#>>'{native_text,claim,run_id}')::uuid, data->'native_tools'
+                 FROM work_attempts WHERE work_id=$1 AND data ? 'native_tools'",
+            ).bind(work).fetch_one(&mut *tx).await.unwrap();
+            let receipts = crate::app::work::execution::checkpoint::open_tools(
+                &mut tx, work, attempt, run, &proof, key,
+            ).await.unwrap();
+            let receipt = receipts.last().unwrap();
+            assert_eq!(state()["reference"], crate::app::mcp::native::console::work::result_reference(key, receipt));
+            creation_uri(&receipt.model_text(None))
+        } else {
+            state()["uri"].clone()
+        };
+        assert_eq!(uri, format!("document://{}", revisions[0].0));
         if interrupt {
             let revision = terminal["revision"].as_i64().unwrap();
             response(

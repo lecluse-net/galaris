@@ -55,6 +55,13 @@ pub(super) fn policy(
             _ => return Err(DENIED),
         }
     }
+    normalize_results(body)?;
+    Ok(Tools::Work { grant, advertised, names: std::sync::Arc::new(names) })
+}
+
+pub(in crate::app::llm::embedded_anthropic) fn normalize_results(
+    body: &mut Map<String, Value>,
+) -> Result<(), InferenceError> {
     for message in body
         .get_mut("messages")
         .and_then(Value::as_array_mut)
@@ -77,7 +84,7 @@ pub(super) fn policy(
             }
         }
     }
-    Ok(Tools::Work { grant, advertised, names: std::sync::Arc::new(names) })
+    Ok(())
 }
 
 pub(in crate::app::llm::embedded_anthropic) fn console_history(

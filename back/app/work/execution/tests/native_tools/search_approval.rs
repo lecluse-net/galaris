@@ -28,21 +28,27 @@ async fn postgres_work_search_web_approval_seals_one_request_and_rechecks_access
     let url = format!("http://{}/search", socket.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
     let result = search::with_test_endpoint(url, async {
-        Box::pin(exercise(&calls, true)).await?;
-        Box::pin(exercise(&calls, false)).await
+        Box::pin(exercise(&calls, true, WorkDriver::Internal)).await?;
+        Box::pin(exercise(&calls, false, WorkDriver::Internal)).await?;
+        calls.store(0, Ordering::SeqCst);
+        Box::pin(exercise(&calls, false, WorkDriver::ClaudeEmbedded)).await
     })
     .await;
     server.abort();
     result
 }
 
-async fn exercise(calls: &AtomicUsize, revoke: bool) -> Result<(), Box<dyn std::error::Error>> {
+async fn exercise(
+    calls: &AtomicUsize,
+    revoke: bool,
+    driver: WorkDriver,
+) -> Result<(), Box<dyn std::error::Error>> {
     let settings = Settings::from_env()?;
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");
     let pool = database::pool(&settings.database);
     let mut tx = pool.begin().await?;
-    let (claim, lease_token) = seed_work(&mut tx, WorkDriver::Internal).await?;
+    let (claim, lease_token) = seed_work(&mut tx, driver).await?;
     let ctx = Context::Work {
         claim: claim.clone(),
         lease_token,
@@ -115,6 +121,17 @@ async fn exercise(calls: &AtomicUsize, revoke: bool) -> Result<(), Box<dyn std::
     sqlx::query("UPDATE public.connection_function_state SET state='ask'
                  WHERE connection_id=$1 AND function_name='search_web'")
         .bind(connection).execute(&mut *tx).await?;
+    let catalogue = if driver == WorkDriver::ClaudeEmbedded {
+        sqlx::query("INSERT INTO public.connections (service_id,agent_id,active)
+            SELECT id,$1,true FROM public.services WHERE code <> 'browser' AND
+            (NOT can_disable OR code IN ('agent','service','project','process','skills','work','chat','memory','calendar','document','file_sharing','contact','goal','multimedia'))")
+            .bind(claim.agent_id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM public.connection_function_state WHERE connection_id=$1 AND function_name='search_web'")
+            .bind(connection).execute(&mut *tx).await?;
+        Some(native::console::work::Grant::resolve(&mut tx, &ctx, &key).await?)
+    } else {
+        None
+    };
     let definition = native::catalogue_with_key(&mut tx, &ctx, Some(&key))
         .await?
         .into_iter()
@@ -214,6 +231,13 @@ async fn exercise(calls: &AtomicUsize, revoke: bool) -> Result<(), Box<dyn std::
     assert_eq!(policy, if revoke { "ask" } else { "enabled" });
     tx.commit().await?;
     let mut tx = pool.begin().await?;
+    if let Some((grant, entries)) = catalogue {
+        let (_, change) = grant
+            .after_decision(&mut tx, &ctx, &key, &entries, &held)
+            .await
+            .expect("Claude approval transition");
+        assert_eq!(change.is_some(), !revoke);
+    }
     let mut changed = call.clone();
     changed
         .arguments

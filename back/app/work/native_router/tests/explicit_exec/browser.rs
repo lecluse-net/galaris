@@ -20,12 +20,12 @@ pub(super) async fn serve(
     if step > 0 {
         assert_eq!(last["role"], "tool");
         result = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
-        if step == 1 || step == 11 {
+        if step == 1 || step == 12 {
             state["session"] = result["session_id"].clone();
         }
         assert_eq!(result["session_id"], state["session"]);
     }
-    if step == 11 {
+    if step == 12 {
         let work: Uuid = serde_json::from_value(state["work"].clone()).unwrap();
         let run:String=sqlx::query_scalar("SELECT data#>>'{native_text,claim,run_id}' FROM work_attempts WHERE work_id=$1 AND data#>>'{native_text,claim,run_id}' IS NOT NULL ORDER BY attempt_number DESC LIMIT 1")
             .bind(work).fetch_one(&pool).await.unwrap();
@@ -68,9 +68,10 @@ pub(super) async fn serve(
     let id = &state["session"];
     let page = "http://garden.test:8000/";
     let (name, args) = match step {
-        0 | 10 => {
-            if step == 10 {
-                assert_eq!(result["closed"], true);
+        0 | 11 => {
+            if step == 11 {
+                assert_eq!(result["closed"], false);
+                assert_eq!(result["error"], "session_not_found");
             }
             ("browser_open", json!({"url":page,"output":"content"}))
         }
@@ -137,7 +138,11 @@ pub(super) async fn serve(
             state["file"] = part["path"].clone();
             ("browser_close", json!({"session_id":result["session_id"]}))
         }
-        11 => ("", json!({})),
+        10 => {
+            assert_eq!(result["closed"], true);
+            ("browser_close", json!({"session_id":id}))
+        }
+        12 => ("", json!({})),
         _ => panic!("Browser operation repeated"),
     };
     state["step"] = json!(step + 1);
@@ -178,6 +183,9 @@ pub(super) async fn journey(
     slot: Arc<Mutex<String>>,
 ) {
     use crate::app::browser;
+    sqlx::query("INSERT INTO params(name,value) VALUES ('BROWSER_SESSION_TTL_SECONDS','10')
+        ON CONFLICT(name) DO UPDATE SET value=excluded.value")
+        .execute(pool).await.unwrap();
     let root = crate::core::storage::configured_file_root()
         .filter(|root| root.starts_with(std::env::temp_dir()))
         .unwrap();
@@ -237,7 +245,7 @@ pub(super) async fn journey(
             Some("SUCCESS" | "ERROR" | "CANCELLED")
         )
     };
-    for step in [1, 2, 3, 4, 5, 11] {
+    for step in [1, 2, 3, 4, 5, 12] {
         // The last two approvals span six calls, including a full-page
         // screenshot. Bound inactivity per operation, as the browser does.
         let mut observed = current_step();
@@ -282,9 +290,9 @@ pub(super) async fn journey(
         };
         assert_eq!(current_step(), step);
         if step == 2 {
-            // A human can take longer than a full ownership check to approve
-            // typing. The same browser session must still contain the form.
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            // Exceed both the configured idle TTL and a full executor sweep.
+            // The approved action must still address the original form.
+            tokio::time::sleep(Duration::from_secs(22)).await;
         }
         let accepted = response(
             client
@@ -310,7 +318,7 @@ pub(super) async fn journey(
     .await
     .unwrap();
     let state: Value = serde_json::from_str(&slot.lock().unwrap()).unwrap();
-    assert_eq!(state["step"], 12);
+    assert_eq!(state["step"], 13);
     assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM file_owners o JOIN files f ON f.id=o.file_id WHERE o.agent_id=$1 AND f.media_type='image/png' AND 'file://'||f.id::text=$2 AND size_bytes>0)")
         .bind(agent).bind(state["file"].as_str().unwrap()).fetch_one(pool).await.unwrap());
     tokio::time::timeout(Duration::from_secs(8), async {

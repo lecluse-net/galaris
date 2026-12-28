@@ -207,20 +207,37 @@ impl Grant {
         Ok(entries)
     }
 
-    // The new CLI has no persisted session. Only insert the signed prefix,
-    // leaving live CLI turns to the normal full-history verification.
+    // Expand live MCP results before translation or token counting. A resumed
+    // CLI also needs the signed prefix missing from its new session.
     pub(crate) async fn restore_history(
         self,
         tx: &mut Tx<'_>,
         context: &Context,
         key: &Encryption,
-        count: usize,
+        restored: Option<usize>,
         body: &mut Map<String, Value>,
         entries: &[Definition],
     ) -> Result<(), InferenceError> {
         let receipts = verified(tx, context, key).await?;
-        let prefix = receipts.get(..count).ok_or(DENIED)?;
         let messages = body.get_mut("messages").and_then(Value::as_array_mut).ok_or(DENIED)?;
+        let mut live = receipts.iter().skip(restored.unwrap_or_default());
+        for message in messages.iter_mut().filter(|m| m["role"] == "user") {
+            for block in message["content"].as_array_mut().into_iter().flatten()
+                .filter(|b| b["type"] == "tool_result")
+            {
+                let receipt = live.next().ok_or(DENIED)?;
+                let reference = result_reference(key, receipt);
+                let content = &block["content"];
+                let supplied = content.as_str().or_else(|| content[0]["text"].as_str());
+                if block["tool_use_id"] == receipt.call.tool_call_id
+                    && supplied.is_some_and(|s| s == reference)
+                {
+                    block["content"] = json!([{"type":"text","text":text(receipt, entries)}]);
+                }
+            }
+        }
+        let Some(count) = restored else { return Ok(()) };
+        let prefix = receipts.get(..count).ok_or(DENIED)?;
         let at = messages.iter().take_while(|m| m["role"] == "user").count();
         if at == 0 || prefix.is_empty() {
             return Err(DENIED);
@@ -244,10 +261,15 @@ impl Grant {
         key: &Encryption,
         history: &[Exchange],
         body: &Map<String, Value>,
+        restored: Option<usize>,
     ) -> Result<(), InferenceError> {
         let (observed, entries) = Self::resolve(tx, context, key).await?;
         let receipts = verified(tx, context, key).await?;
-        self.check_catalogue(observed, &receipts)?;
+        // The new SDK session starts with a freshly resolved grant. Earlier
+        // decisions belong to its predecessor. Still verify every receipt
+        // and every exchange, including the restored prefix.
+        let live = receipts.get(restored.unwrap_or_default()..).ok_or(DENIED)?;
+        self.check_catalogue(observed, live)?;
         if let Some(project) = entries.iter().find(|entry| entry.name == "project_list" && !entry.binding.ask)
             && !body.get("tools").and_then(Value::as_array).is_some_and(|tools| {
                 tools.iter().any(|tool| tool["name"] == "mcp__galaris__project_list"
@@ -279,6 +301,14 @@ impl Grant {
         }
         Ok(())
     }
+}
+
+// The CLI can replace large MCP responses with a local file preview. Give
+// it only a handle to the committed operation. The provider receives the
+// verified result and the full history still has to match before any IO.
+pub(crate) fn result_reference(key: &Encryption, receipt: &ToolReceipt) -> String {
+    let tag = key.authenticate(b"galaris:work-result:v1", receipt.call.operation_id.as_bytes());
+    format!("galaris-result-{}", hex::encode(tag))
 }
 
 // Render the same advice on dispatch, history checks and resume. Preserve

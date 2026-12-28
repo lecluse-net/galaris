@@ -46,29 +46,45 @@ async fn postgres_work_official_claude_translates_the_work_catalogue() {
 }
 
 async fn translated_message(
-    State(calls): State<Arc<AtomicUsize>>,
+    State((calls, use_tools)): State<(Arc<AtomicUsize>, bool)>,
     Json(request): Json<Value>,
 ) -> impl IntoResponse {
-    calls.fetch_add(1, Ordering::SeqCst);
+    let turn = calls.fetch_add(1, Ordering::SeqCst);
     assert_eq!(request["model"], TRANSLATED_MODEL);
     // Exercise the former Chat Completions parser limit on the way to Responses.
     let tools = request["tools"].as_array().unwrap();
     assert!(tools.len() > 128, "only {} tools reached the provider", tools.len());
     assert!(tools.iter().any(|tool| tool["name"] == "work_get"));
     assert!(tools.iter().all(|tool| tool["name"] != "console_exec"));
-    let response = json!({
-        "id":"resp_synthetic","object":"response","model":request["model"],
+    let mut response = json!({
+        "id":format!("resp_synthetic_{turn}"),"object":"response","model":request["model"],
         "created_at":1,"status":"completed",
         "output":[{"type":"message","id":"msg_synthetic","role":"assistant","status":"completed",
             "content":[{"type":"output_text","text":ANSWER,"annotations":[]}]}],
         "usage":{"input_tokens":11,"output_tokens":4,"total_tokens":15},
     });
-    let events = [
-        json!({"type":"response.output_text.delta","item_id":"msg_synthetic","output_index":0,
-            "content_index":0,"delta":ANSWER}),
-        json!({"type":"response.output_item.done","output_index":0,"item":response["output"][0]}),
-        json!({"type":"response.completed","response":response}),
-    ];
+    let mut events = Vec::new();
+    if use_tools && turn == 0 {
+        assert!(tools.iter().any(|tool| tool["name"] == "team_list"));
+        // The provider may propose concurrent reads unless the caller opts out.
+        let count = if request["parallel_tool_calls"] == false { 1 } else { 2 };
+        response["output"] = Value::Array((0..count).map(|i| json!({
+            "type":"function_call","id":format!("fc_{i}"),"call_id":format!("call_{i}"),
+            "name":"team_list","arguments":json!({"limit":i+1}).to_string(),"status":"completed"
+        })).collect());
+    } else {
+        if use_tools {
+            let result = request["input"].as_array().unwrap().iter()
+                .find(|item| item["type"] == "function_call_output").unwrap();
+            assert_eq!(result["call_id"], "call_0");
+        }
+        events.push(json!({"type":"response.output_text.delta","item_id":"msg_synthetic",
+            "output_index":0,"content_index":0,"delta":ANSWER}));
+    }
+    for (index, item) in response["output"].as_array().unwrap().iter().enumerate() {
+        events.push(json!({"type":"response.output_item.done","output_index":index,"item":item}));
+    }
+    events.push(json!({"type":"response.completed","response":response}));
     let data = events
         .into_iter()
         .map(|event| format!("data: {event}\n\n"))
@@ -110,7 +126,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
         Journey::Translated | Journey::Dispatched => Router::new()
             .route("/v1/responses", post(translated_message))
             .route("/api/alpha/decisions", post(dispatch::decide))
-            .with_state(calls.clone()),
+            .with_state((calls.clone(), journey == Journey::Translated)),
         Journey::Lab => Router::new().route("/v1/messages", post(lab::serve)).with_state((pool.clone(), calls.clone(), slot.clone())),
         Journey::Writes => Router::new().route("/v1/messages", post(writes::serve)).with_state(slot.clone()),
         Journey::Pause => Router::new().route("/v1/messages", post(pause::serve)).with_state((calls.clone(),slot.clone())),
@@ -225,7 +241,14 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
             SELECT $1,id FROM public.privileges WHERE code IN ('MEMORY_ACCESS','MEMORY_EDIT','SKILL_ACCESS')")
             .bind(role).execute(&mut *tx).await.unwrap();
         sqlx::query("INSERT INTO public.connections (service_id,agent_id,active)
-            SELECT id,$1,true FROM public.services WHERE code IN ('agent','memory','skills')")
+            SELECT id,$1,true FROM public.services WHERE code IN ('agent','memory','skills','work')")
+            .bind(agent).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO public.work(id,label,ai,cost,agent_id,requester_user_id,status)
+            VALUES(gen_random_uuid(),'Synthetic context report',false,0,$1,$2,'ERROR')")
+            .bind(agent).bind(owner).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
+            SELECT c.id,'team_list',true,'ask' FROM public.connections c
+            JOIN public.services s ON s.id=c.service_id WHERE c.agent_id=$1 AND s.code='agent'")
             .bind(agent).execute(&mut *tx).await.unwrap();
         let skill: i32 = sqlx::query_scalar("INSERT INTO public.skills(code,label,owner_agent_id)
             VALUES('pause-guide','Guide',$1) RETURNING id")
@@ -237,7 +260,8 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
             .join(format!(".personal/{agent}/pause-guide"));
         std::fs::create_dir_all(&package).unwrap();
         std::fs::write(package.join("SKILL.md"),
-            "---\nname: pause-guide\ndescription: Synthetic instructions\n---\nPrivate amber marker\n").unwrap();
+            format!("---\nname: pause-guide\ndescription: Synthetic instructions\n---\n{}Private amber marker\n",
+                "Synthetic guidance.\n".repeat(10_000))).unwrap();
     }
     tx.commit().await.unwrap();
 
@@ -286,7 +310,10 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
             Journey::Pause => {
                 let work = launch(client,base,agent,&bearer,PROMPT).await;
                 let url = format!("{base}/{work}");
-                for turn in [1, 3, 5] {
+                for turn in [1, 3, 5, 7] {
+                    if turn == 7 {
+                        pause::remember_team_list(&pool, client, base, &bearer, work).await;
+                    }
                     Box::pin(pause::park(&pool,client,&url,&bearer,work,&calls,turn)).await;
                     if turn == 5 {
                         stop.cancel();
@@ -304,7 +331,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
                 assert_eq!(calls.load(Ordering::SeqCst), 4);
             }
             Journey::Console => Box::pin(console::journey(&pool,client,base,agent,&bearer,&encryption,slot)).await,
-            Journey::Documents => Box::pin(documents::journey(&pool,client,base,agent,&bearer,slot)).await,
+            Journey::Documents => Box::pin(documents::journey(&pool,client,base,agent,&bearer,slot,&encryption)).await,
             Journey::Text | Journey::Translated => unreachable!(),
         }
         shutdown.cancel();
@@ -392,7 +419,8 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
         outcome["execution_result"]["metadata"]["model_fallback_used"],
         false
     );
-    if directory {
+    let uses_team_list = directory || journey == Journey::Translated;
+    if uses_team_list {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         let statuses: Vec<Value> = sqlx::query_scalar(
             "SELECT tool_calls FROM public.llm_calls WHERE work_id=$1 AND status='completed' ORDER BY started_at"
@@ -402,7 +430,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
         assert_eq!(statuses[0][0]["status"], "completed");
         assert_eq!(statuses[1], json!([]));
     }
-    let requests = if directory { 2 } else { 1 };
+    let requests = if uses_team_list { 2 } else { 1 };
     assert!((outcome["cost"].as_f64().unwrap() - 0.000034 * requests as f64).abs() < 1e-10);
     assert_eq!(calls.load(Ordering::SeqCst), requests);
     let results: Vec<(Uuid, Uuid, Value, Value)> = sqlx::query_as(
@@ -473,7 +501,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     let before = Box::pin(snapshot(&ctx, run)).await;
     assert_eq!(before["usage"]["model_calls"], requests);
     assert_eq!(before["latest"]["result"]["parts"][0]["text"], ANSWER);
-    if !directory { assert_eq!(before["blocks"], json!([])); }
+    if !uses_team_list { assert_eq!(before["blocks"], json!([])); }
     sqlx::query(
         "UPDATE llm_calls SET cost=0.25, inference_cost=0.25, cost_estimated=false WHERE id=$1",
     )
@@ -482,7 +510,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     .await
     .unwrap();
     let after = Box::pin(snapshot(&ctx, run)).await;
-    assert_eq!(after["usage"]["cost_usd"], if directory { "0.250034" } else { "0.25" });
+    assert_eq!(after["usage"]["cost_usd"], if uses_team_list { "0.250034" } else { "0.25" });
     assert_eq!(before["latest"], after["latest"]);
     assert_eq!(calls.load(Ordering::SeqCst), requests);
 }

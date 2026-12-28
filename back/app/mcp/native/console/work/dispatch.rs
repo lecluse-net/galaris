@@ -83,7 +83,7 @@ impl WorkTools {
                 return Err(DENIED);
             }
             tx.commit().await.map_err(|_| STORAGE)?;
-            return Ok((text(receipt, &entries), receipt.rejected));
+            return Ok((result_reference(key, receipt), receipt.rejected));
         }
         let mut copy = None;
         if crate::app::mcp::native::probe::overwrite(&call, &binding) {
@@ -99,6 +99,7 @@ impl WorkTools {
                 return Err(DENIED);
             }
         }
+        let mut observed_browser = None;
         if browser::needs_observation(&binding) {
             let plan = Box::pin(browser::observation_plan(&mut tx, &context, &binding, &call)).await?;
             let signature = plan.signature();
@@ -111,6 +112,7 @@ impl WorkTools {
                 return Err(DENIED);
             }
             browser::bind_observation(&mut binding, &result)?;
+            observed_browser = Some(plan);
         }
         let outcome = if let Some(refusal) = refused {
             refusal
@@ -137,6 +139,9 @@ impl WorkTools {
                 };
                 checkpoint::save_wait(&mut tx, &held, key).await?;
                 tx.commit().await.map_err(|_| STORAGE)?;
+                if let Some(plan) = observed_browser {
+                    browser::keep_pending(&self.pool, &plan, request_id);
+                }
                 approval_id = Some(request_id);
                 reviewed = Some(Box::pin(self.wait(&context, &held, &entries)).await?);
                 tx = self.pool.begin().await.map_err(|_| STORAGE)?;
@@ -176,7 +181,7 @@ impl WorkTools {
             memory_query: None,
             attachment: None,
         });
-        let reply = text(receipts.last().ok_or(DENIED)?, &entries);
+        let reply = result_reference(key, receipts.last().ok_or(DENIED)?);
         for receipt in receipts.iter() {
             Box::pin(receipt.verify(&mut tx, &context, key)).await?;
         }

@@ -2,6 +2,38 @@
 use super::*;
 use crate::app::browser::session::Plan;
 
+/// Start only after the observed action and its approval have committed.
+/// The original observation remains sealed and is checked again at dispatch.
+pub(crate) fn keep_pending(pool: &sqlx::PgPool, plan: &Plan, request: Uuid) {
+    let Some(session) = plan.approval_session() else { return };
+    let pool = pool.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = pool.close_event() => return,
+                _ = tokio::time::sleep(session.interval()) => {}
+            }
+            let pending = async {
+                let mut tx = pool.begin().await.map_err(|_| InferenceError::Storage)?;
+                let pending = super::approval::pending(&mut tx, request).await?;
+                tx.commit().await.map_err(|_| InferenceError::Storage)?;
+                Ok::<_, InferenceError>(pending)
+            }.await;
+            if !matches!(pending, Ok(true)) {
+                return;
+            }
+            match session.refresh(&pool).await {
+                Ok(true) => (),
+                Ok(false) => return,
+                Err(_) => {
+                    tracing::warn!("Could not refresh the browser session awaiting approval");
+                    return;
+                }
+            }
+        }
+    });
+}
+
 pub(crate) fn direct(binding: &Binding) -> bool {
     !binding.ask
         && caps::browser::TOOLS
