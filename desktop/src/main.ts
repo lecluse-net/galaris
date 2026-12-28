@@ -95,7 +95,7 @@ function authorize(event: Electron.IpcMainInvokeEvent, workspace = false): void 
 function configureSession(origin: string): Electron.Session {
   const ses = session.fromPartition(partitionFor(origin))
   chatScreen.install(ses, origin, contents => !quitting && !installing && remote?.origin === origin
-    && remote.active === contents && (!sharing.control || sharing.active))
+    && remote.active === contents && (!sharing.control || sharing.ready))
   ses.setSpellCheckerEnabled(true)
   if (process.platform !== 'darwin') ses.setSpellCheckerLanguages(['fr', 'en-US'].filter(language => ses.availableSpellCheckerLanguages.includes(language)))
   // Replacing handlers prevents accumulation when the same server is reopened.
@@ -163,7 +163,7 @@ async function connect(input: unknown): Promise<void> {
     const chat = win.chat
     if (sharingChat && (!chat || chat.contents !== sharingChat.contents || chat.room !== sharingChat.room || chat.agent !== sharingChat.agent)) {
       sharing.stop()
-    } else if (clicked && chat && win.window.isFocused()) toggleSharing(true)
+    } else if (clicked && chat && win.window.isFocused()) toggleSharing('manual')
     else buildMenu()
   } : undefined)
   candidate = win
@@ -227,32 +227,40 @@ async function connect(input: unknown): Promise<void> {
   }
 }
 
-function toggleSharing(control = false): void {
+function toggleSharing(mode: 'observe' | 'manual' | 'agent'): void {
+  if (mode === 'manual' && sharing.state === 'available') {
+    sharing.startLocally()
+    return
+  }
   if (sharing.enabled) { sharing.stop(); return }
   if (!remote || quitting || installing || state.connecting) { buildMenu(); return }
-  const chat = control ? remote.chat : undefined
+  const chat = mode === 'observe' ? undefined : remote.chat
   const origin = remote.origin
-  if (control && (!wayland() || !chat)) { buildMenu('shareDenied'); return }
+  if (mode !== 'observe' && (!wayland() || !chat)) { buildMenu('shareDenied'); return }
   sharingChat = chat
   void sharing.start(remote.window, remote.origin, relay, getWorkspaceAccess,
-    session.fromPartition('vnc'), buildMenu, chat ? (auth, grant) =>
-      chatScreen.bind(chat, origin, auth, grant) : undefined)
+    session.fromPartition('vnc'), buildMenu, chat ? {
+      byAgent: mode === 'agent', bind: (auth, grant) => chatScreen.bind(chat, origin, auth, grant)
+    } : undefined)
 }
 
 function buildMenu(error: SharingError = ''): void {
   const connected = Boolean(remote && !remote.window.isDestroyed())
   if (!sharing.enabled) sharingChat = undefined
-  if (connected) remote?.setSharing(sharing.active ? 'on' : sharing.enabled ? 'starting' : 'off', error)
+  if (connected) remote?.setSharing(sharing.state, error)
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: t('appMenu'), submenu: [
       { label: t('changeServer'), accelerator: 'CmdOrCtrl+,', click: () => showSettings('server') },
       { label: t('mcpTitle'), click: () => showSettings('mcp') },
-      { id: 'vnc', type: 'checkbox', enabled: connected && !sharing.control, checked: sharing.active && !sharing.control,
-        label: t(sharing.enabled && !sharing.control && !sharing.active ? 'vncStarting' : 'vncTitle'), click: () => toggleSharing() },
+      { id: 'vnc', type: 'checkbox', enabled: connected && !sharing.control, checked: sharing.state === 'on' && !sharing.control,
+        label: t(sharing.state === 'starting' && !sharing.control ? 'vncStarting' : 'vncTitle'), click: () => toggleSharing('observe') },
       ...(wayland()
         ? [{ id: 'vnc-control', type: 'checkbox' as const, enabled: connected && Boolean(remote?.chat) && (!sharing.enabled || sharing.control),
-          checked: sharing.active && sharing.control, label: t(sharing.control && !sharing.active ? 'vncStarting' : 'vncControl'),
-          click: () => toggleSharing(true) }] : []),
+          checked: sharing.state === 'on' && sharing.control, label: t(sharing.control && sharing.state === 'starting' ? 'vncStarting' : 'vncControl'),
+          click: () => toggleSharing('manual') },
+          { id: 'vnc-agent', type: 'checkbox' as const, label: t('vncAgent'),
+            enabled: connected && Boolean(remote?.chat) && (!sharing.enabled || sharing.byAgent),
+            checked: sharing.byAgent, click: () => toggleSharing('agent') }] : []),
       ...(connected && error ? [{ id: 'vnc-error', label: t(error), enabled: false }] : []),
       { label: t('check'), click: () => { showSettings('server'); void updates.check() } },
       { type: 'separator' }, { label: t('quit'), accelerator: 'CmdOrCtrl+Q', click: () => app.quit() }
@@ -326,7 +334,7 @@ async function start(): Promise<void> {
   ipcMain.handle('desktop:show-menu', event => { authorize(event, true); remote?.showMenu() })
   ipcMain.handle('desktop:toggle-sharing', event => {
     authorize(event, true)
-    if (event.sender === remote?.chrome.webContents) toggleSharing(true)
+    if (event.sender === remote?.chrome.webContents) toggleSharing('manual')
   })
   ipcMain.handle('desktop:connect', (event, server: unknown) => { authorize(event); return connect(server) })
   ipcMain.handle('desktop:cancel', event => { authorize(event); cancel() })

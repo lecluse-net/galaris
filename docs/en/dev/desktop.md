@@ -153,7 +153,7 @@ to the stream. This sharing mode exposes neither global desktop coordinates nor 
 
 ## Wayland control prototype
 
-The control menu launches `galaris-wayland` in a separate process. Linux packages
+Manual control launches `galaris-wayland` in a separate process. Linux packages
 include its source and license in `resources/wayland-source`. It links the system
 LibVNCServer, LibVNCClient, GLib, GdkPixbuf and PipeWire libraries. On Debian,
 check for `libvncserver1`, `libvncclient1`, `libpipewire-0.3-0` and an
@@ -169,6 +169,12 @@ active `vnc` connection. Only the grant digest is stored in `control_binding`.
 The server rechecks permissions every five seconds on the WebSocket. A denial
 or a broken connection stops sharing. Desktop never reconnects automatically
 or replays an input command.
+
+The native `vnc-agent` checkbox authorizes agent initiation only in the current
+private chat. It establishes the same relay with no open portal. In this mode
+`vnc_open` starts the helper and `vnc_close` releases it while the local grant
+remains available. Revocation cancels an outstanding picker and the relay.
+
 A new message from that tab enables the internal Rig worker to offer enabled
 tools on that account to a vision model. Tools requiring approval stay excluded.
 A screenshot feeds the next multimodal call. The journal keeps metadata without

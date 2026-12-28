@@ -11,14 +11,65 @@ import { imageGeometry, sameGeometry, type Geometry } from './geometry.ts'
 
 export type SharingError = LocalMcpState['error'] | 'vncUnavailable' | 'vncControlUnavailable' | 'shareDenied'
 
+interface Control {
+  byAgent: boolean
+  bind: (access: string, grant: AbortController) => ControlScope | null
+}
+
+// An available chat has an authenticated relay, but no portal or pixels.
+// Each agent session owns a separate helper within that local authorization.
+class AgentShare {
+  private portal?: Promise<Desktop>
+  private live = false
+  get state() { return this.live ? 'on' : this.portal ? 'starting' : 'available' }
+
+  constructor(private grant: AbortSignal, private open: (signal: AbortSignal) => Promise<Desktop>,
+    private update: () => void) {}
+
+  start(request: AbortSignal): Promise<Desktop> {
+    if (this.portal) return this.portal
+    const lease = new AbortController()
+    const signal = AbortSignal.any([this.grant, request, lease.signal])
+    signal.throwIfAborted()
+    const portal = this.open(signal).then(source => {
+      signal.throwIfAborted()
+      this.live = true
+      this.update()
+      return { ...source, close: () => lease.abort() }
+    })
+    this.portal = portal
+    signal.addEventListener('abort', () => {
+      if (this.portal !== portal) return
+      this.portal = undefined
+      this.live = false
+      if (!this.grant.aborted) this.update()
+    }, { once: true })
+    this.update()
+    return portal
+  }
+}
+
 export class DesktopSharing {
   private grant?: AbortController
   private controlling = false
+  private agent?: AgentShare
+  get byAgent() { return Boolean(this.agent) }
   get control() { return this.controlling }
   private current?: { origin: string; observation: Observation; capture: () => Promise<DesktopFrame | null> }
 
   get enabled() { return Boolean(this.grant) }
-  get active() { return Boolean(this.current) }
+  get ready() { return Boolean(this.current) }
+  get state() {
+    if (!this.grant) return 'off'
+    if (!this.current) return 'starting'
+    return this.agent?.state ?? 'on'
+  }
+  startLocally() {
+    const grant = this.grant
+    if (grant && this.agent && this.state === 'available') {
+      void this.agent.start(grant.signal).catch(() => grant.abort())
+    }
+  }
   stop() { this.grant?.abort() }
 
   observer(origin: string): Observation | undefined {
@@ -35,12 +86,11 @@ export class DesktopSharing {
   async start(window: BrowserWindow, origin: string,
     relay: DesktopMcpRelay, getAccess: (origin: string) => Promise<string | null>,
     session: Session, update: (error?: SharingError) => void,
-    bind?: (access: string, grant: AbortController) => ControlScope | null) {
-    const control = Boolean(bind)
+    control?: Control) {
     if (this.grant || window.isDestroyed()) return
     const grant = new AbortController()
     this.grant = grant
-    this.controlling = control
+    this.controlling = Boolean(control)
     const stop = () => grant.abort()
     const signal = grant.signal
     let failure: SharingError = ''
@@ -53,9 +103,14 @@ export class DesktopSharing {
       powerMonitor.off('lock-screen', stop)
       this.grant = undefined
       this.controlling = false
+      this.agent = undefined
       this.current = undefined
       update(failure)
     }, { once: true })
+    const open = (scope: AbortSignal) => waylandDesktop(
+      path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'dist-native'), 'galaris-wayland'),
+      scope, () => { failure = 'vncControlUnavailable'; stop() })
+    if (control?.byAgent) this.agent = new AgentShare(signal, open, update)
     update()
     try {
       // Capture-only sharing still opens the picker directly from the menu.
@@ -87,15 +142,16 @@ export class DesktopSharing {
       let connected: Observation | undefined
       const error = await relay.shareDesktop(grant, getAccess, async (observation, owner) => {
         connected = observation
-        if (bind) {
+        if (control) {
           if (signal.aborted || !owner || !/^[a-f0-9]{64}$/.test(owner)) return null
-          source = await waylandDesktop(path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'dist-native'),
-            'galaris-wayland'), signal, () => { failure = 'vncControlUnavailable'; stop() })
+          const agent = this.agent
+          if (agent) return new DesktopTools(signal, request => agent.start(request), owner)
+          source = await open(signal)
         }
         if (!source || signal.aborted) return null
         const desktop = { ...source, capture }
         return new DesktopTools(signal, async () => desktop, owner)
-      }, bind)
+      }, control?.bind)
       if (signal.aborted) return
       if (error) { failure = error; stop(); return }
       if (!connected) { stop(); return }

@@ -60,6 +60,7 @@ impl Observation {
     pub(crate) async fn renew(&self, state: &AppState, actor: &Actor) -> Result<(), ApiError> {
         if self.tabs.is_empty() { return Ok(()); }
         let mut tx = state.pool.begin().await?;
+        check_grant(&mut tx, actor).await?;
         session::renew(&mut tx, actor, &self.ids(), false).await?;
         tx.commit().await?;
         Ok(())

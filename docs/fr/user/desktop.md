@@ -114,13 +114,15 @@ Le compte doit pouvoir enregistrer le relais dans les Services.
 
 1. Arrêtez tout partage en cours. Ouvrez votre conversation directe avec l’agent
    dans Desktop, en mode standard.
-2. Cliquez sur l’icône de partage près du champ de saisie ou sur le témoin
-   tout à droite des onglets. Desktop enregistre le relais et vérifie les droits
-   de l’agent avant d’ouvrir la fenêtre du système. Autorisez un seul écran,
+2. Cliquez sur l’icône de partage en haut de la conversation, juste à gauche
+   du bouton d’appel, ou sur le témoin tout à droite des onglets.
+   Desktop enregistre le relais et vérifie les droits de l’agent avant
+   d’ouvrir la fenêtre du système. Autorisez un seul écran,
    le clavier et la souris.
 3. Le témoin est gris à l’arrêt, orange pendant la demande et vert pendant le
-   partage. Envoyez ensuite votre consigne dans ce chat. L’agent peut demander
-   des captures et agir sur le poste selon ses droits.
+   partage. Envoyez ensuite votre consigne dans ce chat. Selon ses droits,
+   l’agent peut demander une capture à tout moment, déplacer la souris, cliquer
+   puis demander une nouvelle image pour vérifier le résultat.
 4. Cliquez de nouveau sur l’une des deux commandes pour arrêter le partage.
    Changer de conversation ou d’onglet, verrouiller le poste ou suspendre
    la session coupe également le contrôle. Si la connexion de l’agent est
@@ -128,9 +130,28 @@ Le compte doit pouvoir enregistrer le relais dans les Services.
    même si le chat reste inactif.
 
 Le clavier agit sur l’application qui a le focus, même si elle change d’écran.
-Utilisez un bureau de test sans données sensibles. Fermer la session de l’agent
-laisse le partage local actif. Les travaux autonomes, les discussions de groupe,
+Utilisez un bureau de test sans données sensibles. Si vous avez lancé le partage
+manuellement, il reste actif après la fermeture de la session de l’agent.
+Les travaux autonomes, les discussions de groupe,
 le mode Deep et les clients MCP externes ne peuvent pas piloter le poste.
+
+### Laisser l’agent démarrer et arrêter le partage
+
+Dans le chat privé, ouvrez **☰ → Galaris** et cochez **VNC · Autoriser l’agent
+de ce chat à lancer le partage de l’écran, du clavier et de la souris**.
+Cette option est décochée par défaut. Le témoin bleu indique que l’agent peut
+demander le partage. À ce stade, Desktop ne capture rien.
+
+Envoyez votre consigne. Quand l’agent appelle `vnc_open`, Wayland vous demande
+de choisir l’écran et d’autoriser le contrôle. Le témoin passe au vert une fois
+le partage actif. L’agent peut demander des images avec `vnc_screenshot` et
+agir avec `vnc_mouse`. Avec `vnc_close`, il libère l’écran et le témoin
+redevient bleu. Toute nouvelle ouverture repasse par le sélecteur système.
+
+Décochez l’option pour retirer l’autorisation, même pendant une demande.
+L’arrêt manuel d’un partage en cours la retire aussi. Elle se termine en cas de
+changement de chat ou d’onglet, à la fermeture du client ou après cinq minutes
+sans nouvel envoi dans le chat.
 
 Si l’option échoue, vérifiez la disponibilité du portail RemoteDesktop et des
 [bibliothèques du pilote](../dev/desktop.md). Les captures seules restent
@@ -138,9 +159,10 @@ accessibles par l’autre option du menu.
 
 ## Montrer une partie de son écran à un agent
 
-Dans une discussion lancée depuis le client desktop, l’agent peut demander une
-capture avec `chat_screenshot`, un outil du Service **Chat**. La demande s’ouvre
-sur le poste et dans la session qui a envoyé le message. L’outil est réservé
+Pour une capture ponctuelle, vous n’avez aucun partage à activer. Dans une
+discussion lancée depuis Desktop, l’agent appelle l’outil MCP `chat_screenshot`
+du Service **Chat**. La demande s’ouvre sur le poste et dans la session qui
+a envoyé le message. L’outil est réservé
 aux tours de discussion textuels du Chat interne.
 
 Lorsque le partage VNC est désactivé, choisir un écran ou une fenêtre, prendre la capture et vérifier son aperçu. Seul

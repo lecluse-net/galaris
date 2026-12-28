@@ -206,7 +206,7 @@ impl Turn {
         run: Uuid,
         previous: Option<&Chain>,
         encryption: Option<&Encryption>,
-        vision: bool,
+        desktop_model: Option<i32>,
     ) -> Result<Option<Self>, InferenceError> {
         if encryption.is_none() {
             return if previous.is_none() {
@@ -226,8 +226,8 @@ impl Turn {
             return Ok(None);
         }
         let mut definitions = native::execution_catalogue(tx, &context, encryption).await?;
-        if vision && matches!(context, Context::Conversation { .. }) {
-            native::desktop::extend(tx, &context, encryption.ok_or(InferenceError::Forbidden)?, &mut definitions).await?;
+        if let Some(model) = desktop_model && matches!(context, Context::Conversation { .. }) {
+            native::desktop::extend(tx, &context, encryption.ok_or(InferenceError::Forbidden)?, model, &mut definitions).await?;
         }
         if previous.is_some_and(|chain| chain.reads.iter().any(|r| native::desktop::is_tool(&r.call.tool_name)))
             && !definitions.iter().any(|d| d.name == "vnc_open")

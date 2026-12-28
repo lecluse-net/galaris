@@ -1348,7 +1348,7 @@ async fn admit_call(
                 request.run_id,
                 previous,
                 encryption,
-                model.driver.supports_image_input() && matches!(request.output, Output::Text),
+                matches!(request.output, Output::Text).then_some(request.llm_id),
             ))
             .await
             .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?

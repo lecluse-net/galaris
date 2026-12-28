@@ -242,7 +242,9 @@ Sources : [installation et usages desktop](../user/desktop.md),
 
 ### Partager un outil ou montrer une fenêtre depuis le poste
 
-Le menu **Galaris → MCP locaux** du client Windows/Linux permet de découvrir ou d’importer une configuration et de choisir le serveur MCP à partager. Avec le droit de modifier les Services, activez son relais puis configurez la connexion et les outils de l’agent. Le poste doit rester éveillé et le client ouvert. Dans le Chat texte, l’agent peut aussi demander une capture. Sur le poste à l’origine du message, choisissez l’écran ou la fenêtre, vérifiez l’aperçu et décidez de l’envoi à chaque demande. [Guide du client desktop](../user/desktop.md)
+Le menu **Galaris → MCP locaux** du client Windows/Linux permet de découvrir ou d’importer une configuration et de choisir le serveur MCP à partager. Avec le droit de modifier les Services, activez son relais puis configurez la connexion et les outils de l’agent. Le poste doit rester éveillé et le client ouvert.
+
+Pour une capture ponctuelle, l’agent appelle `chat_screenshot` dans le Chat texte. Sans partage actif, choisissez l’écran ou la fenêtre puis vérifiez l’aperçu avant l’envoi. Sous Linux Wayland, le bouton de partage à gauche de l’appel permet à l’agent autorisé de demander des images et de piloter la souris dans le cadre du chat privé. Une option de Desktop vous permet aussi d’autoriser cet agent à démarrer et arrêter le partage. [Guide du client desktop](../user/desktop.md)
 
 ### Chargement, session et actualisation
 
@@ -5568,7 +5570,7 @@ fonctions explicitement. Pour Messenger, la connexion de transport détermine le
 | `process_start_conversation` | `process` | Lancer un processus affecté et le rattacher à la conversation sans attendre sa fin. |
 | `process_prepare` | `process` | Préparer les entrées vérifiées d’un Process affecté dans un dossier durable propre au participant ; recueillir les informations manquantes sans démarrer ses activités. |
 | `document_show` | `document` | Demander l’ouverture d’un document lisible dans le salon texte interne courant de l’agent, après contrôle des droits et de la fraîcheur ; ne partage rien et ne s’exécute pas dans un travail. |
-| `chat_screenshot` | `chat` | Demander une capture au client desktop à l’origine du tour texte et recevoir son URI privée après confirmation ou pendant un partage VNC actif. |
+| `chat_screenshot` | `chat` | Demander une capture au client desktop à l’origine du tour texte et recevoir son URI privée après confirmation ou pendant un partage limité aux captures. |
 | `chat_round_get` | `chat` | Inspection administrative complète d’un round : messages, tentatives, travaux créées/amendées, processus, résultat et appels. |
 
 ### Conversation : code et activités humaines

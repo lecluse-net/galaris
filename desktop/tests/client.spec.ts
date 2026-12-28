@@ -2,7 +2,7 @@ import { test, expect, _electron as electron, type ElectronApplication, type Pag
 import { createServer, type Server } from 'node:http'
 import { WebSocketServer } from 'ws'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -322,15 +322,115 @@ test('desktop Chat asks locally and uploads a single image only after confirmati
   expect(state.results).toHaveLength(2)
 })
 
-async function desktopCall(state: NonNullable<typeof relay>, name: string, args: object) {
+async function desktopRequest(state: NonNullable<typeof relay>, name: string, args: object, owner = 'a'.repeat(64)) {
   const request = randomUUID()
   state.jobs.push({ request, session: randomUUID(), message: { method: 'tools/call',
-    params: { name, arguments: args, _meta: { 'galaris.desktop/v1': 'a'.repeat(64) } } } })
+    params: { name, arguments: args, _meta: { 'galaris.desktop/v1': owner } } } })
   await expect.poll(() => state.replies.has(request)).toBe(true)
   const { result } = state.replies.get(request) as { result: { isError: boolean; content: { text: string; data: string }[] } }
+  return result
+}
+
+async function desktopCall(state: NonNullable<typeof relay>, name: string, args: object) {
+  const result = await desktopRequest(state, name, args)
   expect(result.isError).toBe(false)
   return result.content
 }
+
+test('private Chat lets only the locally authorized agent start and stop screen sharing', async () => {
+  test.skip(process.platform !== 'linux')
+  const state: NonNullable<typeof relay> = { id: '', token: '', registrations: 0, polls: 0, stopped: false, jobs: [], replies: new Map() }
+  relay = state
+  const room = randomUUID()
+  screen = { room, key: '', requests: [], results: [] }
+  const launcher = await launch()
+  await client!.evaluate(({ app }, root) => {
+    process.env.XDG_SESSION_TYPE = 'wayland'
+    app.getAppPath = () => root
+  }, profile)
+  const remote = await openServer(launcher)
+  const chrome = client!.windows().find(page => page.url().endsWith('?tabs'))!
+  const permission = () => client!.evaluate(({ Menu }) => {
+    const item = Menu.getApplicationMenu()!.getMenuItemById('vnc-agent')!
+    return [item.enabled, item.checked]
+  })
+  const toggle = () => client!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('vnc-agent')!.click())
+  expect(await permission()).toEqual([false, false])
+  await remote.evaluate(id => {
+    localStorage.setItem('access_token', 'synthetic.test.token')
+    const chat = document.createElement('span')
+    chat.dataset.desktopRoom = id
+    chat.dataset.desktopAgent = '42'
+    const button = document.createElement('button')
+    button.dataset.desktopToggle = ''
+    button.textContent = 'Share locally'
+    chat.append(button)
+    document.body.prepend(chat)
+  }, room)
+  const status = remote.locator('html')
+  await expect(status).toHaveAttribute('data-desktop-sharing', 'off')
+  expect(await permission()).toEqual([true, false])
+  expect(state.registrations).toBe(0)
+  // The helper is deliberately absent. Making the agent eligible must not access the monitor.
+  await toggle()
+  await expect(status).toHaveAttribute('data-desktop-sharing', 'available')
+  expect(await permission()).toEqual([true, true])
+  expect(await remote.evaluate(async room => (await fetch('/api/chat/rooms/' + room + '/messages', {
+    method: 'POST', headers: { Authorization: 'Bearer synthetic.test.token' }, body: '{}',
+  })).status, room)).toBe(201)
+  expect((await desktopRequest(state, 'open', {}, 'b'.repeat(64))).isError).toBe(true)
+  await expect(status).toHaveAttribute('data-desktop-sharing', 'available')
+  execFileSync('sh', ['tests/build-monitor.sh', path.join(profile, 'dist-native', 'galaris-wayland')], { stdio: 'inherit' })
+  const open = async () => {
+    const [info] = await desktopCall(state, 'open', {})
+    await expect(status).toHaveAttribute('data-desktop-sharing', 'on')
+    const { session_id, view_only } = JSON.parse(info!.text)
+    expect(view_only).toBe(false)
+    return { session_id }
+  }
+  const first = await open()
+  const [metadata, image] = await desktopCall(state, 'screenshot', first)
+  expect(image?.data).toBeTruthy()
+  const { frame, geometry_generation, width, height } = JSON.parse(metadata!.text)
+  await desktopCall(state, 'mouse', { ...first, frame, geometry_generation, action: 'click', x: width - 1, y: height - 1 })
+  expect((await desktopRequest(state, 'close', first, 'b'.repeat(64))).isError).toBe(true)
+  await desktopCall(state, 'close', first)
+  await expect(status).toHaveAttribute('data-desktop-sharing', 'available')
+  expect((await desktopRequest(state, 'screenshot', first)).isError).toBe(true)
+  const second = await open()
+  expect(second).not.toEqual(first)
+  await desktopCall(state, 'close', first)
+  expect((await desktopCall(state, 'screenshot', second))[1]?.data).toBeTruthy()
+  await toggle()
+  await expect(status).toHaveAttribute('data-desktop-sharing', 'off')
+  await expect.poll(() => state.stopped).toBe(true)
+  expect(await permission()).toEqual([true, false])
+  state.stopped = false
+  await toggle()
+  await expect(status).toHaveAttribute('data-desktop-sharing', 'available')
+  await remote.getByRole('button', { name: 'Share locally' }).click()
+  await expect(status).toHaveAttribute('data-desktop-sharing', 'on')
+  await chrome.getByRole('button', { name: /stop desktop sharing/i }).click()
+  await expect(status).toHaveAttribute('data-desktop-sharing', 'off')
+  expect(await permission()).toEqual([true, false])
+  await expect.poll(() => state.stopped).toBe(true)
+  // Hold the portal before its ready message and revoke permission mid-request.
+  const helper = path.join(profile, 'dist-native', 'galaris-wayland')
+  await writeFile(helper + '.waiting', '#!/bin/sh\nread -r pending\n', { mode: 0o755 })
+  await rename(helper + '.waiting', helper)
+  state.stopped = false
+  await toggle()
+  await expect(status).toHaveAttribute('data-desktop-sharing', 'available')
+  const request = randomUUID()
+  state.jobs.push({ request, session: randomUUID(), message: { method: 'tools/call',
+    params: { name: 'open', arguments: {}, _meta: { 'galaris.desktop/v1': 'a'.repeat(64) } } } })
+  await expect(status).toHaveAttribute('data-desktop-sharing', 'starting')
+  await toggle()
+  await expect.poll(() => state.stopped).toBe(true)
+  await expect(status).toHaveAttribute('data-desktop-sharing', 'off')
+  expect(state.replies.has(request)).toBe(false)
+  expect(await permission()).toEqual([true, false])
+})
 
 test('private Chat and the Desktop indicator stop sharing on revocation or a room change', async () => {
   test.skip(process.platform !== 'linux')
@@ -354,13 +454,16 @@ test('private Chat and the Desktop indicator stop sharing on revocation or a roo
   const indicator = chrome.getByRole('button', { name: /share screen|stop desktop sharing|open a private chat|cancel sharing setup/i })
   await expect(indicator).toBeDisabled()
   await remote.evaluate(id => {
+    const chat = document.createElement('span')
+    chat.dataset.desktopRoom = id
+    chat.dataset.desktopAgent = '43'
     const button = document.createElement('button')
-    button.dataset.desktopRoom = id
-    button.dataset.desktopAgent = '43'
     button.dataset.desktopToggle = ''
     button.textContent = 'Share with test agent'
-    document.body.prepend(button)
+    chat.append(button)
+    document.body.prepend(chat)
   }, room)
+  const chat = remote.locator('[data-desktop-room]')
   const button = remote.getByRole('button', { name: 'Share with test agent' })
   await expect(indicator).toBeEnabled()
   await button.evaluate(element => (element as HTMLElement).click())
@@ -373,7 +476,7 @@ test('private Chat and the Desktop indicator stop sharing on revocation or a roo
   expect(state.polls).toBe(0)
   await expect(indicator).toHaveAttribute('aria-pressed', 'false')
   execFileSync('sh', ['tests/build-monitor.sh', path.join(profile, 'dist-native', 'galaris-wayland')], { stdio: 'inherit' })
-  await button.evaluate(element => { (element as HTMLElement).dataset.desktopAgent = '42' })
+  await chat.evaluate(element => { (element as HTMLElement).dataset.desktopAgent = '42' })
   await expect.poll(() => chrome.evaluate(async () => (await window.galarisDesktop.tabs()).sharingError)).toBe('')
   await button.click()
   await expect.poll(() => state.polls).toBeGreaterThan(0)
@@ -384,6 +487,10 @@ test('private Chat and the Desktop indicator stop sharing on revocation or a roo
     return [menu.getMenuItemById('vnc-control')!.checked, menu.getMenuItemById('vnc')!.enabled]
   })
   expect(await grant()).toEqual([true, false])
+  // The next message must carry the private control socket's key.
+  expect(await remote.evaluate(async room => (await fetch('/api/chat/rooms/' + room + '/messages', {
+    method: 'POST', headers: { Authorization: 'Bearer synthetic.test.token' }, body: '{}',
+  })).status, room)).toBe(201)
   const invoke = async (name: string, args: object) => {
     const [info, image] = await desktopCall(state, name, args)
     return { ...JSON.parse(info!.text), jpeg: image?.data }
@@ -419,7 +526,7 @@ test('private Chat and the Desktop indicator stop sharing on revocation or a roo
   state.stopped = false
   await button.click()
   await expect(indicator).toHaveAttribute('aria-pressed', 'true')
-  await button.evaluate((element, nextRoom) => { (element as HTMLElement).dataset.desktopRoom = nextRoom }, randomUUID())
+  await chat.evaluate((element, nextRoom) => { (element as HTMLElement).dataset.desktopRoom = nextRoom }, randomUUID())
   await expect.poll(() => state.stopped).toBe(true)
   await expect(indicator).toHaveAttribute('aria-pressed', 'false')
   const created = client!.waitForEvent('window', page => page.url().startsWith('http'))
@@ -427,7 +534,7 @@ test('private Chat and the Desktop indicator stop sharing on revocation or a roo
   const other = await created
   await other.getByRole('textbox', { name: 'Draft' }).fill('Neighboring draft')
   await expect(indicator).toBeDisabled()
-  await button.evaluate((element, previous) => { (element as HTMLElement).dataset.desktopRoom = previous }, room)
+  await chat.evaluate((element, previous) => { (element as HTMLElement).dataset.desktopRoom = previous }, room)
   await chrome.getByRole('tab').first().click()
   state.stopped = false
   await button.click()

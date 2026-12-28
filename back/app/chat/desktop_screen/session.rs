@@ -47,7 +47,6 @@ pub(super) async fn renew(
     tabs: &[Uuid],
     control: bool,
 ) -> Result<(), ApiError> {
-    check_grant(tx, actor).await?;
     let renewed = sqlx::query(
         "UPDATE chat_desktop_screen_sessions
          SET expires_at=clock_timestamp()+interval '18 seconds'

@@ -163,13 +163,16 @@ impl Control {
     pub(crate) async fn renew(&self, state: &AppState, actor: &Actor) -> Result<(), ApiError> {
         let id = self.tab(actor)?;
         let mut tx = state.pool.begin().await?;
-        session::renew(&mut tx, actor, &[id], true).await?;
+        check_grant(&mut tx, actor).await?;
         let key = state.encryption.as_deref().ok_or_else(denied)?;
         if consent::bound_control(&mut tx, key, id, actor.user.id, self.room, self.agent)
                 .await.map_err(|_| ApiError::internal())?.is_none()
         {
             return Err(denied());
         }
+        // Message admission locks the room before reading the tab FOR SHARE.
+        // Wait for that room with a compatible read lock, then update the tab.
+        session::renew(&mut tx, actor, &[id], true).await?;
         tx.commit().await?;
         Ok(())
     }

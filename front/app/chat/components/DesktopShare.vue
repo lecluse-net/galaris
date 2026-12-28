@@ -1,6 +1,6 @@
 <template>
   <span :data-desktop-room="room" :data-desktop-agent="agent" style="display: contents">
-    <q-btn v-if="state" flat round dense data-desktop-toggle
+    <q-btn v-if="state" flat round data-desktop-toggle
       :icon="active ? 'stop_screen_share' : state === 'starting' ? 'hourglass_top' : 'screen_share'"
       :color="active ? 'negative' : 'primary'" :aria-pressed="active" :aria-label="label">
       <q-tooltip>{{ label }}</q-tooltip>

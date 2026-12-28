@@ -165,7 +165,7 @@ pilotage des entrées ne sont pas disponibles via ce partage.
 
 ## Prototype de contrôle Wayland
 
-Le menu de contrôle lance `galaris-wayland` dans un processus distinct.
+Le contrôle manuel lance `galaris-wayland` dans un processus distinct.
 Le paquet Linux fournit ses sources et sa licence dans `resources/wayland-source`.
 Le pilote utilise les bibliothèques système LibVNCServer, LibVNCClient, GLib,
 GdkPixbuf et PipeWire. Sur Debian, vérifiez notamment `libvncserver1`, `libvncclient1`,
@@ -183,6 +183,12 @@ Seule l’empreinte de cette autorisation figure dans `control_binding`.
 Le serveur revérifie les droits toutes les cinq secondes sur le WebSocket.
 Un refus ou la rupture du canal coupe le partage. Desktop ne reconnecte pas
 automatiquement la session et ne rejoue aucune commande.
+
+La case native `vnc-agent` autorise le démarrage par l’agent du chat privé courant.
+Elle établit le même relais sans ouvrir le portail. Dans ce mode, `vnc_open`
+lance le pilote et `vnc_close` le libère en conservant l’autorisation locale.
+La révocation ferme le relais et annule une éventuelle sélection en cours.
+
 Un nouveau message dans cet onglet permet au moteur interne Rig de proposer
 les outils activés pour ce compte si le modèle accepte les images. Les outils
 soumis à approbation restent exclus. Une capture alimente l’appel multimodal

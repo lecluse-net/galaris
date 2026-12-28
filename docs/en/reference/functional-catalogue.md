@@ -225,7 +225,9 @@ qualification on the target platforms.
 
 ### Share a local tool or show a window from your computer
 
-Use **Galaris → Local MCP** in the Windows/Linux client to discover or import a configuration and select the MCP server to share. With Service editing rights, enable its relay, then configure the agent’s connection and tools. Keep the computer awake and the client open. In text Chat the agent can also request a screenshot. On the device that sent the message, select a screen or window, inspect the preview and decide whether to send it for each request. [Share tools and screenshots](../user/desktop.md)
+Use **Galaris → Local MCP** in the Windows/Linux client to discover or import a configuration and select the MCP server to share. With Service editing rights, enable its relay, then configure the agent’s connection and tools. Keep the computer awake and the client open.
+
+For a one-off screenshot, the agent calls `chat_screenshot` in text Chat. When sharing is off, choose the screen or window and review the preview before sending it. On Linux Wayland, the sharing button to the left of the call button lets the authorized agent request images and control the mouse from a private chat. You can also let that agent start and stop screen sharing by enabling the option in Desktop. [Share tools and screenshots](../user/desktop.md)
 
 Sources: [desktop journey](../user/desktop.md),
 [desktop architecture](../../../_bmad-output/decisions/0292-desktop-client.md),
@@ -4425,7 +4427,7 @@ selects the concrete Service.
 | `process_start_conversation` | `process` | Start an assigned Process linked to the conversation without awaiting completion. |
 | `process_prepare` | `process` | Prepare verified inputs for an assigned Process in a participant-scoped durable dossier, collecting missing information without starting activities. |
 | `document_show` | `document` | Request opening of a readable document in the current internal text room after rights/freshness checks; no sharing or Work invocation. |
-| `chat_screenshot` | `chat` | Request a screenshot from the desktop that sent the text turn and receive a private file URI after confirmation or during active VNC sharing. |
+| `chat_screenshot` | `chat` | Request a screenshot from the desktop that sent the text turn and receive a private file URI after confirmation or during capture-only sharing. |
 | `chat_round_get` | `chat` | Full administrative round dossier: messages, attempts, created/amended work items, Processes, result and calls. |
 
 ### Conversation: code and human activities

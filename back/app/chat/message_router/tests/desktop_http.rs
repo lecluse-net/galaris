@@ -34,7 +34,7 @@ async fn private_control(
     ).bind(claim.agent_id).fetch_one(&mut *tx).await.unwrap();
     sqlx::query("UPDATE llms SET input_image=true WHERE id=$1").bind(claim.model_id).execute(&mut *tx).await.unwrap();
     let mut tools = Vec::new();
-    desktop::extend(&mut tx, &context, key, &mut tools).await.unwrap();
+    desktop::extend(&mut tx, &context, key, claim.model_id, &mut tools).await.unwrap();
     assert!(tools.is_empty(), "ordinary screenshot permission granted control");
     for (target, allowed) in [(Uuid::new_v4(), false), (room, true)] {
         let grant = external_mcp::desktop::resolve(&mut tx, key, claim.agent_id, user, target, tab, None)
@@ -42,12 +42,19 @@ async fn private_control(
         sqlx::query("UPDATE chat_desktop_screen_sessions SET control_binding=$2 WHERE id=$1")
             .bind(tab).bind(hex::encode(Sha256::digest(grant.binding().0))).execute(&mut *tx).await.unwrap();
         tools.clear();
-        desktop::extend(&mut tx, &context, key, &mut tools).await.unwrap();
+        desktop::extend(&mut tx, &context, key, claim.model_id, &mut tools).await.unwrap();
         assert_eq!(tools.iter().any(|d| d.name == "vnc_mouse"), allowed);
     }
+    let text_only: i32 = sqlx::query_scalar(
+        "INSERT INTO llms(llm_provider_id,code,llm_name,label,input_image)
+         SELECT llm_provider_id,'desktop-text','desktop-text','Text only',false FROM llms WHERE id=$1 RETURNING id",
+    ).bind(claim.model_id).fetch_one(&mut *tx).await.unwrap();
+    tools.clear();
+    desktop::extend(&mut tx, &context, key, text_only, &mut tools).await.unwrap();
+    assert!(tools.is_empty(), "a text-only fallback cannot receive desktop frames");
     sqlx::query("UPDATE connections SET active=false WHERE id=$1").bind(connection).execute(&mut *tx).await.unwrap();
     tools.clear();
-    desktop::extend(&mut tx, &context, key, &mut tools).await.unwrap();
+    desktop::extend(&mut tx, &context, key, claim.model_id, &mut tools).await.unwrap();
     assert!(tools.is_empty());
     tx.rollback().await.unwrap();
 }

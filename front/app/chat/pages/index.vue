@@ -89,7 +89,14 @@
                   </q-item>
                 </q-list>
               </q-menu>
-            </q-btn><q-btn v-if="canCustomizeSelectedRoom" flat round icon="settings" :aria-label="t('chat.roomPreferences.open')" @click="preferencesDialog=true" /><VoiceCallPanel ref="voicePanel" v-if="store.viewerAgentId === null && store.selectedRoom.agent_active && canCall && store.callAvailable" :room-id="store.selectedRoom.id" :language="locale" :active-call-id="store.activeCall?.call_id" :stopping-call-id="store.stoppingCallId" :ended-call-id="store.endedCallId" :mobile="$q.screen.lt.md" @error="reportError" @starting="store.prepareCallStart" @stopping="store.markCallStopping" @ended="refreshAfterCallEnded" /></q-toolbar>
+            </q-btn>
+            <q-btn v-if="canCustomizeSelectedRoom" flat round icon="settings" :aria-label="t('chat.roomPreferences.open')" @click="preferencesDialog=true" />
+            <DesktopShare
+              v-if="canWriteSelectedRoom && store.selectedRoom.kind === 'direct' && store.selectedRoom.source === null && !deepRoom?.enabled && store.selectedRoom.agent_id"
+              :room="store.selectedRoom.id" :agent="store.selectedRoom.agent_id"
+            />
+            <VoiceCallPanel ref="voicePanel" v-if="store.viewerAgentId === null && store.selectedRoom.agent_active && canCall && store.callAvailable" :room-id="store.selectedRoom.id" :language="locale" :active-call-id="store.activeCall?.call_id" :stopping-call-id="store.stoppingCallId" :ended-call-id="store.endedCallId" :mobile="$q.screen.lt.md" @error="reportError" @starting="store.prepareCallStart" @stopping="store.markCallStopping" @ended="refreshAfterCallEnded" />
+          </q-toolbar>
           <!-- Keep the composer and its anchored menus in place until the thread mounts. -->
           <q-space v-if="!messageTimeline?.scrollToBottom" />
           <ConversationMessages ref="messageTimeline" :store="store" :deep="deep" :visible="conversationSurfaceVisible"
@@ -98,7 +105,7 @@
             @insert-mcp-table="insertMcpTable" @open-document="openConversationDocument"
             @open-repository="openRepository" @open-directory="openDirectory" @reply="replyingTo = $event"
             @topic-changed="refreshMessageTopics" @error="reportError" />
-          <template v-if="canWriteSelectedRoom"><q-separator /><Composer ref="composer" :private-chat="store.viewerAgentId === null && store.selectedRoom.kind === 'direct' && store.selectedRoom.source === null && !deepRoom?.enabled" :before-send="prepareMessage" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="composerCommands" :deep-mode="deepRoom?.enabled" :reply-to="replyingTo" :topic-id="selectedTopicId" :can-select-topic="canSelectTopic" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0" @send="sendMessage" @cancel-reply="replyingTo=null" @update:topic-id="selectedTopicId=$event" @error="reportError" /></template>
+          <template v-if="canWriteSelectedRoom"><q-separator /><Composer ref="composer" :before-send="prepareMessage" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="composerCommands" :deep-mode="deepRoom?.enabled" :reply-to="replyingTo" :topic-id="selectedTopicId" :can-select-topic="canSelectTopic" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0" @send="sendMessage" @cancel-reply="replyingTo=null" @update:topic-id="selectedTopicId=$event" @error="reportError" /></template>
         </template>
       </main>
           <div v-if="integratedWorkspace" class="document-resizer" :class="{ 'document-resizer--rows': effectiveDocumentLayout === 'rows' }"
@@ -250,6 +257,7 @@ import { privileges } from '@/core/authorize'
 import { usePrivilegeStore } from '@/core/authorize/facade'
 import RoomList from '../components/RoomList.vue'
 import Composer from '../components/Composer.vue'
+import DesktopShare from '../components/DesktopShare.vue'
 import VoiceCallPanel from '../components/VoiceCallPanel.vue'
 import InternalAgentAvatar from '../components/InternalAgentAvatar.vue'
 import { defineAsyncView, usePageSnapshot } from '@/core/util/facade'

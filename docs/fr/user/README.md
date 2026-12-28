@@ -19,7 +19,7 @@ pourrait répéter une action déjà effectuée.
 | Essayer Galaris sur mes propres notes | [Lancer une première mission et ouvrir le document obtenu](#first-mission) |
 | Suivre mes plafonds et demander un crédit temporaire | [Consommation et crédits](usage.md#request-credit) |
 | Revoir les résultats d’un agent et ses compétences apprises | [Auto-apprentissage](skills.md) |
-| Montrer une fenêtre à un agent depuis mon poste | [Client desktop](desktop.md) |
+| Demander à un agent de regarder une fenêtre ou de piloter la souris sous Wayland | [Client desktop](desktop.md) |
 | Ajouter un service depuis le catalogue | [Services](services.md) |
 | Trouver un menu ou un écran | [Navigation et parcours](navigation.md), [carte générée](../architecture/generated/navigation.md) |
 | Confier et suivre un travail | [travaux, jalons et reprise](work.md) |

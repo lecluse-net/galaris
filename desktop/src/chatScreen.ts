@@ -99,7 +99,7 @@ export class ChatScreenChannel {
     const link = this.track(contents, origin, 'Bearer ' + access, active)
     link.control = { room, grant }
     link.idle = setTimeout(() => grant.abort(), idleMs)
-    // isActive excludes this tab until the socket and the system portal are ready.
+    // isActive excludes this tab until Desktop is ready to accept the agent's tools.
     link.ready = Promise.resolve(true)
     const id = contents.id
     grant.signal.addEventListener('abort', () => {

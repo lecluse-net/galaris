@@ -19,7 +19,7 @@ action that already ran.
 | Try Galaris with my own notes | [Start a first mission and open its document](#first-mission) |
 | Track my limits and request temporary credit | [Usage and credits](usage.md#request-credit) |
 | Review an agent’s results and learned skills | [Self-learning](skills.md) |
-| Show an agent a window on my computer | [Desktop client](desktop.md) |
+| Ask an agent to look at a window or control the mouse on Wayland | [Desktop client](desktop.md) |
 | Add a service from the catalog | [Services](services.md) |
 | Find a menu or screen | [Navigation and workflows](navigation.md), [generated map](../architecture/generated/navigation.md) |
 | Assign and track work | [work items, milestones and recovery](work.md) |

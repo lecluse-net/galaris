@@ -114,22 +114,42 @@ Your account needs permission to register the relay in Services.
 
 1. Stop any current share. Open a direct conversation with the agent in Desktop
    in standard mode.
-2. Click the sharing icon beside the message field or the indicator at the far
-   right of the tabs. Desktop registers the relay and checks the agent's
-   permissions before opening the system dialog. Allow one monitor, keyboard
+2. Click the sharing icon at the top of the conversation, immediately to the
+   left of the call button, or the indicator at the far right of the tabs.
+   Desktop registers the relay and checks the agent's permissions before
+   opening the system dialog. Allow one monitor, keyboard
    and mouse.
 3. The light is gray when off, orange during setup and green when sharing.
-   Send your instruction in that chat. The agent can request screenshots and
-   interact with the desktop according to its permissions.
+   Send your instruction in that chat. Depending on its permissions, the agent
+   can request screenshots as needed, move the mouse, click and take another
+   screenshot to check the result.
 4. Click either control again to stop sharing. Changing rooms or tabs, locking
    the desktop or suspending the system also stops control. Disabling the
    agent's connection stops sharing at the next permission check, even
    when the chat is idle.
 
 Keyboard input goes to the focused application, even if it moves to another
-monitor. Use a test desktop without sensitive data. Closing an agent session
-leaves local sharing active. Autonomous work, group chats, Deep mode and
+monitor. Use a test desktop without sensitive data. If you started sharing
+manually, it stays active after the agent closes its session.
+Autonomous work, group chats, Deep mode and
 external MCP clients cannot control the desktop.
+
+### Let the agent start and stop sharing
+
+In the private chat, open **☰ → Galaris** and check **VNC · Let this chat’s
+agent start screen, keyboard and mouse sharing**. This option is off by default.
+The blue light means the agent can request sharing. Desktop has not started
+capturing the screen yet.
+
+Send your instruction. When the agent calls `vnc_open`, Wayland asks you to
+choose a monitor and allow control. The light turns green when sharing starts.
+The agent can request images with `vnc_screenshot` and use the mouse with
+`vnc_mouse`. Calling `vnc_close` releases the monitor and turns the light blue.
+Each new start opens the system picker again.
+
+Uncheck the option to revoke permission, even during setup. Manually stopping
+an active share also revokes permission. It ends when you change chats or tabs,
+close the client or go five minutes without sending a new message.
 
 If setup fails, check that the RemoteDesktop portal and the
 [helper libraries](../dev/desktop.md) are available. You can still select
@@ -137,10 +157,10 @@ capture-only sharing from the menu.
 
 ## Show an agent part of your screen
 
-In a discussion started from the desktop client, the agent can request a screenshot
-with `chat_screenshot`, a tool in the **Chat** Service. The request opens on the
-device and in the session that sent the message. The tool is available during text
-turns in internal Chat.
+For a one-off screenshot, you don’t need to start sharing. In a conversation
+started from Desktop, the agent calls the **Chat** Service’s `chat_screenshot`
+MCP tool. The request opens on the device and in the session that sent the
+message. The tool is available during text turns in internal Chat.
 
 When VNC sharing is off, choose a screen or window, take a screenshot, and review the preview. The
 **Send screenshot** button uploads the image to the Galaris server.

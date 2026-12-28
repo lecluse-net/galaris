@@ -63,7 +63,7 @@ export interface LocalMcpState {
   })[]
 }
 export interface TabsState {
-  sharing?: 'off' | 'starting' | 'on'
+  sharing?: 'off' | 'available' | 'starting' | 'on'
   canShare?: boolean
   sharingError?: string
   activeId: number

@@ -493,6 +493,7 @@ async fn ollama_keeps_the_compatibility_endpoint_and_optional_credential() {
 
 #[tokio::test]
 async fn codex_uses_its_native_responses_contract_for_the_configured_variant() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
     let item = json!({"type": "message", "id": "msg_fixture", "role": "assistant", "status": "completed",
         "content": [{"type": "output_text", "text": "Résultat synthétique.", "annotations": []}]
     });
@@ -519,9 +520,15 @@ async fn codex_uses_its_native_responses_contract_for_the_configured_variant() {
     for name in ["console_status", "work_get"] {
         turn.definitions.push((name.into(), name.into(), json!({"type":"object","properties":{}})));
     }
+    turn.attach_desktop_frame(STANDARD.decode(image::JPEG).unwrap()).unwrap();
     let events = driver.physical_call().with_tools(turn).stream(input).collect::<Vec<_>>().await;
     let sent = provider.requests.try_recv().unwrap();
     assert_eq!(sent.path, "/backend-api/codex/responses");
+    let images = sent.body["input"].as_array().unwrap().iter()
+        .filter_map(|m| m["content"].as_array()).flatten()
+        .filter(|part| part["type"] == "input_image")
+        .map(|part| part["image_url"].as_str().unwrap()).collect::<Vec<_>>();
+    assert_eq!(images, [format!("data:image/jpeg;base64,{}", image::JPEG)]);
     assert_eq!(sent.body["parallel_tool_calls"], false);
     assert_eq!(
         sent.headers["authorization"],

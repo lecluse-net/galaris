@@ -42,6 +42,7 @@ const api = window.galarisDesktop
 const state = ref<TabsState>({ activeId: 0, dark: null, surface: 'rgb(255, 255, 255)', canGoBack: false, canGoForward: false, tabs: [] })
 const enabled = computed(() => state.value.sharing === 'on' || state.value.sharing === 'starting')
 const shareLabel = computed(() => t(state.value.sharing === 'on' ? 'stopSharing'
+  : state.value.sharing === 'available' ? 'vncAvailable'
   : state.value.sharing === 'starting' ? 'vncStarting' : state.value.canShare ? 'shareChat' : 'shareUnavailable'))
 const tabSurface = computed(() => state.value.dark === null ? ($q.dark.isActive ? 'var(--q-dark)' : 'white') : state.value.surface)
 watch(() => state.value.dark, value => $q.dark.set(value ?? 'auto'))
@@ -77,6 +78,7 @@ async function navigate(event: KeyboardEvent): Promise<void> {
 .sharing-control { flex-shrink: 0; gap: 6px; padding: 0 6px; border-left: 1px solid var(--solaire-gray-accent); }
 .sharing-control .q-btn { min-width: 39px; min-height: 28px; }
 .sharing-led { margin-left: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--solaire-gray-accent); }
+.sharing-led.available { background: var(--solaire-blue-accent); }
 .sharing-led.starting { background: var(--solaire-orange-accent); }
 .sharing-led.on { background: var(--solaire-green-accent); box-shadow: 0 0 6px var(--solaire-green-accent), inset 0 1px 2px var(--solaire-green-light); }
 .tab-controls .q-btn, .desktop-tabs > .q-btn { min-height: 26px; min-width: 24px; }

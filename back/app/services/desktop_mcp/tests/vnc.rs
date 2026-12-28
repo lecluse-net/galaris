@@ -139,9 +139,10 @@ async fn next_command(socket: &mut Peer) -> Value {
     }
 }
 
-async fn desktop(mut socket: Peer) {
-    let mut session = Uuid::new_v4();
-    let mut owner = None;
+async fn desktop(mut socket: Peer, control: Option<(Uuid, String)>) -> Peer {
+    let private = control.is_some();
+    let mut session = control.as_ref().map_or_else(Uuid::new_v4, |(id, _)| *id);
+    let mut owner = control.map(|(_, owner)| owner);
     let mut calls = Vec::new();
     let mut clicked = false;
     loop {
@@ -173,7 +174,7 @@ async fn desktop(mut socket: Peer) {
                 }
                 match name {
                     "open" => json!({"content":[{"type":"text","text":json!({
-                        "session_id":session,"view_only":calls.len()==1
+                        "session_id":session,"view_only":!private && calls.len()==1
                     }).to_string()}]}),
                     "screenshot" => screenshot(session, clicked),
                     "mouse" => {
@@ -196,6 +197,10 @@ async fn desktop(mut socket: Peer) {
         let reply = json!({"request":job["request"],"response":{"result":result}});
         socket.send(Message::Text(reply.to_string().into())).await.unwrap();
         if params["name"] == "close" {
+            if private {
+                assert_eq!(calls, ["open", "screenshot", "mouse", "screenshot", "close"]);
+                return socket;
+            }
             if !clicked {
                 assert_eq!(calls, ["open", "screenshot", "close"]);
                 owner = None;
@@ -203,9 +208,73 @@ async fn desktop(mut socket: Peer) {
                 continue;
             }
             assert_eq!(calls, ["open", "screenshot", "close", "open", "screenshot", "mouse", "screenshot", "close"]);
-            break;
+            return socket;
         }
     }
+}
+
+// Exercise the real private Chat catalogue and the worker's image continuations
+// with an image-capable model configured on a local OpenAI-compatible endpoint.
+async fn chat_turn(
+    state: &AppState, client: &Client, login: &str, agent: i32, room: Uuid,
+    socket: Peer, bound: &Value,
+) -> Result<Peer, Box<dyn std::error::Error>> {
+    use crate::app::llm::{store::InferenceStore, worker};
+    let pool = &state.pool;
+    let session = Uuid::new_v4();
+    let args = json!({"session_id":session});
+    let call = |id, name, arguments| Exchange::new(|_| true, Reply::Tool { id, name, arguments });
+    let provider = ScriptedRig::start("desktop-vision", vec![
+        call("open", "vnc_open", json!({})),
+        call("before", "vnc_screenshot", args.clone()),
+        call("click", "vnc_mouse", json!({"session_id":session,"frame":1,
+            "geometry_generation":1,"action":"click","x":72,"y":24})),
+        call("after", "vnc_screenshot", args.clone()),
+        call("close", "vnc_close", args),
+        Exchange::new(|_| true, Reply::Text(&["The square moved."])),
+    ]).await;
+    sqlx::query("WITH provider AS (
+        INSERT INTO llm_providers(name,base_url) VALUES($1,$2) RETURNING id
+    ), model AS (
+        INSERT INTO llms(llm_provider_id,code,llm_name,label,input_image)
+        SELECT id,$1,'desktop-vision','Desktop vision',true FROM provider RETURNING id
+    ), profile AS (
+        INSERT INTO llm_profiles(code,label,created_at,updated_at,text_low_llm_id)
+        SELECT $1,'Desktop',now(),now(),id FROM model RETURNING id
+    ) UPDATE agents SET profile_id=profile.id FROM profile WHERE agents.id=$3")
+        .bind(format!("desktop-{room}")).bind(&provider.base_url).bind(agent).execute(pool).await?;
+    let peer = tokio::spawn(desktop(socket, Some((session, bound["owner"].as_str().unwrap().into()))));
+    let reply = client.post(format!("{BASE}/chat/rooms/{room}/messages"))
+        .bearer_auth(login).header("X-Galaris-Chat-Desktop", "s".repeat(43))
+        .json(&json!({"client_message_id":Uuid::new_v4(),"text":"Click the white square and check where it moved.",
+            "expected_deep":false,"work_requested":false})).send().await?;
+    assert_eq!(reply.status(), StatusCode::CREATED);
+    let (round, attempt): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT a.round_id,a.id FROM conversation_round_attempts a
+         JOIN conversation_rounds r ON r.id=a.round_id WHERE r.room_id=$1")
+        .bind(room).fetch_one(pool).await?;
+    worker::execute(attempt, &InferenceStore::new(pool.clone()), pool,
+        state.encryption.as_deref(), &state.shutdown).await.unwrap();
+    provider.assert_calls(6);
+    let requests = provider.finish().await?;
+    for (index, request) in requests.iter().enumerate() {
+        let offered = |name: &str| request["tools"].as_array().unwrap().iter()
+            .any(|t| t["function"]["name"] == name);
+        assert!(offered("vnc_mouse") && offered("vnc_screenshot") && !offered("chat_screenshot"));
+        let images = request["messages"].as_array().unwrap().iter()
+            .filter_map(|m| m["content"].as_array()).flatten()
+            .filter_map(|part| part["image_url"]["url"].as_str()).collect::<Vec<_>>();
+        if matches!(index, 2 | 4) {
+            let frame = screenshot(session, index == 4);
+            assert_eq!(images, [format!("data:image/jpeg;base64,{}", frame["content"][1]["data"].as_str().unwrap())]);
+        } else {
+            assert!(images.is_empty());
+        }
+    }
+    let status: String = sqlx::query_scalar("SELECT status FROM conversation_rounds WHERE id=$1")
+        .bind(round).fetch_one(pool).await?;
+    assert_eq!(status, "SUCCEEDED");
+    Ok(peer.await?)
 }
 
 #[tokio::test]
@@ -229,6 +298,7 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
         shutdown: CancellationToken::new(),
     };
     let app = routes().merge(mcp::routes("http://localhost", Snapshots::new(false)))
+        .merge(crate::app::chat::message_router::routes())
         .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     crate::core::tls::install_default();
@@ -294,7 +364,7 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
         let (answer, ()) = tokio::join!(request(), next);
         assert_eq!(answer.unwrap()["result"], "current");
     }).await?;
-    let peer = tokio::spawn(desktop(socket));
+    let peer = tokio::spawn(desktop(socket, None));
     let endpoint = || {
         client.post(format!("{BASE}/mcp/{code}")).bearer_auth(&token)
             .header("Accept", "application/json, text/event-stream")
@@ -444,7 +514,7 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
     let role: i32 = sqlx::query_scalar("INSERT INTO roles(code) VALUES($1) RETURNING id")
         .bind(&code).fetch_one(&pool).await?;
     sqlx::query("INSERT INTO role_privileges(role_id,privilege_id)
-        SELECT $1,id FROM privileges WHERE code IN ('SERVICE_EDIT','CHAT_SEND')")
+        SELECT $1,id FROM privileges WHERE code IN ('SERVICE_EDIT','CHAT_SEND','CHAT_ACCESS')")
         .bind(role).execute(&pool).await?;
     sqlx::query("INSERT INTO assignments(user_id,role_id,is_default) VALUES($1,$2,true)")
         .bind(user).bind(role).execute(&pool).await?;
@@ -472,11 +542,37 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
     ) INSERT INTO messenger_room_users(room_id,user_id,role)
       SELECT direct.id,identity_row.id,'owner' FROM direct,identity_row")
         .bind(agent).bind(Uuid::new_v4()).bind(user).bind(room).execute(&pool).await?;
+    sqlx::query("WITH member AS (
+        INSERT INTO messenger_users(id,service_id,agent_id,external_id,display_name,is_ai)
+        SELECT gen_random_uuid(),id,$1,'agent:' || $1::integer::text,'Observer',true FROM services
+        WHERE code='chat' RETURNING id
+    ) INSERT INTO messenger_room_users(room_id,user_id,role) SELECT $2,id,'member' FROM member")
+        .bind(agent).bind(room).execute(&pool).await?;
+    sqlx::query("UPDATE messenger_rooms SET external_id=$2 WHERE id=$1")
+        .bind(room).bind(format!("chat:direct:{agent}:{user}:{room}")).execute(&pool).await?;
     let scope = |room: Uuid| json!({"agent":agent,"room":room,"key":"s".repeat(43)});
     assert_eq!(connect(&login, relay, &device, scope(Uuid::new_v4())).await.1["error"], 403);
     let (mut socket, bound) = connect(&login, relay, &device, scope(room)).await;
     assert_eq!(bound["owner"].as_str().unwrap().len(), 64);
+    // Hold the room as a concurrent message post does. The heartbeat must
+    // leave the session readable until that post has recorded its source.
+    let mut posting = pool.begin().await?;
+    assert!(crate::app::messenger::native_input::lock_post_target(&mut posting, room, user)
+        .await.unwrap().is_some());
     socket.send(Message::Text(json!({"ready":true}).to_string().into())).await?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted
+             AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+        ).fetch_one(&mut *posting).await.unwrap() {
+            tokio::task::yield_now().await;
+        }
+    }).await?;
+    sqlx::query("SELECT id FROM chat_desktop_screen_sessions
+        WHERE user_id=$1 AND web_family=$2 AND control_binding IS NOT NULL FOR SHARE NOWAIT")
+        .bind(user).bind(&family).fetch_one(&mut *posting).await?;
+    posting.rollback().await?;
+    let mut socket = Box::pin(chat_turn(&state, &client, &login, agent, room, socket, &bound)).await?;
     sqlx::query("UPDATE connections SET active=false WHERE id=$1")
         .bind(connection).execute(&pool).await?;
     tokio::time::timeout(Duration::from_secs(10), async {

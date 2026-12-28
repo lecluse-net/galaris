@@ -40,6 +40,12 @@ dispatch ledger after fresh discovery and authorization. A bounded image
 accompanies the next physical Rig call without entering checkpoints or
 receipts. Tool responses still contain the frame metadata.
 
+On 2026-12-28 Desktop added an opt-in for agent-initiated sharing. Only the
+native menu can grant it for the current private chat. The authenticated socket
+can now be available before a monitor is selected. In this mode `vnc_open`
+starts a fresh portal session and `vnc_close` stops its helper. A local start
+without this opt-in retains the original desktop-owned stream lifetime.
+
 Closing an agent lease leaves the local grant available. Local revocation closes
 the helper and the relay. The helper attempts to release held inputs before
 closing the portal. A transport failure can leave an uncertain outcome and
