@@ -143,6 +143,7 @@ et [le cycle du Work](../../../../_bmad-output/decisions/0336-work-domain.md).
 | R061 | 23/11 | Adaptée | Conserver l’enregistrement de l’appel et sa comptabilité. Distinguer cet historique de la [rétention des traces détaillées](../../../../back/app/llm/trace_retention/tests.rs). |
 | R062 | 25/09 | Active | L’[agent proposé à l’initialisation](../../../../back/app/agent/defaults/tests.rs) reste modifiable et supprimable. Ne pas le rétablir lors d’une synchronisation ultérieure. |
 | R125 | 27/12 | Active | Tester la pile agentique directement avec des tests dédiés. À demande, droits et état identiques, la provenance du Work peut fournir du contexte au prompt, mais ne doit modifier ni l’exécution ni la reprise. Cette règle évite qu’un même échec soit récupérable selon le seul point d’entrée. |
+| R127 | 28/12 | Active | Dans la [pile agentique](../../galaris-agent-execution/SKILL.md), avertir avant l’envoi si la taille estimée du prompt dépasse la fenêtre de contexte renseignée pour le modèle. Afficher l’estimation et la limite configurée en jetons pour faciliter le diagnostic d’une erreur de paramétrage. Si le maximum est absent ou non positif, ne rien supposer, même pour un modèle reconnu par le catalogue. L’estimation ne justifie ni blocage ni troncature. |
 
 ## Services
 

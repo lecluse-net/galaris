@@ -295,6 +295,8 @@ struct ConfiguredModel {
     model_name: String,
     model_code: String,
     #[sqlx(default)]
+    context_length: Option<i32>,
+    #[sqlx(default)]
     input_image: bool,
     provider_id: i32,
     provider_name: String,
@@ -649,7 +651,7 @@ async fn configured_model_in(
 ) -> Result<ConfiguredModel, InferenceError> {
     static MODEL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
-        "SELECT m.id AS llm_id, m.llm_name AS model_name, m.code AS model_code, m.input_image,
+        "SELECT m.id AS llm_id, m.llm_name AS model_name, m.code AS model_code, m.input_image, m.context_length,
                 p.id AS provider_id, p.name AS provider_name,
                 p.catalog_code, p.provider_type, p.base_url, p.api_key,
                 NULLIF(p.oauth_credentials, '') IS NOT NULL AS has_oauth,
@@ -816,7 +818,7 @@ impl ConfiguredModel {
             credential_revision: signed_credential_revision(self.api_key.as_deref()),
         };
         Ok(AdmittedModel {
-            driver,
+            driver: driver.with_context_length(self.context_length),
             provider_id: self.provider_id,
             provider_name: self.provider_name,
             provider_code: self.catalog_code,
@@ -943,7 +945,7 @@ impl ConfiguredModel {
             .catalog_code
             .or_else(|| (self.provider_type != "openai_compatible").then_some(self.provider_type));
         Ok(AdmittedModel {
-            driver,
+            driver: driver.with_context_length(self.context_length),
             provider_id: self.provider_id,
             provider_name: self.provider_name,
             provider_code,
@@ -1614,6 +1616,7 @@ mod tests {
             llm_id: 1,
             model_name: "synthetic-model".into(),
             model_code: "synthetic".into(),
+            context_length: None,
             input_image: false,
             provider_id: 1,
             provider_name: "Synthetic fixture".into(),

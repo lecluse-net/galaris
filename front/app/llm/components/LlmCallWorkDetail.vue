@@ -70,6 +70,7 @@
             />
           </div>
         </div>
+        <LlmContextWarning :warning="call.usage?.context_warning" />
         <q-item-label v-if="!isExpanded && preview" caption lines="2">
           {{ preview }}
         </q-item-label>
@@ -91,6 +92,7 @@ import { useI18n } from 'vue-i18n'
 import { StatusBadge } from '@/core/util'
 import LlmCallStopButton from './LlmCallStopButton.vue'
 import LlmCallDetails from './LlmCallDetails.vue'
+import LlmContextWarning from './LlmContextWarning.vue'
 import LlmCallTokenBadge from './LlmCallTokenBadge.vue'
 import {
   formatApiCost,

@@ -1,6 +1,50 @@
 import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 import { call } from './data.mjs'
 
+test('a context warning follows the physical call from live supervision to history', async ({ page }, testInfo) => {
+  const warning = { estimated_input_tokens: 141200, context_length: 128000 }
+  const running = { ...call, status: 'running', input_tokens: 0, output_tokens: 0, response_text: '' }
+  let live = [running]
+  let history = []
+  await jsonRoute(page, '**/api/llm-providers/llms*', [])
+  await page.route('**/api/llm-calls/running*', route => route.fulfill({ json: live }))
+  await page.route('**/api/llm-calls/history*', route => route.fulfill({ json: {
+    items: history, page: 1, page_size: 50, total: history.length,
+    summary: { completed: history.filter(item => item.status === 'completed').length,
+      errors: history.filter(item => item.status === 'failed').length,
+      running: live.length, total_cost: 0, total_inference_cost: 0 },
+  } }))
+  await mount(page, 'app/index/pages/work.vue', {
+    route: '/work?tab=llm', shell: true, privileges: ['LLM_CALL_ACCESS'], locale: 'fr',
+  })
+  const row = page.locator('.llm-call').filter({ hasText: call.id })
+  const notice = row.getByRole('alert')
+  const refresh = () => page.evaluate(() => window.testApp.emitSocket('llm_call.invalidate', { data: {} }))
+  await expect(row).toBeVisible()
+  await expect(notice).toHaveCount(0)
+  live = [{ ...running, usage: { context_warning: warning } }]
+  await refresh()
+  await expect(notice).toContainText(/141\s*200.*128\s*000/)
+  await row.screenshot({ path: testInfo.outputPath('live.png') })
+  history = [{ ...call, usage: { ...call.usage, context_warning: warning } }]
+  live = []
+  await refresh()
+  await expect(page.locator('.llm-history-card').getByRole('alert')).toBeVisible()
+  await expect(row.locator('.llm-output-token-badge')).toContainText(String(call.output_tokens))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.evaluate(() => window.testApp.dark(true))
+  await row.screenshot({ path: testInfo.outputPath('history-mobile.png') })
+  history = [{ ...running, id: 'refused', status: 'failed', error: 'context_length_exceeded',
+    usage: { context_warning: { estimated_input_tokens: 6800, context_length: 4096 } } }, ...history]
+  await refresh()
+  const refused = page.locator('.llm-call').filter({ hasText: 'refused' })
+  await expect(refused.getByRole('alert')).toContainText(/6\s*800.*4\s*096/)
+  await expect(notice).toContainText(/141\s*200.*128\s*000/)
+  await refused.screenshot({ path: testInfo.outputPath('failed.png') })
+  await setPrivileges(page, [])
+  await expect(notice).toHaveCount(0)
+})
+
 test('activity invalidations refresh totals from the journal and clear them on access loss', async ({ page }) => {
   let total = 1234
   const avatars = []
@@ -31,7 +75,7 @@ test('activity invalidations refresh totals from the journal and clear them on a
   await expect(page.getByRole('img', { name: 'Agent 8' })).toHaveCount(0)
 })
 
-test('work call invalidations coalesce, replay during a read and discard late results after a switch', async ({ page }) => {
+test('work call invalidations coalesce, replay during a read and discard late results after a switch', async ({ page }, testInfo) => {
   await jsonRoute(page, '**/api/llm-providers/llms*', [])
   const pending = []
   let reads = 0
@@ -53,6 +97,7 @@ test('work call invalidations coalesce, replay during a read and discard late re
   await invalidate()
   const first = { ...call, work_id: 'first' }
   const decision = { ...first, id: 'later', purpose: 'agent.dispatch', work_attempt_id: 'next-attempt',
+    usage: { ...call.usage, context_warning: { estimated_input_tokens: 9900, context_length: 8192 } },
     correlation_ref: 'synthetic/selector', response_text: 'Newest decision' }
   const removed = { ...first, id: 'deleted-during-load', response_text: 'Archived response' }
   const rows = page.locator('.llm-call-work-detail')
@@ -64,7 +109,10 @@ test('work call invalidations coalesce, replay during a read and discard late re
   await pending.shift().fulfill({ json: [first, removed] })
   await expect.poll(() => pending.length).toBe(1)
   await expect(rows).toHaveCount(2)
-  await expect(rows.filter({ hasText: 'Newest decision' })).toHaveCount(1)
+  const updated = rows.filter({ hasText: 'Newest decision' })
+  await expect(updated).toHaveCount(1)
+  await expect(updated.getByRole('alert')).toContainText(/9,900.*8,192/)
+  await updated.screenshot({ path: testInfo.outputPath('work-call.png') })
   await expect(page.getByText('Archived response', { exact: true })).toHaveCount(0)
   await page.evaluate(() => window.testApp.setProps({ workId: 'second' }))
   await expect(rows).toHaveCount(0)

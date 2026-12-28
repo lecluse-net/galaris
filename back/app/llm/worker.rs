@@ -1565,6 +1565,9 @@ async fn drive(
             scope.output_validator.take(),
         )
     };
+    // The facade prepares the complete wire input synchronously. The provider
+    // stream has not been polled yet.
+    store.warn_context(call_id, request.llm_id, transport.context_warning()).await;
     let mut control_changes = super::store::Changes::new(claim.lease.inference_id);
     // Both native Work and a Work gateway can be stopped before their
     // projected inference changes. Notices only advance the authority check.

@@ -150,6 +150,7 @@ pub(crate) struct RigProviderSettings {
 
 pub(crate) struct RigDriver {
     model: DynModel<RigCompletion>,
+    context_length: Option<i32>,
     relaxed_responses: Option<DynModel<RigCompletion>>,
     chat_wire: Option<wire::Chat>,
     responses_wire: Option<Responses>,
@@ -159,6 +160,16 @@ pub(crate) struct RigDriver {
 }
 
 impl RigDriver {
+    pub(super) fn with_context_length(mut self, context_length: Option<i32>) -> Self {
+        self.context_length = context_length;
+        self
+    }
+
+    pub(super) fn context_window(&self) -> Option<i32> {
+        // Only the configured model can supply the maximum for this deployment.
+        self.context_length
+    }
+
     /// Builds managed Codex only from the bridge's owner-bound credential.
     pub(crate) fn new_codex(
         base_url: &str,
@@ -202,6 +213,7 @@ impl RigDriver {
         let transport = provider_transport()?;
         let wire = Responses::new(config, model).with_strict_tools();
         Ok(Self {
+            context_length: None,
             relaxed_responses: relaxed_responses(&wire, &transport),
             responses_wire: Some(wire.clone()),
             model: Model::new(wire, transport).erase(),
@@ -387,6 +399,7 @@ impl RigDriver {
             }
         };
         Ok(Self {
+            context_length: None,
             model,
             relaxed_responses: relaxed,
             chat_wire,
@@ -461,6 +474,7 @@ impl RigDriver {
         let wire = self.perplexity_chat_wire.clone()?;
         Some(Self {
             model: Model::new(wire.clone(), provider_transport().ok()?).erase(),
+            context_length: self.context_length,
             relaxed_responses: None,
             chat_wire: Some(wire),
             responses_wire: None,
@@ -1235,6 +1249,7 @@ impl RigDriver {
             ))])),
             None => request,
         };
+        evidence.check_context(self, &request);
         let context = evidence.observe_run(run_id);
         if let Some(sender) = sender {
             let reply = self
@@ -1330,6 +1345,9 @@ impl RigDriver {
             };
             if let Some(media) = image {
                 media.attach(&mut request.chat_history)?;
+            }
+            if let Some(evidence) = &evidence {
+                evidence.check_context(self, &request);
             }
             let chat = if let Some((wire, name)) = self.chat_wire.as_ref().zip(output_tool.as_ref())
             {

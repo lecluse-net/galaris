@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::llm::chat_proxy::{COMPACT_PURPOSE, gateway_status};
+use crate::app::llm::context_warning::{ContextWarning, content};
 use serde_json::json;
 
 pub(super) async fn execute(
@@ -55,6 +56,10 @@ pub(super) async fn execute(
     else {
         return Ok(());
     };
+    let warning = ContextWarning::check(model.driver.context_window(), || {
+        content(&api["compact_body"]["instructions"]) + content(&api["compact_body"]["input"])
+    });
+    store.warn_context(call_id, request.llm_id, warning).await;
     let start = Instant::now();
     let mut result = AIResult::new(request);
     let deadline = tokio::time::sleep(Duration::from_secs_f64(call_deadline(claim, timeout)));

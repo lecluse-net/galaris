@@ -347,6 +347,36 @@ fn chat_fixture(truncated: bool) -> String {
 }
 
 #[tokio::test]
+async fn context_warning_uses_the_selected_window_and_the_final_tool_catalogue() {
+    let mut provider = sse_provider(chat_fixture(false)).await;
+    let protocol = RigProtocol::OpenAiChat;
+    assert!(driver(&provider, protocol, "unlisted-fixture").context_window().is_none());
+    let known = driver(&provider, protocol, "gpt-4.1-mini");
+    assert!(known.model.spec().and_then(|spec| spec.context_window).is_some());
+    assert!(known.context_window().is_none());
+    let model = known.with_context_length(Some(128));
+    let mut turn = ToolTurn::default();
+    let description = "Synthetic lookup. ".repeat(100);
+    turn.definitions.push(("lookup".into(), description.clone(), json!({
+        "type":"object","properties":{},"additionalProperties":false
+    })));
+    let plain = model.physical_call();
+    let _unsent = plain.stream(request());
+    assert!(plain.context_warning().is_none());
+    let tool = model.physical_call().with_tools(turn);
+    let stream = tool.stream(request());
+    let warning = tool.context_warning().unwrap();
+    assert_eq!(warning.context_length, 128);
+    assert!(warning.estimated_input_tokens > 128);
+    assert!(provider.requests.try_recv().is_err());
+    let events = stream.collect::<Vec<_>>().await;
+    assert!(matches!(events.last(), Some(Ok(DriverEvent::Completed(_)))));
+    let sent = provider.requests.try_recv().unwrap();
+    assert_eq!(sent.body["tools"][0]["function"]["description"], description);
+    assert!(provider.requests.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn custom_chat_forwards_profile_effort_for_an_unlisted_model() {
     let mut provider = sse_provider(chat_fixture(false)).await;
     let protocol = RigProtocol::for_provider("openai_compatible", None).unwrap();

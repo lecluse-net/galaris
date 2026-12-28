@@ -107,6 +107,39 @@ impl Default for CallAccounting {
 }
 
 impl InferenceStore {
+    pub(in crate::app::llm) async fn warn_context(
+        &self,
+        call_id: Uuid,
+        llm_id: i32,
+        warning: Option<crate::app::llm::context_warning::ContextWarning>,
+    ) {
+        let Some(warning) = warning else { return };
+        tracing::warn!(
+            %call_id, llm_id,
+            estimated_input_tokens = warning.estimated_input_tokens,
+            context_length = warning.context_length,
+            "Estimated prompt size exceeds the model context window. Sending the request unchanged."
+        );
+        // A supervision write must never decide whether the provider is called.
+        let publish = async {
+            let mut tx = self.pool.begin().await?;
+            let updated = sqlx::query(
+                "UPDATE llm_calls SET usage=usage || $2, updated_at=clock_timestamp()
+                 WHERE id=$1 AND status='running'",
+            )
+            .bind(call_id)
+            .bind(json!({"context_warning": warning}))
+            .execute(&mut *tx).await?;
+            if updated.rows_affected() != 0 {
+                notify_llm_call(&mut tx, call_id).await?;
+            }
+            tx.commit().await
+        };
+        if publish.await.is_err() {
+            tracing::warn!(%call_id, "Could not publish the prompt size warning");
+        }
+    }
+
     #[cfg(test)]
     pub(crate) async fn start_call(
         &self,
@@ -1024,7 +1057,7 @@ async fn record_receipt(
         "failed"
     };
     sqlx::query(
-        "UPDATE llm_calls SET status=$2,response_text=$3,reasoning=$4,usage=$5,input_tokens=$6,
+        "UPDATE llm_calls SET status=$2,response_text=$3,reasoning=$4,usage=usage || $5,input_tokens=$6,
          output_tokens=$7,total_tokens=$8,cache_read_tokens=$9,cache_write_tokens=$10,reasoning_tokens=$11,
          cost=$12,inference_cost=$13,cost_estimated=$14,is_subscription=$15,finish_reason=$16,error=$17,
          upstream_request_id=COALESCE(upstream_request_id,$19),
@@ -1514,7 +1547,7 @@ async fn summarize_usage(
                    'token_quality',(ARRAY['unknown','partial','estimated','exact'])[
                      COALESCE(MIN(CASE usage->>'token_quality' WHEN 'exact' THEN 4 WHEN 'estimated' THEN 3
                        WHEN 'partial' THEN 2 WHEN 'unknown' THEN 1 ELSE
-                         CASE WHEN usage='{}'::jsonb THEN 1 ELSE 4 END END),1)],
+                         CASE WHEN usage='{}'::jsonb OR usage ? 'context_warning' THEN 1 ELSE 4 END END),1)],
                    'cost_quality',(ARRAY['unknown','partial','estimated','exact'])[
                      COALESCE(MIN(CASE WHEN is_subscription OR NOT cost_estimated THEN 4
                        WHEN usage->>'cost_quality'='partial' THEN 2

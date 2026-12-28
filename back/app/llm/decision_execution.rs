@@ -30,6 +30,7 @@ use crate::{
 use crate::app::{goal, work};
 
 use super::{
+    context_warning::{ContextWarning, json_tokens, tokens},
     model_admission::{
         AdmissionError,
         decision::{
@@ -265,7 +266,11 @@ impl DecisionExecution<'_> {
             let driver = NativeDecisionDriver::new(model.clone());
             let mut physical = request.clone();
             physical.llm_id = model.proof.llm_id();
-            let (mut result, interrupted) = self.collect(call_id, &driver, physical).await?;
+            let (mut result, interrupted) = self.collect(call_id, &driver, physical, || {
+                ContextWarning::check(model.context_length, || {
+                    tokens(&request.system_prompt) + tokens(&request.prompt) + json_tokens(questions)
+                })
+            }).await?;
             if let Some((_, reason)) = &alternate
                 && let Some(decision) = &mut result.structured_output
             {
@@ -401,7 +406,7 @@ impl DecisionExecution<'_> {
             return Ok(());
         };
         let driver = model.driver.physical_call_for(call_id);
-        let (mut result, interrupted) = self.collect(call_id, &driver, request).await?;
+        let (mut result, interrupted) = self.collect(call_id, &driver, request, || driver.context_warning()).await?;
         if let Some(usage) = driver.partial_failure().and_then(|partial| partial.usage) {
             result.usage = usage;
         }
@@ -567,13 +572,16 @@ impl DecisionExecution<'_> {
         call_id: Uuid,
         driver: &dyn InferenceDriver,
         mut request: InferenceRequest,
+        warning: impl FnOnce() -> Option<ContextWarning>,
     ) -> Result<(AIResult, bool), StoreError> {
         request.deadline_seconds = Some(super::worker::call_deadline(
             self.claim,
             self.timeout_minutes,
         ));
         let cancellation = CancellationToken::new();
+        let llm_id = request.llm_id;
         let mut events = InferenceFacade::physical_stream(driver, request, cancellation.clone());
+        self.store.warn_context(call_id, llm_id, warning()).await;
         let mut timer = time::interval(HEARTBEAT_INTERVAL);
         timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut failure = None;

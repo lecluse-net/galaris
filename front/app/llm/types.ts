@@ -51,7 +51,10 @@ export interface LLMCall {
   tool_calls: LLMToolCall[]
   raw_response: string
   finish_reason?: string
-  usage: Record<string, any>
+  usage: {
+    context_warning?: { estimated_input_tokens: number, context_length: number }
+    [field: string]: unknown
+  }
   input_tokens: number
   output_tokens: number
   total_tokens: number

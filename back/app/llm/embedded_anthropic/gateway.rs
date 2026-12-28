@@ -18,6 +18,7 @@ use crate::{
     app::{
         harness::contracts::{AIResult, InferenceError, InferenceOrigin, UsageQuality},
         llm::{
+            context_warning::{ContextWarning, content, json_tokens},
             embedded_limit::{self, LimitError},
             worker::{arbitration::Ticket, call_timeout_minutes},
             model_admission::{
@@ -149,8 +150,9 @@ async fn messages(
         let call = pending.call.as_ref().ok_or(InferenceError::Storage)?.id();
         let cancel = pending.shutdown.child_token();
         let mut diagnostics = Map::new();
+        let store = pending.store.clone();
         let response = pending.await_transport(async {
-            Ok(translated::stream(input, &model, call, cancel, &mut diagnostics).await)
+            Ok(translated::stream(input, &model, call, cancel, &mut diagnostics, &store).await)
         }).await;
         pending.receipt.result.metadata.extend(diagnostics);
         let upstream = match response {
@@ -419,7 +421,7 @@ async fn admit_generation(
     };
     drop(control);
 
-    let call_id = call.id().to_string();
+    let call_id = call.id();
     let mut pending = PendingCall {
         _ticket: ticket,
         store,
@@ -439,7 +441,17 @@ async fn admit_generation(
         settlement_cancelled: None,
     };
     pending.receipt.result.usage.requests = 1;
-    Ok((call_id, pending))
+    // Keep the settlement guard alive across the optional journal write.
+    if model.native_messages() {
+        let warning = ContextWarning::check(model.driver.context_window(), || {
+            let instructions = body.get("system").map_or(0, |system| 4 + content(system));
+            let messages = body.get("messages").and_then(Value::as_array).into_iter().flatten()
+                .map(|message| 4 + content(&message["content"])).sum::<u64>();
+            3 + instructions + messages + pending.declarations.as_ref().map_or(0, json_tokens)
+        });
+        pending.store.warn_context(call_id, authority.model_id, warning).await;
+    }
+    Ok((call_id.to_string(), pending))
 }
 
 async fn count_tokens(

@@ -105,6 +105,7 @@
         </div>
       </div>
     </div>
+    <LlmContextWarning :warning="call.usage?.context_warning" />
     <q-slide-transition>
       <div v-show="detailsExpanded" class="details">
         <q-linear-progress v-if="readingReceipt" indeterminate />
@@ -128,6 +129,7 @@ import { copyToClipboard, useQuasar } from 'quasar'
 import { useAgentStore } from '@/app/agent/facade'
 import { StatusBadge } from '@/core/util'
 import LlmCallDetails from './LlmCallDetails.vue'
+import LlmContextWarning from './LlmContextWarning.vue'
 import LlmCallTokenBadge from './LlmCallTokenBadge.vue'
 import LlmCallStopButton from './LlmCallStopButton.vue'
 import { formatApiCost, formatBilledCost } from '../presentation'

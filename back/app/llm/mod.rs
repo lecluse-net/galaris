@@ -17,6 +17,7 @@ mod configured_models;
 pub(crate) mod chat_dictation;
 pub(crate) mod chat_speech;
 pub(crate) mod contact;
+mod context_warning;
 mod decision_execution;
 pub(crate) use decision_execution::PROFILE_BINDING;
 pub(crate) mod decision_router;

@@ -71,13 +71,16 @@ fn frame(kind: &str, mut payload: Value) -> Vec<u8> {
 pub(super) async fn stream(
     turn: Turn, model: &AdmittedModel, id: Uuid, cancellation: CancellationToken,
     diagnostics: &mut Map<String, Value>,
+    store: &super::super::store::InferenceStore,
 ) -> Result<BoxStream<'static, Result<Vec<u8>, InferenceError>>, super::super::store::ProfileFallbackReason> {
     let mut transport = model.driver.physical_call_for(id);
     if let Some(tools) = &turn.tools {
         transport = transport.with_tools(tools.clone());
     }
     let show_thinking = matches!(turn.request.origin, InferenceOrigin::Deep { .. });
+    let llm_id = turn.request.llm_id;
     let mut events = InferenceFacade::physical_tool_stream(&transport, turn.request, cancellation);
+    store.warn_context(id, llm_id, transport.context_warning()).await;
     // A provider rejection is eligible only before any output reaches Claude.
     let first = events.next().await;
     if let Some(PhysicalAgentEvent::Result { result, .. }) = &first

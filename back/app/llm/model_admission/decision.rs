@@ -400,6 +400,7 @@ pub(crate) struct AdmittedDecisionModel {
     pub proof: DecisionPermit,
     pub provider_name: String,
     pub model_name: String,
+    pub context_length: Option<i32>,
     pub pricing: TokenPricing,
     transport: ReqwestClient,
     protocol: Protocol,
@@ -794,6 +795,7 @@ pub(crate) async fn admit_specialized(
         protocol,
         provider_name: selected.model.provider_name,
         model_name: selected.model.model_name,
+        context_length: selected.model.context_length,
         pricing: selected.model.pricing,
         transport: super::super::rig::provider_transport()?,
         base_url: selected.model.base_url,
@@ -1261,7 +1263,7 @@ async fn read_selected_model(
         ""
     };
     let query = format!(
-        "SELECT m.id AS llm_id, m.llm_name AS model_name, m.code AS model_code,
+        "SELECT m.id AS llm_id, m.llm_name AS model_name, m.code AS model_code, m.context_length,
             p.id AS provider_id, p.name AS provider_name, p.catalog_code, p.provider_type,
             p.base_url, p.api_key, NULLIF(p.oauth_credentials, '') IS NOT NULL AS has_oauth,
             p.user_id AS owner_id, p.subscription_acknowledged, m.is_subscription AS subscription,

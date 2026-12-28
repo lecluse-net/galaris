@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::{RigDriver, RigMedia, RigProtocol, image, partial_usage};
 use crate::app::{
     harness::contracts::{DriverStream, InferenceDriver, InferenceError, InferenceRequest, Usage},
-    llm::store::ProfileFallbackReason,
+    llm::{context_warning::{self, ContextWarning}, store::ProfileFallbackReason},
 };
 
 /// One physical Rig request and its private, sanitized retry evidence.
@@ -45,6 +45,10 @@ pub(crate) struct PartialRigFailure {
 }
 
 impl<'a> PhysicalRigCall<'a> {
+    pub(in crate::app::llm) fn context_warning(&self) -> Option<ContextWarning> {
+        self.evidence.context_warning.get().copied()
+    }
+
     pub(in crate::app::llm) fn with_client_image(mut self, image: RigMedia) -> Self {
         self.image = Mutex::new(Some(image.from_authenticated_client()));
         self
@@ -217,6 +221,7 @@ impl InferenceDriver for PhysicalRigCall<'_> {
 #[derive(Default)]
 pub(super) struct PhysicalEvidence {
     pub(super) call_id: Option<Uuid>,
+    context_warning: std::sync::OnceLock<ContextWarning>,
     pub(super) chat_response_id: std::sync::OnceLock<String>,
     pub(super) tools: std::sync::OnceLock<super::ToolTurn>,
     pub(super) opaque_input: std::sync::OnceLock<Vec<Value>>,
@@ -249,6 +254,12 @@ impl Witness for PhysicalEvidence {
 }
 
 impl PhysicalEvidence {
+    pub(super) fn check_context(&self, driver: &RigDriver, request: &rig_core::completion::CompletionRequest) {
+        if let Some(warning) = ContextWarning::check(driver.context_window(), || context_warning::completion(request)) {
+            let _ = self.context_warning.set(warning);
+        }
+    }
+
     pub(super) fn for_call(call_id: Uuid) -> Arc<Self> {
         Arc::new(Self {
             call_id: Some(call_id),

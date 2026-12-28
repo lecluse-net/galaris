@@ -90,6 +90,81 @@ pub(crate) fn stream_answer(model: &str, content: &str) -> impl IntoResponse + u
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
+async fn postgres_context_warning_precedes_dispatch_and_preserves_input_usage_and_result() {
+    use crate::app::llm::call_read::{Selection, list};
+    let pool = PgPoolOptions::new()
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, String>("SELECT current_database()")
+        .fetch_one(&pool).await.unwrap(), "rust_test");
+    let id = Uuid::new_v4();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (owner, model): (i32, i32) = sqlx::query_as(
+        "WITH owner AS (INSERT INTO users(email,hashed_password,is_active)
+            VALUES($1,'synthetic',true) RETURNING id),
+         provider AS (INSERT INTO llm_providers(name,provider_type,base_url,api_key,is_active)
+            VALUES($2,'openai_compatible',$3,'synthetic-key',true) RETURNING id),
+         model AS (INSERT INTO llms(llm_provider_id,code,llm_name,label,context_length)
+            SELECT id,$2,'test-context','Synthetic context',128 FROM provider RETURNING id)
+         SELECT owner.id,model.id FROM owner,model",
+    ).bind(format!("context-{id}@example.invalid")).bind(format!("context-{id}"))
+        .bind(endpoint).fetch_one(&pool).await.unwrap();
+    let check = async move |State(pool): State<PgPool>, Json(body): Json<Value>| {
+        let warning: Value = sqlx::query_scalar(
+            "SELECT usage->'context_warning' FROM llm_calls WHERE agent_run_id=$1 AND status='running'"
+        ).bind(id).fetch_one(&pool).await.unwrap();
+        assert_eq!(warning["context_length"], 128);
+        assert!(warning["estimated_input_tokens"].as_u64().unwrap() > 128);
+        // Chat can encode a single text block directly or as a content array.
+        for (message, expected) in [(0, "Private instruction. ".repeat(100)), (1, "Respond.".into())] {
+            let content = &body["messages"][message]["content"];
+            if content.is_array() {
+                assert_eq!(content, &json!([{"type":"text","text":expected}]));
+            } else {
+                assert_eq!(content, &json!(expected));
+            }
+        }
+        answer("test-context")
+    };
+    let app = Router::new().route("/v1/chat/completions", post(check)).with_state(pool.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let store = InferenceStore::new(pool.clone());
+    let request = InferenceRequest {
+        run_id: id,
+        llm_id: model,
+        origin: InferenceOrigin::Standalone,
+        prompt: "Respond.".into(),
+        system_prompt: "Private instruction. ".repeat(100),
+        history: Vec::new(),
+        parameters: ModelParameters::default(),
+        output: Output::Text,
+        purpose: "inference.fixture".into(),
+        deadline_seconds: None,
+    };
+    let authority = InferenceAuthority { requester_user_id: Some(owner), ..Default::default() };
+    store.create(id, &json!(request), &authority, false).await.unwrap();
+    execute(id, &store, &pool, None, &CancellationToken::new()).await.unwrap();
+    server.abort();
+    let snapshot = store.read(id).await.unwrap();
+    assert_eq!(snapshot.status, InferenceState::Completed);
+    let attempt = &snapshot.attempts[0];
+    assert_eq!(attempt.call_ids.len(), 1);
+    let result = attempt.result.as_ref().unwrap();
+    assert_eq!(result["result"], "Synthetic answer");
+    assert_eq!(result["usage"]["input_tokens"], 7);
+    let mut db = pool.acquire().await.unwrap();
+    let selection = || Selection { id: Some(attempt.call_ids[0]), ..Default::default() };
+    let calls = list(&mut db, None, selection()).await.unwrap();
+    let receipt = json!(&calls[0]);
+    assert_eq!(receipt["usage"]["context_warning"]["context_length"], 128);
+    assert!(!receipt["usage"]["context_warning"].to_string().contains("Private"));
+    assert_eq!(receipt["input_tokens"], 7);
+    assert!(list(&mut db, Some(owner), selection()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_output_validation_retry_counts_calls_and_keeps_rejected_text_private() {
     const WRONG_VALUE: &str = "fixture-invalid-output";
     let pool = PgPoolOptions::new()

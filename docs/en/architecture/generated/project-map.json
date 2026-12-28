@@ -13236,6 +13236,7 @@
           "configured_embeddings.rs",
           "configured_models.rs",
           "contact.rs",
+          "context_warning.rs",
           "cost.rs",
           "decision_execution.rs",
           "decision_router.rs",
@@ -19352,7 +19353,7 @@
         "declared_path": "/api/llm/anthropic/v1/messages",
         "file": "back/app/llm/embedded_anthropic/gateway.rs",
         "handler": "dispatch",
-        "line": 52,
+        "line": 53,
         "method": "POST",
         "module": "app.llm"
       },
@@ -19360,7 +19361,7 @@
         "declared_path": "/api/profile/anthropic/v1/messages",
         "file": "back/app/llm/embedded_anthropic/gateway.rs",
         "handler": "dispatch",
-        "line": 53,
+        "line": 54,
         "method": "POST",
         "module": "app.llm"
       },
@@ -19368,7 +19369,7 @@
         "declared_path": "/api/llm/anthropic/v1/models",
         "file": "back/app/llm/embedded_anthropic/gateway.rs",
         "handler": "dispatch",
-        "line": 58,
+        "line": 59,
         "method": "GET",
         "module": "app.llm"
       },
@@ -19376,7 +19377,7 @@
         "declared_path": "/api/llm/anthropic/v1/messages/count_tokens",
         "file": "back/app/llm/embedded_anthropic/gateway.rs",
         "handler": "dispatch",
-        "line": 59,
+        "line": 60,
         "method": "POST",
         "module": "app.llm"
       },
@@ -19384,7 +19385,7 @@
         "declared_path": "/api/profile/anthropic/v1/messages/count_tokens",
         "file": "back/app/llm/embedded_anthropic/gateway.rs",
         "handler": "dispatch",
-        "line": 63,
+        "line": 64,
         "method": "POST",
         "module": "app.llm"
       },

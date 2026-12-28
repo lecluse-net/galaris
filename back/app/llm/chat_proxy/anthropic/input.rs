@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::llm::context_warning::tokens;
 
 fn malformed() -> ApiError {
     invalid("Unsupported Anthropic content")
@@ -46,21 +47,6 @@ fn media_block(block: &Value, estimate: &mut u64) -> Result<Value, ApiError> {
         }
         _ => Err(malformed()),
     }
-}
-
-fn tokens(value: &str) -> u64 {
-    value
-        .chars()
-        .map(|c| match c as u32 {
-            0x3400..=0x4dbf
-            | 0x4e00..=0x9fff
-            | 0xf900..=0xfaff
-            | 0x3040..=0x30ff
-            | 0xac00..=0xd7af => 4u64,
-            _ => 1,
-        })
-        .sum::<u64>()
-        .div_ceil(4)
 }
 
 pub(in crate::app::llm) fn translate(body: Map<String, Value>) -> Result<(Value, Protocol), ApiError> {
