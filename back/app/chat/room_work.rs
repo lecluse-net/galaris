@@ -236,10 +236,9 @@ async fn postgres_chat_room_work_reads_external_history_under_live_membership()
         get(&format!("{detail}?agent_id={agent}")).await?.status(),
         StatusCode::FORBIDDEN
     );
-    // A standalone Work stays visible through manual holds and failure, but
-    // membership alone still only exposes the conversation tree.
+    // Only ongoing Work and automatic waits supplement the linked tree.
     let standalone: Uuid = sqlx::query_scalar(
-        "UPDATE work SET paused=true,data='{\"pause_reasons\":[\"user\"]}'
+        "UPDATE work SET paused=true,data='{\"pause_reasons\":[\"await\"]}'
          WHERE agent_id=$1 AND label='Unrelated' RETURNING id",
     ).bind(agent).fetch_one(&pool).await?;
     assert_eq!(read("").await?.json::<Value>().await?["total"], 1);
@@ -249,12 +248,32 @@ async fn postgres_chat_room_work_reads_external_history_under_live_membership()
     assert_eq!(page["total"], 2);
     assert!(page["items"].as_array().unwrap().iter().any(|w|
         w["id"] == json!(standalone) && w["paused"] == true && w["directly_linked"] == false));
-    sqlx::query("UPDATE work SET status='ERROR',paused=false,data='{}' WHERE id=$1")
+    let recent = Uuid::new_v4();
+    sqlx::query("INSERT INTO messenger_messages(id,connection_id,service_id,platform,remote_message_id,direction,messenger_room_id)
+        VALUES ($1,$2,$3,'matrix','recent','inbound',$4)")
+        .bind(recent).bind(connection).bind(service).bind(room).execute(&pool).await?;
+    let recent_only = format!("?from_message_id={recent}");
+    let page = read(&recent_only).await?.json::<Value>().await?;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["id"], json!(standalone));
+    for reason in ["user", "agent:42:hold"] {
+        sqlx::query("UPDATE work SET data=$2 WHERE id=$1")
+            .bind(standalone).bind(json!({"pause_reasons":["await", reason]}))
+            .execute(&pool).await?;
+        assert_eq!(read(&recent_only).await?.json::<Value>().await?["total"], 0);
+    }
+    sqlx::query("UPDATE work SET paused=false,data='{}' WHERE id=$1")
         .bind(standalone).execute(&pool).await?;
-    let page = read("").await?.json::<Value>().await?;
-    assert!(page["items"].as_array().unwrap().iter().any(|w|
-        w["id"] == json!(standalone) && w["status"] == "ERROR"));
-    sqlx::query("UPDATE work SET status='SUCCESS' WHERE id=$1")
+    assert_eq!(read(&recent_only).await?.json::<Value>().await?["total"], 1);
+    for status in ["ERROR", "SUCCESS"] {
+        sqlx::query("UPDATE work SET status=$2::text::workstatus WHERE id=$1")
+            .bind(standalone).bind(status).execute(&pool).await?;
+        assert_eq!(read(&recent_only).await?.json::<Value>().await?["total"], 0);
+        let page = load_panel("work").await?;
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["id"], json!(root));
+    }
+    sqlx::query("UPDATE work SET status='EXEC',deleted_at=now() WHERE id=$1")
         .bind(standalone).execute(&pool).await?;
     let page = read("").await?.json::<Value>().await?;
     assert_eq!(page["total"], 1);

@@ -2,7 +2,12 @@
     SELECT id FROM tree
     UNION
     SELECT w.id FROM public.work w
-    WHERE w.agent_id=$3 AND w.deleted_at IS NULL AND w.status <> 'SUCCESS'
+    WHERE w.agent_id=$3 AND w.deleted_at IS NULL
+      AND w.status NOT IN ('SUCCESS','ERROR','PAUSE')
+      AND (NOT w.paused OR (
+          (w.data->'pause_reasons' @> '["user"]') IS NOT TRUE
+          AND jsonb_path_exists(w.data->'pause_reasons','$[*] ? (@ like_regex "^agent:")') IS NOT TRUE
+      ))
 ), page AS (
     SELECT /* public work */
     FROM visible v JOIN public.work w ON w.id=v.id

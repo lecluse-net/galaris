@@ -215,6 +215,11 @@ test('agent work loads without messages, refreshes and follows the selected conv
   items.splice(0)
   await page.evaluate(() => window.testApp.emitSocket('work.update', { data: { id: 'work-1', status: 'SUCCESS' } }))
   await expect(page.locator('.agent-work-row')).toHaveCount(0)
+  // Loading an earlier exchange brings its completed Work back into the tree.
+  items.push(work(1))
+  await page.evaluate(() => window.testApp.setProps({ fromMessageId: 'earlier-message' }))
+  await expect(page.getByText('Work 1', { exact: true })).toBeVisible()
+  expect(requests.at(-1)?.get('from_message_id')).toBe('earlier-message')
   await jsonRoute(page, '**/api/chat/rooms/room-b/work?*', { items: [work(2)], total: 1, page: 1, page_size: 10 })
   await page.evaluate(() => window.testApp.setProps({ roomId: 'room-b' }))
   await expect(page.getByText('Work 2', { exact: true })).toBeVisible()

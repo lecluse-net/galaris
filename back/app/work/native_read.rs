@@ -162,8 +162,8 @@ const CHILD_PROJECTION: &str = "w.id, w.revision, w.label, w.objective, w.status
     ) AS data";
 
 /// Chat supplies an authorized room. Only its Agent's manager may additionally
-/// see unrelated ongoing, paused or failed Work. Linked children keep the same public projection
-/// and redaction rules as direct Work reads.
+/// see unlinked ongoing Work, including automatic waits. Linked children keep the
+/// same public projection and redaction rules as direct Work reads.
 pub(crate) async fn room_page(
     db: &mut PgConnection,
     room: Uuid,
