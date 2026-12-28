@@ -40,8 +40,8 @@
                 </a>
               </div>
             </q-banner>
-            <div class="row items-start q-gutter-sm">
-              <q-input v-model.number="sharedLimit" type="number" outlined dense min="0" step="1" class="col"
+            <div class="row items-start chatgpt-limit">
+              <q-input v-model.number="sharedLimit" type="number" outlined dense min="0" step="1" class="chatgpt-limit-input"
                 :label="t('llm.chatGptConnections.sharedLimit')" :hint="t('llm.chatGptConnections.sharedLimitHint')"
                 :readonly="!canEdit" :error="!sharedLimitValid" :error-message="t('llm.maxConcurrentCallsInvalid')" />
               <q-btn v-if="canEdit" color="primary" icon="save" :label="t('llm.chatGptConnections.saveLimit')"
@@ -635,6 +635,15 @@ watch(() => props.item?.key, () => {
 
 .provider-guide {
   font-size: 0.82rem;
+}
+
+.chatgpt-limit {
+  gap: 8px;
+}
+
+.chatgpt-limit-input {
+  flex: 1 1 220px;
+  min-width: 0;
 }
 
 .chatgpt-card-control {
