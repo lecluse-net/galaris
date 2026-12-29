@@ -101,6 +101,9 @@ durations. Ask the user first.
   Never repurpose production conversations, profiles, document titles or screenshots.
   Publish only anonymized aggregate findings and technical conclusions in audits.
   Keep diagnostics outside version control or under `artifacts/`. Preserve credits and licenses.
+- Always tell users what failed and why when the cause is known. Carry safe diagnostics
+  through retries and recovery to the visible message and details. When the cause is
+  unknown, identify the failed step and say what is unknown. Never guess or expose private data.
 - Before tagging or publishing, follow [galaris-release](.agents/skills/galaris-release/SKILL.md).
   Run `make release-check RELEASE_REF=<commit>` on the final commit, respect security
   gates and use the guarded publication workflows. Never replace published tags or installers.

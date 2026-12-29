@@ -823,6 +823,7 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
     #[derive(PartialEq)]
     enum Scenario {
         Failed,
+        AccessDeniedOnRetry,
         ProviderRejected,
         Deadline,
         Expired,
@@ -835,6 +836,7 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
     use Scenario::*;
     for scenario in [
         Failed,
+        AccessDeniedOnRetry,
         ProviderRejected,
         Deadline,
         Expired,
@@ -959,7 +961,7 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
             let reason: String = sqlx::query_scalar("SELECT last_error FROM conversation_rounds WHERE id=$1")
                 .bind(round.round_id).fetch_one(&pool).await.unwrap();
             assert_eq!(reason, "Le journal d’inférence est indisponible.");
-            assert_failure_notice(&pool, round.round_id, false).await;
+            assert_failure_notice(&pool, round.round_id, &reason).await;
             continue;
         }
         let (second, lease, status): (Uuid, Uuid, String) = sqlx::query_as(
@@ -994,7 +996,7 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
                 assert_eq!(outcome["success"], success);
                 assert_eq!(replies, 1);
                 if !success {
-                    assert_failure_notice(&pool, round.round_id, false).await;
+                    assert_failure_notice(&pool, round.round_id, "L’appel au fournisseur du modèle a échoué.").await;
                 }
                 assert_eq!(outcome["usage"]["requests"], 2);
                 assert_eq!(outcome["usage"]["input_tokens"], 14);
@@ -1045,6 +1047,9 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
             room.infer(&pool, &store, second, &request).await;
         } else {
             let second_lease = store.claim(second).await.unwrap().unwrap().lease;
+            if scenario == AccessDeniedOnRetry {
+                failure.fail(InferenceError::Forbidden);
+            }
             store.finish(&second_lease, &failure, false).await.unwrap();
         }
         if matches!(scenario, LateSuccess | LateFailure | Revoked) {
@@ -1077,17 +1082,14 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
             ).bind(round.round_id).fetch_one(&pool).await.unwrap());
             continue;
         }
-        if scenario == ProviderRejected {
-            let replies: Vec<(String, String)> = sqlx::query_as(
-                "SELECT m.text,r.last_error FROM conversation_rounds r
-                 JOIN conversation_round_messages l ON l.round_id=r.id AND l.role='output'
-                 JOIN messenger_messages m ON m.id=l.message_id WHERE r.id=$1",
-            ).bind(round.round_id).fetch_all(&pool).await.unwrap();
-            let expected = "Le fournisseur du modèle a refusé la requête. Le motif précis n’est pas disponible. (HTTP 400)";
-            assert_eq!(replies, [(expected.to_owned(), expected.to_owned())]);
-        } else {
-            assert_failure_notice(&pool, round.round_id, scenario == Deadline).await;
-        }
+        let expected = match scenario {
+            ProviderRejected => "Le fournisseur du modèle a refusé la requête. Le motif précis n’est pas disponible. (HTTP 400)",
+            AccessDeniedOnRetry => "L’opération demandée n’est pas autorisée.",
+            Deadline => "Le délai de réponse a expiré.",
+            LateSuccess | LateFailure => "Le délai accordé au serveur pour traiter ce message a expiré avant qu’il puisse valider la réponse.",
+            _ => "L’appel au fournisseur du modèle a échoué.",
+        };
+        assert_failure_notice(&pool, round.round_id, expected).await;
         if late_success {
             let outcome: Value = sqlx::query_scalar(
                 "SELECT execution_result FROM public.conversation_rounds WHERE id=$1"
@@ -1102,21 +1104,16 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
     }
 }
 
-async fn assert_failure_notice(pool: &PgPool, round: Uuid, timed_out: bool) {
-    let messages: Vec<String> = sqlx::query_scalar(
-        "SELECT m.text FROM conversation_rounds r
+async fn assert_failure_notice(pool: &PgPool, round: Uuid, expected: &str) {
+    let messages: Vec<(String, String)> = sqlx::query_as(
+        "SELECT m.text, r.last_error FROM conversation_rounds r
          JOIN conversation_round_messages l ON l.round_id=r.id AND l.role='output'
          JOIN messenger_messages m ON m.id=l.message_id AND m.messenger_room_id=r.room_id
          WHERE r.id=$1 AND r.status='ERROR_RESOLVED' AND r.delivery_state='DELIVERED'
            AND r.effect_started AND r.last_error IS NOT NULL AND m.direction='outbound'
            AND m.status='accepted' AND m.deleted_at IS NULL AND m.metadata->>'conversation_round_id'=r.id::text"
     ).bind(round).fetch_all(pool).await.unwrap();
-    let expected = if timed_out {
-        "Le délai de réponse a expiré. Vous pouvez réessayer."
-    } else {
-        "Une erreur m’a empêché de répondre. Vous pouvez réessayer."
-    };
-    assert_eq!(messages, [expected]);
+    assert_eq!(messages, [(expected.to_owned(), expected.to_owned())]);
 }
 
 struct Scratch(PathBuf);

@@ -1,7 +1,7 @@
 use sqlx::Acquire;
 
 use super::{
-    CANNOT_COMPLETE, DateTime, InferenceError, InferenceState, InferenceStore, LEASE_SECONDS,
+    DateTime, InferenceError, InferenceState, InferenceStore, LEASE_SECONDS, incident,
     MAX_ROUND_FAILURES, NATIVE_TEXT_WORKER, OriginClaim, PgPool, Postgres, Transaction, Utc, Uuid,
     Value, decode_claim, enqueue_round, json, lock_text_room, merge_failure, native_input_ids,
     store_error,
@@ -34,6 +34,7 @@ const ATTEMPTS: &str = "
 
 #[derive(sqlx::FromRow)]
 struct PriorAttempt {
+    language: String,
     id: Uuid,
     lease_token: Uuid,
     number: i32,
@@ -77,7 +78,7 @@ async fn decide_retry(
         return Ok(());
     }
     let Some(prior) = sqlx::query_as::<_, PriorAttempt>(&format!(
-        "SELECT a.id, a.lease_token, a.attempt_number AS number, a.status = 'CLAIMED' AS active,
+        "SELECT r.language, a.id, a.lease_token, a.attempt_number AS number, a.status = 'CLAIMED' AS active,
                 a.inference_admission, r.execution_result,
                 (SELECT count(*) FROM public.conversation_round_attempts failure
                  WHERE failure.round_id=r.id AND failure.status IN ('ERROR','INTERRUPTED')) AS previous_failures
@@ -122,13 +123,19 @@ async fn decide_retry(
             .get(*key)
             .is_some_and(|code| code == "storage")
     });
+    let reason = if prior.active {
+        incident::lease_lost_reason(&prior.language).to_owned()
+    } else {
+        incident::failure_reason(&prior.language, &result.metadata)
+            .unwrap_or_else(|| incident::unknown_reason(&prior.language).to_owned())
+    };
     if prior.active {
         sqlx::query(
             "UPDATE public.conversation_round_attempts SET status = 'ERROR', finished_at = clock_timestamp(), error = $2
              WHERE id = $1",
         )
         .bind(prior.id)
-        .bind(LEASE_LOST)
+        .bind(&reason)
         .execute(&mut *transaction)
         .await
         .map_err(|_| InferenceError::Storage)?;
@@ -218,22 +225,20 @@ async fn decide_retry(
         round_id,
         agent_id,
         authority.requester_user_id,
-        false,
-        None,
+        &reason,
     )
     .await?;
     sqlx::query(
         "UPDATE public.conversation_rounds SET status = 'ERROR_RESOLVED',
-             last_error = coalesce($2, nullif(last_error, ''), $4), finished_at = clock_timestamp(),
+             last_error = $2, finished_at = clock_timestamp(),
              delivery_state = CASE WHEN $3 THEN 'DELIVERED' ELSE 'SKIPPED' END,
              effect_started = $3, effect_started_at = CASE WHEN $3 THEN clock_timestamp() END,
              lease_token = NULL, lease_owner = NULL, lease_expires_at = NULL
          WHERE id = $1",
     )
     .bind(round_id)
-    .bind(prior.active.then_some(LEASE_LOST))
+    .bind(&reason)
     .bind(notice.is_some())
-    .bind(CANNOT_COMPLETE)
     .execute(&mut *transaction)
     .await
     .map_err(|_| InferenceError::Storage)?;
@@ -261,12 +266,11 @@ pub(super) async fn failure_notice(
     round_id: Uuid,
     agent_id: i32,
     requester: Option<i32>,
-    timed_out: bool,
-    provider_notice: Option<&str>,
+    reason: &str,
 ) -> Result<Option<Uuid>, InferenceError> {
     let Some(user) = requester else { return Ok(None) };
-    let anchor = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>, String)>(
-        "SELECT r.room_id, m.id, r.contact_memory_item_id, r.language
+    let anchor = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>)>(
+        "SELECT r.room_id, m.id, r.contact_memory_item_id
          FROM public.conversation_rounds r
          JOIN public.conversation_round_attempts a ON a.round_id=r.id AND a.attempt_number=r.attempt_count
          JOIN public.conversation_round_messages l ON l.round_id=r.id AND l.role='input'
@@ -283,23 +287,15 @@ pub(super) async fn failure_notice(
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|_| InferenceError::Storage)?;
-    let Some((room_id, anchor_id, contact_id, language)) = anchor else { return Ok(None) };
+    let Some((room_id, anchor_id, contact_id)) = anchor else { return Ok(None) };
     if !crate::app::agent::dialogue::lock_human_dialogue(transaction, agent_id, user)
         .await
         .map_err(|_| InferenceError::Storage)?
     {
         return Ok(None);
     }
-    let text = match (language.as_str(), timed_out) {
-        ("fr", true) => "Le délai de réponse a expiré. Vous pouvez réessayer.",
-        ("fr", false) => "Une erreur m’a empêché de répondre. Vous pouvez réessayer.",
-        ("zh", true) => "回复超时，请重试。",
-        ("zh", false) => "发生错误，无法回复。请重试。",
-        (_, true) => "The response timed out. Please try again.",
-        _ => "An error prevented me from replying. Please try again.",
-    };
     match super::publish_round_reply(
-        transaction, round_id, agent_id, room_id, anchor_id, contact_id, provider_notice.unwrap_or(text),
+        transaction, round_id, agent_id, room_id, anchor_id, contact_id, reason,
     )
     .await
     {

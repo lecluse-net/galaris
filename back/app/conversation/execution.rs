@@ -1287,17 +1287,14 @@ async fn project_round(
             ).bind(round.round_id).fetch_one(&mut **transaction)
              .await.map_err(|_| InferenceError::Storage)?;
             let exhausted = failed + 1 >= MAX_ROUND_FAILURES;
-            let provider_notice = result.metadata.get("error_code")
-                .filter(|code| *code == "provider")
-                .and_then(|_| incident::provider_notice(&active.language, &result.metadata));
+            let reason = reason.as_deref().unwrap_or_else(|| incident::unknown_reason(&active.language));
             let notice = if exhausted {
                 recovery::failure_notice(
                     transaction,
                     round.round_id,
                     round.agent_id,
                     authority.requester_user_id,
-                    result.metadata.get("error_code").is_some_and(|code| code == "deadline"),
-                    provider_notice.as_deref(),
+                    reason,
                 )
                 .await?
             } else {
@@ -1318,7 +1315,7 @@ async fn project_round(
                     (true, None) => "SKIPPED",
                 },
                 &execution,
-                Some(reason.as_deref().unwrap_or(CANNOT_COMPLETE)),
+                Some(reason),
                 exhausted,
             )
             .await?;

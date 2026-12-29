@@ -59,7 +59,8 @@ pub(in crate::app::conversation) async fn capture_round_failure(
 
 /// Only translate known diagnostics. Historical error text can contain private data.
 pub(super) fn failure_reason(language: &str, metadata: &serde_json::Map<String, Value>) -> Option<String> {
-    let code = metadata.get("error_code")?.as_str()?;
+    let code = metadata.get("error_code").and_then(Value::as_str)
+        .or_else(|| metadata.get("problem_code").and_then(Value::as_str))?;
     let detail = metadata.get("error").and_then(Value::as_str);
     let reason = match code {
         "provider" => {
@@ -82,6 +83,18 @@ pub(super) fn failure_reason(language: &str, metadata: &serde_json::Map<String, 
         ],
         "forbidden" => ["L’opération demandée n’est pas autorisée.", "请求的操作未经授权。", "The requested operation was not authorized."],
         "model_not_found" => ["Le modèle demandé est introuvable ou non configuré.", "找不到请求的模型或尚未配置。", "The requested model was missing or not configured."],
+        "unavailable" if metadata.get("round_lease_lost") == Some(&Value::Bool(true)) => {
+            return Some(lease_lost_reason(language).to_owned());
+        }
+        "unavailable" if detail == Some("The model provider is at capacity") => [
+            "Le fournisseur du modèle a atteint sa capacité de traitement.", "模型服务已达到处理容量上限。", "The model provider is at capacity.",
+        ],
+        "unavailable" if detail == Some("Another inference occupies this budget") => [
+            "Une autre requête utilise déjà ce budget d’inférence.", "另一项请求正在使用此推理预算。", "Another request is using this inference budget.",
+        ],
+        "unavailable" if detail == Some("Media analysis failed.") => [
+            "L’analyse du fichier multimédia a échoué.", "媒体文件分析失败。", "Media analysis failed.",
+        ],
         "unavailable" => ["Le service d’inférence est indisponible.", "推理服务不可用。", "The inference service was unavailable."],
         "outcome_unknown" => ["L’inférence a été interrompue sans résultat confirmé.", "推理中断，结果未确认。", "Inference was interrupted without a confirmed outcome."],
         "deadline" => ["Le délai de réponse a expiré.", "回复超时。", "The response timed out."],
@@ -92,6 +105,22 @@ pub(super) fn failure_reason(language: &str, metadata: &serde_json::Map<String, 
         _ => return None,
     };
     Some(reason[match language { "fr" => 0, "zh" => 1, _ => 2 }].to_owned())
+}
+
+pub(super) fn lease_lost_reason(language: &str) -> &'static str {
+    match language {
+        "fr" => "Le délai accordé au serveur pour traiter ce message a expiré avant qu’il puisse valider la réponse.",
+        "zh" => "服务器处理此消息的授权已到期，无法确认回复。",
+        _ => "The server’s time to process this message expired before it could confirm the reply.",
+    }
+}
+
+pub(super) fn unknown_reason(language: &str) -> &'static str {
+    match language {
+        "fr" => "La génération de la réponse a échoué. La cause précise n’a pas été enregistrée.",
+        "zh" => "生成回复失败，未记录具体原因。",
+        _ => "Reply generation failed. The exact cause was not recorded.",
+    }
 }
 
 /// Chat notices are durable room messages. Only display known machine codes
