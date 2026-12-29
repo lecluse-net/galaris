@@ -451,8 +451,23 @@ test('private Chat and the Desktop indicator stop sharing on revocation or a roo
     app.getAppPath = () => root
   }, profile)
   const chrome = client!.windows().find(page => page.url().endsWith('?tabs'))!
-  const indicator = chrome.getByRole('button', { name: /share screen|stop desktop sharing|open a private chat|cancel sharing setup/i })
-  await expect(indicator).toBeDisabled()
+  const indicator = chrome.getByRole('button', { name: /VNC · Desktop sharing/i })
+  const stop = chrome.getByRole('button', { name: 'Stop desktop sharing' })
+  async function openSharingMenu() {
+    await client!.evaluate(({ Menu }) => {
+      const menu = Menu.getApplicationMenu()!.getMenuItemById('sharing-menu')!.submenu!
+      menu.once('menu-will-show', () => {
+        Object.assign(globalThis, { shownItems: menu.items.map(item => [item.id, item.enabled]) })
+        setImmediate(() => menu.closePopup())
+      })
+      Object.assign(globalThis, { shownItems: null })
+    })
+    await indicator.click()
+    const result = () => client!.evaluate(() => Reflect.get(globalThis, 'shownItems'))
+    await expect.poll(result).toBeTruthy()
+    return result()
+  }
+  expect(await openSharingMenu()).toEqual(expect.arrayContaining([['vnc', true], ['vnc-control', false], ['vnc-agent', false]]))
   await remote.evaluate(id => {
     const chat = document.createElement('span')
     chat.dataset.desktopRoom = id
@@ -474,13 +489,14 @@ test('private Chat and the Desktop indicator stop sharing on revocation or a roo
   await button.click()
   await expect.poll(() => chrome.evaluate(async () => (await window.galarisDesktop.tabs()).sharingError)).toBe('shareDenied')
   expect(state.polls).toBe(0)
-  await expect(indicator).toHaveAttribute('aria-pressed', 'false')
+  await expect(stop).toBeHidden()
+  expect(await openSharingMenu()).toContainEqual(['vnc-error', false])
   execFileSync('sh', ['tests/build-monitor.sh', path.join(profile, 'dist-native', 'galaris-wayland')], { stdio: 'inherit' })
   await chat.evaluate(element => { (element as HTMLElement).dataset.desktopAgent = '42' })
   await expect.poll(() => chrome.evaluate(async () => (await window.galarisDesktop.tabs()).sharingError)).toBe('')
   await button.click()
   await expect.poll(() => state.polls).toBeGreaterThan(0)
-  await expect(indicator).toHaveAttribute('aria-pressed', 'true')
+  await expect(stop).toBeVisible()
   await expect(remote.locator('html')).toHaveAttribute('data-desktop-sharing', 'on')
   const grant = () => client!.evaluate(({ Menu }) => {
     const menu = Menu.getApplicationMenu()!
@@ -510,39 +526,40 @@ test('private Chat and the Desktop indicator stop sharing on revocation or a roo
     frame: before.frame, geometry_generation: before.geometry_generation })
   await invoke('type', { session_id, frame: (await capture()).frame, text: 'Bonjour, été !' })
   expect((await capture()).pixel).toBeGreaterThan(240)
-  await indicator.click()
+  await stop.click()
   await expect.poll(() => state.stopped).toBe(true)
   expect(await grant()).toEqual([false, true])
   await expect(remote.locator('html')).toHaveAttribute('data-desktop-sharing', 'off')
   state.stopped = false
-  await indicator.click()
-  await expect(indicator).toHaveAttribute('aria-pressed', 'true')
+  expect(await openSharingMenu()).toEqual(expect.arrayContaining([['vnc-control', true], ['vnc-agent', true]]))
+  await client!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('vnc-control')!.click())
+  await expect(stop).toBeVisible()
   // No incoming tool call or navigation is needed to notice a revoked connection.
   screen.revoked = true
   await expect.poll(() => state.stopped).toBe(true)
-  await expect(indicator).toHaveAttribute('aria-pressed', 'false')
+  await expect(stop).toBeHidden()
   await expect(remote.locator('html')).toHaveAttribute('data-desktop-sharing', 'off')
   screen.revoked = false
   state.stopped = false
   await button.click()
-  await expect(indicator).toHaveAttribute('aria-pressed', 'true')
+  await expect(stop).toBeVisible()
   await chat.evaluate((element, nextRoom) => { (element as HTMLElement).dataset.desktopRoom = nextRoom }, randomUUID())
   await expect.poll(() => state.stopped).toBe(true)
-  await expect(indicator).toHaveAttribute('aria-pressed', 'false')
+  await expect(stop).toBeHidden()
   const created = client!.waitForEvent('window', page => page.url().startsWith('http'))
   await chrome.getByRole('button', { name: 'New tab', exact: true }).click()
   const other = await created
   await other.getByRole('textbox', { name: 'Draft' }).fill('Neighboring draft')
-  await expect(indicator).toBeDisabled()
+  expect(await openSharingMenu()).toContainEqual(['vnc-control', false])
   await chat.evaluate((element, previous) => { (element as HTMLElement).dataset.desktopRoom = previous }, room)
   await chrome.getByRole('tab').first().click()
   state.stopped = false
   await button.click()
-  await expect(indicator).toHaveAttribute('aria-pressed', 'true')
+  await expect(stop).toBeVisible()
   await shortcut('W')
   await expect.poll(() => state.stopped).toBe(true)
   await expect(chrome.getByRole('tab')).toHaveCount(1)
-  await expect(indicator).toBeDisabled()
+  expect(await openSharingMenu()).toContainEqual(['vnc-control', false])
   await expect(other.getByRole('textbox', { name: 'Draft' })).toHaveValue('Neighboring draft')
 })
 

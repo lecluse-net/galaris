@@ -58,7 +58,7 @@ export class Workspace {
   owns(contents: Electron.WebContents): boolean { return this.views.has(contents.id) }
   snapshot(): TabsState {
     const shell = this.shells.get(this.activeId)
-    return { activeId: this.activeId, ...this.shareState, canShare: Boolean(this.chat),
+    return { activeId: this.activeId, ...this.shareState,
       dark: shell?.integrated ? shell.dark : null,
       surface: shell?.integrated ? shell.surface : 'rgb(255, 255, 255)',
       canGoBack: this.active?.navigationHistory.canGoBack() ?? false,

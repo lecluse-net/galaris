@@ -17,11 +17,13 @@
     <q-btn flat dense round size="sm" icon="add" :aria-label="t('newTab')" @click="api.newTab()" />
     <q-space />
     <div class="sharing-control row items-center no-wrap">
-      <q-icon v-if="state.sharingError" name="error_outline" color="negative" size="16px" role="alert"
-        :aria-label="t(state.sharingError)" :title="t(state.sharingError)" />
-      <q-btn flat round dense size="sm" :disable="!state.canShare && !enabled" :title="shareLabel"
-        :aria-label="shareLabel" :aria-pressed="state.sharing === 'on'" @click="api.toggleSharing()">
-        <q-icon :name="enabled ? 'stop_screen_share' : 'screen_share'" size="17px" />
+      <q-btn v-if="enabled" flat round dense size="sm" color="negative" icon="stop_screen_share"
+        :title="stopLabel" :aria-label="stopLabel" @click="api.stopSharing()" />
+      <q-btn flat rounded dense size="sm" aria-haspopup="menu" :title="shareLabel"
+        :aria-label="shareLabel" @click="api.showSharingMenu()">
+        <q-icon v-if="state.sharingError" name="error_outline" class="q-mr-xs" color="negative" size="16px" role="alert"
+          :aria-label="t(state.sharingError)" />
+        <q-icon name="screen_share" size="17px" />
         <span class="sharing-led" :class="state.sharing" aria-hidden="true" />
       </q-btn>
     </div>
@@ -41,9 +43,9 @@ const $q = useQuasar()
 const api = window.galarisDesktop
 const state = ref<TabsState>({ activeId: 0, dark: null, surface: 'rgb(255, 255, 255)', canGoBack: false, canGoForward: false, tabs: [] })
 const enabled = computed(() => state.value.sharing === 'on' || state.value.sharing === 'starting')
-const shareLabel = computed(() => t(state.value.sharing === 'on' ? 'stopSharing'
-  : state.value.sharing === 'available' ? 'vncAvailable'
-  : state.value.sharing === 'starting' ? 'vncStarting' : state.value.canShare ? 'shareChat' : 'shareUnavailable'))
+const stopLabel = computed(() => t(state.value.sharing === 'starting' ? 'vncStarting' : 'stopSharing'))
+const shareLabel = computed(() => state.value.sharingError
+  ? t('sharingMenu') + ' · ' + t(state.value.sharingError) : t('sharingMenu'))
 const tabSurface = computed(() => state.value.dark === null ? ($q.dark.isActive ? 'var(--q-dark)' : 'white') : state.value.surface)
 watch(() => state.value.dark, value => $q.dark.set(value ?? 'auto'))
 let changed = false

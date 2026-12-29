@@ -244,6 +244,30 @@ function toggleSharing(mode: 'observe' | 'manual' | 'agent'): void {
     } : undefined)
 }
 
+function sharingItems(connected: boolean, error: SharingError): Electron.MenuItemConstructorOptions[] {
+  const items: Electron.MenuItemConstructorOptions[] = []
+  if (error) {
+    items.push({ id: 'vnc-error', label: t(error), enabled: false })
+    if (error === 'shareDenied') {
+      items.push({ label: t('mcpPermission'), enabled: false }, { label: t('vncRights'), enabled: false })
+    }
+    items.push({ type: 'separator' })
+  }
+  items.push(
+    { id: 'vnc', type: 'checkbox', enabled: connected && !sharing.control, checked: sharing.state === 'on' && !sharing.control,
+      label: t(sharing.state === 'starting' && !sharing.control ? 'vncStarting' : 'vncTitle'), click: () => toggleSharing('observe') },
+    ...(wayland()
+      ? [{ id: 'vnc-control', type: 'checkbox' as const, enabled: connected && Boolean(remote?.chat) && (!sharing.enabled || sharing.control),
+        checked: sharing.state === 'on' && sharing.control, label: t(sharing.control && sharing.state === 'starting' ? 'vncStarting' : 'vncControl'),
+        click: () => toggleSharing('manual') },
+        { id: 'vnc-agent', type: 'checkbox' as const, label: t('vncAgent'),
+          enabled: connected && Boolean(remote?.chat) && (!sharing.enabled || sharing.byAgent),
+          checked: sharing.byAgent, click: () => toggleSharing('agent') }] : []),
+  )
+  if (!wayland() || !remote?.chat) items.push({ label: t('shareUnavailable'), enabled: false })
+  return items
+}
+
 function buildMenu(error: SharingError = ''): void {
   const connected = Boolean(remote && !remote.window.isDestroyed())
   if (!sharing.enabled) sharingChat = undefined
@@ -252,16 +276,7 @@ function buildMenu(error: SharingError = ''): void {
     { label: t('appMenu'), submenu: [
       { label: t('changeServer'), accelerator: 'CmdOrCtrl+,', click: () => showSettings('server') },
       { label: t('mcpTitle'), click: () => showSettings('mcp') },
-      { id: 'vnc', type: 'checkbox', enabled: connected && !sharing.control, checked: sharing.state === 'on' && !sharing.control,
-        label: t(sharing.state === 'starting' && !sharing.control ? 'vncStarting' : 'vncTitle'), click: () => toggleSharing('observe') },
-      ...(wayland()
-        ? [{ id: 'vnc-control', type: 'checkbox' as const, enabled: connected && Boolean(remote?.chat) && (!sharing.enabled || sharing.control),
-          checked: sharing.state === 'on' && sharing.control, label: t(sharing.control && sharing.state === 'starting' ? 'vncStarting' : 'vncControl'),
-          click: () => toggleSharing('manual') },
-          { id: 'vnc-agent', type: 'checkbox' as const, label: t('vncAgent'),
-            enabled: connected && Boolean(remote?.chat) && (!sharing.enabled || sharing.byAgent),
-            checked: sharing.byAgent, click: () => toggleSharing('agent') }] : []),
-      ...(connected && error ? [{ id: 'vnc-error', label: t(error), enabled: false }] : []),
+      { id: 'sharing-menu', label: t('sharingMenu'), submenu: sharingItems(connected, error) },
       { label: t('check'), click: () => { showSettings('server'); void updates.check() } },
       { type: 'separator' }, { label: t('quit'), accelerator: 'CmdOrCtrl+Q', click: () => app.quit() }
     ] },
@@ -332,9 +347,17 @@ async function start(): Promise<void> {
   ipcMain.handle('desktop:forward', event => { authorize(event, true); remote?.forward() })
   ipcMain.handle('desktop:reload', event => { authorize(event, true); remote?.reload() })
   ipcMain.handle('desktop:show-menu', event => { authorize(event, true); remote?.showMenu() })
-  ipcMain.handle('desktop:toggle-sharing', event => {
+  ipcMain.handle('desktop:sharing-menu', event => {
     authorize(event, true)
-    if (event.sender === remote?.chrome.webContents) toggleSharing('manual')
+    if (!remote || event.sender !== remote.chrome.webContents) return
+    const bounds = remote.chrome.getBounds()
+    Menu.getApplicationMenu()?.getMenuItemById('sharing-menu')?.submenu?.popup({
+      window: remote.window, x: bounds.x + bounds.width - 1, y: bounds.height
+    })
+  })
+  ipcMain.handle('desktop:stop-sharing', event => {
+    authorize(event, true)
+    if (event.sender === remote?.chrome.webContents) sharing.stop()
   })
   ipcMain.handle('desktop:connect', (event, server: unknown) => { authorize(event); return connect(server) })
   ipcMain.handle('desktop:cancel', event => { authorize(event); cancel() })
