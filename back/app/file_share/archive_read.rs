@@ -227,9 +227,18 @@ pub(super) fn page(
             json!({"uri":uri,"media_type":mime,"encoding":"utf-8","content":content.chars().skip(start).take(count).collect::<String>(),"start":start,"end":end,"total":total,"next_offset":(end<total).then_some(end)}),
         );
     }
-    Ok(
-        json!({"uri":uri,"media_type":mime,"encoding":"base64","content":STANDARD.encode(bytes),"start":0,"end":bytes.len(),"total":bytes.len(),"next_offset":null}),
-    )
+    Ok(binary_page(uri, mime, bytes, 0, bytes.len()))
+}
+
+pub(super) fn binary_page(uri: &str, mime: &str, bytes: &[u8], offset: usize, count: usize) -> Value {
+    let start = offset.min(bytes.len());
+    let end = start.saturating_add(count).min(bytes.len());
+    json!({
+        "uri":uri, "media_type":mime, "encoding":"base64",
+        "content":STANDARD.encode(&bytes[start..end]),
+        "start":start, "end":end, "total":bytes.len(),
+        "next_offset":(end < bytes.len()).then_some(end)
+    })
 }
 
 #[cfg(test)]

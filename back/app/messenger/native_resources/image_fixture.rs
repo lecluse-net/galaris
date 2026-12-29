@@ -28,6 +28,21 @@ pub(crate) async fn publish_attachment(
     connection: i32,
     pdf: Option<Vec<u8>>,
 ) -> String {
+    let file = match pdf {
+        Some(bytes) => ("synthetic.pdf", "application/pdf", "other", bytes),
+        None => ("synthetic.png", "image/png", "image", STANDARD.decode(PNG).unwrap()),
+    };
+    publish_file(pool, root, room, user, connection, file).await
+}
+
+pub(crate) async fn publish_file(
+    pool: &PgPool,
+    root: &Path,
+    room: Uuid,
+    user: i32,
+    connection: i32,
+    (name, mime, kind, bytes): (&str, &str, &str, Vec<u8>),
+) -> String {
     let image = Uuid::new_v4();
     let mut db = pool.begin().await.unwrap();
     let target = native_input::lock_target(&mut db, room, user)
@@ -62,21 +77,7 @@ pub(crate) async fn publish_attachment(
             .await
             .unwrap();
     let uri = format!("chat://{locator}/{image}");
-    let (name, mime, kind) = if let Some(bytes) = pdf {
-        store_file(
-            &mut db,
-            root,
-            image,
-            &bytes,
-            "synthetic.pdf",
-            "application/pdf",
-        )
-        .await;
-        ("synthetic.pdf", "application/pdf", "other")
-    } else {
-        store_image(&mut db, root, image).await;
-        ("synthetic.png", "image/png", "image")
-    };
+    store_file(&mut db, root, image, &bytes, name, mime).await;
     sqlx::query("INSERT INTO public.messenger_files (id,connection_id,name,mime_type,kind) VALUES($1,$2,$3,$4,$5)")
         .bind(image).bind(connection).bind(name).bind(mime).bind(kind).execute(&mut *db).await.unwrap();
     sqlx::query("INSERT INTO public.messenger_message_files VALUES ($1,0,$2)")

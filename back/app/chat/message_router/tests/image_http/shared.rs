@@ -1,8 +1,10 @@
 //! A picker selection can reference several previously published Chat files.
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use crate::app::{
     file_share::managed,
     llm::rig::scripted::{Exchange, Reply, ScriptedRig},
+    messenger::native_resources::image_fixture::publish_file,
 };
 
 pub(super) async fn reattach(
@@ -39,8 +41,21 @@ pub(super) async fn reattach(
     let root = crate::core::storage::configured_file_root().unwrap();
     let mut aliases = Vec::new();
     let mut uris = Vec::new();
-    for _ in 0..3 {
-        let alias = publish_image(pool, &root, room, owner, connection).await;
+    // An unpaged tool result would exceed the scripted provider's request size.
+    let mut image = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut image, 640, 640);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_compression(png::Compression::NoCompression);
+        encoder.write_header().unwrap().write_image_data(&vec![75; 640 * 640 * 3]).unwrap();
+    }
+    for index in 0..3 {
+        let alias = if index == 0 {
+            publish_file(pool, &root, room, owner, connection,
+                ("large.png", "image/png", "image", image.clone())).await
+        } else {
+            publish_image(pool, &root, room, owner, connection).await
+        };
         uris.push(format!("file://{}", alias.rsplit_once('/').unwrap().1));
         aliases.push(alias);
     }
@@ -93,7 +108,13 @@ pub(super) async fn reattach(
             assert_eq!(page["capabilities"], json!(["info", "read", "copy"]));
         } else {
             assert_eq!(page["encoding"], "base64");
-            assert_eq!(page["content"], PNG);
+            if id == "first" {
+                assert_eq!(page["total"], image.len());
+                assert_eq!(page["next_offset"], 20_000);
+                assert_eq!(STANDARD.decode(page["content"].as_str().unwrap()).unwrap(), image[..20_000]);
+            } else {
+                assert_eq!(page["content"], PNG);
+            }
         }
         pages.push(page);
     }
@@ -104,6 +125,16 @@ pub(super) async fn reattach(
     let uri = &uris[0];
     let id = managed::file_id(uri).unwrap();
     assert!(managed::owned_digest(&mut tx, agent, id).await.unwrap().is_none());
+    let mut decoded = STANDARD.decode(pages[1]["content"].as_str().unwrap()).unwrap();
+    let args = json!({"uri":uri,"offset":pages[1]["next_offset"],"max_chars":image.len()});
+    let rest = managed::read(
+        &mut tx, agent, Some(owner), "file_read", args.as_object().unwrap().clone(),
+    ).await.unwrap();
+    assert_eq!(rest["start"], decoded.len());
+    assert_eq!(rest["end"], image.len());
+    assert!(rest["next_offset"].is_null());
+    decoded.extend(STANDARD.decode(rest["content"].as_str().unwrap()).unwrap());
+    assert!(decoded == image);
     for reader in [other_agent, agent] {
         if reader == agent {
             sqlx::query("DELETE FROM file_aliases WHERE uri=$1")

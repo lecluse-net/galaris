@@ -168,6 +168,11 @@ pub(crate) async fn read(
     if bytes.len() as u64 != input.size || hex::encode(Sha256::digest(&bytes)) != input.sha256 {
         return Err(DENIED);
     }
+    // Managed files are immutable. Page the verified bytes before encoding
+    // so each result is independently decodable, even at unaligned offsets.
+    if !text {
+        return Ok(archive_read::binary_page(&uri, &input.media_type, &bytes, offset, count));
+    }
     archive_read::page(&uri, &input.media_type, &bytes, text, offset, count)
 }
 
