@@ -263,9 +263,21 @@ impl ClaudeTrace {
             Some(false) if frame["subtype"] == "success" => {}
             Some(true) => {
                 return Err(match frame["api_error_status"].as_u64() {
-                    Some(429 | 500 | 502 | 503 | 504 | 529) => {
-                        InferenceError::Unavailable("Claude Agent provider is unavailable.")
-                    }
+                    Some(400) => InferenceError::Provider("Claude Agent request rejected (HTTP 400)."),
+                    Some(401) => InferenceError::Provider("Claude Agent authentication failed (HTTP 401)."),
+                    Some(403) => InferenceError::Provider("Claude Agent access forbidden (HTTP 403)."),
+                    Some(404) => InferenceError::Provider("Claude Agent endpoint or model not found (HTTP 404)."),
+                    Some(413) => InferenceError::Provider("Claude Agent request too large (HTTP 413)."),
+                    Some(429) => InferenceError::Unavailable("Claude Agent rate limit (HTTP 429)."),
+                    Some(500) => InferenceError::Unavailable("Claude Agent provider error (HTTP 500)."),
+                    Some(502) => InferenceError::Unavailable("Claude Agent gateway error (HTTP 502)."),
+                    Some(503) => InferenceError::Unavailable("Claude Agent unavailable (HTTP 503)."),
+                    Some(504) => InferenceError::Unavailable("Claude Agent gateway timeout (HTTP 504)."),
+                    Some(529) => InferenceError::Unavailable("Claude Agent overloaded (HTTP 529)."),
+                    _ if frame["subtype"] == "error_during_execution" =>
+                        InferenceError::Provider("Claude Agent failed during execution."),
+                    _ if frame["subtype"] == "error_max_budget_usd" =>
+                        InferenceError::Provider("Claude Agent reported an exhausted budget."),
                     _ => InferenceError::Provider("Claude Agent reported a failed turn."),
                 });
             }

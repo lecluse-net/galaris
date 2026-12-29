@@ -983,6 +983,12 @@ pub(crate) async fn resume(
             context.lock(&mut effect).await?;
         }
         effect.commit().await.map_err(|_| InferenceError::Storage)?;
+        if matches!(proposal.read(), approval::Action::Browser(_))
+            && let Some(value) = result.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok())
+            && crate::app::browser::session::Plan::refused(&value)
+        {
+            return Ok(Outcome::Rejected(result));
+        }
         return Ok(Outcome::Completed(result));
     }
     let result = approval::complete(tx, encryption, &proposal, request_id).await?;

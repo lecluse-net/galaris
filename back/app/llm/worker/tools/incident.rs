@@ -34,13 +34,27 @@ pub(super) async fn capture(
         .fetch_one(&mut *db)
         .await?;
         for receipt in receipts.iter().filter(|receipt| receipt.rejected) {
-            // Approval resumes can replay earlier receipts. Only the local operation
-            // ID leaves the sealed record, never provider IDs, arguments or output.
+            // Approval resumes can replay earlier receipts. Keep argument
+            // values, provider IDs and tool output inside the sealed record.
             let operation = receipt.call.operation_id;
             let key = format!("native-tool:{run}:{operation}");
             let code = receipt.rejection_code();
             if code == Some("permission_denied") {
                 continue;
+            }
+            let mut trace = serde_json::Map::new();
+            trace.insert("source".into(), json!("agent_driver.tool_event"));
+            trace.insert("operation_id".into(), json!(operation));
+            if matches!(receipt.call.tool_name.as_str(), "file_read" | "file_info" | "file_search") {
+                let args = &receipt.call.arguments;
+                trace.insert("file_request".into(), json!({
+                    "uri_present": args.contains_key("uri"),
+                    "uri_nonempty": args.get("uri").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()),
+                    "path_present": args.contains_key("path"),
+                    "cursor_present": args.contains_key("cursor"),
+                    "query_present": args.contains_key("query"),
+                    "argument_count": args.len(),
+                }));
             }
             record(
                 db,
@@ -54,6 +68,15 @@ pub(super) async fn capture(
                         Some("invalid_arguments") => "Invalid tool arguments.",
                         Some("invalid_batch") => "Tool must run in a separate turn.",
                         Some("not_found") => "Team not found.",
+                        Some("resource_unavailable") => "Resource unavailable in the authorized scope.",
+                        Some("file_unavailable") => "Managed file unavailable.",
+                        Some("memory_unavailable") => "Memory unavailable.",
+                        Some("document_unavailable") => "Document or folder unavailable.",
+                        Some("documentation_unavailable") => "Documentation source unavailable.",
+                        Some("invalid_cursor") => "Invalid or expired cursor.",
+                        Some("session_not_found") => "Browser session not found.",
+                        Some("dns_failed") => "Browser destination DNS resolution failed.",
+                        Some("capacity_reached") => "Browser executor capacity reached.",
                         _ => "Tool call rejected.",
                     },
                     retryable: match code {
@@ -71,12 +94,7 @@ pub(super) async fn capture(
                     provider_code: origin.provider_code.as_deref(),
                     model_code: Some(&origin.effective_model),
                     tool_name: Some(&receipt.call.tool_name),
-                    trace: [
-                        ("source".into(), json!("agent_driver.tool_event")),
-                        ("operation_id".into(), json!(operation)),
-                    ]
-                    .into_iter()
-                    .collect(),
+                    trace,
                     ..Default::default()
                 },
             )

@@ -329,11 +329,15 @@ impl Accepted {
                 success: true,
             };
             let mut receipt = None;
+            let mut diagnostic = json!({
+                "input_count": batch.len(), "dimensions": batch.dimensions(),
+                "document_retrieval": retrieval, "encoding_format": encoding.name(),
+            });
             let output = tokio::select! {
                 biased;
                 _ = cancelled.cancelled() => Err(InferenceError::Cancelled),
                 _ = shutdown.cancelled() => Err(InferenceError::Cancelled),
-                output = model.driver.run(batch) => output,
+                output = model.driver.run_traced(batch, &mut diagnostic) => output,
             };
             let response = output.and_then(|output| {
                 result.usage = output.usage;
@@ -342,6 +346,7 @@ impl Accepted {
             });
             if let Err(error) = response {
                 result.fail(error);
+                result.metadata.insert("embedding_diagnostic".into(), diagnostic);
             }
             result.execution_time = started.elapsed().as_secs_f64();
             let accounting = account_physical(&mut result, model.pricing);

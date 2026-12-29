@@ -16,6 +16,7 @@ import { qualifyPluginModule } from './plugin-module.mjs';
 
 import {
   BrowserRequestError,
+  browserFailureReason,
   assertHttpUrl,
   parseOptionalBoundedInt,
   parsePositiveInt,
@@ -508,6 +509,7 @@ const server = http.createServer({ requestTimeout: 0 }, (request, response) => {
     sendJson(response, known ? error.status : 502, {
       error: {
         code: known ? error.code : "browser_failed",
+        reason: known ? undefined : browserFailureReason(error),
         message:
           known || process.env.BROWSER_DEBUG_ERRORS === "true"
             ? String(error?.message ?? "The browser operation failed.")

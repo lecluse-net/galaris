@@ -160,6 +160,16 @@ impl EmbeddingDriver {
     }
 
     pub async fn run(self, batch: EmbeddingBatch) -> Result<EmbeddingOutput, InferenceError> {
+        let mut diagnostic = Value::Null;
+        self.run_traced(batch, &mut diagnostic).await
+    }
+
+    pub async fn run_traced(
+        self,
+        batch: EmbeddingBatch,
+        diagnostic: &mut Value,
+    ) -> Result<EmbeddingOutput, InferenceError> {
+        diagnostic["input_bytes"] = json!(batch.texts.iter().map(String::len).sum::<usize>());
         if self.dimensions != batch.dimensions {
             return Err(InferenceError::InvalidRequest(
                 "Embedding dimensions changed.",
@@ -216,7 +226,38 @@ impl EmbeddingDriver {
                 )
             }
         };
-        let reply = reply.map_err(|_| {
+        let reply = reply.map_err(|error| {
+            // Provider bodies, headers and transport errors may contain private input.
+            diagnostic["http_status"] = json!(error.provider_response_status().map(|s| s.as_u16()));
+            diagnostic["retryable"] = json!(error.is_retryable());
+            diagnostic["reason"] = json!(match &error {
+                ProviderError::MismatchedDimensions { requested, returned, .. } => {
+                    diagnostic["expected_width"] = json!(requested);
+                    diagnostic["received_width"] = json!(returned);
+                    "dimension_mismatch"
+                }
+                ProviderError::Response(message) if message == "Invalid embedding indexes." => "invalid_indexes",
+                ProviderError::Response(message) if message == "Invalid embedding vectors." => "invalid_vectors",
+                ProviderError::InvalidAuthentication(_) => "authentication",
+                ProviderError::Truncated => "truncated_response",
+                ProviderError::Http(_) => {
+                    let mut cause = std::error::Error::source(&error);
+                    let mut reason = "transport";
+                    while let Some(source) = cause {
+                        if let Some(http) = source.downcast_ref::<reqwest::Error>() {
+                            reason = if http.is_timeout() { "timeout" }
+                                else if http.is_connect() { "connection" }
+                                else if http.is_body() { "response_body" }
+                                else { "transport" };
+                            break;
+                        }
+                        cause = source.source();
+                    }
+                    reason
+                }
+                ProviderError::Json(_) => "invalid_json",
+                _ => error.kind().code(),
+            });
             InferenceError::Provider("The embedding provider returned an unusable response.")
         })?;
         let raw_usage = reply.raw.get("usage").and_then(Value::as_object).cloned();

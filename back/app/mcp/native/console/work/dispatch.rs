@@ -111,8 +111,12 @@ impl WorkTools {
             if fresh.signature() != signature {
                 return Err(DENIED);
             }
-            browser::bind_observation(&mut binding, &result)?;
-            observed_browser = Some(plan);
+            if let Some(snapshot) = result {
+                browser::bind_observation(&mut binding, &snapshot)?;
+                observed_browser = Some(plan);
+            } else {
+                refused = Some(Outcome::Rejected(plan.missing_session()));
+            }
         }
         let outcome = if let Some(refusal) = refused {
             refusal

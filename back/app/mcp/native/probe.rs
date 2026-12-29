@@ -133,7 +133,10 @@ impl Probe {
                 Ok(value) => Outcome::Completed(value),
                 Err(message) => Outcome::Rejected(message),
             }),
-            Self::Observation(plan) => plan.observe().await,
+            Self::Observation(plan) => match plan.observe().await? {
+                Some(snapshot) => Ok(snapshot),
+                None => return Ok(Outcome::Rejected(plan.missing_session())),
+            },
             Self::Browser(plan) => plan.execute(pool).await,
         }?;
         Ok(Outcome::Completed(value))

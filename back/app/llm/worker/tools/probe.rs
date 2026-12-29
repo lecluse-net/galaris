@@ -124,10 +124,10 @@ impl Pending {
         }
         let (result, mut rejected) = match result {
             Outcome::Completed(value) => (value, false),
-            Outcome::Rejected(message) if matches!(now, Probe::Search(_) | Probe::File(_)) => (message, true),
+            Outcome::Rejected(message) if matches!(now, Probe::Search(_) | Probe::File(_) | Probe::Observation(_)) => (message, true),
             _ => return Err(DENIED),
         };
-        if matches!(now, Probe::Observation(_) | Probe::Copy(_)) {
+        if !rejected && matches!(now, Probe::Observation(_) | Probe::Copy(_)) {
             let copy = if matches!(now, Probe::Copy(_)) {
                 Some(result)
             } else {
@@ -173,7 +173,7 @@ impl Pending {
                 return Err(DENIED);
             };
             let result = Box::pin(plan.publish(&mut tx, call.operation_id, result)).await?;
-            rejected = plan.refused(&result);
+            rejected = crate::app::browser::session::Plan::refused(&result);
             work::inference::tool_effects::finish(&mut tx, claim, &call, &binding, &result).await?;
             result
         } else {

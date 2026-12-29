@@ -80,6 +80,12 @@ fn terminal_text_survives_step_stop_reasons_without_masking_failed_calls() {
             trace.terminal(&frame),
             Err(InferenceError::Provider(_))
         ));
+        frame["api_error_status"] = json!(403);
+        assert!(matches!(trace.terminal(&frame), Err(InferenceError::Provider(message))
+            if message.contains("403") && !message.contains("Synthetic")));
+        frame["api_error_status"] = json!(429);
+        assert!(matches!(trace.terminal(&frame), Err(InferenceError::Unavailable(message))
+            if message.contains("429")));
         frame["terminal_reason"] = json!("aborted_streaming");
         assert!(matches!(
             trace.terminal(&frame),

@@ -4,6 +4,7 @@ use crate::app::llm::embedded_anthropic;
 
 use super::*;
 mod calendar;
+mod browser;
 mod dispatch;
 mod console;
 mod documents;
@@ -13,6 +14,7 @@ mod writes;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Journey {
+    Browser,
     Text,
     Translated,
     Calendar,
@@ -123,6 +125,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     let directory = journey == Journey::Text && effort == "high";
     let translated = matches!(journey, Journey::Translated | Journey::Dispatched);
     let upstream = match journey {
+        Journey::Browser => Router::new().route("/v1/messages", post(browser::serve)),
         Journey::Translated | Journey::Dispatched => Router::new()
             .route("/v1/responses", post(translated_message))
             .route("/api/alpha/decisions", post(dispatch::decide))
@@ -306,6 +309,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
         let stop = shutdown.child_token();
         let mut worker = tokio::spawn(native_text::serve(pool.clone(), Some(encryption.clone()), stop.clone()));
         match journey {
+            Journey::Browser => Box::pin(browser::journey(&pool, client, base, agent, &bearer)).await,
             Journey::Lab => Box::pin(lab::journey(&pool,client,base,agent,&bearer,slot,&calls)).await,
             Journey::Pause => {
                 let work = launch(client,base,agent,&bearer,PROMPT).await;

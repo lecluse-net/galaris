@@ -5,6 +5,16 @@ const ALLOWED_SCHEMES = new Set(["http:", "https:"]);
 const DNS_CACHE_TTL_MS = 30_000;
 const dnsCache = new Map();
 
+// Playwright messages can include page text, input values and full URLs.
+export function browserFailureReason(error) {
+  if (error?.name === "TimeoutError") return "timeout";
+  const message = String(error?.message ?? "");
+  const network = message.match(/\bnet::(ERR_(?:CONNECTION_REFUSED|NAME_NOT_RESOLVED|TIMED_OUT|CONNECTION_TIMED_OUT|TUNNEL_CONNECTION_FAILED))\b/)?.[1];
+  if (network) return network;
+  if (message.includes("Target page, context or browser has been closed")) return "target_closed";
+  return "browser_failed";
+}
+
 export class BrowserRequestError extends Error {
   constructor(code, message, status = 400) {
     super(message);

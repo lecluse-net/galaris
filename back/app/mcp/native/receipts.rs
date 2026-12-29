@@ -28,6 +28,15 @@ impl ToolReceipt {
         if !self.rejected {
             return None;
         }
+        if self.call.tool_name.starts_with("browser_") {
+            let decoded = self.content.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
+            match decoded.as_ref().unwrap_or(&self.content)["error"].as_str() {
+                Some("session_not_found") => return Some("session_not_found"),
+                Some("dns_failed") => return Some("dns_failed"),
+                Some("capacity_reached") => return Some("capacity_reached"),
+                _ => {}
+            }
+        }
         match self.content.as_str()? {
             Self::SEPARATE_TURN => Some("invalid_batch"),
             INVALID_TOOL_ARGUMENTS => Some("invalid_arguments"),
@@ -42,7 +51,17 @@ impl ToolReceipt {
             text if self.binding.ask && approval::is_refused(&self.binding, text) => {
                 Some("permission_denied")
             }
-            team_directory::TEAM_NOT_FOUND_MESSAGE | READ_UNAVAILABLE => Some("not_found"),
+            team_directory::TEAM_NOT_FOUND_MESSAGE => Some("not_found"),
+            READ_UNAVAILABLE => Some("resource_unavailable"),
+            "Managed file unavailable." => Some("file_unavailable"),
+            "Memory unavailable." => Some("memory_unavailable"),
+            "Document or folder unavailable." => Some("document_unavailable"),
+            "Galaris resource unavailable." | "Goal resource unavailable."
+            | "Agent profile unavailable." => Some("resource_unavailable"),
+            "Documentation source not found." | "Documentation source or collection unavailable."
+            | "Documentation is unavailable." => Some("documentation_unavailable"),
+            "Invalid tool arguments." | "Invalid Document request." => Some("invalid_arguments"),
+            "Invalid or expired cursor." => Some("invalid_cursor"),
             contact::BOOK_CONFLICT => Some("conflict"),
             contact::PROVIDER_UNAVAILABLE => Some("unavailable"),
             contact::UNCONFIRMED => Some("outcome_unknown"),
@@ -129,6 +148,14 @@ impl ToolReceipt {
                 return Err(InferenceError::Forbidden);
             }
             return Ok(());
+        }
+        if self.rejected && self.approval.is_none() && browser::needs_observation(&self.binding)
+            && self.content["error"] == "session_not_found"
+        {
+            // No page was observed and no approval was requested. Check the
+            // original account and arguments without contacting the executor.
+            let plan = Box::pin(browser::observation_plan(tx, context, &self.binding, &self.call)).await?;
+            return (self.content == plan.missing_session()).then_some(()).ok_or(InferenceError::Forbidden);
         }
         if let Some(request) = self.approval {
             Box::pin(native::verify_approved_receipt(

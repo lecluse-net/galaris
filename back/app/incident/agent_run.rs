@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -143,7 +143,7 @@ impl AgentRunFailure<'_> {
         if let Some(work_id) = work {
             request["work_id"] = json!(work_id);
         }
-        let trace = [
+        let mut trace: serde_json::Map<String, Value> = [
             ("source".into(), json!("agent_run")),
             ("request".into(), request),
             (
@@ -159,6 +159,25 @@ impl AgentRunFailure<'_> {
         .into_iter()
         .collect();
         observe(db, run, async |db| {
+            // Correlation only. The last call may have succeeded before the
+            // driver failed, and its arguments and results remain sealed.
+            if let Some(work_id) = work
+                && let Some(last) = sqlx::query_scalar::<_, Value>(
+                    "SELECT jsonb_build_object(
+                        'id', id, 'status', status, 'provider_code', provider_code,
+                        'duration', duration, 'finish_reason', finish_reason,
+                        'tools', (SELECT jsonb_agg(jsonb_build_object(
+                            'name', t->>'name', 'status', t->>'status'))
+                            FROM jsonb_array_elements(CASE WHEN jsonb_typeof(tool_calls)='array'
+                                THEN tool_calls ELSE '[]'::jsonb END) t
+                            WHERE t->>'name' ~ '^(browser|file)_[a-z_]+$'
+                              AND t->>'status' IN ('pending','completed','rejected')))
+                     FROM llm_calls WHERE agent_run_id=$1 AND work_id=$2 AND agent_id=$3 AND work_attempt_id=$4
+                     ORDER BY created_at DESC,id DESC LIMIT 1",
+                ).bind(run).bind(work_id).bind(self.agent_id).bind(attempt_id).fetch_optional(&mut *db).await?
+            {
+                trace.insert("last_llm_call".into(), last);
+            }
             record(
                 db,
                 FailureEvent {

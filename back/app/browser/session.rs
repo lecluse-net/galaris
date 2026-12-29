@@ -188,15 +188,24 @@ impl Plan {
         })
     }
 
-    pub(crate) async fn observe(&self) -> Result<Value, InferenceError> {
+    pub(crate) fn missing_session(&self) -> Value {
+        json!({"session_id": self.body["session_id"], "error": "session_not_found"})
+    }
+
+    /// Only an explicit session_not_found response means there is no page
+    /// to approve. Transport and protocol errors cannot prove this.
+    pub(crate) async fn observe(&self) -> Result<Option<Value>, InferenceError> {
         let body = json!({
             "action":"inspect", "owner":self.body["owner"], "session_id":self.body["session_id"],
             "ref":self.body["ref"], "settings":self.body["settings"]
         });
-        let raw = render_browser("action", body, usize::MAX)
-            .await
-            .map_err(|_| BAD)?;
-        self.observation(&raw)
+        use super::render::Reply;
+        match super::render::request("action", body, usize::MAX).await.map_err(|_| BAD)? {
+            Reply::Data(raw) => self.observation(&raw).map(Some),
+            Reply::Refused("session_not_found") => Ok(None),
+            Reply::Refused(_) => Err(BAD),
+            Reply::Failure(message) => Err(InferenceError::Unavailable(message)),
+        }
     }
 
     fn observation(&self, raw: &[u8]) -> Result<Value, InferenceError> {
@@ -223,7 +232,9 @@ impl Plan {
         let screenshot = self.body["output"] == "screenshot";
         let mut body = self.body.clone();
         if let Some(expected) = self.expected {
-            let current = self.observe().await?;
+            let Some(current) = self.observe().await? else {
+                return Ok(self.missing_session());
+            };
             if Self::digest(&current)? != expected {
                 return Err(InferenceError::Forbidden);
             }
@@ -232,11 +243,21 @@ impl Plan {
         }
         // Settings apply to content and decoded image bytes, not the JSON
         // envelope, escaped metadata or base64 transport.
-        let Some(raw) = super::render::request(self.operation, body, usize::MAX).await
+        let raw = match super::render::request(self.operation, body, usize::MAX).await
             .map_err(|_|InferenceError::Unavailable("Browser operation failed. Check the session and destination policy before retrying."))?
-        else {
-            return Ok(json!({"session_id":self.body["session_id"],"closed":false,
-                "error":"session_not_found"}));
+        {
+            super::render::Reply::Data(raw) => raw,
+            super::render::Reply::Failure(message) => return Err(InferenceError::Unavailable(message)),
+            super::render::Reply::Refused(code) => {
+                let mut result = json!({"error":code});
+                if self.operation != "open" {
+                    result["session_id"] = self.body["session_id"].clone();
+                }
+                if self.operation == "close" {
+                    result["closed"] = json!(false);
+                }
+                return Ok(result);
+            }
         };
         let result: Value = serde_json::from_slice(&raw).map_err(|_| BAD)?;
         let id = result["session_id"].as_str().ok_or(BAD)?;
@@ -267,8 +288,11 @@ impl Plan {
         Ok(result)
     }
 
-    pub(crate) fn refused(&self, result: &Value) -> bool {
-        self.operation == "close" && result["closed"] == false && result["error"] == "session_not_found"
+    pub(crate) fn refused(result: &Value) -> bool {
+        result.get("revision").is_none() && matches!(
+            result["error"].as_str(),
+            Some("session_not_found" | "dns_failed" | "capacity_reached")
+        )
     }
 
     pub(crate) async fn publish(
@@ -277,7 +301,7 @@ impl Plan {
         operation: Uuid,
         mut result: Value,
     ) -> Result<Value, InferenceError> {
-        if self.body["output"] != "screenshot" {
+        if Self::refused(&result) || self.body["output"] != "screenshot" {
             if result.get("parts").is_some() {
                 return Err(BAD);
             }

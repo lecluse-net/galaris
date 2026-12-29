@@ -20,12 +20,12 @@ pub(super) async fn serve(
     if step > 0 {
         assert_eq!(last["role"], "tool");
         result = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
-        if step == 1 || step == 12 {
+        if step == 1 || step == 14 {
             state["session"] = result["session_id"].clone();
         }
         assert_eq!(result["session_id"], state["session"]);
     }
-    if step == 12 {
+    if step == 14 {
         let work: Uuid = serde_json::from_value(state["work"].clone()).unwrap();
         let run:String=sqlx::query_scalar("SELECT data#>>'{native_text,claim,run_id}' FROM work_attempts WHERE work_id=$1 AND data#>>'{native_text,claim,run_id}' IS NOT NULL ORDER BY attempt_number DESC LIMIT 1")
             .bind(work).fetch_one(&pool).await.unwrap();
@@ -68,9 +68,9 @@ pub(super) async fn serve(
     let id = &state["session"];
     let page = "http://garden.test:8000/";
     let (name, args) = match step {
-        0 | 11 => {
-            if step == 11 {
-                assert_eq!(result["closed"], false);
+        0 | 13 => {
+            if step == 13 {
+                assert!(result.get("content").is_none());
                 assert_eq!(result["error"], "session_not_found");
             }
             ("browser_open", json!({"url":page,"output":"content"}))
@@ -142,7 +142,16 @@ pub(super) async fn serve(
             assert_eq!(result["closed"], true);
             ("browser_close", json!({"session_id":id}))
         }
-        12 => ("", json!({})),
+        11 => {
+            assert_eq!(result["closed"], false);
+            assert_eq!(result["error"], "session_not_found");
+            ("browser_content", json!({"session_id":id}))
+        }
+        12 => {
+            assert_eq!(result["error"], "session_not_found");
+            ("browser_navigate", json!({"session_id":id,"url":page}))
+        }
+        14 => ("", json!({})),
         _ => panic!("Browser operation repeated"),
     };
     state["step"] = json!(step + 1);
@@ -245,8 +254,8 @@ pub(super) async fn journey(
             Some("SUCCESS" | "ERROR" | "CANCELLED")
         )
     };
-    for step in [1, 2, 3, 4, 5, 12] {
-        // The last two approvals span six calls, including a full-page
+    for step in [1, 2, 3, 4, 5, 14] {
+        // The last two approvals span eight calls, including a full-page
         // screenshot. Bound inactivity per operation, as the browser does.
         let mut observed = current_step();
         let budget = Duration::from_secs(40);
@@ -318,7 +327,7 @@ pub(super) async fn journey(
     .await
     .unwrap();
     let state: Value = serde_json::from_str(&slot.lock().unwrap()).unwrap();
-    assert_eq!(state["step"], 13);
+    assert_eq!(state["step"], 15);
     assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM file_owners o JOIN files f ON f.id=o.file_id WHERE o.agent_id=$1 AND f.media_type='image/png' AND 'file://'||f.id::text=$2 AND size_bytes>0)")
         .bind(agent).bind(state["file"].as_str().unwrap()).fetch_one(pool).await.unwrap());
     tokio::time::timeout(Duration::from_secs(8), async {

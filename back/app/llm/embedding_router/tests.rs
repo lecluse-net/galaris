@@ -24,6 +24,10 @@ async fn upstream(
     calls.fetch_add(1, Ordering::SeqCst);
     if body["model"] == "fixture-ollama" {
         assert!(headers.get("authorization").is_none());
+        if body["input"] == json!(["missing model"]) {
+            return (StatusCode::NOT_FOUND, Json(json!({"error":"private-synthetic-detail"})))
+                .into_response();
+        }
         if body["input"] == json!(["hold"]) {
             entered.notify_one();
             release.notified().await;
@@ -384,12 +388,26 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
             .status(),
         StatusCode::BAD_GATEWAY
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 12);
+    assert_eq!(
+        request(&bearer, json!({"model":ollama,"input":"missing model"}))
+            .await.unwrap().status(),
+        StatusCode::BAD_GATEWAY
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 13);
+    let trace: Value = sqlx::query_scalar(
+        "SELECT t.payload FROM failure_incidents i
+         JOIN failure_incident_traces t ON t.incident_id=i.id
+         JOIN llm_calls c ON c.id=i.llm_call_id
+         WHERE c.requester_user_id=$1 AND i.error_code='404' AND i.provider_code='ollama'",
+    ).bind(requester).fetch_one(&pool).await.unwrap();
+    assert_eq!(trace["embedding"]["http_status"], 404);
+    assert_eq!(trace["embedding"]["input_count"], 1);
+    assert!(!trace.to_string().contains("private-synthetic-detail"));
     let failures = sqlx::query_as::<_, (i64, i64)>(
         "SELECT count(*), count(*) FILTER (WHERE input_tokens=8 AND cost=0.027)
          FROM llm_calls WHERE requester_user_id=$1 AND status='failed' AND purpose='profile.embedding'",
     ).bind(requester).fetch_one(&pool).await.unwrap();
-    assert_eq!(failures, (5, 1));
+    assert_eq!(failures, (6, 1));
     sqlx::query("UPDATE llm_providers SET deleted_at=clock_timestamp() WHERE name = ANY($1)")
         .bind([
             format!("fixture-embed-{marker}"),

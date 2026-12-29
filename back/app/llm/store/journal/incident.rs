@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde_json::{json, value::RawValue};
+use serde_json::{Value, json, value::RawValue};
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
@@ -23,6 +23,7 @@ struct Context {
     agent_run_id: Option<Uuid>,
     provider_code: Option<String>,
     effective_model: String,
+    embedding: Option<Value>,
     error: Option<String>,
     trace: sqlx::types::Json<Box<RawValue>>,
 }
@@ -30,7 +31,13 @@ struct Context {
 async fn snapshot(db: &mut PgConnection, call_id: Uuid) -> Result<(), sqlx::Error> {
     let context: Option<Context> = sqlx::query_as(
         "SELECT completed_at,work_id,work_attempt_id,conversation_round_id,process_run_id,
-            agent_id,agent_run_id,provider_code,effective_model,error,
+            agent_id,agent_run_id,COALESCE(provider_code, CASE WHEN purpose='profile.embedding'
+                THEN (SELECT p.provider_type FROM llms m JOIN llm_providers p ON p.id=m.llm_provider_id
+                      WHERE m.id=llm_calls.llm_id) END) AS provider_code,effective_model,error,
+            CASE WHEN purpose='profile.embedding' THEN (
+                SELECT payload #> '{result,metadata,embedding_diagnostic}'
+                FROM llm_call_events WHERE call_id=llm_calls.id ORDER BY sequence DESC LIMIT 1
+            ) END AS embedding,
             jsonb_build_object(
                 'id', id, 'purpose', purpose, 'status', status, 'stream', stream,
                 'provider_name', provider_name, 'provider_code', provider_code,
@@ -64,11 +71,16 @@ async fn snapshot(db: &mut PgConnection, call_id: Uuid) -> Result<(), sqlx::Erro
             } else {
                 error_type
             };
-        let trace = [
-            ("source".into(), json!("llm_call")),
-        ]
-        .into_iter()
-        .collect();
+        let mut trace = serde_json::Map::new();
+        trace.insert("source".into(), json!("llm_call"));
+        let mut code = None;
+        let mut retryable = None;
+        if let Some(detail) = context.embedding {
+            code = detail["http_status"].as_u64().map(|status| status.to_string())
+                .or_else(|| detail["reason"].as_str().map(str::to_owned));
+            retryable = detail["retryable"].as_bool();
+            trace.insert("embedding".into(), detail);
+        }
         let key = format!("llm-call:{call_id}");
         record(
             db,
@@ -77,6 +89,8 @@ async fn snapshot(db: &mut PgConnection, call_id: Uuid) -> Result<(), sqlx::Erro
                 occurred_at: context.completed_at.unwrap_or_else(Utc::now),
                 phase: "provider_response",
                 error_type,
+                error_code: code.as_deref(),
+                retryable,
                 error_message: error,
                 will_retry: Some(false),
                 work_id: context.work_id,

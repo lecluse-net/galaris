@@ -80,6 +80,17 @@ async fn postgres_work_terminal_incident_is_redacted_once_and_subordinate_to_wor
             }
         );
         if scenario == Scenario::Recover {
+            sqlx::query(
+                "INSERT INTO llm_calls(id,provider_name,requested_model,effective_model,status,stream,
+                    request_messages,prompt,system_prompt,response_text,reasoning,tool_calls,usage,
+                    input_tokens,output_tokens,total_tokens,cache_read_tokens,cache_write_tokens,
+                    reasoning_tokens,started_at,duration,created_at,updated_at,agent_run_id,work_id,
+                    work_attempt_id,agent_id)
+                 VALUES(gen_random_uuid(),'fixture','fixture','fixture','completed',false,
+                    '[]','','','','',$1,'{}',0,0,0,0,0,0,now(),0,now(),now(),$2,$3,$4,$5)",
+            ).bind(json!([{"name":"browser_content","status":"pending","arguments":"private-fixture"}]))
+                .bind(run.claim.run_id).bind(run.claim.work_id).bind(run.claim.attempt_id)
+                .bind(agent).execute(&pool).await?;
             // The driver acknowledged the exact terminal receipt and the worker
             // died before projecting it. Reconcile from that receipt after expiry.
             let mut receipt_tx = pool.begin().await?;
@@ -173,6 +184,9 @@ async fn postgres_work_terminal_incident_is_redacted_once_and_subordinate_to_wor
             assert!(message.contains("[REDACTED]"));
             assert_eq!((*work, *attempt), (run.claim.work_id, run.claim.attempt_id));
             assert_eq!(payload["request"]["request_limit"], 5);
+            assert_eq!(payload["last_llm_call"]["tools"], json!([
+                {"name":"browser_content","status":"pending"}
+            ]));
             let evidence = format!("{message}{payload}");
             assert!(!evidence.contains("work-fixture-secret"));
             assert!(!evidence.contains(&request.prompt));

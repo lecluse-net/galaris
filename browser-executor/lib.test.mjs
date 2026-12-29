@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   assertHttpUrl,
+  browserFailureReason,
   parseOptionalBoundedInt,
   parseUrl,
   resolveTarget,
@@ -10,6 +11,12 @@ import {
   screenshotSlices,
   safeReference,
 } from "./lib.mjs";
+
+test("classifies browser failures without exposing page data", () => {
+  assert.equal(browserFailureReason({ name: "TimeoutError", message: "private" }), "timeout");
+  assert.equal(browserFailureReason(new Error("net::ERR_CONNECTION_REFUSED at https://private.invalid/")), "ERR_CONNECTION_REFUSED");
+  assert.equal(browserFailureReason(new Error("private")), "browser_failed");
+});
 
 test("accepts local HTTP(S) URLs and blocks credentialed or non-Web URLs", () => {
   assert.equal(parseUrl("http://localhost:5173/preview").hostname, "localhost");

@@ -843,10 +843,20 @@ pub(in crate::app::chat) async fn create_room(
 ) -> (i32, i32, i32, Uuid) {
     let unique = room.simple().to_string();
     let (agent, connection, service) = seed_chat_agent(pool, &unique, user, base_url).await;
-    let sender = Uuid::new_v4();
+    // A user keeps the same Chat identity across rooms.
+    let sender: Uuid = sqlx::query_scalar(
+        "INSERT INTO messenger_users (id,service_id,galaris_user_id,external_id,display_name)
+         VALUES (gen_random_uuid(),$1,$2,$3,'Fixture User')
+         ON CONFLICT (service_id,external_id) DO UPDATE SET display_name=EXCLUDED.display_name
+         WHERE messenger_users.galaris_user_id=EXCLUDED.galaris_user_id RETURNING id",
+    )
+    .bind(service)
+    .bind(user)
+    .bind(format!("user:{user}"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
     let agent_identity = Uuid::new_v4();
-    sqlx::query("INSERT INTO messenger_users (id,service_id,galaris_user_id,external_id,display_name) VALUES ($1,$2,$3,$4,'Fixture User')")
-        .bind(sender).bind(service).bind(user).bind(format!("user:{user}")).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO messenger_users (id,service_id,agent_id,external_id,display_name,is_ai) VALUES ($1,$2,$3,$4,'Fixture Assistant',true)")
         .bind(agent_identity).bind(service).bind(agent).bind(format!("agent:{agent}")).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type) VALUES($1,$2,$3,'Fixture','direct','text')")
