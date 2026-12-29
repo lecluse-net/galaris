@@ -1,108 +1,44 @@
-//! Small, non-secret runtime settings read outside a caller's transaction.
-//! Only the server pool with a live invalidation listener participates.
-use std::{collections::BTreeMap, sync::Mutex};
-
+//! One committed snapshot of public scalar settings per server instance.
+use std::{collections::BTreeMap, sync::LazyLock};
 use sqlx::PgPool;
-
-use crate::core::store::{self, Scope};
+use crate::core::store::{self, Snapshot};
 
 type Values = BTreeMap<String, Option<String>>;
-
-// Only small settings with known writers. Profile selection and settings
-// administration both invalidate params. Authoritative reads use *_in.
-const KEYS: &[&str] = &[
-    "BROWSER_CONTENT_MAX_CHARS",
-    "BROWSER_HTML_MAX_BYTES",
-    "BROWSER_MAX_SESSIONS",
-    "BROWSER_SCREENSHOT_MAX_TILES",
-    "BROWSER_SCREENSHOT_MAX_TOTAL_BYTES",
-    "BROWSER_SCREENSHOT_TILE_HEIGHT",
-    "BROWSER_SESSION_TTL_SECONDS",
-    "BROWSER_VIEWPORT_HEIGHT",
-    "BROWSER_VIEWPORT_WIDTH",
-    "CONTACT_CAPTURE_ENABLED",
-    "DEFAULT_LANGUAGE",
-    "HTTP_RATE_LIMIT_PER_MINUTE",
-    "LLM_CALL_TIMEOUT_MINUTES",
-    "LOCALIZATION",
-    "MEMORY_AUTOMATION_MAX_ATTEMPTS",
-    "MEMORY_AUTOMATION_POLL_SECONDS",
-    "MEMORY_RECALL_CANDIDATE_LIMIT",
-    "MEMORY_RESOURCE_MAX_BYTES",
-    "MESSENGER_ENABLED_CHANNELS",
-    "PROCESS_REFRESH_STALENESS_SECONDS",
-    "PROCESS_REFRESH_TIMEOUT_SECONDS",
-    "PROCESS_START_TIMEOUT_SECONDS",
-    "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES",
-    "REMOTE_FINALIZATION_TIMEOUT_SECONDS",
-    "llm_profile_id",
-];
 const MAX_BYTES: usize = 256;
-
-#[derive(Default)]
-struct Generation {
-    values: Mutex<Values>,
-    loading: tokio::sync::Mutex<()>,
-}
-
-static SETTINGS: Scope<Generation> = Scope::new(&["params"]);
+static KEYS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    super::definitions::catalogue().iter()
+        .filter(|p| !p.secret && p.privileges().is_some() && p.prompt_default().is_none())
+        .map(|p| p.name.as_str()).collect()
+});
+static SETTINGS: Snapshot<Values> = Snapshot::new(&["params"]);
 
 pub(crate) fn invalidate(pool: &PgPool) {
     store::invalidate(pool, &["params"]);
-}
-
-impl Generation {
-    fn get(&self, names: &[&str]) -> Option<Values> {
-        let rows = self.values.lock().unwrap();
-        names
-            .iter()
-            .map(|&name| Some((name.to_owned(), rows.get(name)?.clone())))
-            .collect()
-    }
 }
 
 pub(crate) async fn stored_values(pool: &PgPool, names: &[&str]) -> Result<Values, sqlx::Error> {
     if !names.iter().all(|name| KEYS.contains(name)) {
         return super::stored_values_in(pool, names).await;
     }
-    while let Some(current) = SETTINGS.get(pool) {
-        if let Some(rows) = current.get(names) {
-            return Ok(rows);
+    let rows = SETTINGS.get(pool, || async {
+        let mut rows = super::stored_values_in(pool, &KEYS).await?;
+        for name in KEYS.iter() {
+            rows.entry((*name).to_owned()).or_default();
         }
-        // Coalesce cold reads. Hot readers never wait for the database.
-        let _load = current.loading.lock().await;
-        let fresh = || SETTINGS.is_current(&current);
-        if !fresh() {
-            continue;
-        }
-        if let Some(rows) = current.get(names) {
-            return Ok(rows);
-        }
-        let rows = super::stored_values_in(pool, names).await?;
-        if !fresh() {
-            continue;
-        }
-        if rows
-            .values()
-            .flatten()
-            .all(|value| value.len() <= MAX_BYTES)
-        {
-            current.values.lock().unwrap().extend(rows.clone());
-        }
-        return Ok(rows);
+        rows.retain(|_, value| value.as_ref().is_none_or(|v| v.len() <= MAX_BYTES));
+        Ok::<_, sqlx::Error>(rows)
+    }).await?;
+    let mut result = Values::new();
+    for &name in names {
+        let Some(value) = rows.get(name) else {
+            return super::stored_values_in(pool, names).await;
+        };
+        result.insert(name.to_owned(), value.clone());
     }
-    super::stored_values_in(pool, names).await
+    Ok(result)
 }
 
 pub async fn stored_value(pool: &PgPool, name: &str) -> Result<Option<String>, sqlx::Error> {
-    if !KEYS.contains(&name) {
-        return super::stored_value_in(pool, name).await;
-    }
-    if let Some(current) = SETTINGS.get(pool)
-        && let Some(value) = current.values.lock().unwrap().get(name)
-    {
-        return Ok(value.clone());
-    }
     Ok(stored_values(pool, &[name]).await?.remove(name).flatten())
 }
 
@@ -115,7 +51,7 @@ mod tests {
 
     #[test]
     fn cached_keys_are_public_scalars() {
-        for key in KEYS {
+        for key in KEYS.iter() {
             let parameter = super::super::definitions::find_parameter(key).unwrap();
             assert!(!parameter.secret && parameter.privileges().is_some());
             assert!(parameter.prompt_default().is_none());

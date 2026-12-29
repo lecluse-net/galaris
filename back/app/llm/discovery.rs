@@ -3,12 +3,12 @@
 //! continue to read the selected configuration in their own transaction.
 
 use super::profile_selection::{CURRENT_PROFILE_PARAM, current_profile_id};
-use crate::core::{params, store::Store};
+use crate::core::{params, store::Snapshot};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
-use std::{mem::size_of, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Serialize, FromRow)]
 pub(super) struct Profile {
@@ -42,32 +42,11 @@ pub(super) struct Profile {
     updated_at: DateTime<Utc>,
 }
 
-static PROFILES: Store<(), Vec<Profile>> =
-    Store::new(&["llm_profiles"], 1, 256 * 1024, |_, rows| {
-        if rows.is_empty() || rows.len() > 256 {
-            return usize::MAX;
-        }
-        let bytes = size_of::<Vec<Profile>>()
-            .saturating_add(rows.capacity().saturating_mul(size_of::<Profile>()));
-        rows.iter().fold(bytes, |bytes, row| {
-            [
-                Some(&row.label),
-                Some(&row.code),
-                Some(&row.decision_fallback_policy),
-                row.text_ultra_low_reasoning_effort.as_ref(),
-                row.text_low_reasoning_effort.as_ref(),
-                row.text_standard_reasoning_effort.as_ref(),
-                row.text_high_reasoning_effort.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
-            .fold(bytes, |n, s| n.saturating_add(s.capacity()))
-        })
-    });
+static PROFILES: Snapshot<Vec<Profile>> = Snapshot::new(&["llm_profiles"]);
 
 pub(super) async fn profiles(pool: &PgPool) -> Result<Arc<Vec<Profile>>, sqlx::Error> {
     PROFILES
-        .get_or_try_init(pool, (), || {
+        .get(pool, || {
             sqlx::query_as("SELECT * FROM public.llm_profiles ORDER BY id").fetch_all(pool)
         })
         .await
@@ -87,24 +66,10 @@ pub(super) struct Model {
     decision: bool,
 }
 
-static MODELS: Store<(), Vec<Model>> =
-    Store::new(&["llms", "llm_providers"], 1, 512 * 1024, |_, rows| {
-        if rows.is_empty() || rows.len() > 2048 {
-            return usize::MAX;
-        }
-        let bytes = size_of::<Vec<Model>>()
-            .saturating_add(rows.capacity().saturating_mul(size_of::<Model>()));
-        rows.iter().fold(bytes, |bytes, row| {
-            bytes
-                .saturating_add(row.code.capacity())
-                .saturating_add(row.label.capacity())
-                .saturating_add(row.name.capacity())
-                .saturating_add(row.provider.as_ref().map_or(0, String::capacity))
-        })
-    });
+static MODELS: Snapshot<Vec<Model>> = Snapshot::new(&["llms", "llm_providers"]);
 
 pub(super) async fn models(pool: &PgPool) -> Result<Arc<Vec<Model>>, sqlx::Error> {
-    MODELS.get_or_try_init(pool, (), || models_in(pool)).await
+    MODELS.get(pool, || models_in(pool)).await
 }
 
 // Lab accepts historical models with a deleted provider. The proxy

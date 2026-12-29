@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
 pub(crate) use directory::{
-    EmailOption, HUMAN_COLUMNS, Human, Manager, UserOption, active_email_options, active_ids,
+    EmailOption, HUMAN_COLUMNS, Human, Manager, UserOption, get as get_by_id, active_email_options, active_ids,
     active_options, assignment_options, human_options, is_active, lock_active, lock_active_language,
     lock_active_many, lock_auth_version, lock_for_update, lock_manager_labels, lock_member_eligibility, manager_options, preferred_language,
     lock_reference, lock_requester_and_editor, profile, provider_owners,
@@ -223,7 +223,7 @@ impl Actor {
     }
 }
 
-#[derive(Deserialize, Serialize, FromRow)]
+#[derive(Clone, Deserialize, Serialize, FromRow)]
 pub struct Profile {
     pub id: i32,
     pub email: String,

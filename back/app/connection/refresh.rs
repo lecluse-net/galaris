@@ -188,10 +188,9 @@ async fn catalogue(
     state: &AppState,
     id: i32,
 ) -> Result<(Vec<Document>, usize), ApiError> {
+    let agent = crate::app::agent::get(&state.pool, id).await?.ok_or_else(ApiError::internal)?;
     let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
-    let driver = crate::app::agent::driver(&mut *tx, id)
-        .await?
-        .ok_or_else(ApiError::internal)?;
+    let driver = &agent.agent_driver;
     let driver = if driver.is_empty() {
         "internal".to_owned()
     } else {

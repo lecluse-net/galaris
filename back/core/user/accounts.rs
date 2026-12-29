@@ -18,7 +18,7 @@ use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 use super::invitations;
 use super::{
     Actor, LocalizedAccount, PROFILE_COLUMNS, Profile, UserAccessObserver, account_language,
-    directory, login::normalized_email, notify_access_changed, password, profile, sessions,
+    directory, login::normalized_email, notify_access_changed, password, sessions,
 };
 use crate::core::{
     authorize::{
@@ -513,8 +513,7 @@ async fn read(
     Path(id): Path<i32>,
 ) -> Result<Json<Profile>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &[READ, UPDATE, DELETE]).await?;
-    profile(&state.pool, id).await.map(Json).map_err(|error| {
-        if error.status() == StatusCode::NOT_FOUND {
+    super::get_by_id(&state.pool, id).await?.map(|user| Json((*user).clone())).ok_or_else(|| {
             ApiError::new(
                 StatusCode::NOT_FOUND,
                 localized(
@@ -522,9 +521,6 @@ async fn read(
                     ["User not found", "Utilisateur introuvable", "未找到用户"],
                 ),
             )
-        } else {
-            error
-        }
     })
 }
 

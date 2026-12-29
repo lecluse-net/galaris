@@ -36,6 +36,7 @@ impl Changes {
             UserActivated | UserDeactivated | UserDeleted => {
                 self.listeners = true;
                 &[
+                    "users",
                     "agents",
                     "connections",
                     "connection_params",
@@ -44,6 +45,7 @@ impl Changes {
                 ]
             }
             _ => match fact.source() {
+                "user" => &["users"],
                 "agent" => &["agents"],
                 "connection" => {
                     self.listeners = true;

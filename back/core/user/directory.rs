@@ -1,12 +1,27 @@
 //! Human directory. Scope and eligibility are evaluated on each read. A name,
 //! email or avatar URL can be private even when the caller can see the user ID.
-use std::collections::HashSet;
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, PgExecutor, types::Json as SqlJson};
 
 use super::{PROFILE_COLUMNS, Profile};
 use crate::core::{authorize, http::ApiError, team};
+
+static USERS: crate::core::store::Snapshot<HashMap<i32, Arc<Profile>>> =
+    crate::core::store::Snapshot::new(&["users"]);
+
+/// Directory metadata only. The caller authorizes the read before loading it.
+/// Credentials, active grants and session state use their own live readers.
+pub(crate) async fn get(pool: &sqlx::PgPool, id: i32) -> Result<Option<Arc<Profile>>, sqlx::Error> {
+    let users = USERS.get(pool, || async {
+        let rows = sqlx::query_as::<_, Profile>(&format!(
+            "SELECT {PROFILE_COLUMNS} FROM public.users"
+        )).fetch_all(pool).await?;
+        Ok::<_, sqlx::Error>(rows.into_iter().map(|row| (row.id, Arc::new(row))).collect())
+    }).await?;
+    Ok(users.get(&id).cloned())
+}
 
 pub(crate) async fn profile(db: impl PgExecutor<'_>, id: i32) -> Result<Profile, ApiError> {
     sqlx::query_as(&format!(

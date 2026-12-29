@@ -13,10 +13,10 @@ pub(super) async fn commands(
     Path(room): Path<Uuid>,
 ) -> Result<Json<ChatCommands>, ApiError> {
     let driver = retry_room_read(|| async {
-        let (mut db, agent) = authorize_commands(&state, &actor, room, &headers).await?;
-        let driver = crate::app::agent::driver(&mut *db, agent).await?.ok_or(sqlx::Error::RowNotFound)?;
+        let (db, agent) = authorize_commands(&state, &actor, room, &headers).await?;
         db.commit().await?;
-        Ok(driver)
+        let agent = crate::app::agent::get(&state.pool, agent).await?.ok_or(sqlx::Error::RowNotFound)?;
+        Ok(agent.agent_driver.clone())
     })
     .await?;
     let mut commands = vec!["work"];

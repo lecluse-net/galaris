@@ -1,5 +1,5 @@
 //! Public names for pickers, separate from account state and configuration.
-use crate::core::store::Store;
+use crate::core::store::Snapshot;
 use serde::Serialize;
 use sqlx::{Error, PgConnection, PgExecutor, PgPool};
 
@@ -10,35 +10,18 @@ pub(crate) struct ServiceReference {
     pub(crate) label: String,
 }
 
-// Only product-defined families (e.g. Process engines) can be keys. The SQL
-// order is part of the presentation, including the database's collation.
-type Family = &'static [&'static str];
-static REFERENCES: Store<Family, Vec<ServiceReference>> =
-    Store::new(&["services"], 8, 64 * 1024, |codes, rows| {
-        if rows.is_empty() || codes.len() > 64 {
-            return usize::MAX;
-        }
-        let size = size_of::<Family>()
-            .saturating_add(size_of::<Vec<ServiceReference>>())
-            .saturating_add(
-                rows.capacity()
-                    .saturating_mul(size_of::<ServiceReference>()),
-            );
-        rows.iter().fold(size, |bytes, row| {
-            bytes
-                .saturating_add(row.code.capacity())
-                .saturating_add(row.label.capacity())
-        })
-    });
+static REFERENCES: Snapshot<Vec<ServiceReference>> = Snapshot::new(&["services"]);
 
 pub(crate) async fn references(
     pool: &PgPool,
-    codes: Family,
+    codes: &[&str],
 ) -> Result<Vec<ServiceReference>, Error> {
-    let rows = REFERENCES
-        .get_or_try_init(pool, codes, || references_in(pool, codes))
-        .await?;
-    Ok((*rows).clone())
+    let rows = REFERENCES.get(pool, || {
+        sqlx::query_as::<_, ServiceReference>(
+            "SELECT id,code,label FROM public.services ORDER BY label,id",
+        ).fetch_all(pool)
+    }).await?;
+    Ok(rows.iter().filter(|row| codes.contains(&row.code.as_str())).cloned().collect())
 }
 
 /// Keep the catalogue in the same snapshot as the caller's authority checks.

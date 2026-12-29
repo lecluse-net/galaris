@@ -167,11 +167,15 @@ enum Miss<V, E> {
 
 type Entries<K, V> = Mutex<HashMap<K, Arc<Slot<V>>>>;
 
-pub(crate) struct Store<K, V> {
-    scope: Scope<Entries<K, V>>,
+struct Retention<K, V> {
     capacity: usize,
     max_bytes: usize,
     weight: fn(&K, &V) -> usize,
+}
+
+pub(crate) struct Store<K, V> {
+    scope: Scope<Entries<K, V>>,
+    retention: Option<Retention<K, V>>,
 }
 
 impl<K, V> Store<K, V>
@@ -187,10 +191,14 @@ where
     ) -> Self {
         Self {
             scope: Scope::new(tables),
-            capacity,
-            max_bytes,
-            weight,
+            retention: Some(Retention { capacity, max_bytes, weight }),
         }
+    }
+
+    /// Only for keys drawn from a small reference list. An edit to the
+    /// underlying list must invalidate the entire generation.
+    pub(crate) const fn reference_keys(tables: &'static [&'static str]) -> Self {
+        Self { scope: Scope::new(tables), retention: None }
     }
 
     fn slot(&self, entries: &Entries<K, V>, key: &K) -> Option<Arc<Slot<V>>> {
@@ -198,7 +206,7 @@ where
         if let Some(slot) = items.get(key) {
             return Some(slot.clone());
         }
-        if items.len() >= self.capacity {
+        if self.retention.as_ref().is_some_and(|r| items.len() >= r.capacity) {
             // Evict the oldest idle slot. Never queue other keys behind SQL.
             // If all slots are loading, this request reads without retention.
             let oldest = items
@@ -234,7 +242,7 @@ where
                 .value
                 .get_or_try_init(|| async {
                     let value = load().await.map_err(Miss::Failed)?;
-                    if (self.weight)(&key, &value) > self.max_bytes {
+                    if self.retention.as_ref().is_some_and(|r| (r.weight)(&key, &value) > r.max_bytes) {
                         return Err(Miss::Bypass(Arc::new(value)));
                     }
                     Ok(Arc::new(value))
@@ -289,3 +297,30 @@ where
 
 #[cfg(test)]
 mod tests;
+
+/// One complete small reference dataset per generation. The owning service
+/// selects the safe fields and builds its own index. No per-request entries.
+pub(crate) struct Snapshot<T>(Scope<OnceCell<Arc<T>>>);
+
+impl<T: Send + Sync + 'static> Snapshot<T> {
+    pub(crate) const fn new(tables: &'static [&'static str]) -> Self {
+        Self(Scope::new(tables))
+    }
+
+    pub(crate) async fn get<E, F>(
+        &'static self,
+        pool: &PgPool,
+        load: impl Fn() -> F,
+    ) -> Result<Arc<T>, E>
+    where
+        F: Future<Output = Result<T, E>>,
+    {
+        while let Some(generation) = self.0.get(pool) {
+            let result = generation.get_or_try_init(|| async { load().await.map(Arc::new) }).await;
+            if self.0.is_current(&generation) {
+                return result.cloned();
+            }
+        }
+        load().await.map(Arc::new)
+    }
+}

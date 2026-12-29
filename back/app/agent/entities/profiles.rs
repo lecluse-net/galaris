@@ -19,15 +19,6 @@ pub(crate) async fn lock_by_code(
     .await
 }
 
-pub(crate) async fn driver<'e>(
-    db: impl PgExecutor<'e>,
-    id: i32,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT agent_driver FROM public.agents WHERE id=$1 AND deleted_at IS NULL")
-        .bind(id)
-        .fetch_optional(db)
-        .await
-}
 
 pub(crate) async fn managed_driver(
     db: &mut PgConnection,

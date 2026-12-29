@@ -113,5 +113,15 @@ async fn coalesce_misses_reject_late_results_and_release_on_disconnect() {
         Some(("reference.invalidate", &serde_json::json!(["labels"]))),
     );
     assert_eq!(*read(1).await.unwrap(), "10");
+
+    static REFERENCES: Store<i32, String> = Store::reference_keys(&["agents"]);
+    let catalogue = |id| REFERENCES.get_or_try_init(&pool, id, load);
+    let original = catalogue(1).await.unwrap();
+    for id in 2..=150 {
+        catalogue(id).await.unwrap();
+    }
+    assert!(Arc::ptr_eq(&original, &catalogue(1).await.unwrap()));
+    invalidate(&pool, &["agents"]);
+    assert!(!Arc::ptr_eq(&original, &catalogue(1).await.unwrap()));
     connected(&pool, false);
 }
