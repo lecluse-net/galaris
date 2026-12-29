@@ -116,7 +116,7 @@ export function getWorkDisplayStatus(work: Pick<HasWorkOperationalPresentation, 
 }
 
 export function canRetryWork(work: Work): boolean {
-  return work.status === 'ERROR' || (work.outcome === 'BLOCKED' && !work.is_coordination)
+  return !isManuallyPaused(work)
 }
 
 /**

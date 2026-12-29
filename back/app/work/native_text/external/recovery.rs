@@ -116,8 +116,11 @@ pub(in crate::app::work) async fn retry_external(
  WHERE w.id=$1 AND w.deleted_at IS NULL AND a.worker_id=$2 AND a.data ? 'native_external' AND (g.user_id=$3 OR $4)
  FOR NO KEY UPDATE OF w,a FOR SHARE OF g")
  .bind(work).bind(WORKER).bind(scope.user).bind(scope.global).fetch_optional(&mut **tx).await? else{return Ok(false)};
-    if !old.eligible || old.revision != expected {
+    if old.revision != expected {
         return Err(LaunchError::Conflict);
+    }
+    if !old.eligible {
+        return Err(LaunchError::Unsupported);
     }
     let mut held = old.reservation.0;
     if !held.restore(tx, work, old.run).await?

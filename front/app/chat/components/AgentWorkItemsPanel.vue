@@ -465,7 +465,8 @@ async function startWork(work: Work, action: 'run' | 'retry'): Promise<void> {
     const updated = action === 'run'
       ? await workStore.runWork(work.id)
       : await workStore.retryWork(work.id, work.revision)
-    applyLocalWorkSnapshot(updated)
+    if (updated.id === work.id) applyLocalWorkSnapshot(updated)
+    else openWork(updated.id)
     $q.notify({
       message: t(`work.notify.${action}Success`),
       color: 'positive',

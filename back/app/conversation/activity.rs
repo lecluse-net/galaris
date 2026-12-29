@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{
     execution::{NATIVE_TEXT_WORKER, OriginClaim, directory},
-    round_control::{NATIVE_ATTEMPT_FROM, NATIVE_ATTEMPT_WHERE, NATIVE_INPUT_LINKS, STOPPABLE},
+    round_control::{HAS_INPUTS, NATIVE_ATTEMPT_FROM, NATIVE_ATTEMPT_WHERE, NATIVE_INPUT_LINKS, STOPPABLE},
     work_command::PREPARATION_WORKER,
 };
 use crate::app::harness::contracts::{AIMessage, AIResult, StreamMode};
@@ -258,17 +258,16 @@ async fn native_rounds(
              (({STOPPABLE}) AND NOT r.response_only AND r.control_action IS NULL
                  AND native.can_continue IS TRUE AND native.preparation IS FALSE
                  AND r.status IN ('PAUSED','CLAIMED','RUNNING')) AS can_respond,
-             (({STOPPABLE}) AND r.control_action IS NULL AND native.preparation IS FALSE
-                 AND r.status='CANCELLED' AND r.resolved_by_round_id IS NULL
-                 AND NOT EXISTS (SELECT FROM public.conversation_rounds other WHERE other.room_id=r.room_id
-                    AND other.id<>r.id AND other.status IN ('FROZEN','CLAIMED','RUNNING','WAITING_APPROVAL')))
+             ({HAS_INPUTS}
+                 AND (r.lease_token IS NULL OR (({STOPPABLE}) AND native.bound IS TRUE)))
                  AS can_restart
          FROM public.conversation_rounds r
          CROSS JOIN (SELECT $6::text AS pattern) redaction
          LEFT JOIN LATERAL (
-             SELECT true AS bound, ({CAN_CONTINUE}) AS can_continue, a.worker_id=$4 AS preparation
+             SELECT NOT (a.inference_admission ? 'native_effect') AS bound,
+                    (NOT (a.inference_admission ? 'native_effect') AND ({CAN_CONTINUE})) AS can_continue, a.worker_id=$4 AS preparation
              {NATIVE_ATTEMPT_FROM} {NATIVE_INPUT_LINKS} WHERE {NATIVE_ATTEMPT_WHERE}
-         ) native ON r.status IN ('FROZEN','CLAIMED','RUNNING','PAUSED','PREPARING','CANCELLED')
+         ) native ON true
          WHERE r.room_id=$1
          ORDER BY r.created_at DESC, r.id DESC OFFSET $2 LIMIT $5",
     ))

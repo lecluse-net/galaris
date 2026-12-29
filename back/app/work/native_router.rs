@@ -5,7 +5,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -470,17 +470,6 @@ async fn retry(
         ));
     }
     let retry_error = |error| match error {
-        LaunchError::Unsupported => ApiError::new(
-            StatusCode::CONFLICT,
-            localized(
-                &headers,
-                [
-                    "No safe restart point is available for this attempt. Check the last error and tool calls in the work details.",
-                    "Aucun point de reprise sûr pour cette tentative. Consultez la dernière erreur et les appels d’outils dans la fiche du travail.",
-                    "本次尝试没有可安全恢复的节点。请在工作事项详情中查看上次错误和工具调用。",
-                ],
-            ),
-        ),
         LaunchError::Conflict => ApiError::new(
             StatusCode::CONFLICT,
             localized(
@@ -494,42 +483,19 @@ async fn retry(
         ),
         other => map_error(other, &headers),
     };
-    if !super::native_plan::retry::enqueue(
-        &crate::app::llm::store::InferenceStore::new(state.pool.clone()),
-        &mut tx,
-        scope,
-        work_id,
-        command.expected_revision,
-    )
-    .await
-    .map_err(retry_error)?
-        && !native_text::retry_external(
-            &mut tx,
-            &crate::app::llm::store::InferenceStore::new(state.pool.clone()),
-            scope,
-            actor.role_id,
-            work_id,
-            command.expected_revision,
-            state.encryption.as_deref(),
-        )
-        .await
-        .map_err(retry_error)?
-    {
-        native_text::retry::manual(
-            &state.pool,
-            &mut tx,
-            scope,
-            actor.role_id,
-            work_id,
-            command.expected_revision,
-            state.encryption.as_deref(),
-        )
-        .await
-        .map_err(retry_error)?;
+    let (next, stop_source) = native_text::retry::relaunch(
+        &state.pool, &mut tx, scope, actor.role_id, work_id,
+        command.expected_revision, state.encryption.as_deref(),
+    ).await.map_err(retry_error)?;
+    let work = work_projection(&mut tx, scope, next, &headers).await?;
+    if stop_source {
+        native_control::stop_and_notify(
+            &state.pool, tx, scope, work_id, None, "Superseded by a new attempt.",
+        ).await.map_err(retry_error)?;
+    } else {
+        super::control::publish(&mut tx, work_id).await?;
+        tx.commit().await?;
     }
-    let work = work_projection(&mut tx, scope, work_id, &headers).await?;
-    crate::core::websocket::notify(&mut tx, "task.update", None, json!({"id":work_id})).await?;
-    tx.commit().await?;
     Ok(Json(work))
 }
 

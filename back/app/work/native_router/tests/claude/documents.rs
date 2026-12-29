@@ -234,15 +234,7 @@ pub(super) async fn journey(
         assert_eq!(uri, format!("document://{}", revisions[0].0));
         if interrupt {
             let revision = terminal["revision"].as_i64().unwrap();
-            response(
-                client
-                    .post(format!("{base}/{work}/retry"))
-                    .bearer_auth(token)
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(json!({"expected_revision":revision}).to_string()),
-                StatusCode::CONFLICT,
-            )
-            .await;
+            Box::pin(super::super::assert_fresh_submission(pool, work, &terminal["revision"])).await;
             let unchanged = response(
                 client.get(format!("{base}/{work}/full")).bearer_auth(token),
                 StatusCode::OK,

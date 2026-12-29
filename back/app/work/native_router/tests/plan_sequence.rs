@@ -456,8 +456,8 @@ async fn failed_sequence(fixture: Fixture, outcome: Outcome) {
             .bearer_auth(&fixture.token)
             .json(&json!({"expected_revision": work["revision"]}));
         if updated {
-            // An acknowledged milestone must not silently run again.
-            json_response(retry, StatusCode::CONFLICT).await;
+            // A fresh run keeps the acknowledged milestone on the original plan.
+            Box::pin(super::assert_fresh_submission(&fixture.sequence.pool, root, &work["revision"])).await;
             assert_eq!(*fixture.sequence.observed.lock().unwrap(), stages);
         } else {
             json_response(retry, StatusCode::OK).await;

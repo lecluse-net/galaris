@@ -171,7 +171,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
             if page["runtime"]["result"]["result"] == "Unfinished synthetic draft" {
                 assert_eq!(
                     page["items"][0]["available_actions"],
-                    json!(["pause", "stop", "respond"])
+                    json!(["pause", "stop", "respond", "restart"])
                 );
                 break;
             }
@@ -417,7 +417,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     let (status, replay) = control(client, &endpoint, &owner_token, paused, "pause", 1).await;
     assert_eq!(status, StatusCode::OK, "{replay:?}");
     assert_eq!(replay["status"], "PAUSED");
-    let (status, resumed) = control(client, &endpoint, &owner_token, paused, "resume", 1).await;
+    let (status, resumed) = control(client, &endpoint, &owner_token, paused, "restart", 1).await;
     assert_eq!(status, StatusCode::OK, "{resumed:?}");
     assert_eq!(resumed["round_id"], json!(paused));
     assert_eq!(
@@ -880,6 +880,22 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     assert_eq!(page["items"][0]["id"], json!(last));
     assert_eq!(page["items"][0]["status"], "SUCCEEDED");
     assert_eq!(page["runtime"]["result"]["result"], "Only the new reply is delivered");
+
+    assert_eq!(page["items"][0]["available_actions"], json!(["restart"]));
+    let (status, retried) = control(client, &endpoint, &owner_token, last, "restart", 1).await;
+    assert_eq!(status, StatusCode::OK, "{retried:?}");
+    let fresh: Uuid = serde_json::from_value(retried["round_id"].clone()).unwrap();
+    assert_ne!(fresh, last);
+    let original: (String, String, Uuid) = sqlx::query_as(
+        "SELECT status,delivery_state,resolved_by_round_id FROM conversation_rounds WHERE id=$1",
+    ).bind(last).fetch_one(&pool).await.unwrap();
+    assert_eq!(original, ("SUCCEEDED".into(), "DELIVERED".into(), fresh));
+    // A queued response is superseded using the normal stop protocol.
+    let (status, queued_again) = control(client, &endpoint, &owner_token, fresh, "restart", 1).await;
+    assert_eq!(status, StatusCode::OK, "{queued_again:?}");
+    let again: Uuid = serde_json::from_value(queued_again["round_id"].clone()).unwrap();
+    assert_ne!(again, fresh);
+    assert_eq!(stop(client, &endpoint, &owner_token, again, 1).await.0, StatusCode::OK);
 
     // Python-owned attempts retain their authority and are never cancelled here.
     let legacy = Uuid::new_v4();

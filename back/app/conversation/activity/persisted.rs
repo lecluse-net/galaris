@@ -14,7 +14,7 @@ pub(super) async fn rounds(
     sqlx::query_as(&format!(
         "SELECT {ROUND_COLUMNS}, 'pause'=ANY(actions) AS can_pause,
                 'resume'=ANY(actions) AS can_resume, 'stop'=ANY(actions) AS can_stop,
-                'respond'=ANY(actions) AS can_respond, 'restart'=ANY(actions) AS can_restart
+                'respond'=ANY(actions) AS can_respond, ({HAS_INPUTS}) AS can_restart
          FROM public.conversation_rounds r CROSS JOIN (SELECT $4::text AS pattern) redaction
          CROSS JOIN LATERAL (SELECT CASE
            WHEN r.contact_authorization_pending AND r.status='PAUSED' THEN ARRAY['stop']
@@ -25,7 +25,6 @@ pub(super) async fn rounds(
            WHEN r.status IN ('FROZEN','CLAIMED','RUNNING','PREPARING','WAITING_APPROVAL')
                THEN CASE WHEN r.response_only THEN ARRAY['pause','stop'] ELSE ARRAY['pause','stop','respond'] END
            WHEN r.status='PAUSED' THEN ARRAY['resume','stop','respond']
-           WHEN r.status='CANCELLED' AND r.resolved_by_round_id IS NULL THEN ARRAY['restart']
            ELSE ARRAY[]::text[] END AS actions) controls
          WHERE r.room_id=$1 ORDER BY r.created_at DESC,r.id DESC OFFSET $2 LIMIT $3"
     )).bind(room).bind(offset).bind(limit).bind(INLINE_SECRET).fetch_all(&mut **db).await

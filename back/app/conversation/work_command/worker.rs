@@ -181,8 +181,59 @@ pub(crate) async fn check_in_flight(
     })
 }
 
-/// Resume the same authorized objective, under a fresh physical attempt.
-/// The round ID and the original profile budget still cover all paid calls.
+/// Prepare a new Work from the sealed demand with a new round and lease.
+pub(in crate::app::conversation) async fn restart_in(
+    db: &mut Tx<'_>,
+    store: &InferenceStore,
+    previous: Uuid,
+    role_id: Option<i32>,
+) -> Result<Uuid, InferenceError> {
+    let (mut frozen, mut authority) = store.restart_input_in(db, previous)
+        .await.map_err(super::super::execution::store_error)?;
+    let (mut seal, _) = decode_frozen(previous, &frozen, &authority)?;
+    if seal.role_id != role_id {
+        return Err(InferenceError::Forbidden);
+    }
+    let target = lock_target_in(db, &seal, &authority).await?;
+    let source = seal.round.round_id;
+    let id = Uuid::new_v4();
+    let next = Uuid::new_v4();
+    let lease = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.conversation_rounds (id,room_id,requester_user_id,language,
+             driver_code,status,lease_owner,lease_token,lease_expires_at,attempt_count,
+             topic_id,contact_memory_item_id,source_round_id)
+         SELECT $2,room_id,requester_user_id,language,driver_code,'PREPARING',$3,$4,
+             clock_timestamp()+make_interval(secs=>$5),1,topic_id,contact_memory_item_id,id
+         FROM public.conversation_rounds WHERE id=$1",
+    ).bind(source).bind(id).bind(PREPARATION_WORKER).bind(lease)
+        .bind(super::admission::LEASE_SECONDS).execute(&mut **db).await.map_err(storage)?;
+    sqlx::query(
+        "INSERT INTO public.conversation_round_messages(round_id,message_id,role,sequence)
+         VALUES($1,$2,'input',1)",
+    ).bind(id).bind(seal.input_id).execute(&mut **db).await.map_err(storage)?;
+    sqlx::query(
+        "INSERT INTO public.conversation_round_attempts
+         (id,round_id,attempt_number,worker_id,lease_token,status,inference_admission)
+         SELECT $2,$3,1,worker_id,$4,'CLAIMED',inference_admission
+         FROM public.conversation_round_attempts WHERE id=$1",
+    ).bind(previous).bind(next).bind(id).bind(lease)
+        .execute(&mut **db).await.map_err(storage)?;
+    seal.round.round_id = id;
+    seal.round.attempt_id = next;
+    seal.round.lease_token = lease;
+    authority.source_id = Some(format!("round:{id}:attempt:{next}"));
+    authority.origin_claim = Some(json!(seal));
+    frozen.as_object_mut().ok_or(InferenceError::Storage)?.remove("run_file");
+    frozen["run_id"] = json!(id);
+    frozen["origin"] = json!(seal.round.origin());
+    authorize_source_in(db, &target, &seal, &authority, None).await?;
+    super::super::execution::submit_profile(db, store, next, &frozen, &authority, None).await?;
+    super::super::activity::notify(db, target.room_id, id).await.map_err(storage)?;
+    Ok(id)
+}
+
+/// Resume the same authorized objective under the original round budget.
 pub(in crate::app::conversation) async fn resume_in(
     db: &mut Tx<'_>,
     store: &InferenceStore,

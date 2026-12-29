@@ -1136,19 +1136,29 @@ async fn retry_historical(
     pool: &PgPool, client: &reqwest::Client, base: &str, agent: i32, owner: i32,
     token: &str, reader: &str,
 ) {
-    for (route, automatic) in [(Some("EXEC"), false), (None, false), (None, true)] {
+    let old = json!({"driver_code":"internal","status":"interrupted",
+        "data":{"version":5,"effects":[]}});
+    for (route, automatic, history) in [
+        (Some("EXEC"), false, json!({})),
+        (None, false, json!({"agent_checkpoint": null})),
+        (None, true, json!({"agent_checkpoint": old})),
+        (Some("EXEC"), false, json!({"native_tools":{"effects":[
+            {"policy":"read","rejected":false,"tool_name":"file_read"}
+        ]}})),
+    ] {
         let id = Uuid::new_v4();
         let objective = "<p>Answer the synthetic work.</p>";
         sqlx::query("INSERT INTO work(id,label,status,agent_id,requester_user_id,created_by,ai,cost,
                 objective,objective_media_type,forced_route,forced_effort,attempt_count,last_error,data)
             VALUES($1,'Historical failure','ERROR',$2,$3,$3,$8,0.5,$4,'text/html',$5,$6,1,'Failed',$7)")
             .bind(id).bind(agent).bind(owner).bind(objective).bind(route).bind(route.map(|_| "standard"))
-            .bind(json!({"language":"fr","_original_demand":objective})).bind(automatic)
+            .bind(json!({"language":"fr","_original_demand":objective,
+                "_agent_run_checkpoint":history["agent_checkpoint"]})).bind(automatic)
             .execute(pool).await.unwrap();
         sqlx::query("INSERT INTO work_attempts(id,work_id,attempt_number,phase,status,worker_id,
                 lease_token,finished_at,data,error,cost)
-            VALUES(gen_random_uuid(),$1,1,'CREATE','ERROR','historical',gen_random_uuid(),now(),'{}','Failed',0.5)")
-            .bind(id).execute(pool).await.unwrap();
+            VALUES(gen_random_uuid(),$1,1,'DISPATCH','ERROR','historical',gen_random_uuid(),now(),$2,'Failed',0.5)")
+            .bind(id).bind(&history).execute(pool).await.unwrap();
         let url = format!("{base}/{id}");
         let retry = |actor: &str| client.post(format!("{url}/retry")).bearer_auth(actor)
             .json(&json!({"expected_revision":1}));
@@ -1156,9 +1166,13 @@ async fn retry_historical(
         if route.is_some() {
             sqlx::query("UPDATE work_attempts SET data='{\"native_pending_effect\":true}' WHERE work_id=$1")
                 .bind(id).execute(pool).await.unwrap();
-            assert_eq!(retry(token).send().await.unwrap().status(), StatusCode::CONFLICT);
-            sqlx::query("UPDATE work_attempts SET data='{}' WHERE work_id=$1")
-                .bind(id).execute(pool).await.unwrap();
+            assert_fresh_submission(pool, id, &json!(1)).await;
+            sqlx::query("UPDATE work_attempts SET data=$2 WHERE work_id=$1")
+                .bind(id).bind(json!({"native_tools":{"effects":[{"policy":"non_idempotent",
+                    "rejected":false,"tool_name":"file_create"}]}})).execute(pool).await.unwrap();
+            assert_fresh_submission(pool, id, &json!(1)).await;
+            sqlx::query("UPDATE work_attempts SET data=$2 WHERE work_id=$1")
+                .bind(id).bind(&history).execute(pool).await.unwrap();
         }
         response(retry(token), StatusCode::OK).await;
         assert_eq!(retry(token).send().await.unwrap().status(), StatusCode::CONFLICT);
@@ -1170,5 +1184,51 @@ async fn retry_historical(
             "SELECT status::text FROM work_attempts WHERE work_id=$1 ORDER BY attempt_number")
             .bind(id).fetch_all(pool).await.unwrap();
         assert_eq!(statuses, ["ERROR", "SUCCESS", "SUCCESS"]);
+        let archived: Value = sqlx::query_scalar(
+            "SELECT data FROM work_attempts WHERE work_id=$1 AND attempt_number=1")
+            .bind(id).fetch_one(pool).await.unwrap();
+        assert_eq!(archived, history);
     }
+}
+
+// Exercise the new admission without committing another provider call or
+// repeating a fixture's external write. The original journal stays immutable.
+async fn assert_fresh_submission(pool: &PgPool, id: Uuid, revision: &Value) {
+    let mut tx = pool.begin().await.unwrap();
+    let (owner, previous): (i32, Value) = sqlx::query_as(
+        "SELECT a.user_id,to_jsonb(w) FROM work w JOIN agents a ON a.id=w.agent_id
+         WHERE w.id=$1 FOR NO KEY UPDATE OF w",
+    ).bind(id).fetch_one(&mut *tx).await.unwrap();
+    let scope = Scope { user: owner, global: false };
+    let revision = revision.as_i64().unwrap() as i32;
+    let (next, active) = Box::pin(native_text::retry::relaunch(
+        pool, &mut tx, scope, None, id, revision, None,
+    )).await.unwrap();
+    assert_ne!(next, id);
+    if active {
+        native_control::force_terminate(&mut tx, scope, id, "Superseded by a new attempt.")
+            .await.unwrap().unwrap();
+    }
+    let fresh: Value = sqlx::query_scalar("SELECT to_jsonb(w) FROM work w WHERE id=$1")
+        .bind(next).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(fresh["status"], "CREATE");
+    assert_eq!(fresh["attempt_count"], 0);
+    assert_eq!(fresh["data"]["retry_of"], json!(id));
+    assert_eq!(fresh["data"]["native_initial"]["user"], owner);
+    assert_eq!(fresh["agent_id"], previous["agent_id"]);
+    assert!(fresh["execution_result"].is_null());
+    let original: Value = sqlx::query_scalar("SELECT to_jsonb(w) FROM work w WHERE id=$1")
+        .bind(id).fetch_one(&mut *tx).await.unwrap();
+    if active {
+        assert_eq!(original["status"], "ERROR");
+        assert!(original["lease_token"].is_null());
+    } else {
+        assert_eq!(original["status"], previous["status"]);
+        assert_eq!(original["execution_result"], previous["execution_result"]);
+        assert_eq!(original["cost"], previous["cost"]);
+    }
+    assert!(matches!(Box::pin(native_text::retry::relaunch(
+        pool, &mut tx, scope, None, id, revision, None,
+    )).await, Err(LaunchError::Conflict)));
+    tx.rollback().await.unwrap();
 }

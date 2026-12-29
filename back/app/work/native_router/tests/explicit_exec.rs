@@ -906,14 +906,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         .unwrap()
         .unwrap()
         .forget();
-    assert_eq!(
-        retry(&owner_token, &opened["revision"])
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
+    Box::pin(assert_fresh_submission(&pool, work, &opened["revision"])).await;
     provider.refuse.store(true, Ordering::SeqCst);
     provider.release.add_permits(1);
     let failed = wait("ERROR").await;
@@ -956,6 +949,27 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
             .status(),
         StatusCode::CONFLICT
     );
+    // The failed inference is still present, but the old Work lacks the
+    // organization required to continue. Only a fresh dispatch can proceed.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE work SET data=data-'organization' WHERE id=$1")
+        .bind(work).execute(&mut *tx).await.unwrap();
+    let scope = Scope { user: owner, global: false };
+    let revision = failed_revision.as_i64().unwrap() as i32;
+    assert!(matches!(
+        native_text::retry::enqueue(&mut tx, scope, Some(editor), work, revision).await,
+        Err(LaunchError::Unsupported)
+    ));
+    Box::pin(native_text::retry::manual(
+        &pool, &mut tx, scope, Some(editor), work, revision, Some(&encryption),
+    )).await.unwrap();
+    let restarted: bool = sqlx::query_scalar(
+        "SELECT status='EXEC' AND attempt_count=4 AND data->'native_dispatch_number'='3'::jsonb
+         FROM work WHERE id=$1",
+    ).bind(work).fetch_one(&mut *tx).await.unwrap();
+    assert!(restarted);
+    tx.rollback().await.unwrap();
+
     // A terminal status alone is not proof of released execution authority.
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(
@@ -1020,14 +1034,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(
-        retry(&owner_token, failed_revision)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
+    Box::pin(assert_fresh_submission(&pool, work, failed_revision)).await;
     let linked: Option<Uuid> = sqlx::query_scalar(
         "UPDATE public.work SET goal_id=NULL WHERE id=$1 AND goal_id=$2 RETURNING id",
     )
@@ -1182,14 +1189,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        retry(&owner_token, &resumed["revision"])
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
+    Box::pin(assert_fresh_submission(&pool, work, &resumed["revision"])).await;
 
     } else {
     // Pausing a pre-migration high-tier execution must preserve its Rig driver.
@@ -1977,18 +1977,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         if fail_after_mutation {
             assert_eq!(full["status"], "ERROR", "{full}");
             assert_eq!(full["execution_result"]["failure"]["effects"], "possible");
-            assert_eq!(
-                client
-                    .post(format!("{url}/retry"))
-                    .bearer_auth(&owner_token)
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(json!({"expected_revision":full["revision"]}).to_string())
-                    .send()
-                    .await
-                    .unwrap()
-                    .status(),
-                StatusCode::CONFLICT
-            );
+            Box::pin(assert_fresh_submission(&pool, work, &full["revision"])).await;
             assert_eq!(contact_count().await, previous_contacts + 1);
         } else if revoked {
             assert_eq!(full["status"], "ERROR", "{full}");

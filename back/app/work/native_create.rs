@@ -447,3 +447,64 @@ pub(super) fn root_scope(
     }
     Ok(scope)
 }
+
+/// Read only the user's demand and controls. A new execution gets its own
+/// scope, permissions, tool journal and budget through normal admission.
+pub(super) async fn reissue(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: super::native_read::Scope,
+    role: Option<i32>,
+    source: Uuid,
+    revision: i32,
+) -> Result<Uuid, LaunchError> {
+    #[derive(sqlx::FromRow)]
+    struct Demand {
+        label: String,
+        objective: Option<String>,
+        objective_media_type: String,
+        agent_id: i32,
+        topic_id: Option<Uuid>,
+        project_task_id: Option<i32>,
+        forced_route: Option<String>,
+        forced_effort: Option<String>,
+        reasoning_effort_override: Option<String>,
+    }
+    let old = sqlx::query_as::<_, Demand>(
+        "SELECT w.label,w.objective,w.objective_media_type,w.agent_id,w.topic_id,
+                w.project_task_id,w.forced_route,w.forced_effort,w.reasoning_effort_override
+         FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
+         WHERE w.id=$1 AND w.revision=$2 AND w.deleted_at IS NULL AND (a.user_id=$3 OR $4)
+         FOR NO KEY UPDATE OF w FOR SHARE OF a",
+    )
+    .bind(source).bind(revision).bind(scope.user).bind(scope.global)
+    .fetch_optional(&mut **tx).await?.ok_or(LaunchError::Conflict)?;
+    let objective = old.objective.filter(|s| !s.trim().is_empty()).map(|value| {
+        if old.objective_media_type == "text/html" {
+            generated_objective(&value).ok_or(LaunchError::InvalidInput)
+        } else {
+            Ok(label_demand(&value))
+        }
+    }).transpose()?;
+    let body = WorkCreate {
+        label: old.label,
+        objective,
+        agent_id: Some(old.agent_id),
+        topic_id: old.topic_id,
+        project_task_uri: old.project_task_id.map(|task| format!("galaris://task/{task}")),
+        forced_route: old.forced_route,
+        forced_effort: old.forced_effort,
+        reasoning_effort_override: old.reasoning_effort_override,
+        data: Some(serde_json::Map::from_iter([
+            ("retry_of".into(), json!(source)),
+            ("retry_revision".into(), json!(revision)),
+        ])),
+        ..Default::default()
+    };
+    let next = create_in(tx, body, scope.user, role, scope.global, None).await?;
+    // Consume this revision even if the source already finished. Concurrent
+    // clicks on the same snapshot must not create two new executions.
+    sqlx::query("UPDATE public.work SET revision=revision+1,updated_at=clock_timestamp(),
+                 updated_by=$2 WHERE id=$1")
+        .bind(source).bind(scope.user).execute(&mut **tx).await?;
+    Ok(next)
+}

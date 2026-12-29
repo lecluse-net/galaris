@@ -128,7 +128,7 @@ async fn postgres_chat_http_work_resume_survives_restart_without_duplicate_attem
         Some(key.clone()),
         shutdown.clone(),
     ));
-    api.resume(archived, "unchanged", "TERMINAL").await;
+    api.resume(archived, "retried", "TERMINAL").await;
     let untouched = sqlx::query_scalar::<_, Value>(
         "SELECT to_jsonb(a) FROM work_attempts a JOIN work w ON w.id=a.work_id
          WHERE w.id=$1 AND w.status='ERROR' AND NOT (w.data ? 'native_retry')
@@ -139,11 +139,9 @@ async fn postgres_chat_http_work_resume_survives_restart_without_duplicate_attem
     .await
     .unwrap();
     assert_eq!(untouched, archived_attempt);
-    // A changed harness cannot take over a failed embedded run, even when
-    // the attempt has no checkpoint or tool effects. Preserve the revision
-    // so the owner can still retry after restoring the original assignment.
+    // A changed harness can take a new submission, never the old execution.
     assign_external_executor(&pool, source.agent, &url).await;
-    let refused = api
+    let fresh = api
         .http
         .post(format!("{BASE}/{work}/retry"))
         .bearer_auth(&sender)
@@ -152,14 +150,12 @@ async fn postgres_chat_http_work_resume_survives_restart_without_duplicate_attem
         .send()
         .await
         .unwrap();
-    assert_eq!(
-        refused.status(),
-        StatusCode::CONFLICT,
-        "{}",
-        refused.text().await.unwrap()
-    );
-    api.resume(work, "unchanged", "TERMINAL").await;
-    assert_eq!(api.terminal(work).await["revision"], failure["revision"]);
+    assert_eq!(fresh.status(), StatusCode::OK);
+    let fresh: Value = serde_json::from_str(&fresh.text().await.unwrap()).unwrap();
+    assert_ne!(fresh["id"], json!(work));
+    assert_eq!(fresh["status"], "CREATE");
+    let failure = api.terminal(work).await;
+    assert_eq!(failure["status"], "ERROR");
     sqlx::query(
         "DELETE FROM agent_harnesses WHERE agent_id=$1 AND provider_code='openai_messages'",
     )
@@ -258,6 +254,11 @@ async fn postgres_chat_http_work_resume_survives_restart_without_duplicate_attem
     );
     assert_eq!(fixture.executions.load(Ordering::SeqCst), failed_calls + 1);
 
+    api.resume(work, "retried", "TERMINAL").await;
+    let successors: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM work WHERE data->>'retry_of'=$1::uuid::text",
+    ).bind(work).fetch_one(&pool).await.unwrap();
+    assert_eq!(successors, 2);
     // An automatic hold cannot be bypassed by a manual resume.
     let waiting = Uuid::new_v4();
     sqlx::query(r#"INSERT INTO work(id,agent_id,requester_user_id,label,ai,status,revision,cost,data,lease_owner,paused)

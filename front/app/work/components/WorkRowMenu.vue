@@ -22,8 +22,10 @@ async function command(action: 'run' | 'pause' | 'resume' | 'retry' | 'terminate
     if (action === 'run') await store.runWork(work.id)
     else if (action === 'pause') await store.pauseWork(work.id)
     else if (action === 'resume') await store.resumeWork(work.id)
-    else if (action === 'retry') await store.retryWork(work.id, work.revision)
-    else await store.forceTerminateWork(work.id, work.revision)
+    else if (action === 'retry') {
+      const next = await store.retryWork(work.id, work.revision)
+      if (next.id !== work.id) emit('select', next.id)
+    } else await store.forceTerminateWork(work.id, work.revision)
     emit('changed')
   } catch (error) {
     const message = workModelError(error)

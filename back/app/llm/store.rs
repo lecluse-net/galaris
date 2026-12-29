@@ -502,6 +502,16 @@ impl InferenceStore {
             .ok_or(StoreError::NotFound)
     }
 
+    pub(crate) async fn restart_input_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<(Value, InferenceAuthority), StoreError> {
+        let operation = load_operation(tx, id).await?;
+        let authority = operation.authority()?;
+        Ok((operation.request, authority))
+    }
+
     /// Scheduling a manual producer needs its frozen input only while queued.
     pub(crate) async fn queued_request_in(
         &self,

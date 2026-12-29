@@ -66,6 +66,7 @@ impl ConversationControl {
         db: &mut Tx<'_>,
         id: Uuid,
         observed_revision: i32,
+        repeated: bool,
     ) -> Result<Value, InferenceError> {
         self.authorized(db).await?;
         let mut tx = db.begin().await.map_err(storage)?;
@@ -76,27 +77,32 @@ impl ConversationControl {
             return Err(UNAVAILABLE);
         }
         let mut action = "unchanged";
-        if self.op == WorkControl::Resume && root.status == "ERROR" {
-            // An unsupported recovery is a known no-op. Do not retry with a
-            // different driver or describe it as an invalid model argument.
-            match retry::enqueue(
-                &mut tx,
-                Scope {
-                    user: self.requester,
-                    global: false,
-                },
-                None,
-                id,
-                root.revision,
-            )
-            .await
-            {
-                Ok(()) => {
-                    crate::app::work::control::publish(&mut tx, id).await.map_err(storage)?;
-                    action = "retried";
+        let mut successor = None;
+        if self.op == WorkControl::Resume && !root.paused {
+            if !repeated {
+                let scope = Scope { user: self.requester, global: false };
+                let queued = if root.status == "ERROR" {
+                    match retry::enqueue(&mut tx, scope, None, id, root.revision).await {
+                        Ok(()) => true,
+                        Err(LaunchError::Unsupported) => false,
+                        Err(error) => return Err(launch_error(error)),
+                    }
+                } else {
+                    false
+                };
+                if !queued {
+                    let next = crate::app::work::native_create::reissue(
+                        &mut tx, scope, None, id, root.revision,
+                    ).await.map_err(launch_error)?;
+                    if !root.terminal() {
+                        native_control::force_terminate(
+                            &mut tx, scope, id, "Superseded by a new attempt.",
+                        ).await.map_err(launch_error)?;
+                    }
+                    successor = Some(next);
                 }
-                Err(LaunchError::Unsupported) => {}
-                Err(error) => return Err(launch_error(error)),
+                crate::app::work::control::publish(&mut tx, id).await.map_err(storage)?;
+                action = "retried";
             }
         } else if !root.terminal() {
             for row in rows.iter().rev().filter(|w| !w.terminal()) {
@@ -130,15 +136,16 @@ impl ConversationControl {
         let mut current = self.current(&mut tx, id).await?;
         if self.op == WorkControl::Resume {
             current["action"] = json!(action);
+            if let Some(next) = successor {
+                current["new_work_uri"] = json!(format!("galaris://work/{next}"));
+            }
             let reason = match (action, current["operational_state"].as_str()) {
+                ("unchanged", _) if repeated => Some("This command was already handled in this round."),
                 (_, Some("WAITING")) => Some(
                     "An automatic wait is still active.",
                 ),
                 ("unchanged", Some("QUEUED")) => Some("The Work is already queued."),
                 ("unchanged", Some("RUNNING")) => Some("The Work is already running."),
-                ("unchanged", _) if root.status == "ERROR" => Some(
-                    "This failure has no compatible safe retry.",
-                ),
                 ("unchanged", _) if root.terminal() => Some("The Work is already complete."),
                 ("unchanged", _) => Some("No manual hold can be released."),
                 _ => None,

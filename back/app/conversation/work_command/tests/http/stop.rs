@@ -111,7 +111,7 @@ async fn postgres_chat_http_work_preparation_stops_before_and_during_provider_ca
             })
             .expect("activity reports the preparation round");
         assert_eq!(round["status"], "RUNNING");
-        assert_eq!(round["available_actions"], json!(["stop"]));
+        assert_eq!(round["available_actions"], json!(["stop", "restart"]));
         let round: Uuid = serde_json::from_value(round["id"].clone()).unwrap();
         let endpoint = format!("{room}/activity/{round}/control");
         let command = json!({"action":"stop","expected_attempt":1});
@@ -192,6 +192,17 @@ async fn postgres_chat_http_work_preparation_stops_before_and_during_provider_ca
         .await
         .unwrap();
         assert_eq!(physical, i64::from(in_flight));
+        if !in_flight {
+            let (status, fresh) = send(client, &endpoint, &sender,
+                &json!({"action":"restart","expected_attempt":1})).await;
+            assert_eq!(status, StatusCode::OK, "{fresh}");
+            let next: Uuid = serde_json::from_value(fresh["round_id"].clone()).unwrap();
+            assert_ne!(next, round);
+            let stop_next = format!("{room}/activity/{next}/control");
+            let (status, stopped) = send(client, &stop_next, &sender, &command).await;
+            assert_eq!(status, StatusCode::OK, "{stopped}");
+            assert_eq!(stopped["status"], "CANCELLED");
+        }
     }
     provider.release.add_permits(1);
     shutdown.cancel();

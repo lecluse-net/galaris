@@ -63,7 +63,14 @@ pub(crate) async fn invoke_conversation_control(
     let Some(revision) = observed_revision(receipts, id) else {
         return Ok(rejected());
     };
-    match permit.apply(tx, id, revision).await {
+    // A model can check the result and repeat the same command within
+    // this turn. Only a new request or intervening control starts another run.
+    let repeated = call.tool_name == "work_resume" && receipts.iter().rev()
+        .find(|r| !r.rejected
+            && matches!(r.call.tool_name.as_str(), "work_resume" | "work_pause" | "work_cancel")
+            && target(&r.call).ok() == Some(id))
+        .is_some_and(|r| r.call.tool_name == "work_resume");
+    match permit.apply(tx, id, revision, repeated).await {
         Ok(value) => {
             context.lock(tx).await?;
             Ok(Outcome::Completed(value))

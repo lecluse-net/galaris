@@ -658,7 +658,12 @@ async function onRetry() {
         const retried = await workStore.retryWork(work.value.id, work.value.revision)
         // The retry response is the committed transition. Apply it immediately so
         // the stale failure disappears before the scheduler's next WebSocket event.
-        work.value = mergeWorkSnapshot(work.value, retried as WorkFull)
+        if (retried.id === work.value.id) {
+            work.value = mergeWorkSnapshot(work.value, retried as WorkFull)
+        } else {
+            emit('refresh')
+            onWorkClick(retried.id)
+        }
         $q.notify({
             message: t(
                 deliveryOnly

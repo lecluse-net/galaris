@@ -309,7 +309,7 @@ pub(in crate::app::work) async fn enqueue(
     expected_revision: i32,
 ) -> Result<(), LaunchError> {
     let work = failed(tx, scope, id, expected_revision).await?;
-    enqueue_previous(tx, scope, role_id, id, work).await
+    enqueue_previous(tx, scope, role_id, id, &work).await
 }
 
 async fn failed(
@@ -324,6 +324,56 @@ async fn failed(
     Ok(work)
 }
 
+/// Serialize human relaunches with both the worker and concurrent clicks.
+/// When the old execution cannot admit another attempt in place, submit the
+/// original demand independently, keeping the complete source for history.
+pub(in crate::app::work) async fn relaunch(
+    pool: &PgPool,
+    tx: &mut Tx<'_>,
+    scope: Scope,
+    role: Option<i32>,
+    id: Uuid,
+    revision: i32,
+    encryption: Option<&Encryption>,
+) -> Result<(Uuid, bool), LaunchError> {
+    let (current, status, paused) = sqlx::query_as::<_, (i32, String, bool)>(
+        "SELECT w.revision,w.status::text,w.paused FROM public.work w
+         JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
+         WHERE w.id=$1 AND w.deleted_at IS NULL AND (a.user_id=$2 OR $3)
+         FOR NO KEY UPDATE OF w FOR SHARE OF a",
+    ).bind(id).bind(scope.user).bind(scope.global)
+        .fetch_optional(&mut **tx).await?.ok_or(LaunchError::NotFound)?;
+    if current != revision {
+        return Err(LaunchError::Conflict);
+    }
+    if paused {
+        launch_in(pool, tx, id, scope, role, encryption).await?;
+        return Ok((id, false));
+    }
+    if status == "ERROR" {
+        let mut attempt = tx.begin().await?;
+        let store = crate::app::llm::store::InferenceStore::new(pool.clone());
+        let result = async {
+            if !crate::app::work::native_plan::retry::enqueue(&store, &mut attempt, scope, id, revision).await?
+                && !retry_external(&mut attempt, &store, scope, role, id, revision, encryption).await?
+            {
+                manual(pool, &mut attempt, scope, role, id, revision, encryption).await?;
+            }
+            Ok::<_, LaunchError>(())
+        }.await;
+        match result {
+            Ok(()) => {
+                attempt.commit().await?;
+                return Ok((id, false));
+            }
+            Err(LaunchError::Unsupported | LaunchError::Conflict) => attempt.rollback().await?,
+            Err(error) => return Err(error),
+        }
+    }
+    let next = crate::app::work::native_create::reissue(tx, scope, role, id, revision).await?;
+    Ok((next, !matches!(status.as_str(), "SUCCESS" | "ERROR")))
+}
+
 pub(in crate::app::work) async fn manual(
     pool: &PgPool,
     tx: &mut Tx<'_>,
@@ -334,36 +384,18 @@ pub(in crate::app::work) async fn manual(
     encryption: Option<&Encryption>,
 ) -> Result<(), LaunchError> {
     let work = failed(tx, scope, id, expected_revision).await?;
-    if work.previous.is_some() {
-        return enqueue_previous(tx, scope, role_id, id, work).await;
+    // Finding an inference does not imply its dispatch and execution can
+    // still be resumed. Only an unsupported continuation falls through.
+    match enqueue_previous(tx, scope, role_id, id, &work).await {
+        Err(LaunchError::Unsupported) => {}
+        result => return result,
     }
 
     // A historical failure may predate native inference receipts. Start a
     // new dispatch under the same lock, leaving attempts and charges intact.
     // Never discard an in-flight call or an unresolved tool effect.
     let automatic = sqlx::query_scalar::<_, bool>(
-        "UPDATE public.work w SET status='CREATE',lease_owner=$2,next_attempt_at=NULL,
-            consecutive_failures=0,dispatch_result=NULL,execution_result=NULL,last_error=NULL,
-            feedback=NULL,data=COALESCE(data,'{}'::jsonb) - ARRAY['organization','objective_blocker','_agent_run_identity',
-                'native_dispatch_wait','native_dispatch_handoff_failure','native_initial','native_retry']
-                || jsonb_build_object('native_dispatch_number',attempt_count+1)
-         WHERE w.id=$1 AND NOT w.paused AND NOT w.cancel_requested
-           AND w.lease_token IS NULL AND w.lease_expires_at IS NULL
-           AND (w.lease_owner IS NULL OR w.lease_owner=$2)
-           AND NOT EXISTS (SELECT FROM public.conversation_work_links WHERE work_id=w.id)
-           AND NOT EXISTS (SELECT FROM public.service_work_mcp_receipts WHERE work_id=w.id AND NOT acknowledged)
-           AND NOT EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=w.id AND
-              (p.attempt_number>w.attempt_count OR p.status='CLAIMED'
-               OR p.data ? 'native_pending_effect'
-               OR (p.attempt_number=w.attempt_count AND
-                 (p.finished_at IS NULL OR p.data ?| ARRAY['native_tools','native_wait','native_mutations',
-                  'native_children','native_external','agent_checkpoint','native_restore_from']))))
-           AND NOT EXISTS (SELECT FROM public.llm_calls c WHERE c.work_id=w.id
-              AND (c.status='running' OR (c.work_attempt_id IN
-                 (SELECT id FROM public.work_attempts WHERE work_id=w.id AND attempt_number=w.attempt_count)
-                 AND c.purpose='agent.exec' AND (c.tool_calls<>'[]'::jsonb
-                     OR c.finish_reason IN ('tool_use','pause_turn')))))
-         RETURNING w.ai",
+        include_str!("retry/restart.sql"),
     )
     .bind(id)
     .bind(WORKER)
@@ -387,13 +419,12 @@ pub(in crate::app::work) async fn manual(
             .bind(id).bind(&execution_scope).execute(&mut **tx).await?;
         data["execution_scope"] = execution_scope;
     }
-    require_embedded_retry(tx, work.agent_id).await?;
     Box::pin(admit_draft_in(pool, tx, id, (scope.user, role_id), draft, scheduled, encryption)).await?;
     Ok(())
 }
 
 async fn enqueue_previous(
-    tx: &mut Tx<'_>, scope: Scope, role_id: Option<i32>, id: Uuid, work: Candidate,
+    tx: &mut Tx<'_>, scope: Scope, role_id: Option<i32>, id: Uuid, work: &Candidate,
 ) -> Result<(), LaunchError> {
     let (previous, _, _, _) = work.execution(tx, id).await?;
     if let Some(task) = work.project_task_id {

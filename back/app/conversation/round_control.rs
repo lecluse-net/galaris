@@ -1,4 +1,4 @@
-//! Control an exact, effect-free native Chat round before Messenger delivery.
+//! Resume a paused response or start a separate round from the original inputs.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -19,6 +19,8 @@ use crate::app::{
 };
 
 pub(super) mod deferred;
+mod reissue;
+pub(super) use reissue::HAS_INPUTS;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -99,7 +101,6 @@ pub(super) const NATIVE_ATTEMPT_FROM: &str = "FROM public.conversation_round_att
              AND i.authority->'manual_driver' IS DISTINCT FROM 'true'::jsonb";
 
 pub(super) const NATIVE_ATTEMPT_WHERE: &str = "a.round_id=r.id AND a.attempt_number=r.attempt_count
-          AND NOT (a.inference_admission ? 'native_effect')
           AND (r.lease_token IS NULL OR (a.lease_token=r.lease_token AND a.status='CLAIMED'))
           AND ((a.worker_id=$3 AND i.request->>'purpose'='conversation.text' AND i.request#>>'{output,kind}'='text'
                 AND i.authority#>>'{origin_claim,kind}'='round' AND i.authority#>>'{origin_claim,round_id}'=r.id::text
@@ -165,6 +166,7 @@ async fn attempt(
     db: &mut Tx<'_>,
     room: Uuid,
     round: Uuid,
+    restarting: bool,
 ) -> Result<Option<NativeAttempt>, InferenceError> {
     sqlx::query_as::<_, NativeAttempt>(&format!(
         "SELECT attempt.id,attempt.lease_token,attempt.origin_claim,attempt.input_ids,attempt.image_input,attempt.work_preparation
@@ -172,13 +174,14 @@ async fn attempt(
              SELECT a.id,a.lease_token,i.authority->'origin_claim' AS origin_claim,inputs.ids AS input_ids,
                     i.authority ? 'conversation_image' AS image_input,
                     (i.request->>'purpose'='conversation.work_objective') AS work_preparation
-             {NATIVE_ATTEMPT_FROM} {NATIVE_INPUT_LINKS} WHERE {NATIVE_ATTEMPT_WHERE}
+             {NATIVE_ATTEMPT_FROM} {NATIVE_INPUT_LINKS} WHERE {NATIVE_ATTEMPT_WHERE} AND ($5 OR NOT (a.inference_admission ? 'native_effect'))
          ) attempt ON true WHERE r.id=$1 AND r.room_id=$2",
     ))
     .bind(round)
     .bind(room)
     .bind(NATIVE_TEXT_WORKER)
     .bind(PREPARATION_WORKER)
+    .bind(restarting)
     .fetch_optional(&mut **db)
     .await
     .map_err(storage)
@@ -203,10 +206,43 @@ pub(crate) async fn request(
     if round.attempt_count != expected_attempt {
         return Ok(Control::AttemptChanged);
     }
-    let Some(attempt) = attempt(db, room_id, round_id).await? else {
+    let action = if action == Action::Restart && round.status == "PAUSED" {
+        Action::Resume
+    } else {
+        action
+    };
+    let previous = attempt(db, room_id, round_id, action == Action::Restart).await?;
+    if action == Action::Restart && round.lease_token.is_none()
+        && (round.status == "WAITING_APPROVAL" || (round.status == "FROZEN" && previous.is_none()))
+    {
+        reissue::supersede_wait(db, room_id, round_id).await?;
+    }
+    let Some(attempt) = previous else {
+        if action == Action::Restart && round.lease_token.is_none() {
+            return reissue::from_inputs(db, store, room_id, round_id, requester, role_id).await;
+        }
         return Ok(Control::Unavailable);
     };
-    if matches!(action, Action::Restart | Action::Respond) && attempt.work_preparation {
+    if action == Action::Restart && attempt.work_preparation {
+        let pending = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM conversation_rounds WHERE source_round_id=$1
+             AND room_id=$2 AND requester_user_id=$3 AND status='PREPARING'",
+        ).bind(round_id).bind(room_id).bind(requester)
+            .fetch_optional(&mut **db).await.map_err(storage)?;
+        if let Some(id) = pending {
+            return Ok(Control::Accepted(receipt(id, "RUNNING", None)));
+        }
+        if round.lease_token.is_some() {
+            let stop = Box::pin(request(db, store, room_id, round_id, requester,
+                role_id, expected_attempt, Action::Stop)).await?;
+            if !matches!(stop, Control::Accepted(_)) {
+                return Ok(stop);
+            }
+        }
+        let next = work_preparation::restart_in(db, store, attempt.id, role_id).await?;
+        return Ok(Control::Accepted(receipt(next, "RUNNING", None)));
+    }
+    if action == Action::Respond && attempt.work_preparation {
         return Ok(Control::Unavailable);
     }
     if matches!(action, Action::Resume | Action::Respond | Action::Restart) && attempt.image_input {
@@ -377,7 +413,7 @@ pub(super) async fn finish_requested_control(
     {
         return Ok(false);
     }
-    let Some(attempt) = attempt(db, room, claim.round_id).await? else {
+    let Some(attempt) = attempt(db, room, claim.round_id, false).await? else {
         return Ok(false);
     };
     if attempt.id != claim.attempt_id || !matches_authority(&attempt, authority) {
@@ -433,7 +469,7 @@ pub(super) async fn draining_source_attempt(
     {
         return Ok(None);
     }
-    let native = attempt(db, room, id).await?;
+    let native = attempt(db, room, id, false).await?;
     Ok(native
         .filter(|attempt| {
             !attempt.work_preparation
@@ -455,7 +491,7 @@ pub(super) async fn paused_source(
     if round.requester_user_id != Some(requester) || !round.stoppable {
         return Ok(None);
     }
-    let Some(attempt) = attempt(db, room, id).await? else {
+    let Some(attempt) = attempt(db, room, id, false).await? else {
         return Ok(None);
     };
     if attempt.work_preparation {
@@ -534,10 +570,7 @@ async fn frozen_pause(
     Ok(Some((request, claim, authority)))
 }
 
-/// Restart an explicitly cancelled reply without reusing the stopped
-/// operation, its lease, or any of its pending tool state. The room and
-/// original attempt are locked by request(). Concurrent retries receive
-/// the same successor even if it has already finished.
+/// Keep the original result and grant the successor a fresh lease and journal.
 async fn restart(
     db: &mut Tx<'_>,
     store: &InferenceStore,
@@ -546,30 +579,17 @@ async fn restart(
     round: Round,
     attempt: NativeAttempt,
 ) -> Result<Control, InferenceError> {
-    if round.status != "CANCELLED"
-        || !round.stoppable
-        || round.lease_token.is_some()
-        || round.control_action.is_some()
-        || attempt.work_preparation
-    {
-        return Ok(Control::Unavailable);
-    }
     if let Some((id, status, action)) = sqlx::query_as::<_, (Uuid, String, Option<String>)>(
         "SELECT successor.id,successor.status,successor.control_action
          FROM conversation_rounds source JOIN conversation_rounds successor
            ON successor.id=source.resolved_by_round_id AND successor.source_round_id=source.id
            AND successor.room_id=source.room_id AND successor.requester_user_id=source.requester_user_id
-         WHERE source.id=$1"
+         WHERE source.id=$1 AND successor.status IN ('FROZEN','CLAIMED','RUNNING','WAITING_APPROVAL','PAUSED')"
     ).bind(round_id).fetch_optional(&mut **db).await.map_err(storage)? {
         return Ok(Control::Accepted(receipt(id, &status, action.as_deref())));
     }
-    let Some((data, authority, _, _)) = store
-        .terminal_in(db, attempt.id)
-        .await
-        .map_err(execution::store_error)?
-    else {
-        return Ok(Control::Unavailable);
-    };
+    let (data, authority) = store.restart_input_in(db, attempt.id)
+        .await.map_err(execution::store_error)?;
     if !matches_authority(&attempt, &authority)
         || super::image_input::bound_image(db, &attempt.input_ids).await?
             != authority.conversation_image
@@ -585,6 +605,19 @@ async fn restart(
     if claim.round_id != round_id || claim.lease_token != attempt.lease_token {
         return Ok(Control::Unavailable);
     }
+    // The owner drains an active stream before its successor can claim the room.
+    let draining = if round.lease_token.is_some() || round.status == "FROZEN" {
+        match Box::pin(self::request(
+            db, store, room_id, round_id,
+            round.requester_user_id.ok_or(InferenceError::Forbidden)?,
+            None, round.attempt_count, Action::Stop,
+        )).await? {
+            Control::Accepted(receipt) => receipt.control_action.is_some(),
+            other => return Ok(other),
+        }
+    } else {
+        false
+    };
     claim.round_id = Uuid::new_v4();
     claim.attempt_id = Uuid::new_v4();
     claim.lease_token = Uuid::new_v4();
@@ -593,13 +626,14 @@ async fn restart(
     let inserted = sqlx::query(
         "INSERT INTO public.conversation_rounds (id,room_id,requester_user_id,topic_id,language,driver_code,status,
                 source_round_id,contact_memory_item_id,response_only,lease_owner,lease_token,lease_expires_at,attempt_count)
-         SELECT $3,r.room_id,r.requester_user_id,r.topic_id,r.language,r.driver_code,'CLAIMED',
-                r.id,r.contact_memory_item_id,r.response_only,$4,$5,clock_timestamp()+make_interval(secs=>$6),1
-         FROM public.conversation_rounds r WHERE r.id=$1 AND r.room_id=$2 AND r.resolved_by_round_id IS NULL
-           AND NOT EXISTS (SELECT FROM public.conversation_rounds other WHERE other.room_id=$2
+         SELECT $3,r.room_id,r.requester_user_id,r.topic_id,r.language,r.driver_code,CASE WHEN $7 THEN 'FROZEN' ELSE 'CLAIMED' END,
+                r.id,r.contact_memory_item_id,r.response_only,$4,CASE WHEN NOT $7 THEN $5::uuid END,
+                CASE WHEN NOT $7 THEN clock_timestamp()+make_interval(secs=>$6) END,1
+         FROM public.conversation_rounds r WHERE r.id=$1 AND r.room_id=$2
+           AND NOT EXISTS (SELECT FROM public.conversation_rounds other WHERE other.room_id=$2 AND other.id<>r.id
                AND other.status IN ('FROZEN','CLAIMED','RUNNING','WAITING_APPROVAL'))"
     ).bind(round_id).bind(room_id).bind(claim.round_id).bind(NATIVE_TEXT_WORKER).bind(claim.lease_token)
-        .bind(execution::LEASE_SECONDS).execute(&mut **db).await.map_err(storage)?;
+        .bind(execution::LEASE_SECONDS).bind(draining).execute(&mut **db).await.map_err(storage)?;
     if inserted.rows_affected() != 1 {
         return Ok(Control::Unavailable);
     }
@@ -613,16 +647,34 @@ async fn restart(
     .execute(&mut **db)
     .await
     .map_err(storage)?;
+    let mut admission = json!({"tool_calls_used":0});
+    if draining {
+        admission["deferred_pause"] = json!(deferred::DeferredRequest {
+            predecessor_attempt: attempt.id,
+            input_id: attempt.input_ids[0],
+            following_input_ids: attempt.input_ids[1..].to_vec(),
+            recent_prompts: Vec::new(),
+            claim: claim.clone(),
+            request: request.clone(),
+        });
+    }
     sqlx::query(
         "INSERT INTO public.conversation_round_attempts
             (id,round_id,attempt_number,worker_id,lease_token,status,inference_admission)
-         SELECT $2,$3,1,worker_id,$4,'CLAIMED',inference_admission-'native_directory'
+         SELECT $2,$3,1,worker_id,$4,CASE WHEN $6 THEN 'AWAITING_PAUSE' ELSE 'CLAIMED' END,
+                jsonb_build_object('model_id',inference_admission->'model_id',
+                    'model_code',inference_admission->'model_code',
+                    'reasoning_effort',inference_admission->'reasoning_effort',
+                    'request_limit',inference_admission->'request_limit',
+                    'tool_call_limit',inference_admission->'tool_call_limit') || $5::jsonb
          FROM public.conversation_round_attempts WHERE id=$1",
     )
     .bind(attempt.id)
     .bind(claim.attempt_id)
     .bind(claim.round_id)
     .bind(claim.lease_token)
+    .bind(admission)
+    .bind(draining)
     .execute(&mut **db)
     .await
     .map_err(storage)?;
@@ -633,12 +685,13 @@ async fn restart(
         .await
         .map_err(storage)?;
     let next = claim.round_id;
-    execution::enqueue_resumed_round(db, store, claim, &request, authority.profile_fallback)
-        .await?;
+    if !draining {
+        execution::enqueue_resumed_round(db, store, claim, &request, authority.profile_fallback).await?;
+    }
     super::activity::notify(db, room_id, next)
         .await
         .map_err(storage)?;
-    Ok(Control::Accepted(receipt(next, "CLAIMED", None)))
+    Ok(Control::Accepted(receipt(next, if draining { "FROZEN" } else { "CLAIMED" }, None)))
 }
 
 async fn mark_response_only(db: &mut Tx<'_>, round: Uuid) -> Result<(), InferenceError> {
@@ -662,7 +715,7 @@ async fn start_response(
     let Some(round) = lock_round(db, room_id, id, false).await? else {
         return Ok(Control::NotFound);
     };
-    let Some(attempt) = attempt(db, room_id, id).await? else {
+    let Some(attempt) = attempt(db, room_id, id, false).await? else {
         return Ok(Control::Unavailable);
     };
     let mut launch = db.begin().await.map_err(storage)?;

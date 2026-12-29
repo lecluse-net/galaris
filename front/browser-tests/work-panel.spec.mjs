@@ -97,11 +97,12 @@ test('a late message boundary preserves an open work detail but a room change cl
 
 for (const [action, label, initial, next] of [
   ['run', 'RUN', { status: 'CREATE' }, { status: 'EXEC' }],
-  ['retry', 'Retry', { status: 'ERROR' }, { status: 'EXEC' }],
+  ...['CREATE', 'DISPATCH', 'PLAN', 'EXEC', 'SUCCESS', 'ERROR'].map(status =>
+    ['retry', 'Retry', { status }, { status: 'EXEC' }]),
   ['retry', 'Retry', { status: 'SUCCESS', outcome: 'BLOCKED' }, { status: 'EXEC', outcome: 'EXEC' }],
   ['pause', 'Pause this work item and its delegated work items', { status: 'EXEC' }, { status: 'EXEC', paused: true, data: { pause_reasons: ['user'] } }],
   ['resume', 'Resume this work item and its delegated work items', { status: 'EXEC', paused: true, data: { pause_reasons: ['agent:7:00000000-0000-4000-8000-000000000001'] } }, { status: 'EXEC', paused: false, data: {} }],
-]) test(`chat work menu executes ${action}${initial.outcome === 'BLOCKED' ? ' for an unmet objective' : ''} and reconciles the returned state`, async ({ page }, testInfo) => {
+]) test(`chat work menu executes ${action} from ${initial.status}${initial.outcome === 'BLOCKED' ? ' for an unmet objective' : ''} and reconciles the returned state`, async ({ page }, testInfo) => {
   const items = [{ ...work(1), ...initial }]
   const commands = []
   await jsonRoute(page, '**/api/work/recent?*', { items: [], total: 0 })
@@ -116,7 +117,7 @@ for (const [action, label, initial, next] of [
   if (initial.outcome === 'BLOCKED') await expect(blocked).toBeVisible()
   await row.click({ button: 'right' })
   await expect(page.getByRole('menuitem', { name: 'Copy reference', exact: true })).toBeVisible()
-  await expect(page.getByRole('menuitem', { name: 'Delete work' })).toHaveCount(action === 'retry' ? 1 : 0)
+  await expect(page.getByRole('menuitem', { name: 'Delete work' })).toHaveCount(['ERROR', 'SUCCESS'].includes(initial.status) ? 1 : 0)
   if (action === 'retry') await page.screenshot({ path: testInfo.outputPath('work-actions.png') })
   await page.getByRole('menuitem', { name: label, exact: true }).click()
   await expect.poll(() => commands.length).toBe(1)
@@ -124,11 +125,28 @@ for (const [action, label, initial, next] of [
   await row.click({ button: 'right' })
   await expect(page.getByRole('menuitem', { name: 'Copy reference', exact: true })).toBeVisible()
   await expect(page.getByRole('menuitem', { name: 'Delete work' })).toHaveCount(0)
-  await expect(page.getByRole('menuitem', { name: label, exact: true })).toHaveCount(0)
+  await expect(page.getByRole('menuitem', { name: label, exact: true })).toHaveCount(action === 'retry' ? 1 : 0)
+  if (next.paused) await expect(page.getByRole('menuitem', { name: 'Retry', exact: true })).toHaveCount(0)
   if (initial.outcome === 'BLOCKED') await expect(blocked).toHaveCount(0)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await setPrivileges(page, [])
   await expect(page.getByRole('menuitem', { name: /^(RUN|Retry|Pause this work item and its delegated work items|Resume this work item and its delegated work items|Permanently stop the work item and unblock related workflows|Delete work)$/ })).toHaveCount(0)
+})
+
+test('retrying a successful work opens its new attempt and keeps the original row', async ({ page }) => {
+  const next = { ...work(2), status: 'CREATE', execution_result: null, data: { retry_of: 'work-1' } }
+  await jsonRoute(page, '**/api/work/work-1/retry', next)
+  await jsonRoute(page, '**/api/work/work-2/full', next)
+  await jsonRoute(page, '**/api/work/work-2', next)
+  await jsonRoute(page, '**/api/work/work-2/children*', [])
+  await jsonRoute(page, '**/api/work/work-2/budget', { enabled: false, scope: 'work_tree' })
+  await jsonRoute(page, '**/api/work/recent?*', { items: [], total: 0 })
+  await panel(page, [work(1)], 1, [], ['WORK_EDIT'])
+  const row = page.locator('.agent-work-row')
+  await row.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Retry', exact: true }).click()
+  await expect(page.getByRole('dialog')).toContainText('Work 2')
+  await expect(row).toContainText('Work 1')
 })
 
 test('chat retry remains available after failure and cannot be submitted twice while pending', async ({ page }) => {
@@ -181,7 +199,7 @@ test('work details explain a rejected retry and apply the next accepted revision
   await page.evaluate(() => window.testApp.dark(true))
   await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('work-retry-mobile.png') })
   await retry.press('Enter')
-  await expect(retry).toHaveCount(0)
+  await expect(retry).toBeEnabled()
   await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
   expect(attempts).toEqual([{ expected_revision: 1 }, { expected_revision: 1 }])
 })
@@ -379,7 +397,7 @@ test('work details keep delegated work items through resume and slow relation re
   await expect(page.getByRole('alert').filter({ hasText: 'Delegated work items could not be loaded' })).toBeVisible()
   await expect(page.getByText(child.label, { exact: true })).toBeVisible()
   childrenUnavailable = false
-  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await page.getByRole('alert').filter({ hasText: 'Delegated work items could not be loaded' }).getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(page.getByRole('alert').filter({ hasText: 'Delegated work items could not be loaded' })).toHaveCount(0)
   await expect(page.getByText(child.label, { exact: true })).toBeVisible()
 })

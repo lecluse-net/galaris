@@ -87,6 +87,18 @@ test('conversation controls preserve pause, resume, stop and restart with keyboa
   await page.getByRole('button', { name: 'Restart response', exact: true }).click()
   await expect.poll(() => commands.length).toBe(4)
   expect(commands.at(-1)).toEqual({ action: 'restart', expected_attempt: 2 })
+  for (const status of ['SUCCEEDED', 'ERROR', 'RUNNING', 'FROZEN', 'CLAIMED']) {
+    await page.evaluate(({ activity, status }) => window.testApp.setProps({ activity: {
+      ...activity, status, attempt: 3, available_actions: ['restart'],
+      response_message_id: status === 'SUCCEEDED' ? 'previous-answer' : null,
+    } }), { activity, status })
+    const count = commands.length
+    await page.getByRole('button', { name: 'Restart response', exact: true }).press('Enter')
+    await expect.poll(() => commands.length).toBe(count + 1)
+    expect(commands.at(-1)).toEqual({ action: 'restart', expected_attempt: 3 })
+  }
+  await setPrivileges(page, [])
+  await expect(page.getByRole('button', { name: 'Restart response', exact: true })).toHaveCount(0)
 })
 
 test('pause errors remain retryable and late replies do not alter another conversation', async ({ page }) => {

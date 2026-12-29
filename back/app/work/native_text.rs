@@ -231,15 +231,28 @@ pub(crate) async fn launch(
     let scope = super::native_read::Scope::lock(&mut tx, actor_id, role_id, &["WORK_EDIT"])
         .await?
         .ok_or(LaunchError::Forbidden)?;
-    initial::adopt(&mut tx, work_id, actor_id).await?;
-    native_control::prepare_human_resume(&mut tx, scope, work_id).await?;
-    if native_control::queued_chat_hold(&mut tx, scope, work_id, false).await? {
-        tx.commit().await?;
+    launch_in(pool, &mut tx, work_id, scope, role_id, encryption).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(super) async fn launch_in(
+    pool: &PgPool,
+    tx: &mut Tx<'_>,
+    work_id: Uuid,
+    scope: super::native_read::Scope,
+    role_id: Option<i32>,
+    encryption: Option<&Encryption>,
+) -> Result<(), LaunchError> {
+    let actor_id = scope.user;
+    initial::adopt(tx, work_id, actor_id).await?;
+    native_control::prepare_human_resume(tx, scope, work_id).await?;
+    if native_control::queued_chat_hold(tx, scope, work_id, false).await? {
         return Ok(());
     }
     launch_draft_in(
         pool,
-        &mut tx,
+        tx,
         work_id,
         (actor_id, role_id),
         scope.global,
@@ -247,7 +260,6 @@ pub(crate) async fn launch(
         encryption,
     )
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 

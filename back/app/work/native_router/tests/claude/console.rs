@@ -298,15 +298,7 @@ pub(super) async fn journey(
     .await
     .unwrap();
     assert_eq!(failed["status"], "ERROR", "{failed}");
-    response(
-        client
-            .post(format!("{base}/{other}/retry"))
-            .bearer_auth(token)
-            .header(CONTENT_TYPE, "application/json")
-            .body(json!({"expected_revision":failed["revision"]}).to_string()),
-        StatusCode::CONFLICT,
-    )
-    .await;
+    Box::pin(super::super::assert_fresh_submission(pool, other, &failed["revision"])).await;
     assert_eq!(count().await, before);
     assert_eq!(std::fs::read(marker).unwrap(), b"x");
 }
