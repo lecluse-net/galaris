@@ -773,7 +773,7 @@ pub(crate) async fn file_creation(
 
 pub(crate) const FILE_READ: Tool = read(
     "file_read",
-    "Read an authorized resource by its exact URI. Use avatar_uri for agent photos. Packaged documentation also requires documentation_catalog.",
+    "Read an authorized resource by its exact URI. For visual analysis, pass the exact image URI (including avatar_uri) to image_read when available. Use file_read on an image only when its raw base64 bytes are needed. Packaged documentation also requires documentation_catalog.",
 );
 pub(crate) const FILE_INFO: Tool = read(
     "file_info",

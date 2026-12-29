@@ -257,7 +257,7 @@ impl Tool {
             Self::Skill(read) => (read.declaration().name, read.declaration().description),
             Self::Documentation(Operation::ReadSource) => (
                 "File Read",
-                "Read a resource by its exact URI from file_list or an agent profile. Use avatar_uri for base64 images up to 1 MiB. Packaged documentation also requires documentation_catalog.",
+                caps::FILE_READ.description,
             ),
             Self::DocumentRead(op) => (op.tool().name, op.tool().description),
             Self::Analysis => ("Document Analysis Get", caps::ANALYSIS_GET.description),
@@ -652,7 +652,7 @@ async fn list_authorized(
                     Tool::Documentation(Operation::ReadSource) | Tool::NavigateDocumentation(_)
                 )
             {
-                let description = "List galaris://agent/, galaris://goal/ or galaris://goal_cycle/ and use exact returned URIs for file_info and file_read. Documentation requires documentation_catalog. Use document://folders/ for listing and exact document:// or data:// URIs with both user and agent access. Work can also read its own Data creations.";
+                let description = "For visual analysis, pass the exact image URI to image_read when available. Use file_read on an image only when its raw base64 bytes are needed. List galaris://agent/, galaris://goal/ or galaris://goal_cycle/ and use exact returned URIs for file_info and file_read. Documentation requires documentation_catalog. Use document://folders/ for listing and exact document:// or data:// URIs with both user and agent access. Work can also read its own Data creations.";
                 let description = if principal.managed {
                     description.to_owned()
                 } else {
