@@ -2,12 +2,13 @@ SELECT w.id, a.user_id, jsonb_build_object(
     'id',w.id,'resource_uri','galaris://work/'||w.id::text,
     'label',w.label,'status',w.status,'paused',w.paused,'revision',w.revision,
     '_can_amend',coalesce(w.agent_id=$1 AND w.requester_user_id=a.user_id
-        AND EXISTS (SELECT FROM public.messenger_rooms room WHERE room.id=$3 AND room.topic_id IS NOT DISTINCT FROM w.topic_id)
         AND w.message_group_id=$3::uuid::text AND w.message_platform='internal'
         AND w.parent_id IS NULL AND w.plan IS NULL AND w.lease_owner='rust-task-text'
         AND w.status='CREATE' AND (NOT w.paused OR w.data->'pause_reasons'='["user"]'::jsonb) AND NOT w.cancel_requested
         AND w.lease_token IS NULL AND w.attempt_count=0 AND w.data->>'origin'='conversation'
-        AND EXISTS(SELECT FROM public.conversation_work_links l WHERE l.work_id=w.id
+        AND EXISTS(SELECT FROM public.conversation_work_links l JOIN public.messenger_rooms room ON room.id=$3
+              WHERE l.work_id=w.id AND (room.topic_id IS NOT DISTINCT FROM w.topic_id
+                  OR room.topic_id IS NOT DISTINCT FROM /* admission topic */ w.topic_id)
               AND l.action_key=w.data->>'conversation_action_key'
               AND ((w.source_work_id IS NULL AND l.action_key ~ '^(direct-)?submit:[0-9a-f]{32}$')
                 OR (w.source_work_id IS NOT NULL AND l.action_key ~ '^replace:[0-9a-f]{32}$'

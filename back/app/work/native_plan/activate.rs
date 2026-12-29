@@ -128,7 +128,8 @@ async fn reserve_with_driver(
            AND data->'plan_step'=to_jsonb($8::integer)
            AND data @> '{\"plan_depth\":1}'::jsonb
            AND data->'organization'=$9 AND effort=$10 AND objective_media_type='text/html' AND objective IS NOT NULL
-           AND source_work_id IS NULL AND goal_id IS NULL AND topic_id IS NULL
+           AND source_work_id IS NULL AND goal_id IS NULL
+           AND (topic_id IS NULL OR topic_id=(SELECT root.topic_id FROM public.work root WHERE root.id=$2))
            AND requester_agent_id IS NULL AND contact_memory_item_id IS NULL
            AND messenger_connection_id IS NULL AND messenger_message_id IS NULL
            AND message_platform IS NULL AND message_group_id IS NULL

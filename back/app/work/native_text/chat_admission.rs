@@ -359,7 +359,7 @@ async fn insert_in(
     target: &Target,
     draft: PreparedChatWork<'_>,
 ) -> Result<(Uuid, i32, String), LaunchError> {
-    let target_now = native_input::lock_target(db, target.room_id, target.requester)
+    let target_now = native_input::lock_work_target(db, target.room_id, target.requester, draft.input_id)
         .await?
         .ok_or(LaunchError::Forbidden)?;
     if target_now.agent_id != target.agent_id
@@ -380,9 +380,8 @@ async fn insert_in(
          WHERE m.id=$1 AND r.id=$2 AND m.requester_user_id=$3 AND m.text=$5
            AND m.platform='internal' AND m.direction='inbound' AND m.status='admitted'
            AND m.deleted_at IS NULL
-           AND r.topic_id IS NOT DISTINCT FROM $6
            AND EXISTS(SELECT FROM public.conversation_rounds origin WHERE origin.id=$7
-              AND origin.room_id=r.id AND origin.topic_id IS NOT DISTINCT FROM r.topic_id
+              AND origin.room_id=r.id AND origin.topic_id IS NOT DISTINCT FROM $6
               AND origin.contact_memory_item_id IS NOT DISTINCT FROM m.contact_memory_item_id FOR SHARE)
          FOR SHARE OF m,c,a",
     )

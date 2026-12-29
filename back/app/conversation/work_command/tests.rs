@@ -497,6 +497,19 @@ async fn prepared_work(pool: PgPool) {
         "accepted" | "sent"
     ));
 
+    // A changed topic alone cannot rewrite the accepted preparation.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("WITH topic AS (INSERT INTO topics(id,title) VALUES(gen_random_uuid(),'Unrelated') RETURNING id)
+        UPDATE conversation_rounds SET topic_id=topic.id FROM topic WHERE conversation_rounds.id=$1")
+        .bind(round).execute(&mut *tx).await.unwrap();
+    assert!(matches!(
+        settle_prepared_in(&mut tx, &store, &target, preparation_id, Some(&encryption)).await,
+        Err(InferenceError::Forbidden)
+    ));
+    tx.rollback().await.unwrap();
+    let topic = classify_input(&pool, &source, message).await;
+    assert_eq!(settle(&pool, &store, &source, preparation_id, &encryption).await, accepted);
+
     let worker_handle = tokio::spawn(native_text::serve(
         pool.clone(),
         Some(encryption.clone()),
@@ -542,6 +555,16 @@ async fn prepared_work(pool: PgPool) {
     let terminal_id = notification.unwrap();
     assert_ne!(terminal_id, accepted.acknowledgement_id);
     assert_eq!(repeated, Some(terminal_id));
+    let subjects: Vec<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT topic_id FROM messenger_messages WHERE messenger_room_id=$1
+         UNION ALL SELECT topic_id FROM work WHERE id=$2",
+    )
+    .bind(source.room)
+    .bind(accepted.work_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(subjects, [Some(topic); 4]);
     assert_eq!(
         settle(&pool, &store, &source, preparation_id, &encryption).await,
         accepted
@@ -643,6 +666,31 @@ async fn prepared_work(pool: PgPool) {
     worker_handle.await.unwrap();
     gateway.abort();
     provider.abort();
+}
+
+// Supply the result of the separate Dream inference after the Chat effect
+// has committed, with the original Work still pending.
+async fn classify_input(pool: &PgPool, source: &Source, message: Uuid) -> Uuid {
+    let mut tx = pool.begin().await.unwrap();
+    let topic: Uuid = sqlx::query_scalar(
+        "INSERT INTO topics(id,title) VALUES(gen_random_uuid(),'Synthetic museum') RETURNING id",
+    )
+    .fetch_one(&mut *tx).await.unwrap();
+    use crate::app::{conversation, messenger};
+    let rounds = conversation::apply_live_topic(&mut tx, message, source.agent, source.requester, topic)
+        .await.unwrap();
+    assert_eq!(rounds.len(), 1);
+    messenger::apply_live_topic(&mut tx, message, topic).await.unwrap();
+    messenger::apply_round_output_topic(&mut tx, &rounds, topic).await.unwrap();
+    sqlx::query(
+        "INSERT INTO dream_receipts(id,mechanism_key,subject_kind,subject_id,status,attempts,result_count,prepared_payload)
+         VALUES(gen_random_uuid(),'topic.classify_message','message',$1,'success',1,1,$2)",
+    )
+    .bind(message.to_string())
+    .bind(json!({"classification_trigger":"message_admission","topic_id":topic,"round_ids":rounds}))
+    .execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    topic
 }
 
 /// Stage an accepted result from the upstream preparation owner using the

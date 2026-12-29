@@ -10,7 +10,7 @@ use crate::{
         harness::contracts::InferenceError,
         llm::store::InferenceStore,
         messenger::{
-            native_input::lock_target,
+            native_input::lock_work_target,
             native_reply::{Reply, ReplySource, publish_reply},
         },
         work::chat_admission::{
@@ -242,7 +242,8 @@ async fn lock_room_in(
     work_id: Uuid,
 ) -> Result<Option<AcceptedScope>, InferenceError> {
     sqlx::query_as(
-        "SELECT r.topic_id,room.id AS room_id,r.id AS round_id,l.id AS link_id,a.id AS inference_id,
+        concat!("SELECT ", crate::app::dream::live::topic_at_admission!("r.topic_id", "t.messenger_message_id", "r.id"),
+        " AS topic_id,room.id AS room_id,r.id AS round_id,l.id AS link_id,a.id AS inference_id,
                 a.worker_id=$3 AS tool,
                 t.agent_id,t.requester_user_id AS requester
          FROM public.work t JOIN public.conversation_work_links l ON l.work_id=t.id
@@ -259,7 +260,7 @@ async fn lock_room_in(
                 OR (a.worker_id=$3 AND l.action_key ~ '^(submit|replace):[0-9a-f]{32}$'
                     AND r.finished_at IS NOT NULL AND t.data ? 'native_chat_submission'))
            AND room.kind='direct' AND room.conversation_type='text'
-         FOR NO KEY UPDATE OF room SKIP LOCKED",
+         FOR NO KEY UPDATE OF room SKIP LOCKED"),
     )
     .bind(work_id)
     .bind(PREPARATION_WORKER)
@@ -330,7 +331,7 @@ async fn failure_reply_in(
     prepared: &Prepared,
     reason: QueueFailure,
 ) -> Result<Option<Uuid>, InferenceError> {
-    let Some(target) = lock_target(db, scope.room_id, scope.requester).await? else {
+    let Some(target) = lock_work_target(db, scope.room_id, scope.requester, prepared.input_id).await? else {
         return Ok(None);
     };
     if target.agent_id != scope.agent_id

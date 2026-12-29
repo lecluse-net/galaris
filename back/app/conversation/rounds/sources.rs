@@ -187,23 +187,32 @@ pub(crate) async fn replace_contact_reference(
 pub(crate) async fn apply_live_topic(
     db: &mut PgConnection,
     message: Uuid,
-    topic: Option<Uuid>,
+    agent: i32,
+    requester: i32,
+    topic: Uuid,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
-    let Some(topic) = topic else {
-        return Ok(Vec::new());
-    };
-    sqlx::query_scalar(
-        "UPDATE public.conversation_rounds r SET topic_id=$2
-         FROM public.conversation_round_messages m
-         WHERE m.round_id=r.id AND m.role='input' AND m.message_id=$1 AND r.topic_id IS NULL
+    // Work execution locks the Work before reading its round and input
+    // FOR SHARE. Keep those reads compatible until we own the Work rows.
+    let rounds = sqlx::query_scalar::<_, Uuid>(
+        "SELECT r.id FROM public.conversation_rounds r
+         JOIN public.conversation_round_messages m ON m.round_id=r.id
+         WHERE m.role='input' AND m.message_id=$1 AND r.topic_id IS NULL
            AND NOT EXISTS(SELECT FROM public.conversation_round_messages newer
              WHERE newer.round_id=r.id AND newer.role='input' AND newer.sequence>m.sequence)
-         RETURNING r.id",
+         ORDER BY r.id FOR SHARE OF r",
     )
     .bind(message)
-    .bind(topic)
-    .fetch_all(db)
-    .await
+    .fetch_all(&mut *db)
+    .await?;
+    crate::app::work::apply_live_topic(db, message, &rounds, agent, requester, topic).await?;
+    if !rounds.is_empty() {
+        sqlx::query("UPDATE public.conversation_rounds SET topic_id=$2 WHERE id=ANY($1)")
+            .bind(&rounds)
+            .bind(topic)
+            .execute(db)
+            .await?;
+    }
+    Ok(rounds)
 }
 
 /// The caller checks the affected count and rolls the entire transfer back

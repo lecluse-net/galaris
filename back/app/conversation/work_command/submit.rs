@@ -197,7 +197,8 @@ pub(crate) async fn source(
     requester: i32,
 ) -> Result<Source, InferenceError> {
     let input=sqlx::query_as::<_,Source>(
-        "SELECT r.topic_id,r.contact_memory_item_id contact,r.room_id room,r.language,m.id input,m.text
+        concat!("SELECT ", crate::app::dream::live::topic_at_admission!("r.topic_id", "m.id", "r.id"),
+        " AS topic_id,r.contact_memory_item_id contact,r.room_id room,r.language,m.id input,m.text
         FROM public.conversation_rounds r
         JOIN public.conversation_round_messages i ON i.round_id=r.id AND i.role='input' AND i.sequence=1
         JOIN public.messenger_messages m ON m.id=i.message_id AND m.messenger_room_id=r.room_id
@@ -207,7 +208,7 @@ pub(crate) async fn source(
         AND m.platform='internal' AND m.direction='inbound' AND m.text IS NOT NULL
         AND NOT EXISTS(SELECT FROM public.conversation_round_messages more
           WHERE more.round_id=r.id AND more.role='input' AND more.message_id<>m.id)
-        FOR SHARE OF i,m"
+        FOR SHARE OF i,m")
     ).bind(claim.round_id).bind(requester).fetch_optional(&mut **db).await.map_err(storage)?
     .ok_or(InferenceError::Forbidden)?;
     if !chat_admission::valid_source_text(&input.text)
@@ -262,7 +263,7 @@ pub(crate) async fn submit(
         }
     }
     let req = parse(call).ok_or(InferenceError::InvalidRequest("Invalid work submission"))?;
-    let target = native_input::lock_target(db, source.room, requester)
+    let target = native_input::lock_work_target(db, source.room, requester, source.input)
         .await?
         .filter(|t| t.agent_id == claim.agent_id && t.topic_id == source.topic_id)
         .ok_or(InferenceError::Forbidden)?;

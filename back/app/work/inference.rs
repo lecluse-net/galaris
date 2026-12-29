@@ -1058,7 +1058,7 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
     attempt_id: Uuid,
 ) -> Result<bool, sqlx::Error> {
     let source = sqlx::query_as::<_, (i32,i32,Option<Uuid>)>(
-        r#"SELECT t.agent_id,t.requester_user_id,t.contact_memory_item_id
+        concat!(r#"SELECT t.agent_id,t.requester_user_id,t.contact_memory_item_id
             FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id
             JOIN public.conversation_work_links l ON l.work_id=t.id
             JOIN public.conversation_rounds r ON r.id=l.round_id
@@ -1127,7 +1127,8 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
               AND inference.authority->>'source_kind'='conversation'
               AND ((prepared.worker_id=$4 AND l.action_key ~ '^direct-submit:[0-9a-f]{32}$'
               AND inference.request->>'purpose'='conversation.work_objective'
-              AND (inference.authority#>>'{origin_claim,topic_id}') IS NOT DISTINCT FROM r.topic_id::text
+              AND (inference.authority#>>'{origin_claim,topic_id}') IS NOT DISTINCT FROM "#,
+              crate::app::dream::live::topic_at_admission!("r.topic_id", "m.id", "r.id"), r#"::text
               AND (inference.authority#>>'{origin_claim,contact}') IS NOT DISTINCT FROM r.contact_memory_item_id::text
               AND inference.authority#>>'{origin_claim,kind}'='work_objective'
               AND inference.authority#>'{origin_claim,input_id}'=to_jsonb(m.id)
@@ -1168,7 +1169,7 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
                              AND output.sequence=1 AND ack.platform='internal' AND ack.direction='outbound'
                              AND ack.remote_message_id='standalone-round:'||r.id::text
                        )))
-        FOR SHARE OF r,m"#,
+        FOR SHARE OF r,m"#),
     )
     .bind(work_id)
     .bind(attempt_id)

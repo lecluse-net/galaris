@@ -195,18 +195,7 @@ pub(super) async fn verified_in(
     target: &Target,
     inference_id: Uuid,
 ) -> Result<Prepared, InferenceError> {
-    let active_target = native_input::lock_target(db, target.room_id, target.requester)
-        .await?
-        .filter(|active| active.agent_id == target.agent_id && active.topic_id == target.topic_id)
-        .ok_or(InferenceError::Forbidden)?;
-    verified_receipt_in(
-        db,
-        store,
-        inference_id,
-        (&active_target).into(),
-        Some(&active_target),
-    )
-    .await
+    verified_receipt_in(db, store, inference_id, target.into(), Some(target)).await
 }
 
 /// Verify work after the original Chat effect was committed. The caller has
@@ -234,12 +223,14 @@ pub(super) async fn accepted_anchor_in(
     } = accepted_receipt_in(db, store, inference_id, scope).await?;
     let round = &seal.round;
     let source = sqlx::query_scalar::<_, String>(
-        "SELECT r.execution_result->>'prompt' FROM public.conversation_rounds r
+        concat!("SELECT r.execution_result->>'prompt' FROM public.conversation_rounds r
          JOIN public.conversation_round_attempts a ON a.round_id=r.id AND a.attempt_number=r.attempt_count
          JOIN public.conversation_round_messages i ON i.round_id=r.id AND i.role='input' AND i.sequence=1
          JOIN public.messenger_messages input ON input.id=i.message_id AND input.messenger_room_id=r.room_id
          WHERE r.id=$1 AND a.id=$2 AND a.lease_token=$3 AND i.message_id=$4 AND r.room_id=$5
-           AND r.requester_user_id=$6 AND r.topic_id IS NOT DISTINCT FROM $7
+           AND r.requester_user_id=$6 AND ",
+           crate::app::dream::live::topic_at_admission!("r.topic_id", "input.id", "r.id"),
+           " IS NOT DISTINCT FROM $7
            AND r.contact_memory_item_id IS NOT DISTINCT FROM $11 AND input.contact_memory_item_id IS NOT DISTINCT FROM $11
            AND r.driver_code='internal' AND NOT r.response_only AND r.voice_session_id IS NULL
            AND r.resolved_by_round_id IS NULL AND r.control_action IS NULL
@@ -250,7 +241,7 @@ pub(super) async fn accepted_anchor_in(
            AND input.requester_user_id=$6 AND input.created_by=$6
            AND input.platform='internal' AND input.direction='inbound'
            AND jsonb_typeof(r.execution_result->'prompt')='string'
-         FOR NO KEY UPDATE OF r,a FOR SHARE OF i,input",
+         FOR NO KEY UPDATE OF r,a FOR SHARE OF i,input"),
     )
     .bind(round.round_id)
     .bind(round.attempt_id)
@@ -298,7 +289,11 @@ async fn verified_receipt_in(
     } = accepted_receipt_in(db, store, inference_id, scope).await?;
     let (source, demand) = match active_target {
         Some(target) => {
-            authorize_source_in(db, target, &seal, &authority, Some(completed_at)).await?
+            let active = native_input::lock_work_target(db, target.room_id, target.requester, seal.input_id)
+                .await?
+                .filter(|active| active.agent_id == target.agent_id && active.topic_id == target.topic_id)
+                .ok_or(InferenceError::Forbidden)?;
+            authorize_source_in(db, &active, &seal, &authority, Some(completed_at)).await?
         }
         None => {
             let verified =
@@ -546,7 +541,7 @@ async fn load_source(
     }
     let round = &seal.round;
     let source = sqlx::query_as::<_, Source>(
-        r#"SELECT m.text AS source_text, r.language, a.inference_admission AS admission,
+        concat!(r#"SELECT m.text AS source_text, r.language, a.inference_admission AS admission,
                   m.metadata->>'work_reasoning_effort' AS reasoning_effort_override,
                   COALESCE(m.metadata->'work_requested'='true'::jsonb,false) AS work_requested,
                   r.status='SUCCEEDED' AS already_settled, r.lease_expires_at AS lease_until
@@ -560,7 +555,8 @@ async fn load_source(
            WHERE r.id=$1 AND a.id=$2 AND a.lease_token=$3 AND l.message_id=$4 AND l.sequence=1
              AND r.room_id=$5 AND r.requester_user_id=$6 AND c.agent_id=$7
              AND r.contact_memory_item_id IS NOT DISTINCT FROM $12 AND m.contact_memory_item_id IS NOT DISTINCT FROM $12
-             AND r.topic_id IS NOT DISTINCT FROM $8 AND a.worker_id=$9 AND r.driver_code='internal'
+             AND "#, crate::app::dream::live::topic_at_admission!("r.topic_id", "m.id", "r.id"),
+             r#" IS NOT DISTINCT FROM $8 AND a.worker_id=$9 AND r.driver_code='internal'
              AND a.started_at<=COALESCE($10::timestamptz,clock_timestamp()) AND a.inference_admission IS NOT NULL
              AND NOT r.response_only AND NOT r.contact_authorization_pending
              AND r.control_action IS NULL AND r.voice_session_id IS NULL
@@ -581,7 +577,7 @@ async fn load_source(
                       AND r.lease_owner IS NULL AND r.lease_token IS NULL AND r.lease_expires_at IS NULL
                       AND r.finished_at>=$10 AND a.status='SUCCESS' AND a.finished_at>=$10
                       AND l.consumed_at>=$10))
-           FOR NO KEY UPDATE OF r,a FOR SHARE OF l,m,sender"#,
+           FOR NO KEY UPDATE OF r,a FOR SHARE OF l,m,sender"#),
     )
     .bind(round.round_id)
     .bind(round.attempt_id)

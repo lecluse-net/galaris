@@ -252,6 +252,8 @@ async fn settle_locked(
     {
         return Err(InferenceError::Forbidden);
     }
+    crate::core::websocket::notify(db, "topic.wake", None, serde_json::Value::Null)
+        .await.map_err(storage)?;
     Ok(WorkReceipt {
         work_id,
         link_id,

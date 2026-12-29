@@ -31,6 +31,26 @@ const DENIED: InferenceError = InferenceError::Forbidden;
 mod scheduler;
 pub(crate) use scheduler::tick;
 
+// Only a successful projection from a previously unclassified input can
+// explain a difference from the topic sealed at Chat admission. Keep the
+// actual topic for all other changes, including explicit user selections.
+macro_rules! topic_at_admission {
+    ($topic:literal, $message:literal, $round:literal) => {
+        concat!(
+            "(CASE WHEN ", $topic, " IS NOT NULL AND EXISTS (
+               SELECT FROM public.dream_receipts projection
+               WHERE projection.mechanism_key='topic.classify_message'
+                 AND projection.subject_kind='message' AND projection.subject_id=", $message, "::text
+                 AND projection.status='success'
+                 AND projection.prepared_payload->>'classification_trigger'='message_admission'
+                 AND projection.prepared_payload->>'topic_id'=", $topic, "::text
+                 AND projection.prepared_payload->'round_ids' ? (", $round, ")::text)
+              THEN NULL ELSE ", $topic, " END)"
+        )
+    };
+}
+pub(crate) use topic_at_admission;
+
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Source {

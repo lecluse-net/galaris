@@ -3,6 +3,13 @@
 use super::*;
 use crate::app::{mcp::native::ToolReceipt, work::native_read};
 
+static CONVERSATION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    include_str!("conversation.sql").replace(
+        "/* admission topic */ w.topic_id",
+        crate::app::dream::live::topic_at_admission!("w.topic_id", "w.messenger_message_id", "l.round_id"),
+    )
+});
+
 pub(crate) fn schema(list: bool) -> Value {
     if list {
         json!({"type":"object","additionalProperties":false,"properties":{
@@ -113,7 +120,7 @@ pub(crate) async fn verify(
                 .ok_or(denied)?,
         )
     };
-    let current: Vec<Uuid> = sqlx::query_scalar(include_str!("conversation.sql"))
+    let current: Vec<Uuid> = sqlx::query_scalar(&CONVERSATION)
         .bind(agent)
         .bind(scope(tx, agent, connection).await?)
         .bind(room)
@@ -149,7 +156,7 @@ pub(crate) async fn read(
         (Some(id), false, 1)
     };
     let scope = scope(tx, agent, connection).await?;
-    let mut rows: Vec<(Uuid, i32, Value)> = sqlx::query_as(include_str!("conversation.sql"))
+    let mut rows: Vec<(Uuid, i32, Value)> = sqlx::query_as(&CONVERSATION)
         .bind(agent)
         .bind(scope)
         .bind(room)

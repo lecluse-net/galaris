@@ -194,7 +194,7 @@ async fn project(
         return Ok(true);
     };
     let valid = receipt == source.receipt && status == InferenceState::Completed && result.success;
-    let mut applied = false;
+    let mut applied = None;
     if valid
         && let Ok(binding) = resolve_topic_in(tx, key, source.agent, source.requester).await
         && saved[llm::PROFILE_BINDING] == json!(binding)
@@ -218,7 +218,7 @@ async fn project(
                     .bind(receipt).bind(source.id()).bind(cost).bind(id).execute(&mut **tx).await?;
                 return Ok(true);
             }
-            (false, Some("same")) => applied = true,
+            (false, Some("same")) => applied = source.topic,
             (true, Some(chosen)) if chosen != "new" => {
                 if let Output::Decision { questions } = &request.output
                     && questions
@@ -226,17 +226,17 @@ async fn project(
                         .is_some_and(|q| q.criteria.contains_key(chosen))
                     && let Ok(topic) = Uuid::parse_str(chosen)
                 {
-                    source.topic = Some(topic);
-                    applied = true;
+                    applied = Some(topic);
                 }
             }
             _ => {}
         }
-        if applied {
-            apply(tx, &source).await?;
-        }
     }
-    settle(tx, receipt, id, cost, valid, source.topic.filter(|_| applied)).await?;
+    let projection = match applied {
+        Some(topic) => Some(apply(tx, &source, topic).await?),
+        None => None,
+    };
+    settle(tx, receipt, id, cost, valid, projection).await?;
     Ok(true)
 }
 
@@ -246,7 +246,7 @@ async fn settle(
     id: Uuid,
     cost: f64,
     valid: bool,
-    topic: Option<Uuid>,
+    projection: Option<Value>,
 ) -> Result<(), StoreError> {
     sqlx::query(
         "UPDATE dream_receipts SET status=$2,cost=cost+$3,result_count=$4,prepared_payload=$5,
@@ -256,21 +256,25 @@ async fn settle(
     .bind(receipt)
     .bind(if valid { "success" } else { "error" })
     .bind(cost)
-    .bind(i32::from(topic.is_some()))
-    .bind(if let Some(topic) = topic {
-        json!({"classification_trigger":"message_admission","topic_id":topic})
-    } else {
-        json!({})
-    })
+    .bind(i32::from(projection.is_some()))
+    .bind(projection.unwrap_or_else(|| json!({})))
     .bind(id)
     .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
-async fn apply(tx: &mut Tx<'_>, s: &Source) -> Result<(), sqlx::Error> {
-    messenger::apply_live_topic(tx, s.message, s.topic).await?;
-    let rounds = crate::app::conversation::apply_live_topic(tx, s.message, s.topic).await?;
-    messenger::apply_round_output_topic(tx, &rounds, s.topic).await?;
-    messenger::notify_message(tx, s.room, s.message, false).await
+async fn apply(tx: &mut Tx<'_>, s: &Source, topic: Uuid) -> Result<Value, sqlx::Error> {
+    let rounds = crate::app::conversation::apply_live_topic(
+        tx, s.message, s.agent, s.requester, topic,
+    ).await?;
+    messenger::apply_live_topic(tx, s.message, topic).await?;
+    messenger::apply_round_output_topic(tx, &rounds, topic).await?;
+    messenger::notify_message(tx, s.room, s.message, false).await?;
+    Ok(json!({
+        "classification_trigger":"message_admission",
+        "topic_id":topic,
+        "round_ids":rounds,
+        "decision":{"topic_id":topic,"action":if s.reuse { "reuse" } else { "continuity" }}
+    }))
 }

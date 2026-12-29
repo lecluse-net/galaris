@@ -99,7 +99,13 @@ async fn postgres_chat_http_plain_work_run_queues_and_amends_once() {
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_chat_http_plain_work_run_amends_held_submission() {
-    serve_journey(Journey::Held).await
+    serve_journey(Journey::Held { late_topic: false }).await
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_chat_http_plain_work_run_keeps_admission_after_live_classification() {
+    serve_journey(Journey::Held { late_topic: true }).await
 }
 
 #[tokio::test]
@@ -119,7 +125,7 @@ enum Journey {
     Codex(codex::Scenario),
     Direct,
     Submit,
-    Held,
+    Held { late_topic: bool },
     QueuedReplacement,
     ChangedPredecessor,
     Delegation,
@@ -159,7 +165,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let fixture = Arc::new(DispatcherFixture {
         retry: matches!(journey, Journey::Retry),
         interrupt: matches!(journey, Journey::Codex(codex::Scenario::Interrupted)),
-        held: matches!(journey, Journey::Held),
+        held: matches!(journey, Journey::Held { .. }),
         high_quota: matches!(journey, Journey::Codex(codex::Scenario::HighQuota)),
         missing_answer: matches!(
             journey,
@@ -185,10 +191,10 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         .with_state(fixture.clone());
     let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
     let source = Source::seed(&pool, &upstream_url).await;
-    if matches!(journey, Journey::Held) {
+    if matches!(journey, Journey::Held { .. }) {
         super::seed_chat_contact(&pool, &source).await;
     }
-    if matches!(journey, Journey::Held | Journey::QueuedReplacement) {
+    if matches!(journey, Journey::Held { late_topic: false } | Journey::QueuedReplacement) {
         sqlx::query("WITH topic AS (INSERT INTO topics(id,title) VALUES($1,'Synthetic shell survey') RETURNING id)
             UPDATE messenger_rooms SET topic_id=topic.id FROM topic WHERE messenger_rooms.id=$2")
             .bind(Uuid::new_v4()).bind(source.room).execute(&pool).await.unwrap();
@@ -364,10 +370,21 @@ async fn direct_work(
         } else {
             format!("@work {demand}")
         };
-        let request = json!({
+        let mut request = json!({
             "client_message_id":Uuid::new_v4(),"text":raw,"text_format":"composer",
             "work_requested":hidden,"expected_deep":false,"language":"en",
         });
+        if hidden {
+            let topic: Uuid = sqlx::query_scalar(
+                "INSERT INTO topics(id,title) VALUES(gen_random_uuid(),'Explicit museum topic') RETURNING id",
+            )
+            .fetch_one(&pool).await.unwrap();
+            request["topic_id"] = json!(topic);
+            assert_eq!(send(client, &endpoint, &sender, &request).await.0, StatusCode::FORBIDDEN);
+            sqlx::query("INSERT INTO role_privileges(role_id,privilege_id)
+                         SELECT $1,id FROM privileges WHERE code='TOPIC_EDIT'")
+                .bind(source.role).execute(&pool).await.unwrap();
+        }
         assert_eq!(
             send(client, &endpoint, &outsider, &request).await.0,
             StatusCode::FORBIDDEN
@@ -399,6 +416,11 @@ async fn direct_work(
         assert_eq!(journal.id, input);
         assert_eq!(journal.text, raw);
         assert!(ack.text.contains(PREPARED_LABEL));
+        let classified = if planned {
+            Some(classify_input(&pool, &source, input).await)
+        } else {
+            None
+        };
         fixture.release.add_permits(1);
 
         let outcome = tokio::time::timeout(Duration::from_secs(25), async {
@@ -411,6 +433,11 @@ async fn direct_work(
         })
         .await
         .expect("the Chat command published its terminal Work notification");
+        if hidden {
+            let topic: Option<Uuid> = sqlx::query_scalar("SELECT topic_id FROM work WHERE id=$1")
+                .bind(outcome.work).fetch_one(&pool).await.unwrap();
+            assert_eq!(json!(topic), request["topic_id"]);
+        }
         assert_eq!(
             (outcome.agent_id, outcome.requester),
             (source.agent, source.requester)
@@ -504,6 +531,14 @@ async fn direct_work(
             assert_eq!(leaf.status, "SUCCESS");
             assert_eq!(leaf.result, LEAF_RESULT);
             assert!(leaf.independent_delivery);
+            let topics: Vec<Option<Uuid>> = sqlx::query_scalar(
+                "SELECT topic_id FROM work WHERE id=ANY($1)",
+            )
+            .bind(&work_ids)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(topics, [classified; 2]);
             assert!(close_cost(leaf.cost, 0.013));
             assert_eq!(outcome.status, "SUCCESS");
             assert_eq!(outcome.attempt_count, 3);
@@ -752,7 +787,7 @@ async fn submit_work(
 ) {
     let queued = matches!(
         journey,
-        Journey::QueuedReplacement | Journey::ChangedPredecessor | Journey::Held | Journey::Codex(_)
+        Journey::QueuedReplacement | Journey::ChangedPredecessor | Journey::Held { .. } | Journey::Codex(_)
     );
     // A genuine Chat turn, without @work, publishes a single Work even if
     // the provider repeats the same tool action with a new call ID.
@@ -940,7 +975,7 @@ async fn submit_work(
         rows,
         vec![(EXTRA.to_owned(), "AMEND_QUEUED".to_owned(), true)]
     );
-    if matches!(journey, Journey::Held) {
+    if let Journey::Held { late_topic } = journey {
         let url = format!(
             "{}/api/work/{original}",
             endpoint.split_once("/api/chat/").unwrap().0
@@ -956,8 +991,16 @@ async fn submit_work(
         let (status, paused) = send(client, &format!("{url}/pause"), &sender, &json!({})).await;
         assert_eq!(status, StatusCode::OK, "{paused}");
         assert_eq!(paused["paused"], true);
+        let projected = if late_topic {
+            Some(classify_input(&pool, &source, input).await)
+        } else {
+            None
+        };
         let (_, again) = send(client, &format!("{url}/pause"), &sender, &json!({})).await;
         assert_eq!(again["revision"], paused["revision"]);
+        if let Some(topic) = projected {
+            assert_eq!(again["topic_id"], json!(topic));
+        }
         slot.rollback().await.unwrap();
         let update = json!({"client_message_id":Uuid::new_v4(),"text":format!("{HELD_DEMAND}{original}"),
             "text_format":"composer","expected_deep":false,"language":"en"});
@@ -992,6 +1035,9 @@ async fn submit_work(
         assert_eq!(finished.status, "SUCCESS");
         assert_eq!(finished.execution.unwrap()["result"], ANSWER);
         return;
+    }
+    if matches!(journey, Journey::Submit) {
+        classify_input(&pool, &source, input).await;
     }
     let before = fixture.calls.lock().unwrap().len();
     fixture.release.add_permits(1);

@@ -394,7 +394,7 @@ async fn lock_target_in(
     .await
     .map_err(storage)?
     .ok_or(InferenceError::Forbidden)?;
-    native_input::lock_target(db, room, requester)
+    native_input::lock_work_target(db, room, requester, seal.input_id)
         .await?
         .ok_or(InferenceError::Forbidden)
 }

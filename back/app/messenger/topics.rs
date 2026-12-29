@@ -52,7 +52,7 @@ pub(crate) async fn reassign_retired_topic(
 pub(crate) async fn apply_live_topic(
     db: &mut PgConnection,
     message: Uuid,
-    topic: Option<Uuid>,
+    topic: Uuid,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE public.messenger_messages SET topic_id=$2
@@ -68,19 +68,33 @@ pub(crate) async fn apply_live_topic(
 pub(crate) async fn apply_round_output_topic(
     db: &mut PgConnection,
     rounds: &[Uuid],
-    topic: Option<Uuid>,
+    topic: Uuid,
 ) -> Result<(), sqlx::Error> {
     if rounds.is_empty() {
         return Ok(());
     }
-    sqlx::query(
-        "UPDATE public.messenger_messages m SET topic_id=$2 FROM public.conversation_round_messages link
-         WHERE link.message_id=m.id AND link.role='output' AND link.round_id=ANY($1)
-           AND NOT m.topic_overridden AND m.topic_id IS NULL AND m.deleted_at IS NULL",
+    // Work notifications have their own delivery receipt, separate from the
+    // round acknowledgement. Later deliveries already copy the input topic.
+    let updated = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "WITH replies AS (
+             SELECT round_id,message_id FROM public.conversation_round_messages
+             WHERE role='output' AND round_id=ANY($1)
+             UNION ALL
+             SELECT round_id,notification_message_id FROM public.conversation_work_links
+             WHERE round_id=ANY($1) AND notification_message_id IS NOT NULL
+         )
+         UPDATE public.messenger_messages m SET topic_id=$2
+         FROM replies link JOIN public.conversation_rounds r ON r.id=link.round_id
+         WHERE link.message_id=m.id AND m.messenger_room_id=r.room_id
+           AND NOT m.topic_overridden AND m.topic_id IS NULL AND m.deleted_at IS NULL
+         RETURNING m.messenger_room_id,m.id",
     )
     .bind(rounds)
     .bind(topic)
-    .execute(db)
+    .fetch_all(&mut *db)
     .await?;
-    Ok(())
+    let notices = updated.into_iter()
+        .flat_map(|(room, id)| super::chat_notices(room, &id.to_string(), false))
+        .collect();
+    crate::core::websocket::notify_batch(db, notices).await
 }

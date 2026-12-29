@@ -64,7 +64,7 @@ pub(crate) async fn lock_source(
     catalogue: bool,
 ) -> Result<Option<Option<i32>>, InferenceError> {
     sqlx::query_scalar(
-        "SELECT w.messenger_connection_id FROM public.work_attempts a
+        concat!("SELECT w.messenger_connection_id FROM public.work_attempts a
         JOIN public.work w ON w.id=a.work_id AND w.lease_token=a.lease_token
         WHERE a.work_id=$1 AND a.id=$2 AND a.lease_token=$3 AND a.attempt_number=2
         AND a.data ? 'native_text'
@@ -92,9 +92,11 @@ pub(crate) async fn lock_source(
         AND (w.data->>'organization'='direct' OR ($5 AND w.data->>'organization'='tracked'
             AND a.data#>'{native_tools,effects}' @> '[{\"tool_name\":\"work_update\",\"rejected\":false}]'::jsonb))
         AND w.parent_id IS NULL AND w.requester_agent_id IS NULL AND w.goal_id IS NULL AND NOT w.auto_approve
-        AND w.topic_id IS NULL AND w.contact_memory_item_id IS NULL AND w.agent_id=$4
+        AND ", crate::app::dream::live::topic_at_admission!(
+            "w.topic_id", "w.messenger_message_id", "w.data->>'conversation_round_id'"
+        ), " IS NULL AND w.contact_memory_item_id IS NULL AND w.agent_id=$4
         AND NOT EXISTS(SELECT FROM public.work c WHERE c.parent_id=w.id OR c.source_work_id=w.id)
-        FOR SHARE OF a,w",
+        FOR SHARE OF a,w"),
     )
     .bind(claim.work_id)
     .bind(claim.attempt_id)
@@ -324,8 +326,9 @@ pub(crate) async fn run(
     }
     sqlx::query("INSERT INTO public.work
         (id,label,objective,objective_media_type,status,ai,auto_approve,cost,effort,agent_id,requester_user_id,
-         requester_agent_id,parent_id,source_work_id,data,created_by,updated_by)
-        VALUES($1,$2,$3,'text/html','DISPATCH',true,false,0,$4,$5,$6,$7,$8,$8,$9,$6,$6)")
+         requester_agent_id,parent_id,source_work_id,data,created_by,updated_by,topic_id)
+        VALUES($1,$2,$3,'text/html','DISPATCH',true,false,0,$4,$5,$6,$7,$8,$8,$9,$6,$6,
+               (SELECT topic_id FROM public.work WHERE id=$8))")
         .bind(id).bind(label).bind(&html).bind(if effort==Effort::High{"high"}else{"standard"})
         .bind(target).bind(user).bind(agent).bind(parent).bind(json!({"delegated":true,"delegation":proof,"language":language}))
         .execute(&mut **tx).await?;

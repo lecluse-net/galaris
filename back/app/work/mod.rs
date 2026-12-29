@@ -42,7 +42,7 @@ mod native_create;
 pub(crate) use native_create::admit_mail;
 pub(crate) use native_create::{admitted_scope, dispatch_process_wait};
 mod native_edit;
-pub(crate) use native_edit::{move_topic_items, reassign_retired_topic, replace_contact_reference};
+pub(crate) use native_edit::{apply_live_topic, move_topic_items, reassign_retired_topic, replace_contact_reference};
 mod native_plan;
 pub(crate) use native_plan::planner_evaluation_prompt;
 mod native_read;

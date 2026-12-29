@@ -150,20 +150,23 @@ async fn target(
     room: Uuid,
     round: Uuid,
 ) -> Result<Option<Target>, InferenceError> {
-    let target: Option<Target> = sqlx::query_as("SELECT w.source_work_id,coalesce(w.objective,'') objective,coalesce(w.data,'{}'::jsonb) data,w.revision,w.paused,
+    let target: Option<Target> = sqlx::query_as(concat!("SELECT w.source_work_id,coalesce(w.objective,'') objective,coalesce(w.data,'{}'::jsonb) data,w.revision,w.paused,
         coalesce((w.status='CREATE' AND w.attempt_count=0 AND w.lease_owner=$5
         AND w.lease_token IS NULL AND w.lease_expires_at IS NULL AND w.next_attempt_at IS NULL
         AND w.objective_media_type='text/html' AND NOT w.cancel_requested
         AND (NOT w.paused OR w.data->'pause_reasons'='[\"user\"]'::jsonb)
         AND w.plan IS NULL AND w.dispatch_result IS NULL AND w.execution_result IS NULL
         AND NOT w.ai AND NOT w.auto_approve AND w.contact_memory_item_id IS NOT DISTINCT FROM current_round.contact_memory_item_id
-        AND w.topic_id IS NOT DISTINCT FROM r.topic_id AND w.goal_id IS NULL
+        AND w.goal_id IS NULL
         AND w.requester_agent_id IS NULL AND w.project_task_id IS NULL
         AND w.data->>'origin'='conversation' AND w.message_platform='internal'
         AND NOT EXISTS(SELECT FROM public.work_attempts a WHERE a.work_id=w.id)
         AND NOT EXISTS(SELECT FROM public.work child WHERE child.parent_id=w.id AND child.deleted_at IS NULL)
         AND EXISTS(SELECT FROM public.conversation_work_links l WHERE l.work_id=w.id
             AND l.action_key=w.data->>'conversation_action_key'
+            AND (w.topic_id IS NOT DISTINCT FROM r.topic_id OR ",
+            crate::app::dream::live::topic_at_admission!("w.topic_id", "w.messenger_message_id", "l.round_id"),
+            " IS NOT DISTINCT FROM r.topic_id)
             AND ((w.source_work_id IS NULL AND l.action_key ~ '^(direct-)?submit:[0-9a-f]{32}$')
                 OR (w.source_work_id IS NOT NULL AND l.action_key ~ '^replace:[0-9a-f]{32}$'))
             AND l.notification_state='IDLE'
@@ -173,7 +176,7 @@ async fn target(
          AND current_round.requester_user_id=$3
        WHERE w.id=$1 AND w.deleted_at IS NULL AND w.agent_id=$2 AND w.requester_user_id=$3
          AND w.parent_id IS NULL AND w.message_group_id=$4::uuid::text AND r.id=$4 AND r.deleted_at IS NULL
-       FOR NO KEY UPDATE OF w FOR SHARE OF r,current_round")
+       FOR NO KEY UPDATE OF w FOR SHARE OF r,current_round"))
         .bind(id).bind(agent).bind(user).bind(room).bind(chat_admission::OWNER).bind(round)
         .fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
     if let Some(old) = target.as_ref().and_then(|row| row.source_work_id)

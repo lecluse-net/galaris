@@ -487,11 +487,12 @@ async fn materialize_leaves(
     let inserted = sqlx::query(
         "INSERT INTO public.work
                (id,parent_id,label,objective,objective_media_type,status,paused,ai,cost,effort,
-                agent_id,requester_user_id,created_by,updated_by,lease_owner,data,project_task_id)
+                agent_id,requester_user_id,created_by,updated_by,lease_owner,data,project_task_id,topic_id)
          SELECT leaf.id,$2,leaf.label,leaf.objective,'text/html','DISPATCH',true,false,0,leaf.effort,
                 $3,$4,$4,$4,$5,$6::jsonb||leaf.details||jsonb_build_object('_original_demand',leaf.objective),
-                (SELECT project_task_id FROM public.work WHERE id=$2)
-         FROM jsonb_to_recordset($1::jsonb) AS leaf(id uuid,label text,objective text,effort text,details jsonb)",
+                root.project_task_id,root.topic_id
+         FROM jsonb_to_recordset($1::jsonb) AS leaf(id uuid,label text,objective text,effort text,details jsonb)
+         CROSS JOIN public.work root WHERE root.id=$2",
     )
     .bind(sqlx::types::Json(&rows))
     .bind(root)

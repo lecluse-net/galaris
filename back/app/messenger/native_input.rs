@@ -78,6 +78,37 @@ pub(crate) async fn lock_target(
     text_target(db, room, user).await
 }
 
+/// Rebuild the target used by the authorized post. The one-message override
+/// is part of that admission, unlike a later classification or audit edit.
+pub(crate) async fn lock_work_target(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    user: i32,
+    message: Uuid,
+) -> Result<Option<Target>, InferenceError> {
+    let Some(mut target) = lock_target(db, room, user).await? else {
+        return Ok(None);
+    };
+    if let Some(topic) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT topic_id FROM public.messenger_messages
+         WHERE id=$1 AND messenger_room_id=$2 AND requester_user_id=$3 AND connection_id=$4
+           AND direction='inbound' AND status='admitted' AND deleted_at IS NULL
+           AND topic_overridden AND metadata->'chat_requested_topic'=to_jsonb(topic_id)
+         FOR SHARE",
+    )
+    .bind(message)
+    .bind(room)
+    .bind(user)
+    .bind(target.connection_id)
+    .fetch_optional(&mut **db)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    {
+        target.topic_id = Some(topic);
+    }
+    Ok(Some(target))
+}
+
 /// Only an authenticated post may complete a historical internal owner link.
 /// The caller commits it with the message after checking all current grants.
 pub(crate) async fn lock_post_target(

@@ -10,7 +10,7 @@ pub(crate) async fn confirm(
     user: i32,
 ) -> Result<(), LaunchError> {
     let prior=sqlx::query_as::<_,(String,Option<serde_json::Value>)>(
-        "SELECT p.status::text,p.data->'_agent_run_identity'
+        concat!("SELECT p.status::text,p.data->'_agent_run_identity'
         FROM public.work w JOIN public.work p ON p.id=$2
         JOIN public.conversation_work_links l ON l.work_id=p.id
         WHERE w.id=$1 AND w.status='CREATE' AND w.source_work_id IS NULL AND w.parent_id IS NULL
@@ -21,7 +21,10 @@ pub(crate) async fn confirm(
           AND p.messenger_connection_id=w.messenger_connection_id AND p.message_group_id=w.message_group_id
           AND p.goal_id IS NULL AND p.project_task_id IS NULL AND p.plan IS NULL
           AND p.contact_memory_item_id IS NOT DISTINCT FROM w.contact_memory_item_id
-          AND p.topic_id IS NOT DISTINCT FROM w.topic_id AND p.requester_agent_id IS NULL AND p.message_platform='internal'
+          AND (p.topic_id IS NOT DISTINCT FROM w.topic_id OR ",
+          crate::app::dream::live::topic_at_admission!("p.topic_id", "p.messenger_message_id", "l.round_id"),
+          " IS NOT DISTINCT FROM w.topic_id)
+          AND p.requester_agent_id IS NULL AND p.message_platform='internal'
           AND p.data->>'origin'='conversation' AND l.action_key=p.data->>'conversation_action_key'
           AND p.data->'conversation_round_id'=to_jsonb(l.round_id)
           AND l.action_key ~ '^(direct-submit|submit|replace):[0-9a-f]{32}$'
@@ -36,7 +39,7 @@ pub(crate) async fn confirm(
                       AND a.attempt_number=p.attempt_count AND a.status IN ('SUCCESS','ERROR','CANCELLED')
                       AND a.worker_id=$4 AND a.data->'native_chat_work_link'=to_jsonb(l.id)
                       AND a.finished_at IS NOT NULL AND a.retryable IS FALSE))))
-        FOR UPDATE OF p,l")
+        FOR UPDATE OF p,l"))
         .bind(work).bind(old).bind(revision).bind(WORKER)
         .fetch_optional(&mut **db).await?.ok_or(LaunchError::Conflict)?;
     if prior.0 == "CREATE" {

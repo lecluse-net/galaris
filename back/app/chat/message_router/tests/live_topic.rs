@@ -49,6 +49,85 @@ async fn publish(pool: &PgPool, room: Uuid, user: i32, text: &str) -> Uuid {
     id
 }
 
+async fn classify_chat_work(
+    pool: &PgPool,
+    store: &InferenceStore,
+    room: Uuid,
+    owner: i32,
+    agent: i32,
+    topic: Uuid,
+    manual: Uuid,
+) {
+    use crate::app::messenger::native_reply::{Reply, ReplySource, publish_reply};
+
+    for (action, status) in [("submit", "ERROR"), ("direct-submit", "SUCCESS")] {
+        let message = publish(pool, room, owner, "Prepare a plan for the seedlings.").await;
+        let work = Uuid::new_v4();
+        let link = Uuid::new_v4();
+        let mut tx = pool.begin().await.unwrap();
+        if action == "direct-submit" {
+            sqlx::query("UPDATE messenger_messages SET metadata=metadata||'{\"work_requested\":true}' WHERE id=$1")
+                .bind(message).execute(&mut *tx).await.unwrap();
+        }
+        let round: Uuid = sqlx::query_scalar(
+            "WITH created AS (
+                INSERT INTO work(id,label,status,agent_id,requester_user_id,ai,cost,attempt_count,
+                    messenger_message_id,messenger_connection_id,message_platform,message_group_id)
+                SELECT $2,'Synthetic planting plan',$3::text::workstatus,$4,requester_user_id,false,0,2,
+                    id,connection_id,platform,messenger_room_id::text FROM messenger_messages WHERE id=$1
+                RETURNING id)
+             INSERT INTO conversation_work_links(id,round_id,work_id,action_key)
+             SELECT $5,x.round_id,created.id,$6 FROM conversation_round_messages x CROSS JOIN created
+             WHERE x.message_id=$1 RETURNING round_id",
+        )
+        .bind(message).bind(work).bind(status).bind(agent).bind(link)
+        .bind(format!("{action}:{}", work.simple()))
+        .fetch_one(&mut *tx).await.unwrap();
+        let notification = publish_reply(&mut tx, Reply {
+            room_id: room, agent_id: agent, anchor_id: message, text: "Seedlings report.",
+            source: ReplySource::Work { link_id: link, round_id: round, work_id: work, attempt_count: 2 },
+        }).await.unwrap();
+        sqlx::query("UPDATE conversation_work_links SET notification_state='DELIVERED',
+            notification_message_id=$2,notification_work_attempt_count=2 WHERE id=$1")
+            .bind(link).bind(notification).execute(&mut *tx).await.unwrap();
+        let child = Uuid::new_v4();
+        let chosen = Uuid::new_v4();
+        sqlx::query("INSERT INTO work(id,parent_id,label,status,agent_id,requester_user_id,ai,cost,topic_id)
+            VALUES ($1,$2,'Seedling schedule','SUCCESS',$3,$4,false,0,NULL),
+                   ($5,$2,'Separate subject','SUCCESS',$3,$4,false,0,$6)")
+            .bind(child).bind(work).bind(agent).bind(owner).bind(chosen).bind(manual)
+            .execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+
+        live::tick(pool, store, None).await.unwrap();
+        let id: Uuid = sqlx::query_scalar("SELECT lease_token FROM dream_receipts
+            WHERE mechanism_key='topic.classify_message' AND subject_id=$1 AND status='running'")
+            .bind(message.to_string()).fetch_one(pool).await.expect("classify the source of a Chat Work");
+        worker::execute(id, store, pool, None, &CancellationToken::new()).await.unwrap();
+        for _ in 0..2 {
+            live::tick(pool, store, None).await.unwrap();
+        }
+        let projected: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM work w JOIN conversation_work_links l ON l.work_id=w.id
+             JOIN conversation_rounds r ON r.id=l.round_id
+             JOIN messenger_messages m ON m.id=w.messenger_message_id
+             JOIN messenger_messages n ON n.id=l.notification_message_id
+             JOIN dream_receipts d ON d.subject_id=m.id::text AND d.mechanism_key='topic.classify_message'
+             WHERE w.id=$1 AND w.status::text=$2 AND w.attempt_count=2
+               AND w.topic_id=$3 AND r.topic_id=$3 AND m.topic_id=$3 AND n.topic_id=$3
+               AND NOT n.topic_overridden AND d.status='success' AND d.result_count=1
+               AND d.prepared_payload->'round_ids' ? r.id::text
+               AND d.prepared_payload#>'{decision,topic_id}'=to_jsonb(w.topic_id)
+               AND (SELECT topic_id FROM work WHERE id=$4)=$3
+               AND (SELECT topic_id FROM work WHERE id=$5)=$6
+               AND NOT EXISTS(SELECT FROM dream_receipts WHERE subject_id=w.id::text))",
+        )
+        .bind(work).bind(status).bind(topic).bind(child).bind(chosen).bind(manual)
+        .fetch_one(pool).await.unwrap();
+        assert!(projected, "one classification should reach the {action} Work and its replies");
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision() {
@@ -237,6 +316,9 @@ async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision()
             }
             assert_eq!(applied,i32::from(matches!(scenario,0|2|3)));
             assert_eq!(cost,[0.0002,0.0002,0.0004,0.0002,0.0002,0.][scenario]);
+            if scenario==3 {
+                classify_chat_work(&pool,&store,room,owner,agent,topic,replacement).await;
+            }
             if let Some((attempt,original))=original{
                 sqlx::query("UPDATE llm_inference_attempts SET result=$2 WHERE id=$1")
                     .bind(attempt).bind(original).execute(&pool).await.unwrap();
@@ -246,7 +328,7 @@ async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision()
                 assert!(failed);
             }
         }
-        assert_eq!(sent.load(Ordering::SeqCst),6);
+        assert_eq!(sent.load(Ordering::SeqCst),8);
         server.abort();
     }).await;
 }
