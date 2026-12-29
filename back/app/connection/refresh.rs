@@ -233,14 +233,13 @@ async fn catalogue(
     }
     let bindings = current
         .iter()
-        .filter(|account| requested.contains(&account.connection()))
-        .map(|account| super::management_read::Metadata {
-            id: account.connection(),
+        .filter_map(|account| Some(super::management_read::Metadata {
+            id: account.connection().filter(|id| requested.contains(id))?,
             agent_id: id,
             service_id: account.service(),
             active: true,
             managed: true,
-        })
+        }))
         .collect::<Vec<_>>();
     let metadata = super::diagnostics::saved_many(&mut tx, state, &bindings).await?;
     let mut names = tools

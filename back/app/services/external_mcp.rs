@@ -39,7 +39,7 @@ pub(crate) struct Account {
     manager: i32,
     version: i32,
     service: i32,
-    connection: i32,
+    connection: Option<i32>,
     code: String,
     url: reqwest::Url,
     headers: HeaderMap,
@@ -206,13 +206,17 @@ fn protected_values(
         };
         protected.push(secret);
     }
+    protect_headers(headers, &mut protected);
+    Some(protected)
+}
+
+fn protect_headers(headers: &HeaderMap, protected: &mut Vec<String>) {
     for value in headers.values().filter_map(|v| v.to_str().ok()) {
         protected.push(value.to_owned());
         if let Some((_, secret)) = value.split_once(' ') {
             protected.push(secret.to_owned());
         }
     }
-    Some(protected)
 }
 
 impl Inventory {
@@ -303,6 +307,27 @@ async fn selectable_accounts(
     load_accounts(tx, agent, key, kind, rows).await
 }
 
+async fn authorized(tx: &mut Tx<'_>, agent: i32) -> Result<bool, sqlx::Error> {
+    for check in [
+        native::lock_active_manager(tx, agent).await.map(|_| ()),
+        native::lock_internal_execute(tx).await,
+    ] {
+        match check {
+            Ok(()) => (),
+            Err(InferenceError::Forbidden) => return Ok(false),
+            Err(_) => return Err(sqlx::Error::Protocol("MCP authority unavailable".into())),
+        }
+    }
+    Ok(true)
+}
+
+fn mount_identity(key: &Encryption, source: &Value, url: &reqwest::Url, headers: &HeaderMap) -> [u8; 32] {
+    let values = headers.iter().map(|(name, v)| (name.as_str(), v.as_bytes())).collect::<BTreeMap<_, _>>();
+    let mut fingerprint = json!({"source":source,"url":url.as_str(),"headers":values});
+    fingerprint.sort_all_objects();
+    key.authenticate(b"galaris-mcp-mount/v1:", fingerprint.to_string().as_bytes())
+}
+
 async fn load_accounts(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -313,15 +338,8 @@ async fn load_accounts(
     if rows.is_empty() {
         return Ok(vec![]);
     }
-    for check in [
-        native::lock_active_manager(tx, agent).await.map(|_| ()),
-        native::lock_internal_execute(tx).await,
-    ] {
-        match check {
-            Ok(()) => (),
-            Err(InferenceError::Forbidden) => return Ok(vec![]),
-            Err(_) => return Err(sqlx::Error::Protocol("MCP authority unavailable".into())),
-        }
+    if !authorized(tx, agent).await? {
+        return Ok(vec![]);
     }
     let mut rows = rows;
     rows.retain(|(_, _, code, ..)| !config::integrated(code) && valid(code));
@@ -362,10 +380,7 @@ async fn load_accounts(
         } else {
             None
         };
-        let mut fingerprint = json!({"source":source,"url":url.as_str(),"headers":headers.iter().map(|(name,v)|(name.as_str(),v.as_bytes())).collect::<BTreeMap<_,_>>()});
-        fingerprint.sort_all_objects();
-        let identity =
-            key.authenticate(b"galaris-mcp-mount/v1:", fingerprint.to_string().as_bytes());
+        let identity = mount_identity(key, &source, &url, &headers);
         let Some(protected) = protected_values(&params, &source, key, &headers) else {
             continue;
         };
@@ -379,7 +394,7 @@ async fn load_accounts(
             manager,
             version,
             service,
-            connection,
+            connection: Some(connection),
             code,
             url,
             headers,
@@ -459,7 +474,7 @@ pub(crate) async fn refresh(
 }
 
 impl Account {
-    pub(crate) fn connection(&self) -> i32 {
+    pub(crate) fn connection(&self) -> Option<i32> {
         self.connection
     }
 
@@ -494,7 +509,7 @@ pub(crate) fn bound_account(accounts: &[Account], name: &str) -> Option<i32> {
     accounts
         .iter()
         .find(|a| a.includes(name))
-        .map(|a| a.connection)
+        .and_then(|a| a.connection)
 }
 pub(crate) fn definitions(discovery: &[Discovery], accounts: &[Account]) -> Vec<Value> {
     offers(discovery.iter().filter(|d| accounts.contains(&d.account))

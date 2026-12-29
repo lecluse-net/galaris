@@ -11,6 +11,7 @@ See decision [0292](../../../_bmad-output/decisions/0292-desktop-client.md) and 
 ## Build and verify
 
 ```bash
+make start-desktop    # build the checkout and launch Desktop on Linux with the usual Galaris profile
 bash bin/desktop.sh install     # create/update package-lock.json in Docker
 bash bin/desktop.sh build    # strict types and launcher/main/preload builds
 make tests-desktop    # build, unit rules, Electron journeys under Xvfb
@@ -24,7 +25,12 @@ in a Docker volume identified by the lock. Synthetic diagnostics and screenshots
 under `artifacts/desktop/`. Tests disable the Chromium sandbox only inside their isolated
 container; the shipped client retains `sandbox: true`.
 
-To test local changes on Ubuntu with AppArmor, close Galaris and install the
+Close Desktop before running `make start-desktop`. Electron reuses the Galaris
+profile, including the VNC relay credentials, and focuses any running instance.
+On Ubuntu with AppArmor, local launches may require `userns` permission for the
+absolute path to `artifacts/desktop/local/linux-unpacked/galaris-desktop`.
+
+To test the Debian package on Ubuntu with AppArmor, close Galaris and install the
 `.deb` just built by `package-deb`. This replaces the installed client even if
 the version number is unchanged. Open Galaris from the applications menu or run
 `galaris-desktop --ozone-platform=wayland` in your Wayland session. The package's
@@ -164,8 +170,10 @@ A format change ends sharing. See [decision 0345](../../../_bmad-output/decision
 
 The private Chat button and the light at the right edge of the tab bar manage
 the same grant. The isolated Desktop world verifies the user click. The server
-binds a fresh screen session to the tab, direct room, agent owner, relay and
-active `vnc` connection. Only the grant digest is stored in `control_binding`.
+binds a fresh screen session to the tab, direct room, agent owner and `vnc` relay.
+Desktop consent supplies the tools to private Chat without creating a persistent
+agent connection. Service restrictions and any existing account policy apply.
+Only the grant digest is stored in `control_binding`.
 The server rechecks permissions every five seconds on the WebSocket. A denial
 or a broken connection stops sharing. Desktop never reconnects automatically
 or replays an input command.

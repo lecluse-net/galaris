@@ -269,13 +269,12 @@ impl Catalogue {
         let mcp = live(tx, key, agent)
             .await?
             .into_iter()
-            .filter(|a| selectable.contains(&a.connection))
-            .map(|a| Target {
+            .filter_map(|a| Some(Target {
                 version: hex::encode(a.stamp(key)),
                 code: a.code,
-                connection: a.connection,
+                connection: a.connection.filter(|id| selectable.contains(id))?,
                 service: a.service,
-            })
+            }))
             .collect();
         Ok(Self { rest, mcp })
     }
@@ -389,7 +388,7 @@ impl Plan {
             }
             Operation::List | Operation::Call => {
                 let mut accounts = live(tx, key, agent).await?;
-                accounts.retain(|a| a.code != code || a.connection == target);
+                accounts.retain(|a| a.code != code || a.connection == Some(target));
                 let account = accounts.iter().find(|a| a.code == code).ok_or(DENIED)?;
                 let action = if op == Operation::Call {
                     let name = args["name"].as_str().ok_or(INVALID)?;
@@ -411,7 +410,7 @@ impl Plan {
                 };
                 (
                     account.service,
-                    account.connection,
+                    target,
                     account.stamp(key),
                     Transport::Mcp(account.clone(), email.map(str::to_owned), action),
                 )
@@ -466,7 +465,7 @@ impl Plan {
                 let target =
                     selected(&mut tx, account.agent, &account.code, email.as_deref()).await?;
                 let mut accounts = live(&mut tx, key, account.agent).await?;
-                accounts.retain(|a| a.code != account.code || a.connection == target);
+                accounts.retain(|a| a.code != account.code || a.connection == Some(target));
                 if !accounts.contains(&account) {
                     return Err(DENIED);
                 }

@@ -102,7 +102,7 @@ impl Prepared {
         {
             return Err(DENIED);
         }
-        let stamp = account_version(tx, account.service, account.connection, key).await?;
+        let stamp = account_version(tx, account.service, account.connection.ok_or(DENIED)?, key).await?;
         let snapshot = json!({"eligible":true,"code":code,"version":stamp,"identity":account.identity,"connection":account.connection,
  "manager":account.manager,"policy_version":account.version});
         Ok(Self {

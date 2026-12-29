@@ -550,6 +550,9 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
         .bind(agent).bind(room).execute(&pool).await?;
     sqlx::query("UPDATE messenger_rooms SET external_id=$2 WHERE id=$1")
         .bind(room).bind(format!("chat:direct:{agent}:{user}:{room}")).execute(&pool).await?;
+    // A private Desktop grant must work without configuring an agent account.
+    sqlx::query("DELETE FROM connections WHERE id=$1")
+        .bind(connection).execute(&pool).await?;
     let scope = |room: Uuid| json!({"agent":agent,"room":room,"key":"s".repeat(43)});
     assert_eq!(connect(&login, relay, &device, scope(Uuid::new_v4())).await.1["error"], 403);
     let (mut socket, bound) = connect(&login, relay, &device, scope(room)).await;
@@ -573,8 +576,11 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
         .bind(user).bind(&family).fetch_one(&mut *posting).await?;
     posting.rollback().await?;
     let mut socket = Box::pin(chat_turn(&state, &client, &login, agent, room, socket, &bound)).await?;
-    sqlx::query("UPDATE connections SET active=false WHERE id=$1")
-        .bind(connection).execute(&pool).await?;
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM connections WHERE agent_id=$1 AND service_id=$2)",
+    ).bind(agent).bind(service).fetch_one(&pool).await?);
+    sqlx::query("INSERT INTO connections(agent_id,service_id,active) VALUES($1,$2,false)")
+        .bind(agent).bind(service).execute(&pool).await?;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let frame = socket.next().await.unwrap().unwrap();

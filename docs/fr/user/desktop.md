@@ -92,8 +92,8 @@ Sous Windows et Linux X11, le partage utilise l’écran principal. Tout ce qui 
 sur la source partagée peut être visible, y compris les notifications.
 
 Le compte doit pouvoir modifier les Services pour enregistrer le relais `vnc`.
-Dans **Services et connexions**, attribuez la connexion et les droits des outils aux
-agents concernés. Tant que le partage est actif, le serveur peut demander plusieurs
+Desktop enregistre ce relais automatiquement. Tant que le partage est actif,
+le serveur peut demander plusieurs
 captures sans nouvelle validation sur le poste, y compris depuis le Chat. Le client
 envoie une image par demande. Cette option ne donne pas accès au clavier ni à la souris.
 
@@ -108,8 +108,9 @@ du client désactivent aussi le partage.
 ## Autoriser le contrôle sous Wayland
 
 Sous Linux Wayland, le contrôle se limite au **chat privé avec l’agent autorisé**.
-Il faut un agent interne avec un modèle compatible avec les images et les outils,
-une connexion `vnc` active sur ce poste et les droits des outils concernés.
+Activez le partage uniquement dans Desktop. L’agent du chat reçoit les outils
+VNC autorisés pour la durée du partage, sans connexion à créer côté serveur.
+Utilisez un agent interne avec un modèle compatible avec les images et les outils.
 Le compte doit pouvoir enregistrer le relais dans les Services.
 
 1. Arrêtez tout partage en cours. Ouvrez votre conversation directe avec l’agent
@@ -125,8 +126,8 @@ Le compte doit pouvoir enregistrer le relais dans les Services.
    puis demander une nouvelle image pour vérifier le résultat.
 4. Cliquez de nouveau sur l’une des deux commandes pour arrêter le partage.
    Changer de conversation ou d’onglet, verrouiller le poste ou suspendre
-   la session coupe également le contrôle. Si la connexion de l’agent est
-   désactivée, Desktop arrête le partage au prochain contrôle des droits,
+   la session coupe également le contrôle. Si les droits requis sont retirés,
+   Desktop arrête le partage au prochain contrôle des droits,
    même si le chat reste inactif.
 
 Le clavier agit sur l’application qui a le focus, même si elle change d’écran.

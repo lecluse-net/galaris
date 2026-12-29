@@ -226,6 +226,10 @@ tests-providers: ## Exercise Rust agent inference with synthetic providers
 
 ##@ Browser, desktop and executor tests
 
+start-desktop: ## Build the current Desktop checkout in Docker and launch it on Linux
+	@bash bin/desktop.sh run
+.PHONY: start-desktop
+
 tests-desktop: ## Test desktop connections, persistence, isolation and updates in Docker
 	@bash bin/desktop.sh test
 .PHONY: tests-desktop

@@ -55,7 +55,7 @@ fn binding(context: &Context, grant: &Grant, name: &str) -> Result<Binding, Infe
     let (owner, service, connection) = grant.binding();
     Ok(Binding {
         agent: claim.agent_id, requester: Some(*requester), run: claim.round_id,
-        name: name.into(), service: Some(service), connection: Some(connection),
+        name: name.into(), service: Some(service), connection,
         context_hash: Some(Sha256::digest(owner).into()), ask: false, mail: None,
         contacts: None, documentation: None, skill: None, management: None,
     })

@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 operation=${1:-test}
-case "$operation" in install|test|build|package|package-deb|package-windows) ;; *) echo 'Usage: desktop.sh install|test|build|package|package-deb|package-windows' >&2; exit 2 ;; esac
+case "$operation" in install|test|build|run|package|package-deb|package-windows) ;; *) echo 'Usage: desktop.sh install|test|build|run|package|package-deb|package-windows' >&2; exit 2 ;; esac
 mkdir -p artifacts/desktop
 image=galaris-desktop-tooling:local
 if [[ "$operation" == install ]]; then
@@ -26,6 +26,14 @@ docker run --rm --user root -v "$dependencies:/dependencies" "$image" \
 case "$operation" in
   test) "${run[@]}" "$image" sh -c 'npm run build && npm test && xvfb-run -a npm run test:desktop' ;;
   build) "${run[@]}" "$image" npm run build ;;
+  run)
+    "${run[@]}" -e HOME=/home/node -e TMPDIR=/home/node/.codex/tmp/assistant "$image" sh -ec '
+      mkdir -p "$TMPDIR"
+      npm run pack -- --linux --config.directories.output=/workspace/artifacts/desktop/local \
+        --config.electronDist=/workspace/desktop/node_modules/electron/dist
+    '
+    exec "$PWD/artifacts/desktop/local/linux-unpacked/galaris-desktop"
+    ;;
   package)
     "${run[@]}" "$image" npm run package -- --linux --x64
     "${run[@]}" "$image" xvfb-run -a node tests/package-smoke.mjs

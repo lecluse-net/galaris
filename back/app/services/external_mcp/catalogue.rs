@@ -55,7 +55,7 @@ pub(crate) struct Batch(Vec<(i32, Output)>);
 pub(crate) fn start(state: &AppState, agent: i32, requests: &[Account]) -> Batch {
     let Some(key) = state.encryption.as_deref() else { return Batch(Vec::new()) };
     let pool = Arc::downgrade(&state.pool.connect_options());
-    let stamps: BTreeMap<_, _> = requests.iter().map(|a| (a.connection, stamp(key, a))).collect();
+    let stamps: BTreeMap<_, _> = requests.iter().filter_map(|a| Some((a.connection?, stamp(key, a)))).collect();
     let mut pending = PENDING.lock().unwrap();
     pending.retain(|p| {
         if p.pool.strong_count() == 0 { return false; }
@@ -69,7 +69,7 @@ pub(crate) fn start(state: &AppState, agent: i32, requests: &[Account]) -> Batch
     });
     let mut batch = Vec::new();
     for account in requests {
-        let connection = account.connection;
+        let Some(connection) = account.connection else { continue };
         if let Some(p) = pending.iter().find(|p| p.connection == connection
             && p.agent == agent && pool.ptr_eq(&p.pool)) {
             batch.push((connection, p.output.clone()));
@@ -105,7 +105,7 @@ impl Batch {
             let Some(result) = output.get() else { continue };
             consumed.push(output);
             if let Some((saved, tools)) = result
-                && let Some(account) = current.iter().find(|a| a.connection == *connection)
+                && let Some(account) = current.iter().find(|a| a.connection == Some(*connection))
                 && account.current() && stamp(key, account) == *saved
             {
                 ready.push((account, tools.as_slice()));

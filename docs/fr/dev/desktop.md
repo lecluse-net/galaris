@@ -11,6 +11,7 @@ Voir la décision [0292](../../../_bmad-output/decisions/0292-desktop-client.md)
 ## Construire et vérifier
 
 ```bash
+make start-desktop    # compiler le checkout et lancer Desktop sous Linux avec le profil Galaris habituel
 bash bin/desktop.sh install     # créer/actualiser package-lock.json dans Docker
 bash bin/desktop.sh build    # types stricts et builds du lanceur/main/preload
 make tests-desktop    # build, règles unitaires, parcours Electron sous Xvfb
@@ -24,7 +25,13 @@ conservées dans un volume Docker identifié par le verrou. Les diagnostics et c
 synthétiques sont sous `artifacts/desktop/`. Les tests désactivent le sandbox Chromium
 uniquement dans leur conteneur isolé ; le client livré conserve `sandbox: true`.
 
-Pour tester le code local sous Ubuntu avec AppArmor, fermez Galaris et installez
+Fermez Desktop avant de lancer `make start-desktop`. Electron réutilise le profil
+Galaris, y compris les identifiants du relais VNC, et ramène au premier plan
+toute instance déjà ouverte. Sous Ubuntu avec AppArmor, le lancement local peut
+nécessiter une autorisation `userns` pour le chemin absolu de
+`artifacts/desktop/local/linux-unpacked/galaris-desktop`.
+
+Pour tester le paquet Debian sous Ubuntu avec AppArmor, fermez Galaris et installez
 le fichier `.deb` que vient de produire `package-deb`. Il remplace la version installée,
 même si le numéro de version est identique. Ouvrez ensuite Galaris depuis le menu
 des applications ou lancez `galaris-desktop --ozone-platform=wayland` dans votre session
@@ -178,7 +185,9 @@ met fin au partage. Voir la [décision 0345](../../../_bmad-output/decisions/034
 Le bouton de la conversation privée et le témoin à droite des onglets gèrent
 la même autorisation. Le monde isolé de Desktop vérifie le clic utilisateur.
 Le serveur associe une nouvelle session de capture à l’onglet, au salon direct,
-au propriétaire de l’agent, au relais et à la connexion active `vnc`.
+au propriétaire de l’agent et au relais `vnc`. Le partage autorisé dans Desktop
+fournit les outils au chat privé sans créer de connexion persistante pour l’agent.
+Les restrictions du service et celles d’une éventuelle connexion existante s’appliquent.
 Seule l’empreinte de cette autorisation figure dans `control_binding`.
 Le serveur revérifie les droits toutes les cinq secondes sur le WebSocket.
 Un refus ou la rupture du canal coupe le partage. Desktop ne reconnecte pas

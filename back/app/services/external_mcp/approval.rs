@@ -120,7 +120,7 @@ impl Stored {
         source: &str,
     ) -> bool {
         self.agent_id == account.agent
-            && self.connection_id == account.connection
+            && Some(self.connection_id) == account.connection
             && self.service_id == account.service
             && self.approver_user_id == account.manager
             && self.policy_version == account.version
@@ -298,7 +298,7 @@ pub(crate) async fn review(
     if token.is_none() || proposal.request != request {
         return Ok(None);
     }
-    let Some(account) = live.iter().find(|a| a.connection == row.connection_id) else {
+    let Some(account) = live.iter().find(|a| a.connection == Some(row.connection_id)) else {
         return Ok(None);
     };
     if !account.current() {
@@ -353,13 +353,13 @@ pub(crate) async fn review(
         title: name.clone(),
         preview: format!(
             "{} · #{} · {}({fields})",
-            account.code, account.connection, name
+            account.code, row.connection_id, name
         ),
         request,
         owner: row.approver_user_id,
         external: Some(ExternalPolicy {
             service: account.service,
-            connection: account.connection,
+            connection: row.connection_id,
             kind,
             name: row.capability_name,
             enabled_configuration: identity("connection", "enabled").configuration,

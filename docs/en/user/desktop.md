@@ -92,8 +92,7 @@ share the primary display. Anything visible on the shared source can appear in s
 including notifications.
 
 Your account needs permission to edit Services to register the `vnc` relay.
-In **Services and connections**, assign the connection and tool permissions to the
-intended agents. While sharing is active the server can request screenshots repeatedly,
+Desktop registers the relay automatically. While sharing is active the server can request screenshots repeatedly,
 including from Chat, without a new prompt on the device. Desktop sends one image per
 request. This option does not enable keyboard or mouse control.
 
@@ -108,8 +107,9 @@ also ends sharing.
 ## Allow control on Wayland
 
 On Linux Wayland, control is available only in a **private chat with the authorized
-agent**. Use an internal agent with an image and tool capable model, an active
-`vnc` connection to this desktop and permission for the relevant tools.
+agent**. Enable sharing in Desktop alone. The agent in that chat receives the
+permitted VNC tools for the duration of the share without a server-side connection
+to configure. Use an internal agent with a model that supports images and tools.
 Your account needs permission to register the relay in Services.
 
 1. Stop any current share. Open a direct conversation with the agent in Desktop
@@ -124,8 +124,8 @@ Your account needs permission to register the relay in Services.
    can request screenshots as needed, move the mouse, click and take another
    screenshot to check the result.
 4. Click either control again to stop sharing. Changing rooms or tabs, locking
-   the desktop or suspending the system also stops control. Disabling the
-   agent's connection stops sharing at the next permission check, even
+   the desktop or suspending the system also stops control. Revoking required
+   permissions stops sharing at the next permission check, even
    when the chat is idle.
 
 Keyboard input goes to the focused application, even if it moves to another
