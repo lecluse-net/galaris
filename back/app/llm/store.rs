@@ -25,7 +25,7 @@ pub(crate) mod tool_journal;
 pub(super) mod supervision;
 mod conversation_calls;
 pub(crate) use conversation_calls::{
-    conversation_calls, propose_deep_tools, require_deep_tool, retire_conversation_calls, settle_deep_tools,
+    DeepToolOutcome, conversation_calls, propose_deep_tools, require_deep_tool, retire_conversation_calls, settle_deep_tools,
 };
 mod result_wait;
 pub(crate) use result_wait::{Changes, result_wakeup};
@@ -2038,6 +2038,11 @@ async fn finish_attempt(
             result["metadata"]["sequence"] = json!(sequence);
         }
     }
+    let failure = (status == InferenceState::Failed)
+        .then(|| result["metadata"].as_object())
+        .flatten()
+        .filter(|metadata| crate::app::incident::reportable(metadata))
+        .map(|metadata| crate::app::incident::failure_code(metadata).to_owned());
     let result=match execution::freeze_result(operation,attempt,result).await{
         Ok(reference)=>reference,
         Err(_) =>return execution::fail_storage(connection,operation,attempt).await,
@@ -2068,6 +2073,9 @@ async fn finish_attempt(
         .bind(attempt.id).bind(now).execute(&mut *connection).await?;
     if private {
         record_control(connection,operation.id).await?;
+    }
+    if let Some(code) = failure {
+        execution::observe_failure(connection, operation, attempt, &code).await;
     }
     notify_terminal(connection, operation).await
 }

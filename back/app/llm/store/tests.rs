@@ -129,6 +129,28 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
         InferenceState::Completed
     );
 
+    // A standalone inference can fail without opening a physical call.
+    for (error, expected) in [
+        (InferenceError::Protocol("Synthetic malformed response"), 1_i64),
+        (InferenceError::ModelNotFound, 0),
+    ] {
+        let run = Uuid::new_v4();
+        let mut input = request.clone();
+        input.run_id = run;
+        store.create(run, &json!(input), &authority, false).await.unwrap();
+        let claim = store.claim(run).await.unwrap().unwrap();
+        let mut failed = AIResult::new(&input);
+        failed.fail(error);
+        store.finish(&claim.lease, &failed, false).await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM failure_incidents WHERE phase='inference'
+             AND idempotency_key=$1 AND llm_call_id IS NULL",
+        )
+        .bind(format!("inference:{run}:{}", claim.lease.attempt_id))
+        .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, expected);
+    }
+
     let start_id = Uuid::new_v4();
     assert!(matches!(
         store

@@ -929,6 +929,23 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
 
         recover_terminal(&pool, &store, None).await.unwrap();
         recover_terminal(&pool, &store, None).await.unwrap();
+        let incidents: Vec<(String, i32)> = sqlx::query_as(
+            "SELECT error_code, attempt_number FROM failure_incidents
+             WHERE conversation_round_id=$1 AND run_uuid=$1 AND agent_id=$2
+               AND phase='conversation_round'",
+        )
+        .bind(round.round_id)
+        .bind(round.agent_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].1, 1);
+        if expired {
+            assert_eq!(incidents[0].0, "round_lease_lost");
+        } else if scenario == Deadline {
+            assert_eq!(incidents[0].0, "deadline");
+        }
         if scenario == StorageFailure {
             let terminal: (String, i32, bool) = sqlx::query_as(
                 "SELECT status, attempt_count, lease_token IS NULL

@@ -58,7 +58,7 @@ pub(super) mod arbitration;
 pub(crate) use arbitration::capacity_wakeup;
 mod tools;
 pub(super) use tools::process::{authorize_reply_decision, owns_reply_decision};
-pub(crate) use tools::embedded::execute as execute_work_tool;
+pub(crate) use tools::embedded::{complete as complete_work_tool, execute as execute_work_tool};
 pub(crate) use tools::summary::{matches_memory_summary_input, memory_summary_request};
 use crate::app::memory::acquisition::extraction as memory_capture;
 #[cfg(test)]

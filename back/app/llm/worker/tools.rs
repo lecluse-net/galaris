@@ -753,7 +753,7 @@ impl Turn {
                 if receipts.len() != 1 {
                     return Err(InferenceError::Forbidden);
                 }
-                return native::console::work::complete(tx, &first.call, first.rejected).await;
+                return embedded::complete(tx, claim, first).await;
             }
             Context::Work { claim, .. } => (claim.agent_id, claim.run_id, claim.driver.code()),
             Context::Conversation { claim, .. } => (claim.agent_id, claim.round_id, "internal"),

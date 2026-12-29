@@ -39,6 +39,9 @@ pub(super) async fn capture(
             let operation = receipt.call.operation_id;
             let key = format!("native-tool:{run}:{operation}");
             let code = receipt.rejection_code();
+            if code == Some("permission_denied") {
+                continue;
+            }
             record(
                 db,
                 FailureEvent {
@@ -50,13 +53,11 @@ pub(super) async fn capture(
                     error_message: match code {
                         Some("invalid_arguments") => "Invalid tool arguments.",
                         Some("invalid_batch") => "Tool must run in a separate turn.",
-                        Some("permission_denied") => "Tool approval declined or expired.",
                         Some("not_found") => "Team not found.",
                         _ => "Tool call rejected.",
                     },
                     retryable: match code {
                         Some("invalid_arguments" | "invalid_batch") => Some(true),
-                        Some("permission_denied") => Some(false),
                         _ => None,
                     },
                     work_id: origin.work_id,

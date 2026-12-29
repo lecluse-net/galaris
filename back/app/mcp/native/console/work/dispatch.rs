@@ -169,7 +169,6 @@ impl WorkTools {
         if self.live_inference(&mut tx).await? != inference_id {
             return Err(DENIED);
         }
-        journal::complete(&mut tx, &call, rejected).await?;
         receipts.push(ToolReceipt {
             call,
             binding,
@@ -181,7 +180,9 @@ impl WorkTools {
             memory_query: None,
             attachment: None,
         });
-        let reply = result_reference(key, receipts.last().ok_or(DENIED)?);
+        let last = receipts.last().ok_or(DENIED)?;
+        Box::pin(crate::app::llm::worker::complete_work_tool(&mut tx, &self.claim, last)).await?;
+        let reply = result_reference(key, last);
         for receipt in receipts.iter() {
             Box::pin(receipt.verify(&mut tx, &context, key)).await?;
         }

@@ -2068,9 +2068,9 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-                assert_eq!(incidents.len(), usize::from(scenario != Read));
+                // The approval decision remains in the receipts, not in the failure journal.
+                assert_eq!(incidents.len(), usize::from(scenario == BadArguments));
                 if let Some(incident) = incidents.first() {
-                    let rejected = usize::from(ask == Some(true));
                     assert_eq!(incident["linked"], true);
                     assert_eq!(incident["recovered"], true);
                     assert_eq!(incident["driver"], "internal");
@@ -2080,15 +2080,10 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
                     assert_eq!(
                         incident["trace"],
                         json!({"source":"agent_driver.tool_event",
-                               "operation_id":reports[0][rejected]["id"]})
+                               "operation_id":reports[0][0]["id"]})
                     );
-                    if scenario == BadArguments {
-                        assert_eq!(incident["category"], "validation");
-                        assert_eq!(incident["code"], "invalid_arguments");
-                    } else {
-                        assert_eq!(incident["category"], "permission");
-                        assert_eq!(incident["code"], "permission_denied");
-                    }
+                    assert_eq!(incident["category"], "validation");
+                    assert_eq!(incident["code"], "invalid_arguments");
                 }
             }
             if restart {

@@ -1647,6 +1647,7 @@ async fn complete(
 /// authorization outcomes are not provider/agent failures.
 fn is_incident_failure(result: &AIResult) -> bool {
     if result.success
+        || !crate::app::incident::reportable(&result.metadata)
         || result
             .metadata
             .get("inference_status")

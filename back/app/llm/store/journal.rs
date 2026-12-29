@@ -1081,7 +1081,7 @@ async fn record_receipt(
     )
     .await?;
     release_permit(connection, call_id).await?;
-    if status == "failed" {
+    if status == "failed" && crate::app::incident::reportable(&result.metadata) {
         incident::capture_failure(connection, call_id).await;
     }
     notify_llm_call(connection, call_id).await?;

@@ -363,7 +363,57 @@ pub(super) async fn fail_storage(
     .bind(boundary)
     .execute(&mut *db)
     .await?;
+    observe_failure(db, op, attempt, "storage").await;
     super::notify_terminal(db, op).await
+}
+
+/// Agent owners project their own terminal failures. Other inferences can
+/// fail before a provider call exists or after the last successful response.
+pub(super) async fn observe_failure(
+    db: &mut PgConnection,
+    op: &Operation,
+    attempt: &Attempt,
+    code: &str,
+) {
+    use crate::app::incident::{FailureEvent, observe, record};
+    if op.agent_attempt(attempt.id).is_some() && code != "storage" {
+        return;
+    }
+    observe(db, op.id, async |db| {
+        let last: Option<(Uuid, String, Option<String>, String)> = sqlx::query_as(
+            "SELECT id,status,provider_code,effective_model FROM public.llm_calls
+             WHERE inference_attempt_id=$1 ORDER BY started_at DESC,id DESC LIMIT 1",
+        ).bind(attempt.id).fetch_optional(&mut *db).await?;
+        // A failed physical call already owns the provider diagnostic.
+        if let Some((id, status, _, _)) = &last
+            && status == "failed" && code == "provider"
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM failure_incidents WHERE idempotency_key=$1)"
+            ).bind(format!("llm-call:{id}")).fetch_one(&mut *db).await?
+        {
+            return Ok(());
+        }
+        let key = format!("inference:{}:{}", op.id, attempt.id);
+        record(db, FailureEvent {
+            idempotency_key: &key,
+            phase: "inference",
+            error_type: "InferenceError",
+            error_code: Some(code),
+            error_message: "Inference execution failed.",
+            attempt_number: Some(op.generation),
+            llm_call_id: last.as_ref().map(|row| row.0),
+            provider_code: last.as_ref().and_then(|row| row.2.as_deref()),
+            model_code: last.as_ref().map(|row| row.3.as_str()),
+            trace: [
+                ("source".into(), json!("inference")),
+                ("inference_id".into(), json!(op.id)),
+                ("model_id".into(), json!(op.request["llm_id"].as_i64())),
+                ("attempt_id".into(), json!(attempt.id)),
+            ].into_iter().collect(),
+            ..Default::default()
+        }).await?;
+        Ok(())
+    }).await;
 }
 
 #[test]

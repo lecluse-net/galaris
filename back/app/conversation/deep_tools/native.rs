@@ -361,7 +361,15 @@ impl DeepTools {
         }
         let checkpoint = snapshot(&log, &self.key, &self.claim)?;
         self.save(&mut tx, &budget, &checkpoint).await?;
-        proposed.complete(&mut tx, !receipt.rejected).await?;
+        use super::accounting::DeepToolOutcome;
+        let status = if !receipt.rejected {
+            DeepToolOutcome::Completed
+        } else if receipt.content == DECLINED || receipt.rejection_code() == Some("permission_denied") {
+            DeepToolOutcome::Declined
+        } else {
+            DeepToolOutcome::Failed
+        };
+        proposed.complete(&mut tx, status).await?;
         tx.commit().await.map_err(|_| STORAGE)?;
         Ok((rendered, receipt.rejected))
     }

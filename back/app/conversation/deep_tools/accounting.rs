@@ -1,6 +1,7 @@
 //! Public accounting for Claude directory reads. Only the encrypted checkpoint
 //! owns the arguments, result and provider ID. This projection grants no access.
 use super::*;
+pub(in crate::app::conversation) use crate::app::llm::store::DeepToolOutcome;
 use crate::app::{harness::contracts::AIMessage, llm::store};
 
 fn identity(
@@ -60,14 +61,14 @@ pub(in crate::app::conversation) async fn complete(
     db: &mut Tx<'_>,
     key: &Encryption,
     call: &EffectCall,
-    succeeded: bool,
+    outcome: DeepToolOutcome,
 ) -> Result<(), InferenceError> {
     // The directory approval checkpoint keeps the SDK input for transcript
     // replay. Only its journal identity uses the declared scalar types.
     let read = DirectoryRead::from_name(&call.tool_name).ok_or(InferenceError::Forbidden)?;
     let mut typed = call.clone();
     typed.arguments = read.normalized(typed.arguments);
-    Proposal::new(key, &typed)?.complete(db, succeeded).await
+    Proposal::new(key, &typed)?.complete(db, outcome).await
 }
 
 /// Keep the approved identity of the provider proposal across external I/O.
@@ -107,13 +108,13 @@ impl Proposal {
     pub(super) async fn complete(
         &self,
         db: &mut Tx<'_>,
-        succeeded: bool,
+        outcome: DeepToolOutcome,
     ) -> Result<(), InferenceError> {
         store::settle_deep_tools(
             db,
             self.submission,
             self.pending(),
-            if succeeded { "completed" } else { "rejected" },
+            outcome,
         )
         .await
         .map_err(|_| InferenceError::Storage)
@@ -125,7 +126,7 @@ pub(in crate::app::conversation) async fn reject_pending(
     db: &mut Tx<'_>,
     submission: Uuid,
 ) -> Result<(), InferenceError> {
-    store::settle_deep_tools(db, submission, json!({"status":"pending"}), "rejected")
+    store::settle_deep_tools(db, submission, json!({"status":"pending"}), DeepToolOutcome::Declined)
         .await
         .map_err(|_| InferenceError::Storage)
 }

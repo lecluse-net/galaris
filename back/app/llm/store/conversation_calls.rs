@@ -60,14 +60,21 @@ pub(crate) async fn propose_deep_tools(
     Ok(written.rows_affected() == 1)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum DeepToolOutcome {
+    Completed,
+    Failed,
+    Declined,
+}
+
 /// Keep sibling calls and their order. A replay must never rewrite a settled tool.
 pub(crate) async fn settle_deep_tools(
     db: &mut PgConnection,
     submission: Uuid,
     proposal: Value,
-    status: &str,
+    outcome: DeepToolOutcome,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let calls: Vec<(Uuid, Option<i32>, Option<String>, String)> = sqlx::query_as(
         "UPDATE public.llm_calls c SET tool_calls=(
            SELECT jsonb_agg(CASE WHEN tool @> $2::jsonb
                THEN jsonb_set(tool,'{status}',to_jsonb($3::text)) ELSE tool END ORDER BY pos)
@@ -75,13 +82,45 @@ pub(crate) async fn settle_deep_tools(
          ), updated_at=clock_timestamp()
          WHERE c.deep_submission_id=$1 AND c.agent_run_id=$1 AND c.purpose='conversation.deep'
            AND c.status='completed' AND c.finish_reason='tool_use' AND c.deleted_at IS NULL
-           AND c.tool_calls @> jsonb_build_array($2::jsonb)",
+           AND c.tool_calls @> jsonb_build_array($2::jsonb)
+         RETURNING c.id,c.agent_id,c.provider_code,c.effective_model",
     )
     .bind(submission)
-    .bind(proposal)
-    .bind(status)
-    .execute(db)
+    .bind(&proposal)
+    .bind(if outcome == DeepToolOutcome::Completed { "completed" } else { "rejected" })
+    .fetch_all(&mut *db)
     .await?;
+    // Bulk cleanup on cancellation has no individual operation identity.
+    if outcome == DeepToolOutcome::Failed
+        && let (Some(operation), Some(name)) = (proposal["id"].as_str(), proposal["name"].as_str())
+    {
+        use crate::app::incident::{FailureEvent, Kind, observe, record};
+        let key = format!("native-tool:{submission}:{operation}");
+        for (call, agent, provider, model) in calls {
+            observe(db, call, async |db| {
+                record(db, FailureEvent {
+                    idempotency_key: &key,
+                    kind: Kind::Tool,
+                    phase: "tool_execution",
+                    error_type: "ToolCallError",
+                    error_message: "Claude Deep tool call rejected.",
+                    llm_call_id: Some(call),
+                    agent_id: agent,
+                    run_uuid: Some(submission),
+                    driver_code: Some("claude_embedded"),
+                    provider_code: provider.as_deref(),
+                    model_code: Some(&model),
+                    tool_name: Some(name),
+                    trace: [
+                        ("source".into(), serde_json::json!("agent_driver.tool_event")),
+                        ("operation_id".into(), serde_json::json!(operation)),
+                    ].into_iter().collect(),
+                    ..Default::default()
+                }).await?;
+                Ok(())
+            }).await;
+        }
+    }
     Ok(())
 }
 

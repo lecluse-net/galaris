@@ -3,8 +3,59 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::{AIResult, DeepClaim, DeepDriver};
+use super::{AIResult, DeepClaim, DeepDriver, RoundClaim};
 use crate::app::incident::{AgentRunFailure, RunOrigin};
+
+/// Use the durable attempt, never the room, as the deduplication boundary.
+/// A successful provider response does not imply a successful round.
+pub(in crate::app::conversation) async fn capture_round_failure(
+    db: &mut PgConnection,
+    round: &RoundClaim,
+    code: &str,
+) {
+    use crate::app::incident::{FailureEvent, observe, record};
+    observe(db, round.attempt_id, async |db| {
+        let row: Option<(i32, DateTime<Utc>, Option<String>, String)> = sqlx::query_as(
+            "SELECT a.attempt_number,a.finished_at,r.driver_code,r.status
+             FROM public.conversation_round_attempts a
+             JOIN public.conversation_rounds r ON r.id=a.round_id
+             WHERE a.id=$1 AND r.id=$2 AND a.status='ERROR' AND a.finished_at IS NOT NULL",
+        )
+        .bind(round.attempt_id)
+        .bind(round.round_id)
+        .fetch_optional(&mut *db)
+        .await?;
+        let Some((number, occurred_at, driver, status)) = row else { return Ok(()) };
+        let key = format!("conversation-round:{}:{}", round.round_id, round.attempt_id);
+        let message = match code {
+            "round_lease_lost" => "The conversation worker lost its round lease.",
+            "work_preparation" => "The conversation round could not prepare the Work.",
+            "invalid_reply" => "The conversation round could not deliver the generated reply.",
+            _ => "The conversation round failed during inference.",
+        };
+        record(db, FailureEvent {
+            idempotency_key: &key,
+            phase: "conversation_round",
+            error_type: "ConversationRoundError",
+            error_code: Some(code),
+            error_message: message,
+            occurred_at,
+            attempt_number: Some(number),
+            conversation_round_id: Some(round.round_id),
+            run_uuid: Some(round.round_id),
+            agent_id: Some(round.agent_id),
+            driver_code: driver.as_deref(),
+            model_code: Some(&round.model_code),
+            trace: [
+                ("source".into(), json!("conversation_round")),
+                ("attempt_id".into(), json!(round.attempt_id)),
+                ("status".into(), json!(status)),
+            ].into_iter().collect(),
+            ..Default::default()
+        }).await?;
+        Ok(())
+    }).await;
+}
 
 /// Chat notices are durable room messages. Only display known machine codes
 /// and HTTP statuses, never the provider's free-form response.
@@ -85,6 +136,9 @@ pub(super) async fn capture_deep_failure(
     attempt_id: Uuid,
     completed_at: DateTime<Utc>,
 ) {
+    if !crate::app::incident::reportable(&result.metadata) {
+        return;
+    }
     AgentRunFailure {
         run_id: deep.submission_id,
         agent_id: deep.agent_id,

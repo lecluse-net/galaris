@@ -225,7 +225,11 @@ async fn resolve_in(
                 db,
                 encryption,
                 &call,
-                matches!(outcome, Resolution::Approved { .. }),
+                match outcome {
+                    Resolution::Approved { .. } => super::accounting::DeepToolOutcome::Completed,
+                    Resolution::ApprovedMissing => super::accounting::DeepToolOutcome::Failed,
+                    Resolution::Denied => super::accounting::DeepToolOutcome::Declined,
+                },
             )
             .await?;
         }

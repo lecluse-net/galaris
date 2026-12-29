@@ -132,6 +132,7 @@ async fn decide_retry(
         .execute(&mut *transaction)
         .await
         .map_err(|_| InferenceError::Storage)?;
+        super::capture_round_failure(&mut transaction, &claim, "round_lease_lost").await;
         // The inference journal retains the paid call and its provider outcome.
         // A terminal result outside the round lease never authorizes a reply,
         // even when a model finished successfully after reading a tool.

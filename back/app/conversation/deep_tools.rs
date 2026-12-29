@@ -289,7 +289,12 @@ impl DeepTeamDirectory {
         if updated.rows_affected() != 1 {
             return Err(InferenceError::Forbidden);
         }
-        accounting::complete(db, &self.encryption, &call, outcome.succeeded()).await?;
+        let status = if outcome.succeeded() {
+            accounting::DeepToolOutcome::Completed
+        } else {
+            accounting::DeepToolOutcome::Failed
+        };
+        accounting::complete(db, &self.encryption, &call, status).await?;
         Ok(outcome)
     }
 }

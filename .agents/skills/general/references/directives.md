@@ -149,6 +149,7 @@ et [le cycle du Work](../../../../_bmad-output/decisions/0336-work-domain.md).
 | R132 | 28/12 | Adaptée | Corriger l’échec récurrent des [Work exécutés via Claude Agent et Fireworks](../../../../back/app/work/native_router/tests/claude.rs). Transmettre au fournisseur le choix d’appels d’outils séquentiels déjà fait par la passerelle. Préserver les résultats volumineux des outils dans leur intégralité, y compris après une pause, sans perdre la vérification des reçus. |
 | R134 | 28/12 | Active | Pendant une demande d’autorisation du navigateur, maintenir uniquement la session concernée tant que la demande et son propriétaire restent actifs. Revérifier la page avant l’action et conserver l’expiration normale hors attente. |
 | R139 | 28/12 | Active | Quand l’exécution agentique doit sélectionner un modèle non renseigné, signaler explicitement l’usage manquant et où le configurer. Un échec générique de lancement ou de commande masque la cause réelle. |
+| R142 | 29/12 | Active | Pour identifier et corriger les bugs, consigner dans le journal des échecs en base chaque opération qui échoue alors qu’elle aurait dû réussir. Couvrir les travaux et les conversations avec Rig et Claude, ainsi que les appels LLM directs, même hors exécution agentique. Journaliser les échecs des rounds eux-mêmes, des outils, des appels LLM et des inférences, même si une reprise ou la suite de l’exécution réussit. Exclure les annulations demandées et les échecs dus à un mauvais paramétrage. |
 
 ## Services
 

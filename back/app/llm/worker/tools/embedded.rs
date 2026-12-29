@@ -4,6 +4,26 @@ use super::*;
 const DENIED: InferenceError = InferenceError::Forbidden;
 const STORAGE: InferenceError = InferenceError::Storage;
 
+/// Both direct and approval-bound SDK calls settle the same physical tool.
+pub(crate) async fn complete(
+    tx: &mut Tx<'_>,
+    claim: &work::inference::WorkClaim,
+    receipt: &Read,
+) -> Result<(), InferenceError> {
+    native::console::work::complete(tx, &receipt.call, receipt.rejected).await?;
+    if receipt.rejected {
+        Box::pin(incident::capture(
+            tx,
+            receipt.call.turn_id,
+            claim.agent_id,
+            claim.run_id,
+            claim.driver.code(),
+            std::slice::from_ref(receipt),
+        )).await;
+    }
+    Ok(())
+}
+
 pub(crate) async fn execute(
     pool: &PgPool,
     mut tx: Tx<'static>,

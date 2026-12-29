@@ -1,5 +1,42 @@
 use super::*;
 
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL after DbAdmin"]
+async fn postgres_incident_deep_tool_failure_survives_replay_and_skips_stops() {
+    use crate::app::llm::store::{DeepToolOutcome, settle_deep_tools};
+    let pool = test_pool().await;
+    let room = Room::create(&pool, "http://127.0.0.1:1/v1").await;
+    let (deep, _) = room.deep(&pool, DeepDriver::ClaudeEmbedded).await;
+    let run = deep.submission_id;
+    let call = Uuid::new_v4();
+    let pending = |name: &str| json!({"id":Uuid::new_v4(),"name":name,"status":"pending"});
+    let failed = pending("file_read");
+    let declined = pending("file_create");
+    let stopped = pending("team_list");
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO llm_calls
+         (id,deep_submission_id,agent_run_id,agent_id,provider_name,requested_model,
+          effective_model,status,stream,request_messages,prompt,system_prompt,response_text,
+          reasoning,tool_calls,usage,input_tokens,output_tokens,total_tokens,cache_read_tokens,
+          cache_write_tokens,reasoning_tokens,started_at,duration,created_at,updated_at,purpose,finish_reason)
+         VALUES ($1,$2,$2,$3,'Synthetic','synthetic','synthetic','completed',false,
+                 '[]','','','','',$4,'{}',0,0,0,0,0,0,now(),0,now(),now(),'conversation.deep','tool_use')",
+    ).bind(call).bind(run).bind(room.agent_id).bind(json!([failed, declined, stopped]))
+        .execute(&mut *tx).await.unwrap();
+    for _ in 0..2 {
+        settle_deep_tools(&mut tx, run, failed.clone(), DeepToolOutcome::Failed).await.unwrap();
+    }
+    settle_deep_tools(&mut tx, run, declined, DeepToolOutcome::Declined).await.unwrap();
+    settle_deep_tools(&mut tx, run, json!({"status":"pending"}), DeepToolOutcome::Declined).await.unwrap();
+    let tools: Vec<String> = sqlx::query_scalar(
+        "SELECT tool_name FROM failure_incidents WHERE llm_call_id=$1 AND run_uuid=$2
+         AND driver_code='claude_embedded' AND kind='tool'",
+    ).bind(call).bind(run).fetch_all(&mut *tx).await.unwrap();
+    assert_eq!(tools, ["file_read"]);
+    tx.rollback().await.unwrap();
+}
+
 #[test]
 fn historical_provider_notice_uses_only_the_recorded_status_and_known_code() {
     let mut result = json!({"metadata":{"error_code":"provider","provider_http_status":400,

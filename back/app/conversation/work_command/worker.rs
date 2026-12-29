@@ -326,6 +326,7 @@ pub(crate) async fn project_terminal_in(
     frozen: &Value,
     authority: &InferenceAuthority,
     success: bool,
+    result: &crate::app::harness::contracts::AIResult,
     encryption: Option<&Encryption>,
 ) -> Result<(), InferenceError> {
     let (seal, _) = decode_frozen(inference_id, frozen, authority)?;
@@ -369,7 +370,11 @@ pub(crate) async fn project_terminal_in(
             Err(_) => {}
         }
     }
-    finish_without_work_in(db, &seal, authority).await
+    finish_without_work_in(db, &seal, authority).await?;
+    if crate::app::incident::reportable(&result.metadata) {
+        super::super::execution::capture_round_failure(db, &seal.round, "work_preparation").await;
+    }
+    Ok(())
 }
 
 async fn lock_target_in(

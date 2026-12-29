@@ -326,6 +326,8 @@ impl PhysicalEvidence {
                         | "unsupported_value"
                         | "unsupported_parameter"
                         | "model_not_found"
+                        | "invalid_api_key"
+                        | "missing_api_key"
                         | "insufficient_quota"
                         | "usage_limit_reached"
                         | "rate_limit_exceeded"

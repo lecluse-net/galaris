@@ -120,6 +120,15 @@ async fn postgres_incident_capture_from_failed_physical_call_cannot_undo_its_out
     journal_lock.rollback().await.unwrap();
     check_outcome(&pool, blocked_call, "failed").await;
 
+    let unconfigured = seed_call(&pool).await;
+    let mut invalid = result();
+    invalid.fail(crate::app::harness::contracts::InferenceError::ModelNotFound);
+    let mut tx = pool.begin().await.unwrap();
+    finish_call_in(&mut tx, None, unconfigured, &invalid, CallAccounting::default(), false)
+        .await.unwrap();
+    tx.commit().await.unwrap();
+    check_outcome(&pool, unconfigured, "failed").await;
+
     let cancelled = seed_call(&pool).await;
     let mut tx = pool.begin().await.unwrap();
     finish_call_in(
@@ -137,7 +146,7 @@ async fn postgres_incident_capture_from_failed_physical_call_cannot_undo_its_out
     let absent: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM public.failure_incidents WHERE llm_call_id=ANY($1)",
     )
-    .bind(&[blocked_call, cancelled][..])
+    .bind(&[blocked_call, cancelled, unconfigured][..])
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -155,7 +164,7 @@ async fn postgres_incident_capture_from_failed_physical_call_cannot_undo_its_out
         .await
         .unwrap();
     sqlx::query("DELETE FROM public.llm_calls WHERE id=ANY($1)")
-        .bind(&[call, blocked_call, cancelled][..])
+        .bind(&[call, blocked_call, cancelled, unconfigured][..])
         .execute(&pool)
         .await
         .unwrap();

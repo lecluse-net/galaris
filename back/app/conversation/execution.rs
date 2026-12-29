@@ -38,6 +38,7 @@ pub(crate) mod directory;
 pub(super) mod external_deep;
 pub(crate) use external_deep::{managed_deep_snapshot, serve_external_deep};
 mod incident;
+pub(super) use incident::capture_round_failure;
 pub(super) mod projection;
 mod recovery;
 pub(crate) mod external_text;
@@ -718,6 +719,7 @@ pub(crate) async fn project_terminal(
             &request,
             &authority,
             state == InferenceState::Completed && result.success,
+            &result,
             encryption,
         )
         .await?;
@@ -781,6 +783,19 @@ pub(crate) async fn project_terminal(
             .await?
         }
     };
+    if let OriginClaim::Round(round) = &claim
+        && !matches!(outcome, Projection::NoLongerOwned | Projection::AwaitingTerminal)
+        && !matches!(state, InferenceState::Stopped | InferenceState::Paused)
+        && crate::app::incident::reportable(&result.metadata)
+        && (!result.success || external_text::bound(&authority))
+    {
+        let code = if result.success {
+            "invalid_reply"
+        } else {
+            crate::app::incident::failure_code(&result.metadata)
+        };
+        capture_round_failure(&mut transaction, round, code).await;
+    }
     transaction
         .commit()
         .await
