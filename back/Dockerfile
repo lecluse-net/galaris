@@ -1,4 +1,4 @@
-FROM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS builder
+FROM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS rust-dependencies
 WORKDIR /build
 ENV TMPDIR=/build/scratch
 RUN mkdir -p "$TMPDIR" \
@@ -7,6 +7,8 @@ RUN mkdir -p "$TMPDIR" \
     && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock cargo-progress.sh ./
 RUN bash cargo-progress.sh fetch --locked
+
+FROM rust-dependencies AS builder
 COPY cargo-jobs.sh ./
 COPY main.rs modules.rs installation_assistant.rs ./
 COPY app ./app
@@ -81,19 +83,28 @@ COPY bpmn-schemas/ ./
 COPY bpmn-schemas.sha256 ./
 RUN --network=none sha256sum --check --strict bpmn-schemas.sha256
 
-# Reuse the local server's dependencies for the required PostgreSQL checks.
-# Cargo reports the precise test executable even with older builds in the cache.
-FROM release AS quick-tests
-ARG RUST_TEST_COVERAGE=0
+# Keep test utilities independent of application sources and the server binary.
+FROM rust-dependencies AS quick-unit
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg poppler-utils jq libxml2-utils postgresql-client \
     && rm -rf /var/lib/apt/lists/*
+ARG RUST_TEST_COVERAGE=0
 RUN if [ "$RUST_TEST_COVERAGE" = 1 ]; then rustup component add llvm-tools-preview; fi
+COPY --from=builder /build/ ./
 COPY tests/build-rust-tests.sh ./
+ARG SERVER_PROFILE=local
+ARG CARGO_INCREMENTAL=1
+ARG CARGO_BUILD_JOBS
+ARG TARGETARCH
+ENV CARGO_TARGET_DIR=/build/local-cache
 ARG RUST_TEST_BUILD_JOBS
 RUN --network=none --mount=type=cache,id=galaris-${SERVER_PROFILE}-${TARGETARCH},target=/build/local-cache,sharing=locked \
     test "$SERVER_PROFILE" = local && \
     CARGO_BUILD_JOBS=${RUST_TEST_BUILD_JOBS:-${CARGO_BUILD_JOBS:-}} bash ./build-rust-tests.sh local
+
+# PostgreSQL tests also need the server CLI and its synchronized reference.
+FROM quick-unit AS quick-tests
+COPY --from=release /build/galaris-backend /build/galaris-backend
 COPY --from=dbadmin-reference /build-dbadmin/reference.json /opt/galaris-dbadmin.json
 COPY --from=dbadmin-reference /build-dbadmin/reference.sha256 /opt/galaris-dbadmin.sha256
 COPY --from=skills_source . /opt/galaris/skills
