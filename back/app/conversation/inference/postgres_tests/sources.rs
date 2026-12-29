@@ -20,7 +20,7 @@ pub(in crate::app::conversation) async fn check(
         false,
     );
     let mut accounts = vec![];
-    for code in ["galaris", "file_sharing"] {
+    for code in ["galaris", "file_sharing", "multimedia"] {
         accounts.push(
             sqlx::query_scalar::<_, i32>(
                 "INSERT INTO public.connections(service_id,agent_id,active)
@@ -39,7 +39,7 @@ pub(in crate::app::conversation) async fn check(
             .await?;
     sqlx::query(
         "INSERT INTO public.role_privileges(role_id,privilege_id)
-                 SELECT $1,id FROM public.privileges WHERE code='DOCUMENT_ACCESS'",
+                 SELECT $1,id FROM public.privileges WHERE code IN ('DOCUMENT_ACCESS','FILE_ACCESS')",
     )
     .bind(role)
     .execute(&mut *probe)
@@ -64,6 +64,8 @@ pub(in crate::app::conversation) async fn check(
     native::with_documentation(corpus, async {
         let defs = native::catalogue(&mut probe, context).await?;
         assert!(!defs.iter().any(|d| d.name == "file_create"));
+        #[cfg(target_os = "linux")]
+        assert!(defs.iter().any(|d| d.name == "image_read"));
         let doc = "galaris://documentation/docs/fr/README.md";
         let uri = format!("document://{item}");
         let mut receipts = vec![];

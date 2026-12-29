@@ -21,10 +21,16 @@ pub(super) async fn bind(
     ),
     InferenceError,
 > {
-    let (claim, _) = context.work()?;
-    let actor = access.work_requester()?.ok_or(DENY)?;
-    let role = tool_effects::requester_role(tx, claim).await?;
-    let (service, connection, hash) = op.work_access(tx, claim.agent_id, actor, role).await?;
+    let (actor, role) = match context {
+        Context::Work { claim, .. } => (
+            access.work_requester()?.ok_or(DENY)?,
+            tool_effects::requester_role(tx, claim).await?,
+        ),
+        Context::Conversation { requester, .. } | Context::Deep { requester, .. }
+            if op == Read::Image => (*requester, None),
+        _ => return Err(DENY),
+    };
+    let (service, connection, hash) = op.work_access(tx, access.identity.0, actor, role).await?;
     Ok((
         service,
         connection,
@@ -44,17 +50,19 @@ pub(crate) async fn prepare(
     let (_, Permit::Media(op, _)) = admit(tx, context, binding, call).await? else {
         return Err(DENY);
     };
-    let (claim, _) = context.work()?;
     let french = context.french(tx).await?;
     let plan = Box::pin(Plan::prepare(
         tx,
-        claim.agent_id,
+        binding.agent,
         op,
         Value::Object(call.arguments.clone()),
         Some(key),
         french,
     ))
     .await?;
+    let Context::Work { claim, .. } = context else {
+        return Ok(plan);
+    };
     Ok(plan.for_work(WorkSource {
         work_id: claim.work_id,
         attempt_id: claim.attempt_id,

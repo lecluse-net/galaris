@@ -317,7 +317,11 @@ fn checked_model(
         .catalog_code
         .clone()
         .unwrap_or_else(|| model.provider_type.clone());
-    if !specialty.supports(&code) {
+    // A named catalogue entry can use the same chat-completions protocol
+    // as a custom vision endpoint. Keep its identity for billing and replay.
+    if !specialty.supports(&code)
+        && !(specialty == Specialty::ImageRead && model.provider_type == "openai_compatible")
+    {
         return Err(MISSING);
     }
     super::super::provider_resources::safe_endpoint(&model.base_url).map_err(|_| MISSING)?;
@@ -363,6 +367,15 @@ pub(in crate::app::llm) async fn reserve_in(
 }
 
 impl Model {
+    pub(crate) fn transport_code(&self) -> &str {
+        let code = self.binding.provider_code.as_str();
+        if self.specialty == Specialty::ImageRead && !self.specialty.supports(code) {
+            "openai_compatible"
+        } else {
+            code
+        }
+    }
+
     pub(crate) fn specialty(&self) -> Specialty {
         self.specialty
     }

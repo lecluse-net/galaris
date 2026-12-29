@@ -1,4 +1,4 @@
-//! A Work owns the provider reservation and its resulting Memory or Chat receipt.
+//! Work and conversation turns share the provider and private analysis cache.
 //! Each provider admission and publication checks the parent lease again.
 use super::*;
 use crate::app::{multimedia::analysis::Plan, work::inference::tool_effects};
@@ -28,9 +28,6 @@ pub(super) async fn prepare(
     binding: Binding,
     key: &Encryption,
 ) -> Result<Progress, InferenceError> {
-    let Context::Work { claim, lease_token } = &turn.context else {
-        return Err(DENIED);
-    };
     let plan = if call.tool_name == "messenger_send_audio_message" {
         Operation::Voice(Box::pin(native::audio_message::prepare(
             tx, &turn.context, &binding, &call,
@@ -41,15 +38,14 @@ pub(super) async fn prepare(
             Err(error) => return turn.reject_preparation(tx, key, chain, call, binding, error).await,
         }
     };
-    tool_effects::reserve(tx, claim, *lease_token, &call, &binding).await?;
+    if let Context::Work { claim, lease_token } = &turn.context {
+        tool_effects::reserve(tx, claim, *lease_token, &call, &binding).await?;
+    }
     let turn = Turn {
         history: turn.history.clone(),
         allowance: turn.allowance,
         definitions: Vec::new(),
-        context: Context::Work {
-            claim: claim.clone(),
-            lease_token: *lease_token,
-        },
+        context: turn.context.clone(),
         chain: turn.chain.clone(),
     };
     Ok(Progress::Media(Box::new(Pending {
@@ -81,13 +77,15 @@ impl Pending {
                 .check_tool_lease_in(&mut tx, &parent.lease)
                 .await
                 .map_err(|_| DENIED)?;
-            work::execution::check_in_flight_in(
-                &mut tx,
-                parent.lease.inference_id,
-                request,
-                &parent.authority,
-            )
-            .await?;
+            if matches!(turn.context, Context::Work { .. }) {
+                work::execution::check_in_flight_in(
+                    &mut tx,
+                    parent.lease.inference_id,
+                    request,
+                    &parent.authority,
+                )
+                .await?;
+            }
             turn.verify(&mut tx, Some(key)).await?;
             native::verify(&mut tx, &turn.context, binding, call).await?;
             Ok::<_, InferenceError>(tx)
@@ -142,14 +140,13 @@ impl Pending {
             }
         };
         let mut tx = Box::pin(authorize()).await?;
-        let Context::Work { claim, .. } = &turn.context else {
-            return Err(DENIED);
-        };
         let (result, attachment) = match (&self.plan, answer) {
             (Operation::Read(plan), Either::Left(answer)) => {
                 let result = Box::pin(plan.finish(&mut tx, Some(key), answer)).await?;
-                let proof = plan.proof(&mut tx).await?;
-                tool_effects::save_media(&mut tx, claim, call, &proof, key).await?;
+                if let Context::Work { claim, .. } = &turn.context {
+                    let proof = plan.proof(&mut tx).await?;
+                    tool_effects::save_media(&mut tx, claim, call, &proof, key).await?;
+                }
                 (result, None)
             }
             (Operation::Voice(grant), Either::Right(audio)) => {
@@ -157,7 +154,9 @@ impl Pending {
             }
             _ => return Err(DENIED),
         };
-        tool_effects::finish(&mut tx, claim, call, binding, &result).await?;
+        if let Context::Work { claim, .. } = &turn.context {
+            tool_effects::finish(&mut tx, claim, call, binding, &result).await?;
+        }
         let first = self.chain.reads.len();
         let mut chain = self.chain;
         chain.record(self.call, self.binding, Outcome::Completed(result), None)?;

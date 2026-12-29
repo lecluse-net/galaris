@@ -249,6 +249,7 @@ et [les aperçus](../../../../front/browser-tests/attachment-previews.spec.mjs).
 | R137 | 28/12 | Active | Rétablir l’affichage progressif des réponses pendant les rounds de conversation du Chat natif. Le texte arrivait en bloc à la fin du round, notamment avec les compétences partagées ou Projet actifs. |
 | R138 | 28/12 | Active | Quand le Chat refuse un envoi faute de modèle de conversation, expliquer dans la langue de l’interface quel usage du profil de l’agent est à configurer et où le trouver. Le diagnostic HTTP 409 générique ne permettait pas d’identifier le réglage manquant. |
 | R144 | 29/12 | Active | Quand un utilisateur joint des images dans le Chat, l’agent destinataire doit automatiquement pouvoir les lire avec les droits du partage. Les outils de [lecture des fichiers](../../../../back/app/file_share/managed/directory.rs) refusaient les fichiers partagés sans propriété directe. Respecter la révocation du partage, sans accorder de droit d’écriture. |
+| R150 | 29/12 | Active | Exposer `image_read` dans le Chat et Deep comme dans Work et MCP. Accepter directement l’URI d’une image lisible sans exiger `file_read`. Le catalogue de conversation excluait cet outil et la sélection du modèle de vision ignorait les fournisseurs nommés compatibles OpenAI. Conserver les droits sur la ressource et les connexions. |
 
 ## Interface
 

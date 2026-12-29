@@ -749,6 +749,18 @@ impl Tool {
         }
     }
 
+    fn policy_in(self, context: &Context) -> EffectPolicy {
+        // Work journals the provider dispatch separately. Chat and Deep
+        // seal the observation in their own conversation checkpoints.
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::Media(crate::app::multimedia::analysis::Read::Image))
+            && !matches!(context, Context::Work { .. })
+        {
+            return EffectPolicy::Read;
+        }
+        self.policy()
+    }
+
     fn policy(self) -> EffectPolicy {
         match self {
             Self::AgentReference(caps::AgentReference::Change(op)) => {
@@ -868,6 +880,7 @@ impl Tool {
             ) || self.conversation_project());
         // The narrow Chat catalogue is enforced again on receipt verification.
         if !matches!(context, Context::Work { .. })
+            && !(self.name() == caps::IMAGE_READ.name && caps::IMAGE_READ.conversation)
             && !(matches!(context, Context::Deep { key: Some(_), .. })
                 && (self.policy() == EffectPolicy::Read || matches!(self, Self::CreateFile)))
             && !private_read
@@ -1717,6 +1730,16 @@ impl Tool {
                     };
                     Some(Sha256::digest(scope.to_string()).into())
                 }
+                #[cfg(target_os = "linux")]
+                Context::Conversation { claim, requester, .. }
+                    if let Permit::Media(_, hash) = &permit => Some(Sha256::digest(
+                        serde_json::to_vec(&(claim, requester, hash)).map_err(|_| InferenceError::Storage)?
+                    ).into()),
+                #[cfg(target_os = "linux")]
+                Context::Deep { claim, requester, .. }
+                    if let Permit::Media(_, hash) = &permit => Some(Sha256::digest(
+                        serde_json::to_vec(&("deep", claim, requester, hash)).map_err(|_| InferenceError::Storage)?
+                    ).into()),
                 Context::Conversation { claim, requester, .. } if let Permit::Calendar(p) = &permit => {
                     Some(
                         Sha256::digest(
@@ -1855,7 +1878,7 @@ impl Tool {
             name: self.name().into(),
             description: description.into(),
             schema,
-            policy: self.policy(),
+            policy: self.policy_in(context),
             binding,
         };
         Ok((definition, permit))
@@ -2043,7 +2066,7 @@ async fn admit(
         || call.turn_id.is_nil()
         || call.operation_id.is_nil()
         || call.tool_call_id.trim().is_empty()
-        || call.policy != tool.policy()
+        || call.policy != tool.policy_in(context)
         || binding.name != call.tool_name
     {
         return Err(InferenceError::Forbidden);

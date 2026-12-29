@@ -689,9 +689,9 @@ pub(crate) const AUDIO_TRANSCRIBE: Tool = Tool {
 };
 pub(crate) const IMAGE_READ: Tool = Tool {
     name: "image_read",
-    description: "Analyze a readable image with your configured vision model. The private Memory result may be reused for identical bytes, prompt and language.",
+    description: "Pass the exact image URI as file to see an attachment or other readable image. No file_read or base64 is needed. Optionally provide a prompt. The private Memory result may be reused for identical bytes, prompt and language.",
     default: State::Enabled,
-    conversation: false,
+    conversation: true,
 };
 pub(crate) const FILE_TO_PDF: Tool = Tool {
     name: "file_to_pdf",

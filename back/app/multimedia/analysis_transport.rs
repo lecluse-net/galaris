@@ -34,7 +34,7 @@ pub(crate) async fn describe(
             "type":"file","file":{"filename":name,"file_data":format!("data:{media};base64,{}",STANDARD.encode(bytes))}
         }]),
     };
-    let driver = Driver::for_provider(&model.binding.provider_code).ok_or_else(unavailable)?;
+    let driver = Driver::for_provider(model.transport_code()).ok_or_else(unavailable)?;
     let transport = driver
         .transport(&model.binding.provider_base_url, model.credential)
         .map_err(|_| unavailable())?;

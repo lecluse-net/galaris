@@ -199,6 +199,11 @@ impl Source {
     }
 }
 
+/// Recheck the live share without decoding the image or calling vision again.
+pub(crate) async fn authorize_image(tx: &mut Tx<'_>, agent: i32, uri: &str) -> Result<()> {
+    Source::lock(tx, agent, uri).await.map(drop)
+}
+
 pub(crate) struct Plan {
     source_work: Option<media::WorkSource>,
     speech: Option<speech::Speech>,
@@ -431,7 +436,7 @@ impl Plan {
         if self.op == Read::Transcribe {
             return Box::pin(self.transcribe(tx, pool, model, &cache, shutdown)).await;
         }
-        let driver = Driver::for_provider(&self.model.provider_code).ok_or(DENIED)?;
+        let driver = Driver::for_provider(model.transport_code()).ok_or(DENIED)?;
         let transport = driver
             .transport(&self.model.provider_base_url, model.credential.clone())
             .map_err(|_| DENIED)?;

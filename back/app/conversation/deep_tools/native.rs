@@ -214,6 +214,34 @@ impl DeepTools {
                 Err(error) => return Err(error),
             });
         }
+        #[cfg(target_os = "linux")]
+        if name == "image_read" {
+            remaining(&budget)?;
+            remote = Some(match Box::pin(native::media::prepare(
+                &mut tx, &self.context, &entry.binding, &call, &self.key,
+            )).await {
+                Ok(mut plan) => {
+                    tx.commit().await.map_err(|_| STORAGE)?;
+                    plan.decode(&self.cancellation).await?;
+                    tx = Box::pin(self.resume(&proposed, &budget, stored.as_deref())).await?;
+                    let answer = tokio::select! {
+                        biased;
+                        _ = self.cancellation.cancelled() => return Err(InferenceError::Cancelled),
+                        result = Box::pin(plan.execute(
+                            tx, self.pool.clone(), Some(&self.key), self.cancellation.child_token(),
+                        )) => result?,
+                    };
+                    tx = Box::pin(self.resume(&proposed, &budget, stored.as_deref())).await?;
+                    (Box::pin(plan.finish(&mut tx, Some(&self.key), answer)).await?, false)
+                }
+                Err(error) => {
+                    let Outcome::Rejected(value) = Box::pin(native::reject_preparation(
+                        &mut tx, &self.context, &entry.binding, &call, error,
+                    )).await? else { return Err(DENIED) };
+                    (value, true)
+                }
+            });
+        }
         let prepared = match Box::pin(self.remote_read(&mut tx, entry, &call)).await {
             Err(error @ InferenceError::InvalidRequest(_))
                 if native::search::direct(&entry.binding) || native::is_mail_read(name) =>

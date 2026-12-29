@@ -33,7 +33,7 @@ pub(super) async fn reattach(
         .await
         .unwrap();
     sqlx::query("INSERT INTO connections(agent_id,service_id,active)
-                 SELECT $1,id,true FROM services WHERE code='file_sharing'")
+                 SELECT $1,id,true FROM services WHERE code IN ('file_sharing','multimedia')")
         .bind(agent)
         .execute(pool)
         .await
@@ -66,7 +66,34 @@ pub(super) async fn reattach(
         ("second", "file_read", &uris[1]),
         ("third", "file_read", &uris[2]),
     ];
-    let mut dialogue = Vec::new();
+    // A text-only Chat model should be able to inspect a large shared image
+    // directly, without downloading a page of base64 first.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let app = axum::Router::new().route("/v1/chat/completions", axum::routing::post(
+        |Json(body): Json<Value>| async move {
+            let url = body["messages"][0]["content"][1]["image_url"]["url"].as_str().unwrap();
+            assert!(url.starts_with("data:image/png;base64,"));
+            assert!(!body.to_string().contains("file://"));
+            Json(json!({"choices":[{"message":{"content":"A gray square."}}],"usage":{"cost":0.001}}))
+        },
+    ));
+    let vision = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    sqlx::query("WITH provider AS (
+        INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,api_key,is_active)
+        VALUES($1,'fireworks','openai_compatible',$2,'synthetic-only',true) RETURNING id
+    ), model AS (
+        INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,input_text,input_image,output_text)
+        SELECT id,$1,'synthetic-vision','Synthetic vision','chat',true,true,true FROM provider RETURNING id
+    ) UPDATE llm_profiles SET vision_llm_id=(SELECT id FROM model)
+      WHERE id=(SELECT profile_id FROM agents WHERE id=$3)")
+        .bind(format!("vision-{room}")).bind(endpoint).bind(agent).execute(pool).await.unwrap();
+    let mut dialogue = vec![Exchange::new(
+        |body| body["tools"].as_array().is_some_and(|tools| {
+            tools.iter().any(|tool| tool["function"]["name"] == "image_read")
+        }),
+        Reply::Tool { id: "vision", name: "image_read", arguments: json!({"file":uris[0]}) },
+    )];
     for (id, name, uri) in steps {
         dialogue.push(Exchange::new(
             move |body| body["tools"].as_array().is_some_and(|tools| {
@@ -95,8 +122,12 @@ pub(super) async fn reattach(
     let requests = model.finish().await.unwrap();
     let input = requests[0]["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
     assert!(uris.iter().all(|uri| input.contains(uri)));
+    vision.abort();
+    let result = requests[1]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(result["tool_call_id"], "vision");
+    assert_eq!(result["content"], "A gray square.");
     let mut pages = Vec::new();
-    for ((id, tool, uri), request) in steps.into_iter().zip(&requests[1..]) {
+    for ((id, tool, uri), request) in steps.into_iter().zip(&requests[2..]) {
         let result = request["messages"].as_array().unwrap().last().unwrap();
         assert_eq!(result["role"], "tool");
         assert_eq!(result["tool_call_id"], id);
@@ -143,6 +174,10 @@ pub(super) async fn reattach(
                 .await
                 .unwrap();
         }
+        assert!(matches!(
+            crate::app::multimedia::analysis::authorize_image(&mut tx, reader, uri).await,
+            Err(InferenceError::Forbidden)
+        ));
         for (tool, page) in [("file_info", &pages[0]), ("file_read", &pages[1])] {
             let args = json!({"uri":uri}).as_object().unwrap().clone();
             assert!(matches!(

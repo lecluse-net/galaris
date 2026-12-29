@@ -157,6 +157,22 @@ impl ToolReceipt {
             let plan = Box::pin(browser::observation_plan(tx, context, &self.binding, &self.call)).await?;
             return (self.content == plan.missing_session()).then_some(()).ok_or(InferenceError::Forbidden);
         }
+        #[cfg(target_os = "linux")]
+        if self.call.tool_name == caps::IMAGE_READ.name && !matches!(context, Context::Work { .. }) {
+            if self.approval.is_some() || !self.content.is_string() {
+                return Err(InferenceError::Forbidden);
+            }
+            native::verify(tx, context, &self.binding, &self.call).await?;
+            if self.rejected {
+                return matches!(self.content.as_str(), Some(INVALID_TOOL_ARGUMENTS | approval::TARGET_REFUSED))
+                    .then_some(()).ok_or(InferenceError::Forbidden);
+            }
+            // The sealed receipt authenticates the observation. A concurrent
+            // reader may have cached a different description.
+            let uri = self.call.arguments.get("file").and_then(Value::as_str)
+                .ok_or(InferenceError::Forbidden)?;
+            return crate::app::multimedia::analysis::authorize_image(tx, self.binding.agent, uri).await;
+        }
         if let Some(request) = self.approval {
             Box::pin(native::verify_approved_receipt(
                 tx,
