@@ -184,7 +184,7 @@ async fn records(
     use crate::app::{messenger, process};
     static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         include_str!("downloads/accessible.sql")
-            .replace("/* chat */", messenger::agent_chat_attachment_sql())
+            .replace("/* chat account */", messenger::agent_chat_account_sql())
             .replace("/* process */", &process::agent_attachment_sql())
     });
     Ok(sqlx::query_as::<_, Record>(&SQL)

@@ -1,8 +1,9 @@
 WITH candidates AS MATERIALIZED (
     SELECT f.id,f.name,f.sha256,f.size_bytes,f.storage_key,f.media_type,
            coalesce(o.agent_id=$1 AND access.file_id IS NOT NULL,false) AS owned,
-           coalesce(access.via_task OR access.via_document,false) AS shared,
-           access.via_chat, access.via_document
+           coalesce(access.via_task OR access.via_document
+                    OR (access.via_chat AND EXISTS (/* chat account */)),false) AS shared,
+           access.via_document
     FROM public.files f LEFT JOIN public.file_owners o ON o.file_id=f.id
     LEFT JOIN public.file_agent_access access ON access.file_id=f.id AND access.agent_id=$1
     WHERE f.backend='disk' AND f.deleted_at IS NULL AND f.purged_at IS NULL
@@ -16,15 +17,10 @@ WITH candidates AS MATERIALIZED (
 ), sources AS MATERIALIZED (
     SELECT c.id, a.uri, c.sha256 AS digest
     FROM candidates c JOIN public.file_aliases a ON a.file_id=c.id
-    WHERE NOT c.owned AND NOT c.shared AND
-        ((c.via_chat AND a.uri LIKE 'chat://%') OR a.uri LIKE 'galaris://processes/runs/%/attachments/%')
+    WHERE NOT c.owned AND NOT c.shared AND a.uri LIKE 'galaris://processes/runs/%/attachments/%'
 ), proofs AS (
     SELECT source.id FROM sources source
-    JOIN LATERAL (/* chat */) p ON p.file_id=source.id WHERE source.uri LIKE 'chat://%'
-    UNION ALL
-    SELECT source.id FROM sources source
     JOIN LATERAL (/* process */) p ON p.file_id=source.id
-    WHERE source.uri LIKE 'galaris://processes/runs/%/attachments/%'
 )
 SELECT c.*, c.owned OR c.shared OR EXISTS(SELECT FROM proofs p WHERE p.id=c.id) AS readable,
        CASE WHEN $5 THEN c.owned OR (coalesce(c.via_document,false) AND EXISTS (

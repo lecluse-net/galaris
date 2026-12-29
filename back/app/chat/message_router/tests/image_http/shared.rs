@@ -69,6 +69,10 @@ pub(super) async fn reattach(
         uris.push(format!("file://{}", alias.rsplit_once('/').unwrap().1));
         aliases.push(alias);
     }
+    let files: Vec<_> = uris.iter().map(|uri| managed::file_id(uri).unwrap()).collect();
+    assert_eq!(sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM file_agent_access WHERE agent_id=$1 AND file_id=ANY($2) AND via_chat",
+    ).bind(agent).bind(&files).fetch_one(pool).await.unwrap(), 3);
 
     let steps = [
         ("info", "file_info", &uris[0]),
@@ -237,6 +241,16 @@ pub(super) async fn reattach(
     assert!(rest["next_offset"].is_null());
     decoded.extend(STANDARD.decode(rest["content"].as_str().unwrap()).unwrap());
     assert!(decoded == image);
+    sqlx::query("INSERT INTO connection_params(connection_id,param_name,param_value)
+                VALUES ($1,'chat.channel_enabled','false')
+                ON CONFLICT(connection_id,param_name) DO UPDATE SET param_value='false'")
+        .bind(connection).execute(&mut *tx).await.unwrap();
+    assert!(matches!(
+        crate::app::multimedia::analysis::authorize_image(&mut tx, agent, uri).await,
+        Err(InferenceError::Forbidden)
+    ));
+    sqlx::query("DELETE FROM connection_params WHERE connection_id=$1 AND param_name='chat.channel_enabled'")
+        .bind(connection).execute(&mut *tx).await.unwrap();
     for reader in [other_agent, agent] {
         if reader == agent {
             sqlx::query("DELETE FROM file_aliases WHERE uri=$1")

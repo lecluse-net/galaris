@@ -103,7 +103,16 @@ pub(crate) fn catalogue_attachment_sql() -> String {
 /// identity and size. Legacy filenames are resolved only within
 /// published room history. No row denies the source.
 pub(crate) fn agent_chat_attachment_sql() -> &'static str {
-    include_str!("agent_chat_attachment.sql")
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        include_str!("agent_chat_attachment.sql")
+            .replace("/* active Chat account */", agent_chat_account_sql())
+    });
+    &SQL
+}
+
+/// Channel settings remain live independently of cached file grants.
+pub(crate) fn agent_chat_account_sql() -> &'static str {
+    include_str!("agent_chat_account.sql")
 }
 
 pub(crate) async fn notify_message(
