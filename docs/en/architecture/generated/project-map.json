@@ -195,7 +195,8 @@
       },
       {
         "files": [
-          "back/app/agent/preparation/titles.rs"
+          "back/app/agent/preparation/titles.rs",
+          "back/app/agent/service.rs"
         ],
         "source": "app.agent",
         "target": "core.store"
@@ -891,6 +892,7 @@
         "files": [
           "back/app/connection/administration.rs",
           "back/app/connection/agent_change.rs",
+          "back/app/connection/capabilities.rs",
           "back/app/connection/refresh.rs"
         ],
         "source": "app.connection",
@@ -1142,6 +1144,16 @@
       },
       {
         "files": [
+          "back/app/conversation/inference/display.rs",
+          "back/app/conversation/work_command/preparation.rs",
+          "back/app/conversation/work_command/queue.rs",
+          "back/app/conversation/work_command/submit.rs"
+        ],
+        "source": "app.conversation",
+        "target": "app.dream"
+      },
+      {
+        "files": [
           "back/app/conversation/process_notifications/outputs.rs"
         ],
         "source": "app.conversation",
@@ -1166,7 +1178,8 @@
           "back/app/conversation/execution/claude_queue.rs",
           "back/app/conversation/execution/directory.rs",
           "back/app/conversation/execution/external_deep.rs",
-          "back/app/conversation/inference/postgres_tests/pending.rs"
+          "back/app/conversation/inference/postgres_tests/pending.rs",
+          "back/app/conversation/work_command/worker.rs"
         ],
         "source": "app.conversation",
         "target": "app.harness"
@@ -1181,7 +1194,9 @@
       },
       {
         "files": [
-          "back/app/conversation/execution/incident.rs"
+          "back/app/conversation/execution.rs",
+          "back/app/conversation/execution/incident.rs",
+          "back/app/conversation/work_command/worker.rs"
         ],
         "source": "app.conversation",
         "target": "app.incident"
@@ -1194,6 +1209,7 @@
           "back/app/conversation/deep_text_admission.rs",
           "back/app/conversation/deep_text_admission/pending_text.rs",
           "back/app/conversation/deep_text_admission/pending_text/redirect.rs",
+          "back/app/conversation/deep_tools/accounting.rs",
           "back/app/conversation/execution.rs",
           "back/app/conversation/execution/claude.rs",
           "back/app/conversation/execution/directory.rs",
@@ -1256,7 +1272,8 @@
           "back/app/conversation/approval_wait/resolve.rs",
           "back/app/conversation/approval_wait/service_deleted.rs",
           "back/app/conversation/deep_tools/native.rs",
-          "back/app/conversation/execution/external_deep.rs"
+          "back/app/conversation/execution/external_deep.rs",
+          "back/app/conversation/round_control/reissue.rs"
         ],
         "source": "app.conversation",
         "target": "app.services"
@@ -1278,6 +1295,7 @@
       {
         "files": [
           "back/app/conversation/activity.rs",
+          "back/app/conversation/rounds/sources.rs",
           "back/app/conversation/work_command.rs",
           "back/app/conversation/work_command/admission.rs",
           "back/app/conversation/work_command/preparation.rs",
@@ -1409,7 +1427,8 @@
           "back/app/conversation/deep_control.rs",
           "back/app/conversation/deep_text_admission/pending_text.rs",
           "back/app/conversation/execution.rs",
-          "back/app/conversation/execution/external_deep.rs"
+          "back/app/conversation/execution/external_deep.rs",
+          "back/app/conversation/work_command.rs"
         ],
         "source": "app.conversation",
         "target": "core.websocket"
@@ -2971,6 +2990,7 @@
           "back/app/llm/provider_pricing.rs",
           "back/app/llm/store/journal/decision.rs",
           "back/app/llm/worker.rs",
+          "back/app/llm/worker/tools.rs",
           "back/app/llm/worker/tools/process.rs",
           "back/app/llm/worker/tools/summary.rs"
         ],
@@ -3104,6 +3124,10 @@
       },
       {
         "files": [
+          "back/app/llm/store.rs",
+          "back/app/llm/store/conversation_calls.rs",
+          "back/app/llm/store/execution.rs",
+          "back/app/llm/store/journal.rs",
           "back/app/llm/store/journal/incident.rs",
           "back/app/llm/worker/tools/incident.rs"
         ],
@@ -3572,6 +3596,7 @@
         "files": [
           "back/app/mcp/native.rs",
           "back/app/mcp/native/audio_message.rs",
+          "back/app/mcp/native/console/work.rs",
           "back/app/mcp/native/receipts.rs",
           "back/app/mcp/principal.rs",
           "back/app/mcp/system.rs",
@@ -3583,6 +3608,7 @@
       },
       {
         "files": [
+          "back/app/mcp/native/approval.rs",
           "back/app/mcp/native/browser.rs",
           "back/app/mcp/native/probe.rs"
         ],
@@ -3685,6 +3711,7 @@
       },
       {
         "files": [
+          "back/app/mcp/native/submission.rs",
           "back/app/mcp/transport.rs"
         ],
         "source": "app.mcp",
@@ -3733,6 +3760,7 @@
       {
         "files": [
           "back/app/mcp/native.rs",
+          "back/app/mcp/native/receipts.rs",
           "back/app/mcp/tools.rs",
           "back/app/mcp/tools/approval.rs"
         ],
@@ -4357,7 +4385,8 @@
           "back/app/messenger/native_history/topics.rs",
           "back/app/messenger/native_preferences.rs",
           "back/app/messenger/native_read_marker.rs",
-          "back/app/messenger/native_recipients.rs"
+          "back/app/messenger/native_recipients.rs",
+          "back/app/messenger/topics.rs"
         ],
         "source": "app.messenger",
         "target": "core.websocket"
@@ -4386,6 +4415,7 @@
       },
       {
         "files": [
+          "back/app/multimedia/analysis.rs",
           "back/app/multimedia/analysis/speech.rs",
           "back/app/multimedia/store.rs"
         ],
@@ -5428,7 +5458,8 @@
           "back/app/services/global_policy.rs",
           "back/app/services/inventory_router/conversation.rs",
           "back/app/services/management_read/references.rs",
-          "back/app/services/team_directory/approval/dispatch.rs"
+          "back/app/services/team_directory/approval/dispatch.rs",
+          "back/app/services/tools.rs"
         ],
         "source": "app.services",
         "target": "core.store"
@@ -5618,7 +5649,10 @@
       },
       {
         "files": [
+          "back/app/skill/change.rs",
           "back/app/skill/change/files.rs",
+          "back/app/skill/files/generated.rs",
+          "back/app/skill/learning.rs",
           "back/app/skill/service.rs"
         ],
         "source": "app.skill",
@@ -5920,6 +5954,17 @@
       {
         "files": [
           "back/app/work/inference.rs",
+          "back/app/work/native_text/chat_admission/replacement.rs",
+          "back/app/work/native_text/delegation.rs",
+          "back/app/work/progress/amendment.rs",
+          "back/app/work/progress/conversation.rs"
+        ],
+        "source": "app.work",
+        "target": "app.dream"
+      },
+      {
+        "files": [
+          "back/app/work/inference.rs",
           "back/app/work/native_control.rs",
           "back/app/work/native_text.rs"
         ],
@@ -5960,6 +6005,13 @@
       },
       {
         "files": [
+          "back/app/work/native_text/runtime.rs"
+        ],
+        "source": "app.work",
+        "target": "app.incident"
+      },
+      {
+        "files": [
           "back/app/work/execution.rs",
           "back/app/work/execution/approval.rs",
           "back/app/work/execution/checkpoint.rs",
@@ -5967,7 +6019,6 @@
           "back/app/work/native_cost.rs",
           "back/app/work/native_plan/reserve.rs",
           "back/app/work/native_plan/synthesis.rs",
-          "back/app/work/native_router.rs",
           "back/app/work/native_text.rs",
           "back/app/work/native_text/catalog.rs",
           "back/app/work/native_text/chat_admission.rs",
@@ -6174,7 +6225,6 @@
           "back/app/work/native_edit.rs",
           "back/app/work/native_plan/advance.rs",
           "back/app/work/native_retention.rs",
-          "back/app/work/native_router.rs",
           "back/app/work/native_text.rs",
           "back/app/work/native_text/delegation.rs",
           "back/app/work/native_text/external.rs",
@@ -7198,6 +7248,13 @@
       },
       {
         "files": [
+          "back/core/user/directory.rs"
+        ],
+        "source": "core.user",
+        "target": "core.store"
+      },
+      {
+        "files": [
           "back/core/user/accounts.rs"
         ],
         "source": "core.user",
@@ -7322,6 +7379,10 @@
         [
           "app.conversation",
           "app.document"
+        ],
+        [
+          "app.conversation",
+          "app.dream"
         ],
         [
           "app.conversation",
@@ -7704,7 +7765,7 @@
           "bridge.openai"
         ]
       ],
-      "domain_edges": 465,
+      "domain_edges": 468,
       "fan_in": [
         {
           "count": 39,
@@ -8206,6 +8267,18 @@
         },
         {
           "count": 6,
+          "module": "app.dream",
+          "modules": [
+            "app.conversation",
+            "app.file_share",
+            "app.llm",
+            "app.project",
+            "app.signals",
+            "app.work"
+          ]
+        },
+        {
+          "count": 6,
           "module": "app.harnesses",
           "modules": [
             "app.agent",
@@ -8272,12 +8345,12 @@
         },
         {
           "count": 4,
-          "module": "app.dream",
+          "module": "app.incident",
           "modules": [
-            "app.file_share",
+            "app.conversation",
             "app.llm",
-            "app.project",
-            "app.signals"
+            "app.services",
+            "app.work"
           ]
         },
         {
@@ -8336,15 +8409,6 @@
             "app.file_share",
             "app.mcp",
             "app.memory"
-          ]
-        },
-        {
-          "count": 3,
-          "module": "app.incident",
-          "modules": [
-            "app.conversation",
-            "app.llm",
-            "app.services"
           ]
         },
         {
@@ -8759,13 +8823,14 @@
           ]
         },
         {
-          "count": 21,
+          "count": 22,
           "module": "app.conversation",
           "modules": [
             "app.agent",
             "app.contact",
             "app.dispatch",
             "app.document",
+            "app.dream",
             "app.file_share",
             "app.goal",
             "app.harness",
@@ -8786,7 +8851,7 @@
           ]
         },
         {
-          "count": 19,
+          "count": 21,
           "module": "app.work",
           "modules": [
             "app.agent",
@@ -8794,9 +8859,11 @@
             "app.contact",
             "app.conversation",
             "app.dispatch",
+            "app.dream",
             "app.goal",
             "app.harness",
             "app.harnesses",
+            "app.incident",
             "app.llm",
             "app.mcp",
             "app.messenger",
@@ -13016,7 +13083,8 @@
           "service_detail.rs",
           "service_reads.rs",
           "setup_status.rs",
-          "team_directory.rs"
+          "team_directory.rs",
+          "tools.rs"
         ],
         "conditional": false,
         "exists": true,
@@ -13085,6 +13153,7 @@
           "preparation.rs",
           "privileges.rs",
           "prompts.rs",
+          "service.rs",
           "setup_status.rs",
           "share_directory.rs",
           "team_membership.rs"

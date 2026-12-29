@@ -434,3 +434,42 @@ désormais la fin du bloc qu’une fois la proposition durable.
   résultat terminal d’interruption. L’appel est clos sans réémission. Le Work
   repris attend la libération du dernier créneau et réussit avec un seul appel.
   Un deuxième arrêt brutal laisse les résultats inchangés et aucun créneau pris.
+
+## 30 décembre 2026 — catalogue agentique
+
+Le service [Tools](../../../back/app/services/tools.rs) sépare les déclarations
+configurées des autorisations d’une exécution. Chaque liste est indexée par
+agent et destination Chat ou Work dans le magasin du serveur connecté.
+Chaque agent a au plus deux entrées par magasin, une par destination.
+Les prompts, secrets, reçus, sessions Desktop
+et contenus des fichiers restent exclus.
+
+Décompte des requêtes dans les deux lecteurs, hors autorisation et exécution.
+Le chargement initial des règles natives regroupe les comptes et les règles
+en deux requêtes. Le chargement initial des skills lit les seuils et les
+affectations puis inspecte les paquets. Une entrée réutilisée ne relance
+aucune de ces lectures. La liaison MCP continue à vérifier les comptes et à
+produire les déclarations liées à la tentative. Mesurer ce coût séparément.
+
+Les événements validés des agents, services, connexions, politiques, paramètres
+et skills invalident les magasins concernés. La perte du canal PostgreSQL
+désactive la réutilisation et sa reconnexion repart à vide. Le traitement
+Desktop ajoute ses outils et son guide au résultat privé du Chat autorisé.
+
+## Mise à jour du 30 décembre 2026
+
+La [décision 0354](../../decisions/0354-instance-reference-catalogues.md)
+précise le périmètre des petits référentiels. Les observations du 20 décembre
+ci-dessus décrivent l’état antérieur.
+
+| Façade | Données partagées à la première lecture | Hors de cette lecture |
+| --- | --- | --- |
+| Agent | Index des agents non archivés par identifiant | Prompts personnels, avatars binaires, admission transactionnelle |
+| Utilisateur | Profils par identifiant | Authentification et droits |
+| LLM et Services | Listes de découverte et références de gestion | Identifiants secrets et exécution |
+| Paramètres | Valeurs scalaires publiques éligibles | Secrets, prompts et valeurs volumineuses |
+| Tools | Configuration par agent et destination | Autorisation de l’opération et partage VNC |
+
+Le test PostgreSQL `postgres_instance_directories_load_once_and_refresh_after_commit`
+compte les acquisitions de connexion sur un pool réservé aux lectures des annuaires.
+Les mutations passent par un autre pool.

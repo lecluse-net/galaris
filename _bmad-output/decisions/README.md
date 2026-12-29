@@ -1,5 +1,7 @@
 # Décisions d'architecture
 
+- [0354 — Référentiels partagés par instance](0354-instance-reference-catalogues.md)
+
 - [0353 — Preserve existing Galaris process journeys](0353-process-execution-compatibility.md)
 
 - [0350 — Encrypted webmail snapshots](0350-webmail-snapshots.md)

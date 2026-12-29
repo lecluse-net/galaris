@@ -156,6 +156,19 @@ imports in bootstrap code.
 - For entity access, caching or background work, follow the
   [backend rules](.agents/skills/general/references/backend.md) and decisions 0349 and 0348.
   Preserve durable state, bounded memory, committed events, recovery and idempotency.
+  Each owning module serves small reference datasets through one service per concept.
+  Load the complete index on first use and share it across the server instance
+  for all users. Refresh after committed changes. Keep permissions separate and
+  exclude files and rounds. See decision 0354.
+- Only the high-level agent execution layer selects the model and engine, prepares
+  prompts, tools and skills, and dispatches to the low-level adapter. All other
+  application domains use the common execution, stream and result contracts.
+  Never call Rig or Claude Agent directly from a business domain.
+- The high-level agent execution layer uses the Tools service for both catalogues. Cache
+  configuration by agent and destination (Chat or Work), independently of the
+  conversation or run. Append authorized VNC tools and guidance only after the
+  cache lookup in Chat, with VNC off by default. Keep execution grants separate.
+  Test reuse, invalidation, isolation and both VNC states.
 - Keep agent execution behind `app.agent`. It never imports `app.work`, which owns
   scheduling and persistence. Streams end with exactly one terminal result.
   Before changing execution, consult `docs/fr/architecture/flows/agent-execution.md`
