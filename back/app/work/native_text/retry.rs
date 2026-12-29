@@ -135,7 +135,8 @@ async fn lock(
                        AND p.data#>'{agent_run,execution_inference_id}'=to_jsonb(i.id)
                        AND (t.forced_route IS NULL OR t.forced_route='EXEC')
                        AND (t.forced_effort IS NULL OR (t.forced_route IS NULL AND t.forced_effort='high' AND t.effort='high'))
-                       AND (p.attempt_number=2 OR p.data#>'{agent_run,retry_dispatch}'=t.dispatch_result#>'{decision_inference,inference_id}')
+                       AND (to_jsonb(p.attempt_number-1)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
+                            OR p.data#>'{agent_run,retry_dispatch}'=t.dispatch_result#>'{decision_inference,inference_id}')
                     ))
                     AND (
                       ((p.status='WAITING_APPROVAL' AND p.data ? 'native_wait'
@@ -248,6 +249,7 @@ impl Candidate {
             return Err(LaunchError::Unsupported);
         }
         fields.remove("native_retry");
+        fields.remove("native_dispatch_number");
         if self.children.is_some() {
             fields.remove("collab_context");
             fields.remove("collab_rounds");
@@ -306,12 +308,93 @@ pub(in crate::app::work) async fn enqueue(
     id: Uuid,
     expected_revision: i32,
 ) -> Result<(), LaunchError> {
+    let work = failed(tx, scope, id, expected_revision).await?;
+    enqueue_previous(tx, scope, role_id, id, work).await
+}
+
+async fn failed(
+    tx: &mut Tx<'_>, scope: Scope, id: Uuid, expected_revision: i32,
+) -> Result<Candidate, LaunchError> {
     let work = lock(tx, id, Some(scope))
         .await?
         .ok_or(LaunchError::NotFound)?;
     if work.revision != expected_revision || work.status != "ERROR" {
         return Err(LaunchError::Conflict);
     }
+    Ok(work)
+}
+
+pub(in crate::app::work) async fn manual(
+    pool: &PgPool,
+    tx: &mut Tx<'_>,
+    scope: Scope,
+    role_id: Option<i32>,
+    id: Uuid,
+    expected_revision: i32,
+    encryption: Option<&Encryption>,
+) -> Result<(), LaunchError> {
+    let work = failed(tx, scope, id, expected_revision).await?;
+    if work.previous.is_some() {
+        return enqueue_previous(tx, scope, role_id, id, work).await;
+    }
+
+    // A historical failure may predate native inference receipts. Start a
+    // new dispatch under the same lock, leaving attempts and charges intact.
+    // Never discard an in-flight call or an unresolved tool effect.
+    let automatic = sqlx::query_scalar::<_, bool>(
+        "UPDATE public.work w SET status='CREATE',lease_owner=$2,next_attempt_at=NULL,
+            consecutive_failures=0,dispatch_result=NULL,execution_result=NULL,last_error=NULL,
+            feedback=NULL,data=COALESCE(data,'{}'::jsonb) - ARRAY['organization','objective_blocker','_agent_run_identity',
+                'native_dispatch_wait','native_dispatch_handoff_failure','native_initial','native_retry']
+                || jsonb_build_object('native_dispatch_number',attempt_count+1)
+         WHERE w.id=$1 AND NOT w.paused AND NOT w.cancel_requested
+           AND w.lease_token IS NULL AND w.lease_expires_at IS NULL
+           AND (w.lease_owner IS NULL OR w.lease_owner=$2)
+           AND NOT EXISTS (SELECT FROM public.conversation_work_links WHERE work_id=w.id)
+           AND NOT EXISTS (SELECT FROM public.service_work_mcp_receipts WHERE work_id=w.id AND NOT acknowledged)
+           AND NOT EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=w.id AND
+              (p.attempt_number>w.attempt_count OR p.status='CLAIMED'
+               OR p.data ? 'native_pending_effect'
+               OR (p.attempt_number=w.attempt_count AND
+                 (p.finished_at IS NULL OR p.data ?| ARRAY['native_tools','native_wait','native_mutations',
+                  'native_children','native_external','agent_checkpoint','native_restore_from']))))
+           AND NOT EXISTS (SELECT FROM public.llm_calls c WHERE c.work_id=w.id
+              AND (c.status='running' OR (c.work_attempt_id IN
+                 (SELECT id FROM public.work_attempts WHERE work_id=w.id AND attempt_number=w.attempt_count)
+                 AND c.purpose='agent.exec' AND (c.tool_calls<>'[]'::jsonb
+                     OR c.finish_reason IN ('tool_use','pause_turn')))))
+         RETURNING w.ai",
+    )
+    .bind(id)
+    .bind(WORKER)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(LaunchError::Unsupported)?;
+    let scheduled = automatic.then_some(ScheduledSource::Automatic);
+    let mut draft = read_draft(tx, id, scope.user, scope.global, scheduled).await?;
+    if automatic && let Some(task) = draft.project_task_id {
+        initial::authorize_project(tx, scope.user, role_id, task).await?;
+    }
+    let data = draft.data.as_mut().ok_or(LaunchError::Unsupported)?;
+    data.as_object_mut().ok_or(LaunchError::Unsupported)?.remove("native_dispatch_number");
+    if data.get("execution_scope").is_none() {
+        let objective = draft.objective.as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| crate::app::work::native_create::label_demand(&draft.label));
+        let execution_scope = crate::app::work::native_create::draft_scope(id, &objective, work.revision.into());
+        sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{execution_scope}',$2) WHERE id=$1")
+            .bind(id).bind(&execution_scope).execute(&mut **tx).await?;
+        data["execution_scope"] = execution_scope;
+    }
+    require_embedded_retry(tx, work.agent_id).await?;
+    Box::pin(admit_draft_in(pool, tx, id, (scope.user, role_id), draft, scheduled, encryption)).await?;
+    Ok(())
+}
+
+async fn enqueue_previous(
+    tx: &mut Tx<'_>, scope: Scope, role_id: Option<i32>, id: Uuid, work: Candidate,
+) -> Result<(), LaunchError> {
     let (previous, _, _, _) = work.execution(tx, id).await?;
     if let Some(task) = work.project_task_id {
         initial::authorize_project(tx, scope.user, role_id, task).await?;

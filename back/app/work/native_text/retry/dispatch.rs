@@ -21,7 +21,7 @@ pub(super) async fn recheck(
         "SELECT a.data->'native_text' AS run, a.lease_token AS lease,
             a.data#>ARRAY['agent_inference_receipts',a.data#>>'{native_text,inference_id}'] AS receipt
          FROM public.work_attempts a JOIN public.work t ON t.id=a.work_id
-         WHERE t.id=$1 AND a.attempt_number=1 AND a.worker_id=$2 AND a.phase='CREATE'
+         WHERE t.id=$1 AND to_jsonb(a.attempt_number)=COALESCE(t.data->'native_dispatch_number','1'::jsonb) AND a.worker_id=$2 AND a.phase='CREATE'
            AND a.status='SUCCESS' AND a.finished_at IS NOT NULL AND NOT a.retryable
            AND t.dispatch_result#>'{decision_inference,attempt_id}'=to_jsonb(a.id)
            AND a.data#>'{native_text,claim,attempt_id}'=to_jsonb(a.id)

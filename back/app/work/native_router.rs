@@ -515,9 +515,17 @@ async fn retry(
         .await
         .map_err(retry_error)?
     {
-        native_text::retry::enqueue(&mut tx, scope, actor.role_id, work_id, command.expected_revision)
-            .await
-            .map_err(retry_error)?;
+        native_text::retry::manual(
+            &state.pool,
+            &mut tx,
+            scope,
+            actor.role_id,
+            work_id,
+            command.expected_revision,
+            state.encryption.as_deref(),
+        )
+        .await
+        .map_err(retry_error)?;
     }
     let work = work_projection(&mut tx, scope, work_id, &headers).await?;
     crate::core::websocket::notify(&mut tx, "task.update", None, json!({"id":work_id})).await?;

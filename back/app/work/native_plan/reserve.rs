@@ -86,7 +86,7 @@ pub(in crate::app::work) async fn valid_dispatch_source_in(
               AND (t.dispatch_result#>>'{decision,organization}'='direct' OR (t.forced_route IS NULL
                     AND t.data->>'organization'='tracked' AND t.dispatch_result#>>'{decision,organization}'='tracked'))
               AND t.dispatch_result#>'{decision,clarification_questions}'='[]'::jsonb
-              AND ((dispatch.attempt_number=1 AND t.forced_route='PLAN'
+              AND ((to_jsonb(dispatch.attempt_number)=COALESCE(t.data->'native_dispatch_number','1'::jsonb) AND t.forced_route='PLAN'
                     AND (t.forced_effort IS NULL OR t.forced_effort='high')
                     AND a.data->'native_plan_forced'='true'::jsonb
                     AND a.data->'native_plan_workflow'='true'::jsonb

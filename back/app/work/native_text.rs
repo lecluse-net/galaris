@@ -260,7 +260,7 @@ pub(super) async fn launch_draft_in(
     scheduled: Option<ScheduledSource>,
     encryption: Option<&Encryption>,
 ) -> Result<Uuid, LaunchError> {
-    let mut draft = read_draft(&mut tx, work_id, actor_id, manage_all, scheduled).await?;
+    let draft = read_draft(&mut tx, work_id, actor_id, manage_all, scheduled).await?;
     if draft.status == "DISPATCH"
         && draft.owned_native
         && let Some(inference) = native_control::release_dispatch(tx, work_id, actor_id, role_id).await?
@@ -306,6 +306,18 @@ pub(super) async fn launch_draft_in(
     if scheduled.is_none() && !draft.owned_native {
         return Err(LaunchError::Unsupported);
     }
+    admit_draft_in(pool, tx, work_id, (actor_id, role_id), draft, scheduled, encryption).await
+}
+
+async fn admit_draft_in(
+    pool: &PgPool,
+    mut tx: &mut Tx<'_>,
+    work_id: Uuid,
+    (actor_id, role_id): (i32, Option<i32>),
+    mut draft: WorkDraft,
+    scheduled: Option<ScheduledSource>,
+    encryption: Option<&Encryption>,
+) -> Result<Uuid, LaunchError> {
     let mut review=false;
     let mut data = draft.data.unwrap_or_else(|| json!({}));
     match scheduled {
@@ -883,10 +895,11 @@ async fn launch_explicit_plan_in(
     };
     let changed = sqlx::query(
         "UPDATE public.work SET status='PLAN', effort='high', dispatch_result=$3,
-             attempt_count=2,lease_token=$4,
+             attempt_count=attempt_count+2,lease_token=$4,
              lease_expires_at=clock_timestamp()+make_interval(secs=>$5::integer),
              updated_by=$6,updated_at=clock_timestamp(),revision=revision+1
-         WHERE id=$1 AND status='CREATE' AND lease_owner=$2 AND attempt_count=0
+         WHERE id=$1 AND status='CREATE' AND lease_owner=$2
+           AND to_jsonb(attempt_count+1)=COALESCE(data->'native_dispatch_number','1'::jsonb)
            AND lease_token IS NULL AND lease_expires_at IS NULL
            AND NOT paused AND NOT cancel_requested AND deleted_at IS NULL
            AND forced_route='PLAN' AND (forced_effort IS NULL OR forced_effort='high')",
@@ -913,7 +926,7 @@ async fn launch_explicit_plan_in(
     sqlx::query(
         "INSERT INTO public.work_attempts
            (id,work_id,attempt_number,phase,status,worker_id,lease_token,data)
-         VALUES($1,$2,2,'PLAN','CLAIMED',$3,$4,$5)",
+         SELECT $1,id,attempt_count,'PLAN','CLAIMED',$3,$4,$5 FROM public.work WHERE id=$2",
     )
     .bind(planning.attempt_id)
     .bind(work_id)
@@ -1170,7 +1183,8 @@ async fn previous_explicit_plan(
 ) -> Result<Option<Uuid>, LaunchError> {
     Ok(sqlx::query_scalar(
         "SELECT i.id FROM public.work t
-         JOIN public.work_attempts a ON a.work_id=t.id AND a.attempt_number=2
+         JOIN public.work_attempts a ON a.work_id=t.id
+           AND to_jsonb(a.attempt_number-1)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
          JOIN public.llm_inferences i ON i.id=(a.data#>>'{agent_run,planning_inference_id}')::uuid
          WHERE t.id=$1 AND t.lease_owner=$2 AND t.status='PLAN' AND NOT t.cancel_requested
            AND a.phase='PLAN' AND a.worker_id=$2 AND a.data->'native_plan_forced'='true'::jsonb
@@ -1408,9 +1422,7 @@ async fn persist_claim(
     let entered = sqlx::query_scalar::<_,i32>(
         "UPDATE public.work SET status='DISPATCH', effort=$3, dispatch_result=$2
          WHERE id=$1 AND status='CREATE' AND (attempt_count=0 OR
-             (attempt_count IN (1,2) AND lease_owner=$5
-                AND data->'native_dispatch_number'=to_jsonb(attempt_count+1)
-                AND data ? 'native_legacy_dispatch'))
+             (lease_owner=$5 AND data->'native_dispatch_number'=to_jsonb(attempt_count+1)))
            AND lease_token IS NULL AND lease_expires_at IS NULL
            AND NOT paused AND NOT cancel_requested AND deleted_at IS NULL
            AND ((NOT $4 AND (forced_route='EXEC' OR (forced_route IS NULL AND $3='standard')) AND forced_effort=$3)
@@ -1446,10 +1458,12 @@ async fn record_deterministic_dispatch_in(
     sqlx::query(
         "INSERT INTO public.work_attempts
            (id,work_id,attempt_number,phase,status,worker_id,lease_token,cost,retryable,finished_at,data)
-         SELECT $1,w.id,CASE WHEN w.data ? 'native_legacy_dispatch' THEN w.attempt_count+1 ELSE 1 END,
+         SELECT $1,w.id,COALESCE((w.data->>'native_dispatch_number')::integer,1),
                 'CREATE','SUCCESS',$3,$4,0,false,clock_timestamp(),
                 CASE WHEN w.data ? 'native_legacy_dispatch' THEN
                     $5::jsonb || jsonb_build_object('native_legacy_dispatch',w.data->'native_legacy_dispatch')
+                WHEN w.data ? 'native_dispatch_number' THEN
+                    $5::jsonb || jsonb_build_object('native_restart',w.data->'native_dispatch_number')
                 WHEN w.data ? 'native_service_skill' THEN
                     $5::jsonb || jsonb_build_object('native_service_skill',w.data->'native_service_skill')
                 ELSE $5::jsonb END

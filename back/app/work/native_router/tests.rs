@@ -917,6 +917,7 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
         }
     }
 
+    Box::pin(retry_historical(&pool, client, &base, agent, owner, &owner_token, &reader_token)).await;
     openai::verify(&pool, &base, owner, agent, &reader_token, &stranger_token,&encryption).await;
     legacy_handoff::verify(
         &pool, &base, agent, &owner_token, &reader_token, &encryption, (owner, editor),
@@ -1129,4 +1130,45 @@ async fn executor_reply(
         "end_turn",
         (7, 3),
     )
+}
+
+async fn retry_historical(
+    pool: &PgPool, client: &reqwest::Client, base: &str, agent: i32, owner: i32,
+    token: &str, reader: &str,
+) {
+    for (route, automatic) in [(Some("EXEC"), false), (None, false), (None, true)] {
+        let id = Uuid::new_v4();
+        let objective = "<p>Answer the synthetic work.</p>";
+        sqlx::query("INSERT INTO work(id,label,status,agent_id,requester_user_id,created_by,ai,cost,
+                objective,objective_media_type,forced_route,forced_effort,attempt_count,last_error,data)
+            VALUES($1,'Historical failure','ERROR',$2,$3,$3,$8,0.5,$4,'text/html',$5,$6,1,'Failed',$7)")
+            .bind(id).bind(agent).bind(owner).bind(objective).bind(route).bind(route.map(|_| "standard"))
+            .bind(json!({"language":"fr","_original_demand":objective})).bind(automatic)
+            .execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO work_attempts(id,work_id,attempt_number,phase,status,worker_id,
+                lease_token,finished_at,data,error,cost)
+            VALUES(gen_random_uuid(),$1,1,'CREATE','ERROR','historical',gen_random_uuid(),now(),'{}','Failed',0.5)")
+            .bind(id).execute(pool).await.unwrap();
+        let url = format!("{base}/{id}");
+        let retry = |actor: &str| client.post(format!("{url}/retry")).bearer_auth(actor)
+            .json(&json!({"expected_revision":1}));
+        assert_eq!(retry(reader).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+        if route.is_some() {
+            sqlx::query("UPDATE work_attempts SET data='{\"native_pending_effect\":true}' WHERE work_id=$1")
+                .bind(id).execute(pool).await.unwrap();
+            assert_eq!(retry(token).send().await.unwrap().status(), StatusCode::CONFLICT);
+            sqlx::query("UPDATE work_attempts SET data='{}' WHERE work_id=$1")
+                .bind(id).execute(pool).await.unwrap();
+        }
+        response(retry(token), StatusCode::OK).await;
+        assert_eq!(retry(token).send().await.unwrap().status(), StatusCode::CONFLICT);
+        let work = terminal_work(client, &url, token).await;
+        assert_eq!(work["status"], "SUCCESS", "{work}");
+        assert_eq!(work["execution_result"]["result"], "Synthetic Work answer");
+        assert!(work["cost"].as_f64().unwrap() > 0.5);
+        let statuses: Vec<String> = sqlx::query_scalar(
+            "SELECT status::text FROM work_attempts WHERE work_id=$1 ORDER BY attempt_number")
+            .bind(id).fetch_all(pool).await.unwrap();
+        assert_eq!(statuses, ["ERROR", "SUCCESS", "SUCCESS"]);
+    }
 }

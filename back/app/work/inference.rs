@@ -679,7 +679,8 @@ pub(super) async fn authorize_step_in(
                 attempt.attempt_number, attempt.data->'native_plan_synthesis' AS synthesis,
                 COALESCE(attempt.data ? 'native_exec_forced'
                     OR (attempt.data->'agent_run') ? 'native_exec_forced'
-                    OR (attempt.worker_id=$5 AND (
+                    OR (attempt.worker_id=$5 AND
+                       to_jsonb(attempt.attempt_number) IS DISTINCT FROM work.data->'native_dispatch_number' AND (
                         (attempt.attempt_number=2 AND work.parent_id IS NULL AND (
                             (work.forced_route='EXEC' AND work.forced_effort IS NOT NULL)
                             OR (work.forced_route IS NULL AND work.forced_effort='standard')))
@@ -747,7 +748,7 @@ pub(super) async fn authorize_step_in(
                AND attempt.data#>'{agent_run,retry_dispatch}'=work.dispatch_result#>'{decision_inference,inference_id}'
                AND EXISTS (SELECT FROM public.work_attempts earlier JOIN public.work_attempts decision
                   ON decision.work_id=earlier.work_id AND decision.worker_id=$5 AND decision.phase='CREATE'
-                  AND decision.attempt_number=1 AND decision.status='SUCCESS' AND decision.finished_at IS NOT NULL
+                  AND to_jsonb(decision.attempt_number)=COALESCE(work.data->'native_dispatch_number','1'::jsonb) AND decision.status='SUCCESS' AND decision.finished_at IS NOT NULL
                   AND decision.data#>'{native_text,inference_id}'=attempt.data#>'{agent_run,retry_dispatch}'
                   WHERE earlier.work_id=work.id AND earlier.attempt_number=attempt.attempt_number-1
                   AND earlier.worker_id=$5 AND earlier.phase='DISPATCH' AND earlier.finished_at IS NOT NULL
@@ -1312,7 +1313,10 @@ async fn valid_forced_dispatch_in(
         r#"SELECT EXISTS (
             SELECT FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id
             JOIN public.work_attempts dispatch ON dispatch.work_id=t.id
-              AND (dispatch.attempt_number=1 OR (
+              AND ((to_jsonb(dispatch.attempt_number)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
+                   AND (dispatch.attempt_number=1 OR (NOT $5
+                       AND NOT dispatch.data ? 'native_legacy_dispatch'
+                       AND dispatch.data->'native_restart'=to_jsonb(dispatch.attempt_number)))) OR (
                    dispatch.attempt_number IN (2,3) AND $4='internal' AND NOT $5
                    AND NOT t.ai AND t.project_task_id IS NULL AND t.source_work_id IS NULL
                    AND t.requester_user_id=t.created_by AND t.effort='standard'
