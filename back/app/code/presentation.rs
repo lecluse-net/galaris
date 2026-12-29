@@ -92,9 +92,15 @@ impl Scope {
         }
         let (service, connection) =
             caps::room_account(tx, agent, Some(&caps::REPOSITORY_SHOW)).await?;
-        let target = native_input::lock_target(tx, room, user)
-            .await?
-            .ok_or(DENIED)?;
+        // Chat already holds the room FOR SHARE. Upgrading it here can deadlock
+        // with a read receipt holding the room and waiting for the sender row.
+        // Work resolves its origin separately and still needs the room lock.
+        let target = if work.is_some() {
+            native_input::lock_target(tx, room, user).await?
+        } else {
+            native_input::text_target(tx, room, user).await?
+        }
+        .ok_or(DENIED)?;
         if target.connection_id != connection
             || target.agent_id != agent
             || target.topic_id.is_some()

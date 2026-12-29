@@ -533,6 +533,18 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
         } else {
             queued(&pool, room).await
         };
+        if scenario == Repository {
+            let mut catalog = pool.begin().await.unwrap();
+            sqlx::query("SELECT id FROM messenger_rooms WHERE id=$1 FOR SHARE")
+                .bind(room).fetch_one(&mut *catalog).await.unwrap();
+            crate::app::code::presentation::Scope::admit(
+                &mut catalog, agent, user, room, round, None,
+            ).await.unwrap();
+            // A concurrent Chat reader must still be able to share the room.
+            sqlx::query("SELECT id FROM messenger_rooms WHERE id=$1 FOR SHARE NOWAIT")
+                .bind(room).fetch_one(&pool).await.unwrap();
+            catalog.rollback().await.unwrap();
+        }
         let task = {
             let pool = pool.clone();
             let key = key.clone();
