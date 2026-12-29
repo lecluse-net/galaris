@@ -101,7 +101,11 @@ pub(super) fn failure_reason(language: &str, metadata: &serde_json::Map<String, 
         "budget_exhausted" => ["Le budget d’inférence est épuisé.", "推理预算已耗尽。", "The inference budget was exhausted."],
         "request_limit" => ["La prochaine requête dépasserait la limite autorisée.", "下一次请求将超出请求次数限制。", "The next request would exceed the request limit."],
         "output_retries_exhausted" => ["Le nombre de tentatives de correction de la réponse est épuisé.", "已用尽响应修正重试次数。", "The output retry limit was reached."],
-        "storage" => ["Le journal d’inférence est indisponible.", "推理日志不可用。", "The inference journal was unavailable."],
+        "storage" => [
+            "Le serveur n’a pas pu lire ou enregistrer les données nécessaires à la réponse. La cause précise n’a pas été enregistrée.",
+            "服务器无法读取或保存回复所需的数据。未记录具体原因。",
+            "The server could not read or save data needed for the reply. The exact cause was not recorded.",
+        ],
         _ => return None,
     };
     Some(reason[match language { "fr" => 0, "zh" => 1, _ => 2 }].to_owned())

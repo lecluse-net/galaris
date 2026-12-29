@@ -960,7 +960,7 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
             assert_eq!(terminal, ("ERROR_RESOLVED".into(), 1, true));
             let reason: String = sqlx::query_scalar("SELECT last_error FROM conversation_rounds WHERE id=$1")
                 .bind(round.round_id).fetch_one(&pool).await.unwrap();
-            assert_eq!(reason, "Le journal d’inférence est indisponible.");
+            assert_eq!(reason, "Le serveur n’a pas pu lire ou enregistrer les données nécessaires à la réponse. La cause précise n’a pas été enregistrée.");
             assert_failure_notice(&pool, round.round_id, &reason).await;
             continue;
         }
