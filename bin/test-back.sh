@@ -32,7 +32,7 @@ if [[ "$scope" == --events-files ]]; then
 fi
 filter=""
 usage() {
-    printf 'Usage: %s [TEST_FILTER|--quick|--coverage [--main|TEST_FILTER]|--events|--events-files|--events-admin|--events-consumers|--events-producers|--events-commands|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
+    printf 'Usage: %s [TEST_FILTER|--live-image|--quick|--coverage [--main|TEST_FILTER]|--events|--events-files|--events-admin|--events-consumers|--events-producers|--events-commands|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
     exit 2
 }
 [[ -z "$coverage_filter" || "$coverage_filter" == --main || "$coverage_filter" =~ ^[[:alnum:]_:]+$ ]] || usage
@@ -43,7 +43,7 @@ else
     (($# <= 1)) || usage
 fi
 case "$scope" in
-    ""|--quick|--events|--events-consumers|--events-producers|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade) ;;
+    ""|--live-image|--quick|--events|--events-consumers|--events-producers|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade) ;;
     *)
         [[ "$scope" =~ ^[[:alnum:]_:]+$ ]] || usage
         filter=$scope
@@ -530,6 +530,24 @@ if [[ "$scope" == --auth* ]]; then
         "${compose[@]}" stop backend
         agent_database_tests
     fi
+    exit 0
+fi
+
+if [[ "$scope" == --live-image ]]; then
+    # Keep credentials off the command line, Docker configuration and test logs.
+    set +x
+    read -rp "Provider (fireworks or openrouter): " provider
+    read -rp "Vision model: " model
+    read -rsp 'API key (provider charges may apply): ' credential
+    printf '\n'
+    [[ -n "$credential" && -n "$model" ]] || exit 2
+    compose+=(-f back/tests/compose/quick.yaml)
+    start_unit_database
+    printf '%s\n' "$provider" "$model" "$credential" | "${compose[@]}" run -T --rm --no-deps \
+        -e APP_ENV=test -e POSTGRES_HOST=postgres -e POSTGRES_DB=rust_test -e POSTGRES_USER=rust_test \
+        -e 'POSTGRES_PASSWORD=synthetic@rust:test/only' -e RUST_MIN_STACK=8388608 \
+        -e 'GALARIS_INFERENCE_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_test' \
+        unit bash -eo pipefail -c 'source /build/rust-suites.sh; checked_tests 1 --ignored --nocapture --exact "$live_image_test"'
     exit 0
 fi
 

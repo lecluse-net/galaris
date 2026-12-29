@@ -345,10 +345,12 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
         .await?;
     let oversized = output(call("file_info", json!({"uri":avatar})).await);
     assert_eq!(oversized["size"], 1_048_577);
-    assert_eq!(
-        call("file_read", json!({"uri":avatar})).await["isError"],
-        true
-    );
+    let large = output(call("file_read", json!({"uri":avatar})).await);
+    assert_eq!(large["total"], oversized["size"]);
+    assert_eq!(large["end"], large["total"]);
+    assert_eq!(large["content"], base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD, vec![b'x'; 1_048_577]
+    ));
     sqlx::query("UPDATE public.agents SET avatar=NULL WHERE id=$1")
         .bind(agent)
         .execute(&pool)

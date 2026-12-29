@@ -92,7 +92,7 @@ impl Read {
         .into_iter()
         .flatten()
         {
-            let source = Source::lock(tx, agent, uri).await?;
+            let source = Source::lock(tx, agent, uri, self).await?;
             // The manifest is locked above. Storage enforces the current
             // size limit and verifies the bytes against that exact digest.
             source.bytes(tx).await?;

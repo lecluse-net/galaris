@@ -367,8 +367,7 @@ pub(super) async fn journey(
         .execute(pool)
         .await
         .unwrap();
-    // A canceled or stale legacy attempt cannot be reissued to the removed
-    // worker. The emergency termination path remains available to the owner.
+    // An explicit retry creates a new demand without reviving the legacy worker.
     let forced: Value = command(draft_id, "force-terminate")
         .json(&json!({"expected_revision":1}))
         .send()
@@ -380,6 +379,14 @@ pub(super) async fn journey(
         .await
         .unwrap();
     assert_eq!(forced["status"], "ERROR");
+    let replacement: Value = command(draft_id, "retry")
+        .json(&json!({"expected_revision":forced["revision"]}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let next: Uuid = serde_json::from_value(replacement["id"].clone()).unwrap();
+    assert_ne!(next, draft_id);
+    let source: Uuid = sqlx::query_scalar("SELECT (data->>'retry_of')::uuid FROM work WHERE id=$1")
+        .bind(next).fetch_one(pool).await.unwrap();
+    assert_eq!(source, draft_id);
     assert_eq!(
         command(draft_id, "retry")
             .json(&json!({"expected_revision":forced["revision"]}))
@@ -407,8 +414,9 @@ pub(super) async fn journey(
             .status(),
         StatusCode::NOT_FOUND
     );
-    sqlx::query("DELETE FROM public.work WHERE id=$1")
+    sqlx::query("DELETE FROM public.work WHERE id IN ($1, $2)")
         .bind(draft_id)
+        .bind(next)
         .execute(pool)
         .await
         .unwrap();

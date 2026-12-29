@@ -391,6 +391,12 @@ pub(in crate::app::work) async fn manual(
         result => return result,
     }
 
+    // The historical restart must not bypass the execution driver check
+    // above. A changed external harness gets its own Work via relaunch.
+    if work.previous_inference.is_some() {
+        require_embedded_retry(tx, work.agent_id).await?;
+    }
+
     // A historical failure may predate native inference receipts. Start a
     // new dispatch under the same lock, leaving attempts and charges intact.
     // Never discard an in-flight call or an unresolved tool effect.

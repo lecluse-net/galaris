@@ -167,15 +167,33 @@ fn media_inputs_follow_the_selected_tool_across_repeated_calls() {
 }
 
 #[derive(PartialEq)]
+enum Content {
+    Managed(Uuid),
+    Inline(Vec<u8>),
+}
+
+#[derive(PartialEq)]
 struct Source {
-    id: Uuid,
+    content: Content,
     uri: String,
     name: String,
     media: String,
     sha: String,
 }
 impl Source {
-    async fn lock(tx: &mut Tx<'_>, agent: i32, uri: &str) -> Result<Self> {
+    async fn lock(tx: &mut Tx<'_>, agent: i32, uri: &str, op: Read) -> Result<Self> {
+        if op == Read::Image
+            && let Some((name, media, bytes)) =
+                crate::app::file_share::analysis::inline_image(tx, agent, uri).await?
+        {
+            return Ok(Self {
+                uri: uri.into(),
+                name,
+                media: media.into(),
+                sha: hex::encode(Sha256::digest(&bytes)),
+                content: Content::Inline(bytes),
+            });
+        }
         let root = storage::configured_file_root().ok_or(DENIED)?;
         let (id, file) = managed::conversion_source(tx, &root, agent, uri)
             .await
@@ -184,7 +202,7 @@ impl Source {
             return Err(INVALID);
         }
         Ok(Self {
-            id,
+            content: Content::Managed(id),
             uri: uri.into(),
             name: file.name,
             media: file.media_type,
@@ -192,8 +210,12 @@ impl Source {
         })
     }
     async fn bytes(&self, tx: &mut Tx<'_>) -> Result<Vec<u8>> {
+        let id = match &self.content {
+            Content::Managed(id) => *id,
+            Content::Inline(bytes) => return Ok(bytes.clone()),
+        };
         let root = storage::configured_file_root().ok_or(DENIED)?;
-        storage::read_immutable_file(tx, &root, self.id)
+        storage::read_immutable_file(tx, &root, id)
             .await
             .map_err(|_| DENIED)
     }
@@ -201,7 +223,7 @@ impl Source {
 
 /// Recheck the live share without decoding the image or calling vision again.
 pub(crate) async fn authorize_image(tx: &mut Tx<'_>, agent: i32, uri: &str) -> Result<()> {
-    Source::lock(tx, agent, uri).await.map(drop)
+    Source::lock(tx, agent, uri, Read::Image).await.map(drop)
 }
 
 pub(crate) struct Plan {
@@ -254,7 +276,7 @@ impl Plan {
         }]
         .as_str()
         .ok_or(INVALID)?;
-        let source = Source::lock(tx, agent, uri).await?;
+        let source = Source::lock(tx, agent, uri, op).await?;
         let prompt = if op == Read::Image {
             crate::app::image::analysis::prompt(input.as_object().ok_or(INVALID)?)?
         } else {
@@ -274,7 +296,7 @@ impl Plan {
         };
         let (subtitle, captions) =
             if let Some(uri) = input["subtitles_uri"].as_str().filter(|s| !s.is_empty()) {
-                let sub = Source::lock(tx, agent, uri).await?;
+                let sub = Source::lock(tx, agent, uri, op).await?;
                 let bytes = sub.bytes(tx).await?;
                 (Some(sub), Some(bytes))
             } else {
@@ -315,12 +337,12 @@ impl Plan {
     ) -> Result<(specialist::Model, Option<specialist::Model>)> {
         let access = self.op.access(tx, self.agent).await?;
         if access.source != self.grant
-            || Source::lock(tx, self.agent, &self.source.uri).await? != self.source
+            || Source::lock(tx, self.agent, &self.source.uri, self.op).await? != self.source
         {
             return Err(DENIED);
         }
         if let Some(sub) = &self.subtitle
-            && Source::lock(tx, self.agent, &sub.uri).await? != *sub
+            && Source::lock(tx, self.agent, &sub.uri, self.op).await? != *sub
         {
             return Err(DENIED);
         }

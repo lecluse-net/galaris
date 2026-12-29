@@ -5,6 +5,7 @@ media_test=app::multimedia::tests::multimedia_managed_store_mounts_gate_admissio
 account_test=core::user::accounts::tests::account_lifecycle_observer_sees_only_committed_changes
 console_test=app::console::bound::command::tests::embedded_ssh_console_preserves_command_identity
 benchmark_test=app::agent::execution::benchmark::compare_run_journals
+live_image_test=app::chat::message_router::tests::image_http::live::live_three_images
 recovery_test=core::dbadmin::dataset_schedule::recovery_tests::degraded_dataset_resumes_without_rewriting_independent_rows
 
 rust_tests() {
@@ -227,6 +228,10 @@ filtered_tests() {
     local filter=$1 selected isolated name count prepared=0
     local options=(--include-ignored --test-threads=1)
     selected=$(rust_tests --list "$filter") || return "$?"
+    if [[ "$selected" == *"$live_image_test"* ]]; then
+        echo "Use bin/test-back.sh --live-image for the live provider scenario." >&2
+        options+=(--skip "$live_image_test")
+    fi
     if [[ "${RUST_TEST_COVERAGE:-0}" == 1 ]]; then
         case "$selected" in
             *::official_ssh_*|*::work_console_with_ssh*|*::claude_checkout_with_ssh*|*"$console_test"*|*"$account_test"*|*::postgres_work_http_browser_session_is_private_and_released*|*::postgres_work_official_claude_recovers_before_browser_approval*|*::postgres_chat_html_thumbnail_renders_script_and_rechecks_visibility*)
@@ -299,7 +304,7 @@ dbadmin_tests() {
 check_ignored_inventory() {
     local listing named
     listing=$(rust_tests --ignored --list) || return "$?"
-    named=$(printf '%s\n' "$media_test" "$account_test" "$console_test" "$benchmark_test"
+    named=$(printf '%s\n' "$media_test" "$account_test" "$console_test" "$benchmark_test" "$live_image_test"
             dbadmin_tests echo)
     printf '%s\n' "$listing" | awk -v named="$named" '
         BEGIN {

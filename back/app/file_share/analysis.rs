@@ -10,6 +10,13 @@ use sqlx::{Postgres, Transaction};
 const DENY: InferenceError = InferenceError::Forbidden;
 type Tx<'a> = Transaction<'a, Postgres>;
 
+/// Resolve non-file images through the same provider as file_info and file_read.
+pub(crate) async fn inline_image(
+    tx: &mut Tx<'_>, agent: i32, uri: &str,
+) -> Result<Option<(String, &'static str, Vec<u8>)>, InferenceError> {
+    super::agent_directory::avatar_bytes(tx, agent, uri).await
+}
+
 pub(crate) struct Analysis {
     agent: i32,
     uri: String,
@@ -123,6 +130,12 @@ impl Analysis {
             if let Some(id) = super::managed::file_id(uri) {
                 let (_, stored_media, _, hash) = files.get(&id).ok_or(DENY)?;
                 if hash != digest || stored_media != media {
+                    return Err(DENY);
+                }
+            } else if self.operation == "image_read"
+                && let Some((_, mime, bytes)) = inline_image(tx, self.agent, uri).await?
+            {
+                if mime != media.as_str() || hex::encode(Sha256::digest(bytes)) != *digest {
                     return Err(DENY);
                 }
             } else {

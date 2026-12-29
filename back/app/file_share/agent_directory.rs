@@ -56,15 +56,27 @@ pub(super) async fn authorize_observation(
     Ok(())
 }
 
+pub(super) async fn avatar_bytes(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    uri: &str,
+) -> Result<Option<(String, &'static str, Vec<u8>)>, InferenceError> {
+    let Some(profile_uri) = uri.strip_suffix("/avatar").filter(|p| p.starts_with(ROOT)) else {
+        return Ok(None);
+    };
+    let id = identifier(profile_uri)?;
+    let (media, extension, bytes) = profile::avatar(tx, agent, id).await?;
+    Ok(Some((format!("agent-{id}-avatar.{extension}"), media, bytes)))
+}
+
 async fn avatar(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
     profile_uri: &str,
     include_content: bool,
 ) -> Result<Value, InferenceError> {
-    let id = identifier(profile_uri)?;
-    let (media, extension, bytes) = profile::avatar(tx, agent, id).await?;
     let uri = format!("{profile_uri}/avatar");
+    let (name, media, bytes) = avatar_bytes(tx, agent, &uri).await?.ok_or(INVALID)?;
     let size = bytes.len();
     if include_content {
         return Ok(
@@ -73,7 +85,7 @@ async fn avatar(
         );
     }
     Ok(
-        json!({"uri":uri,"name":format!("agent-{id}-avatar.{extension}"),
+        json!({"uri":uri,"name":name,
         "entry_name":"avatar","is_collection":false,"media_type":media,"size":size,
         "checksum":hex::encode(Sha256::digest(bytes)),"indexing_status":"excluded",
         "capabilities":["info","read"],"metadata":{}}),

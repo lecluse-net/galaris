@@ -29,10 +29,11 @@ pub(crate) async fn close_cycle_after_forced_work(
     };
 
     // Keep the lock order shared by judgement and lifecycle edits: Goal,
-    // cycle, Work. The emergency revoke never holds any of these Goal locks.
+    // cycle, Work. A busy Goal or cycle can be reconciled by a repeated stop.
+    // Never make the emergency stop response wait for its owner.
     let Some(completed) = sqlx::query_scalar::<_, bool>(
         "SELECT status='COMPLETED' FROM public.goals
-         WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+         WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE SKIP LOCKED",
     )
     .bind(goal_id)
     .fetch_optional(&mut *tx)
@@ -43,7 +44,7 @@ pub(crate) async fn close_cycle_after_forced_work(
     let Some(relational) = sqlx::query_scalar::<_, bool>(
         "SELECT trigger_kind='RELATIONAL' FROM public.goal_cycles
          WHERE id=$1 AND goal_id=$2 AND work_id=$3 AND status <> 'DECIDED' AND verdict IS NULL
-         FOR NO KEY UPDATE",
+         FOR NO KEY UPDATE SKIP LOCKED",
     )
     .bind(cycle_id)
     .bind(goal_id)

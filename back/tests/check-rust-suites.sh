@@ -19,7 +19,7 @@ reject regression_selectors <<< '[{"test":"old/test.py::test_case"}]'
 reject regression_selectors <<< '[{"test":"app::case","additional_tests":"core::other"}]'
 reject regression_selectors <<< '[{"test":"app::case","additional_tests":["app::case"]}]'
 
-inventory=("$media_test" "$account_test" "$console_test" "$benchmark_test")
+inventory=("$media_test" "$account_test" "$console_test" "$benchmark_test" "$live_image_test")
 while read -r name; do inventory+=("$name"); done < <(dbadmin_tests echo)
 inventory+=(fixture::postgres_read fixture::official_cli_turn fixture::official_ssh_read
             fixture::work_console_with_ssh_action fixture::claude_checkout_with_ssh_action)

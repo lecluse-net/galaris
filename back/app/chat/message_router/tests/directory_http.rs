@@ -853,9 +853,20 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
             assert!(replies.is_empty());
             assert_eq!(result["success"], false);
             let leaked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.service_action_authorizations WHERE agent_id=$1)
-                OR EXISTS(SELECT FROM public.conversation_round_attempts WHERE round_id=$2 AND inference_admission ? 'native_directory')")
+                OR EXISTS(SELECT FROM public.conversation_round_attempts WHERE round_id=$2 AND (inference_admission->>'tool_calls_used')::int > 0)")
                 .bind(agent).bind(round).fetch_one(&pool).await.unwrap();
             assert!(!leaked);
+            // A private catalogue is sealed before streaming, even without a tool.
+            let attempts: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT inference_attempt_id FROM llm_calls WHERE conversation_round_id=$1"
+            ).bind(round).fetch_all(&pool).await.unwrap();
+            let mut db = pool.acquire().await.unwrap();
+            for attempt in attempts {
+                let receipts = execution::directory::supervised_tools(
+                    &mut db, round, attempt, agent, &key,
+                ).await.unwrap();
+                assert!(receipts.is_empty());
+            }
         } else if revoked {
             assert!(replies.is_empty());
             let status: String =

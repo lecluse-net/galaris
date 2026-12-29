@@ -151,6 +151,7 @@ et [le cycle du Work](../../../../_bmad-output/decisions/0336-work-domain.md).
 | R139 | 28/12 | Active | Quand l’exécution agentique doit sélectionner un modèle non renseigné, signaler explicitement l’usage manquant et où le configurer. Un échec générique de lancement ou de commande masque la cause réelle. |
 | R142 | 29/12 | Active | Pour identifier et corriger les bugs, consigner dans le journal des échecs en base chaque opération qui échoue alors qu’elle aurait dû réussir. Couvrir les travaux et les conversations avec Rig et Claude, ainsi que les appels LLM directs, même hors exécution agentique. Journaliser les échecs des rounds eux-mêmes, des outils, des appels LLM et des inférences, même si une reprise ou la suite de l’exécution réussit. Exclure les annulations demandées et les échecs dus à un mauvais paramétrage. |
 | R143 | 29/12 | Active | Rétablir l’affectation des sujets aux Works. Le classement du Chat excluait les messages à l’origine d’un Work, même terminé en erreur. Transmettre le sujet de la demande aux travaux liés sans écraser un choix explicite ni relancer leur exécution. |
+| R151 | 29/12 | Active | Isoler les scénarios de la pile agentique, exercer Rig et Claude Agent avec le planificateur, `image_read`, la pause et la reprise. Distinguer les tests à réponses simulées des inférences réelles et vérifier le résultat livré. Des tests unitaires réussis laissaient passer des échecs en cours de conversation. |
 
 ## Services
 

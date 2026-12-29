@@ -16,6 +16,7 @@ use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) enum Reply {
+    Tools(Vec<(&'static str, &'static str, Value)>),
     Text(&'static [&'static str]),
     Tool {
         id: &'static str,
@@ -46,6 +47,13 @@ impl Reply {
                     emit(delta);
                 }
             }
+            Self::Tools(calls) => {
+                let calls: Vec<_> = calls.iter().enumerate().map(|(index, (id, name, args))|
+                    json!({"index":index,"id":id,"type":"function",
+                        "function":{"name":name,"arguments":args.to_string()}})
+                ).collect();
+                emit(json!({"role":"assistant","tool_calls":calls}));
+            }
             Self::Tool { id, name, arguments } => {
                 emit(json!({"role":"assistant","tool_calls":[{"index":0,"id":id,
                     "type":"function","function":{"name":name,"arguments":arguments.to_string()}}]}));
@@ -58,7 +66,7 @@ impl Reply {
             let error = json!({"error":{"code":"overloaded_error","message":"Private failure detail"}});
             wire.push_str(&format!("data: {usage}\n\ndata: {error}\n\n"));
         } else {
-            let reason = if matches!(self, Self::Tool { .. }) { "tool_calls" } else { "stop" };
+            let reason = if matches!(self, Self::Tool { .. } | Self::Tools(_)) { "tool_calls" } else { "stop" };
             let mut end = chunk(json!([{"index":0,"delta":{},"finish_reason":reason}]));
             end["usage"] = json!({"prompt_tokens":7,"completion_tokens":3,"total_tokens":10});
             wire.push_str(&format!("data: {end}\n\ndata: [DONE]\n\n"));

@@ -1300,8 +1300,8 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
         sqlx::query("INSERT INTO public.share_configs(id,resource_kind) VALUES($1,'document'),($2,'document')").bind(folder).bind(sharing).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO public.document_tags(id,user_id,name,share_id,share_kind) VALUES($1,$2,'Sources',$1,'document')").bind(folder).bind(owner).execute(&mut *tx).await?;
         let content="<p>Été</p><p>Second</p>";
-        sqlx::query("INSERT INTO public.documents(id,share_id,share_kind,title,owner_user_id,provider_code,resource_id,content,content_hash,size_bytes,created_by)
-            VALUES($1,$2,'document','Calendrier',$3,'native',$4,$5,$6,$7,$3)")
+        sqlx::query("INSERT INTO public.documents(id,share_id,share_kind,title,owner_user_id,provider_code,resource_id,content,content_hash,size_bytes,created_by,document_format,media_type,content_profile_version)
+            VALUES($1,$2,'document','Calendrier',$3,'native',$4,$5,$6,$7,$3,'text','text/html',1)")
             .bind(document).bind(sharing).bind(owner).bind(document.to_string()).bind(content)
             .bind(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(content.as_bytes()))).bind(content.len() as i64).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO public.document_tag_assignments(id,tag_id,document_id) VALUES(gen_random_uuid(),$1,$2)").bind(folder).bind(document).execute(&mut *tx).await?;

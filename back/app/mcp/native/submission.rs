@@ -1,9 +1,14 @@
 //! Chat Work effects commit with their sealed turn, outside Work-only approval.
 use super::*;
+use crate::app::harness::contracts::ModelSetting;
 use crate::app::work::progress::amendment;
 
 const MODEL_UNAVAILABLE: &str =
     "Work was not created. No usable model is configured for the requested Work route.";
+
+fn missing_model(setting: ModelSetting) -> String {
+    format!("Work was not created. {}", InferenceError::MissingModel(setting))
+}
 
 impl Binding {
     pub(crate) fn is_submission(
@@ -81,7 +86,7 @@ pub(crate) async fn invoke_submission(
                 .map_err(|_| InferenceError::Storage)?;
             let reason = match error {
                 InferenceError::InvalidRequest(_) => INVALID_TOOL_ARGUMENTS.to_owned(),
-                InferenceError::MissingModel(_) => format!("Work was not created. {error}"),
+                InferenceError::MissingModel(setting) => missing_model(setting),
                 _ => MODEL_UNAVAILABLE.to_owned(),
             };
             Ok(Outcome::Rejected(Value::String(reason)))
@@ -103,7 +108,12 @@ pub(super) async fn verify(
     let (_, Permit::WorkRun(input)) = admit(tx, context, binding, call).await? else {
         return Err(InferenceError::Forbidden);
     };
-    if matches!(result.as_str(), Some(INVALID_TOOL_ARGUMENTS | MODEL_UNAVAILABLE)) {
+    // Admission has already been checked. Recognize only the exact rejection
+    // receipts emitted above, without attempting to submit the Work again.
+    if matches!(result.as_str(), Some(INVALID_TOOL_ARGUMENTS | MODEL_UNAVAILABLE))
+        || [ModelSetting::Profile, ModelSetting::Low, ModelSetting::Standard, ModelSetting::High]
+            .into_iter().any(|setting| result.as_str() == Some(missing_model(setting).as_str()))
+    {
         return Ok(());
     }
     if amendment::requested(call) {

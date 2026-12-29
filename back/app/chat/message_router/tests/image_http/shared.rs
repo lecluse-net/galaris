@@ -49,10 +49,20 @@ pub(super) async fn reattach(
         encoder.set_compression(png::Compression::NoCompression);
         encoder.write_header().unwrap().write_image_data(&vec![75; 640 * 640 * 3]).unwrap();
     }
+    let mut blue = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut blue, 32, 32);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.write_header().unwrap().write_image_data(&[0, 0, 255].repeat(32 * 32)).unwrap();
+    }
+    let blue_png = STANDARD.encode(&blue);
     for index in 0..3 {
         let alias = if index == 0 {
             publish_file(pool, &root, room, owner, connection,
                 ("large.png", "image/png", "image", image.clone())).await
+        } else if index == 1 {
+            publish_file(pool, &root, room, owner, connection,
+                ("blue.png", "image/png", "image", blue.clone())).await
         } else {
             publish_image(pool, &root, room, owner, connection).await
         };
@@ -70,12 +80,22 @@ pub(super) async fn reattach(
     // directly, without downloading a page of base64 first.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (observed, mut analyses) = tokio::sync::mpsc::unbounded_channel();
+    let colors = Arc::new([STANDARD.encode(&image), blue_png.clone(), PNG.to_owned()]);
     let app = axum::Router::new().route("/v1/chat/completions", axum::routing::post(
-        |Json(body): Json<Value>| async move {
-            let url = body["messages"][0]["content"][1]["image_url"]["url"].as_str().unwrap();
-            assert!(url.starts_with("data:image/png;base64,"));
-            assert!(!body.to_string().contains("file://"));
-            Json(json!({"choices":[{"message":{"content":"A gray square."}}],"usage":{"cost":0.001}}))
+        move |Json(body): Json<Value>| {
+            let colors = colors.clone();
+            let observed = observed.clone();
+            async move {
+                let url = body["messages"][0]["content"][1]["image_url"]["url"].as_str().unwrap();
+                assert!(url.starts_with("data:image/png;base64,"));
+                assert!(!body.to_string().contains("file://"));
+                let bytes = url.strip_prefix("data:image/png;base64,").unwrap();
+                let index = colors.iter().position(|color| color == bytes).unwrap();
+                observed.send(index).unwrap();
+                let description = ["Gray square.", "Blue square.", "Transparent pixel."][index];
+                Json(json!({"choices":[{"message":{"content":description}}],"usage":{"cost":0.001}}))
+            }
         },
     ));
     let vision = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -88,12 +108,22 @@ pub(super) async fn reattach(
     ) UPDATE llm_profiles SET vision_llm_id=(SELECT id FROM model)
       WHERE id=(SELECT profile_id FROM agents WHERE id=$3)")
         .bind(format!("vision-{room}")).bind(endpoint).bind(agent).execute(pool).await.unwrap();
-    let mut dialogue = vec![Exchange::new(
-        |body| body["tools"].as_array().is_some_and(|tools| {
-            tools.iter().any(|tool| tool["function"]["name"] == "image_read")
-        }),
-        Reply::Tool { id: "vision", name: "image_read", arguments: json!({"file":uris[0]}) },
-    )];
+    let avatar = format!("galaris://agent/{agent}/avatar");
+    sqlx::query("UPDATE agents SET avatar=$2 WHERE id=$1")
+        .bind(agent).bind(&blue).execute(pool).await.unwrap();
+    let mut dialogue = vec![
+        Exchange::new(|_| true, Reply::Text(&["Ready for your question."])),
+        Exchange::new(
+            |body| body["tools"].as_array().is_some_and(|tools| {
+                tools.iter().any(|tool| tool["function"]["name"] == "image_read")
+            }),
+            Reply::Tools(vec![
+                ("vision1", "image_read", json!({"file":uris[0]})),
+                ("vision2", "image_read", json!({"file":uris[1],"prompt":"Describe the second image."})),
+                ("vision3", "image_read", json!({"file":uris[2],"prompt":"Describe the third image."})),
+            ]),
+        ),
+    ];
     for (id, name, uri) in steps {
         dialogue.push(Exchange::new(
             move |body| body["tools"].as_array().is_some_and(|tools| {
@@ -103,6 +133,13 @@ pub(super) async fn reattach(
         ));
     }
     dialogue.push(Exchange::new(|_| true, Reply::Text(&["Three images received."])));
+    dialogue.push(Exchange::new(|_| true, Reply::Tool {
+        id: "avatar", name: "image_read", arguments: json!({"file":avatar}),
+    }));
+    dialogue.push(Exchange::new(|body| {
+        body["messages"].as_array().unwrap().last().is_some_and(|last|
+            last["tool_call_id"] == "avatar" && last["content"] == "Blue square.")
+    }, Reply::Text(&["My avatar is blue."])));
     let model = ScriptedRig::start("chat-fixture-model", dialogue).await;
     sqlx::query("UPDATE llm_providers SET base_url=$2 WHERE id=(
         SELECT l.llm_provider_id FROM agents a JOIN llm_profiles p ON p.id=a.profile_id
@@ -112,22 +149,48 @@ pub(super) async fn reattach(
         .execute(pool)
         .await
         .unwrap();
-    let body = json!({"client_message_id":Uuid::new_v4(),"text":"Inspect these images.","resource_uris":uris});
+    let body = json!({"client_message_id":Uuid::new_v4(),"text":"Keep these images for my next question.","resource_uris":uris});
     let url = format!("{web}/api/chat/rooms/{room}/messages");
     let (status, receipt) = send(client, &url, Some(browser.legacy), &body).await;
     assert_eq!(status, StatusCode::CREATED, "{receipt}");
     assert_eq!(receipt["resource_uris"], json!(uris));
+    let (first, _) = private_files::delivery_ids(pool, &receipt).await;
+    wait_round(pool, first, "SUCCEEDED").await;
+    let follow_up = json!({"client_message_id":Uuid::new_v4(),"text":"Describe the three previous images in order."});
+    let (status, receipt) = send(client, &url, Some(browser.legacy), &follow_up).await;
+    assert_eq!(status, StatusCode::CREATED, "{receipt}");
     let (round, _) = private_files::delivery_ids(pool, &receipt).await;
+    assert_ne!(first, round);
     wait_round(pool, round, "SUCCEEDED").await;
+    let follow_up = json!({"client_message_id":Uuid::new_v4(),"text":format!("Describe your avatar {avatar}.")});
+    let (status, receipt) = send(client, &url, Some(browser.legacy), &follow_up).await;
+    assert_eq!(status, StatusCode::CREATED, "{receipt}");
+    let (portrait, _) = private_files::delivery_ids(pool, &receipt).await;
+    wait_round(pool, portrait, "SUCCEEDED").await;
     let requests = model.finish().await.unwrap();
-    let input = requests[0]["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+    let history = requests[1]["messages"].as_array().unwrap();
+    let input = json!(&history[..history.len()-1]).to_string();
     assert!(uris.iter().all(|uri| input.contains(uri)));
+    assert!(!history.last().unwrap().to_string().contains("file://"));
     vision.abort();
-    let result = requests[1]["messages"].as_array().unwrap().last().unwrap();
-    assert_eq!(result["tool_call_id"], "vision");
-    assert_eq!(result["content"], "A gray square.");
+    let messages = requests[2]["messages"].as_array().unwrap();
+    for (index, result) in messages[messages.len()-3..].iter().enumerate() {
+        assert_eq!(result["tool_call_id"], format!("vision{}", index+1));
+        assert_eq!(analyses.try_recv().unwrap(), index);
+        assert_eq!(result["content"], ["Gray square.", "Blue square.", "Transparent pixel."][index]);
+    }
+    assert_eq!(analyses.try_recv().unwrap(), 1);
+    assert!(analyses.try_recv().is_err());
+    let deliveries: Vec<(i32, String)> = sqlx::query_as(
+        "SELECT r.attempt_count, m.text FROM conversation_rounds r
+         JOIN conversation_round_messages l ON l.round_id=r.id AND l.role='output'
+         JOIN messenger_messages m ON m.id=l.message_id WHERE r.id=$1")
+        .bind(round).fetch_all(pool).await.unwrap();
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0].0, 1);
+    assert!(deliveries[0].1.contains("Three images received."));
     let mut pages = Vec::new();
-    for ((id, tool, uri), request) in steps.into_iter().zip(&requests[2..]) {
+    for ((id, tool, uri), request) in steps.into_iter().zip(&requests[3..]) {
         let result = request["messages"].as_array().unwrap().last().unwrap();
         assert_eq!(result["role"], "tool");
         assert_eq!(result["tool_call_id"], id);
@@ -143,6 +206,8 @@ pub(super) async fn reattach(
                 assert_eq!(page["total"], image.len());
                 assert_eq!(page["next_offset"], 20_000);
                 assert_eq!(STANDARD.decode(page["content"].as_str().unwrap()).unwrap(), image[..20_000]);
+            } else if id == "second" {
+                assert_eq!(page["content"], blue_png);
             } else {
                 assert_eq!(page["content"], PNG);
             }
@@ -153,6 +218,12 @@ pub(super) async fn reattach(
     // Sharing never transfers ownership. A copied URI cannot grant access,
     // and revocation also applies to delivery of previously sealed results.
     let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE agents SET avatar=NULL WHERE id=$1")
+        .bind(agent).execute(&mut *tx).await.unwrap();
+    assert!(matches!(
+        crate::app::multimedia::analysis::authorize_image(&mut tx, agent, &avatar).await,
+        Err(InferenceError::Forbidden)
+    ));
     let uri = &uris[0];
     let id = managed::file_id(uri).unwrap();
     assert!(managed::owned_digest(&mut tx, agent, id).await.unwrap().is_none());

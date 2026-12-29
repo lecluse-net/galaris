@@ -111,7 +111,7 @@ async fn postgres_chat_http_work_preparation_stops_before_and_during_provider_ca
             })
             .expect("activity reports the preparation round");
         assert_eq!(round["status"], "RUNNING");
-        assert_eq!(round["available_actions"], json!(["stop", "restart"]));
+        assert_eq!(round["available_actions"], json!(["pause", "stop", "restart"]));
         let round: Uuid = serde_json::from_value(round["id"].clone()).unwrap();
         let endpoint = format!("{room}/activity/{round}/control");
         let command = json!({"action":"stop","expected_attempt":1});
@@ -124,7 +124,7 @@ async fn postgres_chat_http_work_preparation_stops_before_and_during_provider_ca
                 client,
                 &endpoint,
                 &sender,
-                &json!({"action":"pause","expected_attempt":1})
+                &json!({"action":"pause","expected_attempt":0})
             )
             .await
             .0,
@@ -199,7 +199,17 @@ async fn postgres_chat_http_work_preparation_stops_before_and_during_provider_ca
             let next: Uuid = serde_json::from_value(fresh["round_id"].clone()).unwrap();
             assert_ne!(next, round);
             let stop_next = format!("{room}/activity/{next}/control");
-            let (status, stopped) = send(client, &stop_next, &sender, &command).await;
+            let (status, paused) = send(client, &stop_next, &sender,
+                &json!({"action":"pause","expected_attempt":1})).await;
+            assert_eq!(status, StatusCode::OK, "{paused}");
+            assert_eq!(paused["status"], "PAUSED");
+            let (status, resumed) = send(client, &stop_next, &sender,
+                &json!({"action":"resume","expected_attempt":1})).await;
+            assert_eq!(status, StatusCode::OK, "{resumed}");
+            assert_eq!(resumed["status"], "RUNNING");
+            assert_eq!(send(client, &stop_next, &sender, &command).await.0, StatusCode::CONFLICT);
+            let (status, stopped) = send(client, &stop_next, &sender,
+                &json!({"action":"stop","expected_attempt":2})).await;
             assert_eq!(status, StatusCode::OK, "{stopped}");
             assert_eq!(stopped["status"], "CANCELLED");
         }

@@ -1533,8 +1533,13 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
                 Some(&encryption)
             )
             .await,
-            Err(crate::app::work::native_text::LaunchError::Conflict)
+            Err(crate::app::work::native_text::LaunchError::Unsupported)
         ));
+        // Without confirmed shutdown, the original execution cannot admit
+        // a new attempt in place, even with a current revision.
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM work_attempts WHERE work_id=$1")
+            .bind(failed).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(count as usize, previous.len());
         tx.rollback().await.unwrap();
     }
     response(retry(), StatusCode::OK).await;
