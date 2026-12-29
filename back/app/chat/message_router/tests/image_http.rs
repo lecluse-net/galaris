@@ -1,5 +1,6 @@
 mod pdf;
 mod private_files;
+mod shared;
 
 use std::time::Duration;
 
@@ -602,6 +603,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     }
 
     private_files::fallback(&pool, client, &draft_url, &browser, &probe, &ctx).await;
+    Box::pin(shared::reattach(&pool, client, &web, &browser, agent)).await;
 
     // A human mentioning a URI in prose never turns it into an attachment.
     use crate::app::messenger::{native_input, native_resources::image_fixture::store_file};

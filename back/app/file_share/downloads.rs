@@ -309,6 +309,35 @@ fn storage_error(err: DiskError) -> ApiError {
     }
 }
 
+// Serialize with source changes and check the live grants after any lock wait.
+async fn locked_record(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    id: Uuid,
+) -> Result<Record, ApiError> {
+    if !storage::lock_files(db, &[id], FileLock::Share).await? {
+        return Err(unavailable(&HeaderMap::new()));
+    }
+    let row = record(db, agent, id).await?;
+    if row.storage_key != file_key(id) {
+        return Err(unavailable(&HeaderMap::new()));
+    }
+    Ok(row)
+}
+
+/// Reauthorize a sealed observation under the same grants as an open,
+/// without reopening the file or producing another observation.
+pub(super) async fn authorize_read(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    if managed::owned_digest(db, agent, id).await?.is_some() {
+        return Ok(());
+    }
+    locked_record(db, agent, id).await.map(drop)
+}
+
 pub(crate) async fn open(
     db: &mut Transaction<'_, Postgres>,
     root: &std::path::Path,
@@ -323,14 +352,7 @@ pub(crate) async fn open(
         Err(managed::ManagedError::Storage(cause)) => return Err(storage_error(cause)),
         Err(managed::ManagedError::Invalid) => return Err(unavailable(&HeaderMap::new())),
     }
-    // Serialize the read with source changes until the descriptor is open.
-    if !storage::lock_files(db, &[id], FileLock::Share).await? {
-        return Err(unavailable(&HeaderMap::new()));
-    }
-    let row = record(db, agent, id).await?;
-    if row.storage_key != file_key(id) {
-        return Err(unavailable(&HeaderMap::new()));
-    }
+    let row = locked_record(db, agent, id).await?;
     let size = row.size_bytes.try_into().map_err(|_| invalid())?;
     let file = DiskIdentity::select(db, root)
         .await

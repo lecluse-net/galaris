@@ -242,6 +242,7 @@ et [les aperçus](../../../../front/browser-tests/attachment-previews.spec.mjs).
 | R136 | 28/12 | Active | Rétablir le rappel et l’injection des souvenirs pour les rounds de conversation texte et audio, absents du Chat natif. Montrer les items transmis et les recherches explicites sur `memory://` dans le détail du round. Conserver les réglages et les droits en vigueur. Cette injection ne concerne pas les Works. Dans le Chat, utiliser l’agent du round pour charger le contenu des souvenirs dont seuls les identifiants sont enregistrés, afin d’éviter les cartes vides. |
 | R137 | 28/12 | Active | Rétablir l’affichage progressif des réponses pendant les rounds de conversation du Chat natif. Le texte arrivait en bloc à la fin du round, notamment avec les compétences partagées ou Projet actifs. |
 | R138 | 28/12 | Active | Quand le Chat refuse un envoi faute de modèle de conversation, expliquer dans la langue de l’interface quel usage du profil de l’agent est à configurer et où le trouver. Le diagnostic HTTP 409 générique ne permettait pas d’identifier le réglage manquant. |
+| R144 | 29/12 | Active | Quand un utilisateur joint des images dans le Chat, l’agent destinataire doit automatiquement pouvoir les lire avec les droits du partage. Les outils de [lecture des fichiers](../../../../back/app/file_share/managed/directory.rs) refusaient les fichiers partagés sans propriété directe. Respecter la révocation du partage, sans accorder de droit d’écriture. |
 
 ## Interface
 

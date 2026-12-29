@@ -303,7 +303,7 @@ pub(super) async fn publish(
     assert_eq!(provider.seen.lock().unwrap().len(), before + 1);
 }
 
-async fn delivery_ids(pool: &sqlx::PgPool, receipt: &Value) -> (Uuid, Uuid) {
+pub(super) async fn delivery_ids(pool: &sqlx::PgPool, receipt: &Value) -> (Uuid, Uuid) {
     let input: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
     sqlx::query_as(
         "SELECT a.round_id,a.id FROM public.conversation_round_attempts a

@@ -1,9 +1,8 @@
-//! Private file reads share the File Sharing grant, URI parser and disk
-//! checks with generation. A path or another agent's URI grants no access.
-use super::super::{archive_read, documentation_navigation as nav, documentation_read, uploads};
+//! Exact file reads use File Sharing grants. Directory discovery stays private.
+use super::super::{archive_read, documentation_navigation as nav, documentation_read, downloads, uploads};
 use crate::{
     app::harness::contracts::InferenceError,
-    core::{authorize, storage},
+    core::{authorize, http::ApiError, storage},
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -35,8 +34,15 @@ pub(crate) async fn allowed(
             .map_err(|_| InferenceError::Storage)?)
 }
 
-/// Delivery of a sealed file observation only needs the original ownership
-/// and access grants. No new content or derivative is requested.
+fn read_error(error: ApiError) -> InferenceError {
+    if error.status().is_server_error() {
+        InferenceError::Storage
+    } else {
+        DENIED
+    }
+}
+
+/// Recheck the requester's rights and the agent's current file access at delivery.
 pub(crate) async fn authorize_observation(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
@@ -48,8 +54,7 @@ pub(crate) async fn authorize_observation(
         return Err(DENIED);
     }
     let id = super::file_id(uri).ok_or(DENIED)?;
-    super::owned_manifest(tx, agent, id).await
-        .map_err(|_| InferenceError::Storage)?.map(drop).ok_or(DENIED)
+    downloads::authorize_read(tx, agent, id).await.map_err(read_error)
 }
 
 /// Resolve only ownership and storage identity for a previously returned
@@ -140,12 +145,7 @@ pub(crate) async fn read(
     };
     let id = super::file_id(&uri).ok_or(INVALID)?;
     let root = storage::configured_file_root().ok_or(DENIED)?;
-    let input = super::open_owned(tx, &root, agent, id)
-        .await
-        .map_err(|error| match error {
-            super::ManagedError::Database(_) => InferenceError::Storage,
-            _ => DENIED,
-        })?;
+    let input = downloads::open(tx, &root, agent, id).await.map_err(read_error)?;
     if tool == "file_info" {
         return Ok(uploads::descriptor(
             id,
