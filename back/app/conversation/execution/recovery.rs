@@ -224,15 +224,16 @@ async fn decide_retry(
     .await?;
     sqlx::query(
         "UPDATE public.conversation_rounds SET status = 'ERROR_RESOLVED',
-             last_error = $2, finished_at = clock_timestamp(),
+             last_error = coalesce($2, nullif(last_error, ''), $4), finished_at = clock_timestamp(),
              delivery_state = CASE WHEN $3 THEN 'DELIVERED' ELSE 'SKIPPED' END,
              effect_started = $3, effect_started_at = CASE WHEN $3 THEN clock_timestamp() END,
              lease_token = NULL, lease_owner = NULL, lease_expires_at = NULL
          WHERE id = $1",
     )
     .bind(round_id)
-    .bind(if prior.active { LEASE_LOST } else { CANNOT_COMPLETE })
+    .bind(prior.active.then_some(LEASE_LOST))
     .bind(notice.is_some())
+    .bind(CANNOT_COMPLETE)
     .execute(&mut *transaction)
     .await
     .map_err(|_| InferenceError::Storage)?;

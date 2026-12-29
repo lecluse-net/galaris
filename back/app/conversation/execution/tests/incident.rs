@@ -47,7 +47,22 @@ fn historical_provider_notice_uses_only_the_recorded_status_and_known_code() {
         assert!(!notice.contains("private"));
     }
     result["metadata"]["error_code"] = json!("deadline");
+    assert_eq!(round_error("fr", &result, CANNOT_COMPLETE), "Le délai de réponse a expiré.");
+    result["metadata"]["error_code"] = json!("unknown");
     assert_eq!(round_error("fr", &result, CANNOT_COMPLETE), CANNOT_COMPLETE);
+}
+
+#[test]
+fn historical_tool_failure_reports_the_cause_without_echoing_untrusted_text() {
+    let mut result = json!({"metadata":{"error_code":"protocol","error":"Invalid tool proposal"}});
+    assert_eq!(round_error("fr", &result, CANNOT_COMPLETE), "Le modèle a proposé un appel d’outil invalide.");
+    assert_eq!(round_error("fr", &result, "Specific failure"), "Specific failure");
+    result["metadata"]["error"] = json!("private payload");
+    for language in ["fr", "en", "zh"] {
+        let notice = round_error(language, &result, CANNOT_COMPLETE);
+        assert_ne!(notice, CANNOT_COMPLETE);
+        assert!(!notice.contains("private"));
+    }
 }
 
 #[test]

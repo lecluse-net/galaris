@@ -51,9 +51,9 @@ const MAX_ROUND_FAILURES: i64 = 2;
 const CANNOT_COMPLETE: &str = "The native conversation inference did not complete.";
 
 pub(super) fn round_error(language: &str, result: &Value, stored: &str) -> String {
-    if stored == CANNOT_COMPLETE && result["metadata"]["error_code"] == "provider"
+    if stored == CANNOT_COMPLETE
         && let Some(metadata) = result["metadata"].as_object()
-        && let Some(message) = incident::provider_notice(language, metadata)
+        && let Some(message) = incident::failure_reason(language, metadata)
     {
         return message;
     }
@@ -1100,6 +1100,7 @@ async fn project_round(
             .await
             .map_err(|_| InferenceError::Storage)?;
         }
+        let reason = incident::failure_reason(&active.language, &denied.metadata);
         let mut execution = serde_json::to_value(denied).map_err(|_| InferenceError::Storage)?;
         execution["schema_version"] = json!("galaris.execution-result/v1");
         if active.attempt_count > 1 {
@@ -1119,7 +1120,7 @@ async fn project_round(
             "ERROR",
             "SKIPPED",
             &execution,
-            Some(CANNOT_COMPLETE),
+            Some(reason.as_deref().unwrap_or(CANNOT_COMPLETE)),
             true,
         )
         .await?;
@@ -1167,6 +1168,7 @@ async fn project_round(
         execution["result"] = json!("");
         execution["structured_output"] = Value::Null;
     }
+    let reason = failed.then(|| incident::failure_reason(&active.language, &result.metadata)).flatten();
     let mut execution = projection::compact(round, result, digest, execution).await?;
     if digest.is_some() && !failed && state == InferenceState::Completed {
         projection::index_documents(&mut execution, result, verified.as_deref().unwrap_or_default());
@@ -1190,7 +1192,7 @@ async fn project_round(
             if failed { "ERROR" } else { "SUPERSEDED" },
             "PENDING",
             &execution,
-            failed.then_some(CANNOT_COMPLETE),
+            failed.then_some(reason.as_deref().unwrap_or(CANNOT_COMPLETE)),
             true,
         )
         .await?;
@@ -1298,7 +1300,7 @@ async fn project_round(
                     (true, None) => "SKIPPED",
                 },
                 &execution,
-                Some(provider_notice.as_deref().unwrap_or(CANNOT_COMPLETE)),
+                Some(reason.as_deref().unwrap_or(CANNOT_COMPLETE)),
                 exhausted,
             )
             .await?;

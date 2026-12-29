@@ -956,6 +956,9 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
             .await
             .unwrap();
             assert_eq!(terminal, ("ERROR_RESOLVED".into(), 1, true));
+            let reason: String = sqlx::query_scalar("SELECT last_error FROM conversation_rounds WHERE id=$1")
+                .bind(round.round_id).fetch_one(&pool).await.unwrap();
+            assert_eq!(reason, "Le journal d’inférence est indisponible.");
             assert_failure_notice(&pool, round.round_id, false).await;
             continue;
         }

@@ -115,15 +115,13 @@ pub(super) async fn detail(
         answer.sequence = interactions.len();
         interactions.push(answer);
     }
-    let provider_error = trace.last_error.as_deref()
-        .filter(|_| execution["metadata"]["error_code"] == "provider")
+    let round_error = trace.last_error.as_deref()
+        .filter(|stored| !stored.is_empty())
         .map(|stored| super::super::execution::round_error(&trace.language, &execution, stored));
-    let error = provider_error.as_deref().or_else(|| execution["metadata"]["error"]
+    let error = round_error.as_deref().or_else(|| execution["metadata"]["error"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty()))
-        .or(trace.last_error.as_deref())
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty()));
     if let Some(error) = error {
         let mut failure = interaction("error", text(error), false);
         failure.sequence = interactions.len();

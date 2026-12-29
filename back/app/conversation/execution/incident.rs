@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::{AIResult, DeepClaim, DeepDriver, RoundClaim};
+use super::{AIResult, DeepClaim, DeepDriver, InferenceError, RoundClaim};
 use crate::app::incident::{AgentRunFailure, RunOrigin};
 
 /// Use the durable attempt, never the room, as the deduplication boundary.
@@ -55,6 +55,43 @@ pub(in crate::app::conversation) async fn capture_round_failure(
         }).await?;
         Ok(())
     }).await;
+}
+
+/// Only translate known diagnostics. Historical error text can contain private data.
+pub(super) fn failure_reason(language: &str, metadata: &serde_json::Map<String, Value>) -> Option<String> {
+    let code = metadata.get("error_code")?.as_str()?;
+    let detail = metadata.get("error").and_then(Value::as_str);
+    let reason = match code {
+        "provider" => {
+            if let Some(notice) = provider_notice(language, metadata) {
+                return Some(notice);
+            }
+            ["L’appel au fournisseur du modèle a échoué.", "调用模型服务失败。", "The model provider request failed."]
+        }
+        "protocol" if detail == Some("Invalid tool proposal") => [
+            "Le modèle a proposé un appel d’outil invalide.", "模型提出了无效的工具调用。", "The model proposed an invalid tool call.",
+        ],
+        "protocol" if detail == Some("Incomplete native tool response") => [
+            "Le modèle a renvoyé un appel d’outil incomplet.", "模型返回的工具调用不完整。", "The model returned an incomplete tool call.",
+        ],
+        "protocol" => ["La réponse du modèle ne respecte pas le protocole attendu.", "模型响应不符合预期协议。", "The model response violated the expected protocol."],
+        "invalid_output" => ["La réponse du modèle ne respecte pas le format demandé.", "模型响应不符合请求的格式。", "The model response did not match the requested format."],
+        "invalid_request" => ["La demande d’inférence est invalide.", "推理请求无效。", "The inference request was invalid."],
+        "forbidden" if detail == Some(InferenceError::ConnectionDenied.to_string().as_str()) => [
+            "L’accès à la connexion du modèle a été refusé.", "模型连接访问被拒绝。", "Access to the model connection was denied.",
+        ],
+        "forbidden" => ["L’opération demandée n’est pas autorisée.", "请求的操作未经授权。", "The requested operation was not authorized."],
+        "model_not_found" => ["Le modèle demandé est introuvable ou non configuré.", "找不到请求的模型或尚未配置。", "The requested model was missing or not configured."],
+        "unavailable" => ["Le service d’inférence est indisponible.", "推理服务不可用。", "The inference service was unavailable."],
+        "outcome_unknown" => ["L’inférence a été interrompue sans résultat confirmé.", "推理中断，结果未确认。", "Inference was interrupted without a confirmed outcome."],
+        "deadline" => ["Le délai de réponse a expiré.", "回复超时。", "The response timed out."],
+        "budget_exhausted" => ["Le budget d’inférence est épuisé.", "推理预算已耗尽。", "The inference budget was exhausted."],
+        "request_limit" => ["La prochaine requête dépasserait la limite autorisée.", "下一次请求将超出请求次数限制。", "The next request would exceed the request limit."],
+        "output_retries_exhausted" => ["Le nombre de tentatives de correction de la réponse est épuisé.", "已用尽响应修正重试次数。", "The output retry limit was reached."],
+        "storage" => ["Le journal d’inférence est indisponible.", "推理日志不可用。", "The inference journal was unavailable."],
+        _ => return None,
+    };
+    Some(reason[match language { "fr" => 0, "zh" => 1, _ => 2 }].to_owned())
 }
 
 /// Chat notices are durable room messages. Only display known machine codes

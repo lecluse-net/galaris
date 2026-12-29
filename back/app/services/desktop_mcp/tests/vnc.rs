@@ -217,7 +217,7 @@ async fn desktop(mut socket: Peer, control: Option<(Uuid, String)>) -> Peer {
 // with an image-capable model configured on a local OpenAI-compatible endpoint.
 async fn chat_turn(
     state: &AppState, client: &Client, login: &str, agent: i32, room: Uuid,
-    socket: Peer, bound: &Value,
+    socket: Peer, bound: &Value, fail_after_control: bool,
 ) -> Result<Peer, Box<dyn std::error::Error>> {
     use crate::app::llm::{store::InferenceStore, worker};
     let pool = &state.pool;
@@ -231,7 +231,11 @@ async fn chat_turn(
             "geometry_generation":1,"action":"click","x":72,"y":24})),
         call("after", "vnc_screenshot", args.clone()),
         call("close", "vnc_close", args),
-        Exchange::new(|_| true, Reply::Text(&["The square moved."])),
+        if fail_after_control {
+            call("unknown", "unavailable_tool", json!({}))
+        } else {
+            Exchange::new(|_| true, Reply::Text(&["The square moved."]))
+        },
     ]).await;
     sqlx::query("WITH provider AS (
         INSERT INTO llm_providers(name,base_url) VALUES($1,$2) RETURNING id
@@ -253,6 +257,10 @@ async fn chat_turn(
         "SELECT a.round_id,a.id FROM conversation_round_attempts a
          JOIN conversation_rounds r ON r.id=a.round_id WHERE r.room_id=$1")
         .bind(room).fetch_one(pool).await?;
+    if fail_after_control {
+        sqlx::query("UPDATE conversation_rounds SET language='fr' WHERE id=$1")
+            .bind(round).execute(pool).await?;
+    }
     worker::execute(attempt, &InferenceStore::new(pool.clone()), pool,
         state.encryption.as_deref(), &state.shutdown).await.unwrap();
     provider.assert_calls(6);
@@ -278,7 +286,15 @@ async fn chat_turn(
     }
     let status: String = sqlx::query_scalar("SELECT status FROM conversation_rounds WHERE id=$1")
         .bind(round).fetch_one(pool).await?;
-    assert_eq!(status, "SUCCEEDED");
+    if fail_after_control {
+        assert_eq!(status, "ERROR_RESOLVED");
+        let failed: (String, i32, String) = sqlx::query_as(
+            "SELECT last_error, attempt_count, delivery_state FROM conversation_rounds WHERE id=$1",
+        ).bind(round).fetch_one(pool).await?;
+        assert_eq!(failed, ("L’opération demandée n’est pas autorisée.".into(), 1, "SKIPPED".into()));
+    } else {
+        assert_eq!(status, "SUCCEEDED");
+    }
     Ok(peer.await?)
 }
 
@@ -286,6 +302,17 @@ async fn chat_turn(
 #[ignore = "requires synchronized disposable PostgreSQL and the application's loopback port"]
 async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_agent()
 -> Result<(), Box<dyn std::error::Error>> {
+    desktop_scenario(false).await
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL and the application's loopback port"]
+async fn postgres_services_desktop_vnc_reports_failure_after_control_without_replay()
+-> Result<(), Box<dyn std::error::Error>> {
+    desktop_scenario(true).await
+}
+
+async fn desktop_scenario(fail_after_control: bool) -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT current_database()").fetch_one(&pool).await?,
@@ -580,7 +607,7 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
         WHERE user_id=$1 AND web_family=$2 AND control_binding IS NOT NULL FOR SHARE NOWAIT")
         .bind(user).bind(&family).fetch_one(&mut *posting).await?;
     posting.rollback().await?;
-    let mut socket = Box::pin(chat_turn(&state, &client, &login, agent, room, socket, &bound)).await?;
+    let mut socket = Box::pin(chat_turn(&state, &client, &login, agent, room, socket, &bound, fail_after_control)).await?;
     assert!(!sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT FROM connections WHERE agent_id=$1 AND service_id=$2)",
     ).bind(agent).bind(service).fetch_one(&pool).await?);
