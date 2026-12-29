@@ -261,6 +261,11 @@ async fn chat_turn(
         let offered = |name: &str| request["tools"].as_array().unwrap().iter()
             .any(|t| t["function"]["name"] == name);
         assert!(offered("vnc_mouse") && offered("vnc_screenshot") && !offered("chat_screenshot"));
+        let system = request["messages"].as_array().unwrap().iter()
+            .filter(|message| message["role"] == "system")
+            .map(|message| message["content"].to_string()).collect::<String>();
+        assert_eq!(system.matches("name: galaris-vnc").count(), 1);
+        assert!(system.contains("vnc_open") && system.contains("vnc_screenshot"));
         let images = request["messages"].as_array().unwrap().iter()
             .filter_map(|m| m["content"].as_array()).flatten()
             .filter_map(|part| part["image_url"]["url"].as_str()).collect::<Vec<_>>();

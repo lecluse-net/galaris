@@ -270,6 +270,11 @@ impl Turn {
         Ok(Some(turn))
     }
 
+    pub(super) fn desktop_skill(&self) -> Option<&'static str> {
+        let Context::Conversation { .. } = &self.context else { return None };
+        native::desktop::skill(&self.definitions)
+    }
+
     pub(super) async fn message_context(
         &self, tx: &mut Tx<'_>, input: &str,
     ) -> Result<work::native_text::context::Hints, sqlx::Error> {

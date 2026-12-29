@@ -130,7 +130,13 @@
                                 <!-- Content column: header + expanded content -->
                                 <div class="timeline-content-col">
                                     <!-- Step header (always visible) -->
-                                    <div class="timeline-header" role="button" tabindex="0"
+                                    <div v-if="step.vncCount && step.success !== false" class="timeline-header timeline-header--pending">
+                                        <div class="timeline-header-left">
+                                            <q-icon name="screen_share" size="xs" class="q-mr-xs" />
+                                            <span class="tool-name text-body2">{{ step.tool_name }}</span>
+                                        </div>
+                                    </div>
+                                    <div v-else class="timeline-header" role="button" tabindex="0"
                                         :aria-expanded="expandedSteps.has(stepKey(step, index))"
                                         @click="toggleStep(stepKey(step, index))"
                                         @keydown.enter.prevent="toggleStep(stepKey(step, index))"
@@ -163,7 +169,7 @@
                                     </div>
 
                                     <!-- Expanded content -->
-                                    <q-slide-transition>
+                                    <q-slide-transition v-if="!step.vncCount || step.success === false">
                                         <div v-show="expandedSteps.has(stepKey(step, index))" class="timeline-expanded">
                                             <!-- Text/Audio/Image/Video Step -->
                                             <q-card v-if="step.type !== 'tool'" flat bordered class="trace-card">
@@ -446,7 +452,7 @@ const toolDetails = computed(() => {
     }
     return details
 })
-const displayedMessages = computed<AIMessage[]>(() => {
+const enrichedMessages = computed<AIMessage[]>(() => {
     const messages = displayedExecutionResult.value?.messages ?? []
     if (!props.executionResult || !toolDetails.value.size) return messages
     return messages.map(message => {
@@ -461,6 +467,35 @@ const displayedMessages = computed<AIMessage[]>(() => {
             tool_result: message.tool_result ?? tool.tool_result,
         }
     })
+})
+
+type TraceStep = AIMessage & { vncCount?: number }
+
+const displayedMessages = computed<TraceStep[]>(() => {
+    if (props.workId) return enrichedMessages.value
+    const steps: TraceStep[] = []
+    let summary: AIMessage & { vncCount: number } | undefined
+    for (const message of enrichedMessages.value) {
+        if (message.type !== 'tool' || !normalizedToolName(message.tool_name).startsWith('vnc_')) {
+            steps.push(message)
+            continue
+        }
+        if (!summary) {
+            summary = { type: 'tool', tool_name: 'VNC', content: '', vncCount: 0 }
+            steps.push(summary)
+        }
+        summary.vncCount++
+        if (message.success === false) {
+            summary.success = false
+            summary.content = [summary.content, message.content].filter(Boolean).join('\n\n')
+            if (message.tool_result) {
+                summary.tool_result ??= {}
+                summary.tool_result[summary.vncCount] = message.tool_result
+            }
+        }
+    }
+    if (summary) summary.tool_name = `VNC × ${summary.vncCount}`
+    return steps
 })
 
 // ExecutionResult.prompt is the objective passed to the runtime, not the complete
@@ -533,7 +568,7 @@ const memoryCalls = computed(() => {
     const operations = displayedExecutionResult.value?.metadata?.memory_operations
     const confirmed = operations && typeof operations === 'object' && !Array.isArray(operations)
         ? operations as Record<string, unknown> : {}
-    return displayedMessages.value.flatMap((message, index) => {
+    return enrichedMessages.value.flatMap((message, index) => {
         if (message.type !== 'tool') return []
         const name = normalizedToolName(message.tool_name)
         const ids = message.tool_call_external_id ? confirmed[message.tool_call_external_id] : undefined

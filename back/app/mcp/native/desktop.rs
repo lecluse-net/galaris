@@ -61,6 +61,11 @@ fn binding(context: &Context, grant: &Grant, name: &str) -> Result<Binding, Infe
     })
 }
 
+pub(crate) fn skill(definitions: &[Definition]) -> Option<&'static str> {
+    definitions.iter().any(|d| d.offered_without_approval("vnc_open"))
+        .then_some(include_str!("desktop/galaris-vnc/SKILL.md"))
+}
+
 pub(crate) async fn extend(
     tx: &mut Tx<'_>, context: &Context, key: &Encryption, model: i32, definitions: &mut Vec<Definition>,
 ) -> Result<(), InferenceError> {

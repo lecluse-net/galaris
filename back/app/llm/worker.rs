@@ -1509,6 +1509,11 @@ async fn admit_call(
         }
         scope.eager_system_prompt = prompt;
     }
+    if let Some(skill) = scope.tools.as_ref().and_then(tools::Turn::desktop_skill) {
+        let prompt = scope.eager_system_prompt.get_or_insert_with(|| request.system_prompt.clone());
+        prompt.push_str("\n\n");
+        prompt.push_str(skill);
+    }
     if let (Some(agent), Some(user), Some(round)) = (scope.agent_id, scope.memory_requester, scope.round_id) {
         let context = Box::pin(crate::app::memory::round_context::recall(
             &mut transaction, agent, user, round, &request.prompt, embedding,

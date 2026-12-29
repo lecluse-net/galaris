@@ -1,6 +1,36 @@
 import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 import { agent, call, document, result } from './data.mjs'
 
+for (const failed of [false, true]) {
+  test(`chat groups desktop actions and preserves other tools (failure: ${failed})`, async ({ page }) => {
+    const tools = ['vnc_open', 'vnc_screenshot', 'team_list', 'vnc_mouse', 'mcp__galaris__vnc_screenshot']
+    const activity = { id: 'round-a', status: 'SUCCEEDED', tools_used: tools, cost: 0, execution_time: 1 }
+    const messages = tools.map(tool_name => ({
+      type: 'tool', tool_name, success: !failed || tool_name !== 'vnc_mouse',
+      content: failed && tool_name === 'vnc_mouse' ? 'Pointer unavailable' : '',
+    }))
+    await jsonRoute(page, '**/api/conversations/rounds/round-a', {
+      ...activity, execution_result: { ...result, messages, tools_used: tools },
+    })
+    await mount(page, 'app/chat/components/AgentExecutionTrace.vue', {
+      privileges: ['CONVERSATION_ACCESS'], props: { roomId: 'room-a', activity },
+    })
+    const summary = page.locator('.trace-summary')
+    await expect(summary.locator('.tool-summary > span')).toHaveText(['VNC', 'team_list'])
+    await summary.click()
+    const steps = page.locator('.timeline-item')
+    await expect(steps.locator('.tool-name')).toHaveText(['VNC × 4', 'team_list'])
+    await expect(summary.locator('.tool-summary > span')).toHaveText(['team_list'])
+    if (!failed) {
+      await expect(steps.first().getByRole('button')).toHaveCount(0)
+      return
+    }
+    await steps.first().getByRole('button').first().press('Enter')
+    await expect(steps.first().locator('.timeline-expanded')).toContainText('Pointer unavailable')
+    await expect(steps.first().locator('.timeline-expanded')).toBeVisible()
+  })
+}
+
 test('chat execution loads injected memory for the round agent', async ({ page }) => {
   const id = '00000000-0000-4000-8000-00000000000a'
   const activity = { id: 'round-a', status: 'SUCCEEDED', tools_used: [], cost: 0, execution_time: 1 }

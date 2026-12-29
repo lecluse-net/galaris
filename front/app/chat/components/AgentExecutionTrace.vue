@@ -181,10 +181,17 @@ const toolNames = computed(() => {
   const names = (result?.messages ?? [])
     .filter(message => message.type === 'tool')
     .map(message => message.tool_name || 'tool')
+  const isVnc = (name: string) => /^(?:mcp__galaris__|mcp_galaris_|galaris_)*vnc_/.test(name)
+  let hasVnc = expanded.value && names.some(isVnc)
   for (const name of [...(props.activity?.tools_used ?? []), ...(result?.tools_used ?? [])]) {
     if (!names.includes(name)) names.push(name)
   }
-  return names
+  return names.flatMap(name => {
+    if (!isVnc(name)) return [name]
+    if (hasVnc) return []
+    hasVnc = true
+    return ['VNC']
+  })
 })
 const summaryExecutionTime = computed(() => Math.max(
   props.activity?.execution_time ?? 0, displayedExecutionResult.value?.execution_time ?? 0,

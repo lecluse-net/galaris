@@ -36,6 +36,7 @@ async fn private_control(
     let mut tools = Vec::new();
     desktop::extend(&mut tx, &context, key, claim.model_id, &mut tools).await.unwrap();
     assert!(tools.is_empty(), "ordinary screenshot permission granted control");
+    assert!(desktop::skill(&tools).is_none());
     for (target, allowed) in [(Uuid::new_v4(), false), (room, true)] {
         let grant = external_mcp::desktop::resolve(&mut tx, key, claim.agent_id, user, target, tab, None)
             .await.unwrap().unwrap();
@@ -44,6 +45,7 @@ async fn private_control(
         tools.clear();
         desktop::extend(&mut tx, &context, key, claim.model_id, &mut tools).await.unwrap();
         assert_eq!(tools.iter().any(|d| d.name == "vnc_mouse"), allowed);
+        assert_eq!(desktop::skill(&tools).is_some(), allowed);
     }
     let text_only: i32 = sqlx::query_scalar(
         "INSERT INTO llms(llm_provider_id,code,llm_name,label,input_image)
@@ -52,6 +54,7 @@ async fn private_control(
     tools.clear();
     desktop::extend(&mut tx, &context, key, text_only, &mut tools).await.unwrap();
     assert!(tools.is_empty(), "a text-only fallback cannot receive desktop frames");
+    assert!(desktop::skill(&tools).is_none());
     sqlx::query("UPDATE connections SET active=false WHERE id=$1").bind(connection).execute(&mut *tx).await.unwrap();
     tools.clear();
     desktop::extend(&mut tx, &context, key, claim.model_id, &mut tools).await.unwrap();

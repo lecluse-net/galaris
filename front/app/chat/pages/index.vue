@@ -91,9 +91,10 @@
               </q-menu>
             </q-btn>
             <q-btn v-if="canCustomizeSelectedRoom" flat round icon="settings" :aria-label="t('chat.roomPreferences.open')" @click="preferencesDialog=true" />
-            <DesktopShare
+            <!-- Desktop uses this marker to bind sharing to the active private chat. -->
+            <span
               v-if="canWriteSelectedRoom && store.selectedRoom.kind === 'direct' && store.selectedRoom.source === null && !deepRoom?.enabled && store.selectedRoom.agent_id"
-              :room="store.selectedRoom.id" :agent="store.selectedRoom.agent_id"
+              hidden :data-desktop-room="store.selectedRoom.id" :data-desktop-agent="store.selectedRoom.agent_id"
             />
             <VoiceCallPanel ref="voicePanel" v-if="store.viewerAgentId === null && store.selectedRoom.agent_active && canCall && store.callAvailable" :room-id="store.selectedRoom.id" :language="locale" :active-call-id="store.activeCall?.call_id" :stopping-call-id="store.stoppingCallId" :ended-call-id="store.endedCallId" :mobile="$q.screen.lt.md" @error="reportError" @starting="store.prepareCallStart" @stopping="store.markCallStopping" @ended="refreshAfterCallEnded" />
           </q-toolbar>
@@ -257,7 +258,6 @@ import { privileges } from '@/core/authorize'
 import { usePrivilegeStore } from '@/core/authorize/facade'
 import RoomList from '../components/RoomList.vue'
 import Composer from '../components/Composer.vue'
-import DesktopShare from '../components/DesktopShare.vue'
 import VoiceCallPanel from '../components/VoiceCallPanel.vue'
 import InternalAgentAvatar from '../components/InternalAgentAvatar.vue'
 import { defineAsyncView, usePageSnapshot } from '@/core/util/facade'

@@ -115,8 +115,8 @@ Le compte doit pouvoir enregistrer le relais dans les Services.
 
 1. Arrêtez tout partage en cours. Ouvrez votre conversation directe avec l’agent
    dans Desktop, en mode standard.
-2. Cliquez sur l’icône de partage en haut de la conversation, juste à gauche
-   du bouton d’appel, ou sur le témoin tout à droite des onglets.
+2. À droite des onglets de Desktop, ouvrez le menu de partage et choisissez
+   **VNC · Autoriser les captures, le clavier et la souris**.
    Desktop enregistre le relais et vérifie les droits de l’agent avant
    d’ouvrir la fenêtre du système. Autorisez un seul écran,
    le clavier et la souris.
@@ -124,7 +124,7 @@ Le compte doit pouvoir enregistrer le relais dans les Services.
    partage. Envoyez ensuite votre consigne dans ce chat. Selon ses droits,
    l’agent peut demander une capture à tout moment, déplacer la souris, cliquer
    puis demander une nouvelle image pour vérifier le résultat.
-4. Cliquez de nouveau sur l’une des deux commandes pour arrêter le partage.
+4. Cliquez sur **Arrêter le partage du bureau** à droite des onglets de Desktop.
    Changer de conversation ou d’onglet, verrouiller le poste ou suspendre
    la session coupe également le contrôle. Si les droits requis sont retirés,
    Desktop arrête le partage au prochain contrôle des droits,

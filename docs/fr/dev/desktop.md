@@ -182,8 +182,8 @@ Il refuse toute sélection incomplète. Le flux doit fournir des pixels RGB ou B
 sur quatre octets en mémoire accessible au processeur. Un changement de format
 met fin au partage. Voir la [décision 0345](../../../_bmad-output/decisions/0345-desktop-wayland-control.md).
 
-Le bouton de la conversation privée et le témoin à droite des onglets gèrent
-la même autorisation. Le monde isolé de Desktop vérifie le clic utilisateur.
+Le menu à droite des onglets de Desktop gère l’autorisation. Le monde isolé
+de Desktop identifie la conversation privée grâce aux attributs du Chat.
 Le serveur associe une nouvelle session de capture à l’onglet, au salon direct,
 au propriétaire de l’agent et au relais `vnc`. Le partage autorisé dans Desktop
 fournit les outils au chat privé sans créer de connexion persistante pour l’agent.
@@ -199,8 +199,10 @@ lance le pilote et `vnc_close` le libère en conservant l’autorisation locale.
 La révocation ferme le relais et annule une éventuelle sélection en cours.
 
 Un nouveau message dans cet onglet permet au moteur interne Rig de proposer
-les outils activés pour ce compte si le modèle accepte les images. Les outils
-soumis à approbation restent exclus. Une capture alimente l’appel multimodal
+les outils autorisés si le modèle accepte les images. Quand `vnc_open` est disponible,
+chaque appel au modèle reçoit le skill `galaris-vnc` dans le prompt système.
+Il explique comment observer, agir, vérifier le résultat et signaler un refus.
+Les outils soumis à approbation restent exclus. Une capture alimente l’appel multimodal
 suivant. Le journal conserve les métadonnées sans le JPEG. Les appels MCP
 externes restent limités à l’observation distincte.
 

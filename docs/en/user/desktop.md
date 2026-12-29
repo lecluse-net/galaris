@@ -114,8 +114,8 @@ Your account needs permission to register the relay in Services.
 
 1. Stop any current share. Open a direct conversation with the agent in Desktop
    in standard mode.
-2. Click the sharing icon at the top of the conversation, immediately to the
-   left of the call button, or the indicator at the far right of the tabs.
+2. Open the sharing menu at the far right of the Desktop tabs and select
+   the VNC option for screen capture, keyboard and mouse control.
    Desktop registers the relay and checks the agent's permissions before
    opening the system dialog. Allow one monitor, keyboard
    and mouse.
@@ -123,7 +123,7 @@ Your account needs permission to register the relay in Services.
    Send your instruction in that chat. Depending on its permissions, the agent
    can request screenshots as needed, move the mouse, click and take another
    screenshot to check the result.
-4. Click either control again to stop sharing. Changing rooms or tabs, locking
+4. Click **Stop desktop sharing** beside the Desktop tabs. Changing rooms or tabs, locking
    the desktop or suspending the system also stops control. Revoking required
    permissions stops sharing at the next permission check, even
    when the chat is idle.

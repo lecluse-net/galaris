@@ -168,8 +168,8 @@ requires one monitor, its logical size and both input devices. It rejects partia
 grants. The stream must provide CPU-readable four-byte RGB or BGR pixels.
 A format change ends sharing. See [decision 0345](../../../_bmad-output/decisions/0345-desktop-wayland-control.md).
 
-The private Chat button and the light at the right edge of the tab bar manage
-the same grant. The isolated Desktop world verifies the user click. The server
+The menu at the right edge of the Desktop tab bar manages the grant.
+Desktop identifies the private chat from its DOM attributes. The server
 binds a fresh screen session to the tab, direct room, agent owner and `vnc` relay.
 Desktop consent supplies the tools to private Chat without creating a persistent
 agent connection. Service restrictions and any existing account policy apply.
@@ -183,8 +183,10 @@ private chat. It establishes the same relay with no open portal. In this mode
 `vnc_open` starts the helper and `vnc_close` releases it while the local grant
 remains available. Revocation cancels an outstanding picker and the relay.
 
-A new message from that tab enables the internal Rig worker to offer enabled
-tools on that account to a vision model. Tools requiring approval stay excluded.
+A new message from that tab enables the internal Rig worker to offer the authorized
+tools to a vision model. When `vnc_open` is available, each model call receives
+the `galaris-vnc` skill in its system prompt. It explains how to observe the screen,
+act, verify the result and report a rejected call. Tools requiring approval stay excluded.
 A screenshot feeds the next multimodal call. The journal keeps metadata without
 the JPEG. External MCP calls are limited to the separate observation mode.
 
