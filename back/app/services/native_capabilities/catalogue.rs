@@ -37,6 +37,7 @@ struct Reads {
 pub(crate) struct Catalogue {
     transaction: usize,
     agent: i32,
+    configured: Option<std::sync::Arc<Vec<crate::app::services::tools::ConfiguredTool>>>,
     reads: RefCell<Reads>,
 }
 
@@ -49,8 +50,16 @@ impl Catalogue {
         Self {
             transaction: std::ptr::from_ref(tx).addr(),
             agent,
+            configured: None,
             reads: RefCell::default(),
         }
+    }
+
+    pub(crate) async fn prepare(
+        mut self, tx: &mut Tx<'_>, tools: crate::app::services::tools::Tools<'_>,
+    ) -> Result<Self, InferenceError> {
+        self.configured = Some(tools.get_tools(tx).await.map_err(|_| InferenceError::Storage)?);
+        Ok(self)
     }
 
     pub(crate) fn scope<F: Future + Send>(
@@ -227,6 +236,17 @@ pub(super) async fn policy(
 ) -> Result<Option<capabilities::Resolution<'static>>, InferenceError> {
     if !capability.native || capability.kind != Kind::Tool {
         return Ok(None);
+    }
+    if let Some(policy) = CATALOGUE.try_with(|c| {
+        if c.transaction != std::ptr::from_ref(tx).addr() {
+            return None;
+        }
+        c.configured.as_ref()?.iter().find(|item| {
+            item.account == account && item.tool.name == capability.name
+                && item.tool.capability().default == capability.default
+        }).map(|item| item.policy)
+    }).ok().flatten() {
+        return Ok(Some(policy));
     }
     let Some(to_load) = with(tx, |_, reads| {
         if reads.policies.contains_key(&account) {

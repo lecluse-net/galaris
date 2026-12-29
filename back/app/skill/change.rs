@@ -178,7 +178,9 @@ pub(crate) async fn apply(
         } else {
             policy::Assignment::Skill(key)
         };
-        policy::assign(tx, target, agent, value).await.map_err(db)?;
+        if policy::assign(tx, target, agent, value).await.map_err(db)? {
+            crate::core::store::stage(tx, &["skills"]).await.map_err(db)?;
+        }
         if op == Change::Category {
             return Ok(json!({"state":value,"affected_agent_ids":[]}));
         }
@@ -205,6 +207,7 @@ pub(crate) async fn apply(
     }
     let label = args["label"].as_str().map(str::trim);
     let enabled = args["enabled"].as_bool();
+    crate::core::store::stage(tx, &["skills"]).await.map_err(db)?;
     if !entry["owner"].is_null() {
         let row = personal::detail(tx, &personal::Scope { user, global }, key, false)
             .await

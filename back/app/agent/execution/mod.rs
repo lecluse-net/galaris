@@ -15,6 +15,7 @@ use uuid::Uuid;
 #[cfg(test)]
 mod control;
 mod direct;
+pub(crate) mod catalogue;
 pub(crate) mod media;
 #[cfg(test)]
 mod observe;

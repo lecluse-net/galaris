@@ -111,6 +111,7 @@ pub(crate) async fn stage_service_skill(
     service::ensure_shared_assignments(tx, id)
         .await
         .map_err(db)?;
+    crate::core::store::stage(tx, &["skills"]).await.map_err(db)?;
     Ok((receipt(path, content.len()), Some(Pending::package(change))))
 }
 

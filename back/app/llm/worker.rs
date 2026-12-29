@@ -1353,6 +1353,7 @@ async fn admit_call(
                 _ => None,
             };
             Box::pin(tools::Turn::admit(
+                pool,
                 &mut transaction,
                 context,
                 &claim.request,

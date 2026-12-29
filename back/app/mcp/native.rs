@@ -19,6 +19,7 @@ use crate::app::{
     harness::contracts::InferenceError,
     project::mcp as project,
     services::native_capabilities as caps,
+    services::tools::Tools,
     services::{
         delegated_connections,
         native_capabilities::ContactDelegation,
@@ -1888,11 +1889,12 @@ impl Tool {
 
 /// Common model-facing subset of the native catalogue for an admitted turn.
 pub(crate) async fn execution_catalogue(
+    tools: Option<Tools<'_>>,
     tx: &mut Tx<'_>,
     context: &Context,
     encryption: Option<&Encryption>,
 ) -> Result<Vec<Definition>, InferenceError> {
-    let definitions = catalogue_with_key(tx, context, encryption)
+    let definitions = approval::list_catalogue(tx, context, true, encryption, tools)
         .await?
         .into_iter()
         .filter(|item| {
@@ -1950,13 +1952,14 @@ pub(crate) async fn catalogue(
     tx: &mut Tx<'_>,
     context: &Context,
 ) -> Result<Vec<Definition>, InferenceError> {
-    approval::list_catalogue(tx, context, false, None).await
+    approval::list_catalogue(tx, context, false, None, None).await
 }
 
 async fn locked_catalogue(
     tx: &mut Tx<'_>,
     context: &Context,
     access: &Access,
+    tools: Option<Tools<'_>>,
 ) -> Result<Vec<Definition>, InferenceError> {
     let identity = access.identity;
     let mut definitions = Vec::new();
@@ -2001,7 +2004,7 @@ async fn locked_catalogue(
             Err(error) => return Err(error),
         }
     }
-    definitions.extend(skills::definitions(tx, identity, context, None).await?);
+    definitions.extend(skills::definitions(tx, identity, context, None, tools).await?);
     Ok(definitions)
 }
 
@@ -2048,7 +2051,7 @@ async fn admit(
         {
             return Err(InferenceError::Forbidden);
         }
-        let fresh = skills::definitions(tx, identity, context, Some(source))
+        let fresh = skills::definitions(tx, identity, context, Some(source), None)
             .await?
             .into_iter()
             .find(|def| def.binding == *binding)

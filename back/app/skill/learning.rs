@@ -317,5 +317,6 @@ pub(crate) async fn apply_judgement(
     .execute(&mut **tx)
     .await
     .map_err(db)?;
+    crate::core::store::stage(tx, &["skills"]).await.map_err(db)?;
     Ok((json!({"changed":1,"source_work_uri":uri}), pending))
 }

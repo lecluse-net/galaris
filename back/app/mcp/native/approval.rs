@@ -127,7 +127,7 @@ pub(crate) async fn catalogue_with_key(
     context: &Context,
     key: Option<&Encryption>,
 ) -> Result<Vec<Definition>, InferenceError> {
-    list_catalogue(tx, context, true, key).await
+    list_catalogue(tx, context, true, key, None).await
 }
 
 pub(super) async fn list_catalogue(
@@ -135,10 +135,15 @@ pub(super) async fn list_catalogue(
     context: &Context,
     approvals: bool,
     key: Option<&Encryption>,
+    tools: Option<Tools<'_>>,
 ) -> Result<Vec<Definition>, InferenceError> {
     let access = context.lock(tx).await?;
-    caps::Catalogue::new(tx, access.identity.0).scope(async {
-        let mut list = locked_catalogue(tx, context, &access).await?;
+    let mut catalogue = caps::Catalogue::new(tx, access.identity.0);
+    if let Some(service) = tools {
+        catalogue = catalogue.prepare(tx, service).await?;
+    }
+    catalogue.scope(async {
+        let mut list = locked_catalogue(tx, context, &access, tools).await?;
         if approvals && matches!(context, Context::Work { .. })
             && !access.activity && !access.review && access.leaf().is_none()
         {

@@ -62,29 +62,35 @@ fn binding(context: &Context, grant: &Grant, name: &str) -> Result<Binding, Infe
 }
 
 pub(crate) fn skill(definitions: &[Definition]) -> Option<&'static str> {
-    definitions.iter().any(|d| d.offered_without_approval("vnc_open"))
-        .then_some(include_str!("desktop/galaris-vnc/SKILL.md"))
+    let has_vnc = definitions.iter().any(|d| d.offered_without_approval("vnc_open"));
+    has_vnc.then_some(include_str!("desktop/galaris-vnc/SKILL.md"))
 }
 
-pub(crate) async fn extend(
-    tx: &mut Tx<'_>, context: &Context, key: &Encryption, model: i32, definitions: &mut Vec<Definition>,
-) -> Result<(), InferenceError> {
-    let Some(grant) = live(tx, context, key).await? else { return Ok(()) };
+pub(crate) async fn authorized(
+    tx: &mut Tx<'_>, context: &Context, key: &Encryption, model: i32,
+) -> Result<Option<Grant>, InferenceError> {
+    let Some(grant) = live(tx, context, key).await? else { return Ok(None) };
     // ToolTurn sends transient frames in the next model call's history. The
     // separate driver capability for uploaded attachments does not apply.
     if !crate::app::llm::profile_selection::lock_model_accepts_image(tx, model)
         .await
         .map_err(|_| InferenceError::Storage)?
     {
-        return Ok(());
+        return Ok(None);
     }
+    Ok(Some(grant))
+}
+
+pub(crate) fn extend(
+    context: &Context, grant: &Grant, definitions: &mut Vec<Definition>,
+) -> Result<(), InferenceError> {
     // The control channel cannot service a separate one-shot image prompt.
     definitions.retain(|d| d.name != "chat_screenshot");
     for (name, description) in TOOLS {
         if grant.permits(name) {
             definitions.push(Definition {
                 name: name.into(), description: description.into(), schema: schema(name),
-                policy: EffectPolicy::NonIdempotent, binding: binding(context, &grant, name)?,
+                policy: EffectPolicy::NonIdempotent, binding: binding(context, grant, name)?,
             });
         }
     }

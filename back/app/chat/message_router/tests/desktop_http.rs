@@ -12,6 +12,7 @@ async fn private_control(
     claim: &crate::app::conversation::inference::RoundClaim,
 ) {
     use crate::app::{mcp::native::{Context, desktop}, services::external_mcp};
+    use crate::app::agent::execution::catalogue::append_vnc;
     use sha2::{Digest, Sha256};
     let mut tx = pool.begin().await.unwrap();
     let user = sqlx::query_scalar::<_, i32>("SELECT user_id FROM chat_desktop_screen_sessions WHERE id=$1")
@@ -34,16 +35,16 @@ async fn private_control(
     ).bind(claim.agent_id).fetch_one(&mut *tx).await.unwrap();
     sqlx::query("UPDATE llms SET input_image=true WHERE id=$1").bind(claim.model_id).execute(&mut *tx).await.unwrap();
     let mut tools = Vec::new();
-    desktop::extend(&mut tx, &context, key, claim.model_id, &mut tools).await.unwrap();
+    append_vnc(&mut tx, &context, key, Some(claim.model_id), &mut tools).await.unwrap();
     assert!(tools.is_empty(), "ordinary screenshot permission granted control");
     assert!(desktop::skill(&tools).is_none());
-    for (target, allowed) in [(Uuid::new_v4(), false), (room, true)] {
+    for (target, allowed) in [(Uuid::new_v4(), false), (room, true), (Uuid::new_v4(), false), (room, true)] {
         let grant = external_mcp::desktop::resolve(&mut tx, key, claim.agent_id, user, target, tab, None)
             .await.unwrap().unwrap();
         sqlx::query("UPDATE chat_desktop_screen_sessions SET control_binding=$2 WHERE id=$1")
             .bind(tab).bind(hex::encode(Sha256::digest(grant.binding().0))).execute(&mut *tx).await.unwrap();
         tools.clear();
-        desktop::extend(&mut tx, &context, key, claim.model_id, &mut tools).await.unwrap();
+        append_vnc(&mut tx, &context, key, Some(claim.model_id), &mut tools).await.unwrap();
         assert_eq!(tools.iter().any(|d| d.name == "vnc_mouse"), allowed);
         assert_eq!(desktop::skill(&tools).is_some(), allowed);
     }
@@ -52,12 +53,12 @@ async fn private_control(
          SELECT llm_provider_id,'desktop-text','desktop-text','Text only',false FROM llms WHERE id=$1 RETURNING id",
     ).bind(claim.model_id).fetch_one(&mut *tx).await.unwrap();
     tools.clear();
-    desktop::extend(&mut tx, &context, key, text_only, &mut tools).await.unwrap();
+    append_vnc(&mut tx, &context, key, Some(text_only), &mut tools).await.unwrap();
     assert!(tools.is_empty(), "a text-only fallback cannot receive desktop frames");
     assert!(desktop::skill(&tools).is_none());
     sqlx::query("UPDATE connections SET active=false WHERE id=$1").bind(connection).execute(&mut *tx).await.unwrap();
     tools.clear();
-    desktop::extend(&mut tx, &context, key, claim.model_id, &mut tools).await.unwrap();
+    append_vnc(&mut tx, &context, key, Some(claim.model_id), &mut tools).await.unwrap();
     assert!(tools.is_empty());
     tx.rollback().await.unwrap();
 }

@@ -52,6 +52,7 @@ mod mandatory;
 mod models;
 mod naming_migration;
 pub(crate) mod native_capabilities;
+pub(crate) mod tools;
 mod parameter_schema;
 pub(crate) use parameter_schema::file_indexing_modes;
 pub(crate) mod persisted_tool_call;

@@ -200,6 +200,7 @@ fn advance_wire(wire: &ToolTurn, reads: &[Read]) -> Result<ToolTurn, InferenceEr
 
 impl Turn {
     pub(super) async fn admit(
+        pool: &PgPool,
         tx: &mut Tx<'_>,
         context: Context,
         frozen: &Value,
@@ -225,10 +226,9 @@ impl Turn {
         if limit == 0 && previous.is_none() {
             return Ok(None);
         }
-        let mut definitions = native::execution_catalogue(tx, &context, encryption).await?;
-        if let Some(model) = desktop_model && matches!(context, Context::Conversation { .. }) {
-            native::desktop::extend(tx, &context, encryption.ok_or(InferenceError::Forbidden)?, model, &mut definitions).await?;
-        }
+        let definitions = crate::app::agent::execution::catalogue::prepare(
+            pool, tx, &context, encryption.ok_or(InferenceError::Forbidden)?, desktop_model,
+        ).await?;
         if previous.is_some_and(|chain| chain.reads.iter().any(|r| native::desktop::is_tool(&r.call.tool_name)))
             && !definitions.iter().any(|d| d.name == "vnc_open")
         {

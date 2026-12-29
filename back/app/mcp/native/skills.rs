@@ -12,6 +12,7 @@ pub(super) async fn definitions(
     (agent, run): (i32, Uuid),
     context: &Context,
     selected: Option<&runtime::Identity>,
+    tools: Option<Tools<'_>>,
 ) -> Result<Vec<Definition>, InferenceError> {
     // A concurrent catalogue writer does not revoke the caller's guides.
     runtime::read_catalogue(tx)
@@ -28,11 +29,12 @@ pub(super) async fn definitions(
         Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => false,
         Err(error) => return Err(error),
     };
-    let skills = runtime::catalogue(tx, agent, docs, selected)
-        .await
-        .map_err(|_| InferenceError::Storage)?;
+    let skills = match tools {
+        Some(service) => service.get_skills(tx).await,
+        None => runtime::catalogue(tx, agent, docs, selected).await.map(std::sync::Arc::new),
+    }.map_err(|_| InferenceError::Storage)?;
     Ok(skills
-        .into_iter()
+        .iter().filter(|skill| docs || skill.source.private_owner.is_some() || skill.source.source_code != "galaris-knowledge").cloned()
         .map(|skill| {
             let mut item = definition(agent, run, skill);
             if let Context::Conversation { requester, .. } | Context::Deep { requester, .. } =
@@ -208,7 +210,7 @@ pub(crate) async fn verify_sensitive_context(
     let access = context.lock(tx).await?;
     let identity = access.general()?;
     let mut fresh = if bindings.iter().any(|b| b.skill.is_some()) {
-        definitions(tx, identity, context, None).await?
+        definitions(tx, identity, context, None, None).await?
     } else {
         vec![]
     };

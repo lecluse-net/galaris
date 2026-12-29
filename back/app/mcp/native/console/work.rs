@@ -118,12 +118,22 @@ impl Grant {
         context: &Context,
         key: &Encryption,
     ) -> Result<(Self, Vec<Definition>), InferenceError> {
+        Self::resolve_in(None, tx, context, key).await
+    }
+
+    async fn resolve_in(
+        pool: Option<&PgPool>,
+        tx: &mut Tx<'_>,
+        context: &Context,
+        key: &Encryption,
+    ) -> Result<(Self, Vec<Definition>), InferenceError> {
         let deep = match context {
             Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded => false,
             Context::Deep { key: Some(_), .. } => true,
             _ => return Err(DENIED),
         };
-        let mut entries = Box::pin(execution_catalogue(tx, context, Some(key))).await?;
+        let tools = pool.map(|pool| crate::app::agent::execution::catalogue::service(pool, context));
+        let mut entries = Box::pin(execution_catalogue(tools, tx, context, Some(key))).await?;
         if deep {
             entries.retain(|d| d.name == caps::FILE_CREATE.name || command(&d.name)
                 || connected::Operation::from_name(&d.name).is_some() || if d.binding.ask {
@@ -418,7 +428,7 @@ impl WorkTools {
         let mut tx = pool.begin().await.map_err(|_| STORAGE)?;
         let predecessor = checkpoint::resume_markers(&mut tx, claim.work_id, claim.attempt_id)
             .await?.and_then(|(_, from)| from);
-        let (grant, entries) = match Grant::resolve(&mut tx, &context, key).await {
+        let (grant, entries) = match Grant::resolve_in(Some(pool), &mut tx, &context, key).await {
             Ok((_, entries)) if entries.is_empty() => {
                 return if predecessor.is_some() { Err(DENIED) } else { Ok(None) };
             }

@@ -284,3 +284,74 @@ async fn set_local(
     .await
     .expect("set the exact account policy");
 }
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_agent_tool_and_skill_catalogues_follow_configuration()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::app::services::tools::{Destination, Tools};
+    use crate::core::store;
+    use std::sync::Arc;
+    let settings = crate::core::settings::Settings::from_env()?;
+    assert_eq!(settings.app_env, "test");
+    assert_eq!(settings.database.name, "rust_test");
+    let pool = crate::core::database::pool(&settings.database);
+    let crate::core::websocket::Wakeup::Observer(_, connected) = store::wakeup()
+        else { unreachable!() };
+    connected(&pool, true);
+    let mut tx = pool.begin().await?;
+    let agent = fixture_agent(&mut tx).await?;
+    let other = fixture_agent(&mut tx).await?;
+    let media = fixture_service(&mut tx, "multimedia").await?;
+    let connection = fixture_account(&mut tx, media, agent).await?;
+    let console = fixture_service(&mut tx, "console").await?;
+    fixture_account(&mut tx, console, agent).await?;
+    set_local(&mut tx, media, connection, &IMAGE_READ, State::Enabled).await;
+    tx.commit().await?;
+    let mut tx = pool.begin().await?;
+    let chat = Tools { pool: &pool, agent, destination: Destination::Chat };
+    let work = Tools { destination: Destination::Work, ..chat };
+    let peer = Tools { agent: other, ..chat };
+    let first = chat.get_tools(&mut tx).await?;
+    assert!(Arc::ptr_eq(&first, &chat.get_tools(&mut tx).await?));
+    let jobs = work.get_tools(&mut tx).await?;
+    assert!(!Arc::ptr_eq(&first, &jobs));
+    assert!(jobs.iter().any(|d| d.tool.name == "console_status"));
+    assert!(!first.iter().any(|d| d.tool.name == "console_status"));
+    for list in [&first, &jobs] {
+        assert!(list.iter().any(|d| d.tool.name == "image_read"));
+        assert!(!list.iter().any(|d| d.tool.name.starts_with("vnc_")));
+    }
+    assert!(!peer.get_tools(&mut tx).await?.iter().any(|d| d.account.1 == connection));
+    set_local(&mut tx, media, connection, &IMAGE_READ, State::Disabled).await;
+    store::commit(tx, &pool, &["connections"]).await?;
+    let mut tx = pool.begin().await?;
+    for service in [chat, work] {
+        assert!(!service.get_tools(&mut tx).await?.iter().any(|d| d.tool.name == "image_read"));
+    }
+    let skill: i32 = sqlx::query_scalar(
+        "SELECT id FROM skills WHERE code='galaris' AND owner_agent_id IS NULL",
+    ).fetch_one(&mut *tx).await?;
+    sqlx::query("INSERT INTO agent_skills(agent_id,skill_id,active) VALUES ($1,$2,true)
+        ON CONFLICT (agent_id,skill_id) DO UPDATE SET active=true")
+        .bind(agent).bind(skill).execute(&mut *tx).await?;
+    store::commit(tx, &pool, &["skills"]).await?;
+    let mut tx = pool.begin().await?;
+    let guides = chat.get_skills(&mut tx).await?;
+    assert!(guides.iter().any(|g| g.source.package_id == skill));
+    assert!(Arc::ptr_eq(&guides, &chat.get_skills(&mut tx).await?));
+    assert!(!Arc::ptr_eq(&guides, &work.get_skills(&mut tx).await?));
+    assert!(!Arc::ptr_eq(&guides, &peer.get_skills(&mut tx).await?));
+    store::invalidate(&pool, &["skills"]);
+    assert!(!Arc::ptr_eq(&guides, &chat.get_skills(&mut tx).await?));
+    sqlx::query("UPDATE agent_skills SET active=false WHERE agent_id=$1 AND skill_id=$2")
+        .bind(agent).bind(skill).execute(&mut *tx).await?;
+    store::commit(tx, &pool, &["skills"]).await?;
+    let mut tx = pool.begin().await?;
+    for service in [chat, work] {
+        assert!(!service.get_skills(&mut tx).await?.iter().any(|g| g.source.package_id == skill));
+    }
+    connected(&pool, false);
+    tx.rollback().await?;
+    Ok(())
+}

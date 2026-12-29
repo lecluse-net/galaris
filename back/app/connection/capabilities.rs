@@ -546,6 +546,9 @@ pub(super) async fn write_locked<'a>(
     }.unwrap_or(State::Default);
     let policy = resolve(db, connection, service, capability).await?;
     let current = policy.connection_state;
+    if previous != current && capability.kind == Kind::Tool {
+        crate::core::store::stage(db, &["connection_function_state"]).await?;
+    }
     Ok((policy, (previous != current).then_some((previous, current))))
 }
 
@@ -582,9 +585,9 @@ async fn store_global(
     state: State,
 ) -> Result<(), Error> {
     let kind = capability.kind.as_str();
-    if state == State::Default {
+    let updated = if state == State::Default {
         sqlx::query("DELETE FROM public.service_function_state WHERE service_id=$1 AND capability_kind=$2 AND function_name=$3")
-                    .bind(service).bind(kind).bind(capability.name).execute(db).await?;
+                    .bind(service).bind(kind).bind(capability.name).execute(&mut *db).await?
     } else {
         sqlx::query("INSERT INTO public.service_function_state(service_id,capability_kind,function_name,state,enabled)
                      VALUES ($1,$2,$3,$4,$5) ON CONFLICT (service_id,capability_kind,function_name) DO UPDATE
@@ -592,8 +595,46 @@ async fn store_global(
                      WHERE (service_function_state.state,service_function_state.enabled)
                        IS DISTINCT FROM (EXCLUDED.state,EXCLUDED.enabled)")
                     .bind(service).bind(kind).bind(capability.name).bind(state.as_str()).bind(state == State::Enabled)
-                    .execute(db).await?;
+                    .execute(&mut *db).await?
+    };
+    if updated.rows_affected() != 0 && capability.kind == Kind::Tool {
+        crate::core::store::stage(db, &["service_function_state"]).await?;
     }
 
     Ok(())
+}
+
+type ToolSettings = BTreeMap<String, (Option<State>, Option<State>)>;
+
+/// Read declaration metadata only. The caller still binds each account
+/// under its own transaction before it can perform an action.
+pub(crate) async fn agent_tool_settings(
+    db: &mut PgConnection,
+    agent: i32,
+) -> Result<Vec<(i32, i32, String, ToolSettings)>, sqlx::Error> {
+    let accounts: Vec<(i32, i32, String)> = sqlx::query_as(
+        "SELECT s.id,c.id,s.code FROM public.connections c
+         JOIN public.services s ON s.id=c.service_id
+         WHERE c.agent_id=$1 AND c.active ORDER BY s.id,c.id",
+    ).bind(agent).fetch_all(&mut *db).await?;
+    let ids: Vec<_> = accounts.iter().map(|(_, c, _)| *c).collect();
+    let rows: Vec<(i32, String, bool, Option<State>)> = sqlx::query_as(
+        "SELECT p.connection_id,p.function_name,true,
+            coalesce(p.state,case p.enabled when true then 'enabled' when false then 'disabled' end)::text
+         FROM public.connection_function_state p
+         WHERE p.connection_id=ANY($1) AND p.capability_kind='tool'
+         UNION ALL
+         SELECT c.id,p.function_name,false,
+            coalesce(p.state,case p.enabled when true then 'enabled' when false then 'disabled' end)::text
+         FROM public.service_function_state p JOIN public.connections c ON c.service_id=p.service_id
+         WHERE c.id=ANY($1) AND p.capability_kind='tool'",
+    ).bind(&ids).fetch_all(db).await?;
+    let mut overrides = BTreeMap::<i32, ToolSettings>::new();
+    for (connection, name, local, state) in rows {
+        let pair = overrides.entry(connection).or_default().entry(name).or_default();
+        if local { pair.0 = state; } else { pair.1 = state; }
+    }
+    Ok(accounts.into_iter().map(|(s, c, code)| {
+        (s, c, code, overrides.remove(&c).unwrap_or_default())
+    }).collect())
 }
