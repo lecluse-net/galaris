@@ -349,6 +349,14 @@ async fn persist_enqueue_with_fallback(
     let mut payload = serde_json::to_value(request).map_err(|_| InferenceError::Storage)?;
     payload["agent_id"] = json!(claim.agent_id());
     let origin_claim = serde_json::to_value(&claim).map_err(|_| InferenceError::Storage)?;
+    let conversation_direct_pair = match (&claim, authority.requester_user_id) {
+        (OriginClaim::Round(round), Some(user)) if !conversation_input_ids.is_empty() => {
+            Some(super::inference::direct_room_members(
+                transaction, authority.room_id, round.agent_id, user,
+            ).await?)
+        }
+        _ => None,
+    };
     let conversation_input_id =
         (conversation_input_ids.len() == 1).then(|| conversation_input_ids.remove(0));
     let authority = InferenceAuthority {
@@ -360,6 +368,7 @@ async fn persist_enqueue_with_fallback(
         scheduled_worker: scheduled_worker.map(str::to_owned),
         conversation_input_id,
         conversation_input_ids,
+        conversation_direct_pair,
         conversation_image,
         profile_fallback,
         ..Default::default()
@@ -490,7 +499,7 @@ pub(crate) async fn authorize_bound_call(
         && authority.has_conversation_inputs()
         && !external_text::bound(authority)
         && request.purpose == "conversation.text";
-    if directory_candidate || memory_candidate {
+    if (directory_candidate || memory_candidate) && matches!(claim, OriginClaim::Deep(_)) {
         super::inference::lock_directory_room(transaction, request.origin).await?;
     }
     let mut current = if external_text::bound(authority) {
@@ -520,14 +529,23 @@ pub(crate) async fn authorize_bound_call(
             LimitError::Storage => InferenceError::Storage,
         })?;
     }
-    // The origin, room and requester are already locked together. Check
-    // membership once for the authorized scope, without loading the round or
-    // decoding the Deep admission a second time.
+    // Chat admissions bind the participant decision to this exact attempt.
+    // Deep retains its own live directory check.
     let owner = if (directory_candidate || memory_candidate) && !current.has_checkout()
         && let Some(requester) = current.requester_user_id
-        && super::inference::owns_directory_room(
-            transaction, current.room_id, claim.agent_id(), requester,
-        ).await?
+        && match &claim {
+            OriginClaim::Round(round) => match authority.conversation_direct_pair {
+                Some(allowed) => allowed && crate::app::agent::lock_active_manager(
+                    transaction, round.agent_id,
+                ).await.map_err(|_| InferenceError::Storage)? == Some(requester),
+                None => super::inference::direct_room_members(
+                    transaction, current.room_id, round.agent_id, requester,
+                ).await?,
+            },
+            OriginClaim::Deep(deep) => super::inference::owns_directory_room(
+                transaction, current.room_id, deep.agent_id, requester,
+            ).await?,
+        }
     {
         // Tool execution and receipt verification run in separate transactions
         // without a provider stream. Renew between them before re-reading tools.

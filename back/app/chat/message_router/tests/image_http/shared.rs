@@ -85,17 +85,28 @@ pub(super) async fn reattach(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let (observed, mut analyses) = tokio::sync::mpsc::unbounded_channel();
+    let (readers, mut locks) = tokio::sync::mpsc::unbounded_channel();
+    let reader_pool = pool.clone();
     let colors = Arc::new([STANDARD.encode(&image), blue_png.clone(), PNG.to_owned()]);
     let app = axum::Router::new().route("/v1/chat/completions", axum::routing::post(
         move |Json(body): Json<Value>| {
             let colors = colors.clone();
             let observed = observed.clone();
+            let readers = readers.clone();
+            let reader_pool = reader_pool.clone();
             async move {
                 let url = body["messages"][0]["content"][1]["image_url"]["url"].as_str().unwrap();
                 assert!(url.starts_with("data:image/png;base64,"));
                 assert!(!body.to_string().contains("file://"));
                 let bytes = url.strip_prefix("data:image/png;base64,").unwrap();
                 let index = colors.iter().position(|color| color == bytes).unwrap();
+                if index == 0 {
+                    // A concurrent Chat reader still holds the room when vision returns.
+                    let mut reader = reader_pool.begin().await.unwrap();
+                    sqlx::query("SELECT id FROM messenger_rooms WHERE id=$1 FOR KEY SHARE")
+                        .bind(room).fetch_one(&mut *reader).await.unwrap();
+                    readers.send(reader).unwrap();
+                }
                 observed.send(index).unwrap();
                 let description = ["Gray square.", "Blue square.", "Transparent pixel."][index];
                 Json(json!({"choices":[{"message":{"content":description}}],"usage":{"cost":0.001}}))
@@ -165,7 +176,21 @@ pub(super) async fn reattach(
     assert_eq!(status, StatusCode::CREATED, "{receipt}");
     let (round, _) = private_files::delivery_ids(pool, &receipt).await;
     assert_ne!(first, round);
-    wait_round(pool, round, "SUCCEEDED").await;
+    let release_reader = async {
+        let mut reader = locks.recv().await.unwrap();
+        // The first receipt must commit while this reader still holds its lock.
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM llm_calls WHERE conversation_round_id=$1
+             AND tool_calls @> '[{\"name\":\"image_read\",\"status\":\"completed\"}]'::jsonb)",
+        ).bind(round).fetch_one(&mut *reader).await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        reader.commit().await.unwrap();
+    };
+    tokio::select! {
+        () = release_reader => wait_round(pool, round, "SUCCEEDED").await,
+        () = wait_round(pool, round, "SUCCEEDED") => panic!("Missing image receipt"),
+    }
     let follow_up = json!({"client_message_id":Uuid::new_v4(),"text":format!("Describe your avatar {avatar}.")});
     let (status, receipt) = send(client, &url, Some(browser.legacy), &follow_up).await;
     assert_eq!(status, StatusCode::CREATED, "{receipt}");

@@ -251,6 +251,7 @@ et [les aperçus](../../../../front/browser-tests/attachment-previews.spec.mjs).
 | R138 | 28/12 | Active | Quand le Chat refuse un envoi faute de modèle de conversation, expliquer dans la langue de l’interface quel usage du profil de l’agent est à configurer et où le trouver. Le diagnostic HTTP 409 générique ne permettait pas d’identifier le réglage manquant. |
 | R144 | 29/12 | Active | Tout fichier publié dans le salon est automatiquement lisible par l’agent destinataire avec les droits du partage, y compris au cours des échanges suivants. Actualiser le cache des droits à la publication et utiliser ce cache à la lecture. Les outils de [lecture des fichiers](../../../../back/app/file_share/managed/directory.rs) refusaient les fichiers partagés sans propriété directe. Respecter la révocation du partage, sans accorder de droit d’écriture. |
 | R150 | 29/12 | Active | Exposer `image_read` dans le Chat et Deep comme dans Work et MCP. Accepter directement l’URI d’une image lisible sans exiger `file_read`. Le catalogue de conversation excluait cet outil et la sélection du modèle de vision ignorait les fournisseurs nommés compatibles OpenAI. Conserver les droits sur la ressource et les connexions. |
+| R152 | 29/12 | Active | Dans le Chat direct, vérifier la composition de la conversation à l’admission de la tentative, puis réutiliser cette décision. Un verrou concurrent pouvait faire échouer les lectures d’images. Garder les droits propres aux outils et aux ressources distincts de ce contrôle. |
 
 ## Interface
 

@@ -13,7 +13,7 @@ use crate::app::{
     agent::directory::management as agent_management,
     contact::mcp as contact,
     conversation::inference::{
-        DeepClaim, RoundClaim, authorize_round, deep_directory, owns_directory_room,
+        DeepClaim, RoundClaim, authorize_round, deep_directory,
     },
     harness::checkpoint::effects::{EffectCall, EffectPolicy},
     harness::contracts::InferenceError,
@@ -253,10 +253,11 @@ impl Context {
                     Some(at) => crate::app::conversation::inference::authorize_round_terminal(tx, claim, *at).await?,
                     None => authorize_round(tx, claim).await?,
                 };
-                // This locks the live agent and its owner as well as direct
-                // room membership for every binding in this transaction.
+                // Chat already checked the participant pair at admission.
+                // Keep the live manager and sender checks for every binding.
                 if round.requester_user_id != Some(*requester)
-                    || !owns_directory_room(tx, round.room_id, claim.agent_id, *requester).await?
+                    || crate::app::agent::lock_active_manager(tx, claim.agent_id)
+                        .await.map_err(|_| InferenceError::Storage)? != Some(*requester)
                 {
                     return Err(InferenceError::Forbidden);
                 }

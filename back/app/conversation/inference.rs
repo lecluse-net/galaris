@@ -274,6 +274,17 @@ pub(crate) async fn owns_directory_room(
     {
         return Ok(false);
     }
+    direct_room_members(tx, room, agent, requester).await
+}
+
+/// Native Chat creates both participants with the room. Check the pair at
+/// admission under the existing room lock, without upgrading that lock.
+pub(super) async fn direct_room_members(
+    tx: &mut Transaction<'_, Postgres>,
+    room: Uuid,
+    agent: i32,
+    requester: i32,
+) -> Result<bool, InferenceError> {
     let members = sqlx::query_as::<_, (Option<i32>, Option<i32>, bool)>(
         "SELECT u.galaris_user_id,u.agent_id,u.is_ai
          FROM public.messenger_rooms room
@@ -282,7 +293,7 @@ pub(crate) async fn owns_directory_room(
          JOIN public.users owner ON owner.id=a.user_id AND owner.is_active
          JOIN public.messenger_room_users m ON m.room_id=room.id
          JOIN public.messenger_users u ON u.id=m.user_id
-         WHERE room.id=$1
+         WHERE room.id=$1 AND room.kind='direct' AND room.deleted_at IS NULL
          FOR SHARE OF room,c,a,owner,m,u",
     )
     .bind(room)

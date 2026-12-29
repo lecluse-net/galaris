@@ -163,6 +163,9 @@ pub(crate) struct InferenceAuthority {
     /// Ordered, distinct Messenger inputs of a continuation after a pause.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conversation_input_ids: Vec<Uuid>,
+    /// Native Chat participant decision for this attempt. Older admissions omit it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_direct_pair: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation_image: Option<crate::app::messenger::native_input::ConversationImage>,
     /// Source-owned drivers claim explicitly and publish their own trace.
