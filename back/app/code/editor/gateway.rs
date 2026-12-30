@@ -1,18 +1,15 @@
 //! Same-origin IDE streams. Authorization is checked before connecting and
 //! throughout each transfer, without reserving a database connection.
 
-mod http;
-mod socket;
 #[cfg(test)]
 #[path = "../tests/editor/gateway/mod.rs"]
 mod tests;
 
 use super::*;
-use crate::app::console::{EditorEndpoint, EditorStream};
+use super::runtime::EditorEndpoint;
 use axum::{
-    body::Body,
     extract::Request,
-    http::{HeaderValue, Method},
+    http::Method,
     routing::{MethodFilter, on},
 };
 use futures_util::{FutureExt, future::{BoxFuture, Shared}};
@@ -90,7 +87,7 @@ impl Gate {
     async fn endpoint(&self) -> Result<EditorEndpoint, ApiError> {
         let mut tx = self.state.pool.begin().await?;
         let console = self.authorize(&mut tx).await?;
-        let endpoint = console.editor_endpoint(&mut tx, &self.state, self.id)
+        let endpoint = EditorEndpoint::resolve(&console, &mut tx, &self.state, self.id)
             .await.map_err(|_| disconnected())?;
         tx.commit().await?;
         Ok(endpoint)
@@ -149,67 +146,6 @@ impl Gate {
     }
 }
 
-fn encode_path(path: &str) -> Result<String, ApiError> {
-    use std::fmt::Write as _;
-    // Axum has decoded one level. Check the additional layer decoded by the
-    // broker before encoding a fresh, relative request target.
-    let bytes = path.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%'
-            && let Some(byte) = path.get(index+1..index+3)
-                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-        {
-            decoded.push(byte);
-            index += 3;
-        } else {
-            decoded.push(bytes[index]);
-            index += 1;
-        }
-    }
-    for value in [bytes, decoded.as_slice()] {
-        if value.starts_with(b"/")
-            || value.iter().any(|b| *b == b'\\' || *b < b' ')
-            || value.split(|b| *b == b'/').any(|part| part == b"..")
-        {
-            return Err(unavailable());
-        }
-    }
-    let mut result = String::new();
-    for &byte in bytes {
-        if byte.is_ascii_alphanumeric() || b"/._-~".contains(&byte) {
-            result.push(char::from(byte));
-        } else {
-            let _ = write!(result, "%{byte:02X}");
-        }
-    }
-    Ok(result)
-}
-
-struct Upstream {
-    id: Uuid,
-    origin: String,
-    path: String,
-    host: String,
-    headers: HeaderMap,
-    bootstrap: bool,
-    stream: EditorStream,
-}
-
-fn forwarding(origin: &str, credential: Option<&str>) -> Result<HeaderMap, ApiError> {
-    let (scheme, host) = origin.split_once("://").ok_or_else(unavailable)?;
-    let mut headers = HeaderMap::new();
-    headers.insert("x-forwarded-host", host.parse().map_err(|_| unavailable())?);
-    headers.insert("x-forwarded-proto", scheme.parse().map_err(|_| unavailable())?);
-    if let Some(value) = credential {
-        let mut auth = HeaderValue::from_str(&format!("Bearer {value}")).map_err(|_| disconnected())?;
-        auth.set_sensitive(true);
-        headers.insert(header::AUTHORIZATION, auth);
-    }
-    Ok(headers)
-}
-
 async fn relay(
     State(state): State<AppState>,
     Extension(origin): Extension<Origin>,
@@ -221,37 +157,8 @@ async fn relay(
     if websocket && (request.method() != Method::GET || !request.headers().contains_key(header::ORIGIN)) {
         return Err(unavailable());
     }
-    let relative = encode_path(&route.path)?;
+    let relative = runtime::encode_path(&route.path)?;
     let gate = Gate::new(state, route.id, request.headers())?;
     let endpoint = gate.endpoint().await?;
-    let native = endpoint.credential.is_none();
-    let mut path = if native {
-        format!("/{relative}")
-    } else {
-        format!("/sessions/{}/editor/{relative}", route.id)
-    };
-    if let Some(query) = request.uri().query() {
-        path.push('?');
-        path.push_str(query);
-    }
-    let headers = forwarding(&origin, endpoint.credential.as_deref())?;
-    let host = endpoint.host.clone();
-    let stream = tokio::select! {
-        _ = gate.state.shutdown.cancelled() => return Err(disconnected()),
-        channel = endpoint.connect() => channel.map_err(|_| disconnected())?,
-    };
-    let upstream = Upstream {
-        id: route.id,
-        origin,
-        path,
-        host,
-        headers,
-        bootstrap: native && relative.is_empty(),
-        stream,
-    };
-    if websocket {
-        socket::proxy(gate, upstream, request).await
-    } else {
-        http::proxy(gate, upstream, request).await
-    }
+    endpoint.proxy(relative, origin, request, gate.state.shutdown.clone(), gate.watch()).await
 }

@@ -1,5 +1,5 @@
 use super::*;
-use base64::engine::general_purpose::STANDARD;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -39,7 +39,7 @@ fn accept(headers: &HeaderMap) -> Result<String, ApiError> {
 }
 
 pub(super) async fn proxy(
-    gate: Gate,
+    revoked: impl Future<Output = ()> + Send + 'static,
     upstream: Upstream,
     mut request: Request,
 ) -> Result<Response, ApiError> {
@@ -51,7 +51,7 @@ pub(super) async fn proxy(
     if let Some(protocol) = request.headers().get(header::SEC_WEBSOCKET_PROTOCOL) {
         outbound.headers_mut().insert(header::SEC_WEBSOCKET_PROTOCOL, protocol.clone());
     }
-    let mut revoked = Box::pin(gate.watch());
+    let mut revoked = Box::pin(revoked);
     let (remote, handshake) = tokio::select! {
         _ = &mut revoked => return Err(unavailable()),
         result = client_async_with_config(outbound, upstream.stream, Some(limits())) =>
@@ -119,5 +119,5 @@ async fn bridge<B, R>(
 }
 
 #[cfg(test)]
-#[path = "../../tests/editor/gateway/socket/mod.rs"]
+#[path = "../tests/gateway/socket/mod.rs"]
 mod tests;

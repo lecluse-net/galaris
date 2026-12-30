@@ -128,14 +128,22 @@ update_check_fence() {
     fi
 }
 
-# Old Code containers inherited their mounts from SSH. Detach them once
-# before removing that service so Docker can mount the same root directly.
+# During offline convergence, retire the former IDE container without
+# deleting its profiles, credentials or shared data volumes.
 update_executor_mounts() {
-    local code inherited
-    code=$(docker compose "$@" ps --all --quiet code-executor) || return
-    [[ -n "$code" ]] || return 0
-    inherited=$(docker inspect --format '{{if .HostConfig.VolumesFrom}}true{{else}}false{{end}}' "$code") || return
-    if [[ "$inherited" == true ]]; then docker compose "$@" rm --force code-executor || return; fi
+    local previous ide inherited
+    previous=$(docker ps -aq --filter "label=com.docker.compose.project=${APP_NAME:-galaris}" \
+        --filter "label=com.docker.compose.service=code-executor" \
+        --filter "label=com.docker.compose.oneoff=False") || return
+    if [[ -n "$previous" ]]; then
+        docker stop $previous || return
+        docker rm $previous || return
+    fi
+    # Some earlier installations inherited their data mount from SSH.
+    ide=$(docker compose "$@" ps --all --quiet ide) || return
+    [[ -n "$ide" ]] || return 0
+    inherited=$(docker inspect --format '{{if .HostConfig.VolumesFrom}}true{{else}}false{{end}}' "$ide") || return
+    if [[ "$inherited" == true ]]; then docker compose "$@" rm --force ide || return; fi
 }
 
 update_converge_application() {

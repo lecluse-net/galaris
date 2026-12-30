@@ -15,10 +15,8 @@ use crate::{
 
 use super::sftp::{self, ConsoleCredentials, ReadError};
 
-mod editor;
 mod command;
 pub(crate) use command::{CommandPlan, CommandRequest};
-pub(crate) use editor::{EditorEndpoint, EditorStream};
 mod receipts;
 mod probe;
 #[cfg(test)]
@@ -91,6 +89,22 @@ pub(crate) struct CheckoutObservation {
 }
 
 impl BoundConsole {
+    pub(crate) async fn installation(
+        &self,
+        db: &mut PgConnection,
+        encryption: Option<&Encryption>,
+    ) -> Result<Option<super::native::Installation>, crate::core::http::ApiError> {
+        super::native::active_in(db, self.connection, &self.credentials, encryption).await
+    }
+
+    pub(crate) fn ssh_credentials(&self) -> &ConsoleCredentials {
+        &self.credentials
+    }
+
+    pub(crate) fn legacy_runtime(&self) -> Option<&(u16, String)> {
+        self.legacy_editor.as_ref()
+    }
+
     pub(crate) fn embedded(&self) -> bool {
         self.credentials.host == "ssh-executor"
     }

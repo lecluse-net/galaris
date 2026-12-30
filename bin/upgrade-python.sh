@@ -80,7 +80,7 @@ python_reset_consumers() {
     local services service
     local -a replace=(frontend)
     services=$("${base[@]}" config --services) || return
-    for service in code-executor ssh-executor browser-secrets code-secrets; do
+    for service in ide ssh-executor browser-secrets code-secrets; do
         if grep -Fxq "$service" <<< "$services"; then replace+=("$service"); fi
     done
     "${base[@]}" rm --force "${replace[@]}"

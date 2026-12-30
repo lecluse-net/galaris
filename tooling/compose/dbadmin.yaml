@@ -8,7 +8,6 @@ services:
       additional_contexts:
         instance_source: ./tooling/instance
         galaris_exec_source: ./galaris-exec
-        code_executor: ./code-executor
         skills_source: ./back/assets/system_skills
         service_catalog_source: ./back/assets/service_catalog
         product_docs: ./docs

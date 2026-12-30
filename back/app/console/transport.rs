@@ -101,7 +101,7 @@ pub(super) fn credentials(
 
 /// Read a fixed remote probe. Output is intentionally not included
 /// in errors. Callers must never substitute an untrusted shell fragment.
-pub(super) fn fixed_command(
+pub(crate) fn fixed_command(
     session: &Session,
     deadline: sftp::Deadline,
     command: &str,
@@ -160,7 +160,7 @@ pub(super) fn probe_helper(
     Ok(observed)
 }
 
-pub(super) async fn helper_version(
+pub(crate) async fn helper_version(
     credentials: ConsoleCredentials,
     active: Option<Installation>,
 ) -> Result<Option<String>, ReadError> {

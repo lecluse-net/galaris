@@ -143,7 +143,7 @@ recovery. Never remove the DbAdmin fence to bypass a failed initialization.
 ## BACKUP AND RESTORE
 
 Keep the installed `back` image and the container sharing the `/data` root
-(`ssh-executor` by default, `code-executor` when local SSH is disabled).
+(`ssh-executor` by default, `ide` when local SSH is disabled).
 Backup and restore use the installed Rust binary and its PostgreSQL
 clients (`pg_dump`, `pg_restore`, `psql`) in a temporary container.
 

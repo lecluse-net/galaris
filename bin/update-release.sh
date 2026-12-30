@@ -94,7 +94,7 @@ while read -r expected_id image_tag; do
     galaris-release-front:*) service=frontend ;;
     galaris-release-browser-executor:*) service=browser-executor ;;
     galaris-release-ssh-executor:*) service=ssh-executor ;;
-    galaris-release-code-executor:*) service=code-executor ;;
+    galaris-release-ide:*) service=ide ;;
     *) continue ;;
   esac
   container=$("${standalone[@]}" ps -q "$service")

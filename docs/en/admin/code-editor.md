@@ -2,8 +2,8 @@
 
 # Configure the conversational code editor
 
-`code-executor` supervises code-server 4.151.0, with its image and digest pinned in
-`code-executor/Dockerfile`. The backend gateway serves `/api/code/gateway/` on the
+The Docker Compose service `ide` supervises code-server 4.151.0, with its image and digest pinned in
+`back/bridge/vscode/runtime/Dockerfile`. The backend gateway serves `/api/code/gateway/` on the
 same URL as Galaris and revalidates HTTP and WebSocket sessions. Do not publish the
 broker on 8766 or the code-server Unix sockets.
 
@@ -133,9 +133,9 @@ For the embedded Console, create a private backup directory, then:
 ```bash
 mkdir -p artifacts/ide-backups
 chmod 700 artifacts/ide-backups
-docker compose stop code-executor
+docker compose stop ide
 docker compose run --rm --no-deps --entrypoint python3 \
-  -v "$PWD/artifacts/ide-backups:/backup" code-executor \
+  -v "$PWD/artifacts/ide-backups:/backup" ide \
   /opt/galaris-code/profiles.py list
 ```
 
@@ -147,7 +147,7 @@ The tool makes no network requests. Reuse the `run` command, replacing `list` wi
   profile intact. Drafts are never automatically discarded.
 - `restore /backup/<uuid>.tar.gz` to restore the same UUID without overwriting an existing profile.
 
-Keep private archives on backed-up storage. Then run `docker compose start code-executor`
+Keep private archives on backed-up storage. Then run `docker compose start ide`
 and reopen the repository as the authorized user. Reopening rechecks the grants and checkout identity.
 
 `make tests-code` checks mounts, consultation, worktrees and Git against a synthetic SSH

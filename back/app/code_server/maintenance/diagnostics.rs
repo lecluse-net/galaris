@@ -1,7 +1,8 @@
 use super::*;
 use std::{
     fs::{self, OpenOptions},
-    io,
+    io::{self, Write},
+    path::PathBuf,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
 };
 
@@ -96,5 +97,5 @@ pub(super) fn report(root: &Path, id: Option<i32>, progress: &Progress, status: 
 }
 
 #[cfg(test)]
-#[path = "../../tests/deployment/update/diagnostics/mod.rs"]
+#[path = "../tests/maintenance/diagnostics/mod.rs"]
 mod tests;

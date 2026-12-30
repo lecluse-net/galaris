@@ -322,7 +322,7 @@ following their targets. Sockets are transient and are not archived. Archives co
 use mode `0600`, are not encrypted and must remain in protected storage.
 
 Keep the installed `back` image and the container sharing the `/data` root
-(`ssh-executor` by default, `code-executor` when local SSH is disabled).
+(`ssh-executor` by default, `ide` when local SSH is disabled).
 Backup and restore use the installed Rust binary and its
 PostgreSQL clients (`pg_dump`, `pg_restore`, `psql`) in a temporary container.
 

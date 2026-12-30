@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::console::native::StoredKey;
 use crate::core::params::crypto::Encryption;
 
 #[tokio::test]
@@ -57,8 +58,7 @@ async fn official_ssh_native_release_can_resume_and_accepts_only_its_signing_key
             let archive = File::open(fixture.join("editor-fixture.tar.gz")).unwrap();
             Package {
                 binary: std::fs::read(Path::new("/opt/galaris-exec").join(architecture)).unwrap(),
-                size: archive.metadata().unwrap().len(),
-                archive,
+                attachment: Attachment::new(archive, *b"GALXVS01").unwrap(),
                 identity: key.identity(),
             }
         };

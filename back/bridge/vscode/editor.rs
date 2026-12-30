@@ -8,13 +8,10 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use sqlx::PgConnection;
 use ssh2::{Channel, Session};
 use uuid::Uuid;
 
-use super::super::{native, sftp};
-use super::{BoundConsole, ReadError};
-use crate::core::http::AppState;
+use crate::app::console::{BoundConsole, RepositoryTarget, ssh::{self as sftp, ReadError, Installation}};
 
 const UNAVAILABLE: &str = "code_editor_unavailable";
 const START_FAILED: &str = "code_editor_start_failed";
@@ -74,38 +71,45 @@ impl Control {
     }
 }
 
-impl BoundConsole {
-    pub(crate) async fn editor(
-        &self,
-        db: &mut PgConnection,
-        state: &AppState,
-        id: Uuid,
-        verb: &str,
-        payload: Value,
-    ) -> Outcome {
-        let endpoint = self.editor_endpoint(db, state, id).await?;
-        self.control_editor(endpoint, id, verb, payload).await
+pub(crate) fn navigation(file: Option<&str>, view: Option<&str>) -> Value {
+    json!({"file": file, "view": view.unwrap_or("changes")})
+}
+
+impl EditorEndpoint {
+    pub(crate) async fn open(self, target: &RepositoryTarget, mode: &str) -> Outcome {
+        let payload = json!({
+            "root": target.checkout.root, "home": target.checkout.home, "mode": mode,
+            "git_paths": target.checkout.git_paths, "root_identity": target.root_identity,
+            "git_identities": target.git_identities,
+        });
+        self.control("open", payload).await
     }
 
-    pub(crate) async fn control_editor(
-        &self,
-        endpoint: EditorEndpoint,
-        id: Uuid,
-        verb: &str,
-        payload: Value,
-    ) -> Outcome {
-        let request = Control::new(id, verb, payload)?;
-        if self.embedded() {
-            return embedded(request, endpoint.credential.as_deref().ok_or(REJECTED)?).await;
-        }
+    pub(crate) async fn navigate(self, navigation: Value) -> Outcome {
+        self.control("navigate", navigation).await
+    }
+
+    pub(crate) async fn touch(self) -> Outcome {
+        self.control("touch", Value::Null).await
+    }
+
+    pub(crate) async fn stop(self) -> Outcome {
+        self.control("stop", json!(false)).await
+    }
+
+    async fn control(self, verb: &str, payload: Value) -> Outcome {
+        let request = Control::new(self.id, verb, payload)?;
+        let Some(ssh) = self.ssh else {
+            return embedded(request, self.credential.as_deref().ok_or(REJECTED)?).await;
+        };
         sftp::with_session(
-            self.credentials.clone(),
+            ssh,
             move |session, deadline| {
-                if let Some(key) = endpoint.key {
+                if let Some(key) = self.key {
                     signed(session, deadline, key, request)
                 } else {
-                    let port = endpoint.port.ok_or(ReadError::InvalidConfiguration)?;
-                    let token = endpoint.credential.ok_or(ReadError::InvalidConfiguration)?;
+                    let port = self.port.ok_or(ReadError::InvalidConfiguration)?;
+                    let token = self.credential.ok_or(ReadError::InvalidConfiguration)?;
                     legacy_request(session, deadline, port, &token, request)
                 }
             },
@@ -150,7 +154,7 @@ async fn embedded(request: Control, token: &str) -> Outcome {
         .retry(reqwest::retry::never())
         .build().map_err(|_| EMBEDDED)?;
     let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| UNAVAILABLE)?;
-    let mut response = client.request(method, format!("http://code-executor:8766{path}"))
+    let mut response = client.request(method, format!("http://{}{path}", endpoint::BROKER))
         .bearer_auth(token)
         .header("Content-Type", "application/json")
         .body(body)
@@ -209,7 +213,7 @@ fn http_result(mut channel: impl Read) -> Result<Outcome, ReadError> {
 fn signed(
     session: &Session,
     deadline: sftp::Deadline,
-    key: native::Installation,
+    key: Installation,
     request: Control,
 ) -> Result<Outcome, ReadError> {
     let files = session.sftp().map_err(|e| sftp::transport_error(&e))?;
@@ -219,8 +223,8 @@ fn signed(
     let command = |action: &str, data: &[u8]| {
         key.authenticated_channel(
             session, &files, &home, deadline,
-            &executable, &["editor", action, &id], data,
-        ).and_then(native::Installation::receipt)
+            &executable, &["editor", action, &id], data, ssh2::ExtendedData::Merge,
+        ).and_then(Installation::receipt)
     };
     let start = request.action == "start";
     let (exit, raw) = command(request.action, &request.signed_payload())?;
@@ -258,6 +262,7 @@ fn signed(
             &executable,
             &["editor", "proxy", &id],
             b"",
+            ssh2::ExtendedData::Ignore,
         )?;
         match health(channel) {
             Ok(()) => return Ok(Ok(())),
@@ -298,5 +303,5 @@ fn health(mut channel: Channel) -> Result<(), ReadError> {
 }
 
 #[cfg(test)]
-#[path = "../tests/bound/editor/mod.rs"]
+#[path = "tests/editor/mod.rs"]
 mod tests;

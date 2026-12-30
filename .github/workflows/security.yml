@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        context: [back, front, browser-executor, ssh-executor, code-executor]
+        context: [back, front, browser-executor, ssh-executor, ide]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build shipped image
@@ -39,11 +39,11 @@ jobs:
           BUILD_CONTEXT: ${{ matrix.context }}
         run: |
           extra=()
-          if [[ "$BUILD_CONTEXT" == code-executor ]]; then
+          if [[ "$BUILD_CONTEXT" == ide ]]; then
             extra+=(--target runtime)
+            BUILD_CONTEXT=./back/bridge/vscode/runtime
           fi
           if [[ "$BUILD_CONTEXT" == back ]]; then
-            extra+=(--build-context code_executor=./code-executor)
             extra+=(--build-context galaris_exec_source=./galaris-exec)
             extra+=(--build-context product_docs=./docs --build-context bmad_docs=./_bmad-output)
             extra+=(--build-context skills_source=./back/assets/system_skills)

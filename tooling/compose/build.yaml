@@ -7,7 +7,6 @@ services:
       additional_contexts:
         instance_source: ${RELEASE_BUILD_SOURCE}/tooling/instance
         galaris_exec_source: ${RELEASE_BUILD_SOURCE}/galaris-exec
-        code_executor: ${RELEASE_BUILD_SOURCE}/code-executor
         skills_source: ${RELEASE_BUILD_SOURCE}/back/assets/system_skills
         service_catalog_source: ${RELEASE_BUILD_SOURCE}/back/assets/service_catalog
         product_docs: ${RELEASE_BUILD_SOURCE}/docs
@@ -33,8 +32,8 @@ services:
     image: galaris-release-ssh-executor:${RELEASE_BUILD_REF}
     build:
       context: ${RELEASE_BUILD_SOURCE}/ssh-executor
-  code-executor:
-    image: galaris-release-code-executor:${RELEASE_BUILD_REF}
+  ide:
+    image: galaris-release-ide:${RELEASE_BUILD_REF}
     build:
-      context: ${RELEASE_BUILD_SOURCE}/code-executor
+      context: ${RELEASE_BUILD_SOURCE}/back/bridge/vscode/runtime
       target: runtime

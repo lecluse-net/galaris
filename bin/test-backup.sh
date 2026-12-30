@@ -27,7 +27,6 @@ services:
       additional_contexts:
         instance_source: "$PWD/tooling/instance"
         galaris_exec_source: "$PWD/galaris-exec"
-        code_executor: "$PWD/code-executor"
         skills_source: "$PWD/back/assets/system_skills"
         service_catalog_source: "$PWD/back/assets/service_catalog"
         product_docs: "$PWD/docs"
@@ -314,7 +313,7 @@ services:
     environment: {SSH_EXECUTOR_ENABLED: "false"}
   ssh-executor:
     profiles: [ssh]
-  code-executor:
+  ide:
     image: $other_id
     entrypoint: [sleep, infinity]
     stop_grace_period: 1s
@@ -329,11 +328,11 @@ external+=(-f "$storage")
 test -z "$("${compose[@]}" ps --all -q ssh-executor)"
 external_archive="$backup_test_root/artifacts/backups/external-ssh.tar.gz"
 run_maintenance save SSH_EXECUTOR_ENABLED=false FILE="$external_archive"
-"${external[@]}" exec -T code-executor sh -ec 'echo modified > /data/skills/probe'
+"${external[@]}" exec -T ide sh -ec 'echo modified > /data/skills/probe'
 run_maintenance save SSH_EXECUTOR_ENABLED=false KEEP_STOPPED=1 FILE="$backup_test_root/artifacts/backups/external-stopped.tar.gz"
 run_maintenance restore SSH_EXECUTOR_ENABLED=false REPLACE=1 FILE="$external_archive"
-test "$("${external[@]}" run --rm --no-deps -T --entrypoint cat code-executor /data/skills/probe)" = witness
-"${external[@]}" rm -f back frontend code-executor
+test "$("${external[@]}" run --rm --no-deps -T --entrypoint cat ide /data/skills/probe)" = witness
+"${external[@]}" rm -f back frontend ide
 mv "$storage.original" "$storage"
 rm "$backup_test_root/compose.override.yaml"
 echo 'PASS: standalone backup and restore with external SSH only'

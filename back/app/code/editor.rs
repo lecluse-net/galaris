@@ -1,5 +1,6 @@
 //! Browser leases for editor controls and the same-origin IDE gateway.
 
+use crate::app::code_server as runtime;
 mod controls;
 mod gateway;
 pub(super) mod lifecycle;

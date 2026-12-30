@@ -432,6 +432,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::connection::metadata_routes(settings.app_host.clone()))
             .merge(app::contact::routes())
             .merge(app::console::routes())
+            .merge(app::code_server::routes())
             .merge(app::file_share::routes())
             .merge(app::code::routes())
             .merge(app::code::launch_routes(settings.app_host.clone(), settings.is_dev()))
@@ -804,7 +805,7 @@ async fn command(
             println!("{result}");
             Ok(ExitCode::SUCCESS)
         }
-        ["code-editor", "update"] => Ok(app::console::update_editors(pool, settings).await),
+        ["code-editor", "update"] => Ok(app::code_server::update_editors(pool, settings).await),
         ["dbadmin", "verify-internal-secrets"] => {
             dbadmin::internal_secrets::verify(pool, settings).await.map_err(|error| error.to_string())?;
             Ok(ExitCode::SUCCESS)

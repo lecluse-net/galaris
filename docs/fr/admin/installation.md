@@ -339,7 +339,7 @@ persistants et ne sont pas archivés. L'archive contient des secrets ; ses droit
 Elle n'est pas chiffrée et doit être stockée dans un emplacement protégé.
 
 Conservez l’image installée de `back` et le conteneur qui partage la racine
-`/data` (`ssh-executor` par défaut, `code-executor` si la Console locale
+`/data` (`ssh-executor` par défaut, `ide` si la Console locale
 est désactivée). La sauvegarde et la restauration exécutent le binaire
 Rust et ses clients PostgreSQL (`pg_dump`, `pg_restore`, `psql`) dans un conteneur
 temporaire.

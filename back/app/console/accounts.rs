@@ -64,15 +64,15 @@ pub(crate) async fn account_binding(
 /// CLI enumeration retains only IDs. Each target and its parameters are
 /// checked again under the deployment locks before any side effect.
 #[derive(sqlx::FromRow)]
-pub(super) struct EditorTarget {
-    pub(super) id: i32,
-    pub(super) agent: i32,
+pub(crate) struct ReleaseTarget {
+    pub(crate) id: i32,
+    pub(crate) agent: i32,
     pub(super) service: i32,
-    pub(super) active: Option<Uuid>,
+    pub(crate) active: Option<Uuid>,
 }
 
-pub(super) async fn editor_targets(pool: &PgPool) -> Result<Vec<EditorTarget>, sqlx::Error> {
-    sqlx::query_as::<_, EditorTarget>(
+pub(crate) async fn release_targets(pool: &PgPool) -> Result<Vec<ReleaseTarget>, sqlx::Error> {
+    sqlx::query_as::<_, ReleaseTarget>(
         "SELECT c.id,c.agent_id AS agent,c.service_id AS service,k.id AS active
         FROM public.connections c JOIN public.services s ON s.id=c.service_id
         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL

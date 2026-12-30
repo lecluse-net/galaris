@@ -68,7 +68,7 @@ fn backup_pins_installed_database_key_and_volume_subpaths() {
     let mut external = data.clone();
     external[1]["services"]["back"]["environment"]["SSH_EXECUTOR_ENABLED"] = json!("false");
     assert!(check(&external).is_err());
-    external[2][1]["Config"]["Labels"] = labels("code-executor");
+    external[2][1]["Config"]["Labels"] = labels("ide");
     assert_eq!(check(&external).unwrap(), check(&data).unwrap());
     external[2][1]["Mounts"][0]["Name"] = json!("unrelated");
     assert!(check(&external).is_err());

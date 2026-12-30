@@ -1,4 +1,4 @@
-"""Run inside the disposable code-executor image with namespace capabilities."""
+"""Run inside the disposable ide image with namespace capabilities."""
 
 import asyncio
 import os

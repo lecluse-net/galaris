@@ -17,7 +17,7 @@ bash bin/test-e2e.sh
 bash bin/test-release-standalone.sh
 while read -r image_id image_tag; do
   case "$image_tag" in
-    galaris-release-code-executor:*)
+    galaris-release-ide:*)
       # The installed image owns the runtime. The deployment controller is
       # qualified from source by tests-code, outside that production image.
       docker run --rm --network none --entrypoint python3 \
@@ -25,7 +25,7 @@ while read -r image_id image_tag; do
         --security-opt systempaths=unconfined --security-opt no-new-privileges:true \
         --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
         --cap-add KILL --cap-add SETUID --cap-add SETGID --cap-add SETPCAP \
-        -v "$PWD/code-executor/tests:/opt/galaris-code/tests:ro" -w /opt/galaris-code \
+        -v "$PWD/back/bridge/vscode/tests/runtime:/opt/galaris-code/tests:ro" -w /opt/galaris-code \
         "$image_id" -m unittest -v tests.test_runtime tests.test_profiles tests.test_git ;;
     galaris-release-browser-executor:*)
       docker run --rm --network none --init --entrypoint node "$image_id" --test ;;

@@ -31,7 +31,7 @@ selected() {
   esac
   # Match the corpus loader's case-insensitive formats in every shipped root.
   case "$1" in
-    code-executor/compose.external.yaml) return 0 ;;
+    back/bridge/vscode/runtime/compose.external.yaml) return 0 ;;
     docs/*|_bmad-output/decisions/*|_bmad-output/initiative-galaris/*|_bmad-output/backlog/*)
       case "${1,,}" in *.md|*.json|*.html) return 0 ;; esac ;;
   esac

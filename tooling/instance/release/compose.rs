@@ -9,8 +9,8 @@ pub(super) fn validate(images: &Images, config: &Value) -> Result<()> {
         ("browser-executor", "browser-executor", false),
         ("browser-secrets", "browser-executor", false),
         ("ssh-executor", "ssh-executor", false),
-        ("code-executor", "code-executor", false),
-        ("code-secrets", "code-executor", false),
+        ("ide", "ide", false),
+        ("code-secrets", "ide", false),
     ] {
         if !required && services.get(name).is_none() {
             continue;

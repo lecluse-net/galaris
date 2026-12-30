@@ -3348,7 +3348,7 @@ diagnostics. Availability depends on the runtime installed on the bundled or ext
 
 Sources: [code journey](../user/code-editor.md), [administration](../admin/code-editor.md),
 contracts and rights,
-[code-server bridge](../../../back/bridge/code_server/mod.rs).
+[editor service](../../../back/app/code_server/mod.rs) and [VS Code bridge](../../../back/bridge/vscode/mod.rs).
 
 <a id="medias"></a>
 ## 21. Images, audio, music and video
@@ -4900,11 +4900,12 @@ Each declared module maps to one or more sections. Runtime activation and config
 | `app.file_share` | [Resource facade, files, private catalogue, indexing and transfers](#fichiers) |
 | `app.console` | [SSH/SFTP, terminal and durable commands](#console) |
 | `app.code` | [SSH repositories, Git discovery, VS Code sessions, rights and recovery](#console) |
+| `app.code_server` | [Editor operations and managed installation updates](#console) |
 | `app.process` | [Catalogue, internal processes, variables, human/AI/MCP/REST/code activities, runs, debugging and external engines](#processus) |
 | `app.multimedia` | [Audio and video analysis, sound effects and music generation](#medias) |
 | `app.mcp` | [Unified server and per-agent tokens](#outils) |
 | `bridge.n8n` | [External workflows](#processus) |
-| `bridge.code_server` | [VS Code OSS runtime, sessions, profiles and editor maintenance](#console) |
+| `bridge.vscode` | [VS Code OSS protocol, runtime, profiles and deployment](#console) |
 | `bridge.mail` | [IMAP/SMTP, human approval/history](#mail) |
 | `app.calendar` | [Personal agendas, sources and reminder follow-up](#calendrier) |
 | `bridge.calendar` | [CalDAV, Google Calendar, Microsoft 365, Apple iCloud and HTTPS iCalendar subscriptions](#calendrier) |

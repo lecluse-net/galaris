@@ -59,7 +59,7 @@ pub(super) async fn read_text(
     .await
 }
 
-pub(super) type Deadline = Option<Instant>;
+pub(crate) type Deadline = Option<Instant>;
 
 // libssh2 runs in a blocking worker. Closing a duplicate of its socket on
 // cancellation wakes an in-progress read/write without a fixed I/O deadline.
@@ -74,7 +74,7 @@ impl Drop for Disconnect {
     }
 }
 
-pub(super) async fn with_session<T: Send + 'static>(
+pub(crate) async fn with_session<T: Send + 'static>(
     credentials: ConsoleCredentials,
     use_session: impl FnOnce(&Session, Deadline) -> Result<T, ReadError> + Send + 'static,
 ) -> Result<T, ReadError> {
@@ -337,7 +337,7 @@ pub(super) fn valid_relative(path: &str) -> bool {
             .all(|segment| !matches!(segment, "" | "." | ".."))
 }
 
-pub(super) fn set_timeout(session: &Session, deadline: Deadline) -> Result<(), ReadError> {
+pub(crate) fn set_timeout(session: &Session, deadline: Deadline) -> Result<(), ReadError> {
     // Zero disables the libssh2 timer. Only apply a configured command
     // deadline if the remaining duration fits its millisecond API.
     let millis = match deadline {
@@ -353,12 +353,12 @@ pub(super) fn set_timeout(session: &Session, deadline: Deadline) -> Result<(), R
     Ok(())
 }
 
-pub(super) fn missing(error: &ssh2::Error) -> bool {
+pub(crate) fn missing(error: &ssh2::Error) -> bool {
     // SSH_FX_NO_SUCH_FILE and SSH_FX_NO_SUCH_PATH.
     matches!(error.code(), ErrorCode::SFTP(2 | 10))
 }
 
-pub(super) fn transport_error(error: &ssh2::Error) -> ReadError {
+pub(crate) fn transport_error(error: &ssh2::Error) -> ReadError {
     if matches!(error.code(), ErrorCode::Session(-9 | -30)) {
         ReadError::Timeout
     } else {
@@ -366,7 +366,7 @@ pub(super) fn transport_error(error: &ssh2::Error) -> ReadError {
     }
 }
 
-pub(super) fn read_exact_text(
+pub(crate) fn read_exact_text(
     session: &Session,
     sftp: &Sftp,
     locator: &str,
@@ -449,7 +449,7 @@ fn same_stat(left: &FileStat, right: &FileStat) -> bool {
         && left.gid == right.gid
 }
 
-pub(super) fn home(
+pub(crate) fn home(
     session: &Session,
     sftp: &Sftp,
     deadline: Deadline,
@@ -468,7 +468,7 @@ pub(super) fn home(
     Ok(home)
 }
 
-pub(super) fn check_realpath(
+pub(crate) fn check_realpath(
     session: &Session,
     sftp: &Sftp,
     path: &Path,

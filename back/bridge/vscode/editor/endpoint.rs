@@ -16,28 +16,28 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{BoundConsole, EMBEDDED, EXTERNAL, REJECTED, ReadError, UNAVAILABLE, native, sftp};
+use super::{BoundConsole, EMBEDDED, EXTERNAL, REJECTED, ReadError, UNAVAILABLE, Installation, sftp};
 use crate::core::http::AppState;
 
-const BROKER: &str = "code-executor:8766";
+pub(super) const BROKER: &str = "ide:8766";
 
 pub(crate) struct EditorEndpoint {
-    pub(crate) host: String,
-    pub(crate) credential: Option<String>,
-    pub(super) key: Option<native::Installation>,
+    pub(in crate::bridge::vscode) host: String,
+    pub(in crate::bridge::vscode) credential: Option<String>,
+    pub(super) key: Option<Installation>,
     pub(super) port: Option<u16>,
-    ssh: Option<sftp::ConsoleCredentials>,
-    id: Uuid,
+    pub(super) ssh: Option<sftp::ConsoleCredentials>,
+    pub(in crate::bridge::vscode) id: Uuid,
 }
 
-impl BoundConsole {
-    pub(crate) async fn editor_endpoint(
-        &self,
+impl EditorEndpoint {
+    pub(crate) async fn resolve(
+        console: &BoundConsole,
         db: &mut PgConnection,
         state: &AppState,
         id: Uuid,
     ) -> Result<EditorEndpoint, &'static str> {
-        if self.embedded() {
+        if console.embedded() {
             let token = tokio::fs::read_to_string("/run/galaris-code/token")
                 .await.map_err(|_| REJECTED)?;
             let token = token.trim();
@@ -54,14 +54,14 @@ impl BoundConsole {
                 id,
             });
         }
-        let key = native::active_in(db, self.connection, &self.credentials, state.encryption.as_deref())
+        let key = console.installation(db, state.encryption.as_deref())
             .await.map_err(|_| UNAVAILABLE)?;
         let (port, credential) = if key.is_some() {
             // A signed helper is the sole authority for this installation.
             // Never forward a stale legacy bearer into its private channel.
             (None, None)
         } else {
-            let (port, token) = self.legacy_editor.as_ref().ok_or("code_runtime_not_configured")?;
+            let (port, token) = console.legacy_runtime().ok_or("code_runtime_not_configured")?;
             if !super::valid_control_token(token) {
                 return Err(REJECTED);
             }
@@ -72,7 +72,7 @@ impl BoundConsole {
             credential,
             key,
             port,
-            ssh: Some(self.credentials.clone()),
+            ssh: Some(console.ssh_credentials().clone()),
             id,
         })
     }
@@ -83,7 +83,7 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> EditorIo for T {}
 pub(crate) type EditorStream = Box<dyn EditorIo>;
 
 impl EditorEndpoint {
-    pub(crate) async fn connect(self) -> Result<EditorStream, &'static str> {
+    pub(in crate::bridge::vscode) async fn connect(self) -> Result<EditorStream, &'static str> {
         let Some(ssh) = self.ssh else {
             let socket = TcpStream::connect(BROKER).await.map_err(|_| EMBEDDED)?;
             return Ok(Box::new(socket));
@@ -94,9 +94,11 @@ impl EditorEndpoint {
                 let channel = if let Some(key) = self.key {
                     let files = session.sftp().map_err(|e| sftp::transport_error(&e))?;
                     let home = sftp::home(session, &files, deadline)?;
+                    // Keep SSH diagnostics out of the browser HTTP and WebSocket frames.
                     let mut stream = key.authenticated_channel(
                         session, &files, &home, deadline, &key.executable(&home),
                         &["editor", "proxy", &self.id.to_string()], b"",
+                        ssh2::ExtendedData::Ignore,
                     )?;
                     let mut ack = [0; 3];
                     stream.read_exact(&mut ack).map_err(|_| ReadError::Transport)?;
@@ -237,5 +239,5 @@ impl AsyncWrite for SshStream {
 }
 
 #[cfg(test)]
-#[path = "../../tests/bound/editor/endpoint/mod.rs"]
+#[path = "../tests/editor/endpoint/mod.rs"]
 mod tests;

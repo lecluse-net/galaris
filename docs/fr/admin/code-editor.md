@@ -2,8 +2,8 @@
 
 # Configurer l’éditeur de code conversationnel
 
-Le runtime `code-executor` supervise code-server 4.151.0, dont l’image et le digest sont
-figés dans `code-executor/Dockerfile`. La passerelle intégrée au backend utilise
+Le service Docker Compose `ide` supervise code-server 4.151.0, dont l’image et le digest sont
+figés dans `back/bridge/vscode/runtime/Dockerfile`. La passerelle intégrée au backend utilise
 `/api/code/gateway/` sur la même URL que Galaris et revalide les sessions HTTP et WebSocket.
 Ne publiez pas le broker sur 8766 ni les sockets Unix de code-server.
 
@@ -141,9 +141,9 @@ Pour la Console embarquée, créez un répertoire de sauvegarde privé, puis :
 ```bash
 mkdir -p artifacts/ide-backups
 chmod 700 artifacts/ide-backups
-docker compose stop code-executor
+docker compose stop ide
 docker compose run --rm --no-deps --entrypoint python3 \
-  -v "$PWD/artifacts/ide-backups:/backup" code-executor \
+  -v "$PWD/artifacts/ide-backups:/backup" ide \
   /opt/galaris-code/profiles.py list
 ```
 
@@ -157,7 +157,7 @@ L'outil ne fait aucun appel réseau. Pour les commandes suivantes, reprenez la c
 - `restore /backup/<uuid>.tar.gz` restaure sous le même UUID, sans écraser un profil existant.
 
 Conservez ces archives privées sur un stockage sauvegardé. Relancez ensuite
-`docker compose start code-executor` et rouvrez le dépôt avec l'utilisateur autorisé.
+`docker compose start ide` et rouvrez le dépôt avec l'utilisateur autorisé.
 
 `make tests-code` vérifie les montages, la consultation, les worktrees et le cycle Git sur
 une forge SSH synthétique. Les tests backend Code utilisent la base PostgreSQL éphémère

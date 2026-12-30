@@ -1054,7 +1054,7 @@ retain their identifiers and organization; other categories are preserved.
 
 The installed `back` image provides the backup binary and PostgreSQL
 clients. Keep it and the container sharing `/data` (`ssh-executor` by default,
-`code-executor` when local SSH is disabled).
+`ide` when local SSH is disabled).
 For a qualified bundle, also retain `RELEASE_DIR` at its original path and the
 associated images. The Rust `release promote` command checks their provenance.
 

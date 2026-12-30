@@ -1,35 +1,12 @@
 use super::*;
-use crate::app::{
-    console::{CommandPlan, CommandRequest, accounts::shares_legacy_helper, fixture::Fixture},
-    harness::contracts::InferenceError,
-};
+use crate::app::console::fixture::Fixture;
 
-#[test]
-fn editor_update_diagnostics_keep_failure_identity_without_remote_output() {
-    let root = std::env::temp_dir().join(format!("synthetic-editor-{}", Uuid::new_v4()));
-    let mut progress = Progress::new();
-    progress.stage("deploy");
-    let error = native::release_error(
-        &["editor", "preflight", "edit"],
-        5,
-        b"Creating the editor user namespace: synthetic-private-credential",
-    );
-    progress.remote(&error);
-    diagnostics::report(&root, Some(12), &progress, Some(502));
-    let file = std::fs::read_dir(&root)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let result = std::fs::read_to_string(file).unwrap();
-    assert!(!result.contains("synthetic-private-credential"));
-    let payload: Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(payload["details"]["exit_code"], 5);
-    assert_eq!(payload["details"]["command"], "editor preflight edit");
-    assert_eq!(payload["causes"][0]["message"], "native_namespaces");
-    std::fs::remove_dir_all(&root).unwrap();
-}
+use crate::{app::console::release_targets as targets, core::params::crypto::Encryption};
+use uuid::Uuid;
+use crate::app::code_server::maintain;
+use sqlx::PgPool;
+use std::{process::ExitCode, sync::Arc};
+use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
@@ -88,41 +65,7 @@ async fn postgres_editor_update_rechecks_every_target_and_preserves_existing_cre
         .await?;
     let targets = select().await?;
     assert_eq!(targets.len(), 1);
-    let agent = targets[0].agent;
-    let mut tx = pool.begin().await?;
-    let prepare = async |db: &mut sqlx::PgConnection| {
-        CommandPlan::prepare(
-            db, &key, agent, first.account, Uuid::new_v4(), Uuid::new_v4(),
-            CommandRequest::Poll { run: Uuid::new_v4(), cursor: 0 },
-        ).await
-    };
-    // A changed target must not fall through to a plain SSH command.
-    assert!(matches!(prepare(&mut tx).await, Err(InferenceError::Forbidden)));
-    let values = connection::runtime::values_for_active_console(&mut tx, first.account, agent)
-        .await?.unwrap();
-    let ssh = transport::credentials(&values, Some(&key)).unwrap();
-    let pending = StoredKey {
-        id: Uuid::new_v4(),
-        connection_scope: native::scope(first.account, &ssh),
-        encrypted_signing_key: key.encrypt(&"2".repeat(64)),
-    };
-    pending.stage(&mut tx, first.account).await?;
-    assert!(matches!(prepare(&mut tx).await, Err(InferenceError::Forbidden)));
-    let releases = Releases::lock(&mut tx, first.account).await?;
-    assert_eq!(releases.active.unwrap().id, targets[0].active.unwrap());
-    assert_eq!(releases.staged.unwrap().id, pending.id);
-    Releases::activate(&mut tx, first.account, pending.id).await?;
-    assert!(prepare(&mut tx).await.is_ok());
-
-    // An inactive peer still depends on the legacy helper until it has an
-    // active authorization for this exact SSH scope.
-    sqlx::query("UPDATE connection_params SET param_value=$2 WHERE connection_id=$1 AND param_name='port'")
-        .bind(second.account).bind(ssh.port.to_string()).execute(&mut *tx).await?;
-    assert!(shares_legacy_helper(&mut tx, first.account, &ssh, Some(&key)).await?);
-    sqlx::query("UPDATE console_exec_credentials SET connection_scope=$2 WHERE connection_id=$1")
-        .bind(second.account).bind(native::scope(second.account, &ssh)).execute(&mut *tx).await?;
-    assert!(!shares_legacy_helper(&mut tx, first.account, &ssh, Some(&key)).await?);
-    tx.rollback().await?;
+    console::check_release_authorization(&pool, &key, &targets[0], first.account, second.account).await?;
     sqlx::query("UPDATE connections SET active=true WHERE id=$1")
         .bind(second.account)
         .execute(&pool)
@@ -131,7 +74,7 @@ async fn postgres_editor_update_rechecks_every_target_and_preserves_existing_cre
         .bind(second.account).execute(&pool).await?;
     let selected = select().await?;
     assert_eq!(selected.len(), 2);
-    assert!(!selected[1].configured(&state).await.unwrap());
+    assert!(!configured(&selected[1], &state).await.unwrap());
     sqlx::query("UPDATE connection_params SET param_value='127.0.0.1' WHERE connection_id=$1 AND param_name='host'")
         .bind(second.account).execute(&pool).await?;
     let before = selected.iter().map(|t| t.active).collect::<Vec<_>>();
@@ -156,4 +99,26 @@ async fn postgres_editor_update_rechecks_every_target_and_preserves_existing_cre
     first.close(&pool).await?;
     std::fs::remove_dir_all(&root)?;
     Ok(())
+}
+
+#[tokio::test]
+async fn editor_install_requires_login_before_accessing_console() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/api/console", listener.local_addr().unwrap());
+    let router = routes().with_state(AppState {
+        pool: sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy_with(sqlx::postgres::PgConnectOptions::new()),
+        encryption: None,
+        secure_cookies: false,
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    });
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let transport = crate::app::llm::rig::provider_transport().unwrap();
+    let client = transport.inner().unwrap();
+    use reqwest::Method;
+    let response = client
+        .request(Method::POST, format!("{base}/connections/7/install-editor"))
+        .send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    task.abort();
 }

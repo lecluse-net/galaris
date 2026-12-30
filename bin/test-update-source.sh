@@ -23,7 +23,8 @@ case " $* " in
         if [[ "$failure" != absent && "${TEST_PREVIOUS_SERVER:-}" != yes ]]; then echo rust-container; fi ;;
     *" ps --all --quiet backend "*)
         if [[ -n "${TEST_PYTHON_SERVER:-}" ]]; then printf '%064d\n' 8; fi ;;
-    *" ps --all --quiet code-executor "*) echo code-container ;;
+    *" ps --all --quiet ide "*) if [[ ${TEST_OLD_IDE:-no} != yes ]]; then echo ide-container; fi ;;
+    *" ps -aq "*service=code-executor*) if [[ ${TEST_OLD_IDE:-no} == yes ]]; then echo old-ide-container; fi ;;
     *" ps --all --quiet ssh-executor "*)
         if [[ "$failure" == ssh_inventory ]]; then echo 'Synthetic SSH inventory failure' >&2; exit 34; fi
         if [[ ${TEST_EXTERNAL_SSH:-no} != yes ]]; then echo ssh-container; fi ;;
@@ -129,19 +130,24 @@ failure=symlink run_update GIT_UPDATE=0 VERSION=missing
 check_start
 target=_update-backend run_update
 check_start
-if grep -Eq ' (build ssh-executor|rm --force (code|ssh)-executor)$' "$STANDALONE_TRACE"; then exit 1; fi
+if grep -Eq ' (build ssh-executor|rm --force (ide|ssh-executor))$' "$STANDALONE_TRACE"; then exit 1; fi
+TEST_OLD_IDE=yes run_update GIT_UPDATE=0
+check_start
+grep -q ' build ide$' "$STANDALONE_TRACE"
+grep -q '^stop old-ide-container$' "$STANDALONE_TRACE"
+grep -q '^rm old-ide-container$' "$STANDALONE_TRACE"
 TEST_LEGACY_CODE=yes run_update GIT_UPDATE=0 SSH_EXECUTOR_ENABLED=false
 check_start
 if grep -q 'compose.ssh.yaml' "$STANDALONE_TRACE"; then exit 1; fi
-grep -q ' rm --force code-executor$' "$STANDALONE_TRACE"
+grep -q ' rm --force ide$' "$STANDALONE_TRACE"
 grep -q '^rm ssh-container$' "$STANDALONE_TRACE"
 if grep -q ' build ssh-executor$' "$STANDALONE_TRACE"; then exit 1; fi
 TEST_EXTERNAL_SSH=yes run_update GIT_UPDATE=0 SSH_EXECUTOR_ENABLED=false
-if grep -q ' rm --force code-executor$' "$STANDALONE_TRACE"; then exit 1; fi
+if grep -q ' rm --force ide$' "$STANDALONE_TRACE"; then exit 1; fi
 TEST_EXTERNAL_SSH=yes run_update GIT_UPDATE=0
 check_start
 grep -q ' build ssh-executor$' "$STANDALONE_TRACE"
-if grep -q ' rm --force code-executor$' "$STANDALONE_TRACE"; then exit 1; fi
+if grep -q ' rm --force ide$' "$STANDALONE_TRACE"; then exit 1; fi
 if grep -q '^rm ssh-container$' "$STANDALONE_TRACE"; then exit 1; fi
 if failure=ssh_inventory run_update GIT_UPDATE=0; then echo 'SSH inventory failure ignored' >&2; exit 1; fi
 grep -q 'stage=build .*exit_code=34 command=ssh-build' "$site"/artifacts/updates/*.log

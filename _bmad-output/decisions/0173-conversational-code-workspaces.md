@@ -11,12 +11,10 @@ authorized reuse of the agent's existing Git identity and SSH forge credentials.
 
 `app.code` owns persistent workspace identities, exact user/agent grants, conversation
 references, browser sessions and the authenticated HTTP/WebSocket gateway. Console owns
-bounded repository discovery and dedicated pinned SSH tunnels. `bridge.code_server`
-registers the runtime adapter and native metadata projections through public ports.
-The `CodeRuntime` port carries typed target and connection references: `app.code` has
-no Console or Agent implementation dependency. The adapter resolves those domains'
-public contracts. The UI is a Chat feature under `front/app/chat/code`; no second
-frontend domain is introduced solely to embed this editor.
+bounded repository discovery and dedicated pinned SSH tunnels. Code uses
+`app.code_server` for editor operations. It delegates VS Code integration to
+`bridge.vscode` as described in decision 0359. The UI is a Chat feature under
+`front/app/chat/code`. No second frontend domain is introduced solely to embed this editor.
 Conversation owns `chat_repository_show`, including the scope of explicitly linked live Tasks;
 Chat publishes requests to its resource-authorized sockets. Existing Document permissions
 and `document_show` exposure do not change.

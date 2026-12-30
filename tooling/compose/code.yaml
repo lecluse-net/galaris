@@ -1,10 +1,10 @@
 # Only synthetic data and keys. No ports, existing volumes or production networks.
 services:
   fixture:
-    build: { context: "${CODE_TEST_SOURCE_DIR:-.}/code-executor", target: qualification }
+    build: { context: "${CODE_TEST_SOURCE_DIR:-.}/back/bridge/vscode/runtime", target: qualification }
     command: [python3, /opt/galaris-code/tests/browser_fixture.py]
     environment: { PYTHONPATH: /opt/galaris-code }
-    volumes: ["${CODE_TEST_SOURCE_DIR:-.}/code-executor/tests:/opt/galaris-code/tests:ro"]
+    volumes: ["${CODE_TEST_SOURCE_DIR:-.}/back/bridge/vscode/tests/runtime:/opt/galaris-code/tests:ro"]
     security_opt: ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined", "no-new-privileges:true"]
     # The disposable SSH forge also needs chroot for privilege separation.
     cap_drop: [ALL]
@@ -19,6 +19,6 @@ services:
     init: true
     network_mode: service:fixture
     volumes:
-      - ${CODE_TEST_SOURCE_DIR:-.}/code-executor/tests:/tests/code:ro
+      - ${CODE_TEST_SOURCE_DIR:-.}/back/bridge/vscode/tests/runtime:/tests/code:ro
       - ${CODE_TEST_ARTIFACT_DIR:-./artifacts/code-runtime}:/artifacts
     command: [npx, playwright, test, --config, code/playwright.config.mjs]

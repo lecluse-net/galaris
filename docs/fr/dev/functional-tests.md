@@ -2562,7 +2562,7 @@ diagnostic conserve le code d'échec initial et ne réaffiche jamais la sortie b
 vérifie la conservation des causes et des sorties utiles sans secrets, les permissions,
 la rétention bornée et le repli explicite lorsque le stockage échoue. La CLI de maintenance
 doit afficher le chemin du diagnostic et poursuivre les autres cibles.
-`code-executor/tests/test_deployment.py` vérifie l’orchestration avec une frontière Docker
+`back/bridge/vscode/tests/runtime/test_deployment.py` vérifie l’orchestration avec une frontière Docker
 simulée, dont l’exigence d’une colonne PID pour `docker top` et le refus de remplacer un
 éditeur dont des processus de session sont actifs. Le contrôleur demande `pid,comm` et
 compare les noms de processus sans leurs PID. Les suites natives ci-dessous vérifient

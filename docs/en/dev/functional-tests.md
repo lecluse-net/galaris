@@ -2346,7 +2346,7 @@ never fall back to raw output.
 `core/tests/test_update_diagnostics.py` checks preservation of causes and useful
 output without secrets, permissions, bounded retention and explicit fallback on storage failure.
 The maintenance CLI must print the diagnostic path and continue checking other targets.
-`code-executor/tests/test_deployment.py` checks orchestration with a simulated Docker boundary,
+`back/bridge/vscode/tests/runtime/test_deployment.py` checks orchestration with a simulated Docker boundary,
 including Docker's requirement for a PID column in `docker top` and refusal to replace an
 editor with active session processes. The controller requests `pid,comm` and compares process
 names without their PIDs. The native suites below separately exercise actual code-server

@@ -643,9 +643,16 @@
       },
       {
         "files": [
+          "back/app/code/editor.rs"
+        ],
+        "source": "app.code",
+        "target": "app.code_server"
+      },
+      {
+        "files": [
           "back/app/code/checkout.rs",
           "back/app/code/editor.rs",
-          "back/app/code/editor/gateway.rs",
+          "back/app/code/editor_configuration.rs",
           "back/app/code/presentation.rs",
           "back/app/code/repositories.rs",
           "back/app/code/repositories/store.rs"
@@ -676,24 +683,10 @@
       },
       {
         "files": [
-          "back/app/code/editor/gateway/socket.rs"
-        ],
-        "source": "app.code",
-        "target": "core.allocation_capacity"
-      },
-      {
-        "files": [
           "back/app/code/models.rs"
         ],
         "source": "app.code",
         "target": "core.dbadmin"
-      },
-      {
-        "files": [
-          "back/app/code/editor/gateway/http.rs"
-        ],
-        "source": "app.code",
-        "target": "core.http"
       },
       {
         "files": [
@@ -710,6 +703,29 @@
         ],
         "source": "app.code",
         "target": "core.websocket"
+      },
+      {
+        "files": [
+          "back/app/code_server/maintenance.rs",
+          "back/app/code_server/mod.rs"
+        ],
+        "source": "app.code_server",
+        "target": "app.console"
+      },
+      {
+        "files": [
+          "back/app/code_server/mod.rs"
+        ],
+        "source": "app.code_server",
+        "target": "bridge.vscode"
+      },
+      {
+        "files": [
+          "back/app/code_server/deployment.rs",
+          "back/app/code_server/mod.rs"
+        ],
+        "source": "app.code_server",
+        "target": "core.http"
       },
       {
         "files": [
@@ -880,6 +896,7 @@
         "files": [
           "back/app/console/accounts.rs",
           "back/app/console/bound.rs",
+          "back/app/console/deployment.rs",
           "back/app/console/provision.rs",
           "back/app/console/router.rs",
           "back/app/console/transport.rs"
@@ -896,10 +913,8 @@
       },
       {
         "files": [
-          "back/app/console/bound/editor.rs",
-          "back/app/console/bound/editor/endpoint.rs",
-          "back/app/console/native.rs",
-          "back/app/console/router.rs"
+          "back/app/console/bound.rs",
+          "back/app/console/native.rs"
         ],
         "source": "app.console",
         "target": "core.http"
@@ -914,13 +929,6 @@
         ],
         "source": "app.console",
         "target": "core.params"
-      },
-      {
-        "files": [
-          "back/app/console/bound/editor.rs"
-        ],
-        "source": "app.console",
-        "target": "core.tls"
       },
       {
         "files": [
@@ -6811,6 +6819,38 @@
       },
       {
         "files": [
+          "back/bridge/vscode/deployment.rs",
+          "back/bridge/vscode/editor.rs",
+          "back/bridge/vscode/legacy.rs"
+        ],
+        "source": "bridge.vscode",
+        "target": "app.console"
+      },
+      {
+        "files": [
+          "back/bridge/vscode/gateway/socket.rs"
+        ],
+        "source": "bridge.vscode",
+        "target": "core.allocation_capacity"
+      },
+      {
+        "files": [
+          "back/bridge/vscode/editor/endpoint.rs",
+          "back/bridge/vscode/gateway.rs",
+          "back/bridge/vscode/gateway/http.rs"
+        ],
+        "source": "bridge.vscode",
+        "target": "core.http"
+      },
+      {
+        "files": [
+          "back/bridge/vscode/editor.rs"
+        ],
+        "source": "bridge.vscode",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/bridge/whatsapp/archive.rs",
           "back/bridge/whatsapp/verification.rs"
         ],
@@ -7571,7 +7611,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 460,
+      "domain_edges": 464,
       "fan_in": [
         {
           "count": 38,
@@ -7996,6 +8036,20 @@
           ]
         },
         {
+          "count": 8,
+          "module": "app.console",
+          "modules": [
+            "app.agent",
+            "app.code",
+            "app.code_server",
+            "app.connection",
+            "app.file_share",
+            "app.mcp",
+            "app.services",
+            "bridge.vscode"
+          ]
+        },
+        {
           "count": 7,
           "module": "app.dispatch",
           "modules": [
@@ -8056,18 +8110,6 @@
             "app.process",
             "app.services",
             "bridge.calendar"
-          ]
-        },
-        {
-          "count": 6,
-          "module": "app.console",
-          "modules": [
-            "app.agent",
-            "app.code",
-            "app.connection",
-            "app.file_share",
-            "app.mcp",
-            "app.services"
           ]
         },
         {
@@ -8307,6 +8349,13 @@
         },
         {
           "count": 1,
+          "module": "app.code_server",
+          "modules": [
+            "app.code"
+          ]
+        },
+        {
+          "count": 1,
           "module": "app.project",
           "modules": [
             "app.work"
@@ -8443,6 +8492,13 @@
           "module": "bridge.together",
           "modules": [
             "app.llm"
+          ]
+        },
+        {
+          "count": 1,
+          "module": "bridge.vscode",
+          "modules": [
+            "app.code_server"
           ]
         },
         {
@@ -8980,6 +9036,17 @@
         },
         {
           "count": 5,
+          "module": "app.code",
+          "modules": [
+            "app.code_server",
+            "app.console",
+            "app.conversation",
+            "app.harness",
+            "app.signals"
+          ]
+        },
+        {
+          "count": 5,
           "module": "app.harnesses",
           "modules": [
             "app.agent",
@@ -8998,16 +9065,6 @@
             "app.file_share",
             "app.harness",
             "app.services"
-          ]
-        },
-        {
-          "count": 4,
-          "module": "app.code",
-          "modules": [
-            "app.console",
-            "app.conversation",
-            "app.harness",
-            "app.signals"
           ]
         },
         {
@@ -9073,6 +9130,14 @@
             "app.connection",
             "app.messenger",
             "app.services"
+          ]
+        },
+        {
+          "count": 2,
+          "module": "app.code_server",
+          "modules": [
+            "app.console",
+            "bridge.vscode"
           ]
         },
         {
@@ -9318,6 +9383,13 @@
         },
         {
           "count": 1,
+          "module": "bridge.vscode",
+          "modules": [
+            "app.console"
+          ]
+        },
+        {
+          "count": 1,
           "module": "bridge.xai",
           "modules": [
             "app.llm"
@@ -9331,6 +9403,7 @@
           "app.calendar",
           "app.chat",
           "app.code",
+          "app.code_server",
           "app.connection",
           "app.console",
           "app.contact",
@@ -9390,6 +9463,7 @@
           "bridge.systemone",
           "bridge.telegram",
           "bridge.together",
+          "bridge.vscode",
           "bridge.whatsapp",
           "bridge.xai"
         ]
@@ -13748,7 +13822,6 @@
           "deployment.rs",
           "files.rs",
           "keys.rs",
-          "legacy.rs",
           "manager.rs",
           "mod.rs",
           "models.rs",
@@ -13783,6 +13856,18 @@
         "layer": "app",
         "name": "app.code",
         "path": "back/app/code"
+      },
+      {
+        "capabilities": [
+          "deployment.rs",
+          "maintenance.rs",
+          "mod.rs"
+        ],
+        "conditional": false,
+        "exists": true,
+        "layer": "app",
+        "name": "app.code_server",
+        "path": "back/app/code_server"
       },
       {
         "capabilities": [
@@ -13942,13 +14027,17 @@
       },
       {
         "capabilities": [
+          "deployment.rs",
+          "editor.rs",
+          "gateway.rs",
+          "legacy.rs",
           "mod.rs"
         ],
         "conditional": false,
         "exists": true,
         "layer": "bridge",
-        "name": "bridge.code_server",
-        "path": "back/bridge/code_server"
+        "name": "bridge.vscode",
+        "path": "back/bridge/vscode"
       },
       {
         "capabilities": [
@@ -16511,7 +16600,7 @@
         "declared_path": "/api/code/workspaces/{id}/sessions",
         "file": "back/app/code/editor/opening.rs",
         "handler": "open",
-        "line": 8,
+        "line": 7,
         "method": "POST",
         "module": "app.code"
       },
@@ -16519,7 +16608,7 @@
         "declared_path": "/api/code/sessions/{id}/resume",
         "file": "back/app/code/editor/opening.rs",
         "handler": "resume",
-        "line": 9,
+        "line": 8,
         "method": "POST",
         "module": "app.code"
       },
@@ -16527,7 +16616,7 @@
         "declared_path": "/api/code/gateway/{id}/launch",
         "file": "back/app/code/editor.rs",
         "handler": "page",
-        "line": 75,
+        "line": 76,
         "method": "GET",
         "module": "app.code"
       },
@@ -16535,7 +16624,7 @@
         "declared_path": "/api/code/gateway/{id}/launch",
         "file": "back/app/code/editor.rs",
         "handler": "launch",
-        "line": 75,
+        "line": 76,
         "method": "POST",
         "module": "app.code"
       },
@@ -16586,6 +16675,14 @@
         "line": 38,
         "method": "GET",
         "module": "app.code"
+      },
+      {
+        "declared_path": "/api/console/connections/{id}/install-editor",
+        "file": "back/app/code_server/deployment.rs",
+        "handler": "install_editor",
+        "line": 17,
+        "method": "POST",
+        "module": "app.code_server"
       },
       {
         "declared_path": "/api/connections/personal",
@@ -16980,18 +17077,10 @@
         "module": "app.console"
       },
       {
-        "declared_path": "/api/console/connections/{id}/install-editor",
-        "file": "back/app/console/router.rs",
-        "handler": "install_editor",
-        "line": 58,
-        "method": "POST",
-        "module": "app.console"
-      },
-      {
         "declared_path": "/api/console/embedded/provision",
         "file": "back/app/console/router.rs",
         "handler": "provision_embedded",
-        "line": 62,
+        "line": 58,
         "method": "POST",
         "module": "app.console"
       },

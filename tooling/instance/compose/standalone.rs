@@ -22,8 +22,8 @@ pub(crate) fn standalone_storage_overlay(
         .ok_or("Missing Chat mount")?;
     chat["read_only"] = Value::Bool(false);
     // Code uses the same data root whether or not the local SSH service runs.
-    if config["services"].get("code-executor").is_some() {
-        overlay["services"]["code-executor"]["volumes"] =
+    if config["services"].get("ide").is_some() {
+        overlay["services"]["ide"]["volumes"] =
             serde_json::json!([super::mount(config, "/data")?]);
     }
     Ok(overlay)

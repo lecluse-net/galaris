@@ -21,19 +21,19 @@ use crate::core::http::ApiError;
 use crate::core::params::crypto::Encryption;
 
 #[derive(sqlx::FromRow)]
-pub(super) struct StoredKey {
+pub(crate) struct StoredKey {
     pub id: Uuid,
     pub connection_scope: String,
     pub encrypted_signing_key: String,
 }
 
-pub(super) struct Installation {
+pub(crate) struct Installation {
     pub id: Uuid,
     scope: [u8; 32],
     signing: SigningKey,
 }
 
-pub(super) fn scope(id: i32, ssh: &ConsoleCredentials) -> String {
+pub(crate) fn scope(id: i32, ssh: &ConsoleCredentials) -> String {
     hex::encode(Sha256::digest(python_json(
         &json!([id, ssh.host, ssh.port, ssh.username, ssh.known_host_key]),
         false,
@@ -66,7 +66,7 @@ pub(super) async fn active_in(
         .transpose()
 }
 
-pub(super) fn verify_active(
+pub(crate) fn verify_active(
     key: &Installation,
     session: &Session,
     sftp: &Sftp,
@@ -154,7 +154,7 @@ impl Installation {
 
     /// Execute only an internally chosen operation, after
     /// verifying the SSH account and the exact installation path.
-    pub(super) fn authenticated_channel(
+    pub(crate) fn authenticated_channel(
         &self,
         session: &Session,
         sftp: &Sftp,
@@ -163,6 +163,7 @@ impl Installation {
         path: &Path,
         arguments: &[&str],
         stdin: &[u8],
+        stderr: ExtendedData,
     ) -> Result<ssh2::Channel, ReadError> {
         if !path.starts_with(
             self.directory(home)
@@ -196,13 +197,6 @@ impl Installation {
         let mut channel = session
             .channel_session()
             .map_err(|error| sftp::transport_error(&error))?;
-        // The proxy carries raw HTTP and WebSocket frames. Diagnostic bytes
-        // must never become part of a browser response.
-        let stderr = if matches!(arguments, ["editor", "proxy", _]) {
-            ExtendedData::Ignore
-        } else {
-            ExtendedData::Merge
-        };
         channel
             .handle_extended_data(stderr)
             .map_err(|error| sftp::transport_error(&error))?;
@@ -235,7 +229,7 @@ impl Installation {
         stdin: &[u8],
     ) -> Result<Value, ReadError> {
         let channel =
-            self.authenticated_channel(session, sftp, home, deadline, path, arguments, stdin)?;
+            self.authenticated_channel(session, sftp, home, deadline, path, arguments, stdin, ExtendedData::Merge)?;
         let (exit, payload) = Self::receipt(channel)?;
         if exit != 0 {
             return Err(release_error(arguments, exit, &payload));
@@ -243,7 +237,7 @@ impl Installation {
         serde_json::from_slice(&payload).map_err(|_| ReadError::InvalidText)
     }
 
-    pub(super) fn receipt(mut channel: ssh2::Channel) -> Result<(i32, Vec<u8>), ReadError> {
+    pub(crate) fn receipt(mut channel: ssh2::Channel) -> Result<(i32, Vec<u8>), ReadError> {
         channel
             .send_eof()
             .map_err(|error| sftp::transport_error(&error))?;
@@ -261,9 +255,13 @@ impl Installation {
     }
 }
 
+#[cfg(test)]
+#[path = "tests/native/mod.rs"]
+mod tests;
+
 /// SSH merges stderr with the helper response. Only known operations
 /// and diagnostic categories can cross this boundary, never remote bytes.
-pub(super) fn release_error(arguments: &[&str], exit: i32, payload: &[u8]) -> ReadError {
+pub(crate) fn release_error(arguments: &[&str], exit: i32, payload: &[u8]) -> ReadError {
     let operation = match arguments {
         ["editor", "prepare"] => "editor prepare",
         ["editor", "preflight", "read"] => "editor preflight read",
@@ -296,7 +294,3 @@ pub(super) fn release_error(arguments: &[&str], exit: i32, payload: &[u8]) -> Re
         reason,
     }
 }
-
-#[cfg(test)]
-#[path = "tests/native/mod.rs"]
-mod tests;

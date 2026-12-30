@@ -25,10 +25,10 @@ fn models() -> [Value; 2] {
 #[test]
 fn standalone_without_ssh_gives_code_only_the_original_data_root() {
     let [mut base, default] = models();
-    assert!(default["services"].get("code-executor").is_none());
-    base["services"]["code-executor"] = json!({});
+    assert!(default["services"].get("ide").is_none());
+    base["services"]["ide"] = json!({});
     let enabled = standalone_storage_overlay(&base, "123:456").unwrap();
-    assert_eq!(enabled["services"]["code-executor"]["volumes"][0]["source"], "app");
+    assert_eq!(enabled["services"]["ide"]["volumes"][0]["source"], "app");
     base["services"]["back"]["environment"]["SSH_EXECUTOR_ENABLED"] = json!("false");
     for root in [
         json!({"type":"volume","target":"/data","source":"app","volume":{"subpath":"tenant","nocopy":true}}),
@@ -38,7 +38,7 @@ fn standalone_without_ssh_gives_code_only_the_original_data_root() {
             root, {"type":"bind","target":"/data/files","source":"/srv/files"}
         ]);
         let overlay = standalone_storage_overlay(&base, "123:456").unwrap();
-        assert_eq!(overlay["services"]["code-executor"]["volumes"], json!([root]));
+        assert_eq!(overlay["services"]["ide"]["volumes"], json!([root]));
     }
 }
 

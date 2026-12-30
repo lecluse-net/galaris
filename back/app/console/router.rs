@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{delete, get, post},
 };
@@ -54,10 +54,6 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(
             "/api/console/connections/{id}/helper",
             delete(remove_helper),
-        )
-        .route(
-            "/api/console/connections/{id}/install-editor",
-            post(install_editor),
         )
         .route("/api/console/embedded/provision", post(provision_embedded))
 }
@@ -273,7 +269,7 @@ async fn install_helper(
     headers: HeaderMap,
     Path(id): Path<i32>,
 ) -> Result<Json<Value>, ApiError> {
-    super::deployment::install(&state, &actor, &headers, id, false, false)
+    super::deployment::install(&state, &actor, &headers, id)
         .await
         .map(Json)
 }
@@ -286,24 +282,6 @@ async fn remove_helper(
 ) -> Result<StatusCode, ApiError> {
     super::deployment::remove(&state, &actor, &headers, id).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-#[derive(Deserialize)]
-struct EditorOptions {
-    upgrade: Option<String>,
-}
-
-async fn install_editor(
-    State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Path(id): Path<i32>,
-    Query(options): Query<EditorOptions>,
-) -> Result<Json<Value>, ApiError> {
-    let upgrade = crate::core::http::query_flag(options.upgrade.as_deref())?.unwrap_or(false);
-    super::deployment::install(&state, &actor, &headers, id, true, upgrade)
-        .await
-        .map(Json)
 }
 
 #[cfg(test)]

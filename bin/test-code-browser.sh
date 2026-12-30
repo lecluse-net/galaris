@@ -12,8 +12,8 @@ chmod 755 "$work" "$CODE_TEST_SOURCE_DIR"
 validation_archive "$PWD" "$work/source.tar"
 tar -C "$CODE_TEST_SOURCE_DIR" -xf "$work/source.tar"
 # Reproduce the private modes used by the real SFTP deployment bundle.
-chmod 700 "$CODE_TEST_SOURCE_DIR/code-executor/extension"
-chmod 600 "$CODE_TEST_SOURCE_DIR/code-executor/extension/"*
+chmod 700 "$CODE_TEST_SOURCE_DIR/back/bridge/vscode/runtime/extension"
+chmod 600 "$CODE_TEST_SOURCE_DIR/back/bridge/vscode/runtime/extension/"*
 compose=(docker compose -p "$project" -f "$CODE_TEST_SOURCE_DIR/tooling/compose/code.yaml")
 cleanup() {
   "${compose[@]}" logs --no-color fixture > "$CODE_TEST_ARTIFACT_DIR/fixture.log" 2>&1 || true

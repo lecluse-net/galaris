@@ -243,7 +243,7 @@ fn installation(input: &Value, directory: &str, project: &str) -> Check<[String;
         .split(',')
         .any(|f| f.ends_with("/compose.release.yaml"));
     let executor = if live["services"]["back"]["environment"]["SSH_EXECUTOR_ENABLED"] == "false" {
-        "code-executor"
+        "ide"
     } else {
         "ssh-executor"
     };

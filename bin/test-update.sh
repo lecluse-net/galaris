@@ -212,7 +212,7 @@ case " $* " in
             fi
             case "$service" in
                 container-backend) echo "$legacy_image" ;;
-                container-code-executor) echo "$executor_image" ;;
+                container-ide) echo "$executor_image" ;;
                 container-back) echo "$rust_image" ;;
                 *) echo "$frontend_image" ;;
             esac
@@ -726,7 +726,7 @@ cp "$repo_dir/bin/"{online-update,maintenance-json}.sh "$release_case/bin/"
 for script in load-release init-data-volume finalize-internal-secrets; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$release_case/bin/$script.sh"
 done
-printf '%s\n' "$executor_image galaris-release-code-executor:synthetic" \
+printf '%s\n' "$executor_image galaris-release-ide:synthetic" \
     "$frontend_image galaris-release-front:synthetic" \
     "$rust_image galaris-release-rust-back:synthetic" > "$release_fixture/IMAGE_IDS"
 cp "$release_fixture/IMAGE_IDS" "$release_fixture/TESTED_IMAGE_IDS"

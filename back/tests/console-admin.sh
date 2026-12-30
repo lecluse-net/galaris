@@ -56,6 +56,7 @@ account=$(console_number connection_id <<<"$created")
 test "$(console_http --fail "${admin[@]}" "$console_origin/console/executor/availability")" = '{"in_use":true}'
 test "$(console_code "${outsider[@]}" -X POST "$console_origin/console/connections/$account/test")" = 403
 test "$(console_code "${outsider[@]}" -X POST "$console_origin/console/connections/$account/install-helper")" = 403
+test "$(console_code "${outsider[@]}" -X POST "$console_origin/console/connections/$account/install-editor")" = 403
 healthy=$(console_http --fail-with-body "${admin[@]}" -X POST "$console_origin/console/connections/$account/test")
 [[ "$healthy" == *'"home_writable":true'* && "$healthy" == *'"mode":"enhanced"'* && "$healthy" == *'"operation_recovery_available":true'* ]] || { printf "Unexpected Console status: %s\n" "$healthy" >&2; return 1; }
 software=$(console_http --fail "${admin[@]}" "$console_origin/console/connections/$account/software")

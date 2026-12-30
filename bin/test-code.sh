@@ -13,7 +13,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-cp -r code-executor/. "$source_dir/"
+cp -r back/bridge/vscode/runtime/. "$source_dir/"
+cp -r back/bridge/vscode/tests/runtime "$source_dir/tests"
 chmod 700 "$source_dir/extension"
 chmod 600 "$source_dir/extension/"*
 docker build --target qualification -t "$tag" "$source_dir"

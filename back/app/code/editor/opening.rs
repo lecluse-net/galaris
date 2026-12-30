@@ -1,7 +1,6 @@
 use super::{controls::Request, reservations::{Opening, forbidden}, *};
 use crate::core::{http::query_flag, user::Actor};
 use axum::{extract::Query, routing::post};
-use serde_json::Value;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -37,7 +36,8 @@ async fn resume(
     let mut tx = state.pool.begin().await?;
     let row = Opening::recover(&mut tx, &actor, id, automatic).await?;
     let (console, _) = row.target(&state, &mut tx).await?;
-    let restarted = match console.editor(&mut tx, &state, id, "touch", Value::Null).await {
+    let restarted = match runtime::EditorEndpoint::resolve(&console, &mut tx, &state, id)
+        .await.map_err(offline)?.touch().await {
         Ok(()) => false,
         Err("gone") => true,
         Err(reason) => return Err(offline(reason)),
@@ -57,12 +57,8 @@ impl Opening {
             let row = Lease::lock(&mut tx, id, false).await?;
             if !row.owned(actor) || row.permit.connection_id != self.connection { return Err(forbidden()); }
             let (console, target) = row.target(state, &mut tx).await?;
-            let payload = json!({
-                "root":row.root,"home":row.home,"mode":row.mode,
-                "git_paths":target.checkout.git_paths,"root_identity":target.root_identity,
-                "git_identities":target.git_identities
-            });
-            console.editor(&mut tx, state, id, "open", payload).await.map_err(offline)?;
+            runtime::EditorEndpoint::resolve(&console, &mut tx, state, id)
+                .await.map_err(offline)?.open(&target, &row.mode).await.map_err(offline)?;
             // The grant and workspace remain locked. Recheck expiry, family
             // and roles without fetching the same checkout a second time.
             Permit::lock(&mut tx, id, false).await?;
@@ -70,7 +66,8 @@ impl Opening {
                 row.target(state, &mut tx).await?;
             }
             if let Some(request) = body.filter(|r| r.file.is_some() || r.view.is_some()) {
-                console.editor(&mut tx, state, id, "navigate", request.navigation()).await.map_err(offline)?;
+                runtime::EditorEndpoint::resolve(&console, &mut tx, state, id)
+                    .await.map_err(offline)?.navigate(request.navigation()).await.map_err(offline)?;
             }
             row.info()
         }.await;

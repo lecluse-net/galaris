@@ -72,7 +72,7 @@ impl Drop for Driver {
 }
 
 pub(super) async fn proxy(
-    gate: Gate,
+    revoked: impl Future<Output = ()> + Send + 'static,
     upstream: Upstream,
     request: Request,
 ) -> Result<Response, ApiError> {
@@ -93,7 +93,7 @@ pub(super) async fn proxy(
     let driver = Driver(tokio::spawn(async move {
         tokio::select! {
             _ = connection => (),
-            _ = gate.watch() => (),
+            _ = revoked => (),
         }
     }));
     let response = client.send_request(outbound).await.map_err(|_| disconnected())?;

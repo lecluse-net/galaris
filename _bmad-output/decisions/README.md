@@ -4,6 +4,8 @@
 
 - [0361 — Exploitation et sauvegarde des données d’une instance](0361-instance-backup.md)
 
+- [0359 — Intégration de code-server](0359-code-server.md)
+
 - [0358 — Crates Rust des modules sans cycle](0358-rust-workspace.md)
 
 - [0357 — Un répertoire de tests par module backend](0357-module-tests.md)

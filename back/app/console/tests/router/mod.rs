@@ -35,7 +35,6 @@ async fn console_requires_login_before_executor_access_ssh_or_configuration_chan
         (Method::POST, "connections/7/test", StatusCode::UNAUTHORIZED),
         (Method::POST, "connections/7/generate-key", StatusCode::UNAUTHORIZED),
         (Method::POST, "connections/7/install-helper", StatusCode::UNAUTHORIZED),
-        (Method::POST, "connections/7/install-editor", StatusCode::UNAUTHORIZED),
         (Method::DELETE, "connections/7/helper", StatusCode::UNAUTHORIZED),
         (Method::POST, "embedded/provision", StatusCode::UNAUTHORIZED),
     ] {

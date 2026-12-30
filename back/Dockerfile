@@ -153,6 +153,7 @@ ENV TMPDIR=/work/scratch
 RUN mkdir -p "$TMPDIR" && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 COPY --from=galaris_exec_source Cargo.toml Cargo.lock build-linux.sh ./
 COPY --from=galaris_exec_source src/ src/
+COPY bridge/vscode/native/ /back/bridge/vscode/native/
 RUN sh build-linux.sh /bundle
 
 FROM tests AS console-tests
@@ -169,7 +170,7 @@ FROM --platform=linux/amd64 node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043
 FROM --platform=linux/arm64 node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS console-node-arm64
 FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS console-editor-deps
 WORKDIR /deps
-COPY --from=code_executor security-deps/package*.json ./
+COPY bridge/vscode/runtime/security-deps/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS console-editor-pack
@@ -182,8 +183,8 @@ COPY --from=console-editor-deps /deps/node_modules/tar /vscode/amd64/lib/vscode/
 COPY --from=console-editor-deps /deps/node_modules/tar /vscode/arm64/lib/vscode/node_modules/tar
 COPY --from=console-editor-deps /deps/node_modules/undici /vscode/amd64/lib/vscode/node_modules/undici
 COPY --from=console-editor-deps /deps/node_modules/undici /vscode/arm64/lib/vscode/node_modules/undici
-COPY --from=code_executor extension/ /vscode/amd64/lib/vscode/extensions/galaris.galaris-repository/
-COPY --from=code_executor extension/ /vscode/arm64/lib/vscode/extensions/galaris.galaris-repository/
+COPY bridge/vscode/runtime/extension/ /vscode/amd64/lib/vscode/extensions/galaris.galaris-repository/
+COPY bridge/vscode/runtime/extension/ /vscode/arm64/lib/vscode/extensions/galaris.galaris-repository/
 RUN mkdir /vscode-archives && for architecture in amd64 arm64; do \
       tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "/vscode-archives/$architecture.tar.gz" -C "/vscode/$architecture" . || exit; \
     done
@@ -194,8 +195,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends zip \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /legacy
-COPY --from=code_executor editor_native.py editor_support.py ./
-COPY assets/console-legacy-removal.py ./__main__.py
+COPY bridge/vscode/runtime/editor_native.py bridge/vscode/runtime/editor_support.py ./
+COPY bridge/vscode/runtime/console-legacy-removal.py ./__main__.py
 RUN zip -q -X /console-legacy-removal.pyz __main__.py editor_native.py editor_support.py
 
 FROM pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837 AS backup-clients

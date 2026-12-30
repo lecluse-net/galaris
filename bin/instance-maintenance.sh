@@ -32,7 +32,7 @@ prepare_instance() {
     local -a details run_binding=()
     rust=$(docker compose "$@" ps --all --quiet back)
     local executor=ssh-executor
-    if [[ ${SSH_EXECUTOR_ENABLED:-true} == false ]]; then executor=code-executor; fi
+    if [[ ${SSH_EXECUTOR_ENABLED:-true} == false ]]; then executor=ide; fi
     witness=$(docker compose "$@" ps --all --quiet "$executor")
     if [[ ! "$rust" =~ ^[0-9a-f]{64}$ || ! "$witness" =~ ^[0-9a-f]{64}$ ]]; then
         echo "Standalone backup requires one installed Rust server and its $executor sharing /data." >&2

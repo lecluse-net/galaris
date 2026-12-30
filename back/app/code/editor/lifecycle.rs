@@ -84,9 +84,9 @@ async fn close(state: &AppState, id: Uuid, connection: i32) -> Result<(), ApiErr
     };
     // Pin the destination under the runtime lock. The broker stops this
     // UUID only, and the revocation is already durable before network I/O.
-    let endpoint = console.editor_endpoint(&mut tx, state, id).await.map_err(offline)?;
+    let endpoint = runtime::EditorEndpoint::resolve(&console, &mut tx, state, id).await.map_err(offline)?;
     tx.commit().await?;
-    match console.control_editor(endpoint, id, "stop", json!(false)).await {
+    match endpoint.stop().await {
         Ok(()) | Err("gone") => (),
         Err(reason) => return Err(offline(reason)),
     }

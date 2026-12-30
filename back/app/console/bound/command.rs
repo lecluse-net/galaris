@@ -463,6 +463,7 @@ impl Remote<'_> {
                     &key.executable(&self.home),
                     &["console", name, &run.to_string()],
                     &data,
+                    ssh2::ExtendedData::Merge,
                 )?
             }
             Helper::Legacy(path) => {

@@ -1,16 +1,23 @@
 use crate::modules::Module;
 
 mod accounts;
-pub(crate) use accounts::account_binding;
+pub(crate) use accounts::{ReleaseTarget, account_binding, release_targets};
 mod bound;
 #[cfg(test)]
 pub(crate) use bound::fixture;
 mod credentials;
 mod deployment;
-pub(crate) use deployment::update_editors;
+pub(crate) use deployment::{
+    Access, ActiveRelease, Attachment, Inspection, LegacyRelease, Progress, ReleasePayload, ReleaseSessions, StagedRelease, install_as,
+};
+pub(crate) use transport::helper_version;
+#[cfg(test)]
+#[path = "tests/support/authorization.rs"]
+mod authorization;
+#[cfg(test)]
+pub(crate) use authorization::check_release_authorization;
 mod files;
 mod keys;
-mod legacy;
 mod manager;
 pub(crate) use manager::embedded_enabled;
 mod models;
@@ -23,8 +30,8 @@ mod sftp;
 mod transport;
 
 pub(crate) use bound::{
-    BoundConsole, CheckoutObservation, CommandPlan, CommandRequest, ConsoleError, EditorEndpoint,
-    EditorStream, Probe, RepositoryListing, RepositoryTarget, SelectedConsole,
+    BoundConsole, CheckoutObservation, CommandPlan, CommandRequest, ConsoleError,
+    Probe, RepositoryListing, RepositoryTarget, SelectedConsole,
 };
 pub(crate) use files::{ConsoleFiles, FileEntry, FileError};
 pub(crate) use router::{routes, test_saved_connection};
@@ -35,3 +42,13 @@ pub(crate) const MODULE: Module = Module {
     privileges: privileges::DEFINITIONS,
     ..Module::new("app.console")
 };
+
+// Transport operations for adapters using a resolved Console account.
+pub(crate) mod ssh {
+    pub(crate) use super::native::{Installation, release_error};
+    pub(crate) use super::deployment::{home_uid, checked_file, directory_exists};
+    pub(crate) use super::sftp::{
+        ConsoleCredentials, Deadline, ReadError, home, missing,
+        read_exact_text, set_timeout, transport_error, with_session,
+    };
+}

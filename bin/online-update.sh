@@ -196,7 +196,7 @@ online_running() {
             if ($inventory | length) == 0 then "new"
             elif any(.Service=="backend") then
                 [$inventory[] | select(.Service=="backend" or .Service=="frontend" or
-                    .Service=="ssh-executor" or .Service=="code-executor" or .Service=="browser-executor")
+                    .Service=="ssh-executor" or .Service=="ide" or .Service=="code-executor" or .Service=="browser-executor")
                     | select(.State!="exited") | "\(.Service)=\(.State // "unknown")"] as $blocking |
                 if any(.Service=="back" or .Service=="rust-backend" or .Service=="edge") then
                     error("Mixed server installations")
@@ -298,7 +298,7 @@ online_install() {
 online_compatible() {
     local service id
     if [[ -n "${RELEASE_DIR:-}" ]]; then
-        for service in browser-executor ssh-executor code-executor; do
+        for service in browser-executor ssh-executor ide; do
             id=$("${online_stack[@]}" ps -q "$service") || return
             [[ -z "$id" ]] && continue
             [[ $(docker inspect --format '{{.Image}}' "$id") == "$(online_image "$service")" ]] ||

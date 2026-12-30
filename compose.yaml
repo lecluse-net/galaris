@@ -33,7 +33,6 @@ services:
             additional_contexts:
                 instance_source: ./tooling/instance
                 galaris_exec_source: ./galaris-exec
-                code_executor: ./code-executor
                 skills_source: ./back/assets/system_skills
                 service_catalog_source: ./back/assets/service_catalog
                 product_docs: ./docs
@@ -171,7 +170,7 @@ services:
 
     code-secrets:
         profiles: [provision]
-        build: { context: ./code-executor, target: runtime }
+        build: { context: ./back/bridge/vscode/runtime, target: runtime }
         entrypoint: ["python3", "/opt/galaris-code/provision-credential.py"]
         user: "0:19997"
         volumes: ["code_credentials:/run/galaris-code"]
@@ -182,8 +181,8 @@ services:
         security_opt: ["no-new-privileges:true"]
         restart: "no"
 
-    code-executor:
-        build: { context: ./code-executor, target: runtime }
+    ide:
+        build: { context: ./back/bridge/vscode/runtime, target: runtime }
         restart: unless-stopped
         volumes:
             - executor_control:/data/ssh-executor/run

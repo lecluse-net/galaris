@@ -1088,7 +1088,7 @@ reprises avec leurs identifiants et leur répartition ; les autres catégories s
 
 L’image installée de `back` fournit le binaire de sauvegarde et les clients
 PostgreSQL. Conservez-la avec le conteneur qui partage `/data`
-(`ssh-executor` par défaut, `code-executor` si la Console locale est désactivée).
+(`ssh-executor` par défaut, `ide` si la Console locale est désactivée).
 Pour un lot qualifié, gardez aussi `RELEASE_DIR` à son emplacement initial et
 les images associées. La commande Rust `release promote` contrôle leur provenance.
 

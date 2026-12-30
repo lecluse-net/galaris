@@ -1,7 +1,7 @@
 //! Launch VS Code under the authenticated installation and the current SSH account.
 
-use crate::editor_transport::installed_release;
-use crate::sandbox::{Checkout, EditorMounts, run};
+use super::editor_transport::installed_release;
+use super::sandbox::{Checkout, EditorMounts, run};
 use serde::Deserialize;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -134,21 +134,8 @@ fn wait_for_socket(pid: libc::pid_t, socket: &Path, log: &Path) -> io::Result<()
     }
 }
 
-#[test]
-fn editor_start_reports_supervisor_loss_without_waiting_for_a_socket() {
-    let child = Command::new("/bin/false").spawn().unwrap();
-    let pid = child.id() as libc::pid_t;
-    let missing = Path::new("");
-    let error = wait_for_socket(pid, missing, missing).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("supervisor exited during startup")
-    );
-    // The supervisor was already reaped. ECHILD must not start another wait.
-    let error = wait_for_socket(pid, missing, missing).unwrap_err();
-    assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
-}
+#[cfg(test)]
+include!("../tests/native/startup.rs");
 
 fn reuse_legacy_profile(
     home: &Path,
@@ -526,7 +513,7 @@ pub fn check(installation: &str, connection: &str, checkout: &Checkout) -> io::R
 pub fn preflight(
     installation: &str,
     connection: &str,
-    mode: crate::sandbox::Mode,
+    mode: super::sandbox::Mode,
 ) -> io::Result<()> {
     let (home, _, _) = release(installation, connection)?;
     let root = home.join(format!(".galaris-editor-check-{}", random_suffix()?));

@@ -5,6 +5,7 @@ pub(crate) mod browser;
 pub(crate) mod calendar;
 pub(crate) mod chat;
 pub(crate) mod code;
+pub(crate) mod code_server;
 pub(crate) mod connection;
 pub(crate) mod console;
 pub(crate) mod contact;

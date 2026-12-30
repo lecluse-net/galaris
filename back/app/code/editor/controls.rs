@@ -31,7 +31,7 @@ impl Request {
     }
 
     pub(super) fn navigation(&self) -> Value {
-        json!({"file": self.file, "view":self.view.as_deref().unwrap_or("changes")})
+        runtime::navigation(self.file.as_deref(), self.view.as_deref())
     }
 }
 
@@ -65,7 +65,8 @@ async fn navigate(
         return Err(gone());
     }
     let (console, _) = row.target(&state, &mut tx).await.map_err(control_error)?;
-    console.editor(&mut tx, &state, id, "navigate", body.navigation()).await
+    runtime::EditorEndpoint::resolve(&console, &mut tx, &state, id)
+        .await.map_err(offline)?.navigate(body.navigation()).await
         .map_err(|reason| if reason=="gone" { gone() } else { offline(reason) })?;
     tx.commit().await?;
     Ok(Json(json!({"state":"requested"})))
@@ -80,7 +81,8 @@ async fn heartbeat(
     let checked = async {
         let row = Lease::lock(&mut tx, id, false).await.map_err(control_error)?;
         let (console, _) = row.target(&state, &mut tx).await.map_err(control_error)?;
-        console.editor(&mut tx, &state, id, "touch", Value::Null).await
+        runtime::EditorEndpoint::resolve(&console, &mut tx, &state, id)
+            .await.map_err(offline)?.touch().await
             .map_err(|reason| if reason=="gone" { gone() } else { offline(reason) })?;
         let info = row.info()?;
         sessions::renew(&mut tx, id).await.map_err(control_error)?;

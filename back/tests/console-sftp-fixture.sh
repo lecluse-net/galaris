@@ -102,6 +102,8 @@ run_console_tests() {
     fi
     # The build has no database. The PostgreSQL runner owns the postgres_* tests.
     test_batch app::console:: --test-threads=1 &&
+        test_batch app::code_server:: --test-threads=1 &&
+        test_batch bridge::vscode:: --test-threads=1 &&
         test_batch ::official_ssh_ --ignored --test-threads=1
 }
 if ! run_console_tests; then

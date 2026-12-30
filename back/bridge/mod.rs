@@ -4,7 +4,7 @@ pub(crate) mod azure_speech;
 pub(crate) mod calendar;
 pub(crate) mod claude_agent;
 pub(crate) mod cerebras;
-pub(crate) mod code_server;
+pub(crate) mod vscode;
 pub(crate) mod cohere;
 pub(crate) mod deepseek;
 pub(crate) mod elevenlabs;

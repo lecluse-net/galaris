@@ -109,6 +109,7 @@ if [[ "$application_state" == running ]]; then
 fi
 if [[ "$python_upgrade" != true ]]; then
     update_journal_command browser-build "${base[@]}" build browser-executor
+    update_journal_command ide-build "${base[@]}" build ide
     if [[ ${SSH_EXECUTOR_ENABLED:-true} != false ]]; then
         update_journal_command ssh-build prepare_ssh_executor
     fi

@@ -6,11 +6,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 mod console;
-mod editor_bundle;
-mod editor_runtime;
-mod editor_transport;
+#[path = "../../back/bridge/vscode/native/mod.rs"]
+mod vscode;
+use vscode::{editor_runtime, editor_transport};
 mod installations;
-mod sandbox;
 
 const IDENTITY_TAG: &[u8; 8] = b"GALXKEY1";
 const IDENTITY_BYTES: usize = 8 + 16 + 32 + 32;
@@ -132,23 +131,8 @@ fn authorize() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         println!("{}", serde_json::json!({"installation": installation}));
         return Ok(());
     }
-    if command.argv == ["editor", "proxy"] && command.stdin.is_empty() {
-        editor_transport::forward(&installation, &identity.connection_directory, None)?;
-        return Ok(());
-    }
-    if command.argv == ["editor", "check"] {
-        let checkout = serde_json::from_slice(&command.stdin)?;
-        editor_runtime::check(&installation, &identity.connection_directory, &checkout)?;
-        println!("{}", serde_json::json!({"sandbox": "ready"}));
-        return Ok(());
-    }
-    if command.argv == ["editor", "prepare"] {
-        let (_, connection, release) =
-            editor_runtime::release(&installation, &identity.connection_directory)?;
-        let _installation = editor_runtime::use_installation(&connection)?;
-        editor_bundle::prepare(&release, &command.stdin)?;
-        println!("{}", serde_json::json!({"editor": "prepared"}));
-        return Ok(());
+    if command.argv.first().is_some_and(|group| group == "editor") {
+        return vscode::execute(&installation, &identity.connection_directory, command);
     }
     if command.stdin.is_empty() && (command.argv == ["prune"] || command.argv == ["uninstall"]) {
         let count = installations::remove(
@@ -159,8 +143,8 @@ fn authorize() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         println!("{}", serde_json::json!({"removed": count}));
         return Ok(());
     }
-    if let [editor, action, session] = command.argv.as_slice() {
-        if editor == "console" {
+    if let [group, action, session] = command.argv.as_slice() {
+        if group == "console" {
             let receipt = console::execute(
                 &installation,
                 &identity.connection_directory,
@@ -170,55 +154,6 @@ fn authorize() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             )?;
             println!("{receipt}");
             return Ok(());
-        }
-        if editor == "editor" {
-            if action == "preflight" && command.stdin.is_empty() {
-                let mode = match session.as_str() {
-                    "read" => sandbox::Mode::Read,
-                    "edit" => sandbox::Mode::Edit,
-                    _ => return Err("Invalid editor preflight mode".into()),
-                };
-                editor_runtime::preflight(&installation, &identity.connection_directory, mode)?;
-                println!("{}", serde_json::json!({"sandbox": "ready"}));
-                return Ok(());
-            }
-            if action == "serve" || action == "start" {
-                let checkout = serde_json::from_slice(&command.stdin)?;
-                editor_runtime::serve(
-                    &installation,
-                    &identity.connection_directory,
-                    Uuid::parse_str(session)?,
-                    &checkout,
-                    action == "start",
-                )?;
-                if action == "start" {
-                    println!("{}", serde_json::json!({"state": "starting"}));
-                }
-                return Ok(());
-            }
-            if action == "proxy" && command.stdin.is_empty() {
-                let (_, connection, _) =
-                    editor_runtime::release(&installation, &identity.connection_directory)?;
-                let _lock = editor_runtime::use_installation(&connection)?;
-                installations::require_active(&connection, &installation)?;
-                editor_transport::forward(
-                    &installation,
-                    &identity.connection_directory,
-                    Some(Uuid::parse_str(session)?),
-                )?;
-                return Ok(());
-            }
-            if matches!(action.as_str(), "touch" | "stop" | "navigate") {
-                let available = editor_runtime::control(
-                    &installation,
-                    &identity.connection_directory,
-                    action,
-                    Uuid::parse_str(session)?,
-                    &command.stdin,
-                )?;
-                println!("{}", serde_json::json!({"available": available}));
-                return Ok(());
-            }
         }
     }
     Err("Unsupported galaris-exec operation".into())

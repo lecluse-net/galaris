@@ -41,6 +41,10 @@ impl Module {
     }
 }
 
+/// The Console owns signed releases. Bind their payload and lease coordination here.
+pub(crate) const CONSOLE_PAYLOAD: &dyn app::console::ReleasePayload = &app::code_server::Payload;
+pub(crate) const CONSOLE_SESSIONS: &dyn app::console::ReleaseSessions = &app::code::EditorSessions;
+
 pub const ACTIVE: &[Module] = &[
     Module {
         name: "core.dbadmin",
@@ -139,11 +143,12 @@ pub const ACTIVE: &[Module] = &[
     app::dataset::MODULE,
     app::console::MODULE,
     app::code::MODULE,
+    app::code_server::MODULE,
     app::process::MODULE,
     app::multimedia::MODULE,
     app::mcp::MODULE,
     bridge::n8n::MODULE,
-    bridge::code_server::MODULE,
+    bridge::vscode::MODULE,
     bridge::mail::MODULE,
     bridge::calendar::MODULE,
     bridge::one_bot::MODULE,
