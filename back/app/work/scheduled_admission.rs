@@ -71,7 +71,7 @@ pub(crate) async fn admit_goal(
 
 pub(super) fn scheduled_label(raw: &str) -> String {
     // A public label can be redacted without cancelling the private request.
-    crate::core::editorial::redact_secrets(raw.trim())
+    crate::core::util::redact_secrets(raw.trim())
         .unwrap_or_else(|| "[redacted]".to_owned())
         .chars()
         .take(400)

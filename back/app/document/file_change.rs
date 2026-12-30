@@ -188,7 +188,7 @@ fn replacement(row: &Current, op: Op, args: &Value) -> Result<String, InferenceE
         if (row.deletion_protected || row.goal_managed) && args["name"] != row.title {
             return Err(DENIED);
         }
-        if !crate::core::editorial::safe_text(args["name"].as_str().ok_or(INVALID)?) {
+        if !crate::core::util::safe_text(args["name"].as_str().ok_or(INVALID)?) {
             return Err(INVALID);
         }
         return data::validated_title(args["name"].as_str().ok_or(INVALID)?)
@@ -232,7 +232,7 @@ fn replacement(row: &Current, op: Op, args: &Value) -> Result<String, InferenceE
     } else {
         content
     };
-    if work_files::data::omitted(&content) || !crate::core::editorial::safe_text(&content) {
+    if work_files::data::omitted(&content) || !crate::core::util::safe_text(&content) {
         return Err(INVALID);
     }
     Ok(content)

@@ -4,7 +4,7 @@
 use super::{Map, Node, extract, validate};
 use crate::app::document::{data_lifecycle, text_edit};
 use crate::app::harness::contracts::InferenceError;
-use crate::core::{editorial::safe_text, params::stored_value_in};
+use crate::core::{params::stored_value_in, util::safe_text};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

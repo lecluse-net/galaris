@@ -14,7 +14,7 @@ use crate::{
             sync_topic_projection,
         },
     },
-    core::editorial::{redact_secrets, safe_text},
+    core::util::{redact_secrets, safe_text},
 };
 
 #[derive(Deserialize)]

@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     app::document,
-    core::{editorial, events::Fact, http::ApiError, user::Actor},
+    core::{editorial, events::Fact, http::ApiError, user::Actor, util},
 };
 
 #[derive(Deserialize)]
@@ -71,16 +71,16 @@ fn active() -> bool {
 
 pub(super) fn goal_description(value: &str) -> Option<String> {
     let (html, visible) = editorial::text_instruction(value)?;
-    if editorial::safe_text(&html) && editorial::safe_text(&visible) {
+    if util::safe_text(&html) && util::safe_text(&visible) {
         return Some(html);
     }
-    let sanitized = editorial::redact_secrets(&html)?;
+    let sanitized = util::redact_secrets(&html)?;
     let (clean, text) = editorial::text_instruction(&sanitized)?;
-    if editorial::safe_text(&clean) && editorial::safe_text(&text) {
+    if util::safe_text(&clean) && util::safe_text(&text) {
         return Some(clean);
     }
     // A value split across inline HTML nodes must be removed as a whole.
-    let text = editorial::redact_secrets(&visible)?;
+    let text = util::redact_secrets(&visible)?;
     let escaped = editorial::fragment::escape_text(&text);
     editorial::text_instruction(&format!("<p>{escaped}</p>")).map(|p| p.0)
 }
@@ -168,14 +168,14 @@ async fn insert(
     goal: Uuid,
     actor: Option<&Actor>,
 ) -> Result<Uuid, ApiError> {
-    let masked = editorial::redact_secrets(input.title.trim())
+    let masked = util::redact_secrets(input.title.trim())
         .ok_or_else(|| invalid("Remove private key material from the Goal title."))?;
     let title = masked.as_str();
     let referrer_name = input.referrer.display_name.trim();
     if title.is_empty()
         || title.chars().count() > 400
         || title.contains('\0')
-        || !editorial::safe_text(title)
+        || !util::safe_text(title)
         || referrer_name.is_empty()
         || referrer_name.chars().count() > 500
         || referrer_name.contains('\0')

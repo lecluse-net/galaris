@@ -17,7 +17,7 @@ use crate::{
         memory,
         multimedia::{self, DescriptionInput},
     },
-    core::{editorial, http::ApiError, storage, user},
+    core::{http::ApiError, storage, user, util},
 };
 use axum::{Json, http::StatusCode};
 use serde::Deserialize;
@@ -254,7 +254,7 @@ impl Job {
     }
 
     async fn publish(&self, generated: String) -> Result<(), ApiError> {
-        let text = editorial::redact_secrets(generated.trim()).ok_or_else(failed)?;
+        let text = util::redact_secrets(generated.trim()).ok_or_else(failed)?;
         let mut tx = self.current().await?;
         let saved = match &self.source {
             Source::Attachment(a) => {

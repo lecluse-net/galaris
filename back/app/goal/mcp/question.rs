@@ -14,7 +14,7 @@ pub(crate) mod external;
 mod wait;
 
 fn delivered_answer(text: &str) -> String {
-    crate::core::editorial::redact_secrets(text).unwrap_or_else(|| "[redacted]".to_owned())
+    crate::core::util::redact_secrets(text).unwrap_or_else(|| "[redacted]".to_owned())
 }
 pub(crate) use wait::{advance, answer};
 
@@ -178,7 +178,7 @@ impl Question {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.contains('\0'))
-            .and_then(crate::core::editorial::redact_secrets)
+            .and_then(crate::core::util::redact_secrets)
             .ok_or(INVALID)?;
         let body = body.as_str();
         let id = Uuid::new_v5(&self.work, format!("referrer:{operation}").as_bytes());

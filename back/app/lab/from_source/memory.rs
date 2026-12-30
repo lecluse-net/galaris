@@ -1,6 +1,6 @@
 //! Freeze the Dream extraction input and a portable, locally numbered recall corpus.
 use super::*;
-use crate::core::editorial::redact_secrets;
+use crate::core::util::redact_secrets;
 use chrono::{DateTime, SecondsFormat, Utc};
 
 mod conversation;

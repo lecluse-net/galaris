@@ -6,7 +6,7 @@ use crate::{
         harness::contracts::InferenceError,
         services::native_capabilities::{ResourceScope, resource_scope},
     },
-    core::editorial::redact_secrets,
+    core::util::redact_secrets,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

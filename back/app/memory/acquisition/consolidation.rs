@@ -4,10 +4,8 @@
 use super::*;
 use crate::{
     app::memory::{items, realtime},
-    core::editorial::{
-        fragment::{Profile, escape_text, normalize_fragment, parse_fragment},
-        safe_text,
-    },
+    core::editorial::fragment::{Profile, escape_text, normalize_fragment, parse_fragment},
+    core::util::safe_text,
 };
 use caseless::Caseless;
 use sqlx::Acquire;

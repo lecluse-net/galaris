@@ -5,7 +5,7 @@ use super::{
     projection::{digest, fingerprint, snapshot_revision, stage_index, strip},
     realtime,
 };
-use crate::core::editorial::safe_text;
+use crate::core::util::safe_text;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, types::Json};
 use uuid::Uuid;

@@ -8,8 +8,8 @@ use crate::{
         worker as inference,
     },
     core::{
-        editorial::redact_secrets,
         params::crypto::Encryption,
+        util::redact_secrets,
     },
 };
 use chrono::{DateTime, Utc};

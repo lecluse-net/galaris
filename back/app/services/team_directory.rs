@@ -499,7 +499,7 @@ impl Binding {
 }
 
 fn preview(value: &str) -> String {
-    let Some(value) = crate::core::editorial::redact_secrets(value) else {
+    let Some(value) = crate::core::util::redact_secrets(value) else {
         return "[redacted]".to_owned();
     };
     let value = value.replace("\r\n", "\n");

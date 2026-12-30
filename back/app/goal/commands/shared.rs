@@ -188,11 +188,11 @@ pub(in crate::app::goal) async fn update_shared(
     let masked = input
         .title
         .as_deref()
-        .map(|title| editorial::redact_secrets(title.trim()).ok_or_else(bad))
+        .map(|title| util::redact_secrets(title.trim()).ok_or_else(bad))
         .transpose()?;
     let title = masked.as_deref().filter(|title| *title != row.title);
     if title.is_some_and(|v| {
-        v.is_empty() || v.chars().count() > 400 || v.contains('\0') || !editorial::safe_text(v)
+        v.is_empty() || v.chars().count() > 400 || v.contains('\0') || !util::safe_text(v)
     }) {
         return Err(bad());
     }

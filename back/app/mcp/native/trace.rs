@@ -15,7 +15,7 @@ static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(crate) fn text(value: &str) -> String {
-    let Some(safe) = crate::core::editorial::redact_secrets(value) else {
+    let Some(safe) = crate::core::util::redact_secrets(value) else {
         return "[redacted]".to_owned();
     };
     INLINE

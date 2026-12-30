@@ -1,10 +1,8 @@
 //! Private projection of an authorized analysis. The caller must revalidate
 //! read access before both cache lookup and publication.
 use super::topic_projection::{ManagedHtml, ProjectionError, persist_html};
-use crate::core::editorial::{
-    fragment::{Profile, normalize_fragment, parse_fragment},
-    safe_text,
-};
+use crate::core::editorial::fragment::{Profile, normalize_fragment, parse_fragment};
+use crate::core::util::safe_text;
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;

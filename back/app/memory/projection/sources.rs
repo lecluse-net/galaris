@@ -16,7 +16,7 @@ use crate::{
             topic_projection::{ManagedHtml, ProjectionError, persist_html},
         },
     },
-    core::editorial::safe_text,
+    core::util::safe_text,
 };
 pub(in crate::app::memory) mod process;
 mod render;

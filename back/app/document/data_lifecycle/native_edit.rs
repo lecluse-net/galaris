@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::core::{
     authorize,
-    editorial::safe_text,
+    util::safe_text,
     http::{ApiError, AppState},
     user::Actor,
 };

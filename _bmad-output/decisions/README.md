@@ -1,5 +1,7 @@
 # Décisions d'architecture
 
+- [0363 — Détection et masquage des secrets dans le texte](0363-text-secrets.md)
+
 - [0361 — Exploitation et sauvegarde des données d’une instance](0361-instance-backup.md)
 
 - [0358 — Crates Rust des modules sans cycle](0358-rust-workspace.md)

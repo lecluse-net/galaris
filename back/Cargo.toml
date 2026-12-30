@@ -57,6 +57,7 @@ galaris-core-events = { path = "core/events" }
 galaris-core-health = { path = "core/health" }
 galaris-core-settings = { path = "core/settings" }
 galaris-core-tls = { path = "core/tls" }
+galaris-core-util = { path = "core/util" }
 
 tar = { version = "0.4.47", default-features = false }
 async-trait = "0.1.92"

@@ -377,7 +377,7 @@ impl Input<'_> {
             let text =
                 std::str::from_utf8(&bytes).map_err(|_| invalid("Memory text must be UTF-8."))?;
             if !safe_text(text) {
-                let text = crate::core::editorial::redact_secrets(text)
+                let text = crate::core::util::redact_secrets(text)
                     .ok_or_else(|| invalid("Private keys cannot be stored in a memory."))?;
                 Some(Payload {
                     text: Some(text),

@@ -1,10 +1,8 @@
 //! Preserve rich fields from their canonical editor. Text fields are escaped
 //! separately, so a report cannot introduce markup into profile headings.
 use super::{Draft, ProjectionError};
-use crate::core::editorial::{
-    fragment::{Profile, normalize_fragment, parse_fragment},
-    redact_secrets, safe_text,
-};
+use crate::core::editorial::fragment::{Profile, normalize_fragment, parse_fragment};
+use crate::core::util::{redact_secrets, safe_text};
 use caseless::Caseless;
 use serde_json::{Value, json};
 

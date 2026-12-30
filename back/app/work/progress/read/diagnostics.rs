@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::editorial::{redact_secrets, safe_text};
+use crate::core::util::{redact_secrets, safe_text};
 
 fn text(value: &Value) -> Option<String> {
     let value = value.as_str()?.trim();

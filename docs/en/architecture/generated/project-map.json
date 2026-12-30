@@ -993,8 +993,7 @@
       },
       {
         "files": [
-          "back/app/contact/acquisition/detection.rs",
-          "back/app/contact/edits/projection.rs"
+          "back/app/contact/acquisition/detection.rs"
         ],
         "source": "app.contact",
         "target": "core.editorial"
@@ -1044,6 +1043,13 @@
         ],
         "source": "app.contact",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/app/contact/edits/projection.rs"
+        ],
+        "source": "app.contact",
+        "target": "core.util"
       },
       {
         "files": [
@@ -1562,10 +1568,8 @@
           "back/app/document/data_lifecycle/applications.rs",
           "back/app/document/file_change.rs",
           "back/app/document/import/convert.rs",
-          "back/app/document/safety.rs",
           "back/app/document/source/diff.rs",
-          "back/app/document/text_edit/applications.rs",
-          "back/app/document/work_files/data.rs"
+          "back/app/document/text_edit/applications.rs"
         ],
         "source": "app.document",
         "target": "core.editorial"
@@ -1651,6 +1655,15 @@
         ],
         "source": "app.document",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/app/document/file_change.rs",
+          "back/app/document/safety.rs",
+          "back/app/document/work_files/data.rs"
+        ],
+        "source": "app.document",
+        "target": "core.util"
       },
       {
         "files": [
@@ -2286,7 +2299,6 @@
       },
       {
         "files": [
-          "back/app/goal/mcp/question.rs",
           "back/app/goal/mcp/review.rs"
         ],
         "source": "app.goal",
@@ -2335,6 +2347,13 @@
         ],
         "source": "app.goal",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/app/goal/mcp/question.rs"
+        ],
+        "source": "app.goal",
+        "target": "core.util"
       },
       {
         "files": [
@@ -2771,13 +2790,6 @@
       },
       {
         "files": [
-          "back/app/lab/from_source/memory.rs"
-        ],
-        "source": "app.lab",
-        "target": "core.editorial"
-      },
-      {
-        "files": [
           "back/app/lab/datasets.rs",
           "back/app/lab/datasets/case_edit.rs",
           "back/app/lab/datasets/cases.rs",
@@ -2831,6 +2843,13 @@
         ],
         "source": "app.lab",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/app/lab/from_source/memory.rs"
+        ],
+        "source": "app.lab",
+        "target": "core.util"
       },
       {
         "files": [
@@ -3730,13 +3749,6 @@
       },
       {
         "files": [
-          "back/app/mcp/native/trace.rs"
-        ],
-        "source": "app.mcp",
-        "target": "core.editorial"
-      },
-      {
-        "files": [
           "back/app/mcp/credentials.rs",
           "back/app/mcp/native/audio_message.rs",
           "back/app/mcp/native/probe.rs",
@@ -3774,6 +3786,13 @@
         ],
         "source": "app.mcp",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/app/mcp/native/trace.rs"
+        ],
+        "source": "app.mcp",
+        "target": "core.util"
       },
       {
         "files": [
@@ -3929,17 +3948,13 @@
       },
       {
         "files": [
-          "back/app/memory/acquisition/capture.rs",
           "back/app/memory/acquisition/consolidation.rs",
           "back/app/memory/acquisition/fact.rs",
-          "back/app/memory/acquisition/summary.rs",
-          "back/app/memory/catalogue_projection.rs",
           "back/app/memory/contact_projection.rs",
           "back/app/memory/deduplication.rs",
           "back/app/memory/indexing/chunks.rs",
           "back/app/memory/item_router/write.rs",
           "back/app/memory/media_analysis.rs",
-          "back/app/memory/projection/sources.rs",
           "back/app/memory/projection/sources/render.rs",
           "back/app/memory/router/indexed.rs"
         ],
@@ -4001,6 +4016,21 @@
         ],
         "source": "app.memory",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/app/memory/acquisition/capture.rs",
+          "back/app/memory/acquisition/consolidation.rs",
+          "back/app/memory/acquisition/fact.rs",
+          "back/app/memory/acquisition/summary.rs",
+          "back/app/memory/catalogue_projection.rs",
+          "back/app/memory/item_router/write.rs",
+          "back/app/memory/media_analysis.rs",
+          "back/app/memory/projection/sources.rs",
+          "back/app/memory/projection/sources/render.rs"
+        ],
+        "source": "app.memory",
+        "target": "core.util"
       },
       {
         "files": [
@@ -4170,8 +4200,6 @@
       },
       {
         "files": [
-          "back/app/messenger/native_history/delivery.rs",
-          "back/app/messenger/native_history/summary.rs",
           "back/app/messenger/native_recipients.rs"
         ],
         "source": "app.messenger",
@@ -4237,6 +4265,14 @@
         ],
         "source": "app.messenger",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/app/messenger/native_history/delivery.rs",
+          "back/app/messenger/native_history/summary.rs"
+        ],
+        "source": "app.messenger",
+        "target": "core.util"
       },
       {
         "files": [
@@ -4696,9 +4732,7 @@
       },
       {
         "files": [
-          "back/app/process/execution_plan.rs",
-          "back/app/process/memory_output.rs",
-          "back/app/process/resources.rs"
+          "back/app/process/execution_plan.rs"
         ],
         "source": "app.process",
         "target": "core.editorial"
@@ -4786,6 +4820,14 @@
         ],
         "source": "app.process",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/app/process/memory_output.rs",
+          "back/app/process/resources.rs"
+        ],
+        "source": "app.process",
+        "target": "core.util"
       },
       {
         "files": [
@@ -5217,13 +5259,6 @@
       },
       {
         "files": [
-          "back/app/services/team_directory.rs"
-        ],
-        "source": "app.services",
-        "target": "core.editorial"
-      },
-      {
-        "files": [
           "back/app/services/administration.rs",
           "back/app/services/administration/deletion.rs",
           "back/app/services/administration/exchange.rs"
@@ -5325,6 +5360,13 @@
         ],
         "source": "app.services",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/app/services/team_directory.rs"
+        ],
+        "source": "app.services",
+        "target": "core.util"
       },
       {
         "files": [
@@ -5439,13 +5481,6 @@
       },
       {
         "files": [
-          "back/app/skill/learning.rs"
-        ],
-        "source": "app.skill",
-        "target": "core.editorial"
-      },
-      {
-        "files": [
           "back/app/skill/router/policy.rs"
         ],
         "source": "app.skill",
@@ -5476,6 +5511,13 @@
         ],
         "source": "app.skill",
         "target": "core.store"
+      },
+      {
+        "files": [
+          "back/app/skill/learning.rs"
+        ],
+        "source": "app.skill",
+        "target": "core.util"
       },
       {
         "files": [
@@ -5550,6 +5592,13 @@
         ],
         "source": "app.topic",
         "target": "core.events"
+      },
+      {
+        "files": [
+          "back/app/topic/edit.rs"
+        ],
+        "source": "app.topic",
+        "target": "core.util"
       },
       {
         "files": [
@@ -5964,10 +6013,7 @@
           "back/app/work/native_create.rs",
           "back/app/work/native_create/editorial.rs",
           "back/app/work/native_read/activity.rs",
-          "back/app/work/native_text.rs",
-          "back/app/work/progress/read/diagnostics.rs",
-          "back/app/work/resources.rs",
-          "back/app/work/scheduled_admission.rs"
+          "back/app/work/native_text.rs"
         ],
         "source": "app.work",
         "target": "core.editorial"
@@ -6023,6 +6069,15 @@
         ],
         "source": "app.work",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/app/work/progress/read/diagnostics.rs",
+          "back/app/work/resources.rs",
+          "back/app/work/scheduled_admission.rs"
+        ],
+        "source": "app.work",
+        "target": "core.util"
       },
       {
         "files": [
@@ -19728,7 +19783,7 @@
         "declared_path": "/api/memory/items",
         "file": "back/app/memory/item_router.rs",
         "handler": "create",
-        "line": 41,
+        "line": 39,
         "method": "POST",
         "module": "app.memory"
       },
@@ -19736,7 +19791,7 @@
         "declared_path": "/api/memory/items/{id}/revisions",
         "file": "back/app/memory/item_router.rs",
         "handler": "history",
-        "line": 42,
+        "line": 40,
         "method": "GET",
         "module": "app.memory"
       },
@@ -19744,7 +19799,7 @@
         "declared_path": "/api/memory/items/{id}",
         "file": "back/app/memory/item_router.rs",
         "handler": "detail",
-        "line": 43,
+        "line": 41,
         "method": "GET",
         "module": "app.memory"
       },
@@ -19752,7 +19807,7 @@
         "declared_path": "/api/memory/items/{id}",
         "file": "back/app/memory/item_router.rs",
         "handler": "replace",
-        "line": 43,
+        "line": 41,
         "method": "PUT",
         "module": "app.memory"
       },
@@ -19760,7 +19815,7 @@
         "declared_path": "/api/memory/items/{id}",
         "file": "back/app/memory/item_router.rs",
         "handler": "forget::handle",
-        "line": 43,
+        "line": 41,
         "method": "DELETE",
         "module": "app.memory"
       },
@@ -19768,7 +19823,7 @@
         "declared_path": "/api/memory/items/{id}/links",
         "file": "back/app/memory/item_router.rs",
         "handler": "links",
-        "line": 44,
+        "line": 42,
         "method": "GET",
         "module": "app.memory"
       },

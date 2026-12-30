@@ -1,4 +1,4 @@
-//! Reject credential-like material before storing durable editorial text.
+//! Detect and mask credential-like material in free text.
 
 use std::sync::LazyLock;
 

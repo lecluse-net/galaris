@@ -1947,6 +1947,7 @@ dependencies = [
  "galaris-core-health",
  "galaris-core-settings",
  "galaris-core-tls",
+ "galaris-core-util",
  "getrandom 0.4.4",
  "gif",
  "hex",
@@ -2066,6 +2067,13 @@ name = "galaris-core-tls"
 version = "0.1.0"
 dependencies = [
  "rustls",
+]
+
+[[package]]
+name = "galaris-core-util"
+version = "0.1.0"
+dependencies = [
+ "regex",
 ]
 
 [[package]]

@@ -1,8 +1,6 @@
-mod credentials;
 pub mod fragment;
 mod paragraph;
 
-pub use credentials::{redact_secrets, safe_text};
 pub use paragraph::{editorial_html, paragraph};
 
 /// Preserve the paragraph representation used on retries. Rich text may

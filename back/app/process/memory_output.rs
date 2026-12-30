@@ -1,6 +1,6 @@
 //! Render an external Process result for the private Memory projection.
 use super::export::sanitize;
-use crate::core::editorial::redact_secrets;
+use crate::core::util::redact_secrets;
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;

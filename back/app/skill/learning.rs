@@ -5,7 +5,7 @@ use super::{
     storage,
 };
 use crate::app::{harness::contracts::InferenceError, services::native_capabilities as caps};
-use crate::core::editorial::{redact_secrets, safe_text};
+use crate::core::util::{redact_secrets, safe_text};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

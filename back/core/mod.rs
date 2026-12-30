@@ -35,6 +35,10 @@ pub(crate) mod tls;
 #[cfg(not(any(test, galaris_coverage)))]
 pub(crate) use galaris_core_tls as tls;
 pub mod user;
+#[cfg(any(test, galaris_coverage))]
+pub(crate) mod util;
+#[cfg(not(any(test, galaris_coverage)))]
+pub(crate) use galaris_core_util as util;
 pub(crate) mod websocket;
 
 pub(crate) use buffers::allocation_capacity;

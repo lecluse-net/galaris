@@ -18,3 +18,12 @@ fn prose_and_placeholders_do_not_mask_real_credentials() {
         assert!(!safe_text(value));
     }
 }
+
+#[test]
+fn masks_assignments_and_bearer_tokens_but_declines_private_keys() {
+    assert_eq!(
+        super::redact_secrets("password=SyntheticOnly, Bearer abcdef0123456").as_deref(),
+        Some("password=[redacted], Bearer [redacted]")
+    );
+    assert_eq!(super::redact_secrets("-----BEGIN PRIVATE KEY-----"), None);
+}

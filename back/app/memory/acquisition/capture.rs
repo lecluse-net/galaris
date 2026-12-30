@@ -1,7 +1,7 @@
 //! Work captures use the same typed facts and graph projection as explicit
 //! acquisitions. Keep their stable Python key and their contact boundary.
 use super::*;
-use crate::core::editorial::{redact_secrets, safe_text};
+use crate::core::util::{redact_secrets, safe_text};
 use serde_json::Map;
 
 pub(super) struct Context {

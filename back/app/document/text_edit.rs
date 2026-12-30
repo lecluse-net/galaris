@@ -11,10 +11,8 @@ use uuid::Uuid;
 
 use crate::core::{
     authorize,
-    editorial::{
-        fragment::{Profile, normalize_fragment, parse_fragment},
-        safe_text,
-    },
+    editorial::fragment::{Profile, normalize_fragment, parse_fragment},
+    util::safe_text,
     http::{ApiError, AppState},
     params::{stored_value, stored_value_in},
     user::Actor,

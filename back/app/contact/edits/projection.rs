@@ -5,7 +5,7 @@ use caseless::Caseless;
 use serde_json::Value;
 
 use super::{ApiError, Coordinates, Identity, clean_space, invalid};
-use crate::core::editorial::safe_text;
+use crate::core::util::safe_text;
 
 fn safe_metadata(value: &Value) -> bool {
     match value {

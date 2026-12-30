@@ -21,7 +21,7 @@ pub(crate) async fn subjects(
         .filter(|(_, name)| {
             !name.trim().is_empty()
                 && lower.contains(&name.to_lowercase())
-                && crate::core::editorial::safe_text(name)
+                && crate::core::util::safe_text(name)
         })
         .collect())
 }

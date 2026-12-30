@@ -1,5 +1,5 @@
 //! Manual graph links preserve the first author's identity and metadata on replay.
-use crate::core::{editorial::safe_text, http::ApiError};
+use crate::core::{http::ApiError, util::safe_text};
 use axum::http::StatusCode;
 use regex::Regex;
 use serde::Deserialize;

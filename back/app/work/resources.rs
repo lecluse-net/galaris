@@ -3,7 +3,7 @@
 use super::native_read;
 use crate::{
     app::{harness::contracts::InferenceError, services::native_capabilities::resource_owners},
-    core::editorial::redact_secrets,
+    core::util::redact_secrets,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

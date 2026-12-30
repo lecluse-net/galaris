@@ -134,7 +134,7 @@ async fn prepare_creation(
         &input.name
     })
     .map_err(invalid)?;
-    if title.contains('\0') || !crate::core::editorial::safe_text(title) {
+    if title.contains('\0') || !crate::core::util::safe_text(title) {
         return Err(INVALID);
     }
     if matches!(format, Format::Mindmap) {

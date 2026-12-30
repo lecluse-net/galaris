@@ -1,8 +1,6 @@
 use super::*;
-use crate::core::editorial::{
-    fragment::{Profile, escape_text, parse_fragment},
-    safe_text,
-};
+use crate::core::editorial::fragment::{Profile, escape_text, parse_fragment};
+use crate::core::util::safe_text;
 use caseless::Caseless;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::{UnicodeNormalization, char::canonical_combining_class};
