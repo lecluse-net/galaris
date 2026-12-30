@@ -952,19 +952,7 @@ impl InferenceStore {
                 if operation.deadline_expired(now) {
                     return Err(StoreError::Conflict("The inference deadline expired"));
                 }
-                let generation =
-                    operation
-                        .generation
-                        .checked_add(1)
-                        .ok_or(StoreError::Conflict(
-                            "The inference has reached its attempt limit",
-                        ))?;
-                insert_attempt(&mut transaction, id, generation, InferenceState::Queued).await?;
-                sqlx::query("UPDATE llm_inferences SET generation=$2, status='queued' WHERE id=$1")
-                    .bind(id)
-                    .bind(generation)
-                    .execute(&mut **transaction)
-                    .await?;
+                queue_successor(transaction, &operation).await?;
             }
             InferenceAction::Resume => {
                 return Err(StoreError::Conflict(
@@ -1434,6 +1422,67 @@ impl InferenceStore {
         self.recover_with_deadline().await.map(|(count, _)| count)
     }
 
+    pub(super) async fn interrupted_attempts(&self) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT i.id,a.id FROM llm_inferences i JOIN llm_inference_attempts a
+             ON a.inference_id=i.id AND a.number=i.generation
+             WHERE i.status='running' AND a.status='running' AND i.request->>'schema_version'=$1
+               AND (i.authority->'manual_driver' IS DISTINCT FROM 'true'::jsonb
+                    OR i.authority->>'source_kind'='work' OR i.authority ? 'scheduled_worker')",
+        )
+        .bind(REQUEST_VERSION)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    pub(super) async fn resume_after_update(&self, running: Vec<(Uuid, Uuid)>) {
+        for (id, previous) in running {
+            if let Err(error) = self.resume_replaced_attempt(id, previous).await {
+                tracing::error!(%id, %error, "Could not resume inference after update");
+            }
+        }
+    }
+
+    async fn resume_replaced_attempt(&self, id: Uuid, previous: Uuid) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let (op, attempt) = lock_operation(&mut tx, id).await?;
+        if attempt.id != previous || attempt.status != InferenceState::Running
+            || op.status != InferenceState::Running || op.deadline_expired(attempt.locked_at)
+            || !self.owns(&op) || op.authority.get("parked_tool").is_some()
+            || op.authority.get("approval_batch").is_some()
+        {
+            return Ok(());
+        }
+        let authority = op.authority()?;
+        if authority.work_gateway.is_some()
+            || journal::is_external_responses_streaming(&op.request, &authority)
+            || journal::is_external_compaction(&op.request, &authority)
+        {
+            return Ok(());
+        }
+        // Once a tool turn exists, its source owns checkpoint and receipt recovery.
+        // Never restart the prompt over an effect that may already have happened.
+        let tool_turn: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM llm_calls WHERE inference_attempt_id=$1
+                           AND (finish_reason='tool_calls' OR tool_calls <> '[]'::jsonb))",
+        ).bind(previous).fetch_one(&mut *tx).await?;
+        if tool_turn {
+            return Ok(());
+        }
+        let result = partial_result(&op.request, "Inference interrupted by an online update.");
+        finish_attempt(&mut tx, &op, &attempt, result, InferenceState::Interrupted).await?;
+        // Storage failures have their own terminal outcome.
+        if self.status_in(&mut tx, id).await? == InferenceState::Interrupted {
+            queue_successor(&mut tx, &op).await?;
+            sqlx::query("UPDATE llm_inferences SET revision=revision+1 WHERE id=$1")
+                .bind(id).execute(&mut *tx).await?;
+            record_control(&mut tx, id).await?;
+            notify_changed(&mut tx, id).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Discover both inference and standalone provider leases in one snapshot.
     /// The indexed existence checks keep historical recovery off the normal
     /// path. Every candidate still needs a fresh check under its own lock.
@@ -1776,6 +1825,15 @@ async fn insert_operation(
         notify_changed(connection, id).await?;
     }
     Ok(inserted)
+}
+
+async fn queue_successor(db: &mut PgConnection, operation: &Operation) -> Result<(), StoreError> {
+    let generation = operation.generation.checked_add(1)
+        .ok_or(StoreError::Conflict("The inference has reached its attempt limit"))?;
+    insert_attempt(db, operation.id, generation, InferenceState::Queued).await?;
+    sqlx::query("UPDATE llm_inferences SET generation=$2, status='queued' WHERE id=$1")
+        .bind(operation.id).bind(generation).execute(db).await?;
+    Ok(())
 }
 
 async fn insert_attempt(

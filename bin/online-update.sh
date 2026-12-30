@@ -387,27 +387,6 @@ online_discard() {
     rm -f -- "$pending"
 }
 
-# The owner may still be acknowledging the drain or finishing jobs and
-# calls. Check that the candidate still serves traffic throughout the wait.
-online_drain() {
-    local id=$1 state previous= result
-    while :; do
-        state=$(online_role "$id") || {
-            result=$?
-            echo 'Online update: could not read the previous server drain state.' >&2
-            docker logs --tail 60 "$id" || echo 'Cannot collect previous server logs.' >&2
-            return "$result"
-        }
-        if [[ "$state" == drained ]]; then return 0; fi
-        if [[ "$state" != "$previous" ]]; then
-            echo "Online update: waiting for the previous server to drain (state=$state)."
-            previous=$state
-        fi
-        online_proxy standby || return
-        sleep 1 || return
-    done
-}
-
 online_close_retired_connections() {
     # Only retire connections after the selected route answers through ingress.
     # nginx marks workers that have stopped accepting new requests on reload.
@@ -446,16 +425,9 @@ online_handover() {
     running=$(docker inspect --format '{{.State.Running}}' "$old_api") || return
     if [[ "$running" == true ]]; then
         online_close_retired_connections standby || { online_restore_route "$?"; return; }
-        online_write "$control/drain" "${old_api:0:12}" || return
-        online_drain "$old_api" || {
-            local result=$?
-            online_write "$control/drain" none || echo 'Cannot release the drain request.' >&2
-            online_proxy standby || { online_restore_route "$result"; return; }
-            return "$result"
-        }
         online_proxy standby || { online_restore_route "$?"; return; }
         # A stopped owner must never restart while its successor is active.
-        docker stop --timeout -1 "$old_api" || return
+        docker stop --signal KILL "$old_api" || return
     fi
     online_write "$pending" "activate $old_api $old_front $new_api $new_front" || return
     online_activate

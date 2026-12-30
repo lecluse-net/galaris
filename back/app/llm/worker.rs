@@ -134,6 +134,14 @@ struct CallScope {
     memory_trace: Option<Value>,
 }
 
+pub(crate) async fn interrupted_attempts(pool: &PgPool) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+    InferenceStore::new(pool.clone()).interrupted_attempts().await
+}
+
+pub(crate) async fn resume_after_update(pool: &PgPool, attempts: Vec<(Uuid, Uuid)>) {
+    InferenceStore::new(pool.clone()).resume_after_update(attempts).await;
+}
+
 pub(crate) async fn serve(
     pool: PgPool,
     encryption: Option<Arc<Encryption>>,

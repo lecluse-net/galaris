@@ -53,6 +53,7 @@ See [0153](../../../_bmad-output/decisions/0153-common-action-authorizations.md)
 | Stop | `prepared` / `queued` / `running` / `pausing` | `stopped` / `stopping`, then `stopped` |
 | Global deadline exhausted | `queued` / `running` | `failed`, partial journal preserved |
 | Stop after suspension | `paused` or `interrupted` | `stopped`, previous result preserved |
+| Online update | `running` | The replacement server records an `interrupted` attempt and queues its successor in one transaction when the request can be resubmitted. Tool turns follow source-specific recovery. |
 | Worker shutdown or lease expiry | `running` | `interrupted`; pending pause/stop takes precedence |
 | Explicit resume | `paused` or `interrupted` | new `queued` attempt |
 | Explicit replay | any state | new `queued` inference, original unchanged |

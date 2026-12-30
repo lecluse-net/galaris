@@ -340,6 +340,7 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
         purpose: &request.purpose,
         codex: None,
     };
+    Box::pin(check_online_update(&store, &request, user_id, &admission)).await;
     let call_id = store.start_call(&lease, &admission).await.unwrap();
     let request_event: Value =
         sqlx::query_scalar("SELECT payload FROM llm_call_events WHERE call_id=$1 AND sequence=1")
@@ -714,6 +715,46 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
     assert_eq!(result["usage"]["requests"], 2);
     assert_eq!(result["usage"]["input_tokens"], 13);
     assert_eq!(result["cost"], 0.125);
+}
+
+async fn check_online_update(
+    store: &InferenceStore,
+    request: &InferenceRequest,
+    user_id: i32,
+    admission: &CallAdmission<'_>,
+) {
+    let mut request = request.clone();
+    let direct = Uuid::new_v4();
+    request.run_id = direct;
+    let authority = InferenceAuthority {
+        requester_user_id: Some(user_id),
+        authenticated_direct: true,
+        ..Default::default()
+    };
+    store.create(direct, &json!(request), &authority, false).await.unwrap();
+    let old = store.claim(direct).await.unwrap().unwrap();
+    let abandoned = store.start_call(&old.lease, &CallAdmission { run_id: direct, ..*admission }).await.unwrap();
+    let mut attempts = store.interrupted_attempts().await.unwrap();
+    attempts.retain(|(id, _)| *id == direct);
+    store.resume_after_update(attempts.clone()).await;
+    let resumed = store.read(direct).await.unwrap();
+    let released: bool = sqlx::query_scalar(
+        "SELECT status='cancelled' AND NOT EXISTS(SELECT FROM llm_provider_permits WHERE call_id=$1)
+         FROM llm_calls WHERE id=$1",
+    ).bind(abandoned).fetch_one(&store.pool).await.unwrap();
+    assert!(released);
+    assert_eq!(resumed.status, InferenceState::Queued);
+    assert_eq!(resumed.attempts.len(), 2);
+    assert!(matches!(store.heartbeat(&old.lease).await, Err(StoreError::LostLease)));
+    let replacement = store.claim(direct).await.unwrap().unwrap();
+    store.resume_after_update(attempts).await;
+    assert_eq!(store.heartbeat(&replacement.lease).await.unwrap(), ExecutionControl::Running);
+    let result = AIResult::new(&request);
+    store.finish(&replacement.lease, &result, false).await.unwrap();
+    let completed = store.read(direct).await.unwrap();
+    assert_eq!(completed.attempts[0].status, InferenceState::Interrupted);
+    assert_eq!(completed.attempts[1].status, InferenceState::Completed);
+    assert_eq!(store.wait_for_reply(direct).await.unwrap().0, InferenceState::Interrupted);
 }
 
 async fn check_late_accounting(

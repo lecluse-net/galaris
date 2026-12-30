@@ -29,9 +29,20 @@ The host maintenance lock serializes deployment and backup. A read-only selector
 mounted into Rust allows one instance to start background workers. The other
 accepts HTTP while waiting. After confirming the selected route through ingress,
 terminate only retired nginx workers so persistent clients cannot delay the switch.
-This can interrupt transfers on the old route. Let protected jobs and calls drain.
-Stop the old owner before releasing the successor. Retain the handover phase
-on disk so a retry can finish it. Never replay a client write at the gateway.
+This can interrupt transfers on the old route.
+
+Correction (2026-12-30): updates take priority over running jobs and calls.
+Once the new route answers, stop the former owner immediately with SIGKILL.
+Never wait for jobs, calls or HTTP connections to finish. Confirm the stop
+before releasing the successor. Retain the handover phase on disk so a retry
+can finish it, including a pending `drain` phase from an older controller.
+Never replay a client write at the gateway.
+
+The successor resumes interrupted inference from durable state. Fence the old
+attempt, account for abandoned calls and queue a new attempt atomically under
+the same inference identity. Preserve pauses, cancellations, deadlines and
+source authorization. Tool effects must follow their source checkpoints and
+receipts. Never resubmit a prompt over an unconfirmed external effect.
 
 The candidate checks the live PostgreSQL catalogue against its database model
 in a read-only transaction. Source changes and differences between image files

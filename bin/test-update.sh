@@ -320,23 +320,26 @@ for app_mode in dev prod; do
     fi
 done
 
-# A slow owner can take time both to acknowledge the drain and to finish
-# its jobs. Advance the controller clock without changing the system clock.
+# A busy owner must never delay the switch once the new route is ready.
 (
     cd "$case_dir"
     source bin/online-update.sh
-    polls=0
-    sleep() { SECONDS=$((SECONDS + 301)); (( ++polls )); }
+    old_api=previous old_front=old new_api=candidate new_front=new pending=handover
+    gateway=synthetic
+    online_role() { return 36; }
     online_proxy() { [[ "$1" == standby ]]; }
-    online_role() {
-        case "$polls" in
-            0|1) echo active ;;
-            2|3) echo draining ;;
-            *) echo drained ;;
+    docker() {
+        case "$*" in
+            "inspect --format {{.State.Running}} previous") echo true ;;
+            "exec synthetic "*) touch checked ;;
+            "stop --signal KILL previous") [[ -e checked ]] && touch stopped ;;
+            *) return 39 ;;
         esac
     }
-    online_drain previous
-    [[ $polls == 4 ]]
+    online_activate() { [[ -e stopped && $(<"$pending") == "activate previous old candidate new" ]]; }
+    online_handover
+    docker() { if [[ $1 == inspect ]]; then echo true; elif [[ $1 == stop ]]; then return 38; fi; }
+    if online_handover; then exit 1; else [[ $? == 38 ]]; fi
 
     # Never close old connections until the candidate answers through ingress.
     gateway=synthetic
@@ -345,11 +348,6 @@ done
     if online_close_retired_connections standby; then exit 1; else [[ $? == 42 ]]; fi
     [[ ! -e unexpected-close ]]
 
-    # A failed health or Docker command is not a busy server.
-    online_role() { return 36; }
-    docker() { [[ "$1" == logs ]] && echo 'Synthetic health failure'; }
-    if online_drain previous >drain.log 2>&1; then exit 1; else [[ $? == 36 ]]; fi
-    grep -q 'Synthetic health failure' drain.log
     online_proxy() { return 0; }
     docker() { return 37; }
     if online_close_retired_connections standby; then exit 1; else [[ $? == 37 ]]; fi

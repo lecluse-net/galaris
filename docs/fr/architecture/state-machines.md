@@ -55,6 +55,7 @@ l’opération sont `prepared`, `queued`, `running`, `pausing`, `stopping`, `pau
 | Arrêt | `prepared` / `queued` / `running` / `pausing` | `stopped` / `stopping`, puis `stopped` |
 | Échéance globale épuisée | `queued` / `running` | `failed`, journal partiel conservé |
 | Arrêt après suspension | `paused` ou `interrupted` | `stopped`, résultat antérieur conservé |
+| Mise à jour en ligne | `running` | Le nouveau serveur clôt la tentative en `interrupted` et crée une tentative `queued` dans la même transaction si la requête peut être resoumise. Les outils engagés suivent la reprise propre à leur source. |
 | Arrêt du worker ou expiration du lease | `running` | `interrupted` ; une pause/un arrêt demandé reste prioritaire |
 | Reprise explicite | `paused` ou `interrupted` | nouvelle tentative `queued` |
 | Rejeu explicite | tout état | nouvelle inférence `queued`, origine inchangée |

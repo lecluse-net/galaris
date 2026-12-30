@@ -163,6 +163,10 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     };
     let shutdown = CancellationToken::new();
     let rollout_id = health::rollout::configure()?;
+    let replacing_owner = match &rollout_id {
+        Some(id) => !health::rollout::selected(id).await,
+        None => false,
+    };
     let rate_limit = RateLimit::load(&pool, &settings).await?;
     let (runtime, runtime_monitor) = health::Runtime::start(shutdown.clone());
     let rate_refresh = tokio::spawn(rate_limit.clone().refresh(pool.clone(), shutdown.clone()));
@@ -172,6 +176,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     // Internal chat has no remote listener to redeliver interrupted admissions.
     let admissions_pool = pool.clone();
     let admissions_key = encryption.clone();
+    let (handover, interrupted) = tokio::sync::oneshot::channel();
     let reconcile = async move {
         let recovered = app::messenger::native_input::reconcile_internal_admissions(
             &admissions_pool,
@@ -180,6 +185,10 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         .await?;
         if recovered > 0 {
             tracing::info!(recovered, "Recovered internal chat admissions");
+        }
+        // Snapshot the old attempts before any replacement worker can claim a job.
+        if replacing_owner {
+            let _ = handover.send(app::llm::worker::interrupted_attempts(&admissions_pool).await?);
         }
         Ok::<(), sqlx::Error>(())
     };
@@ -241,9 +250,15 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             shutdown,
         )
     });
-    let worker = tokio::spawn(health::rollout::worker(shutdown.clone(), app::llm::worker::serve(
-        pool.clone(), encryption.clone(), shutdown.clone(),
-    )));
+    let inference_pool = pool.clone();
+    let inference_key = encryption.clone();
+    let inference_shutdown = shutdown.clone();
+    let worker = tokio::spawn(health::rollout::worker(shutdown.clone(), async move {
+        if let Ok(attempts) = interrupted.await {
+            app::llm::worker::resume_after_update(&inference_pool, attempts).await;
+        }
+        app::llm::worker::serve(inference_pool, inference_key, inference_shutdown).await;
+    }));
     let claude_worker = encryption.clone().map(|encryption| {
         tokio::spawn(health::rollout::worker(shutdown.clone(), app::conversation::execution::serve_claude_deep(
             pool.clone(),

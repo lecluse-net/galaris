@@ -252,6 +252,10 @@ async fn postgres_work_native_recovers_durable_results_and_preserves_cancellatio
     .await?;
     assert!(queue.deadline.is_some_and(|due| due <= renewal));
 
+    let interrupted = store.claim(completed.inference_id).await?.expect("initial turn");
+    let attempts = crate::app::llm::worker::interrupted_attempts(&pool).await?;
+    crate::app::llm::worker::resume_after_update(&pool, attempts).await;
+    assert!(store.heartbeat(&interrupted.lease).await.is_err());
     let mut result = AIResult::new(&request);
     result.result = "Synthetic answer".into();
     result.messages = vec![AIMessage::text(result.result.clone(), "synthetic")];
