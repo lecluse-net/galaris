@@ -17,4 +17,5 @@ pub(crate) fn migrate_legacy_service(
 }
 
 #[cfg(test)]
+#[path = "tests/legacy_service_migration/mod.rs"]
 mod tests;

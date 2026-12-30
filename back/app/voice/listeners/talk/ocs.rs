@@ -9,6 +9,7 @@ use crate::bridge::nextcloud::talk::segment;
 mod transport;
 use transport::Ocs;
 #[cfg(test)]
+#[path = "../../tests/listeners/talk/ocs/mod.rs"]
 mod tests;
 
 pub(super) struct Ring {

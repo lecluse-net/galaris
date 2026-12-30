@@ -20,6 +20,7 @@ mod queue;
 mod socket;
 mod register;
 #[cfg(test)]
+#[path = "../tests/desktop_mcp/mod.rs"]
 mod tests;
 
 const DESKTOP: &str = "X-Desktop-MCP-Token";

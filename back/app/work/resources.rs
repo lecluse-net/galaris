@@ -24,9 +24,9 @@ pub(crate) async fn authorize_observation(
     tx: &mut Tx<'_>, agent: i32, ids: &[Uuid],
 ) -> Result<(), InferenceError> {
     let scope = resource_owners(tx, agent, "work").await?;
-    let rows = sqlx::query_scalar::<_, Uuid>(&format!(
+    let rows = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
         "SELECT w.id {VISIBLE} AND w.id=ANY($3) ORDER BY w.id FOR SHARE OF w"
-    ))
+    )))
     .bind(agent).bind(scope).bind(ids)
     .fetch_all(&mut **tx).await.map_err(storage)?;
     (rows.len() == ids.len()).then_some(()).ok_or(InferenceError::Forbidden)
@@ -38,7 +38,7 @@ pub(crate) async fn fetch(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<Value
         "SELECT to_jsonb(snapshot) FROM (SELECT {} {VISIBLE} AND w.id=$3 FOR SHARE OF w) snapshot",
         native_read::PROJECTION
     );
-    let mut work: Value = sqlx::query_scalar(&sql)
+    let mut work: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(scope)
         .bind(id)
@@ -79,7 +79,7 @@ pub(crate) async fn matching(
          ORDER BY w.updated_at DESC,w.created_at DESC,w.id DESC
          OFFSET $3 LIMIT $4 FOR SHARE OF w"
     );
-    let mut rows: Vec<Value> = sqlx::query_scalar(&sql)
+    let mut rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(scope)
         .bind(offset.max(0))
@@ -128,39 +128,5 @@ pub(crate) fn sanitize(row: &mut Value) {
     text(row);
 }
 
-#[test]
-fn work_resource_replays_legacy_messages_without_private_runtime_state() {
-    let work = Uuid::new_v4();
-    let file = Uuid::new_v4();
-    let row = json!({
-        "id":work,"status":"SUCCESS",
-        "data":{"awaiting_reply":{},"resolved_by_work_id":work,
-            "_agent_run_checkpoint":"private-marker","native_openai":{"endpoint":"private-marker"}},
-        "messages":[{
-            "service_code":"synthetic","room":{"id":"a / b","endpoint":"private-marker"},
-            "sender":{"id":"member","display_name":"Reader"},"text":"See the report",
-            "attachments":[
-                {"local_id":file,"id":"provider-id","mime_type":"text/plain","size_bytes":12,
-                 "uri":"messenger://private-marker","endpoint":"private-marker"},
-                {"local_id":file,"name":"Duplicate"},
-                {"id":"unknown-provider-id","name":"Untracked"}
-            ]
-        }]
-    });
-    let public = snapshot(row.clone()).unwrap();
-    assert_eq!(public, snapshot(row).unwrap());
-    assert_eq!(public["resource_uri"], format!("galaris://work/{work}"));
-    assert_eq!(public["coordination_type"], "await_reply");
-    assert_eq!(public["resolved_by_work_id"], json!(work));
-    assert!(!public.to_string().contains("private-marker"));
-    let message = &public["messages"][0];
-    assert_eq!(message["sender_display_name"], "Reader");
-    assert_eq!(message["file_ids"], json!([file]));
-    assert_eq!(
-        message["attachments"],
-        json!([{
-            "id":file,"uri":format!("synthetic://a%20%2F%20b/{file}"),
-            "name":"","mime":"text/plain","size":12,"kind":"other"
-        }])
-    );
-}
+#[cfg(test)]
+include!("tests/resources/cases.rs");

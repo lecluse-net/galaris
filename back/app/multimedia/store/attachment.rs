@@ -56,7 +56,7 @@ pub(super) async fn verify(
          FOR SHARE OF f"
     );
     let lookup = || {
-        sqlx::query_as::<_, (Uuid, String)>(&sql)
+        sqlx::query_as::<_, (Uuid, String)>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(agent)
             .bind(uri)
             .bind(hex::encode(digest))
@@ -179,7 +179,7 @@ pub(super) async fn journal(
            AND nullif(s.mail_config,'null'::jsonb) IS NULL
            AND nullif(s.file_share_config,'null'::jsonb) IS NULL
          LIMIT 1", messenger::conversation_evidence_part_sql());
-    let Some((connection, service, protocol)) = sqlx::query_as::<_, (i32, i32, String)>(&selection)
+    let Some((connection, service, protocol)) = sqlx::query_as::<_, (i32, i32, String)>(sqlx::AssertSqlSafe(selection.as_str()))
         .bind(agent)
         .bind(uri)
         .bind(id)
@@ -219,7 +219,7 @@ pub(super) async fn journal(
             verified.as_slice(),
         )
         .await?;
-        let key = sqlx::query_scalar::<_, String>(&sql)
+        let key = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(agent)
             .bind(uri)
             .bind(connection)

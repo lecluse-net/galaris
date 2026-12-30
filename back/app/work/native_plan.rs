@@ -695,4 +695,5 @@ pub(super) fn plan_schema() -> &'static Value {
 }
 
 #[cfg(test)]
+#[path = "tests/native_plan/mod.rs"]
 mod tests;

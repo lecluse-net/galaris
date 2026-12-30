@@ -7,6 +7,7 @@ use futures_util::{StreamExt, stream};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
+#[path = "../tests/inventory_router/agent_tools/mod.rs"]
 mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -37,10 +38,10 @@ impl Projection {
         include_inactive: bool,
     ) -> Result<Self, ApiError> {
         let channels = read::configured_channels(tx).await?;
-        let services = sqlx::query_as::<_, Service>(&format!(
+        let services = sqlx::query_as::<_, Service>(sqlx::AssertSqlSafe(format!(
             "SELECT {SUMMARY}, {FLAGS} FROM public.services WHERE $1 OR id IN (SELECT service_id FROM public.connections
                WHERE agent_id=$2 AND active) ORDER BY code"
-        ))
+        )))
         .bind(include_inactive)
         .bind(agent)
         .fetch_all(&mut **tx)

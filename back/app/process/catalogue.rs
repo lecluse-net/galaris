@@ -103,7 +103,7 @@ async fn list(
 
     sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
     let sql = catalogue_sql(sort, direction);
-    let (total, page, items): (i64, i64, Value) = sqlx::query_as(&sql)
+    let (total, page, items): (i64, i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(filters.search.trim())
         .bind(actor.user.id)
         .bind(global)

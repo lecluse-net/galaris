@@ -99,7 +99,7 @@ pub(crate) async fn resolve(
     };
     let sql = include_str!("download.sql")
         .replace("/* evidence */", super::conversation_evidence_part_sql());
-    sqlx::query_as(&sql)
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(connection)
         .bind(uri)
@@ -369,4 +369,5 @@ async fn download(
 }
 
 #[cfg(test)]
+#[path = "tests/download/mod.rs"]
 mod tests;

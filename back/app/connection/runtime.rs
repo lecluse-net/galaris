@@ -190,14 +190,14 @@ pub(crate) async fn account_values(
     native_calendar: bool,
     expected_calendar_config: Option<&Value>,
 ) -> Result<Option<ConnectionValues>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {VALUE_COLUMNS}
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
          LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          WHERE c.id=$1 AND ((a.id=$2 AND $6::integer IS NULL) OR (c.user_id=$6 AND $2 IS NULL AND EXISTS (SELECT FROM users WHERE id=$6 AND is_active))) AND s.code=$3 AND c.active
            AND (s.code='calendar' AND NOT s.can_disable)=$4
            AND ($4 OR s.calendar_config IS NOT DISTINCT FROM $5::jsonb)",
-    ))
+    )))
     .bind(connection_id)
     .bind(agent_id)
     .bind(service_code)
@@ -223,12 +223,12 @@ pub(super) async fn console_values(
     agent_id: i32,
     active_only: bool,
 ) -> Result<Option<ConnectionValues>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {VALUE_COLUMNS}
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
          JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          WHERE c.id=$1 AND c.agent_id=$2 AND s.code='console' AND (NOT $3 OR c.active)",
-    ))
+    )))
     .bind(connection_id)
     .bind(agent_id)
     .bind(active_only)

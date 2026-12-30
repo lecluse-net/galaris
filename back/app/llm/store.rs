@@ -42,6 +42,7 @@ pub(crate) use journal::{
     NativeCodexFollowup, OutputRetryDecision, OutputRetryTicket, ProfileFallbackReason, account_run_calls, usage_for_calls,
 };
 #[cfg(test)]
+#[path = "tests/store/mod.rs"]
 mod tests;
 
 const LEASE_SECONDS: i32 = 30;
@@ -1911,7 +1912,7 @@ async fn lock_control(
     connection: &mut PgConnection,
     id: Uuid,
 ) -> Result<(Operation, Attempt), StoreError> {
-    let operation = sqlx::query_as::<_, Operation>(&format!("{OPERATION} FOR UPDATE"))
+    let operation = sqlx::query_as::<_, Operation>(sqlx::AssertSqlSafe(format!("{OPERATION} FOR UPDATE")))
         .bind(id)
         .fetch_optional(&mut *connection)
         .await?

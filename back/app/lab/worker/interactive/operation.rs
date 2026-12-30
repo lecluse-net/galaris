@@ -4,6 +4,7 @@ use super::*;
 use crate::app::lab::operations::Execution;
 
 #[cfg(test)]
+#[path = "../../tests/worker/interactive/operation/mod.rs"]
 mod tests;
 
 fn operation_job(op: &Execution, mechanism: &str, subject: Subject) -> Result<RunClaim, ApiError> {

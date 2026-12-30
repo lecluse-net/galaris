@@ -440,9 +440,9 @@ async fn get(
     code: &str,
     version: &str,
 ) -> Result<Option<StoredMetadata>, Error> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RELEASE_FIELDS} FROM public.plugin_releases WHERE code=$1 AND version=$2"
-    ))
+    )))
     .bind(code)
     .bind(version)
     .fetch_optional(db)
@@ -474,10 +474,10 @@ pub(super) async fn inventory(
     let mut db = pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    let rows: Vec<StoredMetadata> = sqlx::query_as(&format!(
+    let rows: Vec<StoredMetadata> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT DISTINCT ON (code) {RELEASE_FIELDS} FROM public.plugin_releases
          ORDER BY code, active DESC, installed DESC, string_to_array(version,'.')::integer[] DESC",
-    ))
+    )))
     .fetch_all(&mut *db)
     .await?;
     let watermark = policy.watermark().await?;
@@ -517,10 +517,10 @@ pub(super) async fn detail(
     let mut db = pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    let rows: Vec<StoredMetadata> = sqlx::query_as(&format!(
+    let rows: Vec<StoredMetadata> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RELEASE_FIELDS} FROM public.plugin_releases
          WHERE code=$1 ORDER BY string_to_array(version,'.')::integer[] DESC",
-    ))
+    )))
     .bind(&code)
     .fetch_all(&mut *db)
     .await?;
@@ -569,12 +569,12 @@ pub(super) async fn content(
     code: &str,
 ) -> Result<Vec<u8>, Error> {
     let mut db = pool.acquire().await?;
-    let row: StoredMetadata = sqlx::query_as(&format!(
+    let row: StoredMetadata = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RELEASE_FIELDS} FROM public.plugin_releases
          WHERE installed AND active AND NOT revoked
          AND ($1::text IS NULL OR code=$1) AND ($2::text IS NULL OR digest=$2)
          AND (code=$3 OR starts_with($3, code || '.'))"
-    ))
+    )))
     .bind(plugin)
     .bind(digest)
     .bind(code)

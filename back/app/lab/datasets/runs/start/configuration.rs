@@ -169,4 +169,5 @@ fn common(mechanism: &str, dataset: &Value) -> Result<Value, ApiError> {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/datasets/runs/start/configuration/mod.rs"]
 mod tests;

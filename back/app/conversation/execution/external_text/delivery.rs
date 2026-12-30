@@ -344,6 +344,8 @@ async fn finish(tx: &mut Tx<'_>, draft: &Draft, delivery: Delivery<'_>) -> Resul
 }
 
 #[cfg(test)]
+#[path = "../../tests/execution/external_text/delivery/matrix_tests.rs"]
 mod matrix_tests;
 #[cfg(test)]
+#[path = "../../tests/execution/external_text/delivery/mod.rs"]
 mod tests;

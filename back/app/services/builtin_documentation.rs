@@ -5,6 +5,7 @@ use sqlx::PgConnection;
 use crate::core::dbadmin::DbAdminError;
 
 #[cfg(test)]
+#[path = "tests/builtin_documentation/mod.rs"]
 mod tests;
 
 pub(super) const GALARIS: &str = "galaris";

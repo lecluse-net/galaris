@@ -184,4 +184,5 @@ impl Input {
 }
 
 #[cfg(test)]
+#[path = "tests/run_download/mod.rs"]
 mod tests;

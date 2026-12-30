@@ -15,18 +15,18 @@ static USERS: crate::core::store::Snapshot<HashMap<i32, Arc<Profile>>> =
 /// Credentials, active grants and session state use their own live readers.
 pub(crate) async fn get(pool: &sqlx::PgPool, id: i32) -> Result<Option<Arc<Profile>>, sqlx::Error> {
     let users = USERS.get(pool, || async {
-        let rows = sqlx::query_as::<_, Profile>(&format!(
+        let rows = sqlx::query_as::<_, Profile>(sqlx::AssertSqlSafe(format!(
             "SELECT {PROFILE_COLUMNS} FROM public.users"
-        )).fetch_all(pool).await?;
+        ))).fetch_all(pool).await?;
         Ok::<_, sqlx::Error>(rows.into_iter().map(|row| (row.id, Arc::new(row))).collect())
     }).await?;
     Ok(users.get(&id).cloned())
 }
 
 pub(crate) async fn profile(db: impl PgExecutor<'_>, id: i32) -> Result<Profile, ApiError> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {PROFILE_COLUMNS} FROM public.users WHERE id=$1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await?
@@ -351,10 +351,10 @@ pub(crate) async fn human_options(
     limit: i64,
 ) -> Result<Vec<Human>, sqlx::Error> {
     let search = (!search.trim().is_empty()).then(|| format!("%{}%", search.trim()));
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {HUMAN_COLUMNS} FROM public.users u WHERE (NOT $1 OR u.is_active)
          AND ($2::text IS NULL OR u.email ILIKE $2 OR u.display_name ILIKE $2) ORDER BY u.id LIMIT $3"
-    ))
+    )))
     .bind(active_only)
     .bind(search)
     .bind(limit)
@@ -421,7 +421,7 @@ pub(super) async fn page(
         AND ($2::integer IS NULL OR EXISTS (SELECT FROM assignments a WHERE a.user_id=users.id AND a.role_id=$2 AND a.deleted_at IS NULL))
         AND ($3::integer IS NULL OR EXISTS (SELECT FROM team_users m JOIN agent_groups t ON t.id=m.team_id WHERE m.user_id=users.id AND t.id=$3 AND t.deleted_at IS NULL))
         AND ($4::boolean IS NULL OR is_active=$4)";
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {filter}")))
         .bind(&search)
         .bind(query.role_id)
         .bind(query.team_id)
@@ -439,7 +439,7 @@ pub(super) async fn page(
         Sort::CreatedAt => "created_at",
     };
     let order = if descending { "DESC" } else { "ASC" };
-    let users: Vec<Profile> = sqlx::query_as(&format!("SELECT {PROFILE_COLUMNS} {filter} ORDER BY users.{sort} {order},users.id LIMIT $5 OFFSET $6"))
+    let users: Vec<Profile> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {PROFILE_COLUMNS} {filter} ORDER BY users.{sort} {order},users.id LIMIT $5 OFFSET $6")))
         .bind(&search).bind(query.role_id).bind(query.team_id).bind(is_active).bind(query.limit).bind(query.skip).fetch_all(&mut *db).await?;
     let ids: Vec<_> = users.iter().map(|user| user.id).collect();
     let mut roles = if show_roles && !ids.is_empty() {

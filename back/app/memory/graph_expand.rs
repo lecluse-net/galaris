@@ -1,5 +1,6 @@
 //! Expand a visible item or a private conversation, one page of edges at a time.
 #[cfg(test)]
+#[path = "tests/graph_expand/mod.rs"]
 mod tests;
 
 use axum::{

@@ -13,11 +13,13 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "../tests/support/execution/control.rs"]
 mod control;
 mod direct;
 pub(crate) mod catalogue;
 pub(crate) mod media;
 #[cfg(test)]
+#[path = "../tests/support/execution/observe.rs"]
 mod observe;
 mod owned;
 mod profile;
@@ -31,8 +33,10 @@ pub(crate) use direct::{bind_identity, recheck_grant};
 pub(crate) use observe::{get, observe};
 pub(crate) use owned::{matches_owned_input, submit_owned, submit_owned_in};
 #[cfg(test)]
+#[path = "../tests/support/execution/benchmark.rs"]
 mod benchmark;
 #[cfg(test)]
+#[path = "../tests/execution/mod.rs"]
 mod tests;
 
 pub(crate) struct Context<'a> {

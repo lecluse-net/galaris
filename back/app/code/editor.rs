@@ -152,4 +152,5 @@ async fn launch(
 }
 
 #[cfg(test)]
+#[path = "tests/editor/mod.rs"]
 pub(super) mod tests;

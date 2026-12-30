@@ -4,6 +4,7 @@ use regex::Regex;
 use uuid::Uuid;
 
 use super::{
+    super::decimal_digit,
     Child, Event, FragmentError, Node, Profile,
     attributes::{
         DOCUMENT_TAGS, REFERENCE_ATTRIBUTES, TAGS, inert_class,
@@ -100,7 +101,7 @@ static WHITESPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\x1c-\x1f]
 
 /// Canonical editorial normalization, preserving interactive Document source.
 /// The caller still owns attachment identity, App references and rendering.
-pub(crate) fn normalize_fragment(
+pub fn normalize_fragment(
     content: &str,
     profile: Profile,
 ) -> Result<String, FragmentError> {
@@ -375,7 +376,7 @@ fn ordinal(value: &str, profile: Profile) -> Result<i64, FragmentError> {
             previous_digit = false;
             continue;
         }
-        let Some(digit) = crate::core::decimal_digit(ch) else {
+        let Some(digit) = decimal_digit(ch) else {
             previous_digit = false;
             break;
         };

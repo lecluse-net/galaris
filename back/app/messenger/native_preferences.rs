@@ -119,7 +119,7 @@ pub(super) async fn external_membership(
     } else {
         "FOR SHARE OF m"
     };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT i.id, a.id FROM public.messenger_rooms r
          JOIN public.connections c ON c.id=r.connection_id
          JOIN public.services s ON s.id=c.service_id AND s.code <> 'chat'
@@ -129,7 +129,7 @@ pub(super) async fn external_membership(
          WHERE r.id=$1 AND r.conversation_type='text' AND r.deleted_at IS NULL
            AND i.galaris_user_id=$2 AND i.deleted_at IS NULL AND NOT i.is_ai
          FOR SHARE OF r,c,s,a,i {lock}",
-    ))
+    )))
     .bind(room)
     .bind(viewer)
     .fetch_optional(&mut **db)

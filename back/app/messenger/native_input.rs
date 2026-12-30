@@ -949,6 +949,7 @@ pub(crate) async fn history(
 }
 
 #[cfg(test)]
+#[path = "tests/native_input/mod.rs"]
 pub(crate) mod tests;
 
 /// Store the original topic separately so a later reclassification cannot

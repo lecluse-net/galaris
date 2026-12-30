@@ -130,20 +130,8 @@ fn attachable(item: &Value) -> bool {
         || (item["is_collection"] != true && caps.iter().any(|c| c == "read"))
 }
 
-#[test]
-fn attachable_resources_require_read_or_document_folder_listing() {
-    let mut entry = json!({"uri":"console://examples","capabilities":["info"]});
-    assert!(!attachable(&entry));
-    entry["capabilities"] = json!(["info", "read", "list"]);
-    assert!(attachable(&entry));
-    entry["is_collection"] = json!(true);
-    assert!(!attachable(&entry));
-    entry["uri"] = json!("document://folders/");
-    entry["capabilities"] = json!(["list"]);
-    assert!(attachable(&entry));
-    entry["capabilities"] = json!(["read"]);
-    assert!(!attachable(&entry));
-}
+#[cfg(test)]
+include!("tests/console_browser/cases.rs");
 
 const EDIT: &[&str] = &["FILE_EDIT"];
 const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
@@ -300,7 +288,7 @@ async fn access<'a>(
             super::catalogue_binding::targeted_sql()
                 + "SELECT binding_stamp FROM live_bindings WHERE connection_id=$2 AND indexing_mode='known_uris'"
         });
-        sqlx::query_scalar(&STAMP)
+        sqlx::query_scalar(STAMP.as_str())
             .bind(agent)
             .bind(id)
             .fetch_optional(&mut *tx)

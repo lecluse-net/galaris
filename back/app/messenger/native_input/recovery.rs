@@ -275,4 +275,5 @@ async fn retry(
 }
 
 #[cfg(test)]
+#[path = "../tests/native_input/recovery/mod.rs"]
 mod tests;

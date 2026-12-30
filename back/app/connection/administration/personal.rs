@@ -47,10 +47,10 @@ pub(super) async fn lock_owner(
     if !all && !TEAM.iter().any(|code| grants.contains(*code)) {
         return Ok(false);
     }
-    Ok(sqlx::query_scalar::<_, i32>(&format!(
+    Ok(sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
         "SELECT u.id FROM users u WHERE u.id=$2 AND ($3 OR EXISTS (
             {COMMON_TEAM} FOR SHARE OF mine,team,member)) FOR SHARE OF u"
-    ))
+    )))
     .bind(actor.user.id)
     .bind(user)
     .bind(all)
@@ -68,11 +68,11 @@ pub(super) async fn users(
     let page = page.checked()?;
     let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
     let (all, team) = scope(&mut tx, &actor, &headers, true).await?;
-    let rows = sqlx::query_scalar::<_, Value>(&format!(
+    let rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(format!(
         "SELECT jsonb_build_object('id',u.id,'label',coalesce(nullif(u.display_name,''),u.email))
          FROM users u WHERE u.id=$1 OR $2 OR ($3 AND EXISTS ({COMMON_TEAM}))
          ORDER BY u.id OFFSET $4 LIMIT $5"
-    ))
+    )))
     .bind(actor.user.id)
     .bind(all)
     .bind(team)
@@ -97,13 +97,13 @@ pub(super) async fn list(
     }
     let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
     let (all, team) = scope(&mut tx, &actor, &headers, managed).await?;
-    let rows = sqlx::query_as::<_, (i32, i32, bool, String, String, i32)>(&format!(
+    let rows = sqlx::query_as::<_, (i32, i32, bool, String, String, i32)>(sqlx::AssertSqlSafe(format!(
         "SELECT c.id,c.service_id,c.active,s.code,s.label,u.id
          FROM connections c JOIN services s ON s.id=c.service_id JOIN users u ON u.id=c.user_id
          WHERE (u.id=$1 OR $2 OR ($3 AND EXISTS ({COMMON_TEAM})))
            AND ($4::bigint IS NULL OR c.service_id=$4)
            AND (NOT $5 OR c.active) ORDER BY c.id OFFSET $6 LIMIT $7"
-    ))
+    )))
     .bind(actor.user.id)
     .bind(all)
     .bind(team)

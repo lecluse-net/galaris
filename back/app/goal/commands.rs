@@ -301,10 +301,10 @@ impl PreviousCycle {
         for_retry: bool,
     ) -> Result<Option<Self>, sqlx::Error> {
         let lock = if for_retry { " FOR UPDATE" } else { "" };
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT status::text,verdict::text,coalesce(process_finished_at,work_finished_at) AS finished_at
              FROM public.goal_cycles WHERE goal_id=$1 ORDER BY sequence DESC LIMIT 1{lock}",
-        ))
+        )))
         .bind(goal)
         .fetch_optional(db)
         .await
@@ -349,7 +349,7 @@ async fn lock_goal(
         " FOR NO KEY UPDATE OF g FOR SHARE OF a,u"
     };
     sqlx::query_as(
-        &format!("SELECT g.agent_id,a.user_id AS manager_user_id,g.revision,g.status::text,g.title,g.description,g.tracking_document_id,
+        sqlx::AssertSqlSafe(format!("SELECT g.agent_id,a.user_id AS manager_user_id,g.revision,g.status::text,g.title,g.description,g.tracking_document_id,
                 g.is_weekly_retrospective,g.requester_user_id,g.referrer_type::text,g.referrer_connection_id,g.referrer_user_id,g.referrer_max_reminders,
                 g.referrer_platform,g.referrer_agent_id,g.created_by,g.next_cycle_at,g.cycle_delay_seconds,g.process_definition_id,
                 g.recurrence,g.parent_goal_id,g.schedule_enabled,g.schedule,g.manual_run_requested_at
@@ -359,7 +359,7 @@ async fn lock_goal(
          WHERE g.id=$1 AND g.deleted_at IS NULL AND ($2::integer IS NULL OR $3 OR (a.user_id=$2 AND (
              g.referrer_agent_id IS NULL OR EXISTS (SELECT 1 FROM public.agents r
                  WHERE r.id=g.referrer_agent_id AND r.user_id=$2 AND r.deleted_at IS NULL)
-         ))){tail}"),
+         ))){tail}")),
     )
     .bind(goal)
     .bind(actor)

@@ -19,7 +19,7 @@ async fn load(db: &mut PgConnection, id: i32, edit: bool) -> Result<Service, Api
     } else {
         ""
     };
-    sqlx::query_as::<_, Service>(&format!("SELECT {SUMMARY}, {FLAGS} FROM public.services WHERE id=$1{lock}"))
+    sqlx::query_as::<_, Service>(sqlx::AssertSqlSafe(format!("SELECT {SUMMARY}, {FLAGS} FROM public.services WHERE id=$1{lock}")))
         .bind(id)
         .fetch_optional(db)
         .await?
@@ -195,10 +195,10 @@ async fn sources(
     if !EDIT.iter().any(|code| granted.contains(*code)) {
         return Err(denied());
     }
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {SUMMARY}, {FLAGS}, md5(jsonb_build_array(mcp_config,connection_schema,global_params)::text) AS stamp
          FROM public.services WHERE id=$1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?

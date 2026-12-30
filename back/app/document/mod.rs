@@ -71,6 +71,7 @@ pub(crate) use summary_source::canonical_data;
 #[cfg(target_os = "linux")]
 mod text_attachments;
 #[cfg(all(test, target_os = "linux"))]
+#[path = "tests/support/text_attachments_test.rs"]
 mod text_attachments_test;
 mod text_edit;
 #[cfg(target_os = "linux")]
@@ -215,3 +216,7 @@ pub(crate) async fn after_document_updates(pool: &sqlx::PgPool, ids: &[uuid::Uui
         tracing::warn!(documents = ids.len(), "Memory Document observer failed");
     }
 }
+
+#[cfg(test)]
+#[path = "tests/team_tests.rs"]
+mod team_tests;

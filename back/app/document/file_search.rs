@@ -396,7 +396,7 @@ pub(super) async fn search(
     caps.retain(|name| *name != "list");
     let sql = include_str!("file_search.sql")
         .replace("/* live access */", &live_acl::work_read_subquery());
-    let rows = sqlx::query_as::<_, (Value, String)>(&sql)
+    let rows = sqlx::query_as::<_, (Value, String)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(permit.user)
         .bind(permit.agent)

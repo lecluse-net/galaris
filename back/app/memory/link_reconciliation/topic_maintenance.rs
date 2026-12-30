@@ -380,4 +380,5 @@ fn components(
 }
 
 #[cfg(test)]
+#[path = "../tests/link_reconciliation/topic_maintenance/mod.rs"]
 mod tests;

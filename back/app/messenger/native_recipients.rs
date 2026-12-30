@@ -98,9 +98,9 @@ pub(crate) async fn profile(
     db: &mut Transaction<'_, Postgres>,
     agent: i32,
 ) -> Result<Option<Profile>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT a.job_title,a.job_description,a.personality {AVAILABLE} LIMIT 1"
-    ))
+    )))
     .bind(&[agent][..])
     .bind("")
     .fetch_optional(&mut **db)
@@ -123,13 +123,13 @@ pub(crate) async fn list(
     }
     let search = search.trim().to_lowercase();
     let offset = (page - 1).saturating_mul(page_size.unwrap_or_default());
-    let mut agents: Vec<Agent> = sqlx::query_as(&format!(
+    let mut agents: Vec<Agent> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT a.id AS agent_id, c.id AS connection_id, a.code, a.job_title, a.personality,
                 coalesce(nullif(trim(concat_ws(' ', a.first_name, a.last_name)), ''), a.code) AS display_name,
                 true AS active,count(*) OVER () AS total
          {AVAILABLE}
          ORDER BY a.first_name, a.last_name, a.id, c.id OFFSET $3 LIMIT $4",
-    ))
+    )))
     .bind(agent_ids)
     .bind(&search)
     .bind(offset)
@@ -140,7 +140,7 @@ pub(crate) async fn list(
         let total = if offset == 0 {
             0
         } else {
-            sqlx::query_scalar(&format!("SELECT count(*) {AVAILABLE}"))
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {AVAILABLE}")))
                 .bind(agent_ids)
                 .bind(&search)
                 .fetch_one(&mut **db)

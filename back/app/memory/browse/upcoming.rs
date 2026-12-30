@@ -74,7 +74,7 @@ pub(crate) async fn authorize_observation(
     });
     let accounts = messenger::archived_accounts(db, agent, Some(key), &[]).await.map_err(storage)?;
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await.map_err(storage)?;
-    let visible: Vec<Uuid> = sqlx::query_scalar(&SQL)
+    let visible: Vec<Uuid> = sqlx::query_scalar(SQL.as_str())
         .bind(agent)
         .bind(json!({"now":Utc::now(),"contact_context":contact,"strict_contact":false,"kinds":[],
             "personal_subject":false,"archive_accounts":accounts,"graph_ids":ids,
@@ -133,7 +133,7 @@ pub(crate) async fn call(
         .execute(&mut *db)
         .await
         .map_err(storage)?;
-    let mut rows = sqlx::query_as::<_, Item>(&sql)
+    let mut rows = sqlx::query_as::<_, Item>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(json!({"now":now,"contact_context":contact,"strict_contact":false,"kinds":[],"personal_subject":false,
           "archive_accounts":accounts,"exclude_temporal":false,"exclude_topic":true,

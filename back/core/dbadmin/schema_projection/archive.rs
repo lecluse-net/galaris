@@ -68,27 +68,27 @@ impl ArchiveLegacy {
                 self.context
             )));
         }
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "LOCK TABLE ONLY {retained} IN ACCESS EXCLUSIVE MODE"
-        ))
+        )))
         .execute(&mut *connection)
         .await?;
         if trim {
             self.retained.validate(connection, self.context).await?;
         }
         if relocate {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "LOCK TABLE ONLY {relocated} IN ACCESS EXCLUSIVE MODE"
-            ))
+            )))
             .execute(&mut *connection)
             .await?;
             self.relocated.validate(connection, self.context).await?;
         }
-        sqlx::query(&format!("CREATE SCHEMA {archive}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {archive}")))
             .execute(&mut *connection)
             .await?;
         if relocate {
-            sqlx::query(&format!("ALTER TABLE {relocated} SET SCHEMA {archive}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {relocated} SET SCHEMA {archive}")))
                 .execute(&mut *connection)
                 .await?;
             drop_constraints(
@@ -101,7 +101,7 @@ impl ArchiveLegacy {
         if trim {
             for (index, _) in self.retained.indexes {
                 let index = qualified("public", index);
-                sqlx::query(&format!("DROP INDEX {index} RESTRICT"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index} RESTRICT")))
                     .execute(&mut *connection)
                     .await?;
             }
@@ -123,10 +123,10 @@ impl ArchiveLegacy {
                 )));
             }
             for column in obsolete {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "ALTER TABLE {retained} DROP COLUMN {} RESTRICT",
                     ident(column)
-                ))
+                )))
                 .execute(&mut *connection)
                 .await?;
             }
@@ -141,10 +141,10 @@ async fn drop_constraints(
     names: &[&str],
 ) -> Result<(), DbAdminError> {
     for name in names {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE {table} DROP CONSTRAINT {} RESTRICT",
             ident(name)
-        ))
+        )))
         .execute(&mut *connection)
         .await?;
     }

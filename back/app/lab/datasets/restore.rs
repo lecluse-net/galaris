@@ -101,4 +101,5 @@ pub(super) async fn restore(
 }
 
 #[cfg(test)]
+#[path = "../tests/datasets/restore/mod.rs"]
 mod tests;

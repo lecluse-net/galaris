@@ -177,4 +177,5 @@ async fn search(
 }
 
 #[cfg(test)]
+#[path = "tests/router/mod.rs"]
 pub(super) mod tests;

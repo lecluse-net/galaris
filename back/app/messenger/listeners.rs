@@ -326,4 +326,5 @@ pub(crate) async fn serve(
 }
 
 #[cfg(test)]
+#[path = "tests/listeners/mod.rs"]
 mod tests;

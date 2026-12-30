@@ -2,6 +2,7 @@ pub(crate) mod backup;
 pub(crate) mod volume;
 mod contraction;
 #[cfg(test)]
+#[path = "tests/contraction_tests.rs"]
 mod contraction_tests;
 pub mod dataset;
 mod dataset_schedule;
@@ -13,8 +14,10 @@ pub(crate) mod driver;
 pub mod maintenance;
 pub mod model;
 #[cfg(test)]
+#[path = "tests/model_objects_tests.rs"]
 mod model_objects_tests;
 #[cfg(test)]
+#[path = "tests/row_security_tests.rs"]
 mod row_security_tests;
 pub mod module_actions;
 mod reference;
@@ -525,7 +528,7 @@ async fn converge(
             let mut cleanup = connection.begin().await?;
             let dropped: Result<(), sqlx::Error> = async {
                 if !obsolete.is_empty() {
-                    sqlx::query(&format!("DROP TABLE {} RESTRICT", obsolete.join(", ")))
+                    sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {} RESTRICT", obsolete.join(", "))))
                         .execute(&mut *cleanup).await?;
                 }
                 if archive {
@@ -623,7 +626,7 @@ async fn converge(
             "ALTER TABLE ONLY {} ALTER COLUMN {} SET NOT NULL",
             ddl::qualified("public", table), ddl::ident(column),
         );
-        match sqlx::query(&statement).execute(&mut *attempt).await {
+        match sqlx::query(sqlx::AssertSqlSafe(statement.as_str())).execute(&mut *attempt).await {
             Ok(_) => {
                 attempt.commit().await?;
                 remaining.remove(entry);
@@ -883,7 +886,7 @@ async fn compile_models(
         .execute(&mut *transaction)
         .await?;
     if schema != "public" {
-        sqlx::query(&format!("CREATE SCHEMA {}", ddl::ident(schema)))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {}", ddl::ident(schema))))
             .execute(&mut *transaction)
             .await?;
     }
@@ -891,7 +894,7 @@ async fn compile_models(
     let has_pre_table_objects = objects.iter().any(|object| object.definition.before_tables());
     if has_pre_table_objects {
         if !enums.is_empty() {
-            sqlx::raw_sql(&model::render(&[], enums, staged))
+            sqlx::raw_sql(sqlx::AssertSqlSafe(model::render(&[], enums, staged)))
                 .execute(&mut *transaction)
                 .await?;
         }
@@ -904,7 +907,7 @@ async fn compile_models(
         ddl::search_path(&mut transaction, schema).await?;
     }
     let table_enums = if has_pre_table_objects { &[][..] } else { enums };
-    sqlx::raw_sql(&model::render(models, table_enums, staged))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(model::render(models, table_enums, staged)))
         .execute(&mut *transaction)
         .await?;
     let mut column_options = BTreeMap::new();
@@ -923,7 +926,7 @@ async fn compile_models(
                 ddl::ident(model.table), ddl::ident(column.name),
             );
             for clause in options.alterations(None, false, false) {
-                sqlx::query(&format!("{prefix} {clause}"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("{prefix} {clause}")))
                     .execute(&mut *transaction)
                     .await
                     .map_err(|error| DbAdminError::Plan(format!(
@@ -938,7 +941,7 @@ async fn compile_models(
         let Some(statement) = object.definition.sequence_ownership_statement() else {
             continue;
         };
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .execute(&mut *transaction)
             .await
             .map_err(|error| {
@@ -960,7 +963,7 @@ async fn compile_models(
     if !defaults.is_empty() {
         ddl::search_path(&mut transaction, schema).await?;
         for default in &defaults {
-            sqlx::query(&default.statement())
+            sqlx::query(sqlx::AssertSqlSafe(default.statement()))
                 .execute(&mut *transaction)
                 .await
                 .map_err(|error| {
@@ -1031,7 +1034,7 @@ pub(crate) async fn ensure_schema(
     .fetch_one(&mut *connection)
     .await?;
     if !exists {
-        sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS {}", ddl::ident(name)))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA IF NOT EXISTS {}", ddl::ident(name))))
             .execute(connection)
             .await?;
     }
@@ -1049,10 +1052,10 @@ async fn prepare_extensions(connection: &mut PgConnection) -> Result<(), DbAdmin
         if installed.iter().any(|name| name.as_str() == extension) {
             continue;
         }
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA public",
             ddl::ident(extension)
-        ))
+        )))
         .execute(&mut *connection)
         .await?;
     }

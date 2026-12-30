@@ -44,6 +44,7 @@ pub(crate) mod service_deleted;
 pub(super) use resume::{lock_resume_owner, verify_terminal_resume};
 pub(crate) use resume::{open_resume, prepare_resume};
 #[cfg(test)]
+#[path = "tests/approval_wait/mod.rs"]
 mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;

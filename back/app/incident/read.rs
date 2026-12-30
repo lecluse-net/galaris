@@ -235,7 +235,7 @@ pub(super) async fn incidents(
             ORDER BY i.occurred_at DESC,i.id DESC LIMIT $8 OFFSET $9
          ) page ON true ORDER BY page.occurred_at DESC,page.id DESC"
     ));
-    let rows = sqlx::query(&QUERY)
+    let rows = sqlx::query(QUERY.as_str())
         .bind(filters.kind)
         .bind(filters.category)
         .bind(filters.recovered)
@@ -281,7 +281,7 @@ pub(super) async fn detail(
          JOIN public.failure_incident_traces t ON t.incident_id = i.id
          WHERE i.id = $1 AND ($2::int[] IS NULL OR i.agent_id = ANY($2))"
     ));
-    sqlx::query_as(&QUERY)
+    sqlx::query_as(QUERY.as_str())
         .bind(id)
         .bind(agent_ids)
         .fetch_optional(db)
@@ -304,7 +304,7 @@ pub(super) async fn patterns(
             ORDER BY last_seen_at DESC,id DESC LIMIT $4 OFFSET $5
          ) page ON true ORDER BY page.last_seen_at DESC,page.id DESC"
     ));
-    let rows = sqlx::query(&QUERY)
+    let rows = sqlx::query(QUERY.as_str())
         .bind(kind)
         .bind(status)
         .bind(needle(search))
@@ -325,7 +325,7 @@ pub(super) async fn review(
         static GET: LazyLock<String> = LazyLock::new(|| format!(
             "SELECT {PATTERN_FIELDS} FROM public.failure_patterns WHERE id = $1"
         ));
-        return sqlx::query_as(&GET).bind(id).fetch_optional(db).await;
+        return sqlx::query_as(GET.as_str()).bind(id).fetch_optional(db).await;
     }
     // Serialize the decision with a simultaneous capture reopening a pattern.
     // Repeating a resolution renews its date. Other unchanged edits just read.
@@ -352,7 +352,7 @@ pub(super) async fn review(
          )
          SELECT * FROM changed UNION ALL SELECT * FROM existing WHERE NOT EXISTS (SELECT FROM changed)"
     ));
-    sqlx::query_as(&UPDATE)
+    sqlx::query_as(UPDATE.as_str())
         .bind(id)
         .bind(review.status.map(ReviewStatus::as_str))
         .bind(review.diagnosis)

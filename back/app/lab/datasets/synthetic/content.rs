@@ -164,4 +164,5 @@ fn executor_output(output: &Value) -> Result<Value, &'static str> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/datasets/synthetic/content/mod.rs"]
 mod tests;

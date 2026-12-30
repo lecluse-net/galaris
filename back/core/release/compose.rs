@@ -38,7 +38,7 @@ pub(super) fn validate(images: &Images, config: &Value) -> Result<()> {
     if !rust["command"].as_array().is_some_and(Vec::is_empty) {
         return Err("The release must start the Rust server without arguments".into());
     }
-    crate::core::storage::validate_backend_environment(
+    super::environment::validate_backend_environment(
         &services["backend"]["environment"],
         &rust["environment"],
     )?;

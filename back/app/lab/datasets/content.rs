@@ -67,7 +67,7 @@ pub(in crate::app::lab) async fn record(
                 JOIN lab_evaluation_run_cases v ON v.id=a.result_id AND v.run_id=r.id
                 WHERE d.mechanism=$1 AND a.id=$2 AND c.deleted_at IS NULL AND a.deleted_at IS NULL AND r.deleted_at IS NULL
                   AND d.deleted_at IS NULL AND v.deleted_at IS NULL FOR SHARE");
-            read!(sqlx::query_scalar::<_,Value>(&query))
+            read!(sqlx::query_scalar::<_,Value>(sqlx::AssertSqlSafe(query.as_str())))
         }
         _=>return Err(INVALID)
     })

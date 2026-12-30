@@ -368,6 +368,7 @@ async fn stream(file: ManagedDownload, mut headers: HeaderMap) -> Result<Respons
 }
 
 #[cfg(test)]
+#[path = "tests/media/mod.rs"]
 mod tests;
 
 /// Bounded, single-range selection shared by seekable remote providers.

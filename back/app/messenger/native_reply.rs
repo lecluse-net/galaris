@@ -120,13 +120,13 @@ async fn lock_room(
     source: &'static str,
     id: Uuid,
 ) -> Result<bool, InferenceError> {
-    Ok(sqlx::query_scalar::<_, bool>(&format!(
+    Ok(sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
         "SELECT true FROM public.messenger_rooms r
          JOIN public.connections c ON c.id = r.connection_id AND c.active
          JOIN public.services s ON s.id = c.service_id AND s.code = 'chat'
          WHERE r.id = {source} AND r.deleted_at IS NULL AND r.conversation_type = 'text' AND r.kind = 'direct'
          FOR NO KEY UPDATE OF r"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut **transaction)
     .await

@@ -192,4 +192,5 @@ pub(super) async fn content(
 }
 
 #[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/console_browser/chat/mod.rs"]
 mod tests;

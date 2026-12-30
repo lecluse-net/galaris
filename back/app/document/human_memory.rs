@@ -47,7 +47,7 @@ pub(crate) async fn human_memory_access(
          LIMIT 1",
         super::live_acl::candidate_subquery()
     );
-    sqlx::query_scalar(&sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(user)
         .bind(None::<i32>)

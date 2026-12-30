@@ -207,16 +207,16 @@ pub(super) async fn list(
         "{PERSONAL_SELECT} AND ($3::integer IS NULL OR a.id=$3)
                           AND strpos(lower(s.code || ' ' || s.label),$4)>0"
     );
-    let total = sqlx::query_scalar(&format!("SELECT count(*) FROM ({select}) AS candidates"))
+    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM ({select}) AS candidates")))
         .bind(scope.global)
         .bind(scope.user)
         .bind(owner)
         .bind(term)
         .fetch_one(&mut *db)
         .await?;
-    let rows = sqlx::query_as(&format!(
+    let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{select} ORDER BY s.label,s.id LIMIT $5 OFFSET $6"
-    ))
+    )))
     .bind(scope.global)
     .bind(scope.user)
     .bind(owner)
@@ -251,9 +251,9 @@ pub(super) async fn detail(
         let Some(owner) = owner else {
             return Ok(None);
         };
-        return sqlx::query_as(&format!(
+        return sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{PERSONAL_SELECT} AND s.id=$3 AND a.id=$4 FOR UPDATE OF s"
-        ))
+        )))
         .bind(scope.global)
         .bind(scope.user)
         .bind(id)
@@ -261,7 +261,7 @@ pub(super) async fn detail(
         .fetch_optional(db)
         .await;
     }
-    sqlx::query_as(&format!("{PERSONAL_SELECT} AND s.id=$3"))
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("{PERSONAL_SELECT} AND s.id=$3")))
         .bind(scope.global)
         .bind(scope.user)
         .bind(id)

@@ -14,7 +14,7 @@ static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b(api[_ -]?key|password|passwd|token|secret)\b(\s*[:=]\s*)(<redacted>|[^\s,;<>"']+)"#).unwrap()
 });
 
-pub(crate) fn safe_text(text: &str) -> bool {
+pub fn safe_text(text: &str) -> bool {
     !PRIVATE_KEY.is_match(text)
         && !BEARER.is_match(text)
         && ASSIGNMENT
@@ -42,7 +42,7 @@ fn allowed(text: &str, matched: &regex::Captures<'_>) -> bool {
 
 /// Managed summaries may omit a credential. Direct writes must continue
 /// to reject it with safe_text before it reaches storage.
-pub(crate) fn redact_secrets(text: &str) -> Option<String> {
+pub fn redact_secrets(text: &str) -> Option<String> {
     if PRIVATE_KEY.is_match(text) {
         return None;
     }
@@ -57,25 +57,5 @@ pub(crate) fn redact_secrets(text: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::safe_text;
-
-    #[test]
-    fn prose_and_placeholders_do_not_mask_real_credentials() {
-        for value in [
-            "I can keep a secret: surprise",
-            "api-key=Example",
-            "secret: [redacted]",
-        ] {
-            assert!(safe_text(value), "unexpected refusal for {value}");
-        }
-        for value in [
-            "Password: SyntheticOnly",
-            "hello\nsecret: SyntheticOnly",
-            "Bearer abcdef0123456",
-            "-----BEGIN OPENSSH PRIVATE KEY-----",
-        ] {
-            assert!(!safe_text(value));
-        }
-    }
-}
+#[path = "tests/unit/credentials/mod.rs"]
+mod tests;

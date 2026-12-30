@@ -25,6 +25,7 @@ mod external_inputs;
 pub(super) mod external_resources;
 mod retry;
 #[cfg(test)]
+#[path = "tests/external_admission/mod.rs"]
 mod tests;
 pub(super) mod wait;
 

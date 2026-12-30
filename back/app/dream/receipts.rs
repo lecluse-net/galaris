@@ -20,6 +20,7 @@ use crate::core::{
 mod manual;
 pub(super) use manual::{Manual, ManualState};
 #[cfg(test)]
+#[path = "tests/receipts/mod.rs"]
 mod tests;
 
 pub(crate) fn routes() -> Router<AppState> {

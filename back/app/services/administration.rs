@@ -17,6 +17,7 @@ pub(crate) mod catalogue;
 mod deletion;
 mod exchange;
 #[cfg(test)]
+#[path = "tests/administration/mod.rs"]
 mod tests;
 use crate::{
     app::connection::{

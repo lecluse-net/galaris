@@ -158,4 +158,5 @@ pub(super) fn passage_id(plan: Uuid, at: DateTime<Utc>) -> Uuid {
 }
 
 #[cfg(test)]
+#[path = "tests/cadence/mod.rs"]
 mod tests;

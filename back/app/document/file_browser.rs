@@ -121,7 +121,7 @@ impl Viewer {
         navigation: bool,
         page: Page<'_>,
     ) -> Result<Option<(Value, Value, Value)>, sqlx::Error> {
-        sqlx::query_as(&NAVIGATION)
+        sqlx::query_as(NAVIGATION.as_str())
             .bind(id)
             .bind(self.user)
             .bind((!self.management).then_some(self.agent))
@@ -188,7 +188,7 @@ impl Viewer {
     ) -> Result<Vec<Doc>, sqlx::Error> {
         let managed = data && self.management;
         let query = if ids.is_some() { &SELECTED } else { &RESOURCES };
-        sqlx::query_as(query)
+        sqlx::query_as(query.as_str())
             .bind(ids)
             .bind(self.user)
             .bind((!managed).then_some(self.agent))

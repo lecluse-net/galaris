@@ -50,7 +50,7 @@ for (const dark of [false, true]) {
 }
 
 test('unlabelled code is detected, literal HTML stays inert and unsupported languages stay readable', async ({ page }) => {
-  const content = '<pre><code>const answer = "hello";\nconsole.log(answer);</code></pre><pre><code class="language-html">  &lt;script&gt;window.codeExecuted = true;&lt;/script&gt;\n</code></pre><pre><code class="language-unknown">  untouched &lt;text&gt;\n</code></pre>'
+  const content = '<pre><code>const answer = "hello";\ndocument.body.textContent = answer;</code></pre><pre><code class="language-html">  &lt;script&gt;window.codeExecuted = true;&lt;/script&gt;\n</code></pre><pre><code class="language-unknown">  untouched &lt;text&gt;\n</code></pre>'
   await mount(page, 'core/util/components/RichText.vue', { props: { profile: 'document', content } })
   const blocks = page.locator('.rich-content pre code')
   await expect(blocks.first().locator('.hljs-keyword').first()).toHaveText('const')

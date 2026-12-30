@@ -113,4 +113,5 @@ async fn snapshot(db: &mut PgConnection, call_id: Uuid) -> Result<(), sqlx::Erro
 }
 
 #[cfg(test)]
+#[path = "../../tests/store/journal/incident/mod.rs"]
 mod tests;

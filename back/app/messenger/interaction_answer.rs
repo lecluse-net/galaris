@@ -45,12 +45,12 @@ pub(crate) async fn lock_room(
     requester: i32,
 ) -> Result<Option<i32>, sqlx::Error> {
     let membership = super::native_history::PERSONAL_ROOM_MEMBERSHIP;
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT a.id {membership}
          AND r.id=$2 AND r.kind='direct' AND m.role='owner'
          AND i.external_id='user:' || $1::integer::text
          FOR NO KEY UPDATE OF a FOR SHARE OF r,c,s,m,i"
-    ))
+    )))
     .bind(requester)
     .bind(room)
     .fetch_optional(&mut **db)

@@ -35,14 +35,14 @@ pub(super) async fn session_profile(
     email: Option<&str>,
     family: Option<&str>,
 ) -> Result<Option<Profile>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {PROFILE_COLUMNS} FROM public.users
          WHERE users.id=$1 AND users.is_active AND NOT users.invitation_pending AND users.auth_version=$2
          AND ($3::text IS NULL OR users.email=$3)
          AND ($4::text IS NULL OR EXISTS(
              SELECT FROM public.user_refresh_sessions s WHERE s.user_id=users.id
              AND s.family_id=$4 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()))"
-    ))
+    )))
     .bind(user)
     .bind(version)
     .bind(email)

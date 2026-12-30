@@ -409,7 +409,7 @@ pub(super) async fn effective(
          AND ($2::text IS NULL OR code <> $2)
          AND split_part(code,'.',1) = ANY($3) ORDER BY code",
     );
-    let selected: Vec<StoredMetadata> = sqlx::query_as(&statement)
+    let selected: Vec<StoredMetadata> = sqlx::query_as(sqlx::AssertSqlSafe(statement.as_str()))
         .bind(code)
         .bind(exclude_plugin)
         .bind(policy.executable.iter().cloned().collect::<Vec<_>>())

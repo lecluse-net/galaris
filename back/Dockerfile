@@ -6,11 +6,13 @@ RUN mkdir -p "$TMPDIR" \
     && apt-get install -y --no-install-recommends libclang-dev libkrb5-dev libssl-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock cargo-progress.sh ./
+COPY --parents core/*/Cargo.toml app/*/Cargo.toml ./
 RUN bash cargo-progress.sh fetch --locked
 
 FROM rust-dependencies AS builder
-COPY cargo-jobs.sh ./
+COPY cargo-jobs.sh cargo-sources.sh ./
 COPY main.rs modules.rs installation_assistant.rs ./
+COPY tests/backend ./tests/backend
 COPY app ./app
 COPY bridge ./bridge
 COPY core ./core
@@ -22,9 +24,9 @@ ARG TARGETARCH
 # Compile dependencies in parallel, then check the large test harness separately.
 RUN --network=none --mount=type=cache,id=galaris-check-${TARGETARCH},target=/build/target,sharing=locked \
     set -eu; CARGO_BUILD_JOBS=$(bash cargo-jobs.sh); export CARGO_BUILD_JOBS; \
-    touch main.rs; \
+    bash cargo-sources.sh; \
     cargo check --locked --offline --bin galaris-backend; \
-    cargo check --locked --offline --all-targets --jobs 1
+    cargo check --locked --offline --workspace --all-targets --jobs 1
 
 FROM builder AS release
 ARG CARGO_BUILD_JOBS
@@ -37,7 +39,7 @@ RUN --network=none --mount=type=cache,id=galaris-${SERVER_PROFILE}-${TARGETARCH}
     set -eu; CARGO_BUILD_JOBS=$(bash cargo-jobs.sh); export CARGO_BUILD_JOBS; \
     echo "Building server (profile=$SERVER_PROFILE, jobs=$CARGO_BUILD_JOBS)"; \
     case "$SERVER_PROFILE" in local|release) ;; *) echo "Invalid server profile" >&2; exit 2 ;; esac; \
-    touch main.rs; \
+    bash cargo-sources.sh; \
     bash cargo-progress.sh build --profile "$SERVER_PROFILE" --locked --offline; \
     cp "$CARGO_TARGET_DIR/$SERVER_PROFILE/galaris-backend" /build/galaris-backend; \
     if [ -r /sys/fs/cgroup/memory.peak ]; then echo "Build memory peak (bytes): $(cat /sys/fs/cgroup/memory.peak)"; fi

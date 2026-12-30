@@ -204,9 +204,9 @@ pub(super) async fn visible_cards(
         return Ok(true);
     }
     let ids = observed.keys().copied().collect::<Vec<_>>();
-    let rows = sqlx::query_as::<_, (Uuid, i32)>(&format!(
+    let rows = sqlx::query_as::<_, (Uuid, i32)>(sqlx::AssertSqlSafe(format!(
         "SELECT contact.id,contact.owner_agent_id {CONTACTS} ORDER BY contact.id FOR SHARE"
-    ))
+    )))
     .bind(owners)
     .bind(&ids)
     .bind(None::<String>)
@@ -236,7 +236,7 @@ pub(super) async fn list_for_owners(
 ) -> Result<ContactPage, sqlx::Error> {
     let needle = clean_space(query);
     let pattern = (!needle.is_empty()).then(|| format!("%{needle}%"));
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {CONTACTS}"))
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {CONTACTS}")))
         .bind(owners)
         .bind(None::<&[Uuid]>)
         .bind(pattern.as_deref())
@@ -331,11 +331,11 @@ impl Scan {
         if self.done {
             return Ok(None);
         }
-        let rows = sqlx::query_as::<_, ContactRow>(&format!(
+        let rows = sqlx::query_as::<_, ContactRow>(sqlx::AssertSqlSafe(format!(
             "SELECT {CARD_FIELDS} {CONTACTS}
              AND ($4::uuid IS NULL OR (lower(contact.title),contact.id)>(lower($5::text),$4))
              ORDER BY lower(contact.title),contact.id LIMIT $6"
-        ))
+        )))
         .bind(&[self.owner][..])
         .bind(None::<&[Uuid]>)
         .bind(None::<&str>)
@@ -359,10 +359,10 @@ async fn cards(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<Card>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, ContactRow>(&format!(
+    let rows = sqlx::query_as::<_, ContactRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {CARD_FIELDS} {CONTACTS}
          ORDER BY lower(contact.title),contact.id LIMIT $4 OFFSET $5",
-    )).bind(owners).bind(contact).bind(pattern).bind(limit).bind(offset).fetch_all(&mut *db).await?;
+    ))).bind(owners).bind(contact).bind(pattern).bind(limit).bind(offset).fetch_all(&mut *db).await?;
     assemble(db, rows).await
 }
 

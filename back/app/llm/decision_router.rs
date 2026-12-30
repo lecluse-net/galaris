@@ -31,6 +31,7 @@ use super::{
 };
 
 #[cfg(test)]
+#[path = "tests/decision_router/mod.rs"]
 mod tests;
 
 pub(crate) fn routes() -> Router<AppState> {

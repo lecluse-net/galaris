@@ -7,6 +7,7 @@ use std::{collections::HashSet, sync::LazyLock, time::Instant};
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "../tests/worker/judge/mod.rs"]
 mod tests;
 
 const SYSTEM: &str = concat!(

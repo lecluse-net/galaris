@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "tests/unread/mod.rs"]
 pub(super) mod tests;
 
 type RoomKey = (i32, Uuid, String);

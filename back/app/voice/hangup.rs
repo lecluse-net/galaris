@@ -164,4 +164,5 @@ impl Fenced {
 }
 
 #[cfg(test)]
+#[path = "tests/hangup/mod.rs"]
 mod tests;

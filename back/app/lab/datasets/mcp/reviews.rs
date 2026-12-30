@@ -19,7 +19,7 @@ pub(super) async fn candidate(
     result: Option<Uuid>,
     agent: i32,
 ) -> Result<Value, InferenceError> {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH visible AS MATERIALIZED (SELECT c.id,c.run_id,c.configuration {VISIBLE})
          SELECT jsonb_build_object('result_id',r.id,'campaign_id',c.id,'rubric',c.configuration->'rubric',
              'input',r.case_snapshot->'input_data','expected',r.case_snapshot->'expected_output',
@@ -35,7 +35,7 @@ pub(super) async fn candidate(
          LEFT JOIN lab_judgment_results j ON j.campaign_id=a.campaign_id AND j.result_id=a.result_id
               AND j.deleted_at IS NULL
          WHERE r.id=$3 AND r.deleted_at IS NULL AND c.configuration ? 'rubric' AND r.case_snapshot ? 'input_data'"
-    ))
+    )))
     .bind(mechanism)
     .bind(campaign)
     .bind(result)
@@ -79,7 +79,7 @@ pub(super) async fn pages(
               ORDER BY id LIMIT $3 OFFSET $4)
          ) p ON true ORDER BY p.human,p.id"
     );
-    let mut rows = sqlx::query_as::<_, (Option<bool>, Option<Value>)>(&sql)
+    let mut rows = sqlx::query_as::<_, (Option<bool>, Option<Value>)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(mechanism)
         .bind(campaign)
         .bind(page.limit.saturating_add(1))

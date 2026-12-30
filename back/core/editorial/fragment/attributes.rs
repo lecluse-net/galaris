@@ -1,9 +1,9 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use regex::Regex;
-use crate::core::decimal_digit;
 
 use super::{
+    super::decimal_digit,
     Child, FragmentError, Node, Profile,
     links::{attachment_reference, valid_link, valid_script_source},
     parse_fragment,

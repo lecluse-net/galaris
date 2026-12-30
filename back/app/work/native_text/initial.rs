@@ -70,10 +70,10 @@ pub(in crate::app::work) async fn candidates(
     cursor: Option<Position>,
 ) -> Result<Vec<Position>, sqlx::Error> {
     let (created, id) = cursor.unzip();
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT w.created_at,w.id FROM public.work w WHERE {ELIGIBLE}
          ORDER BY ((w.created_at,w.id) <= ($2::timestamptz,$3::uuid)),w.created_at,w.id LIMIT 10"
-    ))
+    )))
     .bind(WORKER)
     .bind(created)
     .bind(id)
@@ -102,11 +102,11 @@ pub(in crate::app::work) async fn claim(
 ) -> Result<bool, LaunchError> {
     let mut tx = pool.begin().await?;
     let Some((user, editor, mut ticket, unowned, language)) =
-        sqlx::query_as::<_, (i32, Option<i32>, serde_json::Value,bool, String)>(&format!(
+        sqlx::query_as::<_, (i32, Option<i32>, serde_json::Value,bool, String)>(sqlx::AssertSqlSafe(format!(
             "SELECT w.requester_user_id,w.updated_by,w.data->'native_initial',w.lease_owner IS NULL,
                     coalesce(w.data->>'language','en') FROM public.work w
          WHERE {ELIGIBLE} AND w.id=$2 FOR NO KEY UPDATE OF w SKIP LOCKED"
-        ))
+        )))
         .bind(WORKER)
         .bind(id)
         .fetch_optional(&mut *tx)

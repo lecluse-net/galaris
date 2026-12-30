@@ -51,7 +51,7 @@ impl SplitUniqueIndex {
 
     pub async fn apply(self, db: &mut PgConnection) -> Result<bool, DbAdminError> {
         let table = qualified("public", self.table);
-        sqlx::query(&format!("LOCK TABLE ONLY {table} IN ACCESS EXCLUSIVE MODE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE ONLY {table} IN ACCESS EXCLUSIVE MODE")))
             .execute(&mut *db).await?;
         // Build every required replacement before releasing uniqueness. A
         // conflict rolls the entire operation back, including temporary indexes.
@@ -62,16 +62,16 @@ impl SplitUniqueIndex {
                 continue;
             }
             let pending = format!("dbadmin_index_{}", uuid::Uuid::new_v4().simple());
-            sqlx::query(&format!("CREATE UNIQUE INDEX {} ON {table} {suffix}", ident(&pending)))
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE UNIQUE INDEX {} ON {table} {suffix}", ident(&pending))))
                 .execute(&mut *db).await?;
             replacements.push((name, pending, current.is_some()));
         }
         for (name, pending, exists) in &replacements {
             if *exists {
-                sqlx::query(&format!("DROP INDEX {} RESTRICT", qualified("public", name)))
+                sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {} RESTRICT", qualified("public", name))))
                     .execute(&mut *db).await?;
             }
-            sqlx::query(&format!("ALTER INDEX {} RENAME TO {}", qualified("public", pending), ident(name)))
+            sqlx::query(sqlx::AssertSqlSafe(format!("ALTER INDEX {} RENAME TO {}", qualified("public", pending), ident(name))))
                 .execute(&mut *db).await?;
         }
         Ok(!replacements.is_empty())

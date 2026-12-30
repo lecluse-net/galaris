@@ -38,6 +38,7 @@ mod inactive;
 pub(crate) mod native;
 mod remember;
 #[cfg(test)]
+#[path = "../tests/team_directory/approval/mod.rs"]
 mod tests;
 
 #[cfg(test)]

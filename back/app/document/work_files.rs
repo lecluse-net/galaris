@@ -73,7 +73,7 @@ pub(crate) async fn sealed_text(
         super::live_acl::work_read_subquery(),
         include_str!("history-detail.sql").replace("$7", "$4")
     );
-    sqlx::query_as(&sql)
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(document)
         .bind(requester)
         .bind(agent)
@@ -190,7 +190,7 @@ pub(crate) async fn process_metadata(
           JOIN public.share_configs s ON s.id=d.share_id AND s.deleted_at IS NULL AND s.resource_kind='document'
           WHERE d.id=$1 AND d.deleted_at IS NULL AND (d.document_format='data')=$4
           FOR SHARE OF d,s) candidate CROSS JOIN LATERAL ({}) acl WHERE acl.allowed",super::live_acl::work_read_subquery());
-    sqlx::query_scalar(&sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(user)
         .bind(agent)
@@ -257,7 +257,7 @@ pub(crate) async fn read(
         Option<i32>,
     );
     let (title, media, revision, lock_version, hash, size, protected, updated_at, temporal, body, format, file, resource, profile_version) =
-        sqlx::query_as::<_, Row>(&sql)
+        sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(requester)
             .bind(agent)
@@ -304,7 +304,7 @@ pub(crate) async fn read(
            WHERE metadata IS NOT NULL AND provider_code='native'",
             include_str!("history-detail.sql").replace("$7", "$2")
         );
-        sqlx::query_as::<_, Revision>(&query)
+        sqlx::query_as::<_, Revision>(sqlx::AssertSqlSafe(query.as_str()))
             .bind(id)
             .bind(selected)
             .fetch_optional(&mut **tx)
@@ -487,7 +487,7 @@ async fn folder_page(
     search: Option<(&str, bool, bool)>,
 ) -> Result<Value, InferenceError> {
     let sql = observation::folder_scope(include_str!("work_files.sql"));
-    let (info, entries, lineage) = sqlx::query_as::<_, (Value, Value, Value)>(&sql)
+    let (info, entries, lineage) = sqlx::query_as::<_, (Value, Value, Value)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(requester)
         .bind(agent)

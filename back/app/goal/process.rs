@@ -10,6 +10,7 @@ use sqlx::{Acquire, FromRow, PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "tests/process/mod.rs"]
 pub(super) mod tests;
 
 #[derive(Debug)]

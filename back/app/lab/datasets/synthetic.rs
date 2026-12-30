@@ -28,6 +28,7 @@ use uuid::Uuid;
 mod content;
 mod contract;
 #[cfg(test)]
+#[path = "../tests/datasets/synthetic/mod.rs"]
 mod tests;
 
 pub(in crate::app::lab) fn routes() -> Router<AppState> {

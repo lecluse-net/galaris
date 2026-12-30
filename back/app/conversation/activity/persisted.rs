@@ -11,7 +11,7 @@ pub(super) async fn rounds(
     limit: i64,
 ) -> Result<Vec<Round>, sqlx::Error> {
     // A pending contact authorization allows stopping before delivery checks.
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {ROUND_COLUMNS}, 'pause'=ANY(actions) AS can_pause,
                 'resume'=ANY(actions) AS can_resume, 'stop'=ANY(actions) AS can_stop,
                 'respond'=ANY(actions) AS can_respond, ({HAS_INPUTS}) AS can_restart
@@ -27,7 +27,7 @@ pub(super) async fn rounds(
            WHEN r.status='PAUSED' THEN ARRAY['resume','stop','respond']
            ELSE ARRAY[]::text[] END AS actions) controls
          WHERE r.room_id=$1 ORDER BY r.created_at DESC,r.id DESC OFFSET $2 LIMIT $3"
-    )).bind(room).bind(offset).bind(limit).bind(INLINE_SECRET).fetch_all(&mut **db).await
+    ))).bind(room).bind(offset).bind(limit).bind(INLINE_SECRET).fetch_all(&mut **db).await
 }
 
 fn mapping(value: &Value) -> Value {
@@ -52,12 +52,12 @@ pub(super) async fn detail(
     room: Uuid,
     id: Uuid,
 ) -> Result<Option<Detail>, sqlx::Error> {
-    let Some(trace) = sqlx::query_as::<_, Trace>(&format!(
+    let Some(trace) = sqlx::query_as::<_, Trace>(sqlx::AssertSqlSafe(format!(
         "SELECT {ROUND_COLUMNS},false AS can_stop,false AS can_pause,false AS can_resume,
                 r.execution_result,r.language,r.last_error
          FROM public.conversation_rounds r CROSS JOIN (SELECT $3::text AS pattern) redaction
          WHERE r.room_id=$1 AND r.id=$2"
-    ))
+    )))
     .bind(room)
     .bind(id)
     .bind(INLINE_SECRET)
@@ -118,10 +118,19 @@ pub(super) async fn detail(
     let round_error = trace.last_error.as_deref()
         .filter(|stored| !stored.is_empty())
         .map(|stored| super::super::execution::round_error(&trace.language, &execution, stored));
-    let error = round_error.as_deref().or_else(|| execution["metadata"]["error"]
+    let detail = execution["metadata"]["error"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty()));
+        .filter(|s| !s.is_empty());
+    // Keep localized diagnostics for classified errors. Legacy traces carry
+    // the actual failure in metadata and only a fallback in last_error.
+    let error = if execution["metadata"]["error_code"].is_string()
+        || execution["metadata"]["problem_code"].is_string()
+    {
+        round_error.as_deref().or(detail)
+    } else {
+        detail.or(round_error.as_deref())
+    };
     if let Some(error) = error {
         let mut failure = interaction("error", text(error), false);
         failure.sequence = interactions.len();

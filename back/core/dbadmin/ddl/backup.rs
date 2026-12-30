@@ -118,7 +118,7 @@ impl Backup {
                     .await?
                     .expression("row");
                 let rows: Vec<String> =
-                    sqlx::query_scalar(&format!("SELECT {record} FROM ONLY {relation} AS row"))
+                    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT {record} FROM ONLY {relation} AS row")))
                         .fetch_all(&mut *transaction)
                         .await?;
                 let mut rows = rows
@@ -147,7 +147,7 @@ impl Backup {
         let mut sequences = BTreeMap::new();
         for sequence in sequence_names(&ddl) {
             let (last_value, is_called) =
-                sqlx::query_as(&format!("SELECT last_value, is_called FROM {sequence}"))
+                sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT last_value, is_called FROM {sequence}")))
                     .fetch_one(&mut *transaction)
                     .await?;
             sequences.insert(
@@ -614,13 +614,13 @@ async fn insert_rows(
     for batch in rows.chunk_by(|left, right| left.keys().eq(right.keys())) {
         if batch[0].is_empty() {
             for _ in batch {
-                sqlx::query(&format!("INSERT INTO {relation} DEFAULT VALUES"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {relation} DEFAULT VALUES")))
                     .execute(&mut *connection)
                     .await?;
             }
         } else {
             let statement = insert_rowset(relation, &format, &batch[0], 1)?;
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
                 .bind(encode_rows(batch)?)
                 .execute(&mut *connection)
                 .await?;

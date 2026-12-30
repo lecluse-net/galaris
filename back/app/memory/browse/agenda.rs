@@ -56,7 +56,7 @@ async fn candidates(
         }
         Page::Current(ids, excerpt) => (None, Some(ids), excerpt),
     };
-    sqlx::query_as(&READ)
+    sqlx::query_as(READ.as_str())
         .bind(agent)
         .bind(after)
         .bind(selected)
@@ -130,7 +130,7 @@ pub(crate) async fn agenda_sources_visible(
     });
     let accounts = messenger::archived_accounts(db, agent, Some(key), &[]).await?;
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-    let visible: Vec<Uuid> = sqlx::query_scalar(&VISIBLE)
+    let visible: Vec<Uuid> = sqlx::query_scalar(VISIBLE.as_str())
         .bind(agent)
         .bind(json!({"now":Utc::now(),"kinds":[],"personal_subject":false,
           "archive_accounts":accounts,"graph_ids":ids,"exclude_temporal":false,"exclude_topic":false,
@@ -162,7 +162,7 @@ pub(crate) async fn agenda(
     });
     let accounts = messenger::archived_accounts(db, agent, Some(key), &[]).await?;
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-    let rows: Vec<Source> = sqlx::query_as(&AGENDA)
+    let rows: Vec<Source> = sqlx::query_as(AGENDA.as_str())
         .bind(agent)
         .bind(json!({"now":Utc::now(),"kinds":[],"personal_subject":false,
           "archive_accounts":accounts,"exclude_temporal":false,"exclude_topic":false,

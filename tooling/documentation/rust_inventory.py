@@ -26,10 +26,14 @@ ROUTE = re.compile(r'\.route\(\s*"([^"]+)"\s*,\s*((?:(?:\w+::)*\w+\(\s*[\w:]+\s*
 MODEL = re.compile(r'(?:const|static)\s+(\w+):\s*Model\s*=\s*Model\s*\{\s*table:\s*"(\w+)"')
 TOOL = re.compile(r'\bTool\s*\{\s*name:\s*"([\w.-]+)"')
 DEPENDENCY = re.compile(r'\b(?:crate::)?(app|bridge|core)::(\w+)')
+WORKSPACE_CRATE = re.compile(r'\bgalaris_(app|bridge|core)_(\w+)::')
+SHARED_SOURCE = re.compile(r'#\[path\s*=\s*"\.\./(\w+)/')
 
 
 def rust_inventory(root: Path):
     edges = defaultdict(set)
+    method_routers = {}
+    mounts = []
     inventory = dict(routes=[], models=[], mcp_tools=[], privileges=[])
     for layer in ("app", "bridge", "core"):
         base = root / "back" / layer
@@ -40,13 +44,26 @@ def rust_inventory(root: Path):
             module = layer + "." + Path(parts[0]).stem
             source = path.relative_to(root).as_posix()
             content = path.read_text()
-            for section, domain in DEPENDENCY.findall(content):
+            references = DEPENDENCY.findall(content) + WORKSPACE_CRATE.findall(content)
+            if len(parts) == 2:
+                references.extend((layer, name) for name in SHARED_SOURCE.findall(content))
+            for section, domain in references:
                 target = section + "." + domain
                 if target != module:
                     edges[module, target].add(source)
 
             def location(match):
                 return dict(module=module, file=source, line=content.count("\n", 0, match.start()) + 1)
+
+            # The application owns the path while the adapter binds HTTP methods.
+            if layer == "bridge":
+                for match in re.finditer(r"fn (\w+)\([^\n]*-> axum::routing::MethodRouter<[^\n]+\n(.*?)\n}", content, re.S):
+                    method_routers[parts[0], match[1]] = re.findall(
+                        r"\b(get|post|put|delete|patch|head|options|any)\(", match[2]
+                    )
+            elif layer == "app":
+                for match in re.finditer(r'\.route\(\s*"([^"]+)",\s*(\w+)::(\w+)\(', content):
+                    mounts.append((location(match), *match.groups()))
 
             for match in ROUTE.finditer(content):
                 for method, handler in re.findall(r'\b(get|post|put|delete|patch|head|options|any)\(\s*([\w:]+)', match[2]):
@@ -61,6 +78,10 @@ def rust_inventory(root: Path):
             if path.name == "privileges.rs":
                 for match in re.finditer(r'"([A-Z][A-Z_0-9]+)"', content):
                     inventory["privileges"].append(dict(**location(match), constant="DEFINITIONS", value=match[1]))
+    for location_info, path, adapter, factory in mounts:
+        for method in method_routers.get((adapter, factory), ()):
+            inventory["routes"].append(dict(**location_info, declared_path=path,
+                                            method=method.upper(), handler=f"{adapter}::{factory}"))
     inventory["dependencies"] = [
         dict(source=src, target=dst, files=sorted(files)) for (src, dst), files in sorted(edges.items())
     ]

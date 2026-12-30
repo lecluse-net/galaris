@@ -25,4 +25,5 @@ async fn count(db: &mut PgConnection) -> Result<i64, sqlx::Error> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/scheduler/publisher/conversation/mod.rs"]
 mod tests;

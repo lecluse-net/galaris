@@ -108,7 +108,7 @@ pub(super) async fn inspect(
     connection: &mut PgConnection,
 ) -> Result<BTreeMap<String, Language>, DbAdminError> {
     let grants = acl::catalog_grants("coalesce(l.lanacl, acldefault('l', l.lanowner))");
-    let rows = sqlx::query_as::<_, (String, Json<Language>)>(&format!(
+    let rows = sqlx::query_as::<_, (String, Json<Language>)>(sqlx::AssertSqlSafe(format!(
         "SELECT l.lanname::text, jsonb_build_object(
             'trusted', l.lanpltrusted,
             'handler', jsonb_build_object('schema', hn.nspname, 'name', h.proname),
@@ -132,7 +132,7 @@ pub(super) async fn inspect(
             SELECT FROM pg_depend d WHERE d.classid = 'pg_language'::regclass
             AND d.objid = l.oid AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'
          )",
-    ))
+    )))
     .fetch_all(connection)
     .await?;
     Ok(rows

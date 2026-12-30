@@ -1,6 +1,7 @@
 //! Calendar management routes use the human's selected role and agent ownership.
 
 #[cfg(test)]
+#[path = "tests/router/mod.rs"]
 mod tests;
 
 use axum::{

@@ -14,6 +14,7 @@ use crate::core::{
 
 mod memberships;
 #[cfg(test)]
+#[path = "tests/link_reconciliation/mod.rs"]
 mod tests;
 mod topic_maintenance;
 
@@ -245,7 +246,7 @@ async fn write_links(
     };
     let sql = include_str!("link_reconciliation/write.sql").replace("/* source */", desired);
     let user: Option<i32> = user.into();
-    let mut query = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(&sql)
+    let mut query = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(user)
         .bind(managed)
         .bind(scope);

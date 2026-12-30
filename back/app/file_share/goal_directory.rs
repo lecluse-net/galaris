@@ -7,6 +7,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "tests/goal_directory/mod.rs"]
 mod tests;
 
 const ROOT: &str = "galaris://goal/";

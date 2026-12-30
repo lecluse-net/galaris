@@ -148,7 +148,7 @@ impl Host {
         }
         let sql = include_str!("application_grants.sql")
             .replace("/* live document rights */", &super::super::live_acl::candidate_subquery());
-        let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(&sql)
+        let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.id).bind(actor.user.id).bind(None::<i32>).bind(false)
             .bind(self.access.global).bind(true).bind(&ids)
             .bind(self.declarations.iter().map(|d| d.uri.starts_with("document://")).collect::<Vec<_>>())

@@ -11,6 +11,7 @@ use roxmltree::Node;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[cfg(test)]
+#[path = "../tests/collaborations/flows/mod.rs"]
 mod tests;
 
 const DI: &str = "http://www.omg.org/spec/BPMN/20100524/DI";

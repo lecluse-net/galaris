@@ -1,27 +1,47 @@
 use super::*;
+#[path = "administration/accounts.rs"]
 mod accounts;
+#[path = "administration/calendar.rs"]
 mod calendar;
+#[path = "administration/mail.rs"]
 mod mail;
+#[path = "administration/console.rs"]
 mod console;
+#[path = "administration/search.rs"]
 mod search;
+#[path = "administration/analysis.rs"]
 mod analysis;
+#[path = "administration/analyze.rs"]
 mod analyze;
+#[path = "administration/data.rs"]
 mod data;
+#[path = "administration/goals.rs"]
 mod goals;
+#[path = "administration/diagnostics.rs"]
 mod diagnostics;
+#[path = "administration/inspection.rs"]
 mod inspection;
+#[path = "administration/lab.rs"]
 mod lab;
+#[path = "administration/topics.rs"]
 mod topics;
+#[path = "administration/portraits.rs"]
 mod portraits;
+#[path = "administration/process.rs"]
 mod process;
+#[path = "administration/skills.rs"]
 mod skills;
 #[cfg(target_os="linux")]
+#[path = "administration/pdf.rs"]
 mod pdf;
 #[cfg(target_os="linux")]
+#[path = "administration/generation.rs"]
 mod generation;
 #[cfg(target_os="linux")]
+#[path = "administration/vision.rs"]
 mod vision;
 #[cfg(target_os="linux")]
+#[path = "administration/speech.rs"]
 mod speech;
 
 pub(super) async fn exercise(
@@ -530,4 +550,5 @@ async fn exercise_ask(
         .await?;
     Ok(())
 }
+#[path = "administration/references.rs"]
 mod references;

@@ -1,4 +1,6 @@
+#[path = "change/discovery.rs"]
 mod discovery;
+#[path = "change/signal.rs"]
 mod signal;
 use super::*;
 pub(in crate::app::mcp::tests::administration) async fn exercise(

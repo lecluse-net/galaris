@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::{Column, Connection, Either, Executor, PgConnection, Row as _};
+use sqlx::{Column, Connection, Either, Executor, SqlSafeStr, Statement, PgConnection, Row as _};
 use uuid::Uuid;
 
 use super::{
@@ -151,7 +151,7 @@ impl<'a> Transformations<'a> {
                         input.as_str().unwrap_or(&entry.key().1)
                     };
                     let (value, empty): (String, bool) =
-                        sqlx::query_as(&scalar_transform(query, projection.is_some()))
+                        sqlx::query_as(sqlx::AssertSqlSafe(scalar_transform(query, projection.is_some())))
                             .bind(parameter)
                             .fetch_one(&mut *connection)
                             .await
@@ -439,7 +439,7 @@ async fn normalize(
     }
     let input = format.record_input("typed", "$1::text::jsonb", row.keys().map(String::as_str))?;
     let record = format.sparse_expression("typed", row);
-    let typed: String = sqlx::query_scalar(&format!("SELECT {record} FROM {input}"))
+    let typed: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT {record} FROM {input}")))
         .bind(Value::Object(row.clone()).to_string())
         .fetch_one(connection)
         .await?;
@@ -507,11 +507,11 @@ async fn rows(
             selection.projection.as_str(),
         )
     });
-    let values: Vec<EncodedRow> = sqlx::query_as(&format!(
+    let values: Vec<EncodedRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{cte}SELECT {record} AS stored, {projection} AS projected FROM {scan} AS current,
             {filter_input}
          WHERE {predicate}{active}{scoped}"
-    ))
+    )))
     .bind(Value::Object(filter.clone()).to_string())
     .fetch_all(connection)
     .await?;
@@ -564,7 +564,7 @@ async fn selection_query(
     }
     // Describe the standalone query before embedding it. PostgreSQL then
     // checks the SELECT again as a subquery, within the caller's transaction.
-    let description = connection.describe(query).await?;
+    let description = connection.prepare(sqlx::AssertSqlSafe(query).into_sql_str()).await?;
     if description
         .parameters()
         .is_some_and(|parameters| match parameters {
@@ -631,7 +631,7 @@ async fn lock_scope(
     lock: &str,
 ) -> Result<String, DbAdminError> {
     let local = format!("ONLY {table}");
-    sqlx::query(&format!("LOCK TABLE {local} IN {lock} MODE"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE {local} IN {lock} MODE")))
         .execute(&mut *connection)
         .await?;
     let partitioned: bool =
@@ -642,7 +642,7 @@ async fn lock_scope(
     // Partitions store the rows of their parent. A traditional inheritor
     // stores its own rows and may use a separate reference dataset.
     if partitioned {
-        sqlx::query(&format!("LOCK TABLE {table} IN {lock} MODE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE {table} IN {lock} MODE")))
             .execute(&mut *connection)
             .await?;
         Ok(table.to_owned())
@@ -691,10 +691,10 @@ async fn match_keys(
         .join(" AND ");
     let filter_json = Value::Object(filter.clone()).to_string();
     let existing_filter = filter_input(format, "filter", "$1::text::jsonb", filter)?;
-    let duplicate: bool = sqlx::query_scalar(&format!(
+    let duplicate: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT FROM {scan} AS current, {existing_filter}
          WHERE {target_scope} GROUP BY {target_keys} HAVING count(*) > 1)"
-    ))
+    )))
     .bind(&filter_json)
     .fetch_one(&mut *connection)
     .await?;
@@ -712,7 +712,7 @@ async fn match_keys(
     let source = format.record_input("source", "payload.data", source_columns)?;
     let match_filter = filter_input(format, "filter", "$2::text::jsonb", filter)?;
     let record = format.expression("current");
-    let matched: Vec<MatchedKey> = sqlx::query_as(&format!(
+    let matched: Vec<MatchedKey> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT payload.position,
              count(*) OVER (PARTITION BY {partition}) AS duplicate_count,
              ({input_scope}) AS in_scope,
@@ -722,7 +722,7 @@ async fn match_keys(
          CROSS JOIN {match_filter}
          LEFT JOIN {scan} AS current ON ({target_scope}) AND ({matching_keys})
          ORDER BY payload.position"
-    ))
+    )))
     .bind(input_json)
     .bind(filter_json)
     .fetch_all(connection)
@@ -1427,7 +1427,7 @@ async fn apply_change(
         sql.push_str(" RETURNING ");
         sql.push_str(&format.expression("current"));
     }
-    let mut query = sqlx::query(&sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
     for row in bindings {
         query = query.bind(Value::Object(row).to_string());
     }

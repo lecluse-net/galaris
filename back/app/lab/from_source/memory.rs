@@ -5,6 +5,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 
 mod conversation;
 #[cfg(test)]
+#[path = "../tests/from_source/memory/mod.rs"]
 mod tests;
 mod work;
 

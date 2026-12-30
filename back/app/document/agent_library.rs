@@ -39,7 +39,7 @@ async fn catalogue(
     let (mut tx, reader) = read_scope(&state, &actor, &headers).await?;
     let acl = super::live_acl::catalogue_rights();
     let sql = include_str!("agent_library.sql").replace("/* catalogue rights */", &acl);
-    let mut groups: Vec<AgentBranch> = sqlx::query_as(&sql)
+    let mut groups: Vec<AgentBranch> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(chrono::Utc::now())
         .bind(actor.user.id)
         .bind(None::<i32>) // include all managed Agents, as well as the human
@@ -84,4 +84,5 @@ pub(super) async fn read_scope(
 }
 
 #[cfg(test)]
+#[path = "tests/agent_library/mod.rs"]
 pub(super) mod tests;

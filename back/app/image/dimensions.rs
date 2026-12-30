@@ -40,7 +40,7 @@ pub(crate) struct SizeResolver {
 /// An explicit publisher scopes the rules. A bare alias must match exactly
 /// one author, independent of registration order.
 pub(crate) fn resolve(author: Option<&str>, name: &str, requested: Pixels) -> Option<Selection> {
-    let mut matches = crate::modules::IMAGE_SIZE_RESOLVERS
+    let mut matches = IMAGE_SIZE_RESOLVERS
         .iter()
         .filter(|entry| author.is_none_or(|id| entry.author.eq_ignore_ascii_case(id)))
         .filter_map(|entry| (entry.select)(name, requested));
@@ -68,21 +68,10 @@ pub(crate) fn nearest<T>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "tests/dimensions/mod.rs"]
+mod tests;
 
-    #[test]
-    fn native_image_sizes_prefer_covering_then_use_the_closest_model_limit() {
-        for (requested, expected) in [
-            (Pixels::new(1200, 900), Pixels::new(1792, 1024)),
-            (Pixels::new(2000, 1100), Pixels::new(1792, 1024)),
-        ] {
-            let selected = resolve(Some("openai"), "dall-e-3", requested).unwrap();
-            assert_eq!(selected.pixels, expected);
-        }
-        let target = Pixels::new(500, 500);
-        assert!(resolve(Some("unknown"), "image", target).is_none());
-        assert!(resolve(Some("another"), "nano-banana-3", target).is_none());
-        assert!(resolve(None, "gpt-image-2-nano-banana-3", target).is_none());
-    }
-}
+const IMAGE_SIZE_RESOLVERS: &[SizeResolver] = &[
+    crate::bridge::google::native_image::SIZE_RESOLVER,
+    crate::bridge::openai::native_image::SIZE_RESOLVER,
+];

@@ -11,6 +11,7 @@ use super::super::{chronology::dates, selection_statement};
 use super::{ApiError, Page, ranking::Candidate, semantic};
 
 #[cfg(test)]
+#[path = "../../tests/browse/hybrid/signals/mod.rs"]
 mod tests;
 
 #[derive(Default)]
@@ -113,7 +114,7 @@ pub(super) async fn apply(
     } else {
         selection_statement(template)
     };
-    let signals = sqlx::query_as::<_, Signal>(&sql)
+    let signals = sqlx::query_as::<_, Signal>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(&scoped)
         .bind(snapshots)

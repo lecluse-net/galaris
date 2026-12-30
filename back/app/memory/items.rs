@@ -207,7 +207,7 @@ async fn select_head(
     scope: &str,
 ) -> Result<Option<Head>, sqlx::Error> {
     let lock = if lock_write { "UPDATE" } else { "SHARE" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT m.id,m.revision,m.lock_version,m.read_only,m.content,
                 m.keywords,m.content_hash,m.temporal,
                 m.title,m.content_type,m.media_type,m.metadata,m.valid_from,m.valid_until,
@@ -217,7 +217,7 @@ async fn select_head(
          FROM public.memory_items m JOIN public.agents a ON a.id=m.owner_agent_id AND a.deleted_at IS NULL
          WHERE m.id=$1 AND ($2::integer IS NULL OR a.id=$2) AND {scope}
          FOR {lock} OF m FOR SHARE OF a"
-    ))
+    )))
     .bind(item)
     .bind(agent)
     .fetch_optional(db)
@@ -610,7 +610,7 @@ pub(super) async fn document_access(
         "SELECT id,can_write FROM ({}) refs WHERE refs.id=ANY($2) AND refs.node_kind='document'",
         crate::app::document::agent_graph_references_sql(),
     ));
-    let rows = sqlx::query_as::<_, (Uuid, bool)>(&DOCUMENTS)
+    let rows = sqlx::query_as::<_, (Uuid, bool)>(DOCUMENTS.as_str())
         .bind(agent)
         .bind(items)
         .fetch_all(db)

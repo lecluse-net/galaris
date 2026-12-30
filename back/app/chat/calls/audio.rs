@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 pub(super) mod pipeline;
 
 #[cfg(test)]
+#[path = "../tests/calls/audio/mod.rs"]
 mod tests;
 
 const FRAME: usize = SAMPLE_RATE as usize / 50;

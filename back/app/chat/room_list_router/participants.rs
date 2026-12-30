@@ -37,4 +37,5 @@ async fn read(
 }
 
 #[cfg(test)]
+#[path = "../tests/room_list_router/participants/mod.rs"]
 mod tests;

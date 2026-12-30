@@ -620,4 +620,5 @@ pub(crate) async fn resolve_pair(
 }
 
 #[cfg(test)]
+#[path = "tests/external_ingress/mod.rs"]
 mod tests;

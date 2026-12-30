@@ -57,7 +57,7 @@ pub(crate) async fn message_folder(
     let sql = collection_query();
     let mut folder = None;
     for selected in [None, Some(agent)] {
-        folder = sqlx::query_scalar::<_, Value>(&sql)
+        folder = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id).bind(actor.user.id).bind(selected)
             .bind(false).bind(reader.global).bind(false)
             .bind(true).bind("").bind(0_i64).bind(1_i32)
@@ -93,7 +93,7 @@ async fn page(
         source::require_agent(&mut tx, &actor, agent, global).await?;
     }
     let sql = collection_query();
-    let row: Option<(Value, Value, i64)> = sqlx::query_as(&sql)
+    let row: Option<(Value, Value, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id).bind(actor.user.id).bind(filters.agent_id)
         .bind(false).bind(global).bind(false)
         .bind(filters.metadata_only).bind(search.trim()).bind(offset).bind(limit)

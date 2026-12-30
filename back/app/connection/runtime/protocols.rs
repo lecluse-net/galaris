@@ -18,11 +18,11 @@ pub(crate) async fn carddav_values(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<ProtocolValues>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT s.carddav_config AS config, {VALUE_COLUMNS}
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
          WHERE c.id=$1 AND c.active AND jsonb_typeof(s.carddav_config)='object' FOR SHARE OF s"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await
@@ -63,7 +63,7 @@ pub(crate) async fn personal_file_account(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<(String, Vec<u8>, ProtocolValues)>, sqlx::Error> {
-    let Some(row) = sqlx::query(&format!(
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT s.code,{FILE_PROTOCOL_VALUES_SQL},
                 sha256(convert_to(jsonb_build_array(s.file_share_config,s.global_params,
                     s.connection_schema,params.snapshot)::text,'UTF8')) AS stamp
@@ -74,7 +74,7 @@ pub(crate) async fn personal_file_account(
          ) params
          WHERE c.id=$1 AND c.user_id IS NOT NULL AND c.active
            AND s.file_share_config->>'service' IN ('nextcloud','samba') FOR SHARE OF s"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await?
@@ -95,7 +95,7 @@ pub(crate) async fn file_diagnostic(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<(Option<i32>, String, Option<ProtocolValues>)>, sqlx::Error> {
-    let Some(row) = sqlx::query(&format!(
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT c.agent_id,s.code,account.*
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
          LEFT JOIN LATERAL (
@@ -105,7 +105,7 @@ pub(crate) async fn file_diagnostic(
             )
          ) account ON true
          WHERE c.id=$1 AND (s.file_share_config->>'service' IN ('nextcloud','samba') OR strpos(s.file_share_config->>'service', '.')>0)"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await?
@@ -139,7 +139,7 @@ pub(crate) async fn file_share_values_many(
         return Ok(BTreeMap::new());
     }
     let (ids, codes): (Vec<_>, Vec<_>) = accounts.iter().copied().unzip();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT c.id, s.file_share_config AS config, {VALUE_COLUMNS}
          FROM unnest($1::int[],$2::text[]) AS requested(id,code)
          JOIN public.connections c ON c.id=requested.id
@@ -147,7 +147,7 @@ pub(crate) async fn file_share_values_many(
          JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          WHERE c.active AND c.agent_id=$3
            AND s.file_share_config->>'service' IN ('nextcloud','affine','samba')"
-    ))
+    )))
     .bind(ids)
     .bind(codes)
     .bind(agent)
@@ -283,7 +283,7 @@ pub(crate) async fn values_for_external_accounts(
         // SQL NULL and JSON null have distinct binding semantics.
         calendars.push(calendar.map(Value::to_string));
     }
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT c.id, {VALUE_COLUMNS}
          FROM unnest($2::int[],$3::text[],$4::text[]) AS requested(id,code,calendar)
          JOIN public.connections c ON c.id=requested.id AND c.agent_id=$1 AND c.active
@@ -291,7 +291,7 @@ pub(crate) async fn values_for_external_accounts(
          JOIN public.services s ON s.id=c.service_id AND s.code=requested.code
          WHERE NOT (s.code='calendar' AND NOT s.can_disable)
            AND s.calendar_config IS NOT DISTINCT FROM requested.calendar::jsonb"
-    ))
+    )))
     .bind(agent)
     .bind(ids)
     .bind(codes)
@@ -316,13 +316,13 @@ pub(crate) async fn selected_console(
         (VALUE_COLUMNS, "")
     };
     let separator = if lock { "" } else { "," };
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT c.id, a.user_id {separator} {values}
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
          JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          WHERE c.agent_id=$1 AND c.active AND s.code='console'
          ORDER BY c.id LIMIT 2 {locks}"
-    ))
+    )))
     .bind(agent)
     .fetch_all(&mut *db)
     .await?;
@@ -367,12 +367,12 @@ pub(crate) async fn browser_policy(
     db: &mut PgConnection,
     agent: i32,
 ) -> Result<Option<ConnectionValues>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {VALUE_COLUMNS}
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
          WHERE c.agent_id=$1 AND c.active AND s.code='browser'
          ORDER BY c.id LIMIT 1 FOR SHARE OF c,s"
-    ))
+    )))
     .bind(agent)
     .fetch_optional(db)
     .await

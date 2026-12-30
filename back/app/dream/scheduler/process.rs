@@ -4,6 +4,7 @@ use super::{Claim, PgConnection, Tx, Uuid, Value, json};
 use crate::app::memory;
 
 #[cfg(test)]
+#[path = "../tests/scheduler/process/mod.rs"]
 mod tests;
 
 pub(super) const KEY: &str = "memory.project_process";

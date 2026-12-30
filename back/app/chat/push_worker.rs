@@ -281,4 +281,5 @@ fn log_storage(error: &sqlx::Error) {
 }
 
 #[cfg(test)]
+#[path = "tests/push_worker/mod.rs"]
 mod tests;

@@ -64,11 +64,11 @@ pub(super) async fn plan(
             ));
             continue;
         }
-        let (oid, md5, referenced): (i64, bool, bool) = sqlx::query_as(&format!(
+        let (oid, md5, referenced): (i64, bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT oid::bigint, coalesce(left(rolpassword, 3) = 'md5', false),
                     {REFERENCED}
              FROM pg_authid WHERE rolname = $1",
-        ))
+        )))
         .bind(source)
         .fetch_one(&mut *connection)
         .await?;

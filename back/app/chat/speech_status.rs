@@ -170,4 +170,5 @@ async fn authors(db: &mut PgConnection, room: Uuid) -> Result<Vec<i32>, sqlx::Er
 }
 
 #[cfg(test)]
+#[path = "tests/speech_status/mod.rs"]
 mod tests;

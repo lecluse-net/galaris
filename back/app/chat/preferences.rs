@@ -92,11 +92,11 @@ impl Conversation {
         } else {
             "object_uri"
         };
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO public.chat_document_conversations (user_id,document_id,object_uri,room_id)
              VALUES ($1,$2,$3,$4) ON CONFLICT ({column},user_id) DO UPDATE SET room_id=excluded.room_id
              WHERE chat_document_conversations.room_id IS DISTINCT FROM excluded.room_id"
-        ))
+        )))
         .bind(self.user)
         .bind(self.document)
         .bind(self.object.as_deref())

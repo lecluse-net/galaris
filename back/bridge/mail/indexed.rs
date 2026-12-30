@@ -289,7 +289,7 @@ async fn receipts(
 ) -> Result<Vec<Receipt>, sqlx::Error> {
     let (references, generations): (Vec<_>, Vec<_>) = messages.iter().copied().unzip();
     let lock = if lock { " FOR SHARE OF r" } else { "" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT r.message_ref,r.authorization_generation,r.configuration_fingerprint,r.content
          FROM unnest($4::text[],$5::integer[]) wanted(reference,generation)
          JOIN public.mail_inbound_receipts r ON r.connection_id=$2 AND r.agent_id=$1
@@ -306,7 +306,7 @@ async fn receipts(
            AND coalesce(l.state, CASE l.enabled WHEN true THEN 'enabled' WHEN false THEN 'disabled' END,
                g.state, CASE g.enabled WHEN true THEN 'enabled' WHEN false THEN 'disabled' END,'ask') <> 'disabled'
          {lock}"
-    ))
+    )))
     .bind(agent)
     .bind(connection)
     .bind(code)

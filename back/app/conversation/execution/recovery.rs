@@ -50,10 +50,10 @@ pub(super) async fn retry_native_rounds(
     pool: &PgPool,
     store: &InferenceStore,
 ) -> Result<(), InferenceError> {
-    let candidates: Vec<(Uuid, Uuid)> = sqlx::query_as(&format!(
+    let candidates: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT r.id, r.room_id {ATTEMPTS} WHERE {RETRYABLE_ROUND}
          ORDER BY r.created_at, r.id",
-    ))
+    )))
     .bind(NATIVE_TEXT_WORKER)
     .fetch_all(pool)
     .await
@@ -77,7 +77,7 @@ async fn decide_retry(
     if !lock_text_room(&mut transaction, room_id).await? {
         return Ok(());
     }
-    let Some(prior) = sqlx::query_as::<_, PriorAttempt>(&format!(
+    let Some(prior) = sqlx::query_as::<_, PriorAttempt>(sqlx::AssertSqlSafe(format!(
         "SELECT r.language, a.id, a.lease_token, a.attempt_number AS number, a.status = 'CLAIMED' AS active,
                 a.inference_admission, r.execution_result,
                 (SELECT count(*) FROM public.conversation_round_attempts failure
@@ -85,7 +85,7 @@ async fn decide_retry(
          {ATTEMPTS}
          WHERE {RETRYABLE_ROUND} AND r.id = $2 AND r.room_id = $3
          FOR NO KEY UPDATE OF r, a",
-    ))
+    )))
     .bind(NATIVE_TEXT_WORKER)
     .bind(round_id)
     .bind(room_id)

@@ -259,13 +259,13 @@ pub(super) async fn update(
         .map(|key| format!("{key}=v.{key}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let Some(mut p) = sqlx::query_scalar(&format!(
+    let Some(mut p) = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "UPDATE public.llm_profiles AS p
          SET {assignments},updated_at=now()
          FROM jsonb_populate_record(NULL::public.llm_profiles,$2) v
          WHERE p.id=$1 AND NOT (to_jsonb(p) @> $2)
          RETURNING to_jsonb(p)-'is_default_fallback'",
-    ))
+    )))
     .bind(id)
     .bind(Value::Object(updates))
     .fetch_optional(&mut *tx)

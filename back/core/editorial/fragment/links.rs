@@ -119,7 +119,7 @@ pub(super) fn valid_link(value: &str) -> bool {
 }
 
 /// Check a native reference without resolving its provider or granting access.
-pub(crate) fn valid_resource_uri(value: &str) -> bool {
+pub fn valid_resource_uri(value: &str) -> bool {
     let Some((scheme, locator)) = value.split_once("://") else {
         return false;
     };

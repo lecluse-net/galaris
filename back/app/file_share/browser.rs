@@ -9,7 +9,7 @@ use super::{
     media_console::MediaBinding,
 };
 use crate::{
-    bridge::file_locator::Entry,
+    app::file_share::locator::Entry,
     core::{
         http::{ApiError, AppState},
         user::Actor,

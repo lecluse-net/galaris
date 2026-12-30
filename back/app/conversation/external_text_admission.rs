@@ -357,4 +357,5 @@ fn consent_question(language: &str, sender: &str, protocol: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "tests/external_text_admission/mod.rs"]
 pub(super) mod tests;

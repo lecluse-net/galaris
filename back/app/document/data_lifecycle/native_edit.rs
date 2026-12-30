@@ -479,6 +479,7 @@ async fn finish(
 }
 
 #[cfg(test)]
+#[path = "../tests/data_lifecycle/native_edit/mod.rs"]
 mod tests;
 
 pub(in crate::app::document) fn normalize_keywords(

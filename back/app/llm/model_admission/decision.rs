@@ -28,6 +28,7 @@ use super::{
 };
 
 #[cfg(test)]
+#[path = "../tests/model_admission/decision/mod.rs"]
 mod tests;
 
 /// A durable route issued from one named profile for the authenticated requester.
@@ -1057,7 +1058,7 @@ async fn read_profile(
     let suffix = if lock { " FOR SHARE" } else { "" };
     let query = format!("SELECT id, code, decision_llm_id, text_standard_llm_id,
         text_standard_reasoning_effort, decision_fallback_policy FROM llm_profiles WHERE code=$1{suffix}");
-    sqlx::query_as(&query)
+    sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
         .bind(code)
         .fetch_optional(connection)
         .await
@@ -1070,10 +1071,10 @@ async fn read_process_reply_profile(
     lock: bool,
 ) -> Result<Option<ProfileRow>, sqlx::Error> {
     let suffix = if lock { " FOR SHARE" } else { "" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id, code, decision_llm_id, text_standard_llm_id,
          text_standard_reasoning_effort, decision_fallback_policy FROM public.llm_profiles WHERE id=$1{suffix}"
-    ))
+    )))
     .bind(id)
     .fetch_optional(connection)
     .await
@@ -1092,7 +1093,7 @@ async fn read_work_dispatch_profile(
         text_low_reasoning_effort AS text_standard_reasoning_effort,decision_fallback_policy
         FROM llm_profiles WHERE id=$1{suffix}"
     );
-    sqlx::query_as(&query)
+    sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
         .bind(id)
         .fetch_optional(connection)
         .await
@@ -1104,11 +1105,11 @@ async fn read_memory_profile(
     lock: bool,
 ) -> Result<Option<ProfileRow>, sqlx::Error> {
     let suffix = if lock { " FOR SHARE" } else { "" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id,code,decision_llm_id,text_ultra_low_llm_id AS text_standard_llm_id,
          text_ultra_low_reasoning_effort AS text_standard_reasoning_effort,decision_fallback_policy
          FROM public.llm_profiles WHERE id=$1 AND text_ultra_low_llm_id IS NOT NULL{suffix}"
-    ))
+    )))
     .bind(id)
     .fetch_optional(connection)
     .await
@@ -1125,7 +1126,7 @@ async fn read_goal_tracking_profile(
         NULL::text AS text_standard_reasoning_effort,'disabled'::text AS decision_fallback_policy
         FROM public.llm_profiles WHERE id=$1{suffix}"
     );
-    sqlx::query_as(&query)
+    sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
         .bind(id)
         .fetch_optional(connection)
         .await
@@ -1277,7 +1278,7 @@ async fn read_selected_model(
          WHERE m.id=$1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
                AND m.resource_type='model'{suffix}",
     );
-    sqlx::query_as(&query)
+    sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
         .bind(llm_id)
         .bind(work_requester)
         .bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)

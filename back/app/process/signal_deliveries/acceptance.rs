@@ -44,7 +44,7 @@ impl Address<'_> {
         } else {
             query.to_owned()
         };
-        let rows: Vec<(Uuid, Value, bool)> = sqlx::query_as(&query)
+        let rows: Vec<(Uuid, Value, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
             .bind(self.run)
             .bind(self.at)
             .bind(self.occurrence)
@@ -82,7 +82,7 @@ async fn active(tx: &mut Tx<'_>, run: Uuid, lock: bool) -> Result<Option<Value>>
     } else {
         query.to_owned()
     };
-    let row: Option<(String, Option<Value>)> = sqlx::query_as(&query)
+    let row: Option<(String, Option<Value>)> = sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
         .bind(run)
         .fetch_optional(&mut **tx)
         .await?;

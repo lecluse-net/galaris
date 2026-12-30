@@ -243,7 +243,7 @@ pub(crate) async fn readable_attachment(
          SELECT manifest,media_type,size_bytes,sha256 FROM candidate
          JOIN LATERAL ({}) acl ON acl.allowed", super::live_acl::work_read_subquery()
     );
-    let (manifest,media,size,sha)=sqlx::query_as::<_,(Option<Value>,String,i64,String)>(&sql)
+    let (manifest,media,size,sha)=sqlx::query_as::<_,(Option<Value>,String,i64,String)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(document).bind(requester).bind(agent).bind(attachment)
         .fetch_optional(&mut **db).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
     let entry=entries(manifest).find(|e|e.id==attachment&&e.media_type==media&&e.size_bytes==size as u64)

@@ -23,6 +23,7 @@ use std::{
 pub(super) mod candidates;
 mod network;
 #[cfg(test)]
+#[path = "../tests/mcp_preview/mod.rs"]
 mod tests;
 
 type Params = BTreeMap<String, Option<String>>;

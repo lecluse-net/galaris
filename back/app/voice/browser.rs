@@ -370,4 +370,5 @@ pub(super) async fn close(
 }
 
 #[cfg(test)]
+#[path = "tests/browser/mod.rs"]
 pub(crate) mod tests;

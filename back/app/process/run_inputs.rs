@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod apply;
 #[cfg(all(test, target_os = "linux"))]
+#[path = "tests/run_inputs/mod.rs"]
 mod tests;
 #[cfg(target_os = "linux")]
 mod upload;
@@ -273,7 +274,7 @@ pub(super) async fn attachments(
           AND l.uri='galaris://processes/runs/'||l.run_id::text||'/attachments/'||f.id::text
           AND f.backend='disk' AND f.storage_key=left(f.id::text,2)||'/'||substr(f.id::text,3,2)||'/'||f.id::text
           FOR SHARE OF l,f");
-    let rows = sqlx::query_as::<_, (String, String, String)>(&sql)
+    let rows = sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(run)
         .bind(uris.iter().collect::<Vec<_>>())
         .fetch_all(db)

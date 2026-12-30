@@ -25,6 +25,7 @@ pub(crate) use process::{ProcessChange, ProcessRead};
 mod references;
 pub(crate) use lab::{LabRead,LabChange};
 #[cfg(test)]
+#[path = "tests/native_capabilities/mod.rs"]
 mod tests;
 pub(crate) use references::Reference;
 

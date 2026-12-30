@@ -90,7 +90,7 @@ impl Resolution {
         };
         // A notifier can advance the attempt independently. Lock its exact
         // link before accepting even an otherwise identical replay.
-        sqlx::query_scalar(&format!(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "WITH target AS MATERIALIZED (
                SELECT id, notification_state='UNKNOWN' AND notification_lease_token IS NULL AS available
                FROM public.{table} WHERE id=$1 AND round_id=$2 AND notification_attempt_count=$3 FOR UPDATE
@@ -107,7 +107,7 @@ impl Resolution {
                SELECT id,gen_random_uuid(),$3,$4,$5,$6 FROM changed RETURNING id
              )
              SELECT coalesce((SELECT same FROM prior), EXISTS(SELECT FROM saved))"
-        ))
+        )))
         .bind(notice.link_id)
         .bind(round)
         .bind(notice.attempt_number)

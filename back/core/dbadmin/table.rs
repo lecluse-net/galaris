@@ -329,9 +329,9 @@ impl Table<'_> {
                 } else {
                     "CONTINUE"
                 };
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "TRUNCATE TABLE {relation} {identity} IDENTITY RESTRICT"
-                ))
+                )))
                 .execute(&mut *transaction)
                 .await?;
                 Vec::new()

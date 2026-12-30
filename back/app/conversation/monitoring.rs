@@ -16,6 +16,7 @@ use crate::core::{
 };
 
 #[cfg(test)]
+#[path = "tests/monitoring/mod.rs"]
 mod tests;
 
 pub(crate) fn routes() -> Router<AppState> {

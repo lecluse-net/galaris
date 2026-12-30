@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 mod edit;
 pub(super) use edit::edit;
 #[cfg(test)]
+#[path = "../tests/collaborations/conversation/mod.rs"]
 mod tests;
 
 const KINDS: &[&str] = &["conversation", "subConversation", "callConversation"];

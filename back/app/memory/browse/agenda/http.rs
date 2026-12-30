@@ -25,6 +25,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "../../tests/browse/agenda/http/mod.rs"]
 mod tests;
 
 pub(in crate::app::memory) fn routes() -> Router<AppState> {

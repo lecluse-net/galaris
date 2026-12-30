@@ -283,10 +283,10 @@ async fn archive_legacy(connection: &mut PgConnection) -> Result<(), DbAdminErro
 
 async fn execute_statements(
     connection: &mut PgConnection,
-    statements: &[&str],
+    statements: &[&'static str],
 ) -> Result<(), DbAdminError> {
     for statement in statements {
-        sqlx::query(statement).execute(&mut *connection).await?;
+        sqlx::query(*statement).execute(&mut *connection).await?;
     }
     Ok(())
 }

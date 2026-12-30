@@ -150,7 +150,7 @@ pub(crate) async fn list(
             "/* ordering */",
             &format!("{sort} {direction} NULLS LAST, id"),
         );
-    let (total, items): (i64, Value) = sqlx::query_as(&sql)
+    let (total, items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(input.tag_id)
         .bind(actor.user.id)
         .bind(None::<i32>)

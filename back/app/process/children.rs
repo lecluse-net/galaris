@@ -57,7 +57,7 @@ async fn children(
     )
     .await?;
     let delegated = crate::app::services::process_administration_sql().replace("$1", "$4");
-    let (total, items): (i64, Value) = sqlx::query_as(&format!(
+    let (total, items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{PRINCIPALS}, visible AS (
             SELECT r.id,r.created_at
             FROM public.process_runs r
@@ -76,7 +76,7 @@ async fn children(
                     'process_label',coalesce(r.launch_snapshot->'process_label','\"\"'::jsonb)
                 ) ORDER BY r.created_at,r.id),'[]'::jsonb)
          FROM selected JOIN public.process_runs r ON r.id=selected.id"
-    ))
+    )))
     .bind(id)
     .bind(actor.user.id)
     .bind(global)

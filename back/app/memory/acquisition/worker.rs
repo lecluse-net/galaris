@@ -297,4 +297,5 @@ pub(crate) async fn serve(pool: PgPool, key: Option<Arc<Encryption>>, shutdown: 
 }
 
 #[cfg(test)]
+#[path = "../tests/acquisition/worker/mod.rs"]
 mod tests;

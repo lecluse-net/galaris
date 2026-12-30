@@ -37,14 +37,14 @@ impl Scope {
     /// Fetch one dependency level per query. Never return an inaccessible
     /// definition's source, even if a draft refers to it by its exact code.
     async fn load(&self, tx: &mut Tx<'_>, codes: &[String]) -> Result<Vec<Saved>, ApiError> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{PRINCIPALS}
              SELECT d.code, d.archived, d.revision,
                     CASE WHEN {NATIVE_ACL} THEN d.bpmn_xml END AS xml
              FROM public.process_definitions d {SHARE_CONFIG}
              WHERE d.code=ANY($1) AND d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL
                AND EXISTS (SELECT FROM public.users u WHERE u.id=$2 AND u.is_active)"
-        ))
+        )))
         .bind(codes)
         .bind(self.viewer)
         .bind(self.global)
@@ -258,57 +258,5 @@ pub(super) fn call_code(node: &Value) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lab_process_simulation_covers_nested_direct_calls_without_revisiting_graphs() {
-        let direct = |target: &str| json!({"kind":"call","config":{"direct_call":true,"process_code":target}});
-        let root = json!({"nodes":[
-            direct("root"), direct("leaf"),
-            {"kind":"call","config":{"process_code":"indirect"}},
-            {"kind":"subprocess","body":{"nodes":[direct("leaf"),direct("nested")]}}
-        ]});
-        let mut seen = HashSet::from(["root".to_owned()]);
-        let mut pending = Vec::new();
-        enqueue(&root, &mut seen, &mut pending).unwrap();
-        assert_eq!(pending, ["leaf", "nested"]);
-        let oversized =
-            json!({"nodes":(0..501).map(|id|direct(&format!("task{id}"))).collect::<Vec<_>>()});
-        enqueue(&oversized, &mut seen, &mut pending).unwrap();
-        assert_eq!(pending.len(), 503);
-    }
-
-    #[test]
-    fn lab_process_simulation_checks_expected_failure_before_expected_output() {
-        let success = json!({"status":"success","output":{"total":12}});
-        assert_eq!(
-            exact_check(&success, &Value::Null, &Value::Null),
-            Value::Null
-        );
-        let expected = json!({"total":12.0});
-        assert_eq!(exact_check(&success, &expected, &Value::Null), true);
-        let error = json!("out_of_stock");
-        assert_eq!(exact_check(&success, &expected, &error), false);
-        assert_eq!(
-            exact_check(
-                &json!({"status":"error","error_code":"out_of_stock"}),
-                &expected,
-                &error
-            ),
-            true
-        );
-        assert_eq!(
-            exact_check(
-                &json!({"status":"error","error_code":"unrelated"}),
-                &expected,
-                &error
-            ),
-            false
-        );
-        assert!(!equal(
-            &json!(9007199254740993_u64),
-            &json!(9007199254740992.0)
-        ));
-    }
-}
+#[path = "tests/lab_simulation/mod.rs"]
+mod tests;

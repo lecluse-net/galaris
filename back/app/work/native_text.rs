@@ -1703,4 +1703,5 @@ pub(super) fn plain_objective(objective: &str, media_type: &str) -> Option<Strin
 }
 
 #[cfg(test)]
+#[path = "tests/native_text/mod.rs"]
 mod tests;

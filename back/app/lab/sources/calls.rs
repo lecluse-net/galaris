@@ -8,6 +8,7 @@ use futures_util::TryStreamExt;
 use regex::Regex;
 
 #[cfg(test)]
+#[path = "../tests/sources/calls/mod.rs"]
 mod tests;
 
 #[derive(FromRow)]
@@ -120,7 +121,7 @@ async fn select(
     let mut cursor: Option<(DateTime<Utc>, Uuid)> = None;
     let mut rows = Vec::new();
     loop {
-        let keys = sqlx::query_as::<_, (Uuid, DateTime<Utc>, bool)>(&scope)
+        let keys = sqlx::query_as::<_, (Uuid, DateTime<Utc>, bool)>(sqlx::AssertSqlSafe(scope.as_str()))
             .bind(markers(mechanism))
             .bind(owner)
             .bind(pattern)

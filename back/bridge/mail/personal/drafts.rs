@@ -6,17 +6,16 @@ use crate::core::params::crypto::Encryption;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-pub(super) fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/connections/{id}/mail/drafts", get(list))
-        .route(
-            "/api/connections/{id}/mail/drafts/{draft}",
-            get(detail)
-                .patch(cancel)
-                .put(save)
-                .delete(remove)
-                .layer(axum::extract::DefaultBodyLimit::disable()),
-        )
+pub(crate) fn draft_list() -> axum::routing::MethodRouter<AppState> {
+    get(list)
+}
+
+pub(crate) fn draft_detail() -> axum::routing::MethodRouter<AppState> {
+    get(detail)
+        .patch(cancel)
+        .put(save)
+        .delete(remove)
+        .layer(axum::extract::DefaultBodyLimit::disable())
 }
 
 /// Bind every query, including previews and optimistic writes, to the

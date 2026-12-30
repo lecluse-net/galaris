@@ -3,6 +3,7 @@ mod audience;
 pub(crate) use audience::check_many;
 pub(crate) mod accessors;
 #[cfg(test)]
+#[path = "tests/access_observer_tests.rs"]
 mod access_observer_tests;
 mod catalogue;
 mod catalogue_admin;

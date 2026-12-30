@@ -258,7 +258,7 @@ async fn scan_calendar(
     window: &TemporalWindow,
 ) -> Result<CalendarPage, sqlx::Error> {
     let sql = statement(input, true);
-    let mut candidates = sqlx::query_as::<_, CalendarCandidate>(&sql)
+    let mut candidates = sqlx::query_as::<_, CalendarCandidate>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(input.agent_id)
         .bind(criteria)
         .bind(input.offset)
@@ -308,7 +308,7 @@ async fn select_page(
     checked: Option<CheckedPage<'_>>,
     calendar: Option<&[CalendarSlot]>,
 ) -> Result<Page, sqlx::Error> {
-    sqlx::query_as::<_, Page>(sql)
+    sqlx::query_as::<_, Page>(sqlx::AssertSqlSafe(sql))
         .bind(input.agent_id)
         .bind(criteria)
         .bind(if checked.is_some() || calendar.is_some() {
@@ -467,7 +467,7 @@ impl Reader<'_> {
                 "/* catalogue bindings */",
                 file_share::catalogue_entries_sql(),
             );
-        sqlx::query_as(&sql)
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(input.agent_id)
             .bind(exact)
             .bind(input.exclude_source_managed)
@@ -1129,7 +1129,7 @@ pub(super) async fn visible_neighbors(
          WHERE r.id=ANY($3::uuid[]) AND r.id<>$4 AND NOT r.requires_source_check
            AND r.node_kind='document' AND m.node_kind='document' AND m.deleted_at IS NULL",
     );
-    let visible: Vec<Uuid> = sqlx::query_scalar(&sql)
+    let visible: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(json!({"archive_accounts":accounts}))
         .bind(neighbors)

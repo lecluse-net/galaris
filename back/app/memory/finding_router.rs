@@ -69,4 +69,5 @@ async fn dismiss(
 }
 
 #[cfg(test)]
+#[path = "tests/finding_router/mod.rs"]
 mod tests;

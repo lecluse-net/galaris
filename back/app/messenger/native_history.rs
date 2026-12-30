@@ -105,11 +105,11 @@ async fn lock_membership(
     user: i32,
     lock: &str,
 ) -> Result<Option<Membership>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {PERSONAL_ROOM_COLUMNS} {PERSONAL_ROOM_MEMBERSHIP} AND r.id = $2
          ORDER BY i.galaris_user_id NULLS LAST, i.id LIMIT 1
          {lock}"
-    ))
+    )))
     .bind(user)
     .bind(room)
     .fetch_optional(&mut **db)
@@ -150,12 +150,12 @@ pub(crate) async fn direct_room_agent(
     room: Uuid,
     requester: i32,
 ) -> Result<Option<i32>, sqlx::Error> {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT a.id {PERSONAL_ROOM_MEMBERSHIP}
          AND r.id = $2 AND r.kind = 'direct' AND m.role = 'owner'
          AND i.external_id = 'user:' || $1::integer::text
          FOR SHARE OF r, c, s, a, m, i",
-    ))
+    )))
     .bind(requester)
     .bind(room)
     .fetch_optional(&mut **db)
@@ -360,7 +360,7 @@ async fn load_messages(
         return Ok(Vec::new());
     }
     let prompt = interactions::PROJECTION;
-    let mut messages: Vec<StoredMessage> = sqlx::query_as(&format!(
+    let mut messages: Vec<StoredMessage> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r"SELECT scope.room_id, message.id, message.remote_message_id AS external_id, message.direction,
                {HISTORY_TEXT},
                CASE WHEN message.metadata ? 'rust_chat_file' THEN message.metadata->'chat_references' ELSE message.metadata->'resource_uris' END AS resource_uris,
@@ -424,7 +424,7 @@ async fn load_messages(
             ORDER BY entry.position LIMIT 1
         ) answer ON true
         ORDER BY array_position($10::uuid[], message.id), message.created_at ASC, message.id ASC"
-    ))
+    )))
     .bind(memberships.iter().map(|member| member.room_id).collect::<Vec<_>>())
     .bind(memberships.iter().map(|member| member.connection_id).collect::<Vec<_>>())
     .bind(memberships.iter().map(|member| member.service_id).collect::<Vec<_>>())
@@ -463,14 +463,14 @@ pub(crate) async fn visible_message_with_agent(
     membership: &Membership,
     id: Uuid,
 ) -> Result<Option<(String, Option<i32>)>, sqlx::Error> {
-    let stored = sqlx::query_as::<_, (String, Option<Json<Member>>)>(&format!(
+    let stored = sqlx::query_as::<_, (String, Option<Json<Member>>)>(sqlx::AssertSqlSafe(format!(
         "SELECT {HISTORY_TEXT}, {HISTORY_PERSON}
          FROM public.messenger_messages message
          CROSS JOIN (SELECT $1::uuid AS room_id, $2::integer AS connection_id,
                             $3::integer AS service_id, $4::boolean AS native) scope
          {HISTORY_SENDER}
          WHERE {CHAT_VISIBLE_MESSAGES} AND message.id=$5 FOR SHARE OF message"
-    ))
+    )))
     .bind(membership.room_id)
     .bind(membership.connection_id)
     .bind(membership.service_id)
@@ -533,12 +533,12 @@ pub(crate) async fn list(
     provider: Option<&talk::Page>,
     has_cursor: bool,
 ) -> Result<MessagePage, sqlx::Error> {
-    let total = sqlx::query_scalar(&format!(
+    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM public.messenger_messages message
          CROSS JOIN (SELECT $1::uuid AS room_id, $2::integer AS connection_id,
                             $3::integer AS service_id, $4::boolean AS native) scope
          WHERE {CHAT_VISIBLE_MESSAGES}"
-    ))
+    )))
     .bind(membership.room_id)
     .bind(membership.connection_id)
     .bind(membership.service_id)
@@ -695,7 +695,7 @@ async fn project_room(
     }
     let setting = include_str!("channel_setting.sql");
     let enabled = include_str!("channel_enabled.sql");
-    let (expected_agent, unread_count, transport_active) = sqlx::query_as::<_, (bool, i64, bool)>(&format!(
+    let (expected_agent, unread_count, transport_active) = sqlx::query_as::<_, (bool, i64, bool)>(sqlx::AssertSqlSafe(format!(
         "SELECT
             (SELECT count(*) = 1 AND COALESCE(bool_and(i.agent_id = $7), false)
              FROM public.messenger_room_users m JOIN public.messenger_users i ON i.id = m.user_id
@@ -711,7 +711,7 @@ async fn project_room(
                 SELECT FROM public.connections c JOIN public.services s ON s.id=c.service_id
                 {setting} WHERE c.id=$2 AND s.id=$3 AND {enabled}
             ) ELSE $9 END"
-    ))
+    )))
     .bind(membership.room_id)
     .bind(membership.connection_id)
     .bind(membership.service_id)

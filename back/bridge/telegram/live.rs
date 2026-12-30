@@ -400,4 +400,5 @@ async fn run(api: BotApi, journal: AccountJournal) -> Result<(), Error> {
 }
 
 #[cfg(test)]
+#[path = "tests/live/mod.rs"]
 mod tests;

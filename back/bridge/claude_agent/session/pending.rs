@@ -18,6 +18,7 @@ const PENDING: &str = "Galaris is waiting for human authorization.";
 const DENIED: &str = "The human authorization did not permit this tool call.";
 
 #[cfg(test)]
+#[path = "../tests/session/pending/mod.rs"]
 mod tests;
 
 /// A separate encrypted checkpoint payload for the single suspended directory

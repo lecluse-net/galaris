@@ -23,6 +23,7 @@ use url::Url;
 
 mod message;
 #[cfg(test)]
+#[path = "tests/incoming/mod.rs"]
 mod tests;
 
 #[derive(Debug)]

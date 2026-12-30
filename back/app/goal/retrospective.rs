@@ -176,4 +176,5 @@ fn weekly_anchor(now: DateTime<Utc>, agent_id: i32, zone: Tz) -> Option<DateTime
 }
 
 #[cfg(test)]
+#[path = "tests/retrospective/mod.rs"]
 mod tests;

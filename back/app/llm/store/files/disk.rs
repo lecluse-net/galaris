@@ -38,13 +38,8 @@ fn fits(total: u64, free: u64, pending: u64, extra: u64) -> bool {
         .is_some_and(|left| left >= DISK_RESERVE.min(total / 20))
 }
 
-#[test]
-fn disk_reserve_tracks_pending_writes_and_scales_to_small_volumes() {
-    assert!(fits(1000, 100, 25, 25));
-    assert!(!fits(1000, 100, 25, 26));
-    assert!(fits(u64::MAX, DISK_RESERVE * 3, 0, DISK_RESERVE * 2));
-    assert!(!fits(u64::MAX, u64::MAX, 1, u64::MAX));
-}
+#[cfg(test)]
+include!("../../tests/store/files/disk/cases.rs");
 
 pub(super) fn root() -> Result<File, StoreError> {
     let root = open_root(Path::new("/data/runs")).map_err(|_| StoreError::storage())?;

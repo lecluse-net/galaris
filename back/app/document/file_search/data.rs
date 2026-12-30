@@ -29,7 +29,7 @@ async fn page(
            AND strpos(lower(d.title),lower($6))>0) candidate CROSS JOIN LATERAL ({}) acl
            WHERE acl.allowed OR (candidate.owner_agent_id=$3 AND $4::text IS NOT NULL AND starts_with(candidate.creation_key,$4))
            ORDER BY candidate.id LIMIT $7",live_acl::work_read_subquery());
-    let rows = sqlx::query_as::<_, (Uuid, Value)>(&sql)
+    let rows = sqlx::query_as::<_, (Uuid, Value)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(user)
         .bind(agent)
@@ -233,7 +233,7 @@ async fn lexical(
     caps.retain(|name| *name != "list");
     let sql =
         include_str!("data.sql").replace("/* live access */", &live_acl::work_read_subquery());
-    let mut rows = sqlx::query_as::<_, (Value, String)>(&sql)
+    let mut rows = sqlx::query_as::<_, (Value, String)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(permit.user)
         .bind(permit.agent)
@@ -287,16 +287,5 @@ async fn lexical(
         "candidate_window_exhausted":false,"index_coverage":null}).to_string())
 }
 
-#[test]
-fn matching_rows_keep_long_values_beyond_the_first_three() {
-    let mut matches = Matches {
-        wanted: terms("needle"),
-        best: vec![],
-        revision: 1,
-    };
-    let value = format!("needle {} end", "x".repeat(2001));
-    matches.visit(&json!(vec![&value; 5]), "");
-    assert_eq!(matches.best.len(), 5);
-    assert_eq!(matches.best[4].1["json_pointer"], "/4");
-    assert_eq!(matches.best[4].1["excerpt"], json!(value).to_string());
-}
+#[cfg(test)]
+include!("../tests/file_search/data/cases.rs");

@@ -166,4 +166,5 @@ impl Permit {
 }
 
 #[cfg(test)]
+#[path = "tests/documentation_read/mod.rs"]
 mod tests;

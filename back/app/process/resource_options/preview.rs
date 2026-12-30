@@ -58,7 +58,7 @@ async fn read(
             let (global, admin) = grants.acting_as(&mut tx, &actor, agent_id).await?;
             sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
             let delegation = crate::app::services::process_administration_sql().replace("$1", "$4");
-            let (data,xml):(Option<Value>,Option<String>)=sqlx::query_as(&format!(
+            let (data,xml):(Option<Value>,Option<String>)=sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "{PRINCIPALS}, permitted AS (
                     SELECT d.id,({NATIVE_ACL} OR ($4 IS NOT NULL AND permission.unambiguous AND permission.delegated)) AS allowed
                     FROM public.process_definitions d {SHARE_CONFIG}
@@ -70,7 +70,7 @@ async fn read(
                        'description',d.description,'revision',d.revision) END,
                        CASE WHEN p.allowed THEN d.bpmn_xml END
                  FROM permitted p JOIN public.process_definitions d ON d.id=p.id"
-            )).bind(code).bind(actor.user.id).bind(global).bind(agent_id).bind(admin)
+            ))).bind(code).bind(actor.user.id).bind(global).bind(agent_id).bind(admin)
                 .fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::new(StatusCode::NOT_FOUND,"Process not found"))?;
             let mut data = data.ok_or_else(|| {
                 ApiError::new(StatusCode::FORBIDDEN, "Process edit access denied")

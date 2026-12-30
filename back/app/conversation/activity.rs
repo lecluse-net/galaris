@@ -242,7 +242,7 @@ async fn native_rounds(
     offset: i64,
     page_size: i64,
 ) -> Result<Vec<Round>, sqlx::Error> {
-    sqlx::query_as::<_, Round>(&format!(
+    sqlx::query_as::<_, Round>(sqlx::AssertSqlSafe(format!(
         "SELECT {ROUND_COLUMNS},
              (({STOPPABLE}) AND native.bound IS TRUE AND (r.control_action IS NULL OR r.control_action IN ('pause','respond'))
                  AND (r.status IN ('FROZEN','PAUSED') AND r.lease_token IS NULL
@@ -270,7 +270,7 @@ async fn native_rounds(
          ) native ON true
          WHERE r.room_id=$1
          ORDER BY r.created_at DESC, r.id DESC OFFSET $2 LIMIT $5",
-    ))
+    )))
     .bind(room)
     .bind(offset)
     .bind(NATIVE_TEXT_WORKER)
@@ -368,7 +368,7 @@ async fn message_links(
          WHERE l.round_id=ANY($2) ORDER BY l.round_id, l.response_sequence, l.sequence",
         )
     };
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, bool)>(&sql)
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, bool)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(room)
         .bind(ids)
         .fetch_all(&mut **db)
@@ -399,7 +399,7 @@ pub(crate) async fn detail(
         round: Round,
         reply: Option<String>,
     }
-    let Some(detail) = sqlx::query_as::<_, NativeDetail>(&format!(
+    let Some(detail) = sqlx::query_as::<_, NativeDetail>(sqlx::AssertSqlSafe(format!(
         "SELECT {ROUND_COLUMNS}, false AS can_stop, false AS can_pause, false AS can_resume,
                 (SELECT regexp_replace(m.text, redaction.pattern, '\\1\\2[redacted]', 'gi')
                  FROM public.conversation_round_messages l {JOURNAL_LINK}
@@ -407,7 +407,7 @@ pub(crate) async fn detail(
                  ORDER BY l.response_sequence DESC NULLS FIRST, l.sequence DESC LIMIT 1) AS reply
          FROM public.conversation_rounds r CROSS JOIN (SELECT $3::text AS pattern) redaction
          WHERE r.room_id=$1 AND r.id=$2",
-    ))
+    )))
     .bind(room)
     .bind(id)
     .bind(INLINE_SECRET)
@@ -581,7 +581,7 @@ pub(crate) async fn runtime(
 ) -> Result<Option<Runtime>, sqlx::Error> {
     // The latest visible terminal reply is useful even without WebSocket: the
     // browser reads messages first, so that request may predate its commit.
-    let row = sqlx::query_as::<_, CurrentRound>(&format!(
+    let row = sqlx::query_as::<_, CurrentRound>(sqlx::AssertSqlSafe(format!(
         "SELECT r.id, r.topic_id, r.status, r.attempt_count, i.id AS inference_id,
                 r.requester_user_id, i.authority->'origin_claim' AS origin_claim,
                 a.inference_admission->'native_directory' AS directory,
@@ -634,7 +634,7 @@ pub(crate) async fn runtime(
                          AND newer.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
                 )))
          ORDER BY (r.status IN ('FROZEN','CLAIMED','RUNNING')) DESC, r.created_at DESC, r.id DESC LIMIT 1",
-    )).bind(room).bind(NATIVE_TEXT_WORKER).fetch_optional(&mut **db).await?;
+    ))).bind(room).bind(NATIVE_TEXT_WORKER).fetch_optional(&mut **db).await?;
     let Some(row) = row else {
         return Ok(None);
     };
@@ -842,31 +842,8 @@ async fn public_text(db: &mut Tx<'_>, value: String) -> Result<String, sqlx::Err
         .await
 }
 
-#[test]
-fn runtime_replays_late_snapshots_and_all_delta_blocks() {
-    let mut draft = Draft::default();
-    for index in 0..513 {
-        draft.push(Fragment {
-            stream_id: Some(index.to_string()),
-            snapshot: false,
-            text: "é".repeat(1024),
-        });
-    }
-    draft.push(Fragment {
-        stream_id: Some("0".into()),
-        snapshot: true,
-        text: "Updated".into(),
-    });
-    draft.push(Fragment {
-        stream_id: Some("512".into()),
-        snapshot: false,
-        text: "終".into(),
-    });
-    assert_eq!(
-        draft.finish(),
-        format!("Updated{}終", "é".repeat(512 * 1024))
-    );
-}
+#[cfg(test)]
+include!("tests/activity/cases.rs");
 
 /// Publish only a change hint for a committed round. The HTTP activity reader
 /// remains the source for progress and for the content of private traces.
@@ -947,7 +924,7 @@ pub(crate) async fn unindexed_documents(
     let mut ids = HashMap::<Uuid, DateTime<Utc>>::new();
     let mut cursor: Option<Uuid> = None;
     loop {
-        let rows = sqlx::query_as::<_, Evidence>(&query)
+        let rows = sqlx::query_as::<_, Evidence>(sqlx::AssertSqlSafe(query.as_str()))
             .bind(room)
             .bind(anchor)
             .bind(cursor)

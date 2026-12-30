@@ -35,6 +35,7 @@ mod read;
 mod topic_assignment;
 
 #[cfg(test)]
+#[path = "tests/history/mod.rs"]
 mod tests;
 
 pub(crate) fn routes() -> Router<AppState> {

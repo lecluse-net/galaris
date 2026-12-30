@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 use super::PhysicalEvidence;
 mod functions;
 #[cfg(test)]
+#[path = "../tests/rig/responses_transport/mod.rs"]
 mod tests;
 use functions::Function;
 

@@ -72,9 +72,9 @@ async fn archive_tables(db: &mut PgConnection) -> Result<(), DbAdminError> {
         if table_exists(db, &format!("public.{table}")).await? {
             // Fixed identifiers and a single transaction. A mismatch blocks the
             // contraction instead of overwriting an existing archive.
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TABLE IF NOT EXISTS galaris_retired_harnesses.{table} AS TABLE public.{table}"
-            ))
+            )))
             .execute(&mut *db)
             .await?;
         }
@@ -91,13 +91,13 @@ fn verify_archive(db: &mut PgConnection) -> Operation<'_, bool> {
             if !table_exists(db, &format!("galaris_retired_harnesses.{table}")).await? {
                 return Ok(false);
             }
-            let matches: bool = sqlx::query_scalar(&format!(
+            let matches: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT NOT EXISTS (
                      (TABLE public.{table} EXCEPT ALL TABLE galaris_retired_harnesses.{table})
                      UNION ALL
                      (TABLE galaris_retired_harnesses.{table} EXCEPT ALL TABLE public.{table})
                  )"
-            ))
+            )))
             .fetch_one(&mut *db)
             .await?;
             if !matches {

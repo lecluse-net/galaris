@@ -153,9 +153,9 @@ impl<'a> Replacement<'a> {
         if matches!(replacement.root.kind.as_str(), "p" | "r") {
             let only = if partitions.is_some() { "" } else { "ONLY " };
             let relation = qualified(schema, table);
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "LOCK TABLE {only}{relation} IN SHARE ROW EXCLUSIVE MODE"
-            ))
+            )))
             .execute(&mut *connection)
             .await?;
             if current(connection, schema, table, name).await?.as_ref() != Some(&replacement.root) {
@@ -243,10 +243,10 @@ impl<'a> Replacement<'a> {
                     return Err(changed(self.schema, self.table, self.name));
                 }
                 if let Some(comment) = &self.root.comment {
-                    sqlx::query(&format!(
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
                         "COMMENT ON TRIGGER {} ON {} IS {}",
                         ident(self.name), qualified(self.schema, self.table), literal(comment),
-                    ))
+                    )))
                     .execute(&mut *connection)
                     .await?;
                 }
@@ -427,12 +427,12 @@ async fn set_mode(
     name: &str,
     mode: TriggerMode,
 ) -> Result<(), DbAdminError> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "ALTER TABLE ONLY {} {} TRIGGER {}",
         qualified(schema, table),
         mode.action(),
         ident(name),
-    ))
+    )))
     .execute(connection)
     .await?;
     Ok(())

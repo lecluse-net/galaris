@@ -161,7 +161,7 @@ pub async fn inspect(
     } else {
         ("NULL::text", "false")
     };
-    let rows: Vec<(String, Json<Subscription>, bool)> = sqlx::query_as(&format!(
+    let rows: Vec<(String, Json<Subscription>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT s.subname::text, jsonb_build_object(
             'publications', s.subpublications, 'slot', s.subslotname, 'service', {service},
             'enabled', s.subenabled, 'binary', s.subbinary,
@@ -172,7 +172,7 @@ pub async fn inspect(
             'owner', pg_get_userbyid(s.subowner), 'comment', obj_description(s.oid, 'pg_subscription')
          ), {disconnected}
          FROM pg_catalog.pg_subscription s WHERE s.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())"
-    )).fetch_all(connection).await?;
+    ))).fetch_all(connection).await?;
     Ok(rows
         .into_iter()
         .map(|(name, Json(mut body), disconnected)| {

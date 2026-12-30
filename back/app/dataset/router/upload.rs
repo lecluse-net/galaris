@@ -42,4 +42,5 @@ pub(super) async fn attach(
 }
 
 #[cfg(test)]
+#[path = "../tests/router/upload/mod.rs"]
 mod tests;

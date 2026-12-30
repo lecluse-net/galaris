@@ -156,10 +156,10 @@ pub(in crate::app::process) async fn still_allowed(
     } else {
         NATIVE_ACL
     };
-    let visible = sqlx::query_scalar::<_, bool>(&format!(
+    let visible = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
         "{PRINCIPALS} SELECT coalesce({acl},false)
          FROM public.process_definitions d {SHARE_CONFIG} WHERE d.id=$1"
-    ))
+    )))
     .bind(id)
     .bind(user)
     .bind(global)

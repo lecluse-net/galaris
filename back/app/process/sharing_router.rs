@@ -155,6 +155,7 @@ fn update_error(error: UpdateError) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/sharing_router/mod.rs"]
 pub(super) mod tests;
 
 pub(crate) async fn chat_readers(

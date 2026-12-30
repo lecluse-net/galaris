@@ -21,7 +21,7 @@ mod transport;
 use crate::core::params::crypto::Encryption;
 pub(crate) use messages::{admitted_binding, proof, reply, reply_to_admitted};
 use sqlx::{Postgres, Transaction};
-pub(crate) use transport::routes;
+pub(crate) use transport::reverse_socket;
 type Tx<'a> = Transaction<'a, Postgres>;
 use transport::Transport;
 
@@ -206,4 +206,5 @@ impl<'a> Users<'a> {
 }
 
 #[cfg(test)]
+#[path = "tests/directory/mod.rs"]
 mod tests;

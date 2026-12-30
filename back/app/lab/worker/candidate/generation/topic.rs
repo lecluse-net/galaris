@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "../../../tests/worker/candidate/generation/topic/mod.rs"]
 mod tests;
 mod window;
 

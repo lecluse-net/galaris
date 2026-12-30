@@ -144,7 +144,7 @@ pub(super) async fn read(
             let rows = if markers(key).is_empty() {
                 let sql=format!("SELECT id AS source_id,kind AS source_kind,created_at,left(label,300) AS label FROM ({}) s
                     WHERE ($1::text IS NULL OR label ILIKE $1) ORDER BY created_at,id LIMIT $2 OFFSET $3",projection(key)?);
-                sqlx::query_as::<_, Source>(&sql)
+                sqlx::query_as::<_, Source>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(search)
                     .bind(page.limit.saturating_add(1))
                     .bind(page.offset)

@@ -2,9 +2,7 @@ use crate::modules::Module;
 
 mod administration;
 mod admission;
-pub(crate) use admission::still_admitted;
 mod approval_notifications;
-pub(crate) use administration::test_saved_connection;
 pub(crate) use approval_notifications::serve as serve_approval_notifications;
 pub(crate) mod agent;
 pub(crate) mod browser;
@@ -15,19 +13,23 @@ mod imap;
 pub(crate) mod indexed;
 mod journal;
 mod personal;
-pub(crate) use journal::answer_approval;
-pub(crate) use personal::{probe as test_personal, serve_scheduled};
 pub(crate) use personal::sync::serve as serve_inboxes;
 mod models;
 mod privileges;
 mod smtp;
 
-pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
-    administration::routes()
-        .merge(journal::routes())
-        .merge(personal::routes())
-        .merge(admission::routes())
-}
+pub(crate) use administration::{
+    Transport, browser_message, connection_test, mailbox_list, test_saved_connection,
+};
+pub(crate) use admission::{admit_message, still_admitted};
+pub(crate) use journal::{
+    answer_approval, approval_users, approve_delivery, inbound_detail, inbound_list, journal_status,
+    operations_list, outbound_agents, outbound_detail, outbound_list, reject_delivery,
+};
+pub(crate) use personal::{
+    account_list, activity, attachment_download, draft_detail, draft_list, folders_change, mailbox,
+    preferences, probe as test_personal, serve_scheduled, submit_message,
+};
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,

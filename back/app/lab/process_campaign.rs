@@ -69,7 +69,7 @@ pub(super) async fn editor_tests(
         &mut tx, &actor, &params.code, owner.is_none(), false, false,
     )
     .await?;
-    let result = sqlx::query_scalar::<_, Value>(&format!(
+    let result = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(format!(
         "WITH visible AS MATERIALIZED (
              SELECT candidate.id,candidate.title FROM (
                  SELECT d.id,d.title,d.document_format,d.owner_user_id,d.owner_agent_id,d.share_id,
@@ -85,7 +85,7 @@ pub(super) async fn editor_tests(
                              FROM (SELECT id,title FROM visible ORDER BY lower(title),id
                                    LIMIT $7 OFFSET $8) p),'[]'::jsonb))",
         crate::app::document::candidate_read_sql()
-    ))
+    )))
     .bind(id)
     .bind(actor.user.id)
     .bind(None::<i32>)
@@ -638,22 +638,5 @@ fn synthetic_content(cases: &[Value]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn synthetic_source_replays_python_creation_keys() {
-        let cases = normalize_cases(json!([
-            {"input":{"n":"é"},"simulation_context":{"events":{},"expected_error":null}},
-            {"input":{},"files":[{"uri":"test://file"}],"simulation_context":null}
-        ]))
-        .unwrap();
-        assert_eq!(
-            synthetic_content(&cases),
-            concat!(
-                r#"{"synthetic": true, "cases": [{"input": {"n": "\u00e9"}, "expected": null, "files": [], "responses": {}, "simulation_context": {"start_event_id": null}}, "#,
-                r#"{"input": {}, "expected": null, "files": [{"uri": "test://file", "description": "", "slot": null}], "responses": {}}]}"#,
-            )
-        );
-    }
-}
+#[path = "tests/process_campaign/mod.rs"]
+mod tests;

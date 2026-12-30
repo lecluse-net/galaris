@@ -472,6 +472,7 @@ pub(super) fn discovery(name: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
+#[path = "tests/arguments/mod.rs"]
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::assert_contract;

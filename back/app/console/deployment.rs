@@ -730,4 +730,5 @@ fn publish<T>(
 }
 
 #[cfg(test)]
+#[path = "tests/deployment/mod.rs"]
 mod tests;

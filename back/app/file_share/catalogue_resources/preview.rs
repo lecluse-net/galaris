@@ -197,7 +197,7 @@ impl Request<'_> {
             concat!(include_str!("../live_bindings.sql"), include_str!("preview/location.sql"))
                 .replace("/* mail binding */", &mail)
         });
-        let location = sqlx::query_as::<_, Location>(&LOCATION)
+        let location = sqlx::query_as::<_, Location>(LOCATION.as_str())
             .bind(self.agent)
             .bind(self.item)
             .bind(self.entry)
@@ -591,21 +591,15 @@ impl CatalogueMedia {
     }
 }
 
-#[test]
-fn descriptor_version_ignores_display_names_but_tracks_changes() {
-    let mut value = json!({"name":"Before","etag":"v1","size":12,"media_type":"text/plain","is_collection":false});
-    let before = version(&value);
-    value["name"] = json!("After");
-    assert_eq!(version(&value), before);
-    value["etag"] = json!("v2");
-    assert_ne!(version(&value), before);
-}
+#[cfg(test)]
+include!("../tests/catalogue_resources/preview/cases.rs");
 
 pub(crate) fn publish_thumbnail(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     cache::publish(path, data, true)
 }
 
 #[cfg(test)]
+#[path = "../tests/catalogue_resources/preview/mod.rs"]
 mod tests;
 
 pub(in crate::app::file_share) async fn indexed_descriptor(

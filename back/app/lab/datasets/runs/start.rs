@@ -20,6 +20,7 @@ pub(in crate::app::lab) mod cases;
 pub(in crate::app::lab) mod configuration;
 mod fingerprints;
 #[cfg(test)]
+#[path = "../../tests/datasets/runs/start/mod.rs"]
 mod tests;
 
 struct Start {

@@ -30,6 +30,7 @@ pub(crate) use retention::prune_one;
 #[cfg(target_os = "linux")]
 pub(crate) use retention::prune_orphans;
 #[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/store/files/mod.rs"]
 mod tests;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::cleanup_test_run;

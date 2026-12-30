@@ -71,7 +71,7 @@ impl Permit {
             "WITH projection AS (SELECT {COLUMNS} FROM public.services WHERE code=$1) {}",
             include_str!("service_detail_snapshot.sql")
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(code)
             .fetch_optional(&mut **tx)
             .await

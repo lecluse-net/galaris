@@ -118,7 +118,7 @@ impl Source<'_> {
             }
         };
         let locks = if lock { "FOR SHARE OF c,s" } else { "" };
-        let Some(row) = sqlx::query(&format!(
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT c.service_id,c.user_id,{CONNECTION_COLUMNS},can_disable,global_params,
                     CASE WHEN $5 THEN work_config END AS work_config,
                     coalesce((SELECT jsonb_object_agg(p.param_name,p.param_value)
@@ -127,7 +127,7 @@ impl Source<'_> {
              WHERE c.id=$1 AND (c.active OR $6) AND jsonb_typeof(s.mail_config)='object'
                AND ($2::int IS NULL OR c.agent_id=$2) AND ($3::int IS NULL OR c.service_id=$3)
                AND ($4::text IS NULL OR s.code=$4) AND {guard} {locks}"
-        ))
+        )))
         .bind(id)
         .bind(agent)
         .bind(service)

@@ -11,6 +11,7 @@ use crate::{app::harness::contracts::InferenceError, core::params};
 use super::native_text::LaunchError;
 
 #[cfg(test)]
+#[path = "tests/native_budget/mod.rs"]
 mod tests;
 
 #[derive(Clone, Copy)]

@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::core::dbadmin::module_actions::{ModuleReconciler, Operation};
 
 #[cfg(all(test, target_os = "linux"))]
+#[path = "tests/cleanup_journal/mod.rs"]
 mod tests;
 
 pub(super) const LEGACY: &str = "legacy_memory_forget";

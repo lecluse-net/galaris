@@ -16,6 +16,7 @@ use uuid::Uuid;
 mod configuration;
 mod signals;
 #[cfg(test)]
+#[path = "../../tests/datasets/from_work/work_analysis/mod.rs"]
 mod tests;
 
 #[derive(sqlx::FromRow)]

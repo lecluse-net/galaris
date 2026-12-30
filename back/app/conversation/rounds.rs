@@ -165,7 +165,7 @@ async fn target(
     if lock {
         sql.push_str(" FOR SHARE OF a,c,m FOR UPDATE OF r");
     }
-    sqlx::query_scalar::<_, Option<Uuid>>(&sql)
+    sqlx::query_scalar::<_, Option<Uuid>>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(owner)
         .fetch_optional(&mut **tx)

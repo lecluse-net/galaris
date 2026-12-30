@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 mod locations;
 #[cfg(test)]
+#[path = "tests/catalogue_projection/mod.rs"]
 mod tests;
 pub(crate) use locations::{detach, link_paths, move_entry};
 

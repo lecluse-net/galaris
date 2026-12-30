@@ -110,7 +110,7 @@ pub(crate) async fn waiting_tool(
         query.push_str(" FOR NO KEY UPDATE OF w,a");
     }
     let Some((waiting, attempt_id, lease_token, parked, agent, requester)) =
-        sqlx::query_as::<_, (Value, Uuid, Uuid, bool, i32, i32)>(&query)
+        sqlx::query_as::<_, (Value, Uuid, Uuid, bool, i32, i32)>(sqlx::AssertSqlSafe(query.as_str()))
             .bind(work_id)
             .bind(request_id)
             .fetch_optional(&mut **tx)

@@ -70,7 +70,7 @@ async fn lock_candidates(
          SELECT candidate.id,candidate.topic_id,candidate.lock_version,candidate.keywords,acl.can_write
          FROM candidate CROSS JOIN LATERAL ({acl}) acl ORDER BY candidate.id"
     );
-    Ok(sqlx::query_as(&sql)
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(ids)
         .bind(user)
         .bind(None::<i32>)
@@ -196,36 +196,8 @@ async fn write_assignments(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn group_keyword_can_be_removed_or_replaced_case_insensitively() {
-        let words = vec!["Straße".to_owned(), "keep".to_owned(), "EXTRA".to_owned()];
-        let updated = move_keywords(
-            words.clone(),
-            TopicKeywordMove {
-                from: Some("STRASSE"),
-                to: Some("Extra"),
-                clear: false,
-            },
-        )
-        .ok()
-        .unwrap();
-        assert_eq!(updated.0, ["keep", "Extra"]);
-        let cleared = move_keywords(
-            words,
-            TopicKeywordMove {
-                from: None,
-                to: None,
-                clear: true,
-            },
-        )
-        .ok()
-        .unwrap();
-        assert!(cleared.0.is_empty());
-    }
-}
+#[path = "tests/topic_assignment/mod.rs"]
+mod tests;
 
 /// Resolve a displayed assignment under the same live rights as the topic
 /// catalogue. A changed assignment and an inaccessible resource are indistinguishable.
@@ -251,7 +223,7 @@ pub(crate) async fn topic_assignment_manual(
          FROM candidate JOIN LATERAL ({}) acl ON acl.allowed",
         live_acl::candidate_subquery()
     );
-    sqlx::query_scalar(&sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(user)
         .bind(None::<i32>)

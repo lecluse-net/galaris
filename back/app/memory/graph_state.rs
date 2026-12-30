@@ -1,6 +1,7 @@
 //! Private graph layouts scoped to the same local nodes as graph pages.
 pub(super) mod contracts;
 #[cfg(test)]
+#[path = "tests/graph_state/mod.rs"]
 mod tests;
 
 use axum::{
@@ -91,7 +92,7 @@ async fn admitted_nodes(
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
     static CANDIDATES: LazyLock<String> =
         LazyLock::new(|| scoped_statement(include_str!("graph_state/candidates.sql")));
-    Ok(sqlx::query_scalar(&CANDIDATES)
+    Ok(sqlx::query_scalar(CANDIDATES.as_str())
         .bind(context.agent_id)
         .bind(keys.into_iter().collect::<Vec<_>>())
         .bind(context.topic_item_id)

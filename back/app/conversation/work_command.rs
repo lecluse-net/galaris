@@ -39,6 +39,7 @@ pub(crate) fn parse_directive(
 }
 
 #[cfg(test)]
+#[path = "tests/work_command/mod.rs"]
 mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;

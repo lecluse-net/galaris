@@ -200,7 +200,7 @@ async fn report(
         include_str!("../run_columns.sql"),
         include_str!("../runs.sql"),
     );
-    let mut saved = sqlx::query_as::<_, Run>(&sql)
+    let mut saved = sqlx::query_as::<_, Run>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(mechanism)
         .bind(ids.as_slice())
         .fetch_all(&mut **tx)
@@ -222,7 +222,7 @@ async fn report(
                  WHERE run_id=q.id AND deleted_at IS NULL ORDER BY sequence DESC LIMIT 1{lock})
          FROM unnest($1::uuid[]) WITH ORDINALITY AS q(id,pos) ORDER BY q.pos",
     );
-    let judges: [Option<Value>; 2] = sqlx::query_scalar::<_, Option<Value>>(&sql)
+    let judges: [Option<Value>; 2] = sqlx::query_scalar::<_, Option<Value>>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(ids.as_slice())
         .fetch_all(&mut **tx)
         .await

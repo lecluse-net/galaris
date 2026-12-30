@@ -427,7 +427,7 @@ pub(super) async fn after_dataset_applies(
 ) -> Result<bool, DbAdminError> {
     search_path(connection, schema).await?;
     let statement = format!("SELECT (\n{query}\n)");
-    let applies = sqlx::query_scalar::<_, Option<bool>>(&statement)
+    let applies = sqlx::query_scalar::<_, Option<bool>>(sqlx::AssertSqlSafe(statement.as_str()))
         .fetch_one(connection)
         .await
         .map_err(|error| {

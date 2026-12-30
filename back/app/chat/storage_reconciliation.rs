@@ -4,6 +4,7 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(all(test, target_os = "linux"))]
+#[path = "tests/storage_reconciliation/mod.rs"]
 mod tests;
 
 #[cfg(target_os = "linux")]

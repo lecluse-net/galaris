@@ -360,12 +360,12 @@ pub(super) fn normalize_dates(row: &mut Value) -> Result<(), ApiError> {
 
 pub(super) async fn list(pool: &PgPool, provider_id: Option<i32>) -> Result<Vec<Value>, ApiError> {
     let fields = selection("l");
-    let mut rows: Vec<Value> = sqlx::query_scalar(&format!(
+    let mut rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT to_jsonb(projected) FROM (SELECT {fields}, p.name AS provider_name
         FROM public.llms AS l JOIN public.llm_providers AS p ON p.id=l.llm_provider_id
         WHERE l.deleted_at IS NULL AND p.deleted_at IS NULL AND ($1::integer IS NULL OR p.id=$1)
         ORDER BY l.label, l.id) AS projected",
-    ))
+    )))
     .bind(provider_id)
     .fetch_all(pool)
     .await?;
@@ -381,11 +381,11 @@ pub(super) async fn read(
     headers: &axum::http::HeaderMap,
 ) -> Result<Value, ApiError> {
     let fields = selection("l");
-    let mut row = sqlx::query_scalar(&format!(
+    let mut row = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT to_jsonb(projected) FROM (SELECT {fields}, p.name AS provider_name
         FROM public.llms AS l JOIN public.llm_providers AS p ON p.id=l.llm_provider_id
         WHERE l.id=$1 AND l.deleted_at IS NULL AND p.deleted_at IS NULL) AS projected",
-    ))
+    )))
     .bind(id)
     .fetch_optional(pool)
     .await?
@@ -479,11 +479,11 @@ pub(super) async fn create(
     }
     let fields = selection("l");
     let values = MODELS.join(", ");
-    let mut result = sqlx::query_scalar(&format!(
+    let mut result = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH changed AS (INSERT INTO public.llms ({values}, created_by)
         SELECT {values}, $2 FROM jsonb_populate_record(NULL::public.llms, $1)
         RETURNING *) SELECT to_jsonb(projected) FROM (SELECT {fields} FROM changed l) projected",
-    ))
+    )))
     .bind(Value::Object(model))
     .bind(actor.user.id)
     .fetch_one(&mut *tx)
@@ -508,10 +508,10 @@ pub(super) async fn update(
         lock_provider(&mut tx, provider_id).await?;
     }
     let fields = selection("l");
-    let current: Value = sqlx::query_scalar(&format!(
+    let current: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT to_jsonb(projected) FROM (SELECT {fields} FROM public.llms l
          WHERE l.id=$1 AND l.deleted_at IS NULL FOR UPDATE) projected",
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?
@@ -548,11 +548,11 @@ pub(super) async fn update(
         .map(|col| format!("{col}=p.{col}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let mut result = sqlx::query_scalar(&format!(
+    let mut result = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH changed AS (UPDATE public.llms l SET {assign}, updated_at=now(), updated_by=$3
         FROM jsonb_populate_record(NULL::public.llms, $2) p WHERE l.id=$1 RETURNING l.*)
         SELECT to_jsonb(projected) FROM (SELECT {fields} FROM changed l) projected",
-    ))
+    )))
     .bind(id)
     .bind(model)
     .bind(actor.user.id)
@@ -649,10 +649,10 @@ pub(super) async fn soft_delete(
     let assignments = fields.iter()
         .map(|field| format!("{field}=CASE WHEN {field}=ANY($1) THEN NULL ELSE {field} END"))
         .collect::<Vec<_>>().join(", ");
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE public.llm_profiles SET {assignments},updated_at=now()
          WHERE ARRAY[{}] && $1::integer[]", fields.join(", "),
-    ))
+    )))
     .bind(ids)
     .execute(&mut *db)
     .await?;

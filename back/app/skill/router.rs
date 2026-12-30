@@ -723,6 +723,7 @@ async fn remove_admitted(
 }
 
 #[cfg(test)]
+#[path = "tests/router/mod.rs"]
 mod tests;
 
 async fn enable(

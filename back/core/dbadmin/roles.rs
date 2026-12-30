@@ -320,7 +320,7 @@ impl Manifest {
         let plan = self.plan(&mut tx, prune).await?;
         if apply && plan.blockers.is_empty() {
             for (index, step) in plan.steps.iter().enumerate() {
-                sqlx::query(step).execute(&mut *tx).await.map_err(|error| {
+                sqlx::query(sqlx::AssertSqlSafe(step.as_str())).execute(&mut *tx).await.map_err(|error| {
                     DbAdminError::Plan(format!(
                         "Role reconciliation statement {} failed: {}",
                         index + 1,

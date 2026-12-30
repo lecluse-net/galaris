@@ -154,7 +154,7 @@ pub(crate) async fn resolve_chat_files(
     let (ids, aliases): (Vec<_>, Vec<_>) = requested.into_iter().unzip();
     // Chat registers each local attachment under the exact room URI. The
     // alias alone does not establish a published attachment.
-    let rows = sqlx::query_as::<_, (Uuid, bool)>(&format!(
+    let rows = sqlx::query_as::<_, (Uuid, bool)>(sqlx::AssertSqlSafe(format!(
         "SELECT matched.* FROM unnest($4::uuid[], $6::text[]) AS requested(id,uri)
          CROSS JOIN LATERAL (
             SELECT stored.id, coalesce(file.kind = 'image' AND lower(file.mime_type) LIKE 'image/%'
@@ -173,7 +173,7 @@ pub(crate) async fn resolve_chat_files(
             ORDER BY message.journal_position LIMIT 1
             FOR SHARE OF message, attachment, file, alias, stored
          ) matched",
-    ))
+    )))
     .bind(room_id)
     .bind(target.connection_id)
     .bind(target.service_id)
@@ -274,9 +274,11 @@ fn storage(error: sqlx::Error) -> InferenceError {
 }
 
 #[cfg(test)]
+#[path = "tests/native_resources/mod.rs"]
 mod tests;
 
 #[cfg(test)]
+#[path = "tests/support/native_resources/image_fixture.rs"]
 pub(crate) mod image_fixture;
 
 /// The room agent can publish files in visible text. Human messages must
@@ -293,7 +295,7 @@ pub(crate) async fn preview_file_references(
     let Some(target) = lock_target(db, room, agent, requester, role, true).await? else {
         return Ok(Vec::new());
     };
-    let row = sqlx::query_as::<_, (bool, String, Option<serde_json::Value>)>(&format!(
+    let row = sqlx::query_as::<_, (bool, String, Option<serde_json::Value>)>(sqlx::AssertSqlSafe(format!(
         "SELECT message.direction='outbound', message.text,
                 CASE WHEN message.metadata ? 'rust_chat_file'
                      THEN message.metadata->'chat_references' ELSE message.metadata->'resource_uris' END
@@ -304,7 +306,7 @@ pub(crate) async fn preview_file_references(
              OR (message.direction='outbound' AND message.status IN ('accepted','sent')
                  AND message.sender_messenger_user_id=$7)
            ) FOR SHARE OF message"
-    )).bind(room).bind(target.connection_id).bind(target.service_id).bind(message)
+    ))).bind(room).bind(target.connection_id).bind(target.service_id).bind(message)
         .bind(requester).bind(target.sender_id).bind(target.agent_identity)
         .fetch_optional(&mut **db).await.map_err(storage)?;
     let Some((outbound, text, attached)) = row else {
@@ -322,13 +324,13 @@ pub(crate) async fn published_image(
     target: &native_input::Target,
     message: Uuid,
 ) -> Result<Option<Option<native_input::ConversationImage>>, sqlx::Error> {
-    let row = sqlx::query_as::<_,(Option<serde_json::Value>,Option<serde_json::Value>)>(&format!(
+    let row = sqlx::query_as::<_,(Option<serde_json::Value>,Option<serde_json::Value>)>(sqlx::AssertSqlSafe(format!(
         "SELECT CASE WHEN NOT (message.metadata ? 'rust_chat_file') THEN message.metadata->'resource_uris' END,
                 CASE WHEN message.direction='inbound' AND message.requester_user_id=$5
                       AND message.sender_messenger_user_id=$6 THEN message.metadata->'rust_native_image' END
          FROM public.messenger_messages message WHERE {VISIBLE_MESSAGES}
            AND message.id=$4 FOR SHARE OF message"
-    )).bind(target.room_id).bind(target.connection_id).bind(target.service_id).bind(message).bind(target.requester).bind(target.sender_id)
+    ))).bind(target.room_id).bind(target.connection_id).bind(target.service_id).bind(message).bind(target.requester).bind(target.sender_id)
         .fetch_optional(&mut **db).await?;
     Ok(row.map(|(resources, binding)| {
         let resources = resources?;

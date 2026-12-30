@@ -24,6 +24,7 @@ pub(super) fn condition_valid(condition: &str) -> bool {
 }
 mod profile;
 #[cfg(test)]
+#[path = "tests/simulation/mod.rs"]
 pub(super) mod tests;
 mod values;
 

@@ -63,13 +63,13 @@ impl Account {
         headers: &HeaderMap,
         calendar: bool,
     ) -> Result<(Self, Option<Status>), ApiError> {
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT c.service_id,c.active,c.agent_id,o.connection_id IS NOT NULL AS saved,
                  CASE WHEN $4 THEN o.calendar_grant ELSE o."grant" END AS token,
                  o.pending,o.expires_at
                FROM public.connections c LEFT JOIN public.connection_oauth o ON o.connection_id=c.id
                WHERE {OWNER} AND ($4 OR c.agent_id IS NOT NULL)"#
-        ))
+        )))
         .bind(id)
         .bind(actor.user.id)
         .bind(global)
@@ -98,9 +98,9 @@ impl Account {
         global: bool,
         headers: &HeaderMap,
     ) -> Result<Self, ApiError> {
-        let (service, personal) = sqlx::query_as::<_, (i32, bool)>(&format!(
+        let (service, personal) = sqlx::query_as::<_, (i32, bool)>(sqlx::AssertSqlSafe(format!(
             "SELECT c.service_id,c.user_id IS NOT NULL FROM public.connections c WHERE {OWNER}"
-        ))
+        )))
         .bind(id)
         .bind(actor.user.id)
         .bind(global)
@@ -379,7 +379,7 @@ impl Reservation {
                 None,
             ),
         };
-        let mut query = sqlx::query(&action)
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(action.as_str()))
             .bind(self.id)
             .bind(self.generation)
             .bind(self.device);

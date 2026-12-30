@@ -4,6 +4,7 @@ use axum::{
     routing::post,
 };
 #[cfg(test)]
+#[path = "../../tests/attachment_metadata/upload/pasted/mod.rs"]
 mod tests;
 
 pub(super) fn routes() -> Router<AppState> {

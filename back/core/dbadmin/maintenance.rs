@@ -85,30 +85,30 @@ async fn repair_linked_sequences(
         let seq = qualified(&sequence.schema, &sequence.name);
         // Keep ordinary writes out while comparing the table and sequence. Recheck
         // after taking the sequence's own DDL lock to cover direct nextval calls.
-        sqlx::query(&format!("LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE")))
             .execute(&mut *connection)
             .await?;
         let aggregate = if sequence.increment > 0 { "max" } else { "min" };
         let column = ident(&sequence.column);
-        let boundary: Option<i64> = sqlx::query_scalar(&format!(
+        let boundary: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT {aggregate}({column})::bigint FROM {table}"
-        ))
+        )))
         .fetch_one(&mut *connection)
         .await?;
         let Some(boundary) = boundary else { continue };
         let state = format!("SELECT last_value, is_called FROM {seq}");
-        let (last, called) = sqlx::query_as(&state).fetch_one(&mut *connection).await?;
+        let (last, called) = sqlx::query_as(sqlx::AssertSqlSafe(state.as_str())).fetch_one(&mut *connection).await?;
         if next_after_rows(&sequence, boundary, last, called)?.is_some() {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER SEQUENCE {seq} INCREMENT BY {}",
                 sequence.increment
-            ))
+            )))
             .execute(&mut *connection)
             .await?;
-            let (last, called) = sqlx::query_as(&state).fetch_one(&mut *connection).await?;
+            let (last, called) = sqlx::query_as(sqlx::AssertSqlSafe(state.as_str())).fetch_one(&mut *connection).await?;
             if let Some(next) = next_after_rows(&sequence, boundary, last, called)? {
                 before_restart(&sequence)?;
-                sqlx::query(&format!("ALTER SEQUENCE {seq} RESTART WITH {next}"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("ALTER SEQUENCE {seq} RESTART WITH {next}")))
                     .execute(&mut *connection)
                     .await?;
                 repaired.push(seq);

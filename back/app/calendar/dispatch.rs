@@ -308,11 +308,11 @@ pub(super) async fn admit(
     let event = store::by_id(&mut tx, calendar, event_id, true).await?;
     // The trigger is selected again under the same feed/event/trigger lock
     // order as synchronization, edits, and relaunch.
-    let row:Option<Trigger>=sqlx::query_as(&format!("{TRIGGER}
+    let row:Option<Trigger>=sqlx::query_as(sqlx::AssertSqlSafe(format!("{TRIGGER}
         WHERE id=$1 AND event_id=$2 AND calendar_id=$3 AND occurrence_at<=now()
           AND completed_at IS NULL AND work_id IS NULL AND process_run_id IS NULL
           AND status IN ('scheduled','pending','error') AND (lease_expires_at IS NULL OR lease_expires_at<=now())
-        FOR NO KEY UPDATE SKIP LOCKED"))
+        FOR NO KEY UPDATE SKIP LOCKED")))
         .bind(trigger).bind(event.id).bind(calendar).fetch_optional(&mut *tx).await?;
     let Some(row) = row else {
         return Ok(());
@@ -558,9 +558,9 @@ async fn schedule_relaunch(
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Process launch permission is required"));
     }
     let id = Uuid::new_v5(&trigger, data.request_key.to_string().as_bytes());
-    let rows: Vec<Trigger> = sqlx::query_as(&format!(
+    let rows: Vec<Trigger> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{TRIGGER} WHERE id=ANY($1) AND event_id=$2 AND calendar_id=$3 ORDER BY id FOR UPDATE"
-    )).bind(&[trigger, id][..]).bind(event.id).bind(calendar).fetch_all(&mut *db).await?;
+    ))).bind(&[trigger, id][..]).bind(event.id).bind(calendar).fetch_all(&mut *db).await?;
     let original = rows.iter().find(|row| row.id == trigger)
         .ok_or_else(|| missing("Calendar execution not found"))?;
     if let Some(row) = rows.iter().find(|row| row.id == id) {

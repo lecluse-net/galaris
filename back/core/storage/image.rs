@@ -117,4 +117,5 @@ fn read_image(
 }
 
 #[cfg(test)]
+#[path = "tests/image/mod.rs"]
 mod tests;

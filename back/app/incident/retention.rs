@@ -63,7 +63,7 @@ async fn prune(
     let limit = requested_batch.max(1);
     if preview {
         let count = format!("WITH batch AS ({ELIGIBLE}) SELECT count(*) FROM batch");
-        let count: i64 = sqlx::query_scalar(&count)
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count.as_str()))
             .bind(cutoff)
             .bind(limit)
             .fetch_one(db)
@@ -79,7 +79,7 @@ async fn prune(
            byte_size=0
         FROM batch WHERE t.incident_id=batch.incident_id"
     );
-    Ok(sqlx::query(&update)
+    Ok(sqlx::query(sqlx::AssertSqlSafe(update.as_str()))
         .bind(cutoff)
         .bind(limit)
         .execute(db)
@@ -88,4 +88,5 @@ async fn prune(
 }
 
 #[cfg(test)]
+#[path = "tests/retention/mod.rs"]
 mod tests;

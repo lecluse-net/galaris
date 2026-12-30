@@ -113,10 +113,10 @@ async fn keywords(
 ) -> Result<Json<Vec<String>>, ApiError> {
     let (mut tx, global, query) = scoped(&state, &actor, &headers, query).await?;
     let sql = visible_query("DISTINCT btrim(k.value)");
-    let mut keys: Vec<String> = sqlx::query_scalar(&format!(
+    let mut keys: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "{sql} CROSS JOIN LATERAL jsonb_array_elements_text(d.keywords) k(value)
          WHERE btrim(k.value)<>''"
-    ))
+    )))
     .bind(chrono::Utc::now())
     .bind(actor.user.id)
     .bind(query.agent_id)
@@ -158,7 +158,7 @@ async fn folders(
         "{} WHERE d.metadata ? 'document_path'",
         visible_query(fields)
     );
-    let rows: Vec<(Value, bool)> = sqlx::query_as(&sql)
+    let rows: Vec<(Value, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(chrono::Utc::now())
         .bind(actor.user.id)
         .bind(query.agent_id)

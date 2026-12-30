@@ -391,12 +391,12 @@ impl Step {
     async fn execute(&self, connection: &mut PgConnection) -> Result<(), sqlx::Error> {
         match self.operation {
             Operation::Create | Operation::Drop => {
-                sqlx::query(&self.statements[0]).execute(connection).await?;
+                sqlx::query(sqlx::AssertSqlSafe(self.statements[0].as_str())).execute(connection).await?;
             }
             Operation::Alter => {
                 let mut transaction = connection.begin().await?;
                 for sql in &self.statements {
-                    sqlx::query(sql).execute(&mut *transaction).await?;
+                    sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).execute(&mut *transaction).await?;
                 }
                 transaction.commit().await?;
             }
@@ -553,14 +553,14 @@ async fn existing(
         't',
         "pg_catalog.shobj_description(t.oid,'pg_tablespace')",
     );
-    let rows: Vec<Existing> = sqlx::query_as(&format!(
+    let rows: Vec<Existing> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT t.spcname::text AS name, t.oid::bigint AS oid,
                 pg_catalog.pg_tablespace_location(t.oid) AS location,
                 {access} AS access,
                 coalesce((SELECT jsonb_object_agg(option_name,option_value)
                           FROM pg_catalog.pg_options_to_table(t.spcoptions)), '{{}}'::jsonb) AS options
          FROM pg_catalog.pg_tablespace t WHERE t.spcname::text=ANY($1)"
-    )).bind(names).fetch_all(connection).await?;
+    ))).bind(names).fetch_all(connection).await?;
     let mut result = BTreeMap::new();
     for mut row in rows {
         normalize_options(&row.name, &mut row.options)?;

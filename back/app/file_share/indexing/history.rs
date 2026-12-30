@@ -4,6 +4,7 @@
 use sqlx::{PgConnection, PgPool};
 
 #[cfg(test)]
+#[path = "../tests/indexing/history/mod.rs"]
 mod tests;
 
 pub(super) async fn tick(pool: &PgPool) -> Result<(), sqlx::Error> {

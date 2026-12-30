@@ -319,4 +319,5 @@ pub(crate) async fn stop_calls(
 }
 
 #[cfg(test)]
+#[path = "tests/ownership/mod.rs"]
 mod tests;

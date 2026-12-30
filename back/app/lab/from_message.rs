@@ -22,6 +22,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "tests/from_message/mod.rs"]
 mod tests;
 
 pub(super) fn routes() -> Router<AppState> {

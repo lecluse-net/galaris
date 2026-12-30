@@ -232,7 +232,7 @@ impl Acceptance {
             )
         };
         let eligible = "invitation_digest=$1 AND invitation_pending AND NOT is_active AND invitation_expires_at>clock_timestamp()";
-        let id: Option<i32> = sqlx::query_scalar(&format!("SELECT id FROM users WHERE {eligible}"))
+        let id: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT id FROM users WHERE {eligible}")))
             .bind(&digest)
             .fetch_optional(&state.pool)
             .await?;
@@ -242,8 +242,8 @@ impl Acceptance {
         let hash = password::hash(self.password).await?;
         let mut tx = state.pool.begin().await?;
         accounts::lock_sharing(&mut tx).await?;
-        let id: i32 = sqlx::query_scalar(&format!("UPDATE users SET hashed_password=$2,is_active=true,invitation_pending=false,invitation_digest=NULL,
-             invitation_expires_at=NULL,failed_login_attempts=0,locked_until=NULL WHERE {eligible} RETURNING id"))
+        let id: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("UPDATE users SET hashed_password=$2,is_active=true,invitation_pending=false,invitation_digest=NULL,
+             invitation_expires_at=NULL,failed_login_attempts=0,locked_until=NULL WHERE {eligible} RETURNING id")))
             .bind(digest).bind(hash).fetch_optional(&mut *tx).await?.ok_or_else(invalid)?;
         (project.project_access)(&mut tx, id, true).await?;
         crate::core::events::Fact::InvitationAccepted.commit(tx).await?;

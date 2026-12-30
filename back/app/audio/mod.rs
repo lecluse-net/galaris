@@ -1,9 +1,11 @@
 use crate::modules::Module;
 
 #[cfg(test)]
+#[path = "tests/support/normalization.rs"]
 pub(crate) mod normalization;
 mod privileges;
 #[cfg(test)]
+#[path = "tests/support/transcription.rs"]
 pub(crate) mod transcription;
 
 pub(crate) const MODULE: Module = Module {

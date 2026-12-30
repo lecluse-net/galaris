@@ -64,7 +64,7 @@ pub(crate) async fn authorize_observation(
             if op == Op::RunGet && ids != [run_id(target("run_id")?)?] {
                 return Err(DENIED);
             }
-            let visible = sqlx::query_scalar::<_, Uuid>(&format!(
+            let visible = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
                 "{PRINCIPALS} SELECT r.id FROM public.process_runs r
                  LEFT JOIN public.process_definitions d ON d.id=r.process_id {SHARE_CONFIG}
                  WHERE r.deleted_at IS NULL AND r.id=ANY($1)
@@ -73,18 +73,18 @@ pub(crate) async fn authorize_observation(
                    AND ($8 OR d.deleted_at IS NULL)
                    AND (NOT $9 OR r.engine_code<>'galaris' OR (d.deleted_at IS NULL AND {LOCKED_NATIVE_ACL}))
                  ORDER BY r.id FOR SHARE OF r"
-            )).bind(&ids).bind(None::<i32>).bind(false).bind(agent).bind(false)
+            ))).bind(&ids).bind(None::<i32>).bind(false).bind(agent).bind(false)
               .bind(members).bind(selected).bind(op == Op::RunGet).bind(personal)
               .fetch_all(&mut **tx).await.map_err(storage)?;
             visible.len() == ids.len()
         }
         Op::History => {
             let code = target("process_code")?.as_str().ok_or(DENIED)?;
-            sqlx::query_scalar::<_, i32>(&format!(
+            sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
                 "{PRINCIPALS} SELECT d.id FROM public.process_definitions d {SHARE_CONFIG}
                  WHERE d.deleted_at IS NULL AND d.code=$1 AND d.bpmn_xml IS NOT NULL
                   AND ($6::integer[] IS NULL OR d.agent_id=ANY($6) OR {LOCKED_NATIVE_ACL}) FOR SHARE OF d"
-            )).bind(code).bind(None::<i32>).bind(false).bind(agent).bind(false).bind(members)
+            ))).bind(code).bind(None::<i32>).bind(false).bind(agent).bind(false).bind(members)
                 .fetch_optional(&mut **tx).await.map_err(storage)?.is_some()
         }
         Op::Children | Op::Occurrence | Op::Metrics => {
@@ -116,14 +116,14 @@ pub(crate) async fn authorize_observation(
             }
             let delegated = if personal { Some(Vec::new()) } else { members };
             let ids = ids.into_iter().collect::<Vec<_>>();
-            let visible = sqlx::query_scalar::<_, Uuid>(&format!(
+            let visible = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
                 "{PRINCIPALS} SELECT r.id FROM public.process_runs r
                  LEFT JOIN public.process_definitions d ON d.id=r.process_id {SHARE_CONFIG}
                  WHERE r.id=ANY($1) AND r.deleted_at IS NULL AND (r.id<>$7 OR r.engine_code='galaris')
                    AND ($6::integer[] IS NULL OR r.launcher_agent_id=ANY($6)
                        OR (d.deleted_at IS NULL AND {LOCKED_NATIVE_ACL}))
                  ORDER BY r.id FOR SHARE OF r"
-            )).bind(&ids).bind(None::<i32>).bind(false).bind(agent).bind(false)
+            ))).bind(&ids).bind(None::<i32>).bind(false).bind(agent).bind(false)
               .bind(delegated).bind(root).fetch_all(&mut **tx).await.map_err(storage)?;
             visible.len() == ids.len()
         }

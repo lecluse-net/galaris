@@ -30,9 +30,9 @@ pub async fn inspect(
         'n',
         "obj_description(n.oid, 'pg_namespace')",
     );
-    let access: Option<Json<Access>> = sqlx::query_scalar(&format!(
+    let access: Option<Json<Access>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT {access_sql} FROM pg_namespace n WHERE n.nspname = $1"
-    ))
+    )))
     .bind(schema)
     .fetch_optional(connection)
     .await?;

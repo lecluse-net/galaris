@@ -21,6 +21,7 @@ use crate::core::{
 
 mod credit;
 #[cfg(test)]
+#[path = "tests/budget_router/mod.rs"]
 mod tests;
 use credit::{Grant, Policy, Request, Review, money};
 

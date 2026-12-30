@@ -157,7 +157,7 @@ impl Permit {
         let sql = format!("{} SELECT id FROM access WHERE allowed AND
             (NOT $5 OR (owner_agent_id IS NOT NULL AND (owner_agent_id=$3 OR (NOT read_only AND agent_write))))",
             access_query(self.op != DocumentRead::Sharing));
-        sqlx::query_scalar::<_, Uuid>(&sql)
+        sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id).bind(self.user).bind(self.agent).bind(&self.scope)
             .bind(self.op == DocumentRead::Sharing)
             .fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
@@ -227,7 +227,7 @@ impl Permit {
                         .replace("$7", "$5")
                         .replace("$8", "$6")
                 );
-                let (allowed, total, mut items): (bool, i64, Value) = sqlx::query_as(&query)
+                let (allowed, total, mut items): (bool, i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
                     .bind(id)
                     .bind(self.user)
                     .bind(self.agent)
@@ -258,7 +258,7 @@ impl Permit {
                 for name in ["before_revision", "after_revision"] {
                     let revision: i32 =
                         serde_json::from_value(input[name].clone()).map_err(|_| INVALID)?;
-                    let mut row = sqlx::query_as::<_, super::work_files::Revision>(&query)
+                    let mut row = sqlx::query_as::<_, super::work_files::Revision>(sqlx::AssertSqlSafe(query.as_str()))
                         .bind(id)
                         .bind(self.user)
                         .bind(self.agent)
@@ -355,7 +355,7 @@ pub(super) async fn sharing(
 
     let query=format!("{access} SELECT share_id,owner_agent_id,lock_version,read_only FROM access
                     WHERE allowed AND owner_agent_id IS NOT NULL AND (owner_agent_id=$3 OR (NOT read_only AND agent_write))");
-    let (share, owner, version, locked): (Uuid, i32, i32, bool) = sqlx::query_as(&query)
+    let (share, owner, version, locked): (Uuid, i32, i32, bool) = sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
         .bind(id)
         .bind(user)
         .bind(agent)

@@ -17,10 +17,10 @@ pub(super) async fn permitted(
     user: i32,
     workspace: Option<Uuid>,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS(SELECT {ACCESS}
          WHERE w.agent_id=$1 AND ($3::uuid IS NULL OR w.id=$3) FOR SHARE OF g,h,c,s,w)"
-    ))
+    )))
     .bind(agent)
     .bind(user)
     .bind(workspace)
@@ -82,14 +82,14 @@ pub(super) async fn latest(
     room: Uuid,
     sequence: i32,
 ) -> Result<Option<(Uuid, Option<String>, String)>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT d.workspace_id,d.file,d.view {ACCESS}
          JOIN public.code_conversation_links l ON l.workspace_id=w.id
          JOIN public.code_display_requests d ON d.room_id=l.room_id AND d.workspace_id=w.id
          WHERE w.agent_id=$1 AND d.room_id=$3 AND d.id=$4
            AND NOT EXISTS(SELECT FROM public.code_display_requests n WHERE n.room_id=d.room_id AND n.id>d.id)
          FOR SHARE OF g,h,c,s,w,d,l"
-    ))
+    )))
     .bind(agent)
     .bind(user)
     .bind(room)

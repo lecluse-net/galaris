@@ -172,4 +172,5 @@ async fn import(
 }
 
 #[cfg(test)]
+#[path = "../tests/datasets/from_work/mod.rs"]
 pub(in crate::app::lab) mod tests;

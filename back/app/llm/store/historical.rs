@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 #[cfg(test)]
+#[path = "../tests/store/historical/mod.rs"]
 mod tests;
 
 /// Normalize only known diagnostics from older servers, never prompts or provider content.

@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 mod hpb;
 mod ocs;
 #[cfg(test)]
+#[path = "../tests/listeners/talk/mod.rs"]
 mod tests;
 mod wire;
 

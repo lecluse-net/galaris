@@ -243,4 +243,5 @@ pub(crate) fn decision_endpoint(protocol: Protocol, base_url: &str) -> Result<Ur
 }
 
 #[cfg(test)]
+#[path = "tests/decision_tests.rs"]
 mod decision_tests;

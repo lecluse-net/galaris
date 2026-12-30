@@ -145,7 +145,7 @@ pub(crate) async fn load_embedded_model(
          WHERE m.id=$1 {AVAILABLE_TEXT_MODEL}
          FOR SHARE OF m, template, p"
     ));
-    sqlx::query_as(&MODEL)
+    sqlx::query_as(MODEL.as_str())
         .bind(id)
         .bind(requester)
         .bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
@@ -188,7 +188,7 @@ pub(crate) async fn load_model(
          FOR SHARE OF profile, m, template, p"
     )
     });
-    sqlx::query_as(&MODEL)
+    sqlx::query_as(MODEL.as_str())
         .bind(profile)
         .bind(requester)
         .bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)

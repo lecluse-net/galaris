@@ -181,7 +181,7 @@ impl Plan {
                     edge.predicate
                 );
                 for chunk in keys.chunks(500) {
-                    let found = sqlx::query_scalar::<_, String>(&sql)
+                    let found = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
                         .bind(batch(chunk)?)
                         .fetch_all(&mut **tx)
                         .await?;
@@ -279,13 +279,13 @@ impl Plan {
             for chunk in keys.chunks(500) {
                 let ids = batch(chunk)?;
                 if table == "process_runs" {
-                    let runs = sqlx::query_as::<_,Run>(&format!(
+                    let runs = sqlx::query_as::<_,Run>(sqlx::AssertSqlSafe(format!(
                         "SELECT c.id, CASE WHEN c.await_resolved_at IS NULL THEN c.await_work_id END AS child,
                             COALESCE(NULLIF(c.launch_snapshot->>'process_label',''),
                                      NULLIF(c.launch_snapshot->>'workflow_id',''),c.id::text) AS label,
                             CASE WHEN c.status IN ('success','error') THEN c.status ELSE 'cancelled' END AS status,
                             c.output,c.error_message FROM public.process_runs c WHERE {filter} ORDER BY c.id"
-                    ))
+                    )))
                     .bind(&ids)
                     .fetch_all(&mut **tx)
                     .await?;
@@ -309,17 +309,17 @@ impl Plan {
                     }
                 }
                 if table == "service_action_authorizations" {
-                    let rows=sqlx::query_as::<_,(Uuid,i32,String)>(&format!(
+                    let rows=sqlx::query_as::<_,(Uuid,i32,String)>(sqlx::AssertSqlSafe(format!(
                         "SELECT c.id,c.agent_id,c.context_key FROM public.service_action_authorizations c
-                         WHERE {filter} AND c.status IN ('pending','approved') ORDER BY c.id"))
+                         WHERE {filter} AND c.status IN ('pending','approved') ORDER BY c.id")))
                         .bind(&ids).fetch_all(&mut **tx).await?;
                     approvals.extend(rows);
                 }
                 if !nullable.is_empty() {
                     let assignments = nullable.iter().cloned().collect::<Vec<_>>().join(",");
-                    sqlx::query(&format!(
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
                         "UPDATE public.\"{table}\" c SET {assignments} WHERE {filter}"
-                    ))
+                    )))
                     .bind(ids)
                     .execute(&mut **tx)
                     .await?;
@@ -340,7 +340,7 @@ impl Plan {
             let filter = schema.matching(&leaf, "c")?;
             let keys = self.removed[&leaf].iter().cloned().collect::<Vec<_>>();
             for chunk in keys.chunks(500) {
-                sqlx::query(&format!("DELETE FROM public.\"{leaf}\" c WHERE {filter}"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM public.\"{leaf}\" c WHERE {filter}")))
                     .bind(batch(chunk)?)
                     .execute(&mut **tx)
                     .await?;

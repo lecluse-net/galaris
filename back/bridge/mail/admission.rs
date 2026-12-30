@@ -17,7 +17,7 @@ use crate::{
     },
 };
 use axum::{
-    Extension, Json, Router,
+    Extension, Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
@@ -29,8 +29,8 @@ use uuid::Uuid;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
-pub(super) fn routes() -> Router<AppState> {
-    Router::new().route("/api/mail/inbound/{receipt_id}/admit", post(admit))
+pub(crate) fn admit_message() -> axum::routing::MethodRouter<AppState> {
+    post(admit)
 }
 
 #[derive(Deserialize)]

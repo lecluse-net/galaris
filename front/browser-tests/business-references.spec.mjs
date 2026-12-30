@@ -221,7 +221,7 @@ for (const [kind, url, title, detail] of cases) for (const format of ['uri', 'ur
     await page.evaluate(() => window.testApp.dark(true))
     await card.screenshot({ path: testInfo.outputPath('compact-card-dark-mobile.png') })
     // A stored card works in the independent reader, with no navigation or editor mutation.
-    await mount(page, 'core/util/components/RichText.vue', { props: { content: stored, profile: 'document' }, privileges: ['WORK_ACCESS', 'TOPIC_ACCESS'] })
+    await mount(page, 'core/util/components/RichText.vue', { props: { content: stored, profile: 'document' }, privileges: [grants[kind]] })
     const before = page.url()
     await page.locator('.galaris-link-card').click({ button: 'right' })
     await expect(page.getByRole('menu')).toBeHidden()

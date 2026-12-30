@@ -140,7 +140,7 @@ async fn filter_options(
             &crate::app::document::agent_graph_references_sql(),
         )
     });
-    let options = sqlx::query_scalar(&FILTERS)
+    let options = sqlx::query_scalar(FILTERS.as_str())
         .bind(query.agent_id)
         .fetch_one(&mut *db)
         .await?;

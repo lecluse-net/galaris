@@ -35,7 +35,7 @@ pub(crate) async fn room_runs(
                 coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.created_at DESC,s.id DESC),'[]'::jsonb)
          FROM summaries s"
     );
-    let (total, mut items): (i64, Value) = sqlx::query_as(&sql)
+    let (total, mut items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(room)
         .bind(actor.user.id)
         .bind(global)

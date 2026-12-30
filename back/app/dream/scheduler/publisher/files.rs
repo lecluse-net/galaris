@@ -2,6 +2,7 @@
 use sqlx::PgConnection;
 mod discovery;
 #[cfg(test)]
+#[path = "../../tests/scheduler/publisher/files/mod.rs"]
 mod tests;
 
 #[cfg(test)]

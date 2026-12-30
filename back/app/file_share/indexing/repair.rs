@@ -4,6 +4,7 @@ use super::{AppState, Facts, Scope, Uuid, Value, events, json, known, projection
 use sqlx::{Acquire, PgConnection};
 
 #[cfg(test)]
+#[path = "../tests/indexing/repair/mod.rs"]
 mod tests;
 
 #[derive(sqlx::FromRow)]

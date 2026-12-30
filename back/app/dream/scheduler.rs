@@ -20,6 +20,7 @@ use super::events::{Batch, Engine, queue};
 use publisher::{Outcome, Snapshot};
 
 #[cfg(test)]
+#[path = "tests/scheduler/mod.rs"]
 mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -69,7 +70,7 @@ async fn pause(db: &mut PgConnection, check_work: bool) -> Result<Option<Outcome
          SELECT voice, CASE WHEN NOT voice AND $1 THEN {} ELSE false END FROM activity",
         voice::HAS_ACTIVE_VOICE_CALLS, work::HAS_ACTIVE_WORK,
     ));
-    let activity: (bool, bool) = sqlx::query_as(&ACTIVITY).bind(check_work).fetch_one(db).await?;
+    let activity: (bool, bool) = sqlx::query_as(ACTIVITY.as_str()).bind(check_work).fetch_one(db).await?;
     Ok(match activity {
         (true, _) => Some(Outcome::Voice),
         (_, true) => Some(Outcome::Work),
@@ -151,7 +152,7 @@ impl Pending {
             include_str!("scheduler/pending.sql"),
             due = FileTraversal::DUE,
         ));
-        sqlx::query_as(&ADMISSION)
+        sqlx::query_as(ADMISSION.as_str())
             .bind(MECHANISMS.as_slice())
             .bind(attempts)
             .fetch_one(db)

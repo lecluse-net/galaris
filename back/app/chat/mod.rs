@@ -6,6 +6,7 @@ mod context;
 mod calls;
 pub(crate) use calls::incoming;
 #[cfg(test)]
+#[path = "tests/support/room_work.rs"]
 mod room_work;
 pub(crate) mod activity_router;
 mod conversation_migration;

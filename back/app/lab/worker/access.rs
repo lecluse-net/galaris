@@ -8,6 +8,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "../tests/worker/access/mod.rs"]
 mod tests;
 
 /// The enclosing claim transaction retains the policy and account locks

@@ -87,14 +87,14 @@ async fn attachment(
     let AuthorizedRun { global, admin, .. } =
         require_run(db, actor, headers, run, viewer.agent_id, access).await?;
     let scope = super::run_access::file_scope();
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{scope} SELECT f.id,f.name,f.media_type,f.size_bytes,f.sha256
          FROM public.process_run_files link JOIN public.files f ON f.id=link.file_id
          WHERE link.id IN (SELECT id FROM readable_files) AND f.id=$6 AND link.uri COLLATE \"C\"=$7
            AND link.deleted_at IS NULL AND f.deleted_at IS NULL AND f.purged_at IS NULL
            AND f.backend='disk' AND f.storage_key=$8
          FOR SHARE OF link {lock}"
-    ))
+    )))
     .bind(run)
     .bind(actor.user.id).bind(global).bind(viewer.agent_id).bind(admin)
     .bind(file)
@@ -182,4 +182,5 @@ async fn rename(
 }
 
 #[cfg(test)]
+#[path = "tests/internal_files/mod.rs"]
 mod tests;

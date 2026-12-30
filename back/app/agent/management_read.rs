@@ -173,7 +173,7 @@ async fn profiles(
         Profiles::Authorized(id) => (AgentPage { limit: 1, ..AgentPage::default() }, Some(id)),
     };
     let owner_only = !global && page.agent_driver.is_some();
-    sqlx::query_scalar(&PROFILES)
+    sqlx::query_scalar(PROFILES.as_str())
         .bind(viewer)
         .bind(global)
         .bind(id.is_none() && !global && !owner_only)
@@ -285,4 +285,5 @@ pub(super) fn avatar_mime(bytes: &[u8]) -> &'static str {
 }
 
 #[cfg(test)]
+#[path = "tests/management_read/mod.rs"]
 mod tests;

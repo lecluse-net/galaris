@@ -73,14 +73,14 @@ pub(crate) async fn find(
     presentation: Uuid,
 ) -> Result<Option<Presentation>, sqlx::Error> {
     let visible = super::CHAT_VISIBLE_MESSAGES;
-    let stored = sqlx::query_scalar::<_, Option<String>>(&format!(
+    let stored = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
         "SELECT (message.metadata->'galaris.mcp-presentations/v1')::text
          FROM public.messenger_messages message
          CROSS JOIN (SELECT $1::uuid AS room_id, $2::integer AS connection_id,
                             $3::integer AS service_id, true AS native) scope
          WHERE {visible} AND message.id=$4 AND message.direction='outbound'
          FOR SHARE OF message"
-    ))
+    )))
     .bind(target.room_id)
     .bind(target.connection_id)
     .bind(target.service_id)

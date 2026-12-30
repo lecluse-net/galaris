@@ -31,6 +31,7 @@ use uuid::Uuid;
 type Tx = Transaction<'static, Postgres>;
 
 #[cfg(test)]
+#[path = "tests/media/mod.rs"]
 mod tests;
 
 fn changed() -> ApiError {

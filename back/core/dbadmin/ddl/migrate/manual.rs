@@ -205,7 +205,7 @@ async fn run_test(
     }
     for (index, sql) in hooks.iter().enumerate() {
         ddl::search_path(connection, &migration.schema).await?;
-        sqlx::query(sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .execute(&mut *connection)
             .await
             .map_err(|error| {
@@ -245,7 +245,7 @@ async fn create_snapshots(
         .map(|copy| copy.source(&migration.schema))
         .collect();
     for source in sources {
-        sqlx::query(&format!("LOCK TABLE {source} IN SHARE ROW EXCLUSIVE MODE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE {source} IN SHARE ROW EXCLUSIVE MODE")))
             .execute(&mut *connection)
             .await?;
     }
@@ -255,7 +255,7 @@ async fn create_snapshots(
         .await?;
     ddl::search_path(connection, &migration.schema).await?;
     for snapshot in &migration.snapshots {
-        sqlx::query(&snapshot.create(&migration.schema))
+        sqlx::query(sqlx::AssertSqlSafe(snapshot.create(&migration.schema)))
             .execute(&mut *connection)
             .await?;
     }

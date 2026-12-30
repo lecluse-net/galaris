@@ -37,6 +37,7 @@ use super::{
 
 pub(super) mod owner;
 #[cfg(test)]
+#[path = "tests/sharing_level/mod.rs"]
 mod tests;
 
 const EDIT: &[&str] = &["DOCUMENT_EDIT", "DOCUMENT_ADMIN"];

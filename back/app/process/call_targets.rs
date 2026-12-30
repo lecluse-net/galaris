@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use bpmn_linear_compiler::call_profile::declarations;
 #[cfg(test)]
+#[path = "tests/call_targets/mod.rs"]
 mod tests;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -110,7 +111,7 @@ async fn list(
           AND (NOT d.archived OR d.code=$1) AND {NATIVE_ACL}
         ORDER BY d.label,d.id"
     );
-    let mut rows = sqlx::query_as::<_, (String, String, Option<String>)>(&sql)
+    let mut rows = sqlx::query_as::<_, (String, String, Option<String>)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&selected_code)
         .bind(actor.user.id)
         .bind(global)

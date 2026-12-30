@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-}" in
     check) exec docker build --target check --build-arg CARGO_BUILD_JOBS back ;;
-    clippy) command=(clippy --locked --offline --all-targets -- -D clippy::correctness) ;;
+    clippy) command=(clippy --locked --offline --workspace --all-targets -- -D clippy::correctness) ;;
     fmt) command=(fmt --all -- --check) ;;
     *) echo 'Usage: check-rust.sh check|clippy|fmt' >&2; exit 2 ;;
 esac

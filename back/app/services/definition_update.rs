@@ -702,7 +702,7 @@ pub async fn create_locked(
         Ok(record) => record,
         Err(error) => return Ok(Outcome::Rejected(error)),
     };
-    let saved = query(&format!("INSERT INTO public.services
+    let saved = query(sqlx::AssertSqlSafe(format!("INSERT INTO public.services
         (code,label,description,icon,catalog,capabilities,connection_schema,global_params,
          mcp_config,rest_config,listener_config,mail_config,carddav_config,calendar_config,work_config,file_share_config,messenger_config)
          VALUES($1,$2::jsonb->>'label',$2->>'description',NULLIF($2->'icon','null'::jsonb),NULLIF($2->'catalog','null'::jsonb),
@@ -711,7 +711,7 @@ pub async fn create_locked(
                 NULLIF($2->'listener_config','null'::jsonb),NULLIF($2->'mail_config','null'::jsonb),
                 NULLIF($2->'carddav_config','null'::jsonb),NULLIF($2->'calendar_config','null'::jsonb),NULLIF($2->'work_config','null'::jsonb),
                 NULLIF($2->'file_share_config','null'::jsonb),NULLIF($2->'messenger_config','null'::jsonb))
-         ON CONFLICT(code) DO NOTHING RETURNING {}", read::COLUMNS))
+         ON CONFLICT(code) DO NOTHING RETURNING {}", read::COLUMNS)))
         .bind(code).bind(record).fetch_optional(&mut **tx).await?;
     let Some(row) = saved else {
         return Ok(Outcome::Rejected(Rejection::AlreadyExists));
@@ -734,10 +734,10 @@ pub(super) async fn lock_for_update(
     id: i32,
 ) -> Result<Option<LockedDefinition>, Error> {
     crate::app::connection::capabilities::lock_service_policy_write(db, id).await?;
-    let row = query(&format!(
+    let row = query(sqlx::AssertSqlSafe(format!(
         "SELECT {},coalesce(mcp_config #>> '{{auth,type}}','none') AS auth_mode
          FROM public.services WHERE id=$1 FOR UPDATE", read::COLUMNS,
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await?;
@@ -769,7 +769,7 @@ pub async fn write_locked(
     request: Value,
     encryption: Option<&Encryption>,
 ) -> Result<Outcome, Error> {
-    let row = query(&format!("SELECT {} FROM public.services WHERE id=$1", read::COLUMNS))
+    let row = query(sqlx::AssertSqlSafe(format!("SELECT {} FROM public.services WHERE id=$1", read::COLUMNS)))
         .bind(id)
         .fetch_one(&mut **tx)
         .await?;
@@ -828,7 +828,7 @@ async fn write_snapshot(
     let saved = if changed {
         // JSON null is defined by the mapping of each Service column. Unchanged
         // columns retain their existing SQL/JSON Null representation.
-        query(&format!("UPDATE public.services SET
+        query(sqlx::AssertSqlSafe(format!("UPDATE public.services SET
             label=COALESCE($2::jsonb->>'label',label), description=COALESCE($2->>'description',description),
             icon=CASE WHEN $2 ? 'icon' THEN NULLIF($2->'icon','null'::jsonb) ELSE icon END,
             catalog=CASE WHEN $2 ? 'catalog' THEN NULLIF($2->'catalog','null'::jsonb) ELSE catalog END,
@@ -842,7 +842,7 @@ async fn write_snapshot(
             work_config=COALESCE($2->'work_config',work_config),
             connection_schema=COALESCE($2->'connection_schema',connection_schema),
             global_params=COALESCE($2->'global_params',global_params), updated_at=clock_timestamp()
-            WHERE id=$1 RETURNING {}", read::COLUMNS))
+            WHERE id=$1 RETURNING {}", read::COLUMNS)))
             .bind(id).bind(Value::Object(changes)).fetch_one(&mut **tx).await?
     } else {
         row

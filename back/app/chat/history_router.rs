@@ -204,6 +204,7 @@ pub(super) async fn retry_room_read<T, F: Future<Output = Result<T, RoomReadErro
 }
 
 #[cfg(test)]
+#[path = "tests/history_router/mod.rs"]
 pub(in crate::app::chat) mod tests;
 
 async fn read_room(

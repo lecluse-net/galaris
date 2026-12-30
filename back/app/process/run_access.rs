@@ -162,7 +162,7 @@ impl Grants {
         let (global, admin) = self.acting_as(db, actor, agent).await?;
         sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
         let delegated = crate::app::services::process_administration_sql().replace("$1", "$4");
-        let (graph, managed_launcher): (Option<Value>, Option<i32>) = sqlx::query_as(&format!(
+        let (graph, managed_launcher): (Option<Value>, Option<i32>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{PRINCIPALS}
              SELECT CASE WHEN (d.deleted_at IS NULL AND d.code IS NOT NULL AND {acl})
                           OR ($4 IS NOT NULL AND permission.unambiguous AND permission.delegated)
@@ -172,7 +172,7 @@ impl Grants {
              {SHARE_CONFIG}
              CROSS JOIN LATERAL ({delegated}) permission
              WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code='galaris'"
-        ))
+        )))
         .bind(id)
         .bind(actor.user.id)
         .bind(global)

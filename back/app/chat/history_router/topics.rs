@@ -128,4 +128,5 @@ async fn reassign(
 }
 
 #[cfg(test)]
+#[path = "../tests/history_router/topics/mod.rs"]
 mod tests;

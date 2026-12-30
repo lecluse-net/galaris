@@ -280,9 +280,9 @@ impl Contractions {
             .collect::<BTreeSet<_>>()
         {
             let relation = ddl::qualified("public", table);
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "LOCK TABLE ONLY {relation} IN ACCESS EXCLUSIVE MODE"
-            ))
+            )))
             .execute(&mut *connection)
             .await?;
         }

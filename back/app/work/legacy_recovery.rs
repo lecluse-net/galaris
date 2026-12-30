@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "tests/legacy_recovery/mod.rs"]
 mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -41,10 +42,10 @@ pub(crate) async fn serve(pool: PgPool, key: Option<Arc<Encryption>>, shutdown: 
         tokio::select! {biased;
             _=shutdown.cancelled()=>return,
             _=async {
-                let Ok(ids)=sqlx::query_scalar::<_,Uuid>(&format!(
+                let Ok(ids)=sqlx::query_scalar::<_,Uuid>(sqlx::AssertSqlSafe(format!(
                     "SELECT w.id FROM public.work w WHERE {PENDING}
                      AND ($1::uuid IS NULL OR w.id>$1) ORDER BY w.id LIMIT 16"
-                )).bind(after).fetch_all(&pool).await else{
+                ))).bind(after).fetch_all(&pool).await else{
                     timer.retry(); tracing::warn!("Could not read historical Work leases");return;
                 };
                 after=ids.last().copied();
@@ -151,7 +152,7 @@ async fn defer_recovery(tx: Tx<'_>) -> Result<bool, sqlx::Error> {
 
 async fn recover(pool: &PgPool, id: Uuid, key: Option<&Encryption>) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let Some(w)=sqlx::query_as::<_,Candidate>(&format!(
+    let Some(w)=sqlx::query_as::<_,Candidate>(sqlx::AssertSqlSafe(format!(
         "SELECT w.status::text,w.lease_token,w.attempt_count,w.cost,w.data,w.requester_user_id,w.objective,w.agent_id,
           COALESCE(NOT w.ai AND NOT w.auto_approve AND w.requester_user_id=w.created_by AND w.updated_by=w.created_by
            AND w.parent_id IS NULL AND w.source_work_id IS NULL AND w.requester_agent_id IS NULL
@@ -176,7 +177,7 @@ async fn recover(pool: &PgPool, id: Uuid, key: Option<&Encryption>) -> Result<bo
             AND w.dispatch_result->'contact_infos'='[]'::jsonb
             AND w.dispatch_result->>'prompt'='' AND w.dispatch_result->'messages'='[]'::jsonb,false) AS dispatched
          FROM public.work w WHERE w.id=$1 AND {PENDING} FOR UPDATE SKIP LOCKED"
-    )).bind(id).fetch_optional(&mut *tx).await? else {
+    ))).bind(id).fetch_optional(&mut *tx).await? else {
         return defer_recovery(tx).await;
     };
     if !w.cost.is_finite() || w.cost < 0.0 {

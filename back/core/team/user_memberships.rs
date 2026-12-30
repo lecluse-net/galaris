@@ -153,7 +153,7 @@ pub(super) async fn summaries(
     user: Option<i32>,
     team: Option<i32>,
 ) -> Result<Vec<Summary>, sqlx::Error> {
-    sqlx::query_as(&format!("SELECT t.id,t.name,t.description,t.\"order\",t.manager_user_id,
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT t.id,t.name,t.description,t.\"order\",t.manager_user_id,
         tally.n AS human_count, CASE WHEN tally.n<=3 THEN coalesce((SELECT json_agg(h ORDER BY h.id) FROM
             (SELECT {HUMAN_COLUMNS} FROM team_users m JOIN users u ON u.id=m.user_id WHERE m.team_id=t.id) h),'[]'::json)
             ELSE '[]'::json END AS human_members,
@@ -161,7 +161,7 @@ pub(super) async fn summaries(
         FROM agent_groups t CROSS JOIN LATERAL (SELECT count(*) AS n FROM team_users WHERE team_id=t.id) tally
         WHERE t.deleted_at IS NULL AND ($1::integer IS NULL OR EXISTS (SELECT FROM team_users WHERE user_id=$1 AND team_id=t.id))
           AND ($2::integer IS NULL OR t.id=$2)
-        ORDER BY t.\"order\", t.name,t.id"))
+        ORDER BY t.\"order\", t.name,t.id")))
         .bind(user).bind(team).fetch_all(db).await
 }
 
@@ -263,14 +263,14 @@ async fn selection(
 
 async fn members(pool: &sqlx::PgPool, team: i32) -> Result<Option<Vec<Human>>, sqlx::Error> {
     // One snapshot distinguishes a missing team from a team with no humans.
-    let rows = sqlx::query_scalar::<_, Option<SqlJson<Human>>>(&format!(
+    let rows = sqlx::query_scalar::<_, Option<SqlJson<Human>>>(sqlx::AssertSqlSafe(format!(
         "SELECT CASE WHEN h.id IS NOT NULL THEN row_to_json(h) END
          FROM public.agent_groups t
          LEFT JOIN LATERAL (
              SELECT {HUMAN_COLUMNS} FROM public.users u
              JOIN public.team_users m ON m.user_id=u.id WHERE m.team_id=t.id
          ) h ON true WHERE t.id=$1 AND t.deleted_at IS NULL ORDER BY h.id"
-    ))
+    )))
     .bind(team)
     .fetch_all(pool)
     .await?;

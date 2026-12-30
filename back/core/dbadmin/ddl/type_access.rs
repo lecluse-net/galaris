@@ -32,7 +32,7 @@ pub(super) async fn inspect(
         'T',
         "obj_description(t.oid, 'pg_type')",
     );
-    let rows: Vec<(String, Json<Access>)> = sqlx::query_as(&format!(
+    let rows: Vec<(String, Json<Access>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT t.typname::text, jsonb_build_object(
             'acl', {access},
             'attribute_comments', coalesce((
@@ -63,7 +63,7 @@ pub(super) async fn inspect(
         ))
         AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_type'::regclass
                         AND d.objid = t.oid AND d.deptype = 'e')",
-    ))
+    )))
     .bind(schema)
     .fetch_all(connection)
     .await?;

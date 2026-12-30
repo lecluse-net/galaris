@@ -157,4 +157,5 @@ pub(crate) async fn serve(pool: PgPool, roots: CleanupRoots, shutdown: Cancellat
 }
 
 #[cfg(test)]
+#[path = "tests/resource_cleanup/mod.rs"]
 mod tests;

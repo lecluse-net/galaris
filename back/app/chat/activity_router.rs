@@ -205,4 +205,5 @@ fn not_found(headers: &HeaderMap) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/activity_router/control_tests.rs"]
 mod control_tests;

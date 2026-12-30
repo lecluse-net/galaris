@@ -127,4 +127,5 @@ pub(crate) async fn close_cycle_after_forced_work(
 }
 
 #[cfg(test)]
+#[path = "tests/forced_work/mod.rs"]
 mod tests;

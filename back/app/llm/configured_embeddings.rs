@@ -81,7 +81,7 @@ async fn selected(
             FOR SHARE OF v,f FOR NO KEY UPDATE OF m,p",
         _ => "",
     };
-    sqlx::query_as::<_, Selection>(&format!(
+    sqlx::query_as::<_, Selection>(sqlx::AssertSqlSafe(format!(
         "SELECT f.code AS profile_code,p.id AS provider_id,p.provider_type,p.catalog_code,p.base_url,
                 CASE WHEN $2 THEN p.api_key END AS api_key,
                 m.code AS model_code, m.llm_name AS model_name,
@@ -95,7 +95,7 @@ async fn selected(
          WHERE v.name = $1
            AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
            {scope}",
-    ))
+    )))
     .bind(CURRENT_PROFILE_PARAM)
     .bind(matches!(projection, Projection::Runtime))
     .fetch_optional(db)
@@ -203,25 +203,5 @@ impl ConfiguredEmbedding {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn model_key_matches_python_index_with_unicode_and_ignores_credentials() {
-        let mut model = ConfiguredEmbedding {
-            provider_id: 7,
-            provider_type: "ollama".into(),
-            catalog_code: Some("ollama".into()),
-            base_url: "http://localhost:11434/".into(),
-            api_key: Some("first-synthetic-key".into()),
-            model_code: "fixture-vector".into(),
-            model_name: "Étoile 🪐".into(),
-        };
-        let expected = "639c8fc4916a9b11842c1b7d9360a6ebe4beeeb8301f49399865542d5e7d4541";
-        assert_eq!(model.key(), expected);
-        model.api_key = Some("rotated-synthetic-key".into());
-        assert_eq!(model.key(), expected);
-        model.model_name.push('!');
-        assert_ne!(model.key(), expected);
-    }
-}
+#[path = "tests/configured_embeddings/mod.rs"]
+mod tests;

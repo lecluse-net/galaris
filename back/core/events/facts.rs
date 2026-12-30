@@ -10,15 +10,15 @@ type Result<T = ()> = std::result::Result<T, sqlx::Error>;
 macro_rules! facts {
     ($($kind:ident => ($name:literal, $owner:literal),)+) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub(crate) enum Fact { $($kind,)+ }
+        pub enum Fact { $($kind,)+ }
         impl Fact {
-            pub(crate) const ALL: &[Self] = &[$(Self::$kind,)+];
+            pub const ALL: &[Self] = &[$(Self::$kind,)+];
 
-            pub(crate) const fn name(self) -> &'static str {
+            pub const fn name(self) -> &'static str {
                 match self { $(Self::$kind => $name,)+ }
             }
 
-            pub(crate) const fn source(self) -> &'static str {
+            pub const fn source(self) -> &'static str {
                 match self { $(Self::$kind => $owner,)+ }
             }
         }
@@ -294,9 +294,9 @@ facts! {
     VoiceStarted => ("voice.started", "voice"),
 }
 
-pub(crate) type Dispatch = Box<dyn FnOnce() + Send>;
+pub type Dispatch = Box<dyn FnOnce() + Send>;
 
-pub(crate) trait Publisher: Send + Sync {
+pub trait Publisher: Send + Sync {
     fn stage<'a>(&self, db: &'a mut sqlx::PgConnection, facts: &[Fact]) -> BoxFuture<'a, Result<Dispatch>>;
 }
 
@@ -310,26 +310,26 @@ tokio::task_local! {
 }
 
 #[cfg(test)]
-pub(crate) async fn with_test_publisher<T>(
+pub async fn with_test_publisher<T>(
     publisher: impl Publisher + 'static,
     task: impl Future<Output = T>,
 ) -> T {
     TEST_PUBLISHER.scope(Box::new(publisher), task).await
 }
 
-pub(crate) fn install(publisher: impl Publisher + 'static) -> Result {
+pub fn install(publisher: impl Publisher + 'static) -> Result {
     PUBLISHER
         .set(Box::new(publisher))
         .map_err(|_| sqlx::Error::Protocol("Duplicate event publisher".into()))
 }
 
-pub(crate) async fn commit(tx: Tx<'_>, facts: Vec<Fact>) -> Result {
+pub async fn commit(tx: Tx<'_>, facts: Vec<Fact>) -> Result {
     commit_with(tx, facts, |tx| tx.commit()).await
 }
 
 /// The transaction owner can retain its storage error contract. A failed
 /// admission drops unpublished bytes. A failed commit drops all direct calls.
-pub(crate) async fn commit_with<'a, F, E>(
+pub async fn commit_with<'a, F, E>(
     mut tx: Tx<'a>, facts: Vec<Fact>, finalize: impl FnOnce(Tx<'a>) -> F + Send + 'a,
 ) -> std::result::Result<(), E>
 where
@@ -365,7 +365,7 @@ impl Fact {
     /// The isolated producer suite also exercises HTTP servers on other tasks.
     /// Report only typed names after a successful outer commit, never payloads.
     #[cfg(test)]
-    pub(crate) fn report_committed(facts: &[Self]) {
+    pub fn report_committed(facts: &[Self]) {
         if std::env::var_os("GALARIS_TEST_EVENT_PRODUCERS").is_some() {
             for fact in facts {
                 println!("confirmed-event {}", fact.name());
@@ -373,11 +373,11 @@ impl Fact {
         }
     }
 
-    pub(crate) async fn commit(self, tx: Tx<'_>) -> Result {
+    pub async fn commit(self, tx: Tx<'_>) -> Result {
         commit(tx, vec![self]).await
     }
 
-    pub(crate) async fn commit_if(self, tx: Tx<'_>, changed: bool) -> Result {
+    pub async fn commit_if(self, tx: Tx<'_>, changed: bool) -> Result {
         if changed {
             self.commit(tx).await
         } else {

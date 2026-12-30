@@ -76,14 +76,14 @@ async fn search(
     sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
     // Read both lists under one snapshot. A native run
     // can still be selected when a legacy definition has no inline diagram.
-    let definitions: Vec<(String, String)> = sqlx::query_as(&format!(
+    let definitions: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{PRINCIPALS}
          SELECT d.code, d.label FROM public.process_definitions d
          {SHARE_CONFIG}
          WHERE d.deleted_at IS NULL AND d.code IS NOT NULL AND d.bpmn_xml IS NOT NULL
            AND d.label ILIKE $1 ESCAPE '/' AND {NATIVE_ACL}
          ORDER BY d.label, d.id"
-    ))
+    )))
     .bind(&pattern)
     .bind(user)
     .bind(global)
@@ -96,9 +96,9 @@ async fn search(
         "",
         "r.engine_code='galaris' AND d.label ILIKE $1 ESCAPE '/'",
     );
-    let runs: Vec<(Uuid, String)> = sqlx::query_as(&format!(
+    let runs: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{runs_sql} ORDER BY r.created_at DESC, r.id"
-    ))
+    )))
     .bind(&pattern)
     .bind(user)
     .bind(global)

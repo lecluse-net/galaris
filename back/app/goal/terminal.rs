@@ -309,4 +309,5 @@ pub(super) async fn advance(
 }
 
 #[cfg(test)]
+#[path = "tests/terminal/mod.rs"]
 pub(super) mod tests;

@@ -21,6 +21,7 @@ use super::{
 
 pub(in crate::app::memory) mod dates;
 #[cfg(test)]
+#[path = "../tests/browse/chronology/mod.rs"]
 mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -283,7 +284,7 @@ pub(super) async fn recall(
     scoped["folded"] = json!(fold(&period.lookup));
     scoped["reference_ids"] = json!([]);
     let sql = selection_statement(include_str!("chronology/read.sql"));
-    let mut rows = sqlx::query_as::<_, Row>(&sql)
+    let mut rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(input.agent_id)
         .bind(&scoped)
         .bind(period.dimension == Dimension::EventOrWritten)

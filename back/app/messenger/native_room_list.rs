@@ -117,7 +117,7 @@ pub(crate) async fn list_participants(
     global: bool,
     search: &str,
 ) -> Result<Vec<RoomParticipant>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH memberships AS (
            SELECT r.id AS room_id, i.id AS identity_id, s.id AS service_id, a.id AS agent_id,
                   COALESCE(NULLIF(trim(concat_ws(' ',a.first_name,a.last_name)),''),a.code) AS agent_name,
@@ -137,7 +137,7 @@ pub(crate) async fn list_participants(
          SELECT value, min(label) AS label FROM participants
          WHERE label <> '' AND strpos(lower(label), lower($2)) > 0
          GROUP BY value ORDER BY lower(min(label)), value"
-    ))
+    )))
     .bind(viewer)
     .bind(search.trim())
     .bind(agent)
@@ -179,7 +179,7 @@ pub(crate) async fn list(
     );
     let offset = (filters.page - 1).saturating_mul(filters.page_size);
     let channel = include_str!("channel_enabled.sql");
-    let entries: Vec<Entry> = sqlx::query_as(&format!(
+    let entries: Vec<Entry> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{scoped}, page AS (
            SELECT candidates.*,count(*) OVER () AS total FROM candidates
            ORDER BY COALESCE(last_activity, updated_at) DESC, room_id DESC OFFSET $11 LIMIT $12
@@ -198,7 +198,7 @@ pub(crate) async fn list(
          LEFT JOIN public.connection_params setting
             ON scope.native AND setting.connection_id=scope.connection_id AND setting.param_name='chat.channel_enabled'
          ORDER BY COALESCE(scope.last_activity, scope.updated_at) DESC, scope.room_id DESC"
-    ))
+    )))
     .bind(viewer)
     .bind(filters.agent)
     .bind(filters.global)
@@ -216,7 +216,7 @@ pub(crate) async fn list(
     let Some(first) = entries.first() else {
         // Only a page beyond the last can be empty with a nonzero count.
         let total = if offset == 0 { 0 } else {
-            sqlx::query_scalar(&format!("{scoped} SELECT count(*) FROM candidates"))
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("{scoped} SELECT count(*) FROM candidates")))
             .bind(viewer)
             .bind(filters.agent)
             .bind(filters.global)

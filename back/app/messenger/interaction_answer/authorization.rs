@@ -99,4 +99,5 @@ pub(super) async fn apply(
 }
 
 #[cfg(test)]
+#[path = "../tests/interaction_answer/authorization/mod.rs"]
 mod tests;

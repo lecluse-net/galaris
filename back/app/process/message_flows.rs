@@ -11,6 +11,7 @@ use uuid::Uuid;
 mod route;
 use route::Route;
 #[cfg(test)]
+#[path = "tests/message_flows/mod.rs"]
 mod tests;
 type Tx<'a> = Transaction<'a, Postgres>;
 

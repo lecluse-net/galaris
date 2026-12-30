@@ -475,4 +475,5 @@ fn storage_error(error: sqlx::Error) -> InferenceError {
 }
 
 #[cfg(test)]
+#[path = "../tests/codex/oauth/mod.rs"]
 mod tests;

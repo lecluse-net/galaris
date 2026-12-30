@@ -152,4 +152,5 @@ pub(super) fn address_book_input(raw: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "tests/mail_key/mod.rs"]
 mod tests;

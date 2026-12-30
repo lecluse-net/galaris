@@ -87,15 +87,15 @@ impl RenameOwned {
             if relation_kind(connection, from).await?.is_none() {
                 continue;
             }
-            sqlx::query(&format!("ALTER TABLE {} RENAME TO {}", qualified("public", from), ident(to)))
+            sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {} RENAME TO {}", qualified("public", from), ident(to))))
                 .execute(&mut *connection).await?;
             changed = true;
         }
         let columns = Self::columns(connection).await?;
         for &(table, from, to) in self.columns {
             if columns.contains(&(table.to_owned(), from.to_owned())) {
-                sqlx::query(&format!("ALTER TABLE {} RENAME COLUMN {} TO {}",
-                    qualified("public", table), ident(from), ident(to)))
+                sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {} RENAME COLUMN {} TO {}",
+                    qualified("public", table), ident(from), ident(to))))
                     .execute(&mut *connection).await?;
                 changed = true;
             }
@@ -103,7 +103,7 @@ impl RenameOwned {
         let indexes = Self::indexes(connection).await?;
         for &(table, from, to) in self.indexes {
             if indexes.contains(&(table.to_owned(), from.to_owned())) {
-                sqlx::query(&format!("ALTER INDEX {} RENAME TO {}", qualified("public", from), ident(to)))
+                sqlx::query(sqlx::AssertSqlSafe(format!("ALTER INDEX {} RENAME TO {}", qualified("public", from), ident(to))))
                     .execute(&mut *connection).await?;
                 changed = true;
             }
@@ -115,10 +115,10 @@ impl RenameOwned {
                     return Err(DbAdminError::Plan(format!("Existing {from} and {to} have different enum labels")));
                 }
                 // A previous attempt can leave an unused destination type.
-                sqlx::query(&format!("DROP TYPE {} RESTRICT", qualified("public", to)))
+                sqlx::query(sqlx::AssertSqlSafe(format!("DROP TYPE {} RESTRICT", qualified("public", to))))
                     .execute(&mut *connection).await?;
             }
-            sqlx::query(&format!("ALTER TYPE {} RENAME TO {}", qualified("public", from), ident(to)))
+            sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TYPE {} RENAME TO {}", qualified("public", from), ident(to))))
                 .execute(connection).await?;
             changed = true;
         }
@@ -192,7 +192,7 @@ impl RetireUnique {
 
     pub async fn apply(self, connection: &mut PgConnection) -> Result<bool, DbAdminError> {
         let table = qualified("public", self.table);
-        sqlx::query(&format!("LOCK TABLE ONLY {table} IN ACCESS EXCLUSIVE MODE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE ONLY {table} IN ACCESS EXCLUSIVE MODE")))
             .execute(&mut *connection)
             .await?;
         let Some(name) = self.legacy_constraint(connection).await? else {
@@ -211,10 +211,10 @@ impl RetireUnique {
         if referenced {
             return Err(DbAdminError::Message(self.referenced));
         }
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE {table} DROP CONSTRAINT {} RESTRICT",
             ident(&name)
-        ))
+        )))
         .execute(connection)
         .await?;
         Ok(true)
@@ -282,11 +282,11 @@ impl Aliases {
                     "Schema rename refused: both public.{old} and public.{new} exist"
                 )));
             }
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE public.{} RENAME TO {}",
                 ident(old),
                 ident(new)
-            ))
+            )))
             .execute(&mut *connection)
             .await?;
             changed = true;
@@ -299,11 +299,11 @@ impl Aliases {
                         "Schema rename refused: sequence collision for public.{legacy_sequence}"
                     )));
                 }
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "ALTER SEQUENCE public.{} RENAME TO {}",
                     ident(&legacy_sequence),
                     ident(&sequence)
-                ))
+                )))
                 .execute(&mut *connection)
                 .await?;
             }
@@ -332,12 +332,12 @@ impl Aliases {
                     ident(new)
                 )));
             }
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE public.{} RENAME COLUMN {} TO {}",
                 ident(&table),
                 ident(&old),
                 ident(new)
-            ))
+            )))
             .execute(&mut *connection)
             .await?;
             changed = true;
@@ -353,12 +353,12 @@ impl Aliases {
         for (table, old) in constraints {
             let new = self.object_name(&old);
             if new != old {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "ALTER TABLE public.{} RENAME CONSTRAINT {} TO {}",
                     ident(&table),
                     ident(&old),
                     ident(&new)
-                ))
+                )))
                 .execute(&mut *connection)
                 .await?;
                 changed = true;
@@ -373,11 +373,11 @@ impl Aliases {
         for old in indexes {
             let new = self.object_name(&old);
             if new != old {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "ALTER INDEX public.{} RENAME TO {}",
                     ident(&old),
                     ident(&new)
-                ))
+                )))
                 .execute(&mut *connection)
                 .await?;
                 changed = true;

@@ -145,7 +145,7 @@ pub(super) async fn request(
     if visible.is_none() {
         return Err(Conflict::Missing);
     }
-    let active = sqlx::query_as::<_, Active>(&format!("{ACTIVE} FOR UPDATE OF a"))
+    let active = sqlx::query_as::<_, Active>(sqlx::AssertSqlSafe(format!("{ACTIVE} FOR UPDATE OF a")))
         .bind([work])
         .bind(super::native_text::WORKER)
         .fetch_optional(&mut *db)
@@ -275,7 +275,7 @@ pub(super) async fn hold_target(
     if lock {
         claude.push_str(" FOR UPDATE OF a");
     }
-    if let Some(attempt) = sqlx::query_scalar(&claude)
+    if let Some(attempt) = sqlx::query_scalar(sqlx::AssertSqlSafe(claude.as_str()))
         .bind(id)
         .bind(super::native_text::WORKER)
         .fetch_optional(&mut *db)
@@ -308,7 +308,7 @@ pub(super) async fn hold_target(
     if lock {
         eligible.push_str(" FOR UPDATE OF a");
     }
-    let Some(active) = sqlx::query_as::<_, Active>(&eligible)
+    let Some(active) = sqlx::query_as::<_, Active>(sqlx::AssertSqlSafe(eligible.as_str()))
         .bind([id])
         .bind(super::native_text::WORKER)
         .fetch_optional(&mut *db)

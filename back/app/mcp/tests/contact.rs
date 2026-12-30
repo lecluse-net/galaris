@@ -2,6 +2,7 @@ use super::*;
 
 use sqlx::PgConnection;
 
+#[path = "contact/carddav.rs"]
 mod carddav;
 
 async fn canonical_contact(

@@ -444,7 +444,7 @@ covers contributed editing, inert fallback, source downloads and catalogue retry
 existing suites retain preview, printing and PDF export guarantees. See the
 [format contract](document-formats.md) for declarations versus qualification.
 
-`back/app/plugin/provider_tests.rs` covers the HTTP registry with disposable PostgreSQL,
+`back/app/plugin/tests/provider_tests.rs` covers the HTTP registry with disposable PostgreSQL,
 access denials, replacement, removal, JSON templates and revocation. The drawing journey
 checks PNG persistence, conflicts and source recovery after revocation. `plugins.spec.mjs`
 and `document-formats.spec.mjs` exercise administration and draft preservation in Chromium
@@ -1215,7 +1215,7 @@ previously read message, calls `POST /api/mail/inbound/{id}/admit` and finds the
 same paused Work on a second call. The Rust server no longer creates a Work
 automatically when the user approves in Permissions. The MCP client must resume
 the read and admission requires an explicit request. Concurrent requests and
-transaction rollback are covered by `back/app/dream/receipts/tests/mail.rs`.
+transaction rollback are covered by `back/app/dream/tests/receipts/mail.rs`.
 
 `e2e/specs/mail-approval.spec.mjs` checks decisions through Chat, Permissions
 and the journal API. MCP approval reserves delivery until the caller resumes.
@@ -3327,7 +3327,7 @@ after its WebAPK updates.
 | i18n / navigation / API | Consistent catalogs, authorized navigation and responses bound to the correct account/request | `make typecheck`, `front/core/api.test.mjs`, `front/browser-tests/lab-access.spec.mjs`, `e2e/specs/session-races.spec.mjs` |
 | Content / previews / files | Edit, read and print without corruption or unintended execution; adapt page width automatically to the container, including fullscreen and read-only views, while preserving content and the manual preference; release attachments | `test_rich_text`, `test_conversion`, `front/browser-tests/rich-text.spec.mjs`, `document-print.spec.mjs`, `document-layout.spec.mjs`, `model3d.spec.mjs` |
 | Document shortcuts | Chromium, Firefox and WebKit qualification: headings, alignment, superscript/subscript, undo/redo, lists, tables and nonbreaking characters; distinguish Ctrl+Alt, AltGr and simulated Option characters; preserve selection, links, navigation, focus and fullscreen; open help and print read-only content without changes; scroll help without covering its title; protect rich-text and Source fields; save and reopen content. Native Windows/macOS keyboard layouts remain outside the Linux runner | `front/browser-tests/document-shortcuts.spec.mjs`, `e2e/specs/editorial-html.spec.mjs` |
-| PWA / release | Automatically reload tabs after a failed deployment while preserving the session and conversation; qualify exact release images, backups and restoration | `e2e/specs/pwa.spec.mjs`, `back/core/release/tests.rs`, `make tests-release`, `make tests-restore` |
+| PWA / release | Automatically reload tabs after a failed deployment while preserving the session and conversation; qualify exact release images, backups and restoration | `e2e/specs/pwa.spec.mjs`, `back/core/release/tests/unit/mod.rs`, `make tests-release`, `make tests-restore` |
 | Offline documentation tooling | Generate the FR/EN maps from the current checkout without access to secrets, application volumes or the network; refuse forbidden reads, source writes and connections from executed code; publish only the expected outputs and preserve the checkout on failure | `bin/test-documentation.sh`, `bin/test-documentation-confinement.sh`, `make tests-documentation` |
 
 ## Bridges: test each protocol adaptation once

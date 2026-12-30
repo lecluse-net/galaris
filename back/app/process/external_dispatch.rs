@@ -24,6 +24,7 @@ use crate::{
 
 mod files;
 #[cfg(test)]
+#[path = "tests/external_dispatch/mod.rs"]
 pub(super) mod tests;
 
 const JOB: &str = "SELECT j.id,j.run_id,j.created_at,j.locked_at,r.status,r.launcher_agent_id,
@@ -77,9 +78,9 @@ pub(crate) async fn check_scheduled_delivery(
     tx: &mut Transaction<'_, Postgres>,
     run: Uuid,
 ) -> Result<bool, ApiError> {
-    let job = sqlx::query_as::<_, Job>(&format!(
+    let job = sqlx::query_as::<_, Job>(sqlx::AssertSqlSafe(format!(
         "{JOB} WHERE {SCOPE} AND r.id=$1 AND j.status='pending' FOR UPDATE OF j,r"
-    ))
+    )))
     .bind(run)
     .fetch_one(&mut **tx)
     .await?;
@@ -242,10 +243,10 @@ async fn authorize_delivery(
     resources_available: bool,
 ) -> Result<bool, ApiError> {
     let mut tx = state.pool.begin().await?;
-    let current = sqlx::query_as::<_, Job>(&format!(
+    let current = sqlx::query_as::<_, Job>(sqlx::AssertSqlSafe(format!(
         "{JOB} WHERE {SCOPE} AND j.id=$1 AND j.run_id=$2 AND j.status='pending'
             AND j.attempts=$3 AND j.locked_at=$4 FOR UPDATE OF j,r"
-    ))
+    )))
     .bind(job.id)
     .bind(job.run_id)
     .bind(attempt)
@@ -290,9 +291,9 @@ pub(super) async fn dispatch(
     let mut tx = state.pool.begin().await?;
     // Discovery can use the cached timeout. Recheck before expiring a claim.
     let seconds = timeout(params::stored_value_in(&mut *tx, START_TIMEOUT).await?)?;
-    let Some(mut job) = sqlx::query_as::<_, Job>(&format!(
+    let Some(mut job) = sqlx::query_as::<_, Job>(sqlx::AssertSqlSafe(format!(
         "{JOB} WHERE j.id=$2 AND {SCOPE} AND {PENDING} FOR UPDATE OF j,r SKIP LOCKED"
-    ))
+    )))
     .bind(seconds)
     .bind(job_id)
     .fetch_optional(&mut *tx)
@@ -371,12 +372,12 @@ pub(super) async fn dispatch(
     };
     let elapsed = started.elapsed();
     let mut tx = state.pool.begin().await?;
-    let current: Option<(String, Option<String>)> = sqlx::query_as(&format!(
+    let current: Option<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT r.status,r.engine_run_id FROM public.process_start_jobs j
          JOIN public.process_runs r ON r.id=j.run_id
          WHERE {SCOPE} AND j.id=$1 AND j.run_id=$2 AND j.status='pending'
            AND j.attempts=$3 AND j.locked_at=$4 FOR UPDATE OF j,r"
-    ))
+    )))
     .bind(job.id)
     .bind(job.run_id)
     .bind(attempt)

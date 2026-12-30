@@ -381,4 +381,5 @@ async fn purge(
 }
 
 #[cfg(test)]
+#[path = "tests/lifecycle/mod.rs"]
 mod tests;

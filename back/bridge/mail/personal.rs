@@ -24,7 +24,7 @@ use crate::{
 };
 use accounts::Access;
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::get,
@@ -33,22 +33,32 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-pub(super) fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/mail/accounts", get(accounts::list))
-        .merge(drafts::routes())
-        .route("/api/connections/{id}/mail/preferences", get(workspace::preferences).put(workspace::save).layer(axum::extract::DefaultBodyLimit::disable()))
-        .route("/api/connections/{id}/mail/activity", get(workspace::activity).post(workspace::link))
-        .route("/api/connections/{id}/mail/folders", post(folders::change))
-        .route("/api/connections/{id}/mail", get(read).patch(change))
-        .route(
-            "/api/connections/{id}/mail/attachment/{reference}/{part}/{filename}",
-            get(attachment),
-        )
-        .route(
-            "/api/connections/{id}/mail/send",
-            post(submission::send).layer(axum::extract::DefaultBodyLimit::disable()),
-        )
+pub(crate) fn account_list() -> axum::routing::MethodRouter<AppState> {
+    get(accounts::list)
+}
+
+pub(crate) fn preferences() -> axum::routing::MethodRouter<AppState> {
+    get(workspace::preferences).put(workspace::save).layer(axum::extract::DefaultBodyLimit::disable())
+}
+
+pub(crate) fn activity() -> axum::routing::MethodRouter<AppState> {
+    get(workspace::activity).post(workspace::link)
+}
+
+pub(crate) fn folders_change() -> axum::routing::MethodRouter<AppState> {
+    post(folders::change)
+}
+
+pub(crate) fn mailbox() -> axum::routing::MethodRouter<AppState> {
+    get(read).patch(change)
+}
+
+pub(crate) fn attachment_download() -> axum::routing::MethodRouter<AppState> {
+    get(attachment)
+}
+
+pub(crate) fn submit_message() -> axum::routing::MethodRouter<AppState> {
+    post(submission::send).layer(axum::extract::DefaultBodyLimit::disable())
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -358,12 +368,8 @@ async fn read(
     Ok(Json(result))
 }
 
-#[test]
-fn personal_workspace_mail_inheritance_uses_provider_delimiter() {
-    assert_eq!(ancestors("A.B.C", Some(".")).len(), 3);
-    assert_eq!(ancestors("A.B/C", Some("/"))[1].1, "A.B");
-    assert_eq!(ancestors("A/B", None).len(), 1);
-}
+#[cfg(test)]
+include!("tests/personal/cases.rs");
 
 pub(crate) async fn probe(state: &AppState, id: i32, user: i32) -> Option<bool> {
     let mut tx = state.pool.begin().await.ok()?;
@@ -405,3 +411,5 @@ async fn attachment(
     )
         .into_response())
 }
+
+pub(crate) use drafts::{draft_list, draft_detail};

@@ -153,7 +153,7 @@ pub(crate) async fn detach_for_agent(
        WHERE d.id=$2 AND acl.node_kind='document' AND acl.can_write AND d.document_format NOT IN ('data','dataset','process')
          AND NOT (d.metadata ?| ARRAY['evidence_validator','source_evidence']) FOR UPDATE OF d",
         super::super::agent_graph_references_sql());
-    let metadata: Value = sqlx::query_scalar(&sql)
+    let metadata: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(document)
         .fetch_optional(&mut *tx)

@@ -189,9 +189,9 @@ async fn protect_tree(
     }
     // The following ALTER already needs this lock. Hold it before inspecting
     // the links so a concurrent INHERIT cannot extend the operation's scope.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "LOCK TABLE ONLY {parent} IN ACCESS EXCLUSIVE MODE"
-    ))
+    )))
     .execute(&mut *connection)
     .await?;
     let mut locked = BTreeSet::new();
@@ -222,7 +222,7 @@ async fn protect_tree(
             if locked.insert(descendant.clone()) {
                 // Pin each intermediate parent before rechecking the tree.
                 let child = qualified(&descendant.0, &descendant.1);
-                sqlx::query(&format!("LOCK TABLE ONLY {child} IN ACCESS EXCLUSIVE MODE"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE ONLY {child} IN ACCESS EXCLUSIVE MODE")))
                     .execute(&mut *connection)
                     .await?;
             }

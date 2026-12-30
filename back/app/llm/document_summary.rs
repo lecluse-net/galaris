@@ -20,6 +20,7 @@ use super::{
 };
 
 #[cfg(test)]
+#[path = "tests/document_summary/mod.rs"]
 mod tests;
 
 const PURPOSE: &str = "document_summary_regenerate";

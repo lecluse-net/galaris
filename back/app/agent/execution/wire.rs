@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 mod schema;
 #[cfg(test)]
+#[path = "../tests/execution/wire/mod.rs"]
 mod tests;
 
 const INVALID: &str = "invalid_request";

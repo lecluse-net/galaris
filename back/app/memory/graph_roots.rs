@@ -1,6 +1,7 @@
 //! Graph pages read the persisted memory projection in one database snapshot.
 mod geometry;
 #[cfg(test)]
+#[path = "tests/graph_roots/mod.rs"]
 pub(super) mod tests;
 
 use super::{

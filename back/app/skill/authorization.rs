@@ -161,14 +161,14 @@ pub(super) async fn assign(
     };
     // Missing rows and an explicit default both inherit the parent policy.
     // Writers already hold the catalogue lock.
-    let changed = sqlx::query(&format!(
+    let changed = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO public.{table} (agent_id,{column},active)
          SELECT $1,$2,$3 WHERE
             (SELECT active FROM public.{table} WHERE agent_id=$1 AND {column}=$2)
             IS DISTINCT FROM $3
          ON CONFLICT(agent_id,{column}) DO UPDATE SET active=EXCLUDED.active
          WHERE {table}.active IS DISTINCT FROM EXCLUDED.active"
-    ))
+    )))
     .bind(agent)
     .bind(target_id)
     .bind(state.value())
@@ -271,16 +271,5 @@ pub(super) async fn remove_category(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn global_suspension_precedes_specific_override_and_category() {
-        assert!(enabled(false, false, Some(false), Some(true)));
-        assert!(!enabled(true, true, Some(true), Some(true)));
-        assert!(!enabled(false, true, Some(false), None));
-        assert!(enabled(false, false, Some(true), None));
-        assert!(enabled(false, true, None, None));
-        assert!(!enabled(false, false, None, None));
-    }
-}
+#[path = "tests/authorization/mod.rs"]
+mod tests;

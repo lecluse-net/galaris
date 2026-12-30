@@ -322,7 +322,7 @@ pub async fn inspect(connection: &mut PgConnection) -> Result<ForeignData, DbAdm
         'F',
         "obj_description(w.oid, 'pg_foreign_data_wrapper')",
     );
-    let wrappers: Vec<WrapperRow> = sqlx::query_as(&format!(
+    let wrappers: Vec<WrapperRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT w.fdwname::text AS name, hn.nspname::text AS handler_schema, h.proname::text AS handler_name,
               vn.nspname::text AS validator_schema, v.proname::text AS validator_name,
               e.extname::text AS extension, en.nspname::text AS extension_schema, e.extversion AS extension_version,
@@ -335,21 +335,21 @@ pub async fn inspect(connection: &mut PgConnection) -> Result<ForeignData, DbAdm
          LEFT JOIN pg_namespace vn ON vn.oid = v.pronamespace LEFT JOIN pg_depend d ON
             d.classid = 'pg_foreign_data_wrapper'::regclass AND d.objid = w.oid AND d.deptype = 'e'
          LEFT JOIN pg_extension e ON e.oid = d.refobjid LEFT JOIN pg_namespace en ON en.oid = e.extnamespace"
-    )).bind(PUBLIC_OPTIONS).fetch_all(&mut *connection).await?;
+    ))).bind(PUBLIC_OPTIONS).fetch_all(&mut *connection).await?;
     let server_access = acl::catalog_access(
         "s.srvowner",
         "s.srvacl",
         'S',
         "obj_description(s.oid, 'pg_foreign_server')",
     );
-    let servers: Vec<ServerRow> = sqlx::query_as(&format!(
+    let servers: Vec<ServerRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT s.srvname::text AS name, w.fdwname::text AS wrapper, s.srvtype AS server_type, s.srvversion AS version,
               coalesce((SELECT jsonb_object_agg(o.option_name, CASE WHEN w.fdwname = 'postgres_fdw'
                   AND o.option_name = ANY($1) THEN o.option_value END)
                   FROM pg_options_to_table(s.srvoptions) o), '{{}}'::jsonb)::text AS options,
               {server_access} AS access
          FROM pg_foreign_server s JOIN pg_foreign_data_wrapper w ON w.oid = s.srvfdw"
-    )).bind(PUBLIC_OPTIONS).fetch_all(&mut *connection).await?;
+    ))).bind(PUBLIC_OPTIONS).fetch_all(&mut *connection).await?;
     let mappings: Vec<MappingRow> = sqlx::query_as(
         "SELECT m.srvname::text AS server, CASE WHEN m.umuser <> 0 THEN m.usename::text END AS role,
               CASE WHEN m.umoptions IS NOT NULL OR current_setting('is_superuser') = 'on'

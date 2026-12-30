@@ -392,4 +392,5 @@ async fn replay(
 }
 
 #[cfg(test)]
+#[path = "../tests/native_plan/reserve/mod.rs"]
 mod tests;

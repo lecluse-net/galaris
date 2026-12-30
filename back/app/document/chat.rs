@@ -84,7 +84,7 @@ pub(crate) async fn room_documents(
                 coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.updated_at DESC NULLS LAST,s.id DESC),'[]'::jsonb)
          FROM selected s"
     );
-    let (total, items): (i64, serde_json::Value) = sqlx::query_as(&sql)
+    let (total, items): (i64, serde_json::Value) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(room)
         .bind(actor.user.id)
         .bind(None::<i32>)
@@ -124,7 +124,7 @@ pub(crate) async fn may_display(
         return Ok(false);
     }
     let rights = super::live_acl::work_read_subquery();
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH candidate AS (
             SELECT d.*,s.global_access,s.group_access,false AS orphan_process
             FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
@@ -138,7 +138,7 @@ pub(crate) async fn may_display(
             FOR SHARE OF d,s
          )
          SELECT acl.allowed FROM candidate CROSS JOIN LATERAL ({rights}) acl"
-    ))
+    )))
     .bind(document)
     .bind(requester)
     .bind(agent)

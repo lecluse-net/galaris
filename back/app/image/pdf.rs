@@ -361,6 +361,7 @@ pub(crate) async fn convert_owned_pdf<A: Authority>(
 }
 
 #[cfg(test)]
+#[path = "tests/pdf/mod.rs"]
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::physical_pages;

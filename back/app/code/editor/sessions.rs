@@ -74,7 +74,7 @@ impl Permit {
         id: Uuid,
         include_opening: bool,
     ) -> Result<Self, ApiError> {
-        let permit = sqlx::query_as::<_, Self>(&PERMIT)
+        let permit = sqlx::query_as::<_, Self>(PERMIT.as_str())
             .bind(id)
             .bind(false)
             .bind(include_opening)
@@ -107,7 +107,7 @@ impl Lease {
         id: Uuid,
         resuming: bool,
     ) -> Result<Self, ApiError> {
-        let lease = sqlx::query_as::<_, Self>(&CHECKOUT)
+        let lease = sqlx::query_as::<_, Self>(CHECKOUT.as_str())
             .bind(id)
             .bind(resuming)
             .bind(false)

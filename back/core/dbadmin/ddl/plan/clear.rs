@@ -120,10 +120,10 @@ async fn clear_transaction(
     // cannot attach objects after we have checked the removal boundary.
     validate_relations(connection, &affected).await?;
     for (schema, table) in &affected {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "LOCK TABLE ONLY {} IN ACCESS EXCLUSIVE MODE",
             qualified(schema, table)
-        ))
+        )))
         .execute(&mut *connection)
         .await?;
     }

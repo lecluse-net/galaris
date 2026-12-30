@@ -66,7 +66,7 @@ pub(crate) async fn lock_current(
     write: bool,
 ) -> Result<Option<(Uuid, i32, Value, String, bool)>, sqlx::Error> {
     let lock = if write { "FOR UPDATE" } else { "FOR SHARE" };
-    sqlx::query(&format!("SELECT id FROM llm_inferences WHERE id=$1 {lock}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("SELECT id FROM llm_inferences WHERE id=$1 {lock}")))
         .bind(run)
         .fetch_one(&mut *db)
         .await?;

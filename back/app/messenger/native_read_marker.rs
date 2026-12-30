@@ -24,11 +24,11 @@ pub(crate) async fn mark_read(
     let (identity, external, anchor) = if let Some(member) =
         membership_for_update(db, room_id, viewer).await?
     {
-        let anchor = sqlx::query_as::<_, (Uuid, i64)>(&format!(
+        let anchor = sqlx::query_as::<_, (Uuid, i64)>(sqlx::AssertSqlSafe(format!(
             "SELECT message.id, message.journal_position FROM public.messenger_messages message
              WHERE {VISIBLE_MESSAGES} AND ($4::uuid IS NULL OR message.id = $4)
              ORDER BY message.journal_position DESC LIMIT 1 FOR SHARE OF message"
-        ))
+        )))
         .bind(room_id)
         .bind(member.connection_id)
         .bind(member.service_id)

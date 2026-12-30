@@ -391,4 +391,5 @@ pub(in crate::app::process) fn activity<'a>(graph: &'a Value, key: &str) -> Opti
 }
 
 #[cfg(test)]
+#[path = "../tests/execution_plan/iteration/mod.rs"]
 mod tests;

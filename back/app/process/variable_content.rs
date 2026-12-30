@@ -23,6 +23,7 @@ use crate::{
 };
 
 #[cfg(test)]
+#[path = "tests/variable_content/mod.rs"]
 mod tests;
 #[cfg(test)]
 pub(super) use tests::verify;

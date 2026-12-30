@@ -448,4 +448,5 @@ async fn write_receipt(
 }
 
 #[cfg(test)]
+#[path = "tests/deferred/mod.rs"]
 mod tests;

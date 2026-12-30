@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 mod diagnostics;
 #[cfg(test)]
+#[path = "../tests/deployment/update/mod.rs"]
 mod tests;
 
 fn changed() -> ApiError {

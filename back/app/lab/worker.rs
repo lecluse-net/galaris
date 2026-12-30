@@ -16,6 +16,7 @@ mod judge;
 mod publication;
 mod scoring;
 #[cfg(test)]
+#[path = "tests/worker/mod.rs"]
 pub(crate) mod tests;
 
 const LEASE_SECONDS: i32 = 900;

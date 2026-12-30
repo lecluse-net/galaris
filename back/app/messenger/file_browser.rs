@@ -96,7 +96,7 @@ pub(crate) async fn attachment(
          LIMIT 1 FOR SHARE OF f,stored,link,m",
         super::agent_chat_attachment_sql()
     );
-    sqlx::query_as(&sql)
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(uri)
         .bind(room.connection)
@@ -148,7 +148,7 @@ pub(crate) async fn metadata(
              JOIN public.files f ON f.id=m.id AND f.deleted_at IS NULL",
             super::agent_chat_attachment_sql()
         );
-        return sqlx::query_as(&sql)
+        return sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(agent)
             .bind(uri)
             .bind(connection)
@@ -162,11 +162,11 @@ pub(crate) async fn metadata(
     else {
         return Ok(None);
     };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM public.messenger_files m
          LEFT JOIN public.files f ON f.id=m.id AND f.deleted_at IS NULL
          WHERE m.id=$1 AND m.connection_id=$2 AND m.deleted_at IS NULL"
-    ))
+    )))
     .bind(id)
     .bind(connection)
     .fetch_optional(&mut **db)

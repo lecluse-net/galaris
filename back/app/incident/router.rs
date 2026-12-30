@@ -23,6 +23,7 @@ use super::{
 };
 
 #[cfg(test)]
+#[path = "tests/router/mod.rs"]
 mod tests;
 
 const READ_PRIVILEGES: &[&str] = &[ACCESS, EDIT];

@@ -75,7 +75,7 @@ async fn migrate(connection: &mut PgConnection, write: bool) -> Result<bool, DbA
         );
         let mut cursor: Option<String> = None;
         loop {
-            let rows: Vec<(String, String)> = sqlx::query_as(&select)
+            let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(select.as_str()))
                 .bind(cursor.as_deref())
                 .fetch_all(&mut *connection)
                 .await?;
@@ -92,7 +92,7 @@ async fn migrate(connection: &mut PgConnection, write: bool) -> Result<bool, DbA
                     if !write {
                         return Ok(false);
                     }
-                    sqlx::query(&update)
+                    sqlx::query(sqlx::AssertSqlSafe(update.as_str()))
                         .bind(changed)
                         .bind(&id)
                         .execute(&mut *connection)

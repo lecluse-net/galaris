@@ -49,7 +49,7 @@ pub(super) async fn inspect(
         'f',
         "obj_description(p.oid, 'pg_proc')",
     );
-    let rows: Vec<(String, String, Json<acl::Access>, Option<String>)> = sqlx::query_as(&format!(
+    let rows: Vec<(String, String, Json<acl::Access>, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT p.proname::text, oidvectortypes(p.proargtypes), {access},
            CASE WHEN l.lanispl AND l.oid >= 16384 AND NOT EXISTS (
               SELECT FROM pg_depend d WHERE d.classid = 'pg_language'::regclass
@@ -60,7 +60,7 @@ pub(super) async fn inspect(
          WHERE n.nspname = $1 AND p.prokind IN ('f', 'p', 'w')
          AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
                          AND d.objid = p.oid AND d.deptype = 'e')",
-    ))
+    )))
     .bind(schema)
     .fetch_all(connection)
     .await?;

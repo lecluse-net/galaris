@@ -121,7 +121,7 @@ async fn external_routes(
     if selected.is_some() {
         sql.push_str(" FOR SHARE OF r,member,m,u");
     }
-    let rows = sqlx::query_as::<_, (i32, i32, uuid::Uuid, String, String, i32)>(&sql)
+    let rows = sqlx::query_as::<_, (i32, i32, uuid::Uuid, String, String, i32)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(selected.map(|v| v.0))
         .bind(selected.map(|v| v.1))

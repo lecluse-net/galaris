@@ -81,7 +81,7 @@ const DUE: &str = "((j.status='pending' AND j.available_at <= clock_timestamp())
 // Automatic goal filing has been retired. Claim and acknowledge old jobs
 // atomically without interpreting their payload or touching user folders.
 async fn drain_retired_filing(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(&format!(
+    let result = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH retired AS (
             SELECT j.id FROM public.document_automation_jobs j
             WHERE j.kind='goal_folder_reconcile' AND {DUE}
@@ -91,7 +91,7 @@ async fn drain_retired_filing(db: &mut PgConnection) -> Result<bool, sqlx::Error
          SET status='success',attempts=j.attempts+1,locked_at=NULL,last_error=NULL,
              updated_at=clock_timestamp()
          FROM retired WHERE j.id=retired.id"
-    ))
+    )))
     .execute(db)
     .await?;
     Ok(result.rows_affected() != 0)
@@ -110,11 +110,11 @@ async fn seal_next(pool: &PgPool) -> Result<bool, sqlx::Error> {
     // Claim and content insert share one transaction: an interrupted worker
     // rolls both back, and the next worker can take the same durable timer.
     let mut tx = pool.begin().await?;
-    let candidate = sqlx::query_as::<_, (Uuid, Uuid)>(&format!(
+    let candidate = sqlx::query_as::<_, (Uuid, Uuid)>(sqlx::AssertSqlSafe(format!(
         "SELECT d.id,j.id
         {REVISION_JOBS} AND {DUE}
         ORDER BY j.available_at,j.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED"
-    ))
+    )))
     .fetch_optional(&mut *tx)
     .await?;
     let Some((document, job)) = candidate else {
@@ -122,10 +122,10 @@ async fn seal_next(pool: &PgPool) -> Result<bool, sqlx::Error> {
         tx.commit().await?;
         return Ok(drained);
     };
-    let payload: Option<Value> = sqlx::query_scalar(&format!(
+    let payload: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT j.payload
         FROM public.document_automation_jobs j WHERE j.id=$1 AND {DUE} FOR UPDATE"
-    ))
+    )))
     .bind(job)
     .fetch_optional(&mut *tx)
     .await?;
@@ -191,7 +191,7 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
             // at that delay so edits need no additional database notification.
             Ok(false) => {
                 timer.after(Duration::from_secs(300));
-                timer.deadline(sqlx::query_scalar(&format!(
+                timer.deadline(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     "SELECT min(CASE WHEN status='pending' THEN available_at
                                      ELSE locked_at + interval '10 minutes' END)
                      FROM (
@@ -200,7 +200,7 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
                        SELECT status,available_at,locked_at FROM public.document_automation_jobs
                        WHERE kind='goal_folder_reconcile'
                      ) jobs WHERE status IN ('pending','running')"
-                )).fetch_one(&pool).await);
+                ))).fetch_one(&pool).await);
             }
             Err(error) => {
                 timer.retry();
@@ -223,4 +223,5 @@ pub(crate) async fn drain_for_test(pool: &PgPool) {
 }
 
 #[cfg(test)]
+#[path = "../tests/data_lifecycle/revisions/mod.rs"]
 mod tests;

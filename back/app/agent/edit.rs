@@ -471,4 +471,5 @@ fn bad(headers: &HeaderMap, details: [&str; 3]) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/edit/mod.rs"]
 mod tests;

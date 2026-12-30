@@ -46,6 +46,7 @@ pub(super) use responses::prepare;
 mod runtime;
 mod stream;
 #[cfg(test)]
+#[path = "tests/chat_proxy/mod.rs"]
 mod tests;
 
 const PURPOSE: &str = "api.openai.chat";

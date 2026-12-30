@@ -1,3 +1,4 @@
+pub(crate) mod mail;
 use crate::modules::Module;
 use serde_json::json;
 use sqlx::{Postgres, Transaction};
@@ -81,7 +82,7 @@ pub(crate) async fn check_archive(
     let check = with_archive_accounts(&catalogue_attachment_sql(), "$4::jsonb");
     let sql = format!("SELECT ({check}) FROM (SELECT $2::text AS uri) entry
         CROSS JOIN (SELECT split_part($2,'://',1) AS service_code,$3::integer AS connection_id) binding");
-    sqlx::query_scalar(&sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(uri)
         .bind(connection)
@@ -189,4 +190,13 @@ pub(crate) async fn retained_chat_files(
     .fetch_all(db)
     .await?;
     Ok(rows.into_iter().collect())
+}
+
+pub(crate) fn webhook_routes() -> axum::Router<crate::core::http::AppState> {
+    use crate::bridge::{one_bot, whatsapp};
+
+    axum::Router::new()
+        .route("/api/whatsapp/webhook", whatsapp::global_webhook())
+        .route("/api/whatsapp/webhook/{service_id}", whatsapp::service_webhook())
+        .route("/ws/onebot/{platform}/{user_id}", one_bot::reverse_socket())
 }

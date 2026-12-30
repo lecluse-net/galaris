@@ -19,10 +19,10 @@ pub(super) async fn preview(
     lock: bool,
 ) -> Result<Option<(Value, Value, Option<String>)>, sqlx::Error> {
     let lock = if lock { " FOR SHARE" } else { "" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT configuration,parameters,CASE WHEN $3 THEN prompt_suffix END
          FROM lab_evaluation_datasets WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL{lock}"
-    ))
+    )))
     .bind(id)
     .bind(mechanism)
     .bind(mechanism.ends_with("_executor"))

@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "../tests/worker/claims/mod.rs"]
 mod tests;
 
 #[derive(sqlx::FromRow)]

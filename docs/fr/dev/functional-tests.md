@@ -473,7 +473,7 @@ le téléchargement de source et le catalogue avec erreur/retry ; les suites exi
 conservent les garanties d'aperçu, d'impression et d'export PDF. Voir le
 [contrat des formats](document-formats.md) pour distinguer capacité déclarée et qualification.
 
-`back/app/plugin/provider_tests.rs` exerce le registre HTTP sur PostgreSQL jetable, les refus
+`back/app/plugin/tests/provider_tests.rs` exerce le registre HTTP sur PostgreSQL jetable, les refus
 d’accès, le remplacement et le retrait des versions, les modèles JSON et les révocations.
 Le parcours Dessin vérifie le stockage du PNG, le refus des conflits et la récupération
 de la source après révocation. `plugins.spec.mjs` et `document-formats.spec.mjs` exercent
@@ -1367,7 +1367,7 @@ et retrouve le même Work en pause après un second appel. Le serveur Rust
 ne crée plus automatiquement de Work à la validation dans Permissions.
 Le client MCP doit reprendre la lecture, puis l’admission doit être demandée
 explicitement. La concurrence et l’annulation transactionnelle sont couvertes
-par `back/app/dream/receipts/tests/mail.rs`.
+par `back/app/dream/tests/receipts/mail.rs`.
 
 `e2e/specs/mail-approval.spec.mjs` vérifie les décisions depuis Chat, Permissions
 et l’API du journal. Un accord MCP réserve l’envoi jusqu’à la reprise par
@@ -3562,7 +3562,7 @@ installation existante après actualisation du WebAPK.
 | i18n / navigation / API | Catalogues cohérents, navigation selon les droits, réponses du bon compte et de la bonne requête | `make typecheck`, `front/core/api.test.mjs`, `front/browser-tests/lab-access.spec.mjs`, `e2e/specs/session-races.spec.mjs` |
 | Contenu / aperçu / fichiers | Éditer, relire, imprimer sans altération ni exécution indue ; adapter automatiquement la largeur de page au conteneur, y compris en plein écran et en lecture seule, sans perdre le contenu ni le choix manuel ; libérer les pièces jointes | `test_rich_text`, `test_conversion`, `front/browser-tests/rich-text.spec.mjs`, `document-print.spec.mjs`, `document-layout.spec.mjs`, `model3d.spec.mjs` |
 | Raccourcis documentaires | Qualification dans Chromium, Firefox et WebKit : titres, alignements, exposants/indices, annuler/rétablir, listes, tableaux et caractères insécables ; distinguer Ctrl+Alt, AltGr et les caractères Option simulés ; préserver sélection, liens, navigation, focus et plein écran ; ouvrir l’aide et imprimer en lecture seule sans modifier le contenu ; faire défiler l’aide sans recouvrir le titre ; préserver les champs enrichis et Source ; enregistrer puis rouvrir le contenu. Les dispositions natives Windows/macOS restent hors du runner Linux | `front/browser-tests/document-shortcuts.spec.mjs`, `e2e/specs/editorial-html.spec.mjs` |
-| PWA / livraison | Recharger automatiquement les onglets après un déploiement échoué en conservant la session et la conversation ; qualifier les images, sauvegardes et restaurations | `e2e/specs/pwa.spec.mjs`, `back/core/release/tests.rs`, `make tests-release`, `make tests-restore` |
+| PWA / livraison | Recharger automatiquement les onglets après un déploiement échoué en conservant la session et la conversation ; qualifier les images, sauvegardes et restaurations | `e2e/specs/pwa.spec.mjs`, `back/core/release/tests/unit/mod.rs`, `make tests-release`, `make tests-restore` |
 | Outillage documentaire hors ligne | Générer les cartes FR/EN depuis le checkout courant sans accès aux secrets, aux volumes applicatifs ni au réseau ; refuser lectures interdites, écritures des sources et connexion depuis le code exécuté ; ne publier que les sorties attendues et préserver le checkout en cas d'échec | `bin/test-documentation.sh`, `bin/test-documentation-confinement.sh`, `make tests-documentation` |
 
 ## Bridges : tester l’adaptation une fois par protocole

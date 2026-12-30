@@ -139,7 +139,7 @@ async fn history(
     let offset = (page - 1).checked_mul(limit).ok_or(INVALID)?;
     let query=format!("{PRINCIPALS} SELECT d.id FROM public.process_definitions d {SHARE_CONFIG}
         WHERE d.deleted_at IS NULL AND d.code=$1 AND d.bpmn_xml IS NOT NULL AND ($6::integer[] IS NULL OR d.agent_id=ANY($6) OR {NATIVE_ACL}) FOR SHARE OF d");
-    let id: i32 = sqlx::query_scalar(&query)
+    let id: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
         .bind(args["process_code"].as_str().ok_or(INVALID)?)
         .bind(None::<i32>)
         .bind(false)
@@ -195,7 +195,7 @@ async fn children(
     SELECT jsonb_build_object('items',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'status',status,'process_label',coalesce(process_label,''),'engine_code',engine_code) ORDER BY created_at,id) FROM selected),'[]'::jsonb),
     'total',(SELECT count(*) FROM children),'page',$9::bigint,'page_size',$8::bigint)
     WHERE EXISTS(SELECT FROM visible WHERE id=$1 AND engine_code='galaris')");
-    sqlx::query_scalar(&sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(None::<i32>)
         .bind(false)
@@ -238,7 +238,7 @@ async fn occurrence(
       n.started_at,n.finished_at FROM public.process_node_runs n JOIN visible parent ON parent.id=n.run_id
       WHERE n.id=$7 AND n.run_id=$1 AND parent.engine_code='galaris'");
     let (mut value, started, finished): (Value, Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
-        sqlx::query_as(&sql)
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(None::<i32>)
             .bind(false)
@@ -281,7 +281,7 @@ async fn metrics(
         )
         .replace("/* sharing */", SHARE_CONFIG)
         .replace("/* native ACL */", NATIVE_ACL);
-    let (mut result, runs): (Value, Vec<uuid::Uuid>) = sqlx::query_as(&query)
+    let (mut result, runs): (Value, Vec<uuid::Uuid>) = sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
         .bind(id)
         .bind(None::<i32>)
         .bind(false)

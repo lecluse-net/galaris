@@ -104,4 +104,5 @@ fn forbidden(headers: &HeaderMap) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/read_marker_router/mod.rs"]
 mod tests;

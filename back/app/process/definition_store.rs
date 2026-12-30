@@ -64,7 +64,7 @@ async fn load<T: for<'r> FromRow<'r, PgRow>>(
     (global, admin): (bool, bool),
     columns: &'static str,
 ) -> Result<T, ApiError> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{PRINCIPALS}
          SELECT d.allowed,{columns} FROM (
              SELECT d.*,coalesce({acl},false) AS allowed,
@@ -73,7 +73,7 @@ async fn load<T: for<'r> FromRow<'r, PgRow>>(
              FROM public.process_definitions d {SHARE_CONFIG}
              WHERE d.code=$1 AND d.bpmn_xml IS NOT NULL AND d.deleted_at IS NULL
          ) d"
-    ))
+    )))
     .bind(code)
     .bind(actor.user.id)
     .bind(global)

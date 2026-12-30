@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Transaction};
 mod report;
 #[cfg(test)]
+#[path = "../../tests/datasets/runs/analysis/mod.rs"]
 pub(in crate::app::lab) mod tests;
 
 pub(in crate::app::lab) fn routes() -> Router<AppState> {

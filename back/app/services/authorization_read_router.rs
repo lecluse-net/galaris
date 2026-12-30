@@ -21,6 +21,7 @@ use crate::{
 use super::authorization_read::{self, Detail, Filter, Page, Scope, Titles};
 
 #[cfg(test)]
+#[path = "tests/support/authorization_read_router/coexist.rs"]
 pub(super) mod coexist;
 
 const READ: &[&str] = &[
@@ -549,4 +550,5 @@ fn translated(language:Option<&str>,headers:&HeaderMap,messages:[&'static str;3]
 }
 
 #[cfg(test)]
+#[path = "tests/authorization_read_router/mod.rs"]
 mod tests;

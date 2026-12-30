@@ -453,4 +453,5 @@ async fn close_attempt(
 }
 
 #[cfg(test)]
+#[path = "tests/external_delivery/mod.rs"]
 mod tests;

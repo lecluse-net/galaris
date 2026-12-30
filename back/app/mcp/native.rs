@@ -254,11 +254,13 @@ impl Context {
                     Some(at) => crate::app::conversation::inference::authorize_round_terminal(tx, claim, *at).await?,
                     None => authorize_round(tx, claim).await?,
                 };
-                // Chat already checked the participant pair at admission.
-                // Keep the live manager and sender checks for every binding.
+                // Membership can change between admission, dispatch and replay.
                 if round.requester_user_id != Some(*requester)
                     || crate::app::agent::lock_active_manager(tx, claim.agent_id)
                         .await.map_err(|_| InferenceError::Storage)? != Some(*requester)
+                    || !crate::app::conversation::inference::direct_room_members(
+                        tx, round.room_id, claim.agent_id, *requester,
+                    ).await?
                 {
                     return Err(InferenceError::Forbidden);
                 }
@@ -339,17 +341,8 @@ struct ContactScope(
     #[serde(default, skip_serializing_if = "Option::is_none")] Option<Vec<u8>>,
 );
 
-#[test]
-fn contact_bindings_roundtrip_old_receipts_and_pin_carddav_accounts() {
-    let legacy = serde_json::json!(["personal", "fixture"]);
-    let mut scope: ContactScope = serde_json::from_value(legacy.clone()).unwrap();
-    assert!(scope.2.is_none());
-    assert_eq!(serde_json::to_value(&scope).unwrap(), legacy);
-    scope.2 = Some(vec![1; 32]);
-    let stored = serde_json::to_value(&scope).unwrap();
-    assert_ne!(stored, legacy);
-    assert!(serde_json::from_value::<ContactScope>(stored).unwrap() == scope);
-}
+#[cfg(test)]
+include!("tests/native/cases.rs");
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Definition {

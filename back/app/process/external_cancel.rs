@@ -25,6 +25,7 @@ use crate::{
 };
 
 #[cfg(test)]
+#[path = "tests/external_cancel/mod.rs"]
 mod tests;
 #[cfg(test)]
 pub(super) use tests::{mock, verify, verify_lease, verify_permit};

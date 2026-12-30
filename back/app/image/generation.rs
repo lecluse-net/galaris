@@ -3,6 +3,7 @@
 #[cfg(target_os = "linux")]
 pub(crate) mod delegated;
 #[cfg(test)]
+#[path = "tests/support/generation/fixture.rs"]
 pub(crate) mod fixture;
 use std::time::Duration;
 

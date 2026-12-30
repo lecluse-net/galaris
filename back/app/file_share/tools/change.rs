@@ -4,7 +4,7 @@ use super::*;
 use crate::app::file_share::{
     console_browser::uri, media_console::MediaBinding, observations::Observation,
 };
-use crate::bridge::file_locator::Entry;
+use crate::app::file_share::locator::Entry;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use caps::FileChange as Op;
 

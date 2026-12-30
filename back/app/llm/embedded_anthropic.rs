@@ -37,6 +37,7 @@ const DEEP_TOKEN: &str = "galaris-deep-v1.";
 const DEEP_PAYLOAD: &str = "galaris:embedded-deep:v1:";
 
 #[cfg(test)]
+#[path = "tests/support/embedded_anthropic/fixture.rs"]
 pub(crate) mod fixture;
 mod gateway;
 mod translated;
@@ -1002,6 +1003,8 @@ fn header_text(value: &axum::http::HeaderValue) -> Result<&str, InferenceError> 
 }
 
 #[cfg(test)]
+#[path = "tests/embedded_anthropic/postgres_tests.rs"]
 mod postgres_tests;
 #[cfg(test)]
+#[path = "tests/embedded_anthropic/mod.rs"]
 mod tests;

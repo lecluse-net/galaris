@@ -422,4 +422,5 @@ fn optional_text(value: Option<&str>, max_chars: usize) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "tests/capture/mod.rs"]
 mod tests;

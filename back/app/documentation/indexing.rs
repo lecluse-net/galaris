@@ -178,4 +178,5 @@ pub(crate) async fn serve_indexing(
 }
 
 #[cfg(test)]
+#[path = "tests/indexing/mod.rs"]
 mod tests;

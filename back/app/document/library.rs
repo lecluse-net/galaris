@@ -236,7 +236,7 @@ async fn browse(
             "/* ordering */",
             &filters.sort_by.ordering(filters.sort_desc),
         );
-    let mut result: Projection = sqlx::query_as(&sql)
+    let mut result: Projection = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(Utc::now())
         .bind(actor.user.id)
         .bind(None::<i32>)
@@ -298,4 +298,5 @@ fn invalid(headers: &HeaderMap) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/library/mod.rs"]
 mod tests;

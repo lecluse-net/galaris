@@ -157,6 +157,7 @@ pub(crate) async fn open(
 }
 
 #[cfg(test)]
+#[path = "../tests/browser/profile/mod.rs"]
 mod tests;
 
 pub(crate) async fn browser_available(

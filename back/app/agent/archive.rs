@@ -110,4 +110,5 @@ pub(super) async fn archive_in(
 }
 
 #[cfg(test)]
+#[path = "tests/archive/mod.rs"]
 mod tests;

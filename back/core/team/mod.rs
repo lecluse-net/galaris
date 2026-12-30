@@ -6,9 +6,6 @@ mod models;
 mod privileges;
 mod user_memberships;
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) use catalogue::{Team, get, lock_active, lock_active_groups, page};
 pub(crate) use user_memberships::{
     UserTeam, assign_initial_teams, audit, audit_agent_membership, audit_agent_memberships,

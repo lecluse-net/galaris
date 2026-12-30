@@ -143,7 +143,7 @@ impl Trigger {
         let action = target.action();
         // The lock acquired by ALTER TABLE also works on foreign tables.
         // ONLY confines the action to the physical relation in the selection.
-        sqlx::query(&format!("ALTER TABLE ONLY {table} {action} TRIGGER {name}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE ONLY {table} {action} TRIGGER {name}")))
             .execute(&mut *connection)
             .await
             .map_err(|error| {

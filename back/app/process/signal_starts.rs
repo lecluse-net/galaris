@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 pub(super) mod projection;
 #[cfg(test)]
+#[path = "tests/signal_starts/mod.rs"]
 pub(super) mod tests;
 
 type Cursor = (DateTime<Utc>, i32, Uuid);
@@ -156,7 +157,7 @@ async fn definition(
     let sql=format!("{PRINCIPALS} SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,s.code AS engine
          FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id {SHARE_CONFIG}
          WHERE d.id=$1 AND d.code IS NOT NULL AND d.deleted_at IS NULL AND NOT d.archived AND {NATIVE_ACL} FOR SHARE OF d,s");
-    let row = sqlx::query_as(&sql)
+    let row = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(target)
         .bind(user)
         .bind(global)

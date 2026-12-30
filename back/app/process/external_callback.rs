@@ -25,6 +25,7 @@ use crate::{
 mod receipt;
 mod sanitize;
 #[cfg(test)]
+#[path = "tests/external_callback/mod.rs"]
 pub(super) mod tests;
 pub(super) use receipt::reconcile;
 pub(super) use sanitize::{clean, limit};

@@ -125,7 +125,7 @@ impl Folder {
         if lock {
             sql.push_str(" FOR UPDATE OF t,s");
         }
-        let row: Option<(Uuid, i32)> = sqlx::query_as(&sql)
+        let row: Option<(Uuid, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id).bind(user).fetch_optional(db).await?;
         Ok(row.map(|(share, version)| Self { share, version }))
     }

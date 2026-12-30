@@ -26,6 +26,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "../tests/work/analysis/mod.rs"]
 pub(in crate::app::lab) mod tests;
 
 const MECHANISM: &str = "work_analysis";

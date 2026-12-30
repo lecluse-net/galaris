@@ -49,7 +49,7 @@ pub(crate) async fn attachment(
     } else {
         "FOR SHARE OF stored"
     };
-    let Some(mut item) = sqlx::query_as::<_,Attachment>(&format!(
+    let Some(mut item) = sqlx::query_as::<_,Attachment>(sqlx::AssertSqlSafe(format!(
         "SELECT f.id,scope.room_id,f.connection_id,stored.name,f.mime_type,f.size_bytes,f.kind,
               stored.size_bytes AS size,stored.sha256,message.id AS message_id
          FROM public.messenger_rooms r
@@ -67,7 +67,7 @@ pub(crate) async fn attachment(
               WHERE rights.file_id=f.id AND rights.in_chat AND (rights.user_id=$5 OR rights.agent_id=$6))
          ORDER BY message.journal_position LIMIT 1
          FOR SHARE OF r,c,s,message,link,f,alias {lock}"
-    )).bind(room).bind(file).bind(file_key(file)).bind(uri).bind(viewer_agent.is_none().then_some(user)).bind(viewer_agent).fetch_optional(&mut **db).await? else {
+    ))).bind(room).bind(file).bind(file_key(file)).bind(uri).bind(viewer_agent.is_none().then_some(user)).bind(viewer_agent).fetch_optional(&mut **db).await? else {
         return Ok(None);
     };
     if let Some((name, editor)) = rename

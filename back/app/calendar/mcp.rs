@@ -576,4 +576,5 @@ impl Permit {
 }
 
 #[cfg(test)]
+#[path = "tests/mcp/mod.rs"]
 pub(crate) mod tests;

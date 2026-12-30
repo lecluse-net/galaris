@@ -13,6 +13,7 @@ pub(crate) use maintenance::serve_catalogue;
 pub(crate) use presets::{active_contributions, active_file_protocols, document_formats, file_names, preview_matches, DocumentFormat};
 pub(crate) mod provider;
 #[cfg(test)]
+#[path = "tests/provider_tests.rs"]
 pub(crate) mod provider_tests;
 mod registry;
 mod router;

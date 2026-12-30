@@ -181,4 +181,5 @@ pub(super) async fn apply_locked(
 }
 
 #[cfg(test)]
+#[path = "tests/team_membership/mod.rs"]
 mod tests;

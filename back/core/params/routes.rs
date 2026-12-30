@@ -18,6 +18,7 @@ use crate::core::{
 };
 
 #[cfg(test)]
+#[path = "tests/routes/mod.rs"]
 mod tests;
 
 #[derive(Serialize)]

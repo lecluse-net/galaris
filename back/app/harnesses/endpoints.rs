@@ -70,11 +70,11 @@ pub(super) async fn stored(
 ) -> Result<Option<Stored>, ApiError> {
     let Some(id) = id else { return Ok(None) };
     let suffix = if lock { " FOR UPDATE" } else { "" };
-    sqlx::query_as::<_, Stored>(&format!(
+    sqlx::query_as::<_, Stored>(sqlx::AssertSqlSafe(format!(
         "SELECT id, name, enabled, revision, base_url, model, api_token_encrypted, settings
          FROM public.harnesses WHERE id=$1 AND provider_code='openai_messages'
            AND deleted_at IS NULL{suffix}"
-    ))
+    )))
     .bind(id).fetch_optional(db).await?.map(Some)
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Harness not found."))
 }

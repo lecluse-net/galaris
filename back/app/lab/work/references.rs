@@ -18,12 +18,12 @@ pub(super) async fn attach(
     delegated: bool,
 ) -> Result<Option<Summary>, sqlx::Error> {
     let lock = if delegated { "UPDATE" } else { "SHARE" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH visible AS MATERIALIZED ({SOURCE} FOR {lock} OF w), attached AS (
              INSERT INTO lab_work_items(work_id) SELECT work_id FROM visible WHERE true
              ON CONFLICT(work_id) DO NOTHING
          ) SELECT * FROM visible"
-    ))
+    )))
     .bind(owner)
     .bind(id)
     .fetch_optional(db)
@@ -35,10 +35,10 @@ pub(super) async fn detach(
     owner: Option<i32>,
     id: Uuid,
 ) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(&format!(
+    let result = sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM lab_work_items
          WHERE work_id IN (SELECT work_id FROM ({SOURCE} FOR SHARE OF w) v)"
-    ))
+    )))
     .bind(owner)
     .bind(id)
     .execute(db)
@@ -51,7 +51,7 @@ pub(super) async fn lock_source(
     owner: Option<i32>,
     id: Uuid,
 ) -> Result<Option<Summary>, sqlx::Error> {
-    sqlx::query_as(&format!("{SOURCE} FOR UPDATE OF w"))
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("{SOURCE} FOR UPDATE OF w")))
         .bind(owner)
         .bind(id)
         .fetch_optional(db)
@@ -67,13 +67,13 @@ pub(super) async fn selected(
     lock: bool,
 ) -> Result<Option<(i32, bool)>, sqlx::Error> {
     let lock = if lock { " FOR SHARE" } else { "" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT w.revision,EXISTS(SELECT FROM public.lab_work_items l WHERE l.work_id=w.id{lock})
          FROM public.work w WHERE w.id=$1 AND w.deleted_at IS NULL
            AND ($2::integer IS NULL OR EXISTS(
              SELECT FROM public.agents a WHERE a.id=w.agent_id AND a.user_id=$2
                AND a.deleted_at IS NULL{lock})){lock}"
-    ))
+    )))
     .bind(id)
     .bind(owner)
     .fetch_optional(db)
@@ -90,11 +90,11 @@ pub(super) async fn diagnoses(
         Some(_) => "ORDER BY created_at,id LIMIT $2 OFFSET $3 FOR SHARE",
         None => "ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3",
     };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id,work_id,work_revision,language,prompt_version,model,
                 content,evidence_coverage AS evidence,duration,cost,created_at,created_by
          FROM lab_work_diagnoses WHERE work_id=$1 AND deleted_at IS NULL {order}"
-    ))
+    )))
     .bind(id)
     .bind(limit)
     .bind(page.unwrap_or(0))

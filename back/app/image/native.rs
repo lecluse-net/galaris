@@ -426,4 +426,5 @@ impl Attempt {
 }
 
 #[cfg(test)]
+#[path = "tests/native/mod.rs"]
 mod tests;

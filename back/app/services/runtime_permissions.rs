@@ -187,14 +187,14 @@ async fn permissions(
 ) -> Result<Value, sqlx::Error> {
     let filter="FROM runtime_action_permissions p LEFT JOIN agents a ON a.id=p.agent_id AND a.deleted_at IS NULL
         WHERE p.revoked_at IS NULL AND ($1 OR a.user_id=$2 OR p.approver_user_id=$2) AND ($3::integer IS NULL OR p.agent_id=$3)";
-    let total = sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) {filter}"))
+    let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("SELECT count(*) {filter}")))
         .bind(scope.manage_all)
         .bind(scope.viewer)
         .bind(agent)
         .fetch_one(&mut **tx)
         .await?;
-    let rows=sqlx::query_as::<_,Permission>(&format!("SELECT p.id,p.agent_id,p.approver_user_id,p.policy_version,
-        p.runtime,p.capability_name,p.allowed,p.configuration_fingerprint,to_jsonb(p.created_at) AS created {filter} ORDER BY p.created_at DESC,p.id LIMIT $4 OFFSET $5"))
+    let rows=sqlx::query_as::<_,Permission>(sqlx::AssertSqlSafe(format!("SELECT p.id,p.agent_id,p.approver_user_id,p.policy_version,
+        p.runtime,p.capability_name,p.allowed,p.configuration_fingerprint,to_jsonb(p.created_at) AS created {filter} ORDER BY p.created_at DESC,p.id LIMIT $4 OFFSET $5")))
         .bind(scope.manage_all).bind(scope.viewer).bind(agent).bind(limit).bind(offset).fetch_all(&mut **tx).await?;
     let agents: Vec<_> = rows.iter().map(|row| row.agent_id).collect();
     let by_agent: std::collections::HashMap<_, _> = assignments(tx, &agents).await?

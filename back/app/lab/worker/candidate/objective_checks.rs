@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 mod outcomes;
 #[cfg(test)]
+#[path = "../../tests/worker/candidate/objective_checks/mod.rs"]
 mod tests;
 
 #[derive(Default)]

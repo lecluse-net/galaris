@@ -450,7 +450,7 @@ impl Role {
 
 impl PrivilegeList {
     async fn all(pool: &PgPool) -> Result<Vec<Self>, sqlx::Error> {
-        sqlx::query_as(&format!("{LIST_SQL} ORDER BY l.display_name"))
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("{LIST_SQL} ORDER BY l.display_name")))
             .fetch_all(pool)
             .await
     }
@@ -564,7 +564,7 @@ impl<'a> DefinitionWriter<'a> {
     }
 
     async fn finish_list(mut self, id: i32, changed: bool, table: &'static str) -> Result<PrivilegeList, ApiError> {
-        let result = sqlx::query_as(&format!("{LIST_SQL} WHERE l.id=$1"))
+        let result = sqlx::query_as(sqlx::AssertSqlSafe(format!("{LIST_SQL} WHERE l.id=$1")))
             .bind(id)
             .fetch_optional(&mut *self.tx)
             .await?

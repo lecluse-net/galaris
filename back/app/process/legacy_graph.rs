@@ -10,6 +10,7 @@ use uuid::Uuid;
 mod profile;
 pub(super) use profile::{executor, rest_config};
 #[cfg(test)]
+#[path = "tests/legacy_graph/mod.rs"]
 mod tests;
 #[cfg(test)]
 pub(super) use tests::fixture;

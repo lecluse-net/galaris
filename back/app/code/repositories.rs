@@ -227,4 +227,5 @@ async fn room_workspaces(
 }
 
 #[cfg(test)]
+#[path = "tests/repositories/mod.rs"]
 mod tests;

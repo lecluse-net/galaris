@@ -245,4 +245,5 @@ fn client_ip(headers: &HeaderMap, peer: IpAddr) -> IpAddr {
 }
 
 #[cfg(test)]
+#[path = "tests/rate_limit/mod.rs"]
 mod tests;

@@ -39,6 +39,7 @@ use crate::bridge::{
 };
 
 #[cfg(test)]
+#[path = "tests/support/rig/codex_test_endpoint.rs"]
 pub(crate) mod codex_test_endpoint;
 mod compact_wire;
 mod compatible;
@@ -51,6 +52,7 @@ mod physical_call;
 mod responses_transport;
 mod retry_history;
 #[cfg(test)]
+#[path = "tests/support/rig/scripted.rs"]
 pub(crate) mod scripted;
 mod structured_tools;
 mod tool_name;
@@ -1698,4 +1700,5 @@ fn provider_error(error: ProviderError) -> InferenceError {
 }
 
 #[cfg(test)]
+#[path = "tests/rig/mod.rs"]
 mod tests;

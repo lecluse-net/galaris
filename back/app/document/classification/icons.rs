@@ -193,7 +193,7 @@ impl<'a> PersonalIcons<'a> {
              LEFT JOIN public.document_icons i ON i.document_id=candidate.id AND i.user_id=$2",
             live_acl::candidate_subquery()
         );
-        sqlx::query_as(&query)
+        sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
             .bind(documents)
             .bind(self.user)
             .bind(None::<i32>)

@@ -150,7 +150,7 @@ pub(crate) async fn list(
     arguments: AgentList,
 ) -> Result<String, InferenceError> {
     arguments.validate()?;
-    let rows = sqlx::query_as::<_, AgentRow>(&format!(
+    let rows = sqlx::query_as::<_, AgentRow>(sqlx::AssertSqlSafe(format!(
         r#"SELECT agent.id, agent.code,
                   btrim(agent.first_name || ' ' || agent.last_name, $5) AS name,
                   coalesce(agent.job_title, '') AS job_title, agent.avatar IS NOT NULL AS has_avatar
@@ -160,7 +160,7 @@ pub(crate) async fn list(
            ORDER BY lower(agent.first_name) COLLATE "und-x-icu",
                     lower(agent.last_name) COLLATE "und-x-icu", agent.id
            OFFSET $3 LIMIT $4"#,
-    ))
+    )))
     .bind(arguments.team_id)
     .bind(arguments.team_name_key())
     .bind(arguments.offset)
@@ -225,13 +225,13 @@ pub(crate) async fn receipt_visible(
         .into_iter()
         .map(|entry| entry.id)
         .collect::<Vec<_>>();
-    let visible = sqlx::query_scalar::<_, i32>(&format!(
+    let visible = sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
         "SELECT agent.id FROM public.agents agent
          WHERE agent.deleted_at IS NULL AND agent.id = ANY($3)
            AND (($1::bigint IS NULL AND $2::text IS NULL)
                 OR EXISTS ({MATCHING_MEMBERSHIP} FOR SHARE OF membership, team))
          ORDER BY agent.id FOR SHARE OF agent",
-    ))
+    )))
     .bind(arguments.team_id)
     .bind(arguments.team_name_key())
     .bind(&ids)
@@ -270,4 +270,5 @@ pub(crate) async fn active_team_agent_ids(
 }
 
 #[cfg(test)]
+#[path = "tests/directory/mod.rs"]
 mod tests;

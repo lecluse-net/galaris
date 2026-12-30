@@ -483,4 +483,5 @@ pub(super) fn check_realpath(
 }
 
 #[cfg(test)]
+#[path = "tests/sftp/mod.rs"]
 mod tests;

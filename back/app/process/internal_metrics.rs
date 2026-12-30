@@ -20,6 +20,7 @@ use crate::core::{
 };
 
 #[cfg(test)]
+#[path = "tests/internal_metrics/mod.rs"]
 mod tests;
 #[cfg(test)]
 pub(super) use tests::verify;
@@ -56,7 +57,7 @@ async fn metrics(
         &mut tx, &actor, &headers, id, agent_id, super::run_access::Access::Read,
     )
     .await?;
-    let result: Value = sqlx::query_scalar(&accounting_query())
+    let result: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(accounting_query()))
         .bind(id)
         .bind(actor.user.id)
         .bind(global)

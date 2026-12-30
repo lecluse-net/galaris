@@ -17,6 +17,7 @@ mod identity;
 mod reference;
 mod storage;
 #[cfg(test)]
+#[path = "../tests/browse/federated/mod.rs"]
 mod tests;
 
 pub(crate) use reference::{ReferenceQuestion, reference_question};

@@ -33,6 +33,7 @@ use super::{
 
 
 #[cfg(test)]
+#[path = "tests/embedding_router/mod.rs"]
 mod tests;
 
 pub(crate) fn routes() -> Router<AppState> {

@@ -52,9 +52,9 @@ pub(crate) async fn role_claim(
     user: i32,
     role: Option<i32>,
 ) -> Result<Option<RoleClaim>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{CLAIM_SQL} AND ($2::integer IS NULL OR a.role_id=$2) ORDER BY a.is_default DESC,a.id LIMIT 1"
-    ))
+    )))
     .bind(user)
     .bind(role)
     .fetch_optional(db)
@@ -66,7 +66,7 @@ pub(crate) async fn lock_role_claim(
     user: i32,
     role: i32,
 ) -> Result<Option<RoleClaim>, sqlx::Error> {
-    sqlx::query_as(&format!("{CLAIM_SQL} AND a.role_id=$2 FOR SHARE OF a"))
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("{CLAIM_SQL} AND a.role_id=$2 FOR SHARE OF a")))
         .bind(user)
         .bind(role)
         .fetch_optional(db)
@@ -375,7 +375,7 @@ impl Assignments {
             .fetch_one(&mut *tx)
             .await?;
         let items = if total > page.skip {
-            sqlx::query_as(&format!("{} ORDER BY a.id LIMIT $1 OFFSET $2", Self::joined_sql()))
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("{} ORDER BY a.id LIMIT $1 OFFSET $2", Self::joined_sql())))
                 .bind(page.limit)
                 .bind(page.skip)
                 .fetch_all(&mut *tx)
@@ -388,7 +388,7 @@ impl Assignments {
     }
 
     async fn for_user(pool: &PgPool, id: i32) -> Result<Vec<Row>, sqlx::Error> {
-        sqlx::query_as(&format!("{} AND a.user_id=$1 ORDER BY a.id", Self::joined_sql()))
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("{} AND a.user_id=$1 ORDER BY a.id", Self::joined_sql())))
             .bind(id)
             .fetch_all(pool)
             .await

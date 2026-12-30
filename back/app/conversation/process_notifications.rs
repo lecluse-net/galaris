@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 mod outputs;
 #[cfg(test)]
+#[path = "tests/process_notifications/mod.rs"]
 mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;

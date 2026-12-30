@@ -240,4 +240,5 @@ async fn replay_owner(tx: &mut Tx<'_>, owner: i32, report: &mut Report) -> Resul
 }
 
 #[cfg(test)]
+#[path = "tests/contact_rebuild/mod.rs"]
 mod tests;

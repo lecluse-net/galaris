@@ -3,14 +3,14 @@ set -euo pipefail
 
 profile=${1:?expected local or release}
 # Archives can carry older timestamps than the cached artifacts.
-touch main.rs
+bash cargo-sources.sh
 jobs=$(bash cargo-jobs.sh)
 args=(--profile "$profile" --locked --offline --jobs "$jobs")
 flags=()
 if [[ "${RUST_TEST_COVERAGE:-0}" == 1 ]]; then
     # Instrument the application crate only. The normal server provides the
     # line map, excluding test-only code even in mixed source files.
-    flags=(-C instrument-coverage)
+    flags=(-C instrument-coverage --cfg galaris_coverage)
     cargo rustc "${args[@]}" --bin galaris-backend -- "${flags[@]}"
     cp "$CARGO_TARGET_DIR/$profile/galaris-backend" /build/coverage-server
 fi

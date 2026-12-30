@@ -209,4 +209,5 @@ fn bundled_avatar() -> Result<Vec<u8>, DbAdminError> {
 }
 
 #[cfg(test)]
+#[path = "tests/defaults/mod.rs"]
 mod tests;

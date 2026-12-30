@@ -110,7 +110,7 @@ pub(super) async fn next_delay(pool: &PgPool) -> Result<Option<std::time::Durati
 /// Each attempt fences stale workers using both the attempt and start time.
 /// Recover crash leases without ever reopening a terminal delivery.
 pub(super) async fn claim(db: &mut Tx<'_>) -> Result<Vec<Claim>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH ready AS (
            SELECT id FROM public.chat_push_deliveries
            WHERE {READY}
@@ -121,7 +121,7 @@ pub(super) async fn claim(db: &mut Tx<'_>) -> Result<Vec<Claim>, sqlx::Error> {
                attempts=least(d.attempts::bigint+1,2147483647)::integer
            FROM ready WHERE d.id=ready.id RETURNING d.id,d.attempts,d.locked_at,d.status
          ) SELECT id,attempts,locked_at FROM claimed WHERE status='sending'",
-    ))
+    )))
     .bind(BATCH_SIZE)
     .fetch_all(&mut **db)
     .await
@@ -240,4 +240,5 @@ pub(super) async fn finish(
 }
 
 #[cfg(test)]
+#[path = "tests/push_delivery/mod.rs"]
 pub(super) mod tests;

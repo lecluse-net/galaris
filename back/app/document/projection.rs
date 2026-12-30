@@ -199,11 +199,11 @@ pub(crate) async fn thumbnail_source(
     publishing: bool,
 ) -> Result<Option<(String, Option<Uuid>)>, sqlx::Error> {
     let lock = if publishing { "FOR UPDATE" } else { "" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT content_hash,thumbnail_id FROM public.documents WHERE id=$1
          AND document_format IN ('text','html') AND deleted_at IS NULL AND revision=$2::bigint
          AND lock_version=$3::bigint AND (owner_agent_id=$4 OR owner_user_id=$5) {lock}"
-    ))
+    )))
     .bind(id)
     .bind(revision)
     .bind(version)

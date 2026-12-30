@@ -87,6 +87,7 @@ async fn read(
 }
 
 #[cfg(test)]
+#[path = "tests/interaction_router/mod.rs"]
 mod tests;
 
 #[cfg(test)]

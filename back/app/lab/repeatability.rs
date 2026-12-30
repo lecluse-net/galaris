@@ -272,4 +272,5 @@ pub(super) async fn read(
 }
 
 #[cfg(test)]
+#[path = "tests/repeatability/mod.rs"]
 mod tests;

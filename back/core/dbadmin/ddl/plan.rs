@@ -3018,7 +3018,7 @@ impl Plan {
                 } else {
                     None
                 };
-                match sqlx::query(&step.sql).execute(&mut *transaction).await {
+                match sqlx::query(sqlx::AssertSqlSafe(step.sql.as_str())).execute(&mut *transaction).await {
                     Ok(_) => {
                         if let Some(trigger) = trigger {
                             trigger.finish(&mut transaction).await?;
@@ -3701,7 +3701,7 @@ async fn plan_structure(
                 .await?;
             }
             search_path(&mut simulated, &step.schema).await?;
-            sqlx::query(&step.sql).execute(&mut *simulated).await?;
+            sqlx::query(sqlx::AssertSqlSafe(step.sql.as_str())).execute(&mut *simulated).await?;
         }
     }
     let mut before = inspect(&mut simulated, schemas).await?;

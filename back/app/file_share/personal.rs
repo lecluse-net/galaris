@@ -79,7 +79,7 @@ async fn binding(
 
 async fn download(
     client: Transport,
-    entry: &crate::bridge::file_locator::Entry,
+    entry: &crate::app::file_share::locator::Entry,
     encoded: &str,
 ) -> Result<Body, ApiError> {
     let body = match client {
@@ -265,14 +265,8 @@ async fn rename(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[test]
-fn personal_workspace_folder_shares_use_complete_path_components() {
-    let keys = targets("Sales/Orders/A.pdf", false);
-    assert!(keys.contains(&("file_folder", "Sales".into())));
-    assert!(!keys.contains(&("file_folder", "Sale".into())));
-    assert!(!keys.contains(&("file", "Sales".into())));
-    assert!(canonical("Sales/%2E%2E/Private").is_err());
-}
+#[cfg(test)]
+include!("tests/personal/cases.rs");
 
 pub(crate) fn resource(code: &str, id: i32, path: &str, folder: bool) -> String {
     let suffix = if folder && !path.is_empty() { "/" } else { "" };

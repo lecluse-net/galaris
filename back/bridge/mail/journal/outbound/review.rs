@@ -11,10 +11,12 @@ use crate::{
 };
 use axum::{body::Bytes, routing::post};
 
-pub(super) fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/mail/outbound/{delivery_id}/approve", post(approve))
-        .route("/api/mail/outbound/{delivery_id}/reject", post(reject))
+pub(crate) fn approve_delivery() -> axum::routing::MethodRouter<AppState> {
+    post(approve)
+}
+
+pub(crate) fn reject_delivery() -> axum::routing::MethodRouter<AppState> {
+    post(reject)
 }
 
 #[derive(Deserialize)]
@@ -352,9 +354,9 @@ async fn decide(
             .map_err(|_| ApiError::internal())??;
         return Ok(Json(receipt));
     }
-    let mut receipt: Value = sqlx::query_scalar(&format!(
+    let mut receipt: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT {RECEIPT} FROM public.mail_outbound_deliveries WHERE id=$1"
-    ))
+    )))
     .bind(id)
     .fetch_one(&state.pool)
     .await?;
@@ -399,13 +401,13 @@ impl Prepared {
                 "uncertain", None, 0, 0, "SMTP submission outcome is uncertain; it was not retried",
             ),
         };
-        let (archive_id, mut receipt): (Option<String>, Value) = sqlx::query_as(&format!(
+        let (archive_id, mut receipt): (Option<String>, Value) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "UPDATE public.mail_outbound_deliveries SET status=$2,smtp_response_code=$3,
                 accepted_recipients=$4,rejected_recipients=$5,
                 sent_at=CASE WHEN $2='sent' THEN now() END,updated_at=now()
              WHERE id=$1 AND status='submitting' AND authorization_id IS NULL
              RETURNING CASE WHEN raw_message IS NOT NULL THEN rfc_message_id END,{RECEIPT}"
-        ))
+        )))
         .bind(id)
         .bind(status)
         .bind(code)

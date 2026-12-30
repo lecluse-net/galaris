@@ -355,6 +355,7 @@ pub(crate) async fn poll_once<J: Journal>(
 }
 
 #[cfg(test)]
+#[path = "tests/polling/mod.rs"]
 mod tests;
 
 impl BotApi {
@@ -403,18 +404,5 @@ fn media_endpoint(root: &Url, path: &str) -> Option<Url> {
     Some(endpoint)
 }
 
-#[test]
-fn media_reference_cannot_leave_the_verified_bot_path() {
-    let root = Url::parse("https://bot.example.invalid/bot1:synthetic").unwrap();
-    let media = media_endpoint(&root, "photos/image.jpg").unwrap();
-    assert_eq!(media.path(), "/file/bot1:synthetic/photos/image.jpg");
-    for path in [
-        "https://outside.invalid/file",
-        "/absolute",
-        "../private",
-        "dir/%2e%2e/item",
-        "a//b",
-    ] {
-        assert!(media_endpoint(&root, path).is_none());
-    }
-}
+#[cfg(test)]
+include!("tests/polling/cases.rs");

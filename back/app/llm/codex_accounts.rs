@@ -152,7 +152,7 @@ pub(crate) async fn lock_credentials(
     provider_id: i32,
     owner_id: Option<i32>,
 ) -> Result<Option<(String, Option<String>)>, sqlx::Error> {
-    sqlx::query_as(&format!("{SESSION} FOR UPDATE OF p"))
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("{SESSION} FOR UPDATE OF p")))
         .bind(provider_id)
         .bind(owner_id)
         .fetch_optional(db)

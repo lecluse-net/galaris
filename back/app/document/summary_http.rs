@@ -32,6 +32,7 @@ use super::{
 
 pub(super) mod manual;
 #[cfg(test)]
+#[path = "tests/summary_http/mod.rs"]
 mod tests;
 
 const READ: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];

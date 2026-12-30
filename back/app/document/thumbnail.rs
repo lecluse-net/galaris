@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 pub(super) mod attachment;
 #[cfg(test)]
+#[path = "tests/thumbnail/mod.rs"]
 mod tests;
 
 const ACCESS: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];

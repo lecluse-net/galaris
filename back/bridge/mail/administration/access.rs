@@ -9,20 +9,19 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-pub(super) fn routes(transport: Transport) -> Router<AppState> {
-    Router::new()
-        .route("/api/mail/browser/message", get(message))
-        .route(
-            "/api/mail/connections/{connection_id}/test",
-            post(
-                move |State(state): State<AppState>,
-                      actor: Actor,
-                      headers: HeaderMap,
-                      Path(id): Path<i32>| async move {
-                    probe(&state, &actor, &headers, id, transport).await
-                },
-            ),
-        )
+pub(crate) fn browser_message() -> axum::routing::MethodRouter<AppState> {
+    get(message)
+}
+
+pub(crate) fn connection_test(transport: Transport) -> axum::routing::MethodRouter<AppState> {
+    post(
+        move |State(state): State<AppState>,
+              actor: Actor,
+              headers: HeaderMap,
+              Path(id): Path<i32>| async move {
+            probe(&state, &actor, &headers, id, transport).await
+        },
+    )
 }
 
 #[derive(Deserialize)]

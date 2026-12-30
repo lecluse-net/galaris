@@ -112,7 +112,7 @@ fn event<'a>(
         let Ok(Change { id, status }) = Change::deserialize(data) else {
             return Ok(None);
         };
-        let permitted = sqlx::query_scalar::<_, bool>(&visible_run_query("TRUE", ""))
+        let permitted = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(visible_run_query("TRUE", "")))
             .bind(id)
             .bind(actor.user.id)
             .bind(global)

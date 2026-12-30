@@ -120,7 +120,7 @@ pub(crate) async fn verify(
                 .ok_or(denied)?,
         )
     };
-    let current: Vec<Uuid> = sqlx::query_scalar(&CONVERSATION)
+    let current: Vec<Uuid> = sqlx::query_scalar(CONVERSATION.as_str())
         .bind(agent)
         .bind(scope(tx, agent, connection).await?)
         .bind(room)
@@ -156,7 +156,7 @@ pub(crate) async fn read(
         (Some(id), false, 1)
     };
     let scope = scope(tx, agent, connection).await?;
-    let mut rows: Vec<(Uuid, i32, Value)> = sqlx::query_as(&CONVERSATION)
+    let mut rows: Vec<(Uuid, i32, Value)> = sqlx::query_as(CONVERSATION.as_str())
         .bind(agent)
         .bind(scope)
         .bind(room)

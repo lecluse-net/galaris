@@ -84,14 +84,14 @@ async fn rename_services(connection: &mut PgConnection) -> Result<(), DbAdminErr
     }
     for table in ["service_function_state", "connection_function_state"] {
         if existing.contains(table) {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE public.{} SET function_name=CASE
                     WHEN function_name='tools_list' THEN 'services_list'
                     WHEN function_name='agent_tool_list' THEN 'agent_service_list'
                     ELSE 'service_admin' || substr(function_name,11) END
                  WHERE function_name IN ('tools_list','agent_tool_list') OR starts_with(function_name,'tool_admin_')",
                 ident(table),
-            )).execute(&mut *connection).await?;
+            ))).execute(&mut *connection).await?;
         }
     }
     if existing.contains("privileges") {
@@ -121,10 +121,10 @@ async fn rename_services(connection: &mut PgConnection) -> Result<(), DbAdminErr
     }
     if existing.contains("privilege_lists") {
         for column in ["translation_key", "display_name"] {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE public.privilege_lists SET {column}='authorize.privilegeLists.defaults.servicesSkills'
                  WHERE {column}='authorize.privilegeLists.defaults.toolsSkills'",
-            )).execute(&mut *connection).await?;
+            ))).execute(&mut *connection).await?;
         }
     }
     if existing.contains("service_action_authorizations") {
@@ -231,9 +231,9 @@ async fn rename_code(
     error: &'static str,
 ) -> Result<(), DbAdminError> {
     let table = ident(table);
-    let collision: bool = sqlx::query_scalar(&format!(
+    let collision: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*)>1 FROM public.{table} WHERE code IN ($1,$2)"
-    ))
+    )))
     .bind(old)
     .bind(new)
     .fetch_one(&mut *connection)
@@ -241,7 +241,7 @@ async fn rename_code(
     if collision {
         return Err(DbAdminError::Message(error));
     }
-    sqlx::query(&format!("UPDATE public.{table} SET code=$2 WHERE code=$1"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE public.{table} SET code=$2 WHERE code=$1")))
         .bind(old)
         .bind(new)
         .execute(connection)

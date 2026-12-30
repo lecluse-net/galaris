@@ -38,6 +38,7 @@ const CHAT_CHANNEL: &str = "chat.channel_enabled";
 
 mod personal;
 #[cfg(test)]
+#[path = "tests/administration/mod.rs"]
 mod tests;
 
 pub(crate) fn routes() -> Router<AppState> {

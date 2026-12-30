@@ -68,7 +68,7 @@ async fn binding(
     key: &Encryption,
     previous: bool,
 ) -> Result<(Resource, Option<Value>), ApiError> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT s.mcp_config->>'url' AS template, selected.*,
                 CASE WHEN $5 THEN (SELECT o.\"grant\" FROM public.connection_oauth o
                                    WHERE o.connection_id=c.id) END AS previous
@@ -80,7 +80,7 @@ async fn binding(
            AND s.mcp_config->'auth'->>'type'='oauth'
            AND s.mcp_config->>'type' IS DISTINCT FROM 'stdio' AND s.mcp_config->>'url' IS NOT NULL",
         columns = super::runtime::VALUE_COLUMNS
-    ))
+    )))
     .bind(account.id)
     .bind(account.agent_id)
     .bind(account.service_id)

@@ -582,7 +582,7 @@ pub(super) async fn reorder(db: &mut PgConnection, p: &Value) -> Result<(Value, 
         return Err(invalid());
     }
     // The project write lock serializes this comparison with edits and insertions.
-    let mut ids: Vec<i32> = sqlx::query_scalar(&format!("SELECT id FROM {table} ORDER BY position,id"))
+    let mut ids: Vec<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT id FROM {table} ORDER BY position,id")))
         .fetch_all(&mut *db)
         .await?;
     if ids != expected {
@@ -593,11 +593,11 @@ pub(super) async fn reorder(db: &mut PgConnection, p: &Value) -> Result<(Value, 
     }
     let id = ids.remove(from);
     ids.insert(to, id);
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {table} AS item SET position = ordering.rank::integer
          FROM unnest($1::integer[]) WITH ORDINALITY AS ordering(id, rank)
          WHERE item.id = ordering.id AND item.position <> ordering.rank"
-    ))
+    )))
     .bind(ids)
     .execute(db)
     .await?;
@@ -613,10 +613,10 @@ pub(super) async fn configure(db: &mut PgConnection, p: &Value, batch: &mut even
     // The project write lock serializes both browser and service upserts.
     let edit_icon = table == "project_categories" && p.get("icon").is_some();
     let icon_column = if edit_icon { "icon" } else { "NULL::text" };
-    let current: Option<(i32, i32, bool)> = sqlx::query_as(&format!(
+    let current: Option<(i32, i32, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id, position, label IS DISTINCT FROM $2 OR (archived_at IS NOT NULL) <> $3
                 OR {icon_column} IS DISTINCT FROM $4::text FROM {table} WHERE code=$1"
-    ))
+    )))
     .bind(code)
     .bind(label)
     .bind(archived)
@@ -629,9 +629,9 @@ pub(super) async fn configure(db: &mut PgConnection, p: &Value, batch: &mut even
     } else {
         match (current, p.get("id")) {
             (Some((id, position, _)), Some(expected)) if expected.as_i64() == Some(i64::from(id)) => position,
-            (None, None) => sqlx::query_scalar::<_, i32>(&format!(
+            (None, None) => sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
                 "SELECT COALESCE(MAX(position), 0) FROM {table}"
-            ))
+            )))
             .fetch_one(&mut *db)
             .await?
             .checked_add(1)
@@ -661,7 +661,7 @@ pub(super) async fn configure(db: &mut PgConnection, p: &Value, batch: &mut even
         format!("INSERT INTO {table}(code,label,position,archived_at) VALUES($1,$2,$3,CASE WHEN $4 THEN clock_timestamp() END)
                  ON CONFLICT(code) DO UPDATE SET label=excluded.label,position=excluded.position,archived_at=excluded.archived_at RETURNING id")
     };
-    let query = sqlx::query_scalar::<_, i32>(&sql)
+    let query = sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(code)
         .bind(label)
         .bind(position)

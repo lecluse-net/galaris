@@ -133,7 +133,7 @@ async fn read_detail(
     global: bool,
     admin: bool,
 ) -> Result<Option<Detail>, sqlx::Error> {
-    let Some(run): Option<Run> = sqlx::query_as(&scoped_run("r.id = $1"))
+    let Some(run): Option<Run> = sqlx::query_as(sqlx::AssertSqlSafe(scoped_run("r.id = $1")))
         .bind(id)
         .bind(viewer)
         .bind(global)
@@ -155,7 +155,7 @@ pub(crate) async fn work_evidence(
 ) -> Result<Vec<Value>, sqlx::Error> {
     let (global, admin) = super::run_access::Grants::read(&mut *db, actor).await?.management();
     let sql = scoped_run("r.work_id=ANY($1) OR r.await_work_id=ANY($1)");
-    let runs = sqlx::query_as::<_, Run>(&format!("{sql} ORDER BY r.created_at,r.id"))
+    let runs = sqlx::query_as::<_, Run>(sqlx::AssertSqlSafe(format!("{sql} ORDER BY r.created_at,r.id")))
         .bind(ids)
         .bind(actor.user.id)
         .bind(global)
@@ -277,4 +277,5 @@ pub(super) fn summary(status: &str, headers: &HeaderMap) -> &'static str {
 }
 
 #[cfg(test)]
+#[path = "tests/run_router/mod.rs"]
 pub(super) mod tests;

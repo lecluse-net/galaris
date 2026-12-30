@@ -389,4 +389,5 @@ pub(super) async fn advance_one(
 }
 
 #[cfg(test)]
+#[path = "tests/calendar/mod.rs"]
 mod tests;

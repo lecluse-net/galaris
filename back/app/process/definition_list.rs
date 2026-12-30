@@ -55,7 +55,7 @@ async fn list(
         .management();
     sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
     // Count separately from the page so an out-of-range request retains the total.
-    let (total, items): (i64, Value) = sqlx::query_as(&format!(
+    let (total, items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{PRINCIPALS}, visible AS (
              SELECT d.id, d.code, d.label AS title, d.archived
              FROM public.process_definitions d
@@ -68,7 +68,7 @@ async fn list(
          SELECT (SELECT count(*) FROM visible),
                 COALESCE(jsonb_agg(entries ORDER BY title, id), '[]'::jsonb)
          FROM entries"
-    ))
+    )))
     .bind(limit)
     .bind(actor.user.id)
     .bind(global)

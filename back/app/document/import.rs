@@ -28,6 +28,7 @@ pub(super) use convert::office_preview;
 pub(crate) use convert::markdown as markdown_for_print;
 mod maps;
 #[cfg(test)]
+#[path = "tests/import/mod.rs"]
 pub(super) mod tests;
 
 const EDIT: &[&str] = &["DOCUMENT_EDIT"];

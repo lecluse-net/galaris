@@ -147,7 +147,7 @@ pub(crate) async fn messenger_values_many_in(
         services.push(service);
         agents.push(agent);
     }
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT c.id,c.service_id,c.agent_id,{CONNECTION_COLUMNS},
                 s.messenger_config->>'service' AS platform,picked.*
          FROM unnest($1::int[],$2::int[],$3::int[]) r(account,service,agent)
@@ -174,7 +174,7 @@ pub(crate) async fn messenger_values_many_in(
          WHERE EXISTS(SELECT FROM public.agents a WHERE a.id=c.agent_id AND a.deleted_at IS NULL)
            AND jsonb_typeof(s.messenger_config->'service')='string'
            AND jsonb_typeof(coalesce(s.messenger_config->'param_map','{{}}'::jsonb))='object'"
-    ))
+    )))
     .bind(ids)
     .bind(services)
     .bind(agents)
@@ -237,4 +237,5 @@ fn references(bindings: &Value) -> Option<BTreeMap<String, Option<String>>> {
 }
 
 #[cfg(test)]
+#[path = "tests/messenger_account/mod.rs"]
 mod tests;

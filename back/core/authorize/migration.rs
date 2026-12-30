@@ -6,6 +6,7 @@ use crate::core::dbadmin::{
 };
 
 #[cfg(test)]
+#[path = "tests/migration/mod.rs"]
 mod tests;
 
 // Keep the migration key and mapping compatible with the Python
@@ -200,10 +201,10 @@ impl Projection {
         if missing {
             return Err(DbAdminError::Message(self.missing_catalogue));
         }
-        let roles: Vec<i32> = sqlx::query_scalar(&format!(
+        let roles: Vec<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT id FROM public.roles WHERE {} IS NULL ORDER BY id FOR UPDATE",
             self.marker,
-        ))
+        )))
         .fetch_all(&mut *connection)
         .await?;
         if roles.is_empty() {
@@ -217,10 +218,10 @@ impl Projection {
              JOIN public.privileges target ON target.code=projection.target
              WHERE old.role_id = ANY($3) ON CONFLICT DO NOTHING",
         ).bind(sources).bind(targets).bind(&roles).execute(&mut *connection).await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE public.roles SET {}=clock_timestamp() WHERE id=ANY($1)",
             self.marker,
-        ))
+        )))
         .bind(roles)
         .execute(connection)
         .await?;
@@ -228,10 +229,10 @@ impl Projection {
     }
 
     async fn complete(&self, connection: &mut PgConnection) -> Result<bool, DbAdminError> {
-        Ok(sqlx::query_scalar(&format!(
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT NOT EXISTS(SELECT FROM public.roles WHERE {} IS NULL)",
             self.marker,
-        ))
+        )))
         .fetch_one(connection)
         .await?)
     }

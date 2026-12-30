@@ -50,4 +50,5 @@ pub(super) async fn unread(db: &mut PgConnection, user: i32) -> Result<i64, sqlx
 }
 
 #[cfg(test)]
+#[path = "tests/inbox_router/mod.rs"]
 mod tests;

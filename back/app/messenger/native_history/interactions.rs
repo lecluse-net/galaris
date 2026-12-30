@@ -33,14 +33,14 @@ pub(crate) async fn read(
     room: Uuid,
     interaction: Uuid,
 ) -> Result<Option<Prompt>, sqlx::Error> {
-    let value = sqlx::query_scalar::<_, String>(&format!(
+    let value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         "SELECT {PROJECTION}::text
          FROM public.messenger_interactions i
          JOIN public.messenger_rooms r ON r.id=$1 AND r.connection_id=i.connection_id
          JOIN public.connections c ON c.id=r.connection_id AND c.service_id=i.service_id AND c.agent_id=i.agent_id
          WHERE i.id=$2 AND i.room_id=r.id::text
            AND (i.user_id IS NULL OR i.user_id='user:' || $3::integer::text)"
-    ))
+    )))
     .bind(room)
     .bind(interaction)
     .bind(actor.user.id)

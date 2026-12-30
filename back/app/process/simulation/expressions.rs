@@ -9,6 +9,7 @@ mod selected;
 pub(in crate::app::process) use selected::Condition;
 mod syntax;
 #[cfg(test)]
+#[path = "../tests/simulation/expressions/mod.rs"]
 mod tests;
 
 type Error = &'static str;

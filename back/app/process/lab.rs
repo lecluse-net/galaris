@@ -44,12 +44,12 @@ pub(crate) async fn lab_source(
     } else {
         authorize::check_any_in(&mut **tx, actor, &["PROCESS_ADMIN"]).await?
     };
-    let (id, revision, xml, writable): (i32, i32, Option<String>, bool) = sqlx::query_as(&format!(
+    let (id, revision, xml, writable): (i32, i32, Option<String>, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT d.id,d.revision,v.bpmn_xml,coalesce(v.can_write,false)
          FROM public.process_definitions d LEFT JOIN ({}) v ON v.id=d.id
          WHERE d.code=$1 AND d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL",
         super::definition_read_sql()
-    ))
+    )))
     .bind(code)
     .bind(actor.user.id)
     .bind(global)
@@ -81,10 +81,10 @@ pub(crate) async fn agent_can_read_native(
     agent: i32,
     id: i32,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS(SELECT FROM ({}) v WHERE v.id=$1 AND v.bpmn_xml IS NOT NULL)",
         super::definition_read_sql()
-    ))
+    )))
     .bind(id)
     .bind(None::<i32>)
     .bind(false)
@@ -103,11 +103,11 @@ pub(crate) async fn lock_visible_revision(
     id: i32,
     revision: i32,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS(SELECT FROM public.process_definitions d JOIN ({}) v ON v.id=d.id
          WHERE d.id=$1 AND d.revision=$6 AND v.bpmn_xml IS NOT NULL FOR SHARE OF d)",
         super::definition_read_sql()
-    ))
+    )))
     .bind(id)
     .bind(user)
     .bind(global)

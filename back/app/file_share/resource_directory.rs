@@ -9,6 +9,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "tests/resource_directory/mod.rs"]
 mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;

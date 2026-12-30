@@ -22,6 +22,7 @@ use crate::{
 mod data;
 pub(in crate::app::file_share) mod extra;
 #[cfg(test)]
+#[path = "../tests/console_browser/native/mod.rs"]
 mod tests;
 
 type Tx = Transaction<'static, Postgres>;

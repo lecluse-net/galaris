@@ -133,6 +133,7 @@ fn unavailable(headers: &HeaderMap) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/downloads/mod.rs"]
 pub(super) mod tests;
 
 fn invalid() -> ApiError {
@@ -187,7 +188,7 @@ async fn records(
             .replace("/* chat account */", messenger::agent_chat_account_sql())
             .replace("/* process */", &process::agent_attachment_sql())
     });
-    Ok(sqlx::query_as::<_, Record>(&SQL)
+    Ok(sqlx::query_as::<_, Record>(SQL.as_str())
         .bind(agent)
         .bind(ids)
         .bind(cursor)
@@ -384,7 +385,7 @@ pub(super) async fn agent_source(
              WHERE f.id=p.file_id AND f.id=$3",
             crate::app::process::agent_attachment_sql()
         ));
-        sqlx::query_scalar::<_, Uuid>(&PROCESS_FILE)
+        sqlx::query_scalar::<_, Uuid>(PROCESS_FILE.as_str())
         .bind(agent)
         .bind(uri)
         .bind(uri.rsplit('/').next().and_then(|id| id.parse::<Uuid>().ok()).ok_or_else(invalid)?)

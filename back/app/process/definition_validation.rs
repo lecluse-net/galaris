@@ -24,6 +24,7 @@ pub(super) use calls::{has_calls,check_agent};
 #[cfg(test)]
 use super::bpmn_linear_compiler::validation;
 #[cfg(test)]
+#[path = "tests/definition_validation/mod.rs"]
 pub(super) mod tests;
 
 pub(super) fn routes() -> Router<AppState> {

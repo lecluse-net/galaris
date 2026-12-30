@@ -162,11 +162,11 @@ impl Avatar {
             Some(image) => (Some(image.data), Some(image.content_type), Some(Uuid::new_v4()), Fact::UserAvatarChanged),
             None => (None, None, None, Fact::UserAvatarRemoved),
         };
-        let row: Option<Profile> = sqlx::query_as(&format!(
+        let row: Option<Profile> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "UPDATE public.users SET avatar=$2,avatar_mime_type=$3,avatar_key=$4
              WHERE id=$1 AND ($4::uuid IS NOT NULL OR avatar IS NOT NULL OR avatar_mime_type IS NOT NULL OR avatar_key IS NOT NULL)
              RETURNING {PROFILE_COLUMNS}"
-        ))
+        )))
         .bind(actor.user.id)
         .bind(data)
         .bind(media)

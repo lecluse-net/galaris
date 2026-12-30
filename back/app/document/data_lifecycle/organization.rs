@@ -108,11 +108,11 @@ async fn require_document(
     let access = super::super::live_acl::candidate_subquery();
     let readable = include_str!("organization/readable.sql")
         .replace("/* access join */", &format!("JOIN LATERAL ({access}) acl ON acl.allowed"));
-    sqlx::query_scalar::<_, Uuid>(&format!(
+    sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
         "{readable} SELECT d.id FROM readable r JOIN public.documents d ON d.id=r.id
          JOIN public.share_configs s ON s.id=d.share_id
          WHERE d.deleted_at IS NULL AND s.deleted_at IS NULL FOR SHARE OF d,s",
-    ))
+    )))
     .bind(id)
     .bind(user)
     .bind(None::<i32>)
@@ -380,10 +380,10 @@ pub(crate) async fn facets(
     let mut tx = transaction(state, actor, headers, false).await?;
     let user = actor.user.id;
     let global = global_agents(&mut tx, actor).await?;
-    let selectors: (Value, Vec<String>) = sqlx::query_as(&readable_query(
+    let selectors: (Value, Vec<String>) = sqlx::query_as(sqlx::AssertSqlSafe(readable_query(
         "SELECT COALESCE((SELECT jsonb_agg(DISTINCT jsonb_build_array(owner_agent_id,owner_user_id)) FROM readable),'[]'::jsonb),
             ARRAY(SELECT DISTINCT word FROM readable CROSS JOIN LATERAL jsonb_array_elements_text(keywords) word ORDER BY word)",
-    )).bind(None::<Uuid>).bind(user).bind(None::<i32>).bind(false).bind(global).bind(true)
+    ))).bind(None::<Uuid>).bind(user).bind(None::<i32>).bind(false).bind(global).bind(true)
         .fetch_one(&mut *tx).await?;
     let owners: Vec<(Option<i32>, Option<i32>)> =
         serde_json::from_value(selectors.0).map_err(|_| ApiError::internal())?;

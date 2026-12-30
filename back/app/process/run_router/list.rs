@@ -122,7 +122,7 @@ pub(super) async fn read(
                 coalesce(jsonb_agg(to_jsonb(row_data) ORDER BY {sort} {direction}, id {direction}), '[]'::jsonb)
          FROM summaries row_data"
     );
-    let (total, mut items): (i64, Value) = sqlx::query_as(&sql)
+    let (total, mut items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(actor.user.id)
         .bind(global)

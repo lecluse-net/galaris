@@ -104,4 +104,5 @@ async fn rename(
 }
 
 #[cfg(test)]
+#[path = "../tests/history_router/files/mod.rs"]
 mod tests;

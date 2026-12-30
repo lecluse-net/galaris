@@ -55,7 +55,7 @@ async fn admitted(
         return false;
     }
     let query = format!("{ELIGIBLE} FOR SHARE OF local,chat,opt,enabled,answer,manager");
-    matches!(sqlx::query_as::<_,Binding>(&query).bind(scope.connection_id)
+    matches!(sqlx::query_as::<_,Binding>(sqlx::AssertSqlSafe(query.as_str())).bind(scope.connection_id)
         .fetch_optional(&mut **tx).await,Ok(Some((_,service,agent,protocol)))
         if agent==scope.agent_id && service==scope.service_id && matches_protocol(&protocol,scope.protocol))
         && profile::available(tx, scope.agent_id, state.encryption.as_deref())
@@ -189,4 +189,5 @@ pub(crate) async fn serve(state: AppState) {
 }
 
 #[cfg(test)]
+#[path = "tests/listeners/mod.rs"]
 mod tests;

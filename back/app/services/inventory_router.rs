@@ -64,27 +64,8 @@ pub(crate) fn definitions() -> &'static [Definition] {
     &CATALOG.tools
 }
 
-#[test]
-fn bundled_inventory_has_unambiguous_names_and_valid_parameters() {
-    let mut names = BTreeSet::new();
-    assert!(!definitions().is_empty());
-    for tool in definitions() {
-        let name = tool.name.as_str();
-        assert!(!tool.service.trim().is_empty() && !name.trim().is_empty());
-        assert!(names.insert(name), "Ambiguous tool name: {name}");
-        assert!(!tool.description.trim().is_empty(), "Missing description: {name}");
-        assert!(!tool.enabled || tool.conversation, "Invalid conversation default: {name}");
-        assert_eq!(tool.schema["type"], "object", "Invalid arguments: {name}");
-        jsonschema::validator_for(&tool.schema)
-            .unwrap_or_else(|error| panic!("Invalid schema for {name}: {error}"));
-        if let Some(fields) = tool.schema["required"].as_array() {
-            for field in fields {
-                let key = field.as_str().expect("required argument name");
-                assert!(tool.schema["properties"].get(key).is_some(), "{name} requires unknown {key}");
-            }
-        }
-    }
-}
+#[cfg(test)]
+include!("tests/inventory_router/cases.rs");
 
 async fn capabilities_for_driver(
     tx: &mut Transaction<'_, Postgres>,
@@ -244,7 +225,7 @@ async fn catalog_entries(
         Selection::Connected([]) => return Ok(Vec::new()),
         Selection::Connected(ids) => (None, Some(ids)),
     };
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {}, {FLAGS}, CASE WHEN $1::text[] IS NOT NULL THEN (
             SELECT jsonb_object_agg(p.function_name,coalesce(p.state,
                        case p.enabled when true then 'enabled' else 'disabled' end))
@@ -252,7 +233,7 @@ async fn catalog_entries(
          ) END AS overrides
          FROM public.services s WHERE s.code=ANY($1) OR s.id=ANY($2::int[]) ORDER BY s.code",
         read::COLUMNS,
-    ))
+    )))
     .bind(codes)
     .bind(ids)
     .fetch_all(db)

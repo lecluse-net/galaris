@@ -13,6 +13,7 @@ use serde_json::json;
 use sqlx::{FromRow, PgConnection};
 
 #[cfg(test)]
+#[path = "../tests/indexing/known/mod.rs"]
 mod tests;
 
 #[derive(FromRow)]
@@ -47,7 +48,7 @@ pub(super) async fn refresh(state: &AppState, engine: &events::Engine, only: Opt
           FROM candidate c WHERE e.id=c.id
           RETURNING c.*,statement_timestamp() AS started_at"
     });
-    let Some(entry) = sqlx::query_as::<_, Candidate>(&NEXT)
+    let Some(entry) = sqlx::query_as::<_, Candidate>(NEXT.as_str())
         .bind(only)
         .fetch_optional(&state.pool)
         .await?
@@ -113,7 +114,7 @@ async fn rebind_chat(
     let scope = &candidate.scope;
     // The attachment may have become private since the metadata read.
     let proof = messenger::agent_chat_attachment_sql().replace("$1", "$4");
-    let changed = sqlx::query(&format!(
+    let changed = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE public.file_catalog_entries e SET binding_stamp=$2
          WHERE e.id=$1 AND e.connection_id=$3 AND e.agent_id=$4 AND e.runtime=$5 AND e.present
            AND e.binding_stamp=$6 AND e.uri=$7 AND e.operation_started_at<=$8
@@ -122,7 +123,7 @@ async fn rebind_chat(
               WHERE other.id<>e.id AND other.connection_id=e.connection_id
                AND other.runtime=e.runtime AND other.uri_key=e.uri_key
                AND (other.binding_stamp=$2 OR other.operation_started_at>e.operation_started_at))",
-    ))
+    )))
     .bind(candidate.id)
     .bind(&scope.stamp)
     .bind(scope.connection_id)
@@ -277,14 +278,14 @@ async fn journal(
     };
     let proof =
         messenger::with_archive_accounts(&messenger::catalogue_attachment_sql(), "$5::jsonb");
-    let row:Option<(String,String,Option<i64>)>=sqlx::query_as(&format!(
+    let row:Option<(String,String,Option<i64>)>=sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT coalesce(stored.name,f.name),coalesce(nullif(f.mime_type,''),'application/octet-stream'),f.size_bytes
          FROM (SELECT $2::text AS uri) entry
          CROSS JOIN (SELECT $3::integer AS connection_id,$4::text AS service_code) binding
          JOIN public.messenger_files f ON f.connection_id=binding.connection_id AND f.id=$6
          LEFT JOIN public.files stored ON stored.id=f.id
          WHERE f.deleted_at IS NULL AND ({proof}) FOR SHARE OF f"
-    )).bind(scope.agent_id).bind(reference).bind(scope.connection_id).bind(&scope.scheme).bind(json!(accounts))
+    ))).bind(scope.agent_id).bind(reference).bind(scope.connection_id).bind(&scope.scheme).bind(json!(accounts))
         .bind(file).fetch_optional(&mut *tx).await?;
     tx.commit().await?;
     Ok(match row {

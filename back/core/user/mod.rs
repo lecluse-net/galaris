@@ -11,6 +11,7 @@ mod password;
 pub(crate) use password::random_token;
 pub mod privileges;
 #[cfg(test)]
+#[path = "tests/support/session_reads.rs"]
 mod session_reads;
 mod sessions;
 mod smtp;
@@ -202,10 +203,10 @@ impl Actor {
     {
         self.require_web_session(headers)?;
         let lock = if exclusive { "FOR UPDATE" } else { "FOR SHARE" };
-        let current: T = sqlx::query_as(&format!(
+        let current: T = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {columns} FROM public.users WHERE id=$1 AND email=$2 AND auth_version=$3
              AND is_active AND NOT invitation_pending {lock}"
-        ))
+        )))
         .bind(self.user.id)
         .bind(&self.user.email)
         .bind(self.auth_version)

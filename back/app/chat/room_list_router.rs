@@ -194,4 +194,5 @@ fn forbidden(headers: &HeaderMap) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/room_list_router/mod.rs"]
 pub(in crate::app::chat) mod tests;

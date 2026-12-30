@@ -27,6 +27,7 @@ mod files;
 mod operational;
 pub(super) mod retry;
 #[cfg(test)]
+#[path = "tests/scheduled_run_router/mod.rs"]
 mod tests;
 #[cfg(test)]
 pub(super) use tests::verify;
@@ -137,7 +138,7 @@ async fn context(
                   OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
                   OR r.launch_snapshot->>'http_dispatch_runtime'='rust' OR r.launch_snapshot->>'event_dispatch_runtime'='rust')
                   AND r.engine_metadata#>>'{native,execution_profile}'=$6, false)";
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{PRINCIPALS}, scope AS (
             SELECT r.id,r.parent_run_id,
                    (d.deleted_at IS NULL AND d.code IS NOT NULL AND {NATIVE_ACL}) AS readable,
@@ -173,7 +174,7 @@ async fn context(
            ) END AS view
          FROM public.process_runs r JOIN scope s ON s.id=r.id
          WHERE r.id=$1 AND r.engine_code='galaris'"
-    ))
+    )))
     .bind(id)
     .bind(actor.user.id)
     .bind(global)

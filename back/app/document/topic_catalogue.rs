@@ -71,7 +71,7 @@ async fn resources(
     } else {
         sql
     };
-    let mut query = sqlx::query_as(&sql)
+    let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(topic_ids)
         .bind(user)
         .bind(None::<i32>)

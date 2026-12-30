@@ -33,6 +33,7 @@ pub(in crate::app::lab) use operation::{
 };
 
 #[cfg(test)]
+#[path = "../tests/worker/interactive/mod.rs"]
 mod tests;
 
 fn invalid() -> ApiError {

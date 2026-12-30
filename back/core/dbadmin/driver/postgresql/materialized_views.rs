@@ -59,7 +59,7 @@ impl MaterializedView {
         connection: &mut PgConnection,
     ) -> Result<String, DbAdminError> {
         let name = qualified(&self.schema, &self.name);
-        sqlx::query(&format!("REFRESH MATERIALIZED VIEW {name}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("REFRESH MATERIALIZED VIEW {name}")))
             .execute(&mut *connection)
             .await
             .map_err(|error| self.refresh_error(error))?;
@@ -88,7 +88,7 @@ impl MaterializedView {
         .await?;
         let statement = format!("REFRESH MATERIALIZED VIEW {name}");
         let outcome = super::with_local_role(&mut attempt, role.as_deref(), async |connection| {
-            sqlx::query(&statement).execute(connection).await
+            sqlx::query(sqlx::AssertSqlSafe(statement.as_str())).execute(connection).await
         })
         .await;
         if let Err(error) = outcome {

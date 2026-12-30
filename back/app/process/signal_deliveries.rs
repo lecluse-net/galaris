@@ -15,6 +15,7 @@ mod acceptance;
 pub(super) mod profile;
 pub(super) use acceptance::{accept_signal, matching_signal_waits};
 #[cfg(test)]
+#[path = "tests/signal_deliveries/mod.rs"]
 mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;

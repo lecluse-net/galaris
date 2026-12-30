@@ -62,7 +62,7 @@ async fn list(
         "",
         "r.engine_code='galaris' AND ($1::text IS NULL OR d.code=$1)",
     );
-    let (total, items): (i64, Value) = sqlx::query_as(&format!(
+    let (total, items): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH visible AS ({visible}), selected AS (
              SELECT id FROM visible ORDER BY created_at DESC, id LIMIT $6 OFFSET $7
          ), entries AS (
@@ -81,7 +81,7 @@ async fn list(
                         THEN left(preview,1199) || '…' ELSE preview END
                 ) ORDER BY created_at DESC, id), '[]'::jsonb)
          FROM entries"
-    ))
+    )))
     .bind(filters.code)
     .bind(actor.user.id)
     .bind(global)

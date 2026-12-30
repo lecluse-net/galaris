@@ -1022,6 +1022,7 @@ async fn valid_principals(
 }
 
 #[cfg(test)]
+#[path = "tests/manager_projection/mod.rs"]
 mod tests;
 
 /// Refresh one locked personal folder tree after rebuilding its Memory links.

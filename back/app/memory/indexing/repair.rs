@@ -41,7 +41,7 @@ pub(in crate::app::memory) async fn repair_page(
     static REPAIR: LazyLock<String> = LazyLock::new(|| statement(include_str!("repair.sql")));
     static BACKGROUND: LazyLock<String> = LazyLock::new(|| REPAIR.replace("/* skip busy */", "SKIP LOCKED"));
     let sql = if background { &BACKGROUND } else { &REPAIR };
-    let items = sqlx::query_as::<_, Projection>(sql)
+    let items = sqlx::query_as::<_, Projection>(sql.as_str())
         .bind(after)
         .bind(i32::from(INDEX_VERSION))
         .bind(key)

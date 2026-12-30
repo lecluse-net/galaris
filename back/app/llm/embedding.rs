@@ -23,6 +23,7 @@ use crate::{
 };
 
 #[cfg(test)]
+#[path = "tests/embedding/mod.rs"]
 mod tests;
 
 pub(super) struct EmbeddingBatch {

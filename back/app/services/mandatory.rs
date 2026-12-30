@@ -11,6 +11,7 @@ use crate::{
 use super::{builtin_calendar, builtin_documentation};
 
 #[cfg(test)]
+#[path = "tests/mandatory/mod.rs"]
 mod tests;
 
 pub(super) const MANAGEMENT_SCOPE: &str = runtime::MANAGEMENT_SCOPE;

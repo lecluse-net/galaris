@@ -345,18 +345,8 @@ fn legacy_fingerprint(value: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn multimedia_invocation_keys_keep_python_fingerprints_for_unicode_and_defaults() {
-        let args = json!({"title":"Création 🎵","x":[true,null,17]});
-        let previous = "{\"title\": \"Cr\\u00e9ation \\ud83c\\udfb5\", \"x\": [true, null, 17]}";
-        assert_eq!(
-            legacy_fingerprint(&args),
-            hex::encode(Sha256::digest(previous.as_bytes()))
-        );
-    }
-}
+#[path = "tests/admission/mod.rs"]
+mod tests;
 
 /// Only called with the actor of a live inspection grant. Do not expose
 /// dispatch credentials, raw provider checkpoints or the callback token.
@@ -373,19 +363,5 @@ pub(crate) async fn inspect_generation(
     serde_json::to_string(&view).map_err(|_| Error::Storage)
 }
 
-#[test]
-fn invocation_identity_preserves_existing_keys_and_distinguishes_long_unicode_keys() {
-    assert_eq!(
-        invocation_identity("sound_generate", "same"),
-        "sound_generate:same"
-    );
-    let key = "語".repeat(321);
-    let first = invocation_identity("sound_generate", &key);
-    assert!(first.chars().count() <= 320);
-    assert_eq!(first, invocation_identity("sound_generate", &key));
-    assert_ne!(first, invocation_identity("music_generate", &key));
-    assert_ne!(
-        first,
-        invocation_identity("sound_generate", &format!("{key}a"))
-    );
-}
+#[cfg(test)]
+include!("tests/admission/cases.rs");

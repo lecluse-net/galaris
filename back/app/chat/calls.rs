@@ -352,4 +352,5 @@ async fn stop(
 }
 
 #[cfg(test)]
+#[path = "tests/calls/mod.rs"]
 mod tests;

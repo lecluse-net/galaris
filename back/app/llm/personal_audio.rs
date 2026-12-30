@@ -461,4 +461,5 @@ fn audio_error(headers: &HeaderMap, status: StatusCode, message: [&str; 3]) -> A
 }
 
 #[cfg(test)]
+#[path = "tests/personal_audio/mod.rs"]
 mod tests;

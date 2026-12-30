@@ -9,6 +9,7 @@ use sqlx::PgConnection;
 use crate::core::dbadmin::DbAdminError;
 
 #[cfg(test)]
+#[path = "tests/legacy_service_names/mod.rs"]
 mod tests;
 
 const SCOPE: &str = "services.management_scope";
@@ -365,15 +366,15 @@ async fn move_policies(db: &mut PgConnection, source: i32, target: i32,
         let delete = format!("DELETE FROM public.{table} WHERE id=$1");
         for (id, recipient, old, state) in policies {
             let current = &names[&old];
-            let existing = sqlx::query_as::<_, (i32, String)>(&lookup)
+            let existing = sqlx::query_as::<_, (i32, String)>(sqlx::AssertSqlSafe(lookup.as_str()))
                 .bind(recipient).bind(current).bind(id).fetch_optional(&mut *db).await?;
             if let Some((_, existing_state)) = existing {
                 if existing_state != state {
                     return Err(DbAdminError::Plan(format!("Conflicting {table} policies for {old} and {current}")));
                 }
-                sqlx::query(&delete).bind(id).execute(&mut *db).await?;
+                sqlx::query(sqlx::AssertSqlSafe(delete.as_str())).bind(id).execute(&mut *db).await?;
             } else {
-                sqlx::query(&update).bind(id).bind(recipient).bind(current).execute(&mut *db).await?;
+                sqlx::query(sqlx::AssertSqlSafe(update.as_str())).bind(id).bind(recipient).bind(current).execute(&mut *db).await?;
             }
         }
     }

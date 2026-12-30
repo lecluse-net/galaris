@@ -3,6 +3,7 @@
 pub(super) mod call;
 pub(super) mod memory;
 #[cfg(test)]
+#[path = "tests/from_source/mod.rs"]
 mod tests;
 
 use super::{

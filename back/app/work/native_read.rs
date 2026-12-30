@@ -177,7 +177,7 @@ pub(crate) async fn room_page(
             .replace("/* room tree */", room_tree_sql())
             .replace("/* public work */", PROJECTION)
     });
-    let (total, rows): (i64, Value) = sqlx::query_as(&SQL)
+    let (total, rows): (i64, Value) = sqlx::query_as(SQL.as_str())
         .bind(room)
         .bind(anchor)
         .bind(managed_agent)
@@ -246,7 +246,7 @@ impl Scope {
         .await
     }
 
-    fn visible(self, query: &mut QueryBuilder<'_, sqlx::Postgres>) {
+    fn visible(self, query: &mut QueryBuilder<sqlx::Postgres>) {
         query
             .push(VISIBLE)
             .push_bind(self.global)
@@ -298,7 +298,7 @@ impl Filters {
         self.skip >= 0 && self.limit > 0
     }
 
-    fn base(&self, query: &mut QueryBuilder<'_, sqlx::Postgres>, scope: Scope) {
+    fn base(&self, query: &mut QueryBuilder<sqlx::Postgres>, scope: Scope) {
         scope.visible(query);
         for (field, id) in [("goal_id", self.goal_id), ("topic_id", self.topic_id)] {
             if let Some(id) = id {
@@ -335,7 +335,7 @@ impl Filters {
         }
     }
 
-    fn states(&self, query: &mut QueryBuilder<'_, sqlx::Postgres>) {
+    fn states(&self, query: &mut QueryBuilder<sqlx::Postgres>) {
         if self.errors_only {
             query.push(" AND status='ERROR' AND (data @> '{\"plan_skipped\":true}') IS NOT TRUE");
         }

@@ -36,7 +36,7 @@ pub(in crate::app::memory) async fn fact_target(
               AND m.metadata->'document_source_revision'=to_jsonb(d.revision)
               AND m.metadata->>'document_content_hash'=d.content_hash FOR SHARE OF m)",
     ));
-    sqlx::query_scalar(&TARGET)
+    sqlx::query_scalar(TARGET.as_str())
         .bind(document)
         .fetch_one(db)
         .await
@@ -65,8 +65,8 @@ pub(in crate::app::memory) async fn refresh(
     });
     static CHANGED: LazyLock<String> = LazyLock::new(|| statement(include_str!("documents.sql")));
     let sources = match scope {
-        Scope::Targets(ids) => sqlx::query_as::<_, Source>(&TARGETS).bind(ids),
-        Scope::Page(cursor) => sqlx::query_as::<_, Source>(&PAGE).bind(cursor),
+        Scope::Targets(ids) => sqlx::query_as::<_, Source>(TARGETS.as_str()).bind(ids),
+        Scope::Page(cursor) => sqlx::query_as::<_, Source>(PAGE.as_str()).bind(cursor),
     }
     .fetch_all(&mut *db)
     .await?;
@@ -87,7 +87,7 @@ pub(in crate::app::memory) async fn refresh(
             json!({"id":source.id,"fingerprint":hash})
         })
         .collect::<Vec<_>>();
-    let changed = sqlx::query_as::<_, (Uuid, String)>(&CHANGED)
+    let changed = sqlx::query_as::<_, (Uuid, String)>(CHANGED.as_str())
         .bind(sqlx::types::Json(records))
         .bind(digest(""))
         .fetch_all(&mut *db)
@@ -110,7 +110,7 @@ pub(super) async fn current(job: &Job, db: &mut PgConnection) -> Result<Option<b
          WHERE d.id=$1 AND (/* eligible document */)
          FOR SHARE OF d FOR UPDATE OF m",
     ));
-    sqlx::query_scalar(&CURRENT)
+    sqlx::query_scalar(CURRENT.as_str())
         .bind(job.item_id)
         .bind(&job.semantic_fingerprint)
         .bind(job.document_revision)
@@ -219,46 +219,5 @@ pub(super) async fn serve(pool: &PgPool, shutdown: &CancellationToken) {
     }
 }
 
-#[tokio::test]
-async fn document_notices_coalesce_bursts_without_cross_pool_or_reconnect_scans() {
-    use futures_util::FutureExt;
-
-    let pool = PgPool::connect_lazy("postgres://localhost/rust_test").unwrap();
-    let other = PgPool::connect_lazy("postgres://localhost/rust_test").unwrap();
-    let Wakeup::Observer(observe, connected) = document_wakeup() else {
-        unreachable!()
-    };
-    let id = Uuid::new_v4();
-    let notice = json!({"id":id});
-    connected(&pool, true);
-    observe(&pool, None);
-    observe(&pool, Some(("memory.update", &notice)));
-    observe(&pool, Some(("document.update", &json!({"id":"invalid"}))));
-    observe(&other, Some(("document.create", &notice)));
-    assert!(READY.notified().now_or_never().is_none());
-    assert!(take_batch(&pool).is_empty());
-
-    observe(&pool, Some(("document.create", &notice)));
-    observe(&pool, Some(("document.update", &notice)));
-    assert!(READY.notified().now_or_never().is_some());
-    connected(&pool, false);
-    connected(&pool, true);
-    observe(&pool, None);
-    assert!(READY.notified().now_or_never().is_none());
-    assert!(take_batch(&other).is_empty());
-    assert_eq!(take_batch(&pool), [id]);
-
-    // A second commit during the first read requires another current-source read.
-    observe(&pool, Some(("document.update", &notice)));
-    assert!(READY.notified().now_or_never().is_some());
-    assert_eq!(take_batch(&pool), [id]);
-    let burst: Vec<_> = (0..=PENDING).map(|i| Uuid::from_u128(i as u128)).collect();
-    for id in &burst {
-        observe(&pool, Some(("document.update", &json!({"id":id}))));
-    }
-    assert!(READY.notified().now_or_never().is_some());
-    for expected in burst[..PENDING].chunks(BATCH) {
-        assert_eq!(take_batch(&pool), expected);
-    }
-    assert!(take_batch(&pool).is_empty());
-}
+#[cfg(test)]
+include!("../tests/indexing/documents/cases.rs");

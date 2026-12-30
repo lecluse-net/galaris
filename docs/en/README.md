@@ -104,7 +104,7 @@ in the [project decisions](../../_bmad-output/decisions/README.md).
 In case of discrepancies, the order of trust is as follows:
 
 1. contracts, models, implementation and tests present in the repository;
-2. `.env.example`, `back/core/settings.rs` and module declarations;
+2. `.env.example`, `back/core/settings/mod.rs` and module declarations;
 3. this documentation and accepted decisions;
 4. the generated map, as a static index of the code;
 5. plans, old tickets, screenshots, or discussions.

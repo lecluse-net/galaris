@@ -33,7 +33,7 @@ pub(super) async fn select(
     timestamps: bool,
     drivers: bool,
 ) -> Result<Vec<Entry>, sqlx::Error> {
-    sqlx::query_as(&SELECTION)
+    sqlx::query_as(SELECTION.as_str())
         .bind(viewer)
         .bind(global)
         .bind(manager)

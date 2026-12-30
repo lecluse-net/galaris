@@ -25,6 +25,7 @@ pub(crate) use crate::app::llm::store::cancel_voice_calls_in;
 type Tx<'a> = Transaction<'a, Postgres>;
 
 #[cfg(test)]
+#[path = "../tests/execution/media/mod.rs"]
 mod tests;
 
 /// One detached task owns both the commit and the only send. Dropping the

@@ -313,4 +313,5 @@ fn invalid(headers: &HeaderMap) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/recipients_router/mod.rs"]
 mod tests;

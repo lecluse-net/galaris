@@ -543,4 +543,5 @@ async fn links(
 }
 
 #[cfg(test)]
+#[path = "tests/item_router/mod.rs"]
 mod tests;

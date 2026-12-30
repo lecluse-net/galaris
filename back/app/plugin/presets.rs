@@ -85,10 +85,10 @@ async fn selected(
     selection: Selection,
 ) -> Result<ActiveContributions, sqlx::Error> {
     use super::manifest::Member;
-    let rows: Vec<StoredMetadata> = sqlx::query_as(&format!(
+    let rows: Vec<StoredMetadata> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RELEASE_FIELDS} FROM public.plugin_releases
          WHERE active AND installed AND NOT revoked ORDER BY code"
-    ))
+    )))
     .fetch_all(&mut *db)
     .await?;
     let index = if rows.is_empty() {
@@ -157,10 +157,10 @@ pub(super) async fn check_extensions(
     {
         return Ok(());
     }
-    let rows: Vec<StoredMetadata> = sqlx::query_as(&format!(
+    let rows: Vec<StoredMetadata> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RELEASE_FIELDS} FROM public.plugin_releases
          WHERE active AND installed AND NOT revoked AND code<>$1"
-    ))
+    )))
     .bind(&candidate.manifest.code)
     .fetch_all(&mut *db)
     .await?;

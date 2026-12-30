@@ -16,11 +16,13 @@ use tokio::{sync::OnceCell, time::timeout};
 static TRUST: OnceCell<Arc<ClientConfig>> = OnceCell::const_new();
 
 #[cfg(test)]
+#[path = "tests/support/imap/fixture.rs"]
 pub(super) mod fixture;
 pub(super) mod search;
 pub(super) mod folders;
 pub(super) mod idle;
 #[cfg(test)]
+#[path = "tests/imap/mod.rs"]
 mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

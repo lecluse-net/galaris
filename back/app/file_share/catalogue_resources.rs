@@ -97,4 +97,5 @@ async fn list(
 }
 
 #[cfg(test)]
+#[path = "tests/catalogue_resources/mod.rs"]
 mod tests;

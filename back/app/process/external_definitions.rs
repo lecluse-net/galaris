@@ -88,7 +88,7 @@ async fn list(
     {
         return Err(missing_agent(&headers));
     }
-    let rows = sqlx::query_as(&format!(
+    let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {FIELDS} FROM (
              SELECT {FIELDS}, d.code FROM public.process_definitions d
              WHERE d.deleted_at IS NULL AND ($1::int IS NULL OR d.agent_id=$1)
@@ -96,7 +96,7 @@ async fn list(
                     (SELECT id FROM public.agents WHERE user_id=$3 AND deleted_at IS NULL))
              ORDER BY d.label
          ) d WHERE d.code IS NULL ORDER BY d.label"
-    ))
+    )))
     .bind(agent_id)
     .bind(global)
     .bind(actor.user.id)
@@ -127,14 +127,14 @@ async fn detail(
         definition: Definition,
         in_scope: bool,
     }
-    let row: Scoped = sqlx::query_as(&format!(
+    let row: Scoped = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{PRINCIPALS} SELECT {FIELDS},
              (d.code IS NOT NULL OR d.agent_id IS NULL OR $3 OR d.agent_id IN
                 (SELECT id FROM principals)) AS in_scope
          FROM public.process_definitions d {SHARE_CONFIG}
          WHERE d.id=$1 AND d.deleted_at IS NULL
            AND (d.code IS NULL OR (d.bpmn_xml IS NOT NULL AND {NATIVE_ACL}))"
-    ))
+    )))
     .bind(id)
     .bind(actor.user.id)
     .bind(global)

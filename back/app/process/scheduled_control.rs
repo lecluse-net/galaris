@@ -533,13 +533,13 @@ async fn writable(
     global: bool,
     admin: bool,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "{PRINCIPALS}
          SELECT COALESCE({NATIVE_WRITE_ACL},false)
          FROM public.process_definitions d
          {SHARE_CONFIG}
          WHERE d.id=$1 AND d.code IS NOT NULL AND d.deleted_at IS NULL",
-    ))
+    )))
     .bind(definition)
     .bind(user)
     .bind(global)

@@ -8,6 +8,7 @@ use std::{collections::BTreeSet, env};
 mod prepare;
 mod python;
 #[cfg(test)]
+#[path = "tests/volume/mod.rs"]
 mod tests;
 
 const CATALOGUE: &str = "/data/plugins/catalog";

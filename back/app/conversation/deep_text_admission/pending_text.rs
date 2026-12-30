@@ -225,7 +225,7 @@ pub(in crate::app::conversation) async fn promote_ready(
     store: &InferenceStore,
     encryption: Option<&Encryption>,
 ) -> Result<bool, InferenceError> {
-    let rooms = sqlx::query_as::<_, PendingRoom>(&format!(
+    let rooms = sqlx::query_as::<_, PendingRoom>(sqlx::AssertSqlSafe(format!(
         "SELECT s.room_id,s.id AS session_id FROM public.deep_sessions s
          JOIN LATERAL (
              SELECT input.journal_position, coalesce(d.inference_admission ? 'rust_text_queue',false) AS owned
@@ -237,7 +237,7 @@ pub(in crate::app::conversation) async fn promote_ready(
          WHERE head.owned AND s.target#>'{{metadata,rust_native_text}}'='true'::jsonb AND s.closed_at IS NULL
            AND {SESSION_UNOCCUPIED}
          ORDER BY head.journal_position LIMIT $1",
-    )).bind(QUEUE_BATCH_SIZE).fetch_all(pool).await.map_err(storage)?;
+    ))).bind(QUEUE_BATCH_SIZE).fetch_all(pool).await.map_err(storage)?;
     let found = !rooms.is_empty();
     let mut failure = None;
     for room in rooms {
@@ -272,7 +272,7 @@ async fn promote_room(
     if !lock_text_room(&mut db, room.room_id).await? {
         return Ok(());
     }
-    let Some(head) = sqlx::query_as::<_, Head>(&format!(
+    let Some(head) = sqlx::query_as::<_, Head>(sqlx::AssertSqlSafe(format!(
         "SELECT d.id,d.message_id,s.agent_id,s.requester_user_id AS requester,s.driver_code,s.target,s.workspace_bound,s.workspace_id,
                 d.inference_admission->'rust_text_queue' AS pending,d.redirects_submission_id
          FROM public.deep_submissions d
@@ -288,7 +288,7 @@ async fn promote_room(
            AND {SESSION_UNOCCUPIED}
          ORDER BY (d.redirects_submission_id IS NOT NULL) DESC, input.journal_position
          LIMIT 1 FOR NO KEY UPDATE OF d,s",
-    )).bind(room.room_id).bind(room.session_id).fetch_optional(&mut *db).await.map_err(storage)?
+    ))).bind(room.room_id).bind(room.session_id).fetch_optional(&mut *db).await.map_err(storage)?
     else {
         return Ok(());
     };

@@ -179,7 +179,7 @@ async fn verify_action(
         LockAction::Shared => "FOR SHARE",
         LockAction::Exclusive => "FOR UPDATE",
     };
-    let row = sqlx::query_as::<_, ArchivedAction>(&format!(
+    let row = sqlx::query_as::<_, ArchivedAction>(sqlx::AssertSqlSafe(format!(
         "SELECT approver_user_id, policy_version, configuration_fingerprint, status,
                 COALESCE(expires_at <= clock_timestamp(),false) AS expired,
                 (claimed_at IS NULL AND dispatch_claimed_at IS NULL AND encrypted_receipt IS NULL) AS before_dispatch,
@@ -192,7 +192,7 @@ async fn verify_action(
            AND runtime_grant_id IS NULL AND runtime_grant_ref IS NULL AND runtime_permission_id IS NULL
            AND NOT dispatch_expected
          {lock}",
-    )).bind(request_id).bind(identity.operation_key).bind(proposal.agent_id).bind(identity.context_key)
+    ))).bind(request_id).bind(identity.operation_key).bind(proposal.agent_id).bind(identity.context_key)
      .bind(fingerprint_bytes(encryption, &identity.arguments))
      .bind(proposal.scope.service_id).bind(proposal.scope.connection_id)
      .bind(proposal.read().name())

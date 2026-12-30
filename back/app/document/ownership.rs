@@ -29,6 +29,7 @@ use super::{
 
 mod batch;
 #[cfg(test)]
+#[path = "tests/ownership/mod.rs"]
 mod tests;
 
 const EDIT: &[&str] = &["DOCUMENT_EDIT", "DOCUMENT_ADMIN"];

@@ -173,7 +173,7 @@ async fn campaign(
         ("", "")
     };
     let (parameters, campaign, config) = sqlx::query_as::<_, (Value, Option<Uuid>, Option<Value>)>(
-        &format!(
+        sqlx::AssertSqlSafe(format!(
             "WITH benchmark AS MATERIALIZED (
                  SELECT r.id,coalesce(r.configuration_snapshot->'parameters','{{}}'::jsonb) AS parameters
                  FROM lab_evaluation_runs r JOIN lab_evaluation_datasets d ON d.id=r.dataset_id
@@ -185,7 +185,7 @@ async fn campaign(
                  WHERE run_id=r.id AND deleted_at IS NULL AND ($3::uuid IS NULL OR id=$3)
                  ORDER BY sequence DESC LIMIT 1{judgment}
              ) j ON true"
-        )
+        ))
     )
     .bind(id)
     .bind(mechanism)

@@ -366,4 +366,5 @@ pub(super) async fn prepare(
 }
 
 #[cfg(test)]
+#[path = "../../tests/worker/inference/binding/mod.rs"]
 mod tests;

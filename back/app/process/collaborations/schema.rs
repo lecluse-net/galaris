@@ -15,6 +15,7 @@ use crate::core::http::ApiError;
 
 mod references;
 #[cfg(test)]
+#[path = "../tests/collaborations/schema/mod.rs"]
 mod tests;
 
 pub(super) async fn validate<'input>(

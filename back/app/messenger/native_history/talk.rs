@@ -146,4 +146,5 @@ async fn persist(
 }
 
 #[cfg(test)]
+#[path = "../tests/native_history/talk/mod.rs"]
 pub(in crate::app::messenger) mod tests;

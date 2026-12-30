@@ -4,6 +4,7 @@ use crate::app::process::bpmn_linear_compiler::call_profile;
 use serde_json::{Map, Value, json};
 
 #[cfg(test)]
+#[path = "../tests/simulation/values/mod.rs"]
 mod tests;
 
 fn select(graph: &Value, names: &[Value]) -> Vec<Value> {

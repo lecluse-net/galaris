@@ -29,6 +29,7 @@ use super::data_lifecycle::{
 pub(super) mod applications;
 mod attachments;
 #[cfg(test)]
+#[path = "tests/text_edit/mod.rs"]
 mod tests;
 
 const QUOTA_DEFAULT: usize = 100_000_000;

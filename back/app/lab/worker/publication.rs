@@ -5,6 +5,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "../tests/worker/publication/mod.rs"]
 mod tests;
 
 async fn lock_owned_run(

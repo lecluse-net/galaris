@@ -236,4 +236,5 @@ pub(crate) async fn command(
 }
 
 #[cfg(test)]
+#[path = "tests/readiness/mod.rs"]
 mod tests;

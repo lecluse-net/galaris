@@ -891,4 +891,5 @@ impl Files<'_> {
 }
 
 #[cfg(test)]
+#[path = "tests/files/mod.rs"]
 mod tests;

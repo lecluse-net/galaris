@@ -17,6 +17,7 @@ use sqlx::{Postgres, Transaction};
 use extra::{package_descriptor, skill_file};
 pub(crate) mod search;
 #[cfg(test)]
+#[path = "tests/skill_directory/mod.rs"]
 mod tests;
 
 const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Skill resource arguments.");

@@ -358,4 +358,5 @@ fn validate_choices(
 }
 
 #[cfg(test)]
+#[path = "tests/structured_output/mod.rs"]
 mod tests;

@@ -294,7 +294,7 @@ agent_database_tests() {
                 postgres_cases \
                     core::user::session_reads::postgres_auth_session_reads_recheck_credentials \
                     core::authorize::access_observer_tests::postgres_role_access_hook_observes_committed_changes_without_reversing_them \
-                    core::team::tests::postgres_team_management_preserves_membership_authorization_projection_and_audits \
+                    app::document::team_tests::postgres_team_management_preserves_membership_authorization_projection_and_audits \
                     app::agent::preparation::tests::postgres_agent_preparation_http_limits_catalogues_and_manager_scope \
                     app::agent::management_read::tests::postgres_agent_management_http_separates_owner_dialogue_and_live_role_scope \
                     app::agent::team_membership::tests::postgres_agent_team_membership_http_preserves_roles_projection_and_audit \

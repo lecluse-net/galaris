@@ -133,4 +133,5 @@ fn pdf_response(result: Result<Vec<u8>, ApiError>) -> Result<Response, ApiError>
 }
 
 #[cfg(test)]
+#[path = "tests/export_pdf/mod.rs"]
 mod tests;

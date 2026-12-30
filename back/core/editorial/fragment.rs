@@ -10,7 +10,7 @@ use std::{
 
 mod attributes;
 mod lexer;
-pub(crate) fn escape_text(text: &str) -> String {
+pub fn escape_text(text: &str) -> String {
     let mut result = String::new();
     lexer::escape(text, &mut result, true);
     result
@@ -18,8 +18,8 @@ pub(crate) fn escape_text(text: &str) -> String {
 mod links;
 mod normalize;
 
-pub(crate) use links::valid_resource_uri;
-pub(crate) use normalize::normalize_fragment;
+pub use links::valid_resource_uri;
+pub use normalize::normalize_fragment;
 
 use attributes::{DOCUMENT_TAGS, TAGS, attributes};
 use lexer::{Token, Tokens, escape};
@@ -27,13 +27,13 @@ use lexer::{Token, Tokens, escape};
 const VOID: &[&str] = &["br", "hr", "img", "col", "input", "source", "wbr"];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Profile {
+pub enum Profile {
     Document,
     RichText,
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct FragmentError(String);
+pub struct FragmentError(String);
 
 impl FragmentError {
     fn new(message: impl Into<String>) -> Self {
@@ -49,11 +49,11 @@ impl fmt::Display for FragmentError {
 
 impl std::error::Error for FragmentError {}
 
-pub(crate) struct Fragment(Node);
+pub struct Fragment(Node);
 
 /// A read-only view over a validated element, for owning domains which need
 /// to inspect metadata in their own fragments without an HTML5 tree repair.
-pub(crate) struct Element<'a>(&'a Node);
+pub struct Element<'a>(&'a Node);
 
 #[derive(Default)]
 struct Node {
@@ -69,7 +69,7 @@ enum Child {
 
 impl Fragment {
     /// One block per top-level element, preserving text outside elements as paragraphs.
-    pub(crate) fn blocks(&self) -> impl Iterator<Item = String> + '_ {
+    pub fn blocks(&self) -> impl Iterator<Item = String> + '_ {
         self.0.children.iter().filter_map(|child| {
             let mut out = String::new();
             match child {
@@ -86,20 +86,20 @@ impl Fragment {
     }
 
     /// Canonical lexical serialization, not the result of HTML5 sanitization.
-    pub(crate) fn serialize_source(&self) -> String {
+    pub fn serialize_source(&self) -> String {
         let mut out = String::new();
         self.0.serialize(&mut out);
         out
     }
 
     /// Collect declared attachment locators without resolving or granting access.
-    pub(crate) fn image_references(&self) -> Result<BTreeSet<String>, FragmentError> {
+    pub fn image_references(&self) -> Result<BTreeSet<String>, FragmentError> {
         let mut images = BTreeSet::new();
         self.0.collect_images(&mut images)?;
         Ok(images)
     }
 
-    pub(crate) fn elements(&self) -> impl Iterator<Item = Element<'_>> {
+    pub fn elements(&self) -> impl Iterator<Item = Element<'_>> {
         Element(&self.0).elements()
     }
 
@@ -117,36 +117,36 @@ impl Fragment {
         });
     }
 
-    pub(crate) fn visible_text(&self) -> Result<String, FragmentError> {
+    pub fn visible_text(&self) -> Result<String, FragmentError> {
         normalize::extract_visible_text(&self.0)
     }
 }
 
 impl<'a> Element<'a> {
-    pub(crate) fn visible_text(&self) -> Result<String, FragmentError> {
+    pub fn visible_text(&self) -> Result<String, FragmentError> {
         normalize::extract_visible_text(self.0)
     }
 
-    pub(crate) fn tag(&self) -> &'a str {
+    pub fn tag(&self) -> &'a str {
         &self.0.tag
     }
 
-    pub(crate) fn attributes(&self) -> &'a BTreeMap<String, String> {
+    pub fn attributes(&self) -> &'a BTreeMap<String, String> {
         &self.0.attributes
     }
 
-    pub(crate) fn subtree(&self) -> impl Iterator<Item = Element<'a>> + use<'a> {
+    pub fn subtree(&self) -> impl Iterator<Item = Element<'a>> + use<'a> {
         self.0.nodes().map(Element)
     }
 
-    pub(crate) fn elements(&self) -> impl DoubleEndedIterator<Item = Element<'a>> + use<'a> {
+    pub fn elements(&self) -> impl DoubleEndedIterator<Item = Element<'a>> + use<'a> {
         self.0.children.iter().filter_map(|child| match child {
             Child::Element(node) => Some(Element(node)),
             Child::Text(_) => None,
         })
     }
 
-    pub(crate) fn text_only(&self) -> Option<String> {
+    pub fn text_only(&self) -> Option<String> {
         let mut text = String::new();
         for child in &self.0.children {
             let Child::Text(value) = child else {
@@ -277,7 +277,7 @@ fn canonical_tag(tag: &str) -> &str {
 }
 
 /// Check the strict/editorial parse prior to sanitizer normalization.
-pub(crate) fn parse_fragment(
+pub fn parse_fragment(
     input: &str,
     profile: Profile,
 ) -> Result<Fragment, FragmentError> {
@@ -377,4 +377,5 @@ fn parse(input: &str, profile: Profile, inert_images: bool) -> Result<Fragment, 
 }
 
 #[cfg(test)]
+#[path = "tests/unit/fragment/mod.rs"]
 mod tests;

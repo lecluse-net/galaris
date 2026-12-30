@@ -76,7 +76,7 @@ pub(super) async fn inspect(
         "coalesce(c.relacl, acldefault(CASE WHEN c.relkind = 'S' THEN 's' ELSE 'r' END::\"char\", c.relowner))",
     );
     let column_grants = acl::catalog_grants("a.attacl");
-    let rows = sqlx::query_as::<_, (String, Json<Access>)>(&format!(
+    let rows = sqlx::query_as::<_, (String, Json<Access>)>(sqlx::AssertSqlSafe(format!(
         "SELECT c.relname::text, jsonb_build_object(
             'relation', CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized-view'
                         WHEN 'S' THEN 'sequence' WHEN 'f' THEN 'foreign-table' ELSE 'table' END,
@@ -90,7 +90,7 @@ pub(super) async fn inspect(
          )
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = $1 AND c.relname::text = ANY($2) AND c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S')"
-    ))
+    )))
     .bind(schema)
     .bind(&names)
     .fetch_all(connection)

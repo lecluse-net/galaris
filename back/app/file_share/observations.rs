@@ -41,7 +41,7 @@ pub(crate) async fn observe_received_resources(
             AND service_code NOT IN ('console','document','galaris','memory','messenger','workspace')
         "
     });
-    let queued = sqlx::query(&INCOMING)
+    let queued = sqlx::query(INCOMING.as_str())
         .bind(connection_id)
         .bind(encoded)
         .bind(files.iter().map(|f| f.0).collect::<Vec<_>>())

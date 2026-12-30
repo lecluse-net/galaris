@@ -31,7 +31,10 @@ pub(crate) mod multimedia;
 pub(crate) mod onboarding;
 pub(crate) mod plugin;
 pub(crate) mod process;
+#[cfg(any(test, galaris_coverage))]
 pub(crate) mod progress_metrics;
+#[cfg(not(any(test, galaris_coverage)))]
+pub(crate) use galaris_app_progress_metrics as progress_metrics;
 pub(crate) mod realtime;
 pub(crate) mod services;
 pub(crate) mod share;

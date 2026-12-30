@@ -22,6 +22,7 @@ mod conversation;
 mod files;
 mod resources;
 #[cfg(test)]
+#[path = "../tests/scheduler/publisher/mod.rs"]
 mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

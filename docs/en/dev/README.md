@@ -102,7 +102,7 @@ LangGraph and Alembic are not part of the architecture.
 ### Runtime Health and Supervision
 
 The server registers background tasks in `back/main.rs`. The supervisor
-in `back/core/health.rs` tracks critical tasks and restarts. Domains
+in `back/core/health/mod.rs` tracks critical tasks and restarts. Domains
 retain responsibility for leases, transitions and idempotency keys.
 
 - `/api/health` and `/api/health/live` check that the process responds.
@@ -149,7 +149,7 @@ Keep that image and the container sharing the `/data` root
 
 For qualified bundles, retain the complete `RELEASE_DIR` at its original path
 and the qualified images. The Rust CLI `galaris-backend release` in
-`back/core/release.rs` produces and verifies release evidence.
+`back/core/release/mod.rs` produces and verifies release evidence.
 See the
 [qualification workflow](reliability-operations.md).
 Services stay stopped after a restore.
@@ -1033,7 +1033,7 @@ A Rust module exposes its public interface in `mod.rs`. The domain owns its
 types, business logic and SQLx persistence. For an example of Axum routes with
 access checks and HTTP tests, see
 [`back/core/params/routes.rs`](../../../back/core/params/routes.rs) and
-[its tests](../../../back/core/params/routes/tests.rs).
+[its tests](../../../back/core/params/tests/routes/mod.rs).
 
 Routers remain thin. They validate, authorize, call a service, and serialize the
 response. Visible HTTP errors must pass through the i18n catalog when intended for the user.

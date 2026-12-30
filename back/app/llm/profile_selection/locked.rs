@@ -73,11 +73,11 @@ pub(super) async fn field(
         return Ok((None, None));
     };
     // Both column names are constants in the profile contract.
-    let (model, effort) = sqlx::query_as::<_, (Option<i32>, Option<String>)>(&format!(
+    let (model, effort) = sqlx::query_as::<_, (Option<i32>, Option<String>)>(sqlx::AssertSqlSafe(format!(
         "SELECT {}, {} FROM public.llm_profiles WHERE id=$1 FOR SHARE",
         selected.model,
         selected.effort.unwrap_or("NULL::text"),
-    ))
+    )))
     .bind(profile)
     .fetch_optional(db)
     .await?
@@ -112,9 +112,9 @@ async fn accepts_image(
     shared: bool,
 ) -> Result<bool, sqlx::Error> {
     let lock = if shared { "FOR SHARE" } else { "" };
-    Ok(sqlx::query_scalar(&format!(
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT input_image FROM public.llms WHERE id=$1 AND deleted_at IS NULL {lock}",
-    ))
+    )))
     .bind(model)
     .fetch_optional(db)
     .await?

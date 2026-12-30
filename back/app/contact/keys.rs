@@ -196,4 +196,5 @@ pub(super) fn contact_keys(
 }
 
 #[cfg(test)]
+#[path = "tests/keys/mod.rs"]
 mod tests;

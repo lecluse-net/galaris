@@ -222,10 +222,10 @@ impl Archive {
                     }
                 }
                 "S" => {
-                    let (last_value, is_called) = sqlx::query_as(&format!(
+                    let (last_value, is_called) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                         "SELECT last_value, is_called FROM {}",
                         relation.qualified(),
-                    ))
+                    )))
                     .fetch_one(&mut *connection)
                     .await?;
                     Data::Sequence {
@@ -260,10 +260,10 @@ impl Archive {
         let first = self.match_catalogue(connection, &schemas).await?;
         for (entry, _) in &first {
             if matches!(entry.data, Data::Table { .. }) {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "LOCK TABLE ONLY {} IN SHARE ROW EXCLUSIVE MODE",
                     entry.relation.qualified()
-                ))
+                )))
                 .execute(&mut *connection)
                 .await?;
             }
@@ -370,9 +370,9 @@ impl Archive {
                 let relation = live.relation.qualified();
                 // RESTART is transactional. setval changes the newly rewritten
                 // sequence, so rollback preserves the old sequence state.
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "ALTER SEQUENCE {relation} RESTART WITH {last_value}"
-                ))
+                )))
                 .execute(&mut *connection)
                 .await?;
                 let same_oid: bool =
@@ -586,7 +586,7 @@ async fn insert_configuration_rows(
     // Every row has the same columns. Keep one statement even when JSON keys
     // appear in a different order, so immediate self-references can resolve.
     let statement = insert_rowset(relation, &load.format, first, 1)?;
-    sqlx::query(&statement)
+    sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
         .bind(encode_rows(load.rows)?)
         .execute(connection)
         .await?;
@@ -624,7 +624,7 @@ async fn insert_cycle(
         .collect::<Vec<_>>()
         .join(", ");
     let statement = format!("WITH {ctes} SELECT 1");
-    let mut query = sqlx::query(&statement);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()));
     for rows in bindings {
         query = query.bind(rows);
     }

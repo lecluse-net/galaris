@@ -156,10 +156,10 @@ async fn receipt(db: &mut PgConnection, id: Uuid) -> Outcome<Option<Receipt>> {
 
 async fn package(db: &mut PgConnection, id: i32, locked: bool) -> Outcome<Package> {
     let suite = if locked { " FOR UPDATE" } else { "" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT code,owner_agent_id,system,revision,deleted_at IS NOT NULL AS deleted
            FROM public.skills WHERE id=$1{suite}"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await?

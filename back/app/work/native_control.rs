@@ -465,7 +465,7 @@ pub(super) async fn queued_chat_hold(
     id: Uuid,
     hold: bool,
 ) -> Result<bool, LaunchError> {
-    let paused: Option<bool> = sqlx::query_scalar(&format!(
+    let paused: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT t.paused FROM public.work t
          JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL
          WHERE t.id=$1 AND t.deleted_at IS NULL AND (a.user_id=$2 OR $3)
@@ -474,7 +474,7 @@ pub(super) async fn queued_chat_hold(
            AND ((NOT t.paused AND NOT (t.data ? 'pause_reasons'))
              OR (t.paused AND t.data->'pause_reasons'='[\"user\"]'::jsonb))
          FOR NO KEY UPDATE OF t FOR SHARE OF a"
-    ))
+    )))
     .bind(id)
     .bind(scope.user)
     .bind(scope.global)
@@ -593,7 +593,7 @@ pub(super) async fn cancel_in(
          WHERE t.id=$1 AND t.deleted_at IS NULL AND (a.user_id=$2 OR $3)
          FOR NO KEY UPDATE OF t FOR SHARE OF a",
     );
-    let (revision, active, queued_link): (i32, bool, Option<Uuid>) = sqlx::query_as(&query)
+    let (revision, active, queued_link): (i32, bool, Option<Uuid>) = sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
         .bind(work_id)
         .bind(user_id)
         .bind(manage_all)
@@ -705,7 +705,7 @@ pub(super) async fn force_terminate(
          FOR NO KEY UPDATE OF t FOR SHARE OF a"#,
     );
     let (lease, queued_link, keep_native_owner): (Option<Uuid>, Option<Uuid>, bool) =
-        sqlx::query_as(&query)
+        sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
             .bind(work_id)
             .bind(scope.global)
             .bind(scope.user)

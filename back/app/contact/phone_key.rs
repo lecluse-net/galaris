@@ -375,6 +375,7 @@ pub(super) fn normalize(raw: &str, region: Option<&str>) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "tests/phone_key/mod.rs"]
 mod tests;
 
 pub(super) fn country<'a>(phone:&str, default:Option<&'a str>) -> Option<&'a str> {

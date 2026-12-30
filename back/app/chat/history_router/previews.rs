@@ -273,4 +273,5 @@ async fn content(
 }
 
 #[cfg(test)]
+#[path = "../tests/history_router/previews/mod.rs"]
 mod tests;

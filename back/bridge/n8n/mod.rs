@@ -6,7 +6,7 @@ mod engine;
 
 pub(crate) use configuration::{
     API_SETTINGS, EXECUTION_LOOKUP, LAUNCH_SETTINGS, discover_definitions,
-    prepare_discovery, prepare_launch, routes,
+    prepare_discovery, prepare_launch, settings, test_connection,
 };
 pub(crate) use engine::{
     CANCEL_MODE, Engine, RunReference, RunStatus, SERVICE_CODE, Snapshot, StartReceipt, WebhookFile,

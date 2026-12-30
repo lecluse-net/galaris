@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::{Column, Either, Executor, PgConnection};
+use sqlx::{Column, Either, Executor, SqlSafeStr, Statement, PgConnection};
 
 use super::{
     DbAdminError, Row, RowFormat, ident, is_scalar_select, scalar_column_lookup, validate_column,
@@ -244,9 +244,9 @@ pub(super) async fn custom_source(
     }
     let parameters = "WITH parameters AS (SELECT $1::text::jsonb->'query' AS data)";
     let description = connection
-        .describe(&format!(
+        .prepare(sqlx::AssertSqlSafe(format!(
             "{parameters} SELECT selection.* FROM (\n{query}\n) AS selection"
-        ))
+        )).into_sql_str())
         .await?;
     let parameter_count = description
         .parameters()

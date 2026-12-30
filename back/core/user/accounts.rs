@@ -252,7 +252,7 @@ async fn insert(
     let sql = format!(
         "INSERT INTO users (email, display_name, language, hashed_password, is_active, invitation_pending) VALUES ($1,$2,$3,$4,$5,$6) RETURNING {PROFILE_COLUMNS}"
     );
-    sqlx::query_as(&sql)
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(email)
         .bind(name)
         .bind(language.map(Language::code))
@@ -677,7 +677,7 @@ async fn change(
     } else {
         actor.lock_web_session(&mut tx, &headers).await?;
         require_write(&mut tx, &actor, &headers, UPDATE).await?;
-        sqlx::query_as(&format!("SELECT {PROFILE_COLUMNS} FROM users WHERE id=$1 FOR UPDATE"))
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {PROFILE_COLUMNS} FROM users WHERE id=$1 FOR UPDATE")))
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?
@@ -703,7 +703,7 @@ async fn change(
             document_library_mode=COALESCE($8,document_library_mode),auth_version=auth_version+($9::boolean)::integer,
             invitation_digest=CASE WHEN $2 IS NOT NULL AND $2<>email THEN NULL ELSE invitation_digest END,
             invitation_expires_at=CASE WHEN $2 IS NOT NULL AND $2<>email THEN NULL ELSE invitation_expires_at END WHERE id=$1 RETURNING {PROFILE_COLUMNS}");
-        sqlx::query_as(&sql)
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(email)
             .bind(body.display_name)
@@ -746,6 +746,7 @@ async fn change(
 }
 
 #[cfg(test)]
+#[path = "tests/accounts/mod.rs"]
 mod tests;
 
 async fn delete_me(

@@ -67,7 +67,7 @@ pub(crate) async fn read(
         return Err(INVALID);
     }
     if kind == AccountRead::Services {
-        let rows=sqlx::query(&format!("SELECT label,can_disable,{} FROM public.services WHERE strpos(lower(code||' '||label),lower($1))>0 ORDER BY code OFFSET $2 LIMIT $3 FOR SHARE",management::CONNECTION_COLUMNS))
+        let rows=sqlx::query(sqlx::AssertSqlSafe(format!("SELECT label,can_disable,{} FROM public.services WHERE strpos(lower(code||' '||label),lower($1))>0 ORDER BY code OFFSET $2 LIMIT $3 FOR SHARE",management::CONNECTION_COLUMNS)))
             .bind(filter).bind(skip).bind(limit).fetch_all(&mut **tx).await.map_err(storage)?;
         let total:i64=sqlx::query_scalar("SELECT count(*) FROM public.services WHERE strpos(lower(code||' '||label),lower($1))>0")
             .bind(filter).fetch_one(&mut **tx).await.map_err(storage)?;

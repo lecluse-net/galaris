@@ -29,7 +29,7 @@ async fn initialize_titles(db: &mut PgConnection) -> Result<(), DbAdminError> {
     let sql = format!("INSERT INTO public.titles(label,gender)
         SELECT v.label,v.gender::char(1) FROM ({TITLE_DATA}) v(label,gender)
         WHERE NOT EXISTS (SELECT FROM public.titles t WHERE t.label=v.label AND t.gender::text=v.gender)");
-    sqlx::query(&sql).execute(db).await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).execute(db).await?;
     Ok(())
 }
 
@@ -38,7 +38,7 @@ async fn initial_titles_complete(db: &mut PgConnection) -> Result<bool, DbAdminE
         SELECT FROM ({TITLE_DATA}) v(label,gender)
         WHERE NOT EXISTS (SELECT FROM public.titles t WHERE t.label=v.label AND t.gender::text=v.gender)
     )");
-    Ok(sqlx::query_scalar(&sql).fetch_one(db).await?)
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).fetch_one(db).await?)
 }
 
 pub(super) const PRESERVE_GALARIS_IDENTITY: ModuleAction = ModuleAction {

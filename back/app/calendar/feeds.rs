@@ -224,7 +224,7 @@ pub(super) async fn scoped(
     id: Option<i32>,
     delegated: Option<&[i32]>,
 ) -> Result<Vec<Feed>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{FEED_SELECT}
          LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          WHERE f.deleted_at IS NULL AND ((a.id IS NOT NULL AND (a.user_id=$1 OR $2)) OR c.user_id=$1)
@@ -233,7 +233,7 @@ pub(super) async fn scoped(
            AND ($5::integer IS NULL OR f.id=$5)
            AND ($6::integer[] IS NULL OR (c.active AND c.id=ANY($6)))
          ORDER BY f.label, f.id",
-    ))
+    )))
     .bind(user).bind(global).bind(connection).bind(agent).bind(id).bind(delegated)
     .fetch_all(db).await
 }
@@ -416,12 +416,12 @@ async fn personal_feeds(
     user: i32,
     native: i32,
 ) -> Result<Vec<Feed>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{FEED_SELECT}
          WHERE f.deleted_at IS NULL AND c.active AND c.user_id=$1
            AND (c.id=$2 OR jsonb_typeof(s.calendar_config)='object')
          ORDER BY (c.id=$2 AND f.is_default) DESC, f.label, f.id"
-    ))
+    )))
     .bind(user)
     .bind(native)
     .fetch_all(db)

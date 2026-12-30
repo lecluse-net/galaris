@@ -23,7 +23,7 @@ pub(in crate::core::dbadmin) async fn compile<'a>(
             let mut attempt = connection.begin().await?;
             search_path(&mut attempt, schema).await?;
             let statement = object.definition.compilation_statement();
-            let outcome = match sqlx::query(&statement).execute(&mut *attempt).await {
+            let outcome = match sqlx::query(sqlx::AssertSqlSafe(statement.as_str())).execute(&mut *attempt).await {
                 Ok(_) => finish_compilation(&mut attempt, schema, object)
                     .await
                     .map_err(|error| (false, error)),
@@ -163,7 +163,7 @@ async fn finish_compilation(
         return Err(missing_definition(object));
     }
     if let Some(statement) = definition.trigger_mode_statement() {
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .execute(connection)
             .await
             .map_err(|error| {

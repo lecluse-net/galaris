@@ -56,9 +56,9 @@ pub(super) async fn lock_globals(
     id: i32,
 ) -> Result<Edit<(Value, Value)>, Error> {
     crate::app::connection::capabilities::lock_service_policy_write(db, id).await?;
-    let Some(row) = query(&format!(
+    let Some(row) = query(sqlx::AssertSqlSafe(format!(
         "SELECT {CONNECTION_COLUMNS},can_disable,global_params FROM public.services WHERE id=$1 FOR UPDATE"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await?
@@ -588,7 +588,7 @@ async fn load_options(pool: &PgPool, include_globals: bool) -> Result<Picker, Er
                    replace(to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS updated_at
             FROM public.services ORDER BY code"#,
     );
-    let options = query(&statement)
+    let options = query(sqlx::AssertSqlSafe(statement.as_str()))
         .fetch_all(pool)
         .await?
         .iter()
@@ -672,12 +672,12 @@ fn parse_channels(raw: Option<String>) -> Vec<String> {
 
 pub(super) async fn list(db: &mut PgConnection) -> Result<Vec<Value>, Error> {
     let channels = configured_channels(db).await?;
-    query(&format!(
+    query(sqlx::AssertSqlSafe(format!(
         "SELECT s.*, coalesce(c.total,0) AS connection_count
          FROM (SELECT {COLUMNS} FROM public.services) s
          LEFT JOIN (SELECT service_id,count(*) AS total FROM public.connections GROUP BY service_id) c
            ON c.service_id=s.id ORDER BY s.code"
-    ))
+    )))
         .fetch_all(db)
         .await?
         .iter()
@@ -690,7 +690,7 @@ pub(super) async fn list(db: &mut PgConnection) -> Result<Vec<Value>, Error> {
 }
 
 pub async fn detail(db: &mut PgConnection, id: i32) -> Result<Option<ServiceRead>, Error> {
-    let Some(row) = query(&format!("SELECT {COLUMNS} FROM public.services WHERE id=$1"))
+    let Some(row) = query(sqlx::AssertSqlSafe(format!("SELECT {COLUMNS} FROM public.services WHERE id=$1")))
         .bind(id)
         .fetch_optional(&mut *db)
         .await?
@@ -718,9 +718,9 @@ pub async fn connection_password_fields(
     db: &mut PgConnection,
     services: &[i32],
 ) -> Result<BTreeMap<i32, Vec<String>>, Error> {
-    let rows = query(&format!(
+    let rows = query(sqlx::AssertSqlSafe(format!(
         "SELECT id, {CONNECTION_COLUMNS} FROM public.services WHERE id=ANY($1)"
-    ))
+    )))
     .bind(services)
     .fetch_all(db)
     .await?;
@@ -773,10 +773,10 @@ pub(super) async fn lock_configuration(
     db: &mut PgConnection,
     code: &str,
 ) -> Result<Option<LockedConfiguration>, Error> {
-    let Some(row) = query(&format!(
+    let Some(row) = query(sqlx::AssertSqlSafe(format!(
         "SELECT id, {CONNECTION_COLUMNS}, can_disable, global_params
          FROM public.services WHERE code=$1 FOR SHARE"
-    ))
+    )))
     .bind(code)
     .fetch_optional(db)
     .await?
@@ -821,9 +821,9 @@ async fn configuration_by_id(
     write: bool,
 ) -> Result<Option<ConnectionConfiguration>, Error> {
     let lock = if write { " FOR UPDATE" } else { "" };
-    query(&format!(
+    query(sqlx::AssertSqlSafe(format!(
         "SELECT {CONNECTION_COLUMNS}, can_disable, global_params FROM public.services WHERE id=$1{lock}"
-    ))
+    )))
         .bind(id)
         .fetch_optional(db)
         .await?
@@ -840,10 +840,10 @@ pub(crate) async fn messenger_configurations(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    query(&format!(
+    query(sqlx::AssertSqlSafe(format!(
         "SELECT id, {CONNECTION_COLUMNS}, can_disable, global_params
          FROM public.services WHERE id=ANY($1)"
-    ))
+    )))
     .bind(ids)
     .fetch_all(db)
     .await?
@@ -894,10 +894,10 @@ pub(crate) async fn mail_consent_tool(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<Value>, Error> {
-    let Some(row) = query(&format!(
+    let Some(row) = query(sqlx::AssertSqlSafe(format!(
         "SELECT {CONNECTION_COLUMNS}, can_disable, global_params, work_config
          FROM public.services WHERE id=$1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await?

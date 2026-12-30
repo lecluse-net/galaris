@@ -439,7 +439,7 @@ async fn check_references(db: &mut PgConnection, source: i32, accounts: &[i32]) 
         };
         if consumed { continue; }
         let ids = if service { std::slice::from_ref(&source) } else { accounts };
-        if !ids.is_empty() && sqlx::query_scalar::<_, bool>(&query).bind(ids).fetch_one(&mut *db).await? {
+        if !ids.is_empty() && sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(query.as_str())).bind(ids).fetch_one(&mut *db).await? {
             return Err(DbAdminError::Message("An unrelated table still references historical Administration data"));
         }
     }
@@ -447,4 +447,5 @@ async fn check_references(db: &mut PgConnection, source: i32, accounts: &[i32]) 
 }
 
 #[cfg(test)]
+#[path = "tests/legacy_service_administration/mod.rs"]
 mod tests;

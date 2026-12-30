@@ -916,4 +916,5 @@ pub(super) fn language_code(value: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
+#[path = "tests/message_router/mod.rs"]
 pub(super) mod tests;

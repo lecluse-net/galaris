@@ -14,6 +14,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "tests/support/runtime_grants/journal.rs"]
 pub(super) mod journal;
 
 /// A grant may be held while a cancellation waits to revoke it. Never queue

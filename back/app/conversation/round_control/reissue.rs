@@ -41,7 +41,7 @@ pub(super) async fn from_inputs(
     let Some(target) = native_input::text_target(db, room, requester).await? else {
         return Ok(Control::Unavailable);
     };
-    let inputs = sqlx::query_as::<_, (Uuid, Option<String>, String)>(&format!(
+    let inputs = sqlx::query_as::<_, (Uuid, Option<String>, String)>(sqlx::AssertSqlSafe(format!(
         "SELECT l.message_id,m.text,r.language FROM public.conversation_rounds r
          JOIN public.conversation_round_messages l ON l.round_id=r.id AND l.role='input'
          LEFT JOIN public.messenger_messages m ON m.id=l.message_id AND m.messenger_room_id=r.room_id
@@ -51,7 +51,7 @@ pub(super) async fn from_inputs(
            AND NOT EXISTS (SELECT FROM public.conversation_rounds other WHERE other.room_id=r.room_id
                AND other.status IN ('CLAIMED','RUNNING','FROZEN','WAITING_APPROVAL','PAUSED'))
          ORDER BY l.sequence,l.message_id FOR SHARE OF l"
-    )).bind(source).bind(room).bind(requester).bind(target.connection_id)
+    ))).bind(source).bind(room).bind(requester).bind(target.connection_id)
         .fetch_all(&mut **db).await.map_err(storage)?;
     let Some((message_id, _, language)) = inputs.last() else {
         return Ok(Control::Unavailable);

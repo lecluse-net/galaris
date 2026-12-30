@@ -144,11 +144,11 @@ pub(super) async fn read(
     id: Uuid,
     headers: &HeaderMap,
 ) -> Result<Value, ApiError> {
-    let mut row: Value = sqlx::query_scalar(&format!(
+    let mut row: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT to_jsonb(item) FROM (SELECT {RUN_FIELDS}
          FROM public.process_runs r LEFT JOIN public.process_definitions d ON d.id=r.process_id
          {LAUNCHER} WHERE r.id=$1) item"
-    ))
+    )))
     .bind(id)
     .fetch_one(db)
     .await?;
@@ -392,4 +392,5 @@ pub(super) async fn failed(
 }
 
 #[cfg(test)]
+#[path = "tests/external_refresh/mod.rs"]
 mod tests;

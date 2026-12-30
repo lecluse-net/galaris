@@ -87,7 +87,7 @@ pub(crate) async fn reference_titles(
            AND r.launch_snapshot#>'{{definition,graph}}' IS NOT NULL
            AND permission.unambiguous AND (permission.delegated OR {NATIVE_ACL})"
     );
-    let rows: Vec<(String,String)> = sqlx::query_as(&sql)
+    let rows: Vec<(String,String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(codes).bind(user).bind(global).bind(agent).bind(process_admin).bind(runs)
         .fetch_all(db).await?;
     Ok(rows.into_iter().collect())
@@ -109,7 +109,7 @@ pub(crate) async fn data_usages(
         include_str!("data_usages.sql")
             .replace("/* visible definitions */", &super::definition_read_sql())
     });
-    sqlx::query_as(&USAGES)
+    sqlx::query_as(USAGES.as_str())
         .bind(uris)
         .bind(user)
         .bind(global)

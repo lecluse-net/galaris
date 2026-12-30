@@ -205,7 +205,7 @@ pub(super) async fn inspect_authorized(
             .replace("/* source */", evidence);
         messenger::with_archive_accounts(&sql, "$4::jsonb")
     });
-    let item: Item = sqlx::query_as(&INSPECT)
+    let item: Item = sqlx::query_as(INSPECT.as_str())
         .bind(agent)
         .bind(id)
         .bind(actor.user.id)
@@ -371,19 +371,5 @@ async fn catalogue_in(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn supported_file_operations_follow_the_source_descriptor() {
-        assert_eq!(
-            media_actions(&json!({"name":"sheet.XLSX"})),
-            ["describe", "read_document", "thumbnail"]
-        );
-        assert_eq!(
-            media_actions(&json!({"media_type":"audio/ogg"})),
-            ["describe"]
-        );
-        assert_eq!(media_actions(&json!({"name":"mesh.glb"})), ["thumbnail"]);
-        assert!(media_actions(&Value::Null).is_empty());
-    }
-}
+#[path = "tests/actions/mod.rs"]
+mod tests;

@@ -81,7 +81,7 @@ async fn read_managed(
          WHERE f.id=$1 AND f.backend='disk' AND f.deleted_at IS NULL AND f.purged_at IS NULL"
     ));
     let (store_id, stored_key, size, hash, raw): (Uuid, String, i64, String, Option<String>) =
-        sqlx::query_as(&SOURCE)
+        sqlx::query_as(SOURCE.as_str())
             .bind(id)
             .bind(known_limit.is_none())
             .fetch_optional(db)
@@ -148,7 +148,7 @@ impl DiskIdentity {
         static SQL: LazyLock<String> = LazyLock::new(|| format!(
             "SELECT id, ({RESOURCE_LIMIT_SQL}) FROM public.file_stores WHERE code='disk' FOR SHARE"
         ));
-        let (id, limit) = sqlx::query_as(&SQL)
+        let (id, limit) = sqlx::query_as(SQL.as_str())
             .fetch_optional(db)
             .await?
             .ok_or(DiskError::Unavailable)?;
@@ -626,25 +626,5 @@ pub(crate) fn remove_thumbnail(root: &Path, uri: &str) -> Result<(), DiskError> 
     remove(&dir, format!("{key}.json"))
 }
 
-#[test]
-fn remove_thumbnail_is_confined_to_one_resource_and_skips_missing_derivatives() {
-    use std::{fs, os::unix::fs::symlink};
-    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
-    let uri = "document://synthetic/attachments/item";
-    let key = hex::encode(Sha256::digest(uri));
-    let shard = root.join(&key[..2]).join(&key[2..4]);
-    fs::create_dir_all(&shard).unwrap();
-    let preview = shard.join(format!("{key}.webp"));
-    let legacy = root.join(format!("{key}.json"));
-    let unrelated = root.join("unrelated");
-    fs::write(&preview, "derived").unwrap();
-    fs::write(&legacy, "legacy").unwrap();
-    fs::write(&unrelated, "keep").unwrap();
-    remove_thumbnail(&root, uri).unwrap();
-    remove_thumbnail(&root, uri).unwrap();
-    assert!(!preview.exists() && !legacy.exists());
-    symlink(&unrelated, &preview).unwrap();
-    assert!(remove_thumbnail(&root, uri).is_err());
-    assert_eq!(fs::read_to_string(unrelated).unwrap(), "keep");
-    fs::remove_dir_all(root).unwrap();
-}
+#[cfg(test)]
+include!("tests/disk/cases.rs");

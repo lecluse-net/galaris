@@ -84,13 +84,13 @@ pub(super) const INITIAL_CONFIGURATION: ModuleAction = ModuleAction {
                 .map(|(field, _)| format!("{field}=v.{field}"))
                 .collect::<Vec<_>>()
                 .join(", ");
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE public.llm_profiles p SET {columns}, updated_at=now(),
             text_ultra_low_reasoning_effort='none',text_low_reasoning_effort='low',
             text_standard_reasoning_effort='medium',text_high_reasoning_effort='high',
             decision_fallback_policy='text_on_failure'
             FROM jsonb_populate_record(NULL::public.llm_profiles,$2) v WHERE p.id=$1"
-            ))
+            )))
             .bind(profile)
             .bind(Value::Object(selection))
             .execute(&mut *conn)

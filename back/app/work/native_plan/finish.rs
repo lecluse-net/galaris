@@ -18,6 +18,7 @@ use crate::app::{
 const FINAL_RECEIPT: &str = "native_plan_synthesis_result";
 
 #[cfg(test)]
+#[path = "../tests/native_plan/finish/mod.rs"]
 pub(super) mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

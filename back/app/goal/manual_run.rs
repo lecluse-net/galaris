@@ -603,4 +603,5 @@ async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: Canc
 }
 
 #[cfg(test)]
+#[path = "tests/manual_run/mod.rs"]
 mod tests;

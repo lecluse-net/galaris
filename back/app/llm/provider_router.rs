@@ -1134,4 +1134,5 @@ async fn disconnect(
 }
 
 #[cfg(test)]
+#[path = "tests/provider_router/mod.rs"]
 mod tests;

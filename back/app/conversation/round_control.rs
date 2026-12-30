@@ -131,7 +131,7 @@ pub(crate) async fn execution_controls(
     db: &mut Tx<'_>,
     inference: Uuid,
 ) -> Result<(bool, bool), sqlx::Error> {
-    let controls = sqlx::query_as::<_, (bool, bool)>(&format!(
+    let controls = sqlx::query_as::<_, (bool, bool)>(sqlx::AssertSqlSafe(format!(
         "SELECT coalesce(i.authority#>'{{approval_batch,settled}}'='false'::jsonb
                     AND r.control_action IS NULL AND r.status IN ('CLAIMED','RUNNING'),false)
                   OR coalesce(({STOPPABLE}) AND NOT (a.inference_admission ? 'native_effect')
@@ -143,7 +143,7 @@ pub(crate) async fn execution_controls(
          WHERE i.id=$1 AND i.request->>'purpose'='conversation.text'
            AND ((r.status IN ('CLAIMED','RUNNING') AND a.status='CLAIMED' AND a.lease_token=r.lease_token)
                 OR (r.status IN ('FROZEN','PAUSED') AND r.lease_token IS NULL))"
-    )).bind(inference).fetch_optional(&mut **db).await?;
+    ))).bind(inference).fetch_optional(&mut **db).await?;
     Ok(controls.unwrap_or_default())
 }
 
@@ -153,13 +153,13 @@ async fn lock_round(
     round: Uuid,
     pending_only: bool,
 ) -> Result<Option<Round>, InferenceError> {
-    sqlx::query_as::<_, Round>(&format!(
+    sqlx::query_as::<_, Round>(sqlx::AssertSqlSafe(format!(
         "SELECT CASE WHEN r.status='PREPARING' THEN 'RUNNING' ELSE r.status END AS status,
                 r.control_action,r.attempt_count,r.lease_token,r.requester_user_id,({STOPPABLE}) AS stoppable
          FROM public.conversation_rounds r WHERE r.id=$1 AND r.room_id=$2 AND r.voice_session_id IS NULL
            AND (NOT $3 OR r.control_action IN ('stop','pause','respond'))
          FOR UPDATE OF r",
-    )).bind(round).bind(room).bind(pending_only).fetch_optional(&mut **db).await.map_err(storage)
+    ))).bind(round).bind(room).bind(pending_only).fetch_optional(&mut **db).await.map_err(storage)
 }
 
 async fn attempt(
@@ -168,7 +168,7 @@ async fn attempt(
     round: Uuid,
     restarting: bool,
 ) -> Result<Option<NativeAttempt>, InferenceError> {
-    sqlx::query_as::<_, NativeAttempt>(&format!(
+    sqlx::query_as::<_, NativeAttempt>(sqlx::AssertSqlSafe(format!(
         "SELECT attempt.id,attempt.lease_token,attempt.origin_claim,attempt.input_ids,attempt.image_input,attempt.work_preparation
          FROM public.conversation_rounds r JOIN LATERAL (
              SELECT a.id,a.lease_token,i.authority->'origin_claim' AS origin_claim,inputs.ids AS input_ids,
@@ -176,7 +176,7 @@ async fn attempt(
                     (i.request->>'purpose'='conversation.work_objective') AS work_preparation
              {NATIVE_ATTEMPT_FROM} {NATIVE_INPUT_LINKS} WHERE {NATIVE_ATTEMPT_WHERE} AND ($5 OR NOT (a.inference_admission ? 'native_effect'))
          ) attempt ON true WHERE r.id=$1 AND r.room_id=$2",
-    ))
+    )))
     .bind(round)
     .bind(room)
     .bind(NATIVE_TEXT_WORKER)

@@ -14,6 +14,7 @@ use std::{
 };
 
 #[cfg(test)]
+#[path = "tests/metrics/mod.rs"]
 mod tests;
 
 pub(super) fn routes() -> Router<AppState> {

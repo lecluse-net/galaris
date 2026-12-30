@@ -225,4 +225,5 @@ fn project_live(mut live: Value) -> Value {
 }
 
 #[cfg(test)]
+#[path = "../tests/native_read/activity/mod.rs"]
 mod tests;

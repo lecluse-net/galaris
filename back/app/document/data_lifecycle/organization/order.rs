@@ -43,7 +43,7 @@ impl Placement {
 }
 
 async fn populate_root(db: &mut PgConnection, user: i32, global: bool) -> Result<(), sqlx::Error> {
-    sqlx::query(&readable_query(
+    sqlx::query(sqlx::AssertSqlSafe(readable_query(
         "INSERT INTO public.dataset_appearances (id,dataset_id,user_id,position,at_root)
          SELECT gen_random_uuid(), readable.id, $2, 0, false FROM readable
          WHERE NOT EXISTS(
@@ -52,7 +52,7 @@ async fn populate_root(db: &mut PgConnection, user: i32, global: bool) -> Result
              WHERE t.user_id=$2 AND a.dataset_id=readable.id
          )
          ON CONFLICT (user_id,dataset_id) DO NOTHING",
-    ))
+    )))
     .bind(None::<Uuid>)
     .bind(user)
     .bind(None::<i32>)
@@ -208,10 +208,10 @@ pub(crate) async fn sort(
     let tree = own_tree(&mut tx, user).await?;
     tag(&tree, tag_id)?;
     let global = global_agents(&mut tx, actor).await?;
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, String)>(&readable_query(
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, String)>(sqlx::AssertSqlSafe(readable_query(
         "SELECT a.id,a.dataset_id,d.title FROM public.dataset_tag_assignments a
          JOIN readable d ON d.id=a.dataset_id WHERE a.tag_id=$7",
-    ))
+    )))
     .bind(None::<Uuid>)
     .bind(user)
     .bind(None::<i32>)

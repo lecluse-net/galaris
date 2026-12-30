@@ -300,4 +300,5 @@ pub(crate) async fn prepare_startup(
 }
 
 #[cfg(test)]
+#[path = "tests/web_push/mod.rs"]
 mod tests;

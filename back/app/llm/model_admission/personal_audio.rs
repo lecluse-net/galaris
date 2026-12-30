@@ -199,7 +199,7 @@ async fn load(
             "speech",
         ),
     };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT m.id AS llm_id, m.llm_name AS model_name, m.code AS model_code,
                 p.id AS provider_id, p.name AS provider_name, p.catalog_code, p.provider_type,
                 p.base_url, p.api_key, NULLIF(p.oauth_credentials, '') IS NOT NULL AS has_oauth,
@@ -212,7 +212,7 @@ async fn load(
          WHERE {constraint} AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
            AND m.service_capabilities ? $2 AND (p.user_id IS NULL OR p.user_id=$3)
          {locks}",
-    )).bind(selector).bind(cap).bind(requester).fetch_optional(db).await
+    ))).bind(selector).bind(cap).bind(requester).fetch_optional(db).await
 }
 
 impl Selected {

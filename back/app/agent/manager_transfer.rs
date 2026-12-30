@@ -97,4 +97,5 @@ fn denied(headers: &HeaderMap) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/manager_transfer/mod.rs"]
 mod tests;

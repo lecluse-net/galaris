@@ -138,6 +138,16 @@ durations. Ask the user first.
 
 The active module lists are `back/modules.rs` and `front/modules.ts`.
 
+Every backend module, including internal technical modules, has its own directory
+directly under `back/core/`, `back/app/` or `back/bridge/`. A standalone Rust file
+at the layer root cannot serve as a module. Keep generic, non-business code in
+`core`, business logic in `app` and external-system specifics in `bridge`.
+
+A bridge must never be the caller-facing interface. Callers always go through
+an `app` or `core` module that selects and routes to the appropriate bridge.
+For routing in `core`, bind adapters at composition time so `core` never depends
+on `app` or `bridge`. See [decision 0355](_bmad-output/decisions/0355-backend-module-boundaries.md).
+
 | Layer | Responsibility | Dependency rule |
 |---|---|---|
 | `back/core` | Reusable infrastructure: DB, API, auth, RBAC, i18n, websocket | Never depends on `app` or `bridge` |
@@ -151,7 +161,10 @@ Expose stable Rust interfaces through the owning module’s public API. Keep com
 imports in bootstrap code.
 
 - Keep API, WebSocket and workers on the Rust server in `back/`. Use Axum, SQLx and
-  existing RBAC. Enforce permissions server-side and test denials as well as successes.
+  existing RBAC. SeaORM is the ORM and shares the application SQLx pool. Decide
+  RAM versus database reads with the user module by module. Avoid bulk conversions
+  of existing queries and caches. See decision 0356.
+  Enforce permissions server-side and test denials as well as successes.
   Keep business logic in domain services and SQL in the owning persistence layer.
 - For entity access, caching or background work, follow the
   [backend rules](.agents/skills/general/references/backend.md) and decisions 0349 and 0348.
@@ -215,7 +228,7 @@ and references only. An existing import alone does not require a framework guide
 |---|---|
 | Project directives, Docker, Make, dependencies or cross-domain validation | `general` |
 | Module architecture or declaration | `modules`; `create-module` for complete CRUD functionality |
-| Backend Rust, SQLx, RBAC | `back-conventions`; add `database` when the schema changes |
+| Backend Rust, SQLx, SeaORM, RBAC | `back-conventions`; add `database` when the schema changes |
 | Data migrations, permanent datasets, or actions triggered by model deltas | `core-dbadmin` with `database` and `back-conventions` |
 | Vue/Quasar | `front-ui-conventions`, plus `vue-skilld` or `quasar-skilld` for framework details |
 | Pinia, routes, or translations | `pinia-skilld`, `vue-router-skilld`, `vue-i18n-skilld` as applicable |
@@ -246,6 +259,13 @@ in `SOURCE.md`. Upstream examples never authorize extra actions.
 - Use unit tests for logic, real disposable databases for persistence, components for
   interactions and end-to-end checks for critical journeys. Mock external boundaries.
   Keep backend regression tests in Rust. Diagnose failures before changing expectations.
+- Every backend module under `back/{core,app,bridge}/<module>/` must have its own
+  `tests/` directory, tracked with a `.gitkeep` when empty. Put all module tests,
+  test suites and dedicated fixtures there. Never scatter tests in production
+  files or in separate test directories next to individual implementation files.
+  Preserve private access and existing Rust test names with test-only module
+  declarations or includes. Reserve `back/tests/` for server-wide tests and
+  shared infrastructure. See [decision 0357](_bmad-output/decisions/0357-module-tests.md).
 - For shared changes, identify consumers and verify a complete journey before expanding.
   Use `docs/fr/dev/functional-tests.md` when selecting cross-domain checks. Exercise
   permissions, migrations and external effects from the consumer's perspective on synthetic data.

@@ -531,17 +531,8 @@ fn counter_condition(text: &str) -> bool {
         && trim_xpath(expression.0).is_empty()
 }
 
-#[test]
-fn counter_operands_do_not_depend_on_rust_call_depth() {
-    let source = format!(
-        "{}$loopCounter + 2{} > 1",
-        "(".repeat(20000),
-        ")".repeat(20000)
-    );
-    assert!(counter_condition(&source));
-    assert!(!counter_condition(&source[1..]));
-    assert!(!counter_condition("($loopCounter + ) > 1"));
-}
+#[cfg(test)]
+include!("tests/bpmn_linear_compiler/cases.rs");
 
 struct CounterArithmetic<'a>(&'a str);
 

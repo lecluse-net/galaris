@@ -473,7 +473,7 @@ async fn metadata_guard(
     let ids = format!("ARRAY[{ids}]::bigint[]");
     let fingerprint = include_str!("partitions_fingerprint.sql").replace("{relations}", &ids);
     let blockers = include_str!("partitions_blockers.sql").replace("$1::bigint[]", &ids);
-    let expected: String = sqlx::query_scalar(&fingerprint)
+    let expected: String = sqlx::query_scalar(sqlx::AssertSqlSafe(fingerprint.as_str()))
         .fetch_one(connection)
         .await?;
     Ok(format!(
@@ -500,7 +500,7 @@ async fn replay_guard(
         .collect::<Vec<_>>()
         .join(", ");
     let original = template.replace("{relations}", &format!("ARRAY[{ids}]::bigint[]"));
-    let expected: String = sqlx::query_scalar(&original).fetch_one(connection).await?;
+    let expected: String = sqlx::query_scalar(sqlx::AssertSqlSafe(original.as_str())).fetch_one(connection).await?;
     let names = nodes
         .iter()
         .map(|node| format!("{}::regclass::oid::bigint", literal(&node.qualified())))

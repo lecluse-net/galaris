@@ -1108,10 +1108,10 @@ pub(super) async fn write_action_in(
                 .map(|key| Uuid::new_v5(&event.id, key.to_string().as_bytes()))
         })
         .unwrap_or_else(Uuid::new_v4);
-    let previous: Option<Action> = sqlx::query_as(&format!(
+    let previous: Option<Action> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {FIELDS} FROM public.calendar_actions
         WHERE id=$1 AND event_id=$2 AND deleted_at IS NULL FOR UPDATE"
-    ))
+    )))
     .bind(id)
     .bind(event.id)
     .fetch_optional(&mut *tx)
@@ -1121,9 +1121,9 @@ pub(super) async fn write_action_in(
         (Some(_),None)=>return Err(missing("Calendar action not found")),
         (Some(_),Some(previous))=>{
             if data.expected_revision!=Some(previous.revision) { return Err(conflict("Calendar action changed")); }
-            sqlx::query_as(&format!("UPDATE public.calendar_actions SET recurrence_key=$2,anchor=$3,offset_minutes=$4,
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("UPDATE public.calendar_actions SET recurrence_key=$2,anchor=$3,offset_minutes=$4,
                 instructions_encrypted=$5,active=$6,max_lateness_minutes=$7,revision=revision+1,updated_by=$8,
-                updated_at=clock_timestamp() WHERE id=$1 RETURNING {FIELDS}"))
+                updated_at=clock_timestamp() WHERE id=$1 RETURNING {FIELDS}")))
                 .bind(id).bind(&data.recurrence_key).bind(data.anchor.code()).bind(data.offset_minutes)
                 .bind(encrypted).bind(data.active).bind(data.max_lateness_minutes).bind(actor).fetch_one(&mut *tx).await?
         }
@@ -1137,9 +1137,9 @@ pub(super) async fn write_action_in(
             return Ok((previous, false));
         }
         (None,None)=>{
-            sqlx::query_as(&format!("INSERT INTO public.calendar_actions(id,event_id,recurrence_key,anchor,offset_minutes,
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("INSERT INTO public.calendar_actions(id,event_id,recurrence_key,anchor,offset_minutes,
                 instructions_encrypted,active,max_lateness_minutes,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
-                RETURNING {FIELDS}")).bind(id).bind(event.id).bind(&data.recurrence_key).bind(data.anchor.code())
+                RETURNING {FIELDS}"))).bind(id).bind(event.id).bind(&data.recurrence_key).bind(data.anchor.code())
                 .bind(data.offset_minutes).bind(encrypted).bind(data.active).bind(data.max_lateness_minutes)
                 .bind(actor).fetch_one(&mut *tx).await?
         }
@@ -1150,48 +1150,5 @@ pub(super) async fn write_action_in(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn event_launch_occurrence_changes_use_effective_local_dates() {
-        let mut document = ical::parse(concat!(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:sample\r\n",
-            "DTSTART;VALUE=DATE:20260328\r\nDTEND;VALUE=DATE:20260329\r\n",
-            "RRULE:FREQ=DAILY;COUNT=4\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-        )).unwrap();
-        let data = Update {
-            scope: Scope::Occurrence,
-            recurrence_key: Some("D:2026-03-28".to_owned()),
-            start: Some(Temporal::from_key("D:2026-03-29").unwrap()),
-            end: Some(Temporal::from_key("D:2026-03-30").unwrap()),
-            location: Some("Room A".to_owned()),
-            ..Update::default()
-        };
-        let zone = chrono_tz::Europe::Paris;
-        let facts = update_content(&mut document, &data, zone).unwrap();
-        assert!(facts.contains(&Fact::CalendarOccurrenceExceptionCreated));
-        assert!(facts.contains(&Fact::CalendarOccurrenceRescheduled));
-        assert!(facts.contains(&Fact::CalendarEventLocationChanged));
-        assert!(!facts.contains(&Fact::CalendarEventDurationChanged));
-        assert!(update_content(&mut document, &data, zone).unwrap().is_empty());
-    }
-
-    #[test]
-    fn outbox_hash_matches_python_for_folded_recurring_reminders() {
-        // Generated with icalendar 7.3.0 and Calendar's _digest_parts. A
-        // different hash makes an acknowledged upload look like a conflict.
-        let data: Create = serde_json::from_value(serde_json::json!({
-            "uid":"test-meeting","summary":"Synthetic meeting","timezone":"UTC",
-            "description":format!("{}{}", "A".repeat(61), ",é".repeat(5)),
-            "start":"2030-01-07","end":"2030-01-08","reminder_minutes_before":90,
-            "rrule":"INTERVAL=2;COUNT=4;FREQ=WEEKLY","rdates":["2030-01-07","2030-01-08"]
-        }))
-        .unwrap();
-        let resource = create_content(&data, chrono_tz::UTC).unwrap();
-        assert_eq!(
-            ical::content_hash(&resource),
-            "02b2e3eb0147454373bdbd556c5ea68c6afda7c6a147b985ce7fa3c78493c8c9"
-        );
-    }
-}
+#[path = "tests/event_commands/mod.rs"]
+mod tests;

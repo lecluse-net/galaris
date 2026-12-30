@@ -93,9 +93,9 @@ pub(super) async fn feed(
         }
     }
     let tail = if lock { " FOR UPDATE OF f" } else { "" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{FEED} WHERE f.id=$1 AND f.deleted_at IS NULL AND (c.user_id=$2 OR (a.id IS NOT NULL AND (a.user_id=$2 OR $3))){tail}"
-    ))
+    )))
     .bind(calendar)
     .bind(user)
     .bind(global)
@@ -109,10 +109,10 @@ pub(super) async fn feeds(
     agent: i32,
     calendar_ids: Option<&[i32]>,
 ) -> Result<Vec<Feed>, ApiError> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{FEED} WHERE a.id IS NOT NULL AND c.agent_id=$1 AND c.active AND f.active AND f.deleted_at IS NULL
             AND ($2::integer[] IS NULL OR f.id=ANY($2)) ORDER BY f.id"
-    ))
+    )))
     .bind(agent)
     .bind(calendar_ids)
     .fetch_all(db)
@@ -139,14 +139,14 @@ pub(super) async fn selected_feeds(
     .await?;
     crate::app::connection::resources::require_calendars(db, user, &personal).await?;
     let (accounts, calendars): (Vec<_>, Vec<_>) = personal.into_iter().unzip();
-    let feeds = sqlx::query_as(&format!(
+    let feeds = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{FEED} JOIN unnest($1::int[]) WITH ORDINALITY wanted(id,pos) ON wanted.id=f.id
          WHERE f.deleted_at IS NULL AND (
            (c.user_id IS NULL AND a.id IS NOT NULL AND (a.user_id=$2 OR $3)) OR
            (c.user_id IS NOT NULL AND f.active AND (c.id,f.id) IN (
                 SELECT * FROM unnest($4::int[],$5::int[]))))
          ORDER BY wanted.pos"
-    ))
+    )))
     .bind(ids).bind(user).bind(global).bind(accounts).bind(calendars)
     .fetch_all(db).await?;
     if feeds.len() != ids.len() {
@@ -160,10 +160,10 @@ pub(super) async fn delegated_feeds(
     connections: &[i32],
     calendar_ids: Option<&[i32]>,
 ) -> Result<Vec<Feed>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{FEED} WHERE a.id IS NOT NULL AND c.id=ANY($1) AND c.active AND f.active AND f.deleted_at IS NULL
             AND ($2::integer[] IS NULL OR f.id=ANY($2)) ORDER BY f.id"
-    ))
+    )))
     .bind(connections)
     .bind(calendar_ids)
     .fetch_all(db)
@@ -204,10 +204,10 @@ pub(super) async fn delegated_feed(
     } else {
         "FOR SHARE OF f"
     };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{FEED} WHERE a.id IS NOT NULL AND c.id=ANY($1) AND c.active AND f.deleted_at IS NULL AND f.id=$2
          {tail}"
-    ))
+    )))
     .bind(connections)
     .bind(id)
     .fetch_optional(db)
@@ -277,9 +277,9 @@ pub(super) async fn by_id(
     lock: bool,
 ) -> Result<Event, ApiError> {
     let tail = if lock { " FOR UPDATE" } else { "" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {EVENT_FIELDS} FROM public.calendar_events WHERE calendar_id=$1 AND id=$2{tail}"
-    ))
+    )))
     .bind(calendar)
     .bind(id)
     .fetch_optional(db)
@@ -294,11 +294,11 @@ pub(super) async fn lock_trigger_event(
     calendar: i32,
     trigger: Uuid,
 ) -> Result<Event, ApiError> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {EVENT_FIELDS} FROM public.calendar_events WHERE calendar_id=$1
            AND id=(SELECT event_id FROM public.calendar_triggers WHERE calendar_id=$1 AND id=$2)
          FOR UPDATE",
-    )).bind(calendar).bind(trigger).fetch_optional(db).await?
+    ))).bind(calendar).bind(trigger).fetch_optional(db).await?
         .ok_or_else(|| missing("Calendar execution not found"))
 }
 
@@ -331,7 +331,7 @@ pub(super) async fn by_uid(
     calendar: i32,
     uid: &str,
 ) -> Result<Option<Event>, ApiError> {
-    Ok(sqlx::query_as(&format!("SELECT {EVENT_FIELDS} FROM public.calendar_events WHERE calendar_id=$1 AND uid=$2 FOR UPDATE"))
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {EVENT_FIELDS} FROM public.calendar_events WHERE calendar_id=$1 AND uid=$2 FOR UPDATE")))
         .bind(calendar).bind(uid).fetch_optional(db).await?)
 }
 
@@ -351,11 +351,11 @@ pub(super) async fn lock_replicas(
     calendar: i32,
     uids: &[String],
 ) -> Result<std::collections::BTreeMap<String, Replica>, sqlx::Error> {
-    let rows: Vec<Replica> = sqlx::query_as(&format!(
+    let rows: Vec<Replica> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {EVENT_FIELDS},remote_etag,remote_href_hash,remote_href_encrypted
          FROM public.calendar_events WHERE calendar_id=$1 AND uid=ANY($2)
          ORDER BY uid COLLATE \"C\" FOR UPDATE",
-    )).bind(calendar).bind(uids).fetch_all(db).await?;
+    ))).bind(calendar).bind(uids).fetch_all(db).await?;
     Ok(rows.into_iter().map(|row| (row.event.uid.clone(), row)).collect())
 }
 
@@ -366,10 +366,10 @@ pub(super) async fn missing_replicas(
     calendar: i32,
     ids: &[Uuid],
 ) -> Result<Vec<Event>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {EVENT_FIELDS} FROM public.calendar_events
          WHERE calendar_id=$1 AND id=ANY($2) AND deleted_at IS NULL ORDER BY id"
-    )).bind(calendar).bind(ids).fetch_all(db).await
+    ))).bind(calendar).bind(ids).fetch_all(db).await
 }
 
 pub(super) async fn document(
@@ -496,23 +496,23 @@ pub(super) async fn save(
         if existing.uid != event.uid {
             return Err(invalid("Calendar event identity changed"));
         }
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "UPDATE public.calendar_events SET content_encrypted=$2,content_hash=$3,start_at=$4,end_at=$5,
               recurring=$6,contact_id=$7,process_definition_id=$8, revision=revision+1,
               synced_revision=CASE WHEN $9 THEN synced_revision ELSE revision+1 END, has_actions=true,
               actions_planned_until=NULL,deleted_at=NULL,deleted_by=NULL,updated_at=clock_timestamp(),updated_by=$10,
               conflict=false,process_scheduled_by_agent=$11
              WHERE id=$1 RETURNING {EVENT_FIELDS}",
-        )).bind(existing.id).bind(&encoded).bind(&hash).bind(event.start).bind(event.end).bind(recurring)
+        ))).bind(existing.id).bind(&encoded).bind(&hash).bind(event.start).bind(event.end).bind(recurring)
         .bind(command.contact).bind(command.process).bind(command.local).bind(command.actor)
         .bind(command.scheduled_by_agent).fetch_one(&mut *db).await?
     } else {
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO public.calendar_events (id,calendar_id,uid,content_encrypted,content_hash,start_at,end_at,
                 recurring,contact_id,process_definition_id,parent_event_id,synced_revision,created_by,has_actions,process_scheduled_by_agent)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $12 THEN 0 ELSE 1 END,$13,true,$14)
              RETURNING {EVENT_FIELDS}",
-        )).bind(Uuid::new_v4()).bind(feed.id).bind(&event.uid).bind(&encoded).bind(&hash).bind(event.start)
+        ))).bind(Uuid::new_v4()).bind(feed.id).bind(&event.uid).bind(&encoded).bind(&hash).bind(event.start)
         .bind(event.end).bind(recurring).bind(command.contact).bind(command.process).bind(command.parent)
         .bind(command.local).bind(command.actor).bind(command.scheduled_by_agent).fetch_one(&mut *db).await?
     };
@@ -628,9 +628,9 @@ pub(super) async fn resolve_conflict(
         return delete(db, feed, event, key, Some(actor), false).await;
     }
     // Both sides have already deleted the event. Do not duplicate its tombstone.
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE public.calendar_events SET conflict=false WHERE id=$1 RETURNING {EVENT_FIELDS}"
-    )).bind(event.id).fetch_one(db).await?)
+    ))).bind(event.id).fetch_one(db).await?)
 }
 
 pub(super) async fn delete(
@@ -642,10 +642,10 @@ pub(super) async fn delete(
     local: bool,
 ) -> Result<Event, ApiError> {
     let content = document(db, event, key).await?.encode();
-    let deleted: Event=sqlx::query_as(&format!("UPDATE public.calendar_events SET revision=revision+1,
+    let deleted: Event=sqlx::query_as(sqlx::AssertSqlSafe(format!("UPDATE public.calendar_events SET revision=revision+1,
          synced_revision=CASE WHEN $3 THEN synced_revision ELSE revision+1 END,
          deleted_at=clock_timestamp(),deleted_by=$2,actions_planned_until=NULL,conflict=false WHERE id=$1
-         RETURNING {EVENT_FIELDS}"))
+         RETURNING {EVENT_FIELDS}")))
         .bind(event.id).bind(actor).bind(local).fetch_one(&mut *db).await?;
     version(db, feed, &deleted, key.encrypt(&content), true, local).await?;
     sqlx::query("DELETE FROM public.calendar_occurrences WHERE event_id=$1")
@@ -709,11 +709,11 @@ pub(super) async fn replan_feed(
 ) -> Result<(), ApiError> {
     let mut after = None::<Uuid>;
     loop {
-        let events: Vec<Series> = sqlx::query_as(&format!(
+        let events: Vec<Series> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {EVENT_FIELDS},{SERIES_FIELDS} FROM public.calendar_events e
              WHERE calendar_id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR id>$2)
              ORDER BY id LIMIT $3 FOR UPDATE OF e"
-        )).bind(feed.id).bind(after).bind(SERIES_PAGE).fetch_all(&mut *db).await?;
+        ))).bind(feed.id).bind(after).bind(SERIES_PAGE).fetch_all(&mut *db).await?;
         let done = events.len() < SERIES_PAGE as usize;
         for Series { event, exceptions, .. } in events {
             after = Some(event.id);
@@ -872,21 +872,21 @@ pub(super) async fn ensure_coverage(
         // Acquire locks in stable order. A competing projection may have
         // committed while we waited. Recheck all windows with a fresh snapshot
         // before loading the encrypted documents for the remaining misses.
-        let pending: Vec<Uuid> = sqlx::query_scalar(&format!(
+        let pending: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT e.id FROM public.calendar_events e
              WHERE {needs} AND ($4::uuid IS NULL OR e.id>$4)
              ORDER BY e.id LIMIT $5 FOR UPDATE OF e"
-        ))
+        )))
         .bind(&ids).bind(from).bind(to).bind(after).bind(SERIES_PAGE)
         .fetch_all(&mut *db).await?;
         after = pending.last().copied();
         if pending.is_empty() {
             return Ok(());
         }
-        let events: Vec<Series> = sqlx::query_as(&format!(
+        let events: Vec<Series> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {EVENT_FIELDS},{SERIES_FIELDS} FROM public.calendar_events e
              WHERE {needs} AND e.id=ANY($4) ORDER BY e.id"
-        ))
+        )))
         .bind(&ids).bind(from).bind(to).bind(&pending)
         .fetch_all(&mut *db).await?;
         for Series { calendar_id, event, exceptions } in events {
@@ -927,9 +927,9 @@ pub(super) async fn event_feed(
     }
     require(db, Reader::User(user), connection, &keys, write).await?;
     let tail = if lock { " FOR UPDATE OF f" } else { "" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{FEED} WHERE f.id=$1 AND c.id=$2 AND f.active AND f.deleted_at IS NULL{tail}"
-    ))
+    )))
     .bind(calendar)
     .bind(connection)
     .fetch_optional(db)
@@ -947,7 +947,7 @@ pub(super) async fn shared_feeds(
     write: bool,
 ) -> Result<Vec<Feed>, sqlx::Error> {
     let tail = if write { " FOR UPDATE OF f" } else { "" };
-    sqlx::query_as(&format!("{FEED}
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("{FEED}
         JOIN users u ON u.id=c.user_id AND u.is_active
         WHERE c.active AND f.active AND f.deleted_at IS NULL
           AND ($2::integer[] IS NULL OR f.id=ANY($2))
@@ -958,6 +958,6 @@ pub(super) async fn shared_feeds(
               ($3::text IS NOT NULL AND r.resource_kind='calendar_event' AND EXISTS (
                 SELECT FROM calendar_events ev WHERE ev.calendar_id=f.id AND ev.uid=$3 AND ev.id::text=r.locator)))
             FOR SHARE OF r,e)
-          ORDER BY f.id FOR SHARE OF c,u{tail}"))
+          ORDER BY f.id FOR SHARE OF c,u{tail}")))
         .bind(agent).bind(ids).bind(uid).bind(write).fetch_all(db).await
 }

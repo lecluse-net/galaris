@@ -237,4 +237,5 @@ fn invalid(headers: &HeaderMap) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/preference_router/mod.rs"]
 mod tests;

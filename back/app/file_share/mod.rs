@@ -1,4 +1,5 @@
 use crate::modules::Module;
+pub(crate) mod locator;
 
 mod access;
 pub(crate) mod agent_directory;
@@ -80,6 +81,7 @@ mod media;
 mod media_admission;
 mod media_console;
 #[cfg(test)]
+#[path = "tests/support/test_support.rs"]
 pub(crate) mod test_support;
 pub(crate) use media_admission::{documentation_sources_match, media_analysis_admission_sql};
 mod connected;

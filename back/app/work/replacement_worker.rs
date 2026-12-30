@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 mod proof;
 #[cfg(test)]
+#[path = "tests/replacement_worker/mod.rs"]
 mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;

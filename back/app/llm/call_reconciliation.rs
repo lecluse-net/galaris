@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "tests/call_reconciliation/mod.rs"]
 mod tests;
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {

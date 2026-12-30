@@ -226,4 +226,5 @@ async fn list_drivers(
 }
 
 #[cfg(test)]
+#[path = "tests/preparation/mod.rs"]
 mod tests;

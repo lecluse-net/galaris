@@ -17,4 +17,5 @@ pub(super) async fn pending(db: &mut PgConnection, model: Option<&str>) -> Resul
 }
 
 #[cfg(test)]
+#[path = "../../tests/scheduler/publisher/resources/mod.rs"]
 mod tests;

@@ -226,4 +226,5 @@ async fn process(db: &mut Tx<'_>, account: &Account, value: &Value) -> Result<()
 }
 
 #[cfg(test)]
+#[path = "tests/receive/mod.rs"]
 mod tests;

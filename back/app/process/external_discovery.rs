@@ -165,4 +165,5 @@ fn error_detail(code: &str, headers: &HeaderMap) -> &'static str {
 }
 
 #[cfg(test)]
+#[path = "tests/external_discovery/mod.rs"]
 mod tests;

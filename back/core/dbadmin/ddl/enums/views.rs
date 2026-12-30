@@ -50,10 +50,10 @@ pub(super) async fn inspect(
     sqlx::query("SET LOCAL jit = off")
         .execute(&mut *catalog)
         .await?;
-    let mut pending: Vec<Dependency> = sqlx::query_as(&format!(
+    let mut pending: Vec<Dependency> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         include_str!("views_scope.sql"),
         fingerprint = VIEW_FINGERPRINT,
-    ))
+    )))
     .bind(replacements.iter().map(|ty| ty.schema).collect::<Vec<_>>())
     .bind(replacements.iter().map(|ty| ty.name).collect::<Vec<_>>())
     .fetch_all(&mut *catalog)
@@ -68,7 +68,7 @@ pub(super) async fn inspect(
         }
         if view.rebuild {
             if view.refresh
-                && sqlx::query_scalar(&foreign_dependencies("$1::bigint"))
+                && sqlx::query_scalar(sqlx::AssertSqlSafe(foreign_dependencies("$1::bigint")))
                     .bind(view.oid)
                     .fetch_one(&mut *connection)
                     .await?
@@ -320,7 +320,7 @@ impl ViewDefault {
             .flatten()
         {
             let expression = array_mapping("$1::text[]", &target.array_labels());
-            let value: String = sqlx::query_scalar(&format!("SELECT ({expression})::text"))
+            let value: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT ({expression})::text")))
                 .bind(value)
                 .fetch_one(&mut *connection)
                 .await?;

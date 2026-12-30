@@ -110,7 +110,7 @@ pub(super) async fn visible(
          LEFT JOIN public.document_list_positions p ON p.user_id=$2 AND p.document_id=candidate.id
          ORDER BY COALESCE(p.position,0),lower(candidate.title),candidate.id"
     );
-    sqlx::query_scalar(&sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(requested)
         .bind(user)
         .bind(None::<i32>)

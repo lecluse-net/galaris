@@ -78,6 +78,14 @@ export default defineConfig({
     },
     build: {
         manifest: true,
+        // Compress the shell's static dependencies together. Routes stay lazy.
+        rolldownOptions: {
+            output: {
+                codeSplitting: {
+                    groups: [{ name: 'startup', test: /[\\/]core[\\/]main\.ts$/, includeDependenciesRecursively: true }],
+                },
+            },
+        },
         // Keep even the smallest math fonts on our origin: the application CSP
         // deliberately does not allow data: fonts. Exports embed their own copy.
         assetsInlineLimit: filePath => filePath.includes('/mathlive/fonts/') ? false : undefined,

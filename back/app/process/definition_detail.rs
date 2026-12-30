@@ -62,7 +62,7 @@ async fn respond(
     include_imports: bool,
     facts: Vec<crate::core::events::Fact>,
 ) -> Result<Json<Value>, ApiError> {
-    let saved: Saved = sqlx::query_as(&format!(
+    let saved: Saved = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{PRINCIPALS}
          SELECT d.bpmn_xml AS xml,CASE WHEN $6 THEN r.bpmn_sources END AS sources,
                 jsonb_build_object(
@@ -88,7 +88,7 @@ async fn respond(
          LEFT JOIN public.agents a ON a.id=d.agent_id AND a.deleted_at IS NULL
          LEFT JOIN public.users u ON u.id=d.owner_user_id
          WHERE d.id=$1"
-    ))
+    )))
     .bind(id)
     .bind(actor.user.id)
     .bind(global)
@@ -144,6 +144,7 @@ impl Saved {
 }
 
 #[cfg(test)]
+#[path = "tests/definition_detail/mod.rs"]
 mod tests;
 #[cfg(test)]
 pub(super) use tests::verify;

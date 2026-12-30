@@ -33,6 +33,7 @@ type Tx<'a> = Transaction<'a, Postgres>;
 pub(crate) mod accounting;
 pub(crate) mod native;
 #[cfg(test)]
+#[path = "tests/deep_tools/mod.rs"]
 mod tests;
 
 pub(crate) struct DeepTeamDirectory {

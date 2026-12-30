@@ -66,7 +66,7 @@ impl Probe {
     ) -> Result<(Self, Option<Inventory>), ApiError> {
         let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
         let global = super::administration::account_scope(&mut *tx, actor, headers, READ_PRIVILEGES).await?;
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT c.service_id,c.agent_id,c.active,s.code AS service_code,
               target.code IS NOT NULL AS mcp,target.*,
               array_remove(CASE
@@ -99,7 +99,7 @@ impl Probe {
              WHERE c.id=$1 AND (c.user_id=$2 OR EXISTS (
                 SELECT FROM public.agents a WHERE a.id=c.agent_id
                   AND ($3 OR (a.user_id=$2 AND a.deleted_at IS NULL))))"
-        ))
+        )))
         .bind(id)
         .bind(actor.user.id)
         .bind(global)
@@ -341,7 +341,7 @@ pub(crate) async fn saved_many(
         if ids.is_empty() {
             continue;
         }
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT c.id,c.agent_id,c.service_id,{CONNECTION_COLUMNS},can_disable,global_params,
                     coalesce((SELECT jsonb_object_agg(p.param_name,p.param_value)
                               FROM public.connection_params p WHERE p.connection_id=c.id),'{{}}') AS locals
@@ -349,7 +349,7 @@ pub(crate) async fn saved_many(
              JOIN public.connections c ON c.id=r.account AND c.agent_id=r.agent
                AND c.service_id=r.service AND c.active=r.enabled
              JOIN public.services s ON s.id=c.service_id ORDER BY c.id"
-        ))
+        )))
         .bind(ids)
         .bind(agents)
         .bind(services)
@@ -370,9 +370,9 @@ pub(crate) async fn saved_many(
 }
 
 async fn service_row(db: &mut PgConnection, service: i32) -> Result<Option<PgRow>, sqlx::Error> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {CONNECTION_COLUMNS},can_disable,global_params FROM public.services WHERE id=$1"
-    ))
+    )))
     .bind(service)
     .fetch_optional(db)
     .await

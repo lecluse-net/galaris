@@ -122,7 +122,7 @@ pub async fn operate(
         }
         _ => return Ok(false),
     };
-    sqlx::query(&format!("ALTER SUBSCRIPTION {} {clause}", ident(name)))
+    sqlx::query(sqlx::AssertSqlSafe(format!("ALTER SUBSCRIPTION {} {clause}", ident(name))))
         .execute(connection)
         .await?;
     Ok(true)

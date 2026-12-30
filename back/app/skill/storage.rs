@@ -393,4 +393,5 @@ pub(super) use changes::Change;
 pub(super) mod ownership;
 
 #[cfg(test)]
+#[path = "tests/storage/mod.rs"]
 pub(super) mod tests;

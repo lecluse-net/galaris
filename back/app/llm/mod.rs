@@ -30,6 +30,7 @@ mod embedding;
 pub(crate) mod embedding_router;
 pub(crate) mod event_retention;
 #[cfg(test)]
+#[path = "tests/support/fixture_catalog.rs"]
 pub(crate) mod fixture_catalog;
 pub(crate) mod inference_router;
 pub(crate) mod model_admission;

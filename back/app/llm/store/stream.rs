@@ -15,6 +15,7 @@ use crate::app::harness::contracts::{AIMessage, MessageType, StreamMode};
 
 mod disk;
 #[cfg(test)]
+#[path = "../tests/store/stream/mod.rs"]
 mod tests;
 
 // Bound both tiny messages and long responses. A slow reader has no private

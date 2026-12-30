@@ -609,4 +609,5 @@ pub(super) async fn poll(
 }
 
 #[cfg(test)]
+#[path = "tests/judgement/mod.rs"]
 mod tests;

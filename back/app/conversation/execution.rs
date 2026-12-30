@@ -1819,6 +1819,7 @@ async fn deep_events(
 }
 
 #[cfg(test)]
+#[path = "tests/execution/mod.rs"]
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::run_deep_fixture;

@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 mod preview;
 #[cfg(test)]
+#[path = "tests/approval_notifications/mod.rs"]
 mod tests;
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
@@ -58,7 +59,7 @@ impl Notifications {
 // round trip when idle. After any pending deliveries, use a fresh snapshot
 // for withdrawals so decisions made during the sweep are still visible.
 async fn due(pool: &PgPool) -> Result<Notifications, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH queue AS MATERIALIZED (SELECT ARRAY(
             SELECT id FROM public.mail_outbound_deliveries
             WHERE status='pending_approval' AND raw_message IS NOT NULL AND approval_notified_at IS NULL
@@ -66,7 +67,7 @@ async fn due(pool: &PgPool) -> Result<Notifications, sqlx::Error> {
             ORDER BY created_at,id
          ) AS pending)
          SELECT pending,CASE WHEN cardinality(pending)=0 THEN ARRAY({FINISHED}) END AS finished FROM queue"
-    ))
+    )))
     .fetch_one(pool)
     .await
 }

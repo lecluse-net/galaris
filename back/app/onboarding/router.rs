@@ -24,4 +24,5 @@ async fn get_overview(
 }
 
 #[cfg(test)]
+#[path = "tests/router/mod.rs"]
 mod tests;

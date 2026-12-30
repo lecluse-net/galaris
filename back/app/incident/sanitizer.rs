@@ -287,4 +287,5 @@ fn secret_key(key: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "tests/sanitizer/mod.rs"]
 mod tests;

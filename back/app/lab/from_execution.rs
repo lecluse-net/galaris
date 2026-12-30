@@ -1,5 +1,6 @@
 //! Copy a persisted executor trace under the current manager's agent scope.
 #[cfg(test)]
+#[path = "tests/from_execution/mod.rs"]
 mod tests;
 
 use super::{

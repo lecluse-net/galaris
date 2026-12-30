@@ -214,16 +214,16 @@ pub(crate) async fn evaluate(
             std::borrow::Cow::Borrowed(query)
         }
     };
-    let (graph,previous,launcher):(Value,Value,i32)=sqlx::query_as(&state_query("SELECT launch_snapshot#>'{definition,graph}',
+    let (graph,previous,launcher):(Value,Value,i32)=sqlx::query_as(sqlx::AssertSqlSafe(state_query("SELECT launch_snapshot#>'{definition,graph}',
  CASE WHEN $3 THEN data ELSE '{}'::jsonb END, launcher_agent_id FROM public.process_runs
  WHERE id=$1 AND engine_code='galaris' AND deleted_at IS NULL AND launch_snapshot#>'{definition,graph}' IS NOT NULL
- AND ($2 OR (status IN ('waiting','running','queued') AND coalesce(engine_metadata#>>'{native,cancel_requested}','false')='false'))"))
+ AND ($2 OR (status IN ('waiting','running','queued') AND coalesce(engine_metadata#>>'{native,cancel_requested}','false')='false'))")))
  .bind(run).bind(request.status=="RESOLVED").bind(meta["partial"]==true)
  .fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     if !meta["question_id"].is_null() {
         let qid = parse("question_id")?;
         let (work,node,key,current,agent,node_status,attempt_status):(Uuid,Uuid,String,Value,i32,String,String)=sqlx::query_as(
-        &state_query("SELECT a.work_id,n.id,n.node_key,
+        sqlx::AssertSqlSafe(state_query("SELECT a.work_id,n.id,n.node_key,
         CASE WHEN n.context#>'{activity_question,id}'=to_jsonb($4::uuid) THEN n.context->'activity_question'
              ELSE (SELECT answer FROM jsonb_array_elements(n.context->'activity_questions') answer
                    WHERE answer->'id'=to_jsonb($4::uuid) AND answer->>'status'='answered') END,w.agent_id,n.status,a.status FROM public.process_node_attempts a
@@ -232,7 +232,7 @@ pub(crate) async fn evaluate(
         AND n.context->'native_work'=to_jsonb(w.id) AND w.data->'native_process_activity'='true' AND w.requester_user_id=$3
         AND ($5 OR (w.data#>'{input_request,key}'=to_jsonb($4::uuid) AND n.context#>'{activity_question,id}'=to_jsonb($4::uuid)))
         AND w.data->>'process_run_id'=n.run_id::text AND w.data->>'process_node_run_id'=n.id::text
-        AND w.deleted_at IS NULL AND NOT w.cancel_requested"))
+        AND w.deleted_at IS NULL AND NOT w.cancel_requested")))
         .bind(id).bind(run).bind(participant.user).bind(qid).bind(request.status=="RESOLVED").fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         if current["user_id"] != participant.user
             || current["outputs"] != meta["outputs"]
@@ -271,9 +271,9 @@ pub(crate) async fn evaluate(
         }
         return Ok(json!({"completed":true,"reference":reference,"applied":applied}));
     }
-    let state=sqlx::query(&state_query("SELECT n.node_key, n.status AS node_status, a.status,a.receipt FROM public.process_node_attempts a
+    let state=sqlx::query(sqlx::AssertSqlSafe(state_query("SELECT n.node_key, n.status AS node_status, a.status,a.receipt FROM public.process_node_attempts a
  JOIN public.process_node_runs n ON n.id=a.node_run_id WHERE a.id=$1 AND n.run_id=$2 AND n.context->'human_user_id'=to_jsonb($3::integer)
- AND coalesce(n.context->'body_path','[]'::jsonb)='[]' AND a.work_id IS NULL AND a.child_run_id IS NULL"))
+ AND coalesce(n.context->'body_path','[]'::jsonb)='[]' AND a.work_id IS NULL AND a.child_run_id IS NULL")))
  .bind(id).bind(run).bind(participant.user).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     let data = output(&graph, state.get("node_key"), meta, args)?;
     let applied = request.status == "PENDING";
@@ -396,37 +396,5 @@ pub(crate) async fn evaluate(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn partial_outputs_preserve_existing_false_and_zero_but_require_missing_values_and_current_files()
-     {
-        let mut meta = json!({"outputs":[
-            {"name":"agreed","type":"bool","nullable":false},
-            {"name":"amount","type":"int","nullable":false},
-            {"name":"note","type":"string","nullable":true}
-        ]});
-        let previous =
-            json!({"agreed":{"type":"bool","value":false},"amount":{"type":"int","value":0}});
-        let empty = json!({});
-        assert_eq!(
-            retained_outputs(&meta, &empty, &previous).unwrap(),
-            ["agreed", "amount"]
-        );
-        assert!(retained_outputs(&meta, &empty, &empty).is_err());
-        assert!(
-            retained_outputs(
-                &meta,
-                &empty,
-                &json!({
-                    "amount":{"type":"int","value":null},"agreed":{"type":"bool","value":false}
-                })
-            )
-            .is_err()
-        );
-        meta["outputs"][0] = json!({"name":"invoice","type":"File","nullable":false});
-        let stale = json!({"invoice":{"type":"File","value":"synthetic://previous"}});
-        assert!(retained_outputs(&meta, &previous, &stale).is_err());
-    }
-}
+#[path = "../tests/mcp/reply/mod.rs"]
+mod tests;

@@ -37,7 +37,7 @@ pub(in crate::app::process) async fn query(
            AND ($1 IS NOT NULL OR d.deleted_at IS NULL)
            AND (NOT $10::boolean OR r.engine_code<>'galaris' OR (d.deleted_at IS NULL AND {NATIVE_ACL}))
            ORDER BY r.created_at DESC,r.id DESC LIMIT $11 FOR SHARE OF r");
-    let mut runs: Vec<Run> = sqlx::query_as(&sql)
+    let mut runs: Vec<Run> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(None::<i32>)
         .bind(false)

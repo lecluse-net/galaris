@@ -93,12 +93,12 @@ pub(super) async fn source(
     room_id: Uuid,
     requester: i32,
 ) -> Result<Option<Source>, InferenceError> {
-    let active = sqlx::query_as::<_, (Uuid, Uuid, Uuid, Uuid, String, Value)>(&format!(
+    let active = sqlx::query_as::<_, (Uuid, Uuid, Uuid, Uuid, String, Value)>(sqlx::AssertSqlSafe(format!(
         "SELECT s.id AS session_id,active.id AS submission_id,active.lease_token,active.message_id,
                 input.text,i.request
          {SOURCE_FROM}
          WHERE {STAGE_SCOPE} AND {REDIRECTABLE} FOR SHARE OF input,sender,member",
-    ))
+    )))
     .bind(room_id)
     .bind(requester)
     .fetch_optional(&mut **db)
@@ -123,9 +123,9 @@ pub(in crate::app::conversation) async fn steerable_submission(
     room_id: Uuid,
     requester: i32,
 ) -> Result<Option<Uuid>, InferenceError> {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT active.id {SOURCE_FROM} WHERE {STAGE_SCOPE} AND {REDIRECTABLE}"
-    ))
+    )))
     .bind(room_id)
     .bind(requester)
     .fetch_optional(&mut **db)
@@ -147,7 +147,7 @@ async fn queued_replacement(
     } else {
         ""
     };
-    let linked = sqlx::query_as::<_, (Uuid, i32, Value, String, Value, Option<Uuid>, Option<Value>)>(&format!(
+    let linked = sqlx::query_as::<_, (Uuid, i32, Value, String, Value, Option<Uuid>, Option<Value>)>(sqlx::AssertSqlSafe(format!(
         "SELECT queued.id,s.requester_user_id,queued.inference_admission#>'{{rust_text_queue,redirect}}',
                 input.text,i.request,terminal.id,terminal.result {SOURCE_FROM}
          LEFT JOIN public.llm_inference_attempts terminal ON terminal.inference_id=i.id
@@ -175,7 +175,7 @@ async fn queued_replacement(
            AND queued.inference_admission#>>'{{rust_text_queue,redirect,lease_token}}'=active.lease_token::text
            AND queued.inference_admission#>>'{{rust_text_queue,redirect,message_id}}'=active.message_id::text
          ORDER BY newer.journal_position LIMIT 1 {lock}",
-    )).bind(claim.session_id).bind(claim.submission_id).bind(claim.lease_token).bind(claim.agent_id)
+    ))).bind(claim.session_id).bind(claim.submission_id).bind(claim.lease_token).bind(claim.agent_id)
      .bind(replacement).bind(completed_at).fetch_optional(&mut **db).await.map_err(storage)?;
     let Some((id, requester, proof, text, request, attempt, result)) = linked else {
         return Ok(None);

@@ -120,6 +120,7 @@ async fn judge_repeatability(
 }
 
 #[cfg(test)]
+#[path = "tests/routes/mod.rs"]
 pub(super) mod tests;
 
 async fn config(

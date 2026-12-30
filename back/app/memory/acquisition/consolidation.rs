@@ -14,6 +14,7 @@ use sqlx::Acquire;
 
 mod note;
 #[cfg(test)]
+#[path = "../tests/acquisition/consolidation/mod.rs"]
 mod tests;
 
 #[derive(sqlx::FromRow)]

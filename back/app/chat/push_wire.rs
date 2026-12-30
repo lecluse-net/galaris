@@ -249,4 +249,5 @@ fn authorization(
 }
 
 #[cfg(test)]
+#[path = "tests/push_wire/mod.rs"]
 mod tests;

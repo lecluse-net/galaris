@@ -27,29 +27,8 @@ fn configure_runtime(log_level: tracing::Level) {
         .init();
 }
 
-#[test]
-fn cold_start_builds_the_first_worker_http_client() {
-    // Other tests can initialize the process-wide TLS provider before this one.
-    const CHILD: &str = "GALARIS_TEST_COLD_START";
-    if env::var_os(CHILD).is_none() {
-        let test = std::thread::current();
-        let result = std::process::Command::new(env::current_exe().unwrap())
-            .args(["--exact", test.name().unwrap()])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        let output = String::from_utf8_lossy(&result.stdout);
-        assert!(
-            result.status.success() && output.contains("1 passed"),
-            "{output}{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        return;
-    }
-
-    configure_runtime(tracing::Level::WARN);
-    reqwest::Client::builder().no_proxy().build().unwrap();
-}
+#[cfg(test)]
+include!("tests/backend/startup.rs");
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn Error>> {
@@ -369,8 +348,8 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             })
         })
     });
-    let scheduled_mail = tokio::spawn(health::rollout::worker(shutdown.clone(), bridge::mail::serve_scheduled(state.clone(), shutdown.clone())));
-    let inbox_sync = tokio::spawn(health::rollout::worker(shutdown.clone(), bridge::mail::serve_inboxes(state.clone(), shutdown.clone())));
+    let scheduled_mail = tokio::spawn(health::rollout::worker(shutdown.clone(), app::messenger::mail::serve_scheduled(state.clone(), shutdown.clone())));
+    let inbox_sync = tokio::spawn(health::rollout::worker(shutdown.clone(), app::messenger::mail::serve_inboxes(state.clone(), shutdown.clone())));
     let editor_sessions = tokio::spawn(health::rollout::worker(shutdown.clone(), app::code::serve(state.clone())));
     runtime.watch("editor_sessions", false, &editor_sessions);
     let pricing_worker = tokio::spawn(health::rollout::worker(shutdown.clone(), app::llm::provider_pricing::serve(state.clone())));
@@ -441,7 +420,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::agent::management_read::routes())
             .merge(app::agent::openai::routes())
             .merge(app::work::native_text::openai::routes()
-                .layer(axum::Extension(bridge::n8n::EXECUTION_LOOKUP)))
+                .layer(axum::Extension(app::process::execution_lookup())))
             .merge(app::agent::avatar::routes())
             .merge(app::agent::preparation::routes(
                 app::harnesses::driver_catalogue,
@@ -473,7 +452,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::calendar::routes())
             .merge(app::dashboard::routes())
             .merge(app::process::routes())
-            .merge(process_discovery(&settings))
+            .merge(app::process::discovery_routes(settings.app_host.clone()))
             .merge(app::dataset::routes())
             .merge(app::document::routes())
             .merge(app::goal::routes())
@@ -488,8 +467,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::conversation::routes())
             .merge(app::dream::routes())
             .merge(app::messenger::routes())
-            .merge(bridge::whatsapp::routes())
-            .merge(bridge::one_bot::routes())
+            .merge(app::messenger::webhook_routes())
             .merge(app::plugin::routes())
             .merge(app::skill::routes())
             .merge(app::topic::routes(!memory_cleanup.is_empty()))
@@ -508,8 +486,8 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::llm::personal_audio::routes())
             .merge(app::multimedia::router::routes())
             .merge(app::llm::embedded_anthropic::routes())
-            .merge(bridge::mail::routes())
-            .merge(bridge::n8n::routes(settings.app_host.clone()))
+            .merge(app::messenger::mail::routes())
+            .merge(app::process::engine_settings(settings.app_host.clone()))
             // Extractors otherwise reject valid JSON and forms at Axum's
             // default 2 MiB, before the operation can apply its actual rules.
             .layer(axum::extract::DefaultBodyLimit::disable())
@@ -673,16 +651,6 @@ fn agent_write_routes() -> axum::Router<AppState> {
     }))
 }
 
-fn process_discovery(settings: &Settings) -> axum::Router<AppState> {
-    app::process::external_discovery::routes(
-        vec![app::process::external_discovery::DefinitionDiscovery {
-            service_code: bridge::n8n::SERVICE_CODE,
-            discover: bridge::n8n::discover_definitions,
-        }],
-        settings.app_host.clone(),
-    )
-}
-
 fn account_routes() -> axum::Router<AppState> {
     user::account_routes(user::AccountHooks {
         project_access: app::document::project_account_access,
@@ -757,7 +725,7 @@ fn standalone_maintenance(
             runtime,
             pool,
             "mail_approval_notifications",
-            bridge::mail::serve_approval_notifications,
+            app::messenger::mail::serve_approval_notifications,
         ),
         supervise(
             runtime,

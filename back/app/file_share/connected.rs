@@ -27,7 +27,7 @@ pub(super) async fn binding(
 ) -> Result<Option<MediaBinding>, sqlx::Error> {
     static LOOKUP: LazyLock<String> = LazyLock::new(|| lookup_sql(false));
     use sqlx::{FromRow, Row};
-    let Some(row) = sqlx::query(&LOOKUP).bind(agent).bind(uri).fetch_optional(&mut *db).await? else { return Ok(None); };
+    let Some(row) = sqlx::query(LOOKUP.as_str()).bind(agent).bind(uri).fetch_optional(&mut *db).await? else { return Ok(None); };
     let protocol: String = row.try_get("protocol")?;
     if protocol.contains('.') && crate::app::plugin::file_names(db, &protocol).await?.is_none() { return Ok(None); }
     Ok(Some(MediaBinding::from_row(&row)?))
@@ -45,7 +45,7 @@ pub(super) async fn bound_account(
     use sqlx::FromRow;
     static LOOKUP: LazyLock<String> = LazyLock::new(|| lookup_sql(true));
     let Some((scheme, _)) = uri.split_once("://") else { return Ok(None) };
-    let Some(row) = sqlx::query(&LOOKUP).bind(agent).bind(uri).fetch_optional(&mut *db).await? else {
+    let Some(row) = sqlx::query(LOOKUP.as_str()).bind(agent).bind(uri).fetch_optional(&mut *db).await? else {
         return Ok(None);
     };
     let binding = MediaBinding::from_row(&row)?;
@@ -195,7 +195,7 @@ pub(crate) async fn probe_remote_media(
         include_str!("connected_binding.sql"),
         include_str!("mail_binding.sql").replace("$5::boolean", "$3::boolean")
     ));
-    let live: BTreeMap<_, _> = sqlx::query_as::<_, (String, i32, String)>(&CHECKS)
+    let live: BTreeMap<_, _> = sqlx::query_as::<_, (String, i32, String)>(CHECKS.as_str())
         .bind(agent)
         .bind(&uris)
         .bind(mail)
@@ -289,7 +289,7 @@ impl Transport {
         &self,
         path: &str,
         list: bool,
-    ) -> Result<Vec<crate::bridge::file_locator::Entry>, axum::http::StatusCode> {
+    ) -> Result<Vec<crate::app::file_share::locator::Entry>, axum::http::StatusCode> {
         match self {
             Self::Plugin(files) => files.browse(path, list).await,
             Self::Nextcloud(dav) => dav.browse(path, list).await,

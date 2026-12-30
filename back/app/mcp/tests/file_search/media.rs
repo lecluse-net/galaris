@@ -1,6 +1,7 @@
 use super::*;
 use axum::{Json, Router, routing::post};
 use tokio::process::Command;
+#[path = "media/long.rs"]
 mod long;
 
 async fn generate(kind: &str) -> Vec<u8> {

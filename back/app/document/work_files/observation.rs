@@ -75,7 +75,7 @@ pub(crate) async fn authorize_observation(
                   WHERE NOT EXISTS (SELECT FROM readable r JOIN public.documents doc ON doc.id=r.id
                     WHERE r.id=d.id AND NOT r.folder AND (r.document_format IN ('text','mindmap') OR position('.' in r.document_format)>0)
                       AND doc.provider_code='native' AND doc.storage_kind IN ('text','file')))");
-        let allowed: bool = sqlx::query_scalar(&sql)
+        let allowed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(base).bind(requester).bind(agent)
             .bind(folders.into_iter().collect::<Vec<_>>()).bind(&files)
             .fetch_one(&mut **tx).await.map_err(|_| InferenceError::Storage)?;
@@ -97,7 +97,7 @@ pub(crate) async fn authorize_observation(
         ) candidate CROSS JOIN LATERAL ({}) acl
         WHERE acl.allowed OR (candidate.owner_agent_id=$3 AND $4::text IS NOT NULL
               AND starts_with(candidate.creation_key,$4))", super::super::live_acl::work_read_subquery());
-        sqlx::query_scalar::<_, Uuid>(&sql)
+        sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&files).bind(requester).bind(agent)
             .bind(work.map(|w| format!("work-file-create:v1:{agent}:{w}:")))
             .fetch_all(&mut **tx).await.map_err(|_| InferenceError::Storage)?.len()

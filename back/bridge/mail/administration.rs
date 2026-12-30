@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::get,
@@ -24,6 +24,7 @@ use crate::{
 const GLOBAL: &str = "AGENT_MANAGE_ALL";
 
 #[cfg(test)]
+#[path = "tests/administration/mod.rs"]
 mod tests;
 mod access;
 pub(crate) async fn test_saved_connection(
@@ -36,27 +37,20 @@ pub(crate) async fn test_saved_connection(
 }
 
 #[derive(Clone)]
-enum Transport {
+pub(crate) enum Transport {
     System,
     #[cfg(test)]
     Fixture(std::sync::Arc<rustls::ClientConfig>),
 }
 
-pub(super) fn routes() -> Router<AppState> {
-    router(Transport::System)
-}
-
-fn router(transport: Transport) -> Router<AppState> {
-    Router::new().merge(access::routes(transport.clone())).route(
-        "/api/mail/connections/{connection_id}/mailboxes",
-        get(
-            move |State(state): State<AppState>,
-                  actor: Actor,
-                  headers: HeaderMap,
-                  Path(connection): Path<i32>| async move {
-                mailboxes(&state, &actor, &headers, connection, transport).await
-            },
-        ),
+pub(crate) fn mailbox_list(transport: Transport) -> axum::routing::MethodRouter<AppState> {
+    get(
+        move |State(state): State<AppState>,
+              actor: Actor,
+              headers: HeaderMap,
+              Path(connection): Path<i32>| async move {
+            mailboxes(&state, &actor, &headers, connection, transport).await
+        },
     )
 }
 
@@ -317,12 +311,7 @@ fn endpoint(
     })
 }
 
-#[test]
-fn configured_mail_delays_are_only_limited_by_the_timer_representation() {
-    assert_eq!(wire_number(Some("100_000".into()), 30), Ok(100_000));
-    assert_eq!(wire_number(None, 30), Ok(30));
-    assert_eq!(
-        wire_number(Some("bad".into()), 30),
-        Err(Failure::Configuration)
-    );
-}
+#[cfg(test)]
+include!("tests/administration/cases.rs");
+
+pub(crate) use access::{browser_message, connection_test};

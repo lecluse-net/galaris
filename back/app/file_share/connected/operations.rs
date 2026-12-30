@@ -2,7 +2,7 @@
 use super::Transport;
 use crate::{
     app::file_share::browser,
-    bridge::file_locator::Entry,
+    app::file_share::locator::Entry,
 };
 use axum::http::StatusCode;
 use serde_json::Value;

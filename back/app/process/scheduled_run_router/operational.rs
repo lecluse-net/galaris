@@ -45,7 +45,7 @@ pub(super) async fn read(
     visible_children: &[Uuid],
 ) -> Result<Value, sqlx::Error> {
     let now = Utc::now();
-    let row: Observation = sqlx::query_as(&format!(
+    let row: Observation = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT r.status,coalesce(r.launch_snapshot#>'{{definition,graph}}','{{}}') AS graph,
              coalesce(r.engine_metadata->'native','{{}}') AS state,
              CASE WHEN r.status='waiting' AND r.engine_metadata#>>'{{input_preparation,status}}'
@@ -72,7 +72,7 @@ pub(super) async fn read(
                   FROM public.process_node_runs WHERE run_id=$1 GROUP BY status) totals
          ) nodes
          WHERE r.id=$1 AND r.deleted_at IS NULL"
-    ))
+    )))
     .bind(run).bind(PROFILE).fetch_one(&mut *db).await?;
     let status = row.status.as_str();
     let terminal = matches!(status, "success" | "error" | "cancelled");
@@ -467,31 +467,5 @@ pub(super) async fn verify(
     assert!(done["operational"]["blocker"].is_null());
 }
 
-#[test]
-fn work_waits_only_identify_visible_child_runs() {
-    let child = Uuid::new_v4();
-    let item = json!({
-        "operational_state":"WAITING","pause_reasons":[],
-        "waits":[
-            {"kind":"PROCESS","process_run_id":child,"process_label":"Review"},
-            {"kind":"PROCESS","process_run_id":Uuid::new_v4(),"process_label":"Restricted"}
-        ]
-    });
-    let node = Active {
-        id: Uuid::new_v4(),
-        node_key: "review".into(),
-        status: "waiting".into(),
-        context: json!({}),
-        since: None,
-        attempt: None,
-        prompt: None,
-        work_id: Some(Uuid::new_v4()),
-        child_run_id: None,
-        room: None,
-        assignee: None,
-    };
-    let activity = signal(node, &json!({}), Some(&item), &[child]);
-    assert_eq!(activity["kind"], "work_wait");
-    assert_eq!(activity["work"]["waits"][0], item["waits"][0]);
-    assert_eq!(activity["work"]["waits"][1], json!({"kind":"PROCESS"}));
-}
+#[cfg(test)]
+include!("../tests/scheduled_run_router/operational/cases.rs");

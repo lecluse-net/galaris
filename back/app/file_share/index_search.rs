@@ -95,7 +95,7 @@ impl Request<'_> {
 
     async fn rank(&self, db: &mut Db, vector: Option<&str>) -> Result<Vec<Hit>, ApiError> {
         static RANK: LazyLock<String> = LazyLock::new(|| sources() + &ranking());
-        Ok(sqlx::query_as(&RANK)
+        Ok(sqlx::query_as(RANK.as_str())
             .bind(self.agent)
             .bind(&self.criteria)
             .bind(vector)
@@ -134,7 +134,7 @@ pub(crate) async fn search(
         static EMBEDDINGS: LazyLock<String> = LazyLock::new(|| {
             sources() + " SELECT EXISTS(SELECT FROM eligible e,options o WHERE e.embedding_model_key=o.model)"
         });
-        if sqlx::query_scalar::<_, bool>(&EMBEDDINGS)
+        if sqlx::query_scalar::<_, bool>(EMBEDDINGS.as_str())
             .bind(agent)
             .bind(&request.criteria)
             .fetch_one(&mut *db)

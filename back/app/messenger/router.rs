@@ -18,6 +18,7 @@ use crate::core::{
 use super::{catalogue, diagnostics, directory};
 mod decisions;
 #[cfg(test)]
+#[path = "tests/router/mod.rs"]
 mod tests;
 
 pub(crate) fn routes() -> Router<AppState> {

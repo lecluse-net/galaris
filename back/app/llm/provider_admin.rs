@@ -179,16 +179,16 @@ pub(super) fn invalid(detail: impl Into<String>) -> ApiError {
 }
 
 pub(super) async fn list(pool: &PgPool, active_only: bool) -> Result<Vec<Provider<bool>>, ApiError> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{DIRECTORY} AND (NOT $1 OR is_active) ORDER BY name, id"
-    ))
+    )))
     .bind(active_only)
     .fetch_all(pool)
     .await?)
 }
 
 pub(super) async fn detail(pool: &PgPool, id: i32) -> Result<Option<Provider<bool>>, ApiError> {
-    Ok(sqlx::query_as(&format!("{DIRECTORY} AND id = $1"))
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!("{DIRECTORY} AND id = $1")))
         .bind(id)
         .fetch_optional(pool)
         .await?)
@@ -198,7 +198,7 @@ pub(super) async fn active_for_discovery(
     pool: &PgPool,
     ids: &[i32],
 ) -> Result<std::collections::BTreeMap<i32, Provider>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, Provider>(&format!("{SELECT} AND is_active AND id=ANY($1)"))
+    let rows = sqlx::query_as::<_, Provider>(sqlx::AssertSqlSafe(format!("{SELECT} AND is_active AND id=ANY($1)")))
         .bind(ids)
         .fetch_all(pool)
         .await?;
@@ -210,7 +210,7 @@ pub(super) async fn read(pool: &PgPool, id: i32) -> Result<Provider, ApiError> {
 }
 
 pub(super) async fn find(pool: &PgPool, id: i32) -> Result<Option<Provider>, ApiError> {
-    Ok(sqlx::query_as(&format!("{SELECT} AND id = $1"))
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT} AND id = $1")))
         .bind(id)
         .fetch_optional(pool)
         .await?)
@@ -237,7 +237,7 @@ pub(super) async fn lock(
     headers: &HeaderMap,
     id: i32,
 ) -> Result<Provider, ApiError> {
-    sqlx::query_as(&format!("{SELECT} AND id = $1 FOR UPDATE"))
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT} AND id = $1 FOR UPDATE")))
         .bind(id)
         .fetch_optional(connection)
         .await?
@@ -249,9 +249,9 @@ pub(super) async fn read_catalog(
     code: &str,
     owner: i32,
 ) -> Result<Option<Provider>, ApiError> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{SELECT} AND catalog_code = $1 AND ($1 <> 'openai-chatgpt' OR user_id = $2)"
-    ))
+    )))
     .bind(code)
     .bind(owner)
     .fetch_optional(pool)
@@ -262,11 +262,11 @@ pub(super) async fn personal_chatgpt(
     pool: &PgPool,
     owner: i32,
 ) -> Result<Option<Provider>, ApiError> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{SELECT} AND catalog_code='openai-chatgpt' AND user_id=$1
            AND (chatgpt_configured OR is_active OR subscription_acknowledged
                 OR NULLIF(oauth_credentials, '') IS NOT NULL)"
-    ))
+    )))
     .bind(owner)
     .fetch_optional(pool)
     .await?)
@@ -448,9 +448,9 @@ async fn configure_in_scope(
         ),
         (None, None) => return Err(invalid(format!("Unknown provider catalog code: {code}"))),
     };
-    let existing: Option<Provider> = sqlx::query_as(&format!(
+    let existing: Option<Provider> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{SELECT} AND catalog_code = $1 AND ($1 <> 'openai-chatgpt' OR user_id = $2) FOR UPDATE"
-    ))
+    )))
     .bind(code)
     .bind(owner)
     .fetch_optional(&mut *tx)
@@ -859,12 +859,12 @@ async fn insert(
     p: &Provider,
     actor: i32,
 ) -> Result<Provider, ApiError> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO public.llm_providers (name, catalog_code, provider_type, base_url, transcription_base_url,
         api_key, management_api_key, user_id, subscription_acknowledged, configuration,
         is_active, max_concurrent_calls, created_by, chatgpt_configured, oauth_credentials)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) {RETURNING}"
-    )).bind(&p.name).bind(&p.catalog_code).bind(&p.provider_type).bind(&p.base_url)
+    ))).bind(&p.name).bind(&p.catalog_code).bind(&p.provider_type).bind(&p.base_url)
         .bind(&p.transcription_base_url).bind(&p.api_key).bind(&p.management_api_key)
         .bind(p.user_id).bind(p.subscription_acknowledged).bind(&p.configuration)
         .bind(p.is_active).bind(p.max_concurrent_calls).bind(actor)
@@ -877,7 +877,7 @@ async fn persist(
     p: &Provider,
     actor: i32,
 ) -> Result<Provider, ApiError> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE public.llm_providers SET name=$2, provider_type=$3, base_url=$4,
         transcription_base_url=$5, api_key=$6, management_api_key=$7, user_id=$8,
         subscription_acknowledged=$9, configuration=$10, is_active=$11,
@@ -886,7 +886,7 @@ async fn persist(
             (NOT $11 OR NOT $9 OR user_id IS DISTINCT FROM $8)
             THEN NULL ELSE oauth_device_challenge END
         WHERE id=$1 {RETURNING}"
-    ))
+    )))
     .bind(p.id)
     .bind(&p.name)
     .bind(&p.provider_type)

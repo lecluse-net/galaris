@@ -244,4 +244,5 @@ fn invalid_filters(headers: &HeaderMap) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/call_router/mod.rs"]
 mod tests;

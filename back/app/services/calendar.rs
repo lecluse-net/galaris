@@ -316,4 +316,5 @@ pub(crate) async fn options(
 }
 
 #[cfg(test)]
+#[path = "tests/calendar/mod.rs"]
 mod tests;

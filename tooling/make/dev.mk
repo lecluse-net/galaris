@@ -124,6 +124,10 @@ tests-rust: ## Test the Rust backend with an independent, disposable PostgreSQL 
 	@bash -c 'source "$$0"' bin/test-back.sh "$$ARGS"
 .PHONY: tests-rust
 
+tests-rust-module: ## Run local Rust unit tests without the server (MODULE=core/editorial, optional ARGS filter)
+	@bash bin/test-rust-module.sh
+.PHONY: tests-rust-module
+
 tests-rust-quick: ## Check Rust suite selection and critical regressions on disposable PostgreSQL
 	@bash -c 'source "$$0"' bin/test-back.sh --quick
 .PHONY: tests-rust-quick

@@ -405,7 +405,7 @@ def dependency_metrics(edges: list[DependencyEdge]) -> DependencyMetrics:
 
 
 def settings_map(root: Path) -> SettingsMap:
-    settings = (root / "back/core/settings.rs").read_text()
+    settings = (root / "back/core/settings/mod.rs").read_text()
     declared = set(re.findall(r'"([A-Z][A-Z_0-9]+)"', settings))
 
     env_path = root / ".env.example"

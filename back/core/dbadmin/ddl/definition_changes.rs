@@ -154,4 +154,5 @@ pub(in crate::core::dbadmin) fn between<'a>(
 }
 
 #[cfg(test)]
+#[path = "../tests/ddl/definition_changes/mod.rs"]
 mod tests;

@@ -379,4 +379,5 @@ impl Plan {
 }
 
 #[cfg(test)]
+#[path = "tests/tools/mod.rs"]
 mod tests;

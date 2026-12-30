@@ -12,6 +12,7 @@ mod request;
 mod response;
 pub(super) mod uploads;
 #[cfg(test)]
+#[path = "tests/rest/mod.rs"]
 mod tests;
 
 #[derive(Debug)]

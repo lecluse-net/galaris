@@ -135,7 +135,7 @@ async fn transition(
     selected: Option<Uuid>,
 ) -> Result<Option<Next>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let run: Option<Run> = sqlx::query_as(&format!(
+    let run: Option<Run> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT r.id,r.process_id,r.launcher_agent_id,r.status,r.launch_snapshot,r.engine_metadata,r.input,
           r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data
          {ELIGIBLE} AND ($2::uuid IS NULL OR r.id=$2)
@@ -147,7 +147,7 @@ async fn transition(
            AND (r.status='running' OR EXISTS(
                SELECT FROM public.process_start_jobs j WHERE j.run_id=r.id AND j.status='pending' AND j.available_at<=now()))
          ORDER BY r.updated_at NULLS FIRST,r.created_at,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED"
-    )).bind(PROFILE).bind(selected).fetch_optional(&mut *tx).await?;
+    ))).bind(PROFILE).bind(selected).fetch_optional(&mut *tx).await?;
     if let Some(run) = run {
         if let Some(position) = imports::pending(&run) {
             tx.commit().await?;

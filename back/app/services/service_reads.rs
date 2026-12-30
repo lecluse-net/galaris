@@ -276,7 +276,7 @@ pub(super) async fn references(
         };
         format!("({sql}{suffix})")
     }).collect::<Vec<_>>().join(",");
-    let counts: Vec<i64> = sqlx::query_scalar(&format!("SELECT ARRAY[{queries}]"))
+    let counts: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT ARRAY[{queries}]")))
         .bind(account.unwrap_or(service))
         .fetch_one(&mut **tx)
         .await
@@ -328,7 +328,7 @@ pub(super) async fn version(
             .trim()
             .trim_end_matches(';')
     );
-    let digest: Vec<u8> = sqlx::query_scalar(&sql)
+    let digest: Vec<u8> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(code)
         .fetch_one(&mut **tx)
         .await

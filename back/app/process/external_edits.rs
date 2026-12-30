@@ -189,12 +189,12 @@ struct Current {
 
 impl Edit<'_> {
     async fn current(&mut self, id: i32) -> Result<Current, ApiError> {
-        let record: Current = sqlx::query_as(&format!(
+        let record: Current = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {FIELDS},d.code IS NOT NULL AS native
              FROM public.process_definitions d
              WHERE d.id=$1 AND d.deleted_at IS NULL
                AND (d.code IS NULL OR d.bpmn_xml IS NOT NULL) FOR UPDATE"
-        ))
+        )))
         .bind(id)
         .fetch_optional(&mut *self.tx)
         .await?
@@ -230,7 +230,7 @@ impl Edit<'_> {
     async fn insert(&mut self, link: Link) -> Result<Definition, ApiError> {
         self.agent_scope(link.agent_id, true).await?;
         service(&mut self.tx, link.service_id, self.headers, true).await?;
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "WITH config AS (
                 INSERT INTO public.share_configs(id,resource_kind,created_by,updated_by)
                 VALUES($1,'process',$2,$2) RETURNING id
@@ -238,7 +238,7 @@ impl Edit<'_> {
              INSERT INTO public.process_definitions AS d
                (share_id,share_kind,created_by,updated_by,agent_id,service_id,engine_process_id,label,description)
              SELECT id,'process',$2,$2,$3,$4,$5,$6,$7 FROM config RETURNING {FIELDS}"
-        ))
+        )))
         .bind(Uuid::new_v4())
         .bind(self.user)
         .bind(link.agent_id)
@@ -306,10 +306,10 @@ impl Edit<'_> {
         if link == record.definition.link {
             return Ok((record.definition, false));
         }
-        let result = sqlx::query_as(&format!(
+        let result = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "UPDATE public.process_definitions d SET agent_id=$2,service_id=$3,engine_process_id=$4,
              label=$5,description=$6,updated_by=$7,updated_at=now() WHERE id=$1 RETURNING {FIELDS}"
-        ))
+        )))
         .bind(id)
         .bind(link.agent_id)
         .bind(link.service_id)

@@ -212,7 +212,7 @@ pub(crate) async fn lock_directory_room(
     };
     // Materialize the optional requester before locking the room. This
     // only orders locks. Origin, membership and dialogue checks still run.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH origin AS MATERIALIZED (
              SELECT r.room_id, (SELECT u.id FROM public.users u
                  WHERE u.id=r.requester_user_id FOR SHARE) AS requester
@@ -222,7 +222,7 @@ pub(crate) async fn lock_directory_room(
          JOIN origin ON origin.room_id=room.id
          WHERE room.kind='direct' AND room.deleted_at IS NULL
          FOR UPDATE OF room"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut **tx)
     .await
@@ -277,9 +277,9 @@ pub(crate) async fn owns_directory_room(
     direct_room_members(tx, room, agent, requester).await
 }
 
-/// Native Chat creates both participants with the room. Check the pair at
-/// admission under the existing room lock, without upgrading that lock.
-pub(super) async fn direct_room_members(
+/// Recheck the participants under the caller's existing room lock at
+/// admission, tool dispatch and receipt verification.
+pub(crate) async fn direct_room_members(
     tx: &mut Transaction<'_, Postgres>,
     room: Uuid,
     agent: i32,
@@ -752,7 +752,7 @@ async fn native_sender_ids(
     } else {
         ""
     };
-    sqlx::query_scalar::<_, i32>(&format!(
+    sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
         "SELECT sender.galaris_user_id
          FROM public.messenger_messages message
          JOIN public.messenger_users sender
@@ -767,7 +767,7 @@ async fn native_sender_ids(
            AND (message.messenger_user_id IS NULL OR message.messenger_user_id = sender.id)
            AND (message.sender_messenger_user_id IS NULL OR message.sender_messenger_user_id = sender.id)
          ORDER BY message.journal_position {lock}",
-    ))
+    )))
     .bind(input_ids)
     .bind(room_id)
     .bind(connection_id)
@@ -913,64 +913,9 @@ fn authorize_checkpoint(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn deep_binding_fences_claim_and_preserves_a_frozen_request_allowance() {
-        let lease = Uuid::new_v4();
-        let mut stored = json!({
-            "model_id": 1, "model_code": "synthetic-claude", "reasoning_effort": "high",
-            "claim": lease, "request_limit": 5, "tool_call_limit": 3, "tool_calls_used": 2,
-        });
-        let matches = |stored: &Value, limit, lease| {
-            matches_binding(stored, 1, "synthetic-claude", Some("high"), limit, lease)
-        };
-        assert!(matches(&stored, Some(5), Some(lease)));
-        assert!(!matches(&stored, Some(6), Some(lease)));
-        assert!(!matches(&stored, Some(5), Some(Uuid::new_v4())));
-        assert!(!matches(&stored, None, Some(lease)));
-        stored.as_object_mut().unwrap().remove("request_limit");
-        assert!(matches(&stored, Some(6), Some(lease)));
-    }
-
-    #[test]
-    fn claude_checkpoint_denies_a_parked_or_unverified_lease() {
-        let key =
-            Encryption::from_master_key(Some("synthetic checkpoint encryption material"), false)
-                .unwrap();
-        let submission = Uuid::new_v4();
-        let record = |status| {
-            key.encrypt(
-                &json!({
-                    "driver_code": "claude_embedded",
-                    "runtime_run_id": submission,
-                    "status": status,
-                    "data": {"format": "galaris.claude-effects/v1", "effects": []},
-                })
-                .to_string(),
-            )
-        };
-        assert!(authorize_checkpoint(&record("running"), Some(&key), submission).is_ok());
-        assert_eq!(
-            authorize_checkpoint(&record("waiting_for_authorization"), Some(&key), submission),
-            Err(InferenceError::Forbidden)
-        );
-        assert_eq!(
-            authorize_checkpoint(&record("running"), None, submission),
-            Err(InferenceError::Forbidden)
-        );
-        assert_eq!(
-            authorize_checkpoint(&record("running"), Some(&key), Uuid::new_v4()),
-            Err(InferenceError::Forbidden)
-        );
-        assert_eq!(
-            authorize_checkpoint("invalid-ciphertext", Some(&key), submission),
-            Err(InferenceError::Forbidden)
-        );
-    }
-}
+#[path = "tests/inference/mod.rs"]
+mod tests;
 
 #[cfg(test)]
-#[path = "inference/postgres_tests.rs"]
+#[path = "tests/inference/postgres_tests.rs"]
 pub(super) mod postgres_tests;

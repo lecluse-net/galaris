@@ -306,6 +306,7 @@ pub(super) async fn review(
 }
 
 #[cfg(test)]
+#[path = "tests/support/runtime_authorizations/journal_request.rs"]
 mod journal_request;
 
 #[cfg(test)]

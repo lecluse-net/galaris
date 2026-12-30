@@ -110,7 +110,7 @@ pub(in crate::app::dream) async fn claim(
     FROM candidate c WHERE d.id=c.id
     RETURNING d.id,c.retry_due,d.action,c.recipient_id,c.resource_key,c.resource_hash",
     ));
-    sqlx::query_as(&CLAIM)
+    sqlx::query_as(CLAIM.as_str())
         .bind(token)
         .bind(seconds)
         .fetch_optional(db)
@@ -129,7 +129,7 @@ pub(in crate::app::dream) async fn next_delivery(
          FROM dream_event_deliveries d JOIN dream_event_occurrences e ON e.id=d.occurrence_id
          WHERE d.status IN ('pending','retry') AND d.available_at>$1 AND {ELIGIBLE}"
     ));
-    sqlx::query_scalar(&NEXT).bind(observed_at).fetch_one(db).await
+    sqlx::query_scalar(NEXT.as_str()).bind(observed_at).fetch_one(db).await
 }
 
 /// Move an error back to the ready queue exactly once while the caller's
@@ -212,7 +212,7 @@ async fn cover_monitor_refreshes(db: &mut PgConnection, id: Uuid) -> Result<(), 
             reason='coalesced',updated_at=clock_timestamp()
         FROM locked WHERE d.id=locked.id"
     ));
-    let result = sqlx::query(&COVER)
+    let result = sqlx::query(COVER.as_str())
         .bind(id)
         .bind(&SHARE_CHANGES[..])
         .bind(MAX_REFRESH_RECEIPTS - 1)
@@ -254,7 +254,7 @@ pub(in crate::app::dream) async fn apply(
          WHERE d.id=$1 AND d.lease_token=$2 AND d.status='running' AND d.lease_expires_at>clock_timestamp()
            AND {ELIGIBLE}
          FOR UPDATE OF d"));
-    let owned: Option<(String, String, Option<i32>, Option<i32>, Option<Uuid>, Option<String>, Option<i32>)> = sqlx::query_as(&OWNED)
+    let owned: Option<(String, String, Option<i32>, Option<i32>, Option<Uuid>, Option<String>, Option<i32>)> = sqlx::query_as(OWNED.as_str())
         .bind(id).bind(token).fetch_optional(&mut *db).await?;
     let Some((action, event, recipient, agent, file, hash, connection)) = owned else {
         return Ok(false);

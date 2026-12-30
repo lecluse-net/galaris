@@ -100,11 +100,11 @@ async fn access(
         'L',
         "obj_description(m.oid, 'pg_largeobject')",
     );
-    let rows = sqlx::query_as::<_, (i64, Json<Access>)>(&format!(
+    let rows = sqlx::query_as::<_, (i64, Json<Access>)>(sqlx::AssertSqlSafe(format!(
         "SELECT m.oid::bigint, {description}
          FROM pg_catalog.pg_largeobject_metadata m
          WHERE $1::bigint[] IS NULL OR m.oid IN (SELECT id::oid FROM unnest($1::bigint[]) AS id)"
-    ))
+    )))
     .bind(selected)
     .fetch_all(connection)
     .await?;
@@ -118,14 +118,14 @@ async fn restore_access(
 ) -> Result<(), DbAdminError> {
     let target = format!("LARGE OBJECT {oid}");
     if let Some(comment) = &access.comment {
-        sqlx::query(&format!("COMMENT ON {target} IS {}", literal(comment)))
+        sqlx::query(sqlx::AssertSqlSafe(format!("COMMENT ON {target} IS {}", literal(comment))))
             .execute(&mut *connection)
             .await?;
     }
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "ALTER {target} OWNER TO {}",
         ident(&access.owner)
-    ))
+    )))
     .execute(&mut *connection)
     .await?;
     let existing_grantees = format!(
@@ -136,6 +136,6 @@ async fn restore_access(
     );
     let grants = acl::replace(&access.grants, &access.owner, &target, &existing_grantees)
         .ok_or(DbAdminError::Message("Invalid PostgreSQL large object privileges"))?;
-    sqlx::query(&grants).execute(connection).await?;
+    sqlx::query(sqlx::AssertSqlSafe(grants.as_str())).execute(connection).await?;
     Ok(())
 }

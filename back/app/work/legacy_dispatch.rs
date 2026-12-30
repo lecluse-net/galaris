@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
-#[path = "legacy_dispatch/tests.rs"]
+#[path = "tests/legacy_dispatch/mod.rs"]
 pub(in crate::app::work) mod tests;
 
 const READY: &str = "w.status IN ('CREATE','DISPATCH') AND w.attempt_count BETWEEN 1 AND 2
@@ -31,10 +31,10 @@ pub(crate) async fn serve(
             _=shutdown.cancelled()=>return,
             _=async {
                 clock.tick().await;
-                let batch=sqlx::query_scalar::<_,Uuid>(&format!(
+                let batch=sqlx::query_scalar::<_,Uuid>(sqlx::AssertSqlSafe(format!(
                     "SELECT w.id FROM public.work w WHERE {READY}
                      ORDER BY (w.id<=$1::uuid),w.id LIMIT 10"
-                )).bind(cursor).fetch_all(&pool).await;
+                ))).bind(cursor).fetch_all(&pool).await;
                 if let Ok(ids)=batch{
                     if !ids.is_empty(){clock.retry();}
                     cursor=ids.last().copied();
@@ -75,7 +75,7 @@ async fn reserve(
     key: &Encryption,
 ) -> Result<bool, LaunchError> {
     // Full UPDATE locks exclude new FK references while we check the journals.
-    let Some(w)=sqlx::query_as::<_,Submission>(&format!(
+    let Some(w)=sqlx::query_as::<_,Submission>(sqlx::AssertSqlSafe(format!(
         "SELECT requester_user_id,objective,data,attempt_count,dispatch_result,consecutive_failures
          FROM public.work w WHERE {READY} AND w.id=$1 AND w.created_by=w.requester_user_id
            AND w.updated_by=w.created_by AND w.agent_id IS NOT NULL AND NOT w.ai
@@ -92,7 +92,7 @@ async fn reserve(
                 AND w.dispatch_result->'contact_infos'='[]'::jsonb
                 AND w.dispatch_result#>'{{decision,clarification_questions}}'='[]'::jsonb))
          FOR UPDATE OF w SKIP LOCKED"
-    )).bind(id).bind(json!({"decision":{"route":"EXEC","effort":"standard","organization":"direct",
+    ))).bind(id).bind(json!({"decision":{"route":"EXEC","effort":"standard","organization":"direct",
               "clarification_questions":[]},"success":true,"cost":0,"prompt":"",
               "decision_inference":null,"driver_code":"internal"}))
         .fetch_optional(&mut **tx).await? else{return Ok(false)};

@@ -38,14 +38,14 @@ pub(crate) async fn human_dialogue_allowed(
         None => return Ok(false),
         Some(_) => {}
     }
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1
          FROM public.agents agent JOIN public.users human ON human.id = $1 AND human.is_active
          WHERE agent.id = $3 AND agent.deleted_at IS NULL AND (agent.user_id = human.id
              OR EXISTS (SELECT 1 {UNRESTRICTED_DIALOGUE_GRANT})
              OR EXISTS (SELECT 1 {TEAM_DIALOGUE_GRANT}
                 WHERE agent_membership.agent_id = agent.id AND human_membership.user_id = human.id)))",
-    ))
+    )))
     .bind(user_id)
     .bind(None::<i32>)
     .bind(agent_id)
@@ -156,12 +156,12 @@ async fn lock_team_contact(
     agent_id: i32,
     user_id: i32,
 ) -> Result<bool, sqlx::Error> {
-    let team_grant = sqlx::query_scalar::<_, i32>(&format!(
+    let team_grant = sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
         "SELECT team.id {TEAM_DIALOGUE_GRANT}
          WHERE agent_membership.agent_id = $1 AND human_membership.user_id = $2
          ORDER BY team.id LIMIT 1
          FOR SHARE OF agent_membership, team, human_membership",
-    ))
+    )))
     .bind(agent_id)
     .bind(user_id)
     .fetch_optional(&mut **transaction)
@@ -195,7 +195,7 @@ pub(super) async fn model_codes(
     static CODES: LazyLock<String> = LazyLock::new(|| with_contacts(
         "SELECT code FROM public.agents WHERE id IN (SELECT id FROM contacts) ORDER BY first_name,id",
     ));
-    sqlx::query_scalar(&CODES)
+    sqlx::query_scalar(CODES.as_str())
         .bind(user)
         .bind(global)
         .fetch_all(db)
@@ -231,7 +231,7 @@ pub(super) async fn routing_candidates(
            AND ($3::text IS NULL OR code=$3) ORDER BY first_name,id",
     ));
     let global = lock_unrestricted_dialogue(tx, user, role).await?;
-    sqlx::query_as(&DIRECTORY)
+    sqlx::query_as(DIRECTORY.as_str())
         .bind(user)
         .bind(global)
         .bind(code)
@@ -247,7 +247,7 @@ pub(crate) async fn human_dialogue_scope(
 ) -> Result<Vec<i32>, sqlx::Error> {
     let unrestricted = lock_unrestricted_dialogue(transaction, user_id, role_id).await?;
     static IDS: LazyLock<String> = LazyLock::new(|| with_contacts("SELECT id FROM contacts"));
-    sqlx::query_scalar(&IDS)
+    sqlx::query_scalar(IDS.as_str())
         .bind(user_id)
         .bind(unrestricted)
         .fetch_all(&mut **transaction)
@@ -268,7 +268,7 @@ pub(crate) async fn human_dialogue_subset(
     let unrestricted = lock_unrestricted_dialogue(transaction, user_id, role_id).await?;
     static IDS: LazyLock<String> =
         LazyLock::new(|| with_contacts("SELECT id FROM contacts WHERE id=ANY($3)"));
-    sqlx::query_scalar(&IDS)
+    sqlx::query_scalar(IDS.as_str())
         .bind(user_id)
         .bind(unrestricted)
         .bind(candidates)

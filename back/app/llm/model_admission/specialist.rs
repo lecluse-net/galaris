@@ -115,13 +115,8 @@ impl Specialty {
     }
 }
 
-#[test]
-fn specialist_selection_keeps_the_available_catalogue_transports() {
-    assert!(Specialty::Transcription.supports("groq"));
-    assert!(Specialty::Transcription.supports("huggingface"));
-    assert!(Specialty::ImageGenerate.supports("mammouth"));
-    assert!(!Specialty::Transcription.supports("mammouth"));
-}
+#[cfg(test)]
+include!("../tests/model_admission/specialist/cases.rs");
 
 /// Frozen provider identity. It intentionally contains no secret or request content.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -259,9 +254,9 @@ async fn profile_models(
     };
     // Column names come exclusively from the closed specialty catalogue.
     let fields = specialties.iter().map(|s| s.field()).collect::<Vec<_>>().join(",");
-    Ok(sqlx::query_scalar(&format!(
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT ARRAY[{fields}] FROM public.llm_profiles WHERE id=$1 FOR SHARE"
-    ))
+    )))
     .bind(profile)
     .fetch_optional(&mut **tx)
     .await?

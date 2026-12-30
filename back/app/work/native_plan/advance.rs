@@ -22,6 +22,7 @@ const STAGE_VERSION_V2: &str = "galaris.native-task-plan-synthesis/v2";
 const STAGE_VERSION_V3: &str = "galaris.native-task-plan-synthesis/v3";
 
 #[cfg(test)]
+#[path = "../tests/native_plan/advance/mod.rs"]
 pub(super) mod tests;
 
 /// Internal reservation. The future Work attempt and inference use these exact IDs.

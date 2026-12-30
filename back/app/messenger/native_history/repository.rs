@@ -17,13 +17,13 @@ pub(crate) async fn published(
     if !uri.starts_with("console://") {
         return Ok(false);
     }
-    let row: Option<(bool, String, bool)> = sqlx::query_as(&format!(
+    let row: Option<(bool, String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT message.direction='outbound',message.text,
                 COALESCE((CASE WHEN message.metadata ? 'rust_chat_file' THEN message.metadata->'chat_references'
                         ELSE message.metadata->'resource_uris' END) ? $5, false)
          FROM public.messenger_messages message
          WHERE {VISIBLE_MESSAGES} AND message.id=$4 FOR SHARE OF message"
-    ))
+    )))
     .bind(member.room_id)
     .bind(member.connection_id)
     .bind(member.service_id)
@@ -75,7 +75,7 @@ pub(crate) async fn message_references(
     room: Uuid,
     message: Uuid,
 ) -> Result<Option<(Vec<String>, bool)>, sqlx::Error> {
-    let row = sqlx::query_as::<_, (bool,String,Option<serde_json::Value>,bool)>(&format!(
+    let row = sqlx::query_as::<_, (bool,String,Option<serde_json::Value>,bool)>(sqlx::AssertSqlSafe(format!(
         "WITH scope AS (
            SELECT r.id AS room_id,c.id AS connection_id,c.service_id,s.code='chat' AS native
            FROM public.messenger_rooms r JOIN public.connections c ON c.id=r.connection_id
@@ -86,7 +86,7 @@ pub(crate) async fn message_references(
            scope.native AND message.metadata ? 'rust_native_image'
          FROM public.messenger_messages message CROSS JOIN scope
          WHERE {} AND message.id=$2 FOR SHARE OF message", super::CHAT_VISIBLE_MESSAGES
-    )).bind(room).bind(message).fetch_optional(&mut **db).await?;
+    ))).bind(room).bind(message).fetch_optional(&mut **db).await?;
     Ok(row.map(|(outbound, text, attached, image)| {
         (preview_references(outbound, &text, attached), image)
     }))
@@ -171,36 +171,5 @@ fn reference(raw: &str) -> Option<String> {
     Some(format!("{scheme}://{path}{trailing}"))
 }
 
-#[test]
-fn repository_preview_skips_web_dependencies_but_keeps_shared_links() {
-    let url = "https://cdn.example.invalid/library.js";
-    let html = format!(r#"<html><script src="{url}"></script></html>"#);
-    for text in [html.clone(), format!("```html\n{html}\n```"), format!("~~~html\n{html}\n~~~")] {
-        assert!(preview_references(true, &text, None).is_empty());
-        assert_eq!(preview_references(true, &format!("{text}\n\n[Link]({url})"), None), [url]);
-        assert_eq!(preview_references(false, &text, Some(serde_json::json!([url]))), [url]);
-    }
-}
-
-#[test]
-fn repository_preview_matches_all_distinct_exact_references() {
-    let uri = "console://team/alpha/";
-    assert!(in_preview("See [repo](Console://team/%61lpha/).", uri));
-    assert!(!in_preview("See console://team/alpha/sub/", uri));
-    assert!(!in_preview(
-        "https://example.invalid/console://team/alpha/",
-        uri
-    ));
-    let before = (1..=8)
-        .map(|id| format!("console://other/{id} "))
-        .collect::<String>();
-    assert!(in_preview(&format!("{before}{uri}"), uri));
-    assert_eq!(
-        preview_references(true, &format!("{before}{uri} {uri}"), None).len(),
-        9
-    );
-    assert!(in_preview(
-        &format!("{}{uri}", "console://other/ ".repeat(9)),
-        uri
-    ));
-}
+#[cfg(test)]
+include!("../tests/native_history/repository/cases.rs");

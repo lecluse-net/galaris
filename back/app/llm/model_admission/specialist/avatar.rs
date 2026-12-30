@@ -161,7 +161,7 @@ async fn select_in(
         Selection::Catalogue => "",
         Selection::Execution => " FOR NO KEY UPDATE OF p,m",
     };
-    let selected: Selected = sqlx::query_as(&format!(
+    let selected: Selected = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT m.id AS llm_id,m.llm_name AS model_name,m.code AS model_code,p.id AS provider_id,p.name AS provider_name,
          p.catalog_code,p.provider_type,p.base_url,p.api_key,NULLIF(p.oauth_credentials,'') IS NOT NULL AS has_oauth,
          p.user_id AS owner_id,p.subscription_acknowledged,m.is_subscription AS subscription,
@@ -172,7 +172,7 @@ async fn select_in(
          FROM public.llms m JOIN public.llm_providers p ON p.id=m.llm_provider_id
          WHERE m.id=$1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
            AND m.input_text AND m.output_image{lock}"
-    ))
+    )))
     .bind(llm_id)
     .fetch_optional(&mut **tx)
     .await?

@@ -295,4 +295,5 @@ pub(crate) async fn execute(
 }
 
 #[cfg(test)]
+#[path = "tests/tools/mod.rs"]
 mod tests;

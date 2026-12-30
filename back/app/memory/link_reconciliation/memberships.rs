@@ -4,6 +4,7 @@ use super::Counts;
 use sqlx::{Executor, PgConnection};
 
 #[cfg(test)]
+#[path = "../tests/link_reconciliation/memberships/mod.rs"]
 mod tests;
 
 pub(super) async fn apply(db: &mut PgConnection, counts: &mut Counts) -> Result<(), sqlx::Error> {

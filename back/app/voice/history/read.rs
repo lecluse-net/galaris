@@ -137,7 +137,7 @@ pub(super) async fn deletion(
     .await
 }
 
-fn visible<'a>(owner: Option<i32>) -> QueryBuilder<'a, Postgres> {
+fn visible(owner: Option<i32>) -> QueryBuilder<Postgres> {
     let mut query = QueryBuilder::new(
         "WITH visible AS (
            SELECT s.id, s.started_at, s.finished_at, s.error, s.status, r.id AS messenger_room_id,
@@ -162,7 +162,7 @@ fn visible<'a>(owner: Option<i32>) -> QueryBuilder<'a, Postgres> {
     query
 }
 
-fn matching(filters: &Filters) -> QueryBuilder<'_, Postgres> {
+fn matching(filters: &Filters) -> QueryBuilder<Postgres> {
     let mut query = visible(filters.owner);
     query.push(" AND s.deleted_at IS NULL");
     if let Some(agent_id) = filters.agent_id {
@@ -205,7 +205,7 @@ fn matching(filters: &Filters) -> QueryBuilder<'_, Postgres> {
     query
 }
 
-fn status_conditions(query: &mut QueryBuilder<'_, Postgres>, filters: &Filters) {
+fn status_conditions(query: &mut QueryBuilder<Postgres>, filters: &Filters) {
     if let Some(status) = filters.status {
         query.push(" AND status=").push_bind(status);
     }

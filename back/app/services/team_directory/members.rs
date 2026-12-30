@@ -208,4 +208,5 @@ fn render_page(
 }
 
 #[cfg(test)]
+#[path = "../tests/team_directory/members/mod.rs"]
 mod tests;

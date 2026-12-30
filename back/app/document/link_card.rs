@@ -29,6 +29,7 @@ use url::Url;
 use uuid::Uuid;
 mod metadata;
 #[cfg(test)]
+#[path = "tests/link_card/mod.rs"]
 mod tests;
 
 const READ: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];

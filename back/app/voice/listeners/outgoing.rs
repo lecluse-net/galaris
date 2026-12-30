@@ -476,4 +476,5 @@ pub(crate) async fn available(
 }
 
 #[cfg(test)]
+#[path = "../tests/listeners/outgoing/mod.rs"]
 pub(crate) mod tests;

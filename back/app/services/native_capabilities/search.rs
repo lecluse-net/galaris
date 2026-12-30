@@ -262,4 +262,5 @@ impl Plan {
 }
 
 #[cfg(test)]
+#[path = "../tests/native_capabilities/search/mod.rs"]
 mod tests;

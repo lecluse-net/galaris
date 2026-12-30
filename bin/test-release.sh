@@ -39,7 +39,7 @@ done < "$RELEASE_DIR/IMAGE_IDS"
 tests_sha256=$(sha256sum bin/test-release.sh bin/test-e2e.sh bin/security-check.sh "${browser_sources[@]}" \
   e2e/Dockerfile e2e/package*.json e2e/page-errors.mjs bin/test-restore.sh bin/upgrade-postgres.sh bin/maintenance-json.sh back/tests/document-accounts.sh tooling/compose/restore.yaml back/tests/compose/base.yaml tooling/compose/dbadmin.yaml \
   bin/test-release-standalone.sh tooling/compose/e2e.yaml \
-  back/core/release.rs back/core/release/*.rs e2e/fixtures/browser-token \
+  back/core/release/*.rs back/core/release/tests/unit/*.rs e2e/fixtures/browser-token \
   | sha256sum | cut -d ' ' -f1)
 "${qualification[@]}" qualify /evidence --standalone-tested --native-browser-tested --tests-commit "$(git rev-parse HEAD)" --tests-sha256 "$tests_sha256"
 cp "$RELEASE_DIR/IMAGE_IDS" "$RELEASE_DIR/TESTED_IMAGE_IDS"

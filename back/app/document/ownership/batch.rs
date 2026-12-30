@@ -122,7 +122,7 @@ async fn prepare_batch(
          SELECT candidate.*,editor.agent_id AS editor_agent_id
          FROM candidate CROSS JOIN LATERAL ({acl}) editor ORDER BY candidate.id"
     );
-    let locked: Vec<Locked> = sqlx::query_as(&sql)
+    let locked: Vec<Locked> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&ids)
         .bind(user)
         .bind(None::<i32>)

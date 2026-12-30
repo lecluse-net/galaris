@@ -1,4 +1,5 @@
 use super::*;
+#[path = "file_search/media.rs"]
 mod media;
 use crate::app::file_share::managed;
 use std::sync::{

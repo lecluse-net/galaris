@@ -11,6 +11,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+#[path = "external/timeout.rs"]
 mod timeout;
 
 #[derive(Clone)]

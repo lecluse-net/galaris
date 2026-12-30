@@ -128,7 +128,7 @@ async fn run(db: &mut PgConnection, id: Uuid) -> Result<bool, ProjectionError> {
 
 async fn prune(db: &mut PgConnection, owner: i32, process: i32) -> Result<(), ProjectionError> {
     // Retire missing or revoked sources without evicting older successes.
-    let stale: Vec<(Uuid, String)> = sqlx::query_as(&format!(
+    let stale: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH keep AS ({})
          SELECT id,managed_source_ref FROM public.memory_items m
          WHERE source_managed AND deleted_at IS NULL AND owner_agent_id=$1
@@ -138,7 +138,7 @@ async fn prune(db: &mut PgConnection, owner: i32, process: i32) -> Result<(), Pr
            AND NOT EXISTS (SELECT FROM keep WHERE reference=m.managed_source_ref)
          ORDER BY id FOR UPDATE OF m",
         process::AVAILABLE_SUCCESSES,
-    ))
+    )))
     .bind(owner)
     .bind(process)
     .fetch_all(&mut *db)

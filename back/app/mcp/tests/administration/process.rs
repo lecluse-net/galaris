@@ -1,3 +1,4 @@
+#[path = "process/change.rs"]
 pub(super) mod change;
 use super::*;
 pub(super) async fn exercise(

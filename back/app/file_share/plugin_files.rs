@@ -1,7 +1,7 @@
 //! A signed file declaration restricts a read-only HTTP account to named resources.
 //! Only the live connection supplies the destination and bearer credential.
 use crate::{
-    app::connection::runtime::ProtocolValues, bridge::file_locator::Entry,
+    app::connection::runtime::ProtocolValues, app::file_share::locator::Entry,
     core::params::crypto::Encryption,
 };
 use reqwest::{Client, Method, Response, StatusCode, Url};
@@ -82,7 +82,7 @@ impl Files {
             .and_then(|v| v.to_str().ok()?.parse().ok())
             .ok_or(StatusCode::BAD_GATEWAY)?;
         Ok(Entry {
-            capabilities: crate::bridge::file_locator::NAMED_FILES,
+            capabilities: crate::app::file_share::locator::NAMED_FILES,
             path: name.to_owned(),
             directory: false,
             size,
@@ -107,7 +107,7 @@ impl Files {
         }
         if !list {
             return Ok(vec![Entry {
-                capabilities: crate::bridge::file_locator::NAMED_FILES,
+                capabilities: crate::app::file_share::locator::NAMED_FILES,
                 path: String::new(),
                 directory: true,
                 size: 0,

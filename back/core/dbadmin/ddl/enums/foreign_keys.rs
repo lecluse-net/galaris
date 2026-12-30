@@ -151,7 +151,7 @@ impl Dependency {
 
     async fn capture(&mut self, connection: &mut PgConnection) -> Result<(), DbAdminError> {
         let root = "$1::bigint::oid";
-        self.members = sqlx::query_as(&format!(
+        self.members = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{} SELECT n.nspname::text AS schema, r.relname::text AS table,
                 format('%I.%I', rn.nspname, rr.relname) AS referenced, c.conname::text AS name,
                 obj_description(c.oid, 'pg_constraint') AS comment,
@@ -171,7 +171,7 @@ impl Dependency {
              JOIN pg_namespace rn ON rn.oid = rr.relnamespace
              ORDER BY c.oid",
             members(root)
-        ))
+        )))
         .bind(self.oid)
         .fetch_all(&mut *connection)
         .await?;
@@ -181,11 +181,11 @@ impl Dependency {
                 self.name()
             )));
         }
-        self.fingerprint = sqlx::query_scalar(&fingerprint(root))
+        self.fingerprint = sqlx::query_scalar(sqlx::AssertSqlSafe(fingerprint(root)))
             .bind(self.oid)
             .fetch_one(&mut *connection)
             .await?;
-        self.shape = sqlx::query_scalar(&shape(root))
+        self.shape = sqlx::query_scalar(sqlx::AssertSqlSafe(shape(root)))
             .bind(self.oid)
             .fetch_one(connection)
             .await?;

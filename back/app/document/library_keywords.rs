@@ -188,7 +188,7 @@ async fn replace_in(
          SELECT candidate.id,candidate.lock_version,candidate.keywords,access.can_write
          FROM candidate CROSS JOIN LATERAL ({acl}) access ORDER BY candidate.id"
     );
-    let locked: Vec<LockedDocument> = sqlx::query_as(&sql)
+    let locked: Vec<LockedDocument> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&ids)
         .bind(actor.user.id)
         .bind(None::<i32>)

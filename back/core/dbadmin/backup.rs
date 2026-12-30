@@ -16,6 +16,7 @@ mod archive;
 mod postgres;
 mod restore;
 #[cfg(test)]
+#[path = "tests/backup/mod.rs"]
 mod tests;
 
 #[track_caller]

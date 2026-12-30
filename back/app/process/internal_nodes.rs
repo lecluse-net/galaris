@@ -22,6 +22,7 @@ use crate::core::{
 };
 
 #[cfg(test)]
+#[path = "tests/internal_nodes/mod.rs"]
 mod tests;
 #[cfg(test)]
 pub(super) use tests::verify;
@@ -100,7 +101,7 @@ async fn inspect(
          FROM public.process_node_runs n WHERE n.id=$1 AND n.run_id=$6"
     );
     let (mut occurrence, started, finished): (Value, Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
-        sqlx::query_as(&sql)
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(node)
             .bind(actor.user.id)
             .bind(global)

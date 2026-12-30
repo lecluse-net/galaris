@@ -4,13 +4,20 @@ use super::*;
 mod review;
 pub(crate) use review::answer_approval;
 
-pub(super) fn routes() -> Router<AppState> {
-    Router::new()
-        .merge(review::routes())
-        .route("/api/mail/outbound", get(list))
-        .route("/api/mail/outbound/agents", get(agents))
-        .route("/api/mail/outbound/{delivery_id}", get(detail))
-        .route("/api/mail/approvers", get(approvers))
+pub(crate) fn outbound_list() -> axum::routing::MethodRouter<AppState> {
+    get(list)
+}
+
+pub(crate) fn outbound_agents() -> axum::routing::MethodRouter<AppState> {
+    get(agents)
+}
+
+pub(crate) fn outbound_detail() -> axum::routing::MethodRouter<AppState> {
+    get(detail)
+}
+
+pub(crate) fn approval_users() -> axum::routing::MethodRouter<AppState> {
+    get(approvers)
 }
 
 async fn agents(
@@ -132,3 +139,5 @@ async fn deliveries(
         .fetch_one(db)
         .await
 }
+
+pub(crate) use review::{approve_delivery, reject_delivery};

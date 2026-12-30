@@ -430,4 +430,5 @@ fn provisioning_failed(stage: &'static str, error: DbAdminError) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/creation/mod.rs"]
 mod tests;

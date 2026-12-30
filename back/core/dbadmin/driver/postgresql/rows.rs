@@ -57,7 +57,7 @@ pub(in crate::core::dbadmin) async fn visit_rows(
     params: &[&Row],
     mut visit: impl AsyncFnMut(Row) -> Result<(), DbAdminError>,
 ) -> Result<(), DbAdminError> {
-    let mut query = sqlx::query_scalar::<_, String>(statement);
+    let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(statement));
     for row in params {
         query = query.bind(encode_row(row)?);
     }
@@ -79,7 +79,7 @@ pub(in crate::core::dbadmin) async fn execute_row(
     statement: &str,
     row: Option<&Row>,
 ) -> Result<u64, DbAdminError> {
-    let mut query = sqlx::query(statement);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(statement));
     if let Some(row) = row {
         query = query.bind(encode_row(row)?);
     }
@@ -284,9 +284,9 @@ pub(in crate::core::dbadmin) async fn transform_row(
     row: &Row,
     expression: &str,
 ) -> Result<Option<Row>, DbAdminError> {
-    let transformed: Option<sqlx::types::Json<Row>> = sqlx::query_scalar(&format!(
+    let transformed: Option<sqlx::types::Json<Row>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT {expression} FROM (SELECT $1::text::jsonb AS row) AS input",
-    ))
+    )))
     .bind(encode_row(row)?)
     .fetch_one(connection)
     .await?;
@@ -301,11 +301,11 @@ pub(in crate::core::dbadmin) async fn transform_rows(
     let expression = row_transform_expression(query)?;
     let rows = serde_json::to_string(rows)
         .map_err(|_| DbAdminError::Message("Could not encode PostgreSQL transform input"))?;
-    let transformed: Vec<Option<sqlx::types::Json<Row>>> = sqlx::query_scalar(&format!(
+    let transformed: Vec<Option<sqlx::types::Json<Row>>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT {expression}
          FROM jsonb_array_elements($1::text::jsonb) WITH ORDINALITY AS input(row, position)
          ORDER BY input.position",
-    ))
+    )))
     .bind(rows)
     .fetch_all(connection)
     .await?;

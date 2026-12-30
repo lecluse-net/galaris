@@ -375,7 +375,7 @@ pub(super) async fn tick(
         db.rollback().await?;
         return Ok(Some(idle));
     };
-    let job = sqlx::query_as::<_, Job>(&CLAIM)
+    let job = sqlx::query_as::<_, Job>(CLAIM.as_str())
         .bind(max)
         .bind(i32::from(INDEX_VERSION))
         .bind(model.key())

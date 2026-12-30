@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use axum::{
-    Extension, Json, Router,
+    Extension, Json,
     extract::State,
     http::HeaderMap,
     routing::{get, post},
@@ -82,11 +82,12 @@ struct ConnectionTest {
     message: String,
 }
 
-pub(crate) fn routes(app_host: String) -> Router<AppState> {
-    Router::new()
-        .route("/api/n8n/settings", get(defaults))
-        .route("/api/n8n/test", post(probe))
-        .layer(Extension(AppHost(app_host)))
+pub(crate) fn settings(host: String) -> axum::routing::MethodRouter<AppState> {
+    get(defaults).layer(Extension(AppHost(host)))
+}
+
+pub(crate) fn test_connection() -> axum::routing::MethodRouter<AppState> {
+    post(probe)
 }
 
 async fn defaults(

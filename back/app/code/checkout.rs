@@ -83,7 +83,7 @@ static CHECKOUT: LazyLock<String> =
 async fn lock_checkout<T>(
     db: &mut Transaction<'_, Postgres>,
     scope: CheckoutScope,
-    query: &str,
+    query: &'static str,
 ) -> Result<T, CheckoutError>
 where
     T: for<'r> FromRow<'r, PgRow> + Unpin + Send,
@@ -196,4 +196,5 @@ fn console_error(error: ConsoleError) -> CheckoutError {
 }
 
 #[cfg(test)]
+#[path = "tests/checkout/mod.rs"]
 mod tests;

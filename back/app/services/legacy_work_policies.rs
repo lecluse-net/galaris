@@ -50,4 +50,5 @@ pub(super) async fn synchronize(db: &mut PgConnection) -> Result<(), DbAdminErro
 }
 
 #[cfg(test)]
+#[path = "tests/legacy_work_policies/mod.rs"]
 mod tests;

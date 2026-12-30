@@ -16,6 +16,7 @@ mod outbound;
 pub(crate) use outbound::{Archive, Direct};
 pub(super) use outbound::{Attachment, Message, attachment_limit};
 #[cfg(test)]
+#[path = "tests/support/agent/fixture.rs"]
 pub(crate) mod fixture;
 mod read;
 pub(super) use read::Receipt as LockedReceipt;

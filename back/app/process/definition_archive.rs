@@ -169,6 +169,7 @@ async fn restore(
 }
 
 #[cfg(test)]
+#[path = "tests/definition_archive/mod.rs"]
 mod tests;
 #[cfg(test)]
 pub(super) use tests::verify;

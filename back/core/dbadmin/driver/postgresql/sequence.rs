@@ -58,12 +58,12 @@ pub(in crate::core::dbadmin) async fn next_legacy_sequence_value(
     let relation = qualified(schema, table);
     // Reuse the maintenance bindings and reject other columns' defaults
     // even when this column owns the conventional sequence.
-    Ok(sqlx::query_scalar(&format!(
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT pg_catalog.nextval(pg_catalog.format('%I.%I', binding.schema, binding.name)::regclass)
          FROM ({BINDINGS}) AS binding
          WHERE (binding.table_schema, binding.table_name, binding.column) = ($5, $6, $4)
            AND NOT binding.shared"
-    ))
+    )))
     .bind(Vec::<String>::new())
     .bind([sequence])
     .bind([relation])

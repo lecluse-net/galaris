@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 mod standard;
 #[cfg(test)]
+#[path = "../tests/bound/command/mod.rs"]
 mod tests;
 use sftp::ReadError;
 

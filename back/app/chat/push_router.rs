@@ -206,4 +206,5 @@ fn forbidden(headers: &HeaderMap) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/push_router/mod.rs"]
 mod tests;

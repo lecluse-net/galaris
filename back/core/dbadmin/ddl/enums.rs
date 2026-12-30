@@ -616,7 +616,7 @@ async fn prepare_type_replacement(
                 .flatten()
             {
                 let expression = array_mapping("$1::text[]", &array_labels);
-                let value: String = sqlx::query_scalar(&format!("SELECT ({expression})::text"))
+                let value: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT ({expression})::text")))
                     .bind(value)
                     .fetch_one(&mut *connection)
                     .await?;

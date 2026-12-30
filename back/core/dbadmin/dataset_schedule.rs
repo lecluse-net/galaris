@@ -232,6 +232,8 @@ async fn apply(
 }
 
 #[cfg(test)]
+#[path = "tests/dataset_schedule/recovery_tests.rs"]
 mod recovery_tests;
 #[cfg(test)]
+#[path = "tests/dataset_schedule/mod.rs"]
 mod tests;

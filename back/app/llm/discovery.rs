@@ -83,10 +83,10 @@ const MODEL_SOURCE: &str = "public.llms m LEFT JOIN public.llm_providers p
        ON p.id=m.llm_provider_id AND p.deleted_at IS NULL";
 
 pub(super) async fn models_in(db: impl PgExecutor<'_>) -> Result<Vec<Model>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {MODEL_FIELDS} FROM {MODEL_SOURCE}
          WHERE m.deleted_at IS NULL ORDER BY m.label,m.id",
-    ))
+    )))
     .fetch_all(db)
     .await
 }
@@ -171,11 +171,11 @@ pub(crate) async fn evaluation_models_in(db: &mut PgConnection) -> Result<Value,
         defaults: Defaults,
     }
     let selected = current_profile_id(db).await?;
-    let choices = sqlx::query_as::<_, Choice>(&format!(
+    let choices = sqlx::query_as::<_, Choice>(sqlx::AssertSqlSafe(format!(
         "SELECT {MODEL_FIELDS},f.text_high_llm_id,f.decision_llm_id,f.text_low_llm_id
          FROM {MODEL_SOURCE} LEFT JOIN public.llm_profiles f ON f.id=$1
          WHERE m.deleted_at IS NULL ORDER BY m.label,m.id",
-    ))
+    )))
     .bind(selected)
     .fetch_all(db)
     .await?;

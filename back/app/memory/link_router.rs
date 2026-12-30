@@ -28,6 +28,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "tests/link_router/mod.rs"]
 mod tests;
 
 pub(super) fn routes() -> Router<AppState> {

@@ -22,6 +22,7 @@ pub(crate) use editor::{EditorEndpoint, EditorStream};
 mod receipts;
 mod probe;
 #[cfg(test)]
+#[path = "tests/support/bound/fixture.rs"]
 pub(crate) mod fixture;
 pub(crate) use probe::Probe;
 mod repository;
@@ -401,4 +402,5 @@ pub(super) fn python_json(value: &Value, spaced: bool) -> String {
 }
 
 #[cfg(test)]
+#[path = "tests/bound/mod.rs"]
 mod tests;

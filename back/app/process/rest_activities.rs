@@ -19,6 +19,7 @@ pub(super) use integration::valid_path;
 mod request;
 pub(super) use request::intent;
 #[cfg(test)]
+#[path = "tests/rest_activities/mod.rs"]
 mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -149,7 +150,7 @@ async fn page(
          ORDER BY a.created_at,a.id LIMIT $3"
     );
     loop {
-        let ids = sqlx::query_as(&sql)
+        let ids = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(cursor.map(|v| v.created_at))
             .bind(cursor.map(|v| v.id))
             .bind(slots as i64)
@@ -169,7 +170,7 @@ async fn page(
 const SCOPE: &str = include_str!("rest_activities/scope.sql");
 
 pub(super) async fn discoverable(db:&mut PgConnection, attempt:Uuid)->Result<bool,sqlx::Error>{
-    sqlx::query_scalar(&format!("SELECT EXISTS (SELECT 1 {SCOPE} AND a.id=$1)"))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS (SELECT 1 {SCOPE} AND a.id=$1)")))
         .bind(attempt).fetch_one(db).await
 }
 
@@ -213,14 +214,14 @@ pub(super) async fn step(pool: &PgPool, id: Uuid, key: Option<&Encryption>) -> R
 }
 
 async fn lock(tx: &mut Tx<'_>, id: Uuid) -> Result<Option<Activity>, sqlx::Error> {
-    sqlx::query_as::<_,Activity>(&format!(
+    sqlx::query_as::<_,Activity>(sqlx::AssertSqlSafe(format!(
         "SELECT a.id AS attempt,r.id AS run,n.id AS node,n.node_key,a.status,coalesce(a.receipt,'null'::jsonb) AS receipt,
           r.launch_snapshot AS snapshot,n.context,r.data,r.execution_state AS state,
           coalesce(a.input,'{{}}'::jsonb) AS input,
           r.launcher_agent_id AS agent,r.process_id AS definition,r.requester_user_id AS requester,
           (r.status='cancelling' OR n.status='cancelling' OR r.engine_metadata#>>'{{native,status}}'='cancelling'
             OR r.engine_metadata#>>'{{native,cancel_requested}}'='true') IS TRUE AS stopping
-          {SCOPE} AND a.id=$1 FOR UPDATE OF r,n,a SKIP LOCKED"))
+          {SCOPE} AND a.id=$1 FOR UPDATE OF r,n,a SKIP LOCKED")))
        .bind(id).fetch_optional(&mut **tx).await
 }
 

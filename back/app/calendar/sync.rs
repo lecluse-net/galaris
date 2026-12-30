@@ -1133,4 +1133,5 @@ pub(crate) async fn serve(pool: PgPool, key: Arc<Encryption>, shutdown: Cancella
 }
 
 #[cfg(test)]
+#[path = "tests/sync/mod.rs"]
 mod tests;

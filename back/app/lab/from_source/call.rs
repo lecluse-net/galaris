@@ -169,4 +169,5 @@ async fn read(
 }
 
 #[cfg(test)]
+#[path = "../tests/from_source/call/mod.rs"]
 mod tests;

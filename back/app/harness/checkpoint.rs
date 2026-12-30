@@ -397,4 +397,5 @@ fn copy_prefix(
 }
 
 #[cfg(test)]
+#[path = "tests/checkpoint/mod.rs"]
 mod tests;

@@ -53,7 +53,7 @@ async fn analyze_visible(
         "r.id=$1",
     );
     let (status, error, external, duration): (String, Option<String>, bool, Option<f64>) =
-        sqlx::query_as(&format!("{sql} FOR NO KEY UPDATE OF r"))
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("{sql} FOR NO KEY UPDATE OF r")))
             .bind(id)
             .bind(viewer)
             .bind(global)
@@ -72,10 +72,10 @@ async fn analyze_visible(
     // The run lock protects the status, but a share or agent assignment may
     // have changed while reading evidence. Recheck the live ACL on write.
     let visible = visible_run_projection("r.id", "", "r.id=$1");
-    let changed = sqlx::query(&format!(
+    let changed = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE public.process_runs SET analysis=$6,updated_at=clock_timestamp()
          WHERE id=$1 AND id IN ({visible})"
-    ))
+    )))
     .bind(id)
     .bind(viewer)
     .bind(global)

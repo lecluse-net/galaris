@@ -50,7 +50,7 @@ pub(crate) async fn resources(
                 "",
                 "($1::uuid IS NULL OR r.id=$1) AND (strpos(lower(concat_ws(' ',d.label,d.engine_process_id,r.status,r.id::text)),lower($6))>0)");
             sql.push_str(" ORDER BY r.created_at DESC,r.id OFFSET $7 LIMIT $8");
-            Ok(sqlx::query_scalar(&sql)
+            Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id)
                 .bind(user)
                 .bind(global)
@@ -73,7 +73,7 @@ pub(crate) async fn resources(
                  AND ($1::text IS NULL OR CASE WHEN $7 THEN d.code ELSE d.engine_process_id END=$1)
                  AND strpos(lower(concat_ws(' ',d.label,d.code,d.description,d.engine_process_id)),lower($8))>0
                 ORDER BY d.label,d.engine_process_id,d.id OFFSET $9 LIMIT $10");
-            Ok(sqlx::query_scalar(&sql)
+            Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id)
                 .bind(user)
                 .bind(global)

@@ -7,6 +7,7 @@ use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
+#[path = "tests/event_retention/mod.rs"]
 mod tests;
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {

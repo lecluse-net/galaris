@@ -250,4 +250,5 @@ async fn retry(
 }
 
 #[cfg(test)]
+#[path = "tests/indexing/mod.rs"]
 mod tests;

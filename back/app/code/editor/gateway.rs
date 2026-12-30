@@ -4,6 +4,7 @@
 mod http;
 mod socket;
 #[cfg(test)]
+#[path = "../tests/editor/gateway/mod.rs"]
 mod tests;
 
 use super::*;

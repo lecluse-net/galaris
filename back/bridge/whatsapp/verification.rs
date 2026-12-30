@@ -1,6 +1,5 @@
 //! Meta subscription verification. Event delivery remains a separate POST contract.
 use axum::{
-    Router,
     extract::{Path, RawQuery, State},
     http::StatusCode,
     routing::get,
@@ -16,10 +15,12 @@ use crate::{
     },
 };
 
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/whatsapp/webhook", get(global).post(super::receive::global))
-        .route("/api/whatsapp/webhook/{service_id}", get(service).post(super::receive::service))
+pub(crate) fn global_webhook() -> axum::routing::MethodRouter<AppState> {
+    get(global).post(super::receive::global)
+}
+
+pub(crate) fn service_webhook() -> axum::routing::MethodRouter<AppState> {
+    get(service).post(super::receive::service)
 }
 
 async fn global(
@@ -113,4 +114,5 @@ fn challenge(query: &str, configured: &str) -> Result<String, ApiError> {
 }
 
 #[cfg(test)]
+#[path = "tests/verification/mod.rs"]
 mod tests;

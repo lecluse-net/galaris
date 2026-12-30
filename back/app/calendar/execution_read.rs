@@ -99,7 +99,7 @@ impl<'a> History<'a> {
             JOIN public.calendar_feeds f ON f.id=t.calendar_id AND f.deleted_at IS NULL
             WHERE f.connection_id=$1 AND ($2::uuid IS NULL OR t.event_id=$2)
               AND ($3::text IS NULL OR t.recurrence_key=$3)";
-        let total: i64 = sqlx::query_scalar(&format!("SELECT count(*){FILTER}"))
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*){FILTER}")))
             .bind(self.connection)
             .bind(filter.event_id)
             .bind(&filter.recurrence_key)
@@ -108,12 +108,12 @@ impl<'a> History<'a> {
         if filter.skip >= total {
             return Ok(ReminderPage { items: Vec::new(), total });
         }
-        let rows = sqlx::query_as::<_, ReminderRow>(&format!(
+        let rows = sqlx::query_as::<_, ReminderRow>(sqlx::AssertSqlSafe(format!(
             "SELECT t.id,t.calendar_id,f.label AS calendar_label,t.event_id,t.event_uid,
                     t.occurrence_at AS reminder_at,t.recurrence_key,t.action_key,t.error_message AS reason,
                     t.dispatch_encrypted,t.work_id,t.process_run_id,t.status AS dispatch_status
              {FILTER} ORDER BY t.occurrence_at DESC,t.id OFFSET $4 LIMIT $5",
-        )).bind(self.connection).bind(filter.event_id).bind(filter.recurrence_key)
+        ))).bind(self.connection).bind(filter.event_id).bind(filter.recurrence_key)
             .bind(filter.skip).bind(filter.limit).fetch_all(&mut *self.db).await?;
         let destinations =
             Destinations::read(self.db, self.agent, rows.iter().map(|row| &row.delivery)).await?;

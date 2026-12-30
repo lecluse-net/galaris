@@ -279,6 +279,7 @@ async fn update(
 }
 
 #[cfg(test)]
+#[path = "tests/definition_write/mod.rs"]
 mod tests;
 #[cfg(test)]
 pub(super) use tests::verify;

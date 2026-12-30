@@ -677,4 +677,5 @@ fn not_found(headers: &HeaderMap) -> ApiError {
 
 mod assignment;
 #[cfg(test)]
+#[path = "tests/router/mod.rs"]
 mod tests;

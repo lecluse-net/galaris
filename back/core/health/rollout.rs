@@ -74,12 +74,12 @@ impl Gate {
 
 // A client connected to the new HTTP server can start a call before
 // background ownership moves. Keep it alive until transport teardown.
-pub(crate) fn transport() -> Option<Permit<'static>> {
+pub fn transport() -> Option<Permit<'static>> {
     GATE.get().map_or(Some(Permit(None)), |gate| gate.reserve(true))
 }
 
 #[must_use]
-pub(crate) struct Permit<'a>(Option<&'a Gate>);
+pub struct Permit<'a>(Option<&'a Gate>);
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
@@ -90,13 +90,13 @@ impl Drop for Permit<'_> {
 }
 
 /// Hold across reservation, execution and receipt, including detached children.
-pub(crate) fn enter() -> Option<Permit<'static>> {
+pub fn enter() -> Option<Permit<'static>> {
     GATE.get().map_or(Some(Permit(None)), Gate::enter)
 }
 
 /// Wait outside any transaction or prior reservation. Race with shutdown
 /// since a successful handover leaves this instance permanently drained.
-pub(crate) async fn admitted() -> Permit<'static> {
+pub async fn admitted() -> Permit<'static> {
     match GATE.get() {
         Some(gate) => gate.admitted().await,
         None => Permit(None),
@@ -105,7 +105,7 @@ pub(crate) async fn admitted() -> Permit<'static> {
 
 /// A standby server can serve HTTP before all earlier writers have drained.
 /// Defer populating reference stores until this instance owns the queues.
-pub(crate) fn active() -> bool {
+pub fn active() -> bool {
     GATE.get().is_none_or(|gate| gate.activated.is_cancelled() && !gate.admissions.lock().expect("rollout admissions").draining)
 }
 
@@ -113,7 +113,7 @@ pub(super) fn role() -> Option<&'static str> {
     GATE.get().map(Gate::role)
 }
 
-pub(crate) fn configure() -> Result<Option<String>, &'static str> {
+pub fn configure() -> Result<Option<String>, &'static str> {
     if std::env::var_os("GALARIS_ROLLOUT").is_none() {
         return Ok(None);
     }
@@ -125,17 +125,17 @@ pub(crate) fn configure() -> Result<Option<String>, &'static str> {
     Ok(Some(id))
 }
 
-pub(crate) async fn selected(id: &str) -> bool {
+pub async fn selected(id: &str) -> bool {
     tokio::fs::read_to_string(OWNER).await.is_ok_and(|s| s.trim() == "bootstrap" || s.trim() == id)
 }
 
-pub(crate) fn activate() {
+pub fn activate() {
     if let Some(gate) = GATE.get() {
         gate.activated.cancel();
     }
 }
 
-pub(crate) async fn worker(shutdown: CancellationToken, future: impl Future<Output = ()>) {
+pub async fn worker(shutdown: CancellationToken, future: impl Future<Output = ()>) {
     if let Some(gate) = GATE.get() {
         tokio::select! {
             biased;
@@ -146,7 +146,7 @@ pub(crate) async fn worker(shutdown: CancellationToken, future: impl Future<Outp
     future.await;
 }
 
-pub(crate) async fn monitor(
+pub async fn monitor(
     id: String,
     shutdown: CancellationToken,
     io: socketioxide::SocketIo,
@@ -183,37 +183,5 @@ pub(crate) async fn monitor(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn standby_and_drain_exclude_admissions_until_the_last_receipt() {
-        use futures_util::FutureExt;
-        let gate = Gate::default();
-        assert!(gate.enter().is_none());
-        let restart = gate.admitted();
-        tokio::pin!(restart);
-        assert!(restart.as_mut().now_or_never().is_none());
-        gate.activated.cancel();
-        let first = restart.await;
-        let second = gate.enter().unwrap();
-        gate.set_draining(true);
-        drop(first);
-        assert!(gate.enter().is_none());
-        assert_eq!(gate.role(), "draining");
-        let waiting = async { tokio::join!(gate.admitted(), gate.admitted()) };
-        tokio::pin!(waiting);
-        assert!(waiting.as_mut().now_or_never().is_none());
-        drop(second);
-        assert_eq!(gate.role(), "drained");
-        gate.set_draining(true);
-        assert!(waiting.as_mut().now_or_never().is_none());
-        gate.set_draining(false);
-        let (first, second) = tokio::time::timeout(Duration::from_secs(1), waiting)
-            .await
-            .expect("all suspended queues resume on an aborted handover");
-        assert_eq!(gate.role(), "active");
-        drop((first, second));
-        assert!(gate.enter().is_some());
-    }
-}
+#[path = "tests/unit/rollout/mod.rs"]
+mod tests;

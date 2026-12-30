@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Deserializer, Serialize, de, de::DeserializeOwned};
 use serde_json::Value;
-use sqlx::{Connection, Either, Executor, PgConnection};
+use sqlx::{Connection, Either, Executor, SqlSafeStr, Statement, PgConnection};
 
 use super::{Dataset, ExportOptions, Row, Summary, returned_keys};
 use crate::core::dbadmin::{
@@ -375,7 +375,7 @@ async fn query_rows(
         .fetch_one(&mut *connection)
         .await?;
     search_path(connection, schema).await?;
-    let description = connection.describe(query).await?;
+    let description = connection.prepare(sqlx::AssertSqlSafe(query).into_sql_str()).await?;
     if description.columns().len() != 1 {
         return Err(DbAdminError::Message(
             "Dataset query source must return one JSON column",
@@ -386,7 +386,7 @@ async fn query_rows(
         Either::Right(count) => count,
     });
     let statement = format!("SELECT (\n{query}\n)::text");
-    let mut statement = sqlx::query_scalar::<_, Option<String>>(&statement);
+    let mut statement = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(statement.as_str()));
     match params {
         0 => {}
         1 => statement = statement.bind(action),

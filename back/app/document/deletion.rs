@@ -23,6 +23,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "tests/deletion/mod.rs"]
 mod tests;
 
 pub(super) fn routes() -> Router<AppState> {

@@ -170,4 +170,5 @@ pub(super) fn layout(input: &Value, dir: &str, project: &str) -> Check<String> {
 }
 
 #[cfg(test)]
+#[path = "../tests/volume/python/mod.rs"]
 mod tests;

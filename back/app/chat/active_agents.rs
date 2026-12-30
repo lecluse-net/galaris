@@ -27,4 +27,5 @@ async fn read(
 }
 
 #[cfg(test)]
+#[path = "tests/active_agents/mod.rs"]
 mod tests;

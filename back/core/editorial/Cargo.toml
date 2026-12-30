@@ -1,0 +1,21 @@
+[package]
+name = "galaris-core-editorial"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "mod.rs"
+
+[dependencies]
+ammonia.workspace = true
+markup5ever.workspace = true
+regex.workspace = true
+unicode-normalization.workspace = true
+unicode-properties.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true

@@ -288,4 +288,5 @@ fn publish_marker(root: &File) -> Result<Uuid, BindError> {
 }
 
 #[cfg(test)]
+#[path = "tests/identity/mod.rs"]
 mod tests;

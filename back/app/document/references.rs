@@ -226,7 +226,7 @@ async fn data_references(
     let visible: Vec<(Uuid,String)> = if ids.is_empty() {
         Vec::new()
     } else {
-        sqlx::query_as(&sql)
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&ids).bind(actor.user.id).bind(None::<i32>).bind(false).bind(reader.global).bind(true)
             .fetch_all(&mut *tx).await?
     };

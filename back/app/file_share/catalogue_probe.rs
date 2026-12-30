@@ -55,7 +55,7 @@ pub(crate) async fn catalogue_locations(
          CROSS JOIN args WHERE current_entry.node_id=args.item ORDER BY current_entry.id",
         crate::app::messenger::with_archive_accounts(catalogue_entries_sql(), "$7::jsonb")
     ));
-    sqlx::query_as(&FILES)
+    sqlx::query_as(FILES.as_str())
         .bind(agent)
         .bind(id)
         .bind(0_i32)
@@ -85,7 +85,7 @@ pub(crate) async fn catalogue_archives(
          WHERE e.node_id=$2 AND e.journal AND c.id=ANY($3::integer[])",
         catalogue_entries_sql()
     ));
-    sqlx::query_as(&TARGETS)
+    sqlx::query_as(TARGETS.as_str())
         .bind(agent)
         .bind(id)
         .bind(remote)
@@ -134,7 +134,7 @@ pub(crate) async fn probe_catalogue(
         crate::app::messenger::with_archive_accounts(catalogue_entries_sql(), "$7::jsonb"),
     ));
     let ids: Vec<_> = candidates.iter().map(|candidate| candidate.id).collect();
-    let live: BTreeMap<_, _> = sqlx::query_as::<_, CatalogueEntry>(&PROOFS)
+    let live: BTreeMap<_, _> = sqlx::query_as::<_, CatalogueEntry>(PROOFS.as_str())
         .bind(agent)
         .bind(ids)
         .bind(0_i32)

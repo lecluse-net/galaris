@@ -343,6 +343,7 @@ mod video;
 pub(super) use video::playback;
 
 #[cfg(test)]
+#[path = "../tests/console_browser/https/mod.rs"]
 mod tests;
 
 /// Only called for a validated YouTube video ID on a visible Chat message.

@@ -4,7 +4,7 @@ mod compose;
 mod sealed;
 #[cfg(target_os="linux")]
 pub(crate) use sealed::sealed_file;
-pub(crate) use compose::{standalone_storage_overlay, storage_overlay, validate_standalone_compose, validate_backend_environment};
+pub(crate) use compose::{standalone_storage_overlay, storage_overlay, validate_standalone_compose};
 
 #[cfg(target_os = "linux")]
 mod disk;
@@ -64,21 +64,8 @@ pub(crate) fn display_component(input: &str) -> Option<String> {
     Some(name)
 }
 
-#[test]
-fn file_display_names_preserve_unicode_without_path_components() {
-    assert_eq!(display_name("  Cafe\u{301}.png  ").as_deref(), Some("Café.png"));
-    for invalid in ["", " . ", "..", "a/b", "a\\b", "a\u{7f}b", "a\nb"] {
-        assert!(display_name(invalid).is_none());
-        assert!(display_component(invalid).is_none());
-    }
-    assert_eq!(display_name(&"e\u{301}".repeat(500)), Some("é".repeat(500)));
-    assert_eq!(display_name(&"e\u{301}".repeat(512)), Some("é".repeat(512)));
-    assert!(display_name(&"é".repeat(513)).is_none());
-    assert_eq!(
-        display_component(&"e\u{301}".repeat(513)),
-        Some("é".repeat(513))
-    );
-}
+#[cfg(test)]
+include!("tests/cases.rs");
 
 pub(crate) fn configured_image_root() -> Option<std::path::PathBuf> {
     configured_file_root()

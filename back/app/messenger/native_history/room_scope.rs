@@ -167,11 +167,11 @@ async fn select_membership(
             "FOR SHARE OF c,s,a,m,i",
         )
     };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {PERSONAL_ROOM_COLUMNS} {CHAT_MEMBERSHIP} AND r.id=$3 {guard}
          ORDER BY i.galaris_user_id NULLS LAST, i.id LIMIT 1
          {lock}"
-    ))
+    )))
     .bind(viewer)
     .bind(agent)
     .bind(room)

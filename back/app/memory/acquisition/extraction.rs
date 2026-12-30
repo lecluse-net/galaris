@@ -225,4 +225,5 @@ pub(super) async fn summarize(
 }
 
 #[cfg(test)]
+#[path = "../tests/acquisition/extraction/mod.rs"]
 mod tests;

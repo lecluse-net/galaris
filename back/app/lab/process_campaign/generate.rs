@@ -9,6 +9,7 @@ use crate::app::{
 use sqlx::{Connection, PgConnection};
 
 #[cfg(test)]
+#[path = "../tests/process_campaign/generate/mod.rs"]
 mod tests;
 
 pub(in crate::app::lab) mod delegated;

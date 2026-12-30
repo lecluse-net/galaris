@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "../tests/process_choices/reminders/mod.rs"]
 pub(crate) mod tests;
 
 pub(in crate::app::messenger) fn schedule(metadata: &mut Value, first: i64, second: i64) {

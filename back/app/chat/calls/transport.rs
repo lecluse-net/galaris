@@ -25,6 +25,7 @@ pub(crate) use media::Audio;
 pub(crate) use media::pair;
 pub(crate) use split::{publish, subscribe};
 #[cfg(test)]
+#[path = "../tests/calls/transport/mod.rs"]
 mod tests;
 
 pub(crate) struct IceServer {

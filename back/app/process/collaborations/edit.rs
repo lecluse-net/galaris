@@ -380,4 +380,5 @@ fn detach_edges(previous: &str, xml: &str, identity: &str) -> Result<String, Api
 }
 
 #[cfg(test)]
+#[path = "../tests/collaborations/edit/mod.rs"]
 pub(super) mod tests;

@@ -587,4 +587,5 @@ pub(in crate::app::conversation) async fn read_text(
 }
 
 #[cfg(test)]
+#[path = "../tests/execution/deep_stream/mod.rs"]
 mod tests;

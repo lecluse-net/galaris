@@ -98,19 +98,19 @@ impl UsageReference {
     }
 
     async fn has_orphans(&self, db: &mut PgConnection) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(&format!(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS(SELECT FROM public.memory_usages usage WHERE {})",
             self.orphans(),
-        ))
+        )))
         .fetch_one(db)
         .await
     }
 
     async fn clear_orphans(&self, db: &mut PgConnection) -> Result<(), DbAdminError> {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE public.memory_usages usage SET {}=NULL WHERE {}",
             self.column, self.orphans(),
-        ))
+        )))
         .execute(db)
         .await?;
         Ok(())
@@ -238,4 +238,5 @@ async fn references_prepared(db: &mut PgConnection, inputs: &Inputs) -> Result<b
 }
 
 #[cfg(test)]
+#[path = "tests/reference_integrity/mod.rs"]
 mod tests;

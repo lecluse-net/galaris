@@ -55,11 +55,11 @@ pub(super) async fn plan(
     pool: &PgPool,
     only: Option<Uuid>,
 ) -> Result<(Option<f64>, Option<f64>), sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT extract(epoch FROM min({DUE}) FILTER (WHERE {CLOSE}) - now())::double precision,
                 extract(epoch FROM min({DUE}) FILTER (WHERE {SEND}) - now())::double precision
          {CANDIDATES} AND (({CLOSE}) OR ({SEND}))"
-    ))
+    )))
     .bind(PROFILE)
     .bind(only)
     .fetch_one(pool)
@@ -76,12 +76,12 @@ pub(super) async fn claim(
     } else {
         ("a.input,r.launch_snapshot AS snapshot,r.data || coalesce(r.engine_metadata->'native'->'iteration_inputs',jsonb_build_object()) AS data", SEND)
     };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT n.id AS node,n.node_key AS key,n.context,a.id AS attempt,
                 r.id AS run,r.launcher_agent_id AS agent,{columns}
          {CANDIDATES} AND {condition} AND {DUE}<=now()
          ORDER BY {DUE},a.created_at,a.id LIMIT 20 FOR UPDATE OF r,n,a SKIP LOCKED"
-    ))
+    )))
     .bind(PROFILE)
     .bind(only)
     .fetch_all(&mut **tx)

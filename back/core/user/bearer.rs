@@ -78,11 +78,11 @@ impl Actor {
                 Ok((claims.actor(user), verifier.map(|verified| verified.key)))
             }
             Credential::Token(hash) => {
-                let row = sqlx::query_as::<_, Principal>(&format!(
+                let row = sqlx::query_as::<_, Principal>(sqlx::AssertSqlSafe(format!(
                     "SELECT {PROFILE_COLUMNS},coalesce(t.label,'') AS api_token_label
                      FROM public.user_tokens t JOIN public.users ON users.id=t.user_id
                      WHERE t.token_hash=$1 AND t.enabled AND users.is_active AND NOT users.invitation_pending"
-                ))
+                )))
                 .bind(&hash)
                 .fetch_optional(&state.pool)
                 .await?
@@ -204,7 +204,7 @@ async fn browser_profiles(
     browser: &mut [(usize, Claims)],
     actors: &mut [Option<Actor>],
 ) -> Result<(), sqlx::Error> {
-    let rows = sqlx::query_as::<_, Principal>(&format!(
+    let rows = sqlx::query_as::<_, Principal>(sqlx::AssertSqlSafe(format!(
         "SELECT {PROFILE_COLUMNS},c.slot
          FROM unnest($1::int[], $2::int[], $3::text[], $4::text[])
              WITH ORDINALITY AS c(user_id,auth_version,email,family,slot)
@@ -214,7 +214,7 @@ async fn browser_profiles(
            AND (c.family IS NULL OR EXISTS(
                SELECT FROM public.user_refresh_sessions s WHERE s.user_id=users.id
                AND s.family_id=c.family AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()))"
-    ))
+    )))
     .bind(browser.iter().map(|(_, c)| c.user_id).collect::<Vec<_>>())
     .bind(browser.iter().map(|(_, c)| c.auth_version).collect::<Vec<_>>())
     .bind(browser.iter().map(|(_, c)| c.sub.as_str()).collect::<Vec<_>>())
@@ -233,13 +233,13 @@ async fn token_profiles(
     api: &mut [(usize, String)],
     actors: &mut [Option<Actor>],
 ) -> Result<(), sqlx::Error> {
-    let rows = sqlx::query_as::<_, Principal>(&format!(
+    let rows = sqlx::query_as::<_, Principal>(sqlx::AssertSqlSafe(format!(
         "SELECT {PROFILE_COLUMNS},c.slot,coalesce(t.label,'') AS api_token_label
          FROM unnest($1::text[]) WITH ORDINALITY AS c(hash,slot)
          JOIN public.user_tokens t ON t.token_hash=c.hash AND t.enabled
          JOIN public.users ON users.id=t.user_id
          WHERE users.is_active AND NOT users.invitation_pending"
-    ))
+    )))
     .bind(
         api.iter()
             .map(|(_, hash)| hash.as_str())

@@ -26,6 +26,7 @@ fn selection_statement(template: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "../tests/browse/semantic/mod.rs"]
 mod tests;
 
 const QUERY_LENGTH: &str = "MEMORY_RECALL_SEMANTIC_QUERY_MAX_CHARS";
@@ -125,7 +126,7 @@ async fn available(
     // Index admission also runs before the first ranked page. Keep its
     // planner settings local even when no earlier browse query ran.
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-    sqlx::query_scalar(&sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(scope(criteria))
         .bind(key)
@@ -166,7 +167,7 @@ pub(in crate::app::memory) async fn duplicate_candidates(
           ORDER BY distance,memory_id"
     ));
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-    sqlx::query_as(&sql)
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(json!({
             "now": Utc::now(), "kinds": [], "personal_subject": false, "exclude_temporal": true,
@@ -203,7 +204,7 @@ pub(in crate::app::memory) async fn duplicate_projection(
          FOR SHARE OF d, m",
         crate::app::document::memory_projection_sources_sql()
     );
-    let document = sqlx::query(&lock)
+    let document = sqlx::query(sqlx::AssertSqlSafe(lock.as_str()))
         .bind(item)
         .bind(revision)
         .bind(title)
@@ -211,14 +212,14 @@ pub(in crate::app::memory) async fn duplicate_projection(
         .await?
         .is_some();
     if !document
-        && sqlx::query(&format!(
+        && sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT m.id FROM public.memory_items m
          WHERE m.id=$1 AND m.revision=$3 AND m.title=$4
            AND ((m.managed_source_kind='messenger_contact' AND m.owner_agent_id=$2)
                 OR m.managed_source_kind='topic') AND ({})
          FOR SHARE OF m",
             include_str!("../indexing/eligible.sql")
-        ))
+        )))
         .bind(item)
         .bind(agent)
         .bind(revision)
@@ -249,7 +250,7 @@ pub(in crate::app::memory) async fn duplicate_projection(
             AND NOT EXISTS (SELECT FROM public.memory_topic_contact_items d WHERE d.item_id=p.id)"
     ));
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-    let row = sqlx::query_as::<_, (Value, Vec<String>)>(&sql)
+    let row = sqlx::query_as::<_, (Value, Vec<String>)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
         .bind(json!({
             "now": Utc::now(), "kinds": if document {json!(["document"])} else {json!(["memory"])}, "personal_subject":false,
@@ -357,7 +358,7 @@ impl Probe {
             "/* canonical projection */",
             include_str!("../indexing/eligible.sql"),
         );
-        let topic = sqlx::query_as::<_, (Uuid, f64)>(&sql)
+        let topic = sqlx::query_as::<_, (Uuid, f64)>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(agent)
             .bind(scope(criteria))
             .bind(&self.key)
@@ -410,7 +411,7 @@ impl Probe {
             ),
             criteria,
         );
-        sqlx::query_as(&sql)
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(agent)
             .bind(scope(criteria))
             .bind(&self.key)

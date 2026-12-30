@@ -354,4 +354,5 @@ pub(super) async fn apply(
 }
 
 #[cfg(test)]
+#[path = "tests/native_edit/mod.rs"]
 mod tests;

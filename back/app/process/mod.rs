@@ -231,9 +231,9 @@ pub(crate) async fn visible_mail_runs(
         "",
         "(r.work_id=ANY($1::uuid[]) OR (r.id=ANY($6::uuid[]) AND r.requester_user_id=$2)) AND d.deleted_at IS NULL",
     );
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "{query} ORDER BY r.created_at DESC,r.id"
-    ))
+    )))
     .bind(work)
     .bind(actor.user.id)
     .bind(global)
@@ -242,4 +242,26 @@ pub(crate) async fn visible_mail_runs(
     .bind(direct)
     .fetch_all(db)
     .await
+}
+
+pub(crate) fn engine_settings(host: String) -> axum::Router<crate::core::http::AppState> {
+    use crate::bridge::n8n;
+    axum::Router::new()
+        .route("/api/n8n/settings", n8n::settings(host))
+        .route("/api/n8n/test", n8n::test_connection())
+}
+
+pub(crate) fn execution_lookup() -> ExecutionLookup {
+    crate::bridge::n8n::EXECUTION_LOOKUP
+}
+
+pub(crate) fn discovery_routes(host: String) -> axum::Router<crate::core::http::AppState> {
+    use crate::bridge::n8n;
+    external_discovery::routes(
+        vec![external_discovery::DefinitionDiscovery {
+            service_code: n8n::SERVICE_CODE,
+            discover: n8n::discover_definitions,
+        }],
+        host,
+    )
 }

@@ -48,20 +48,20 @@ async fn complete(connection: &mut PgConnection) -> Result<bool, DbAdminError> {
     if !has_source(connection).await? {
         return Ok(true);
     }
-    Ok(sqlx::query_scalar(&format!(
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT NOT EXISTS(SELECT FROM public.documents
             WHERE document_format IS DISTINCT FROM {MAPPED_FORMAT})",
-    ))
+    )))
     .fetch_one(connection)
     .await?)
 }
 
 async fn transfer(connection: &mut PgConnection) -> Result<(), DbAdminError> {
     if has_source(connection).await? {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE public.documents SET document_format = {MAPPED_FORMAT}
              WHERE document_format IS DISTINCT FROM {MAPPED_FORMAT}",
-        ))
+        )))
         .execute(connection)
         .await?;
     }

@@ -23,6 +23,7 @@ use super::{
 };
 
 #[cfg(test)]
+#[path = "../../tests/store/journal/decision/mod.rs"]
 mod tests;
 
 const PURPOSE: &str = "profile.decision";

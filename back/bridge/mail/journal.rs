@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
     routing::get,
@@ -45,16 +45,24 @@ const FILTERS: &str = "AND ($3::int IS NULL OR r.agent_id=$3) AND ($4::text IS N
 mod operations;
 mod outbound;
 #[cfg(test)]
+#[path = "tests/journal/mod.rs"]
 mod tests;
 pub(crate) use outbound::answer_approval;
 
-pub(super) fn routes() -> Router<AppState> {
-    Router::new()
-        .merge(outbound::routes())
-        .route("/api/mail/status", get(status))
-        .route("/api/mail/operations", get(operations::list))
-        .route("/api/mail/inbound", get(list))
-        .route("/api/mail/inbound/{receipt_id}", get(detail))
+pub(crate) fn journal_status() -> axum::routing::MethodRouter<AppState> {
+    get(status)
+}
+
+pub(crate) fn operations_list() -> axum::routing::MethodRouter<AppState> {
+    get(operations::list)
+}
+
+pub(crate) fn inbound_list() -> axum::routing::MethodRouter<AppState> {
+    get(list)
+}
+
+pub(crate) fn inbound_detail() -> axum::routing::MethodRouter<AppState> {
+    get(detail)
 }
 
 #[derive(Deserialize)]
@@ -192,9 +200,9 @@ impl Scope {
         id: Uuid,
         with_content: bool,
     ) -> Result<Option<StoredDetail>, sqlx::Error> {
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS},CASE WHEN $4 THEN r.content END AS content {SCOPE} AND r.id=$3"
-        ))
+        )))
         .bind(self.global)
         .bind(self.viewer)
         .bind(id)
@@ -310,9 +318,9 @@ async fn list_inbound(
     // Both the page and its count share one database snapshot. Dialogue can
     // allow targeting an agent in a filter, but never expands receipt scope.
     let pattern = filters.pattern();
-    let receipts: Vec<Receipt> = sqlx::query_as(&format!(
+    let receipts: Vec<Receipt> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} {SCOPE} {FILTERS} ORDER BY r.created_at DESC,r.id DESC OFFSET $5 LIMIT $6",
-    ))
+    )))
     .bind(scope.global).bind(scope.viewer).bind(filters.agent_id).bind(&pattern)
     .bind(filters.offset).bind(filters.limit).fetch_all(&mut *tx).await?;
     // A short populated page proves the total. An empty page beyond the
@@ -321,7 +329,7 @@ async fn list_inbound(
     let total = if count < filters.limit && (count > 0 || filters.offset == 0) {
         filters.offset + count
     } else {
-        sqlx::query_scalar(&format!("SELECT count(*) {SCOPE} {FILTERS}"))
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {SCOPE} {FILTERS}")))
             .bind(scope.global)
             .bind(scope.viewer)
             .bind(filters.agent_id)
@@ -432,3 +440,7 @@ fn item(
         work_uri: work.map(|work| format!("galaris://work/{work}")),
     }
 }
+
+pub(crate) use outbound::{outbound_list, outbound_agents, outbound_detail, approval_users};
+
+pub(crate) use outbound::{approve_delivery, reject_delivery};

@@ -721,6 +721,7 @@ pub(crate) fn map_error(error: LaunchError, headers: &HeaderMap) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/native_router/mod.rs"]
 mod tests;
 
 fn forbidden(headers: &HeaderMap) -> ApiError {

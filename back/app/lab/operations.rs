@@ -18,6 +18,7 @@ use crate::core::{
 
 mod access;
 #[cfg(test)]
+#[path = "tests/operations/mod.rs"]
 mod tests;
 
 pub(super) use access::authorized;

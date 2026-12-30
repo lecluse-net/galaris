@@ -67,7 +67,7 @@ pub(crate) async fn list(
                     "/* access */",
                     &super::super::live_acl::candidate_subquery(),
                 );
-                sqlx::query_as(&sql)
+                sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(&uris)
                     .bind(user)
                     .bind(None::<i32>)

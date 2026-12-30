@@ -592,4 +592,5 @@ async fn update_goal(
 }
 
 #[cfg(test)]
+#[path = "tests/router/mod.rs"]
 pub(super) mod tests;

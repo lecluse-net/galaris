@@ -19,6 +19,7 @@ pub(crate) use native_text::lock_idle_agent;
 pub(crate) mod service_deleted;
 pub(crate) use service_deleted::{ProcessResult, resolve_process_await};
 #[cfg(test)]
+#[path = "tests/process_await_tests.rs"]
 mod process_await_tests;
 mod process_origin;
 pub(crate) use process_origin::lock_process_origin;

@@ -20,6 +20,7 @@ use uuid::Uuid;
 type Tx<'a> = Transaction<'a, Postgres>;
 
 #[cfg(test)]
+#[path = "../tests/store/approvals/mod.rs"]
 pub(crate) mod tests;
 
 #[derive(Default)]

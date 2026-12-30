@@ -370,4 +370,5 @@ pub(crate) fn public_locals(
 }
 
 #[cfg(test)]
+#[path = "tests/parameters/mod.rs"]
 mod tests;

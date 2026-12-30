@@ -220,6 +220,8 @@ fn deep_operation_error(error: InferenceError) -> ApiError {
 }
 
 #[cfg(test)]
+#[path = "tests/deep_router/mod.rs"]
 mod tests;
 #[cfg(test)]
+#[path = "tests/deep_router/waiting_tests.rs"]
 mod waiting_tests;

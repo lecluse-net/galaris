@@ -126,4 +126,5 @@ impl VerifiedIndex {
 }
 
 #[cfg(test)]
+#[path = "tests/catalogue/mod.rs"]
 mod tests;

@@ -1,5 +1,13 @@
 # Décisions d'architecture
 
+- [0358 — Crates Rust des modules sans cycle](0358-rust-workspace.md)
+
+- [0357 — Un répertoire de tests par module backend](0357-module-tests.md)
+
+- [0356 — SeaORM et SQLx](0356-seaorm-sqlx.md)
+
+- [0355 — Répertoires et façades des modules backend](0355-backend-module-boundaries.md)
+
 - [0354 — Référentiels partagés par instance](0354-instance-reference-catalogues.md)
 
 - [0353 — Preserve existing Galaris process journeys](0353-process-execution-compatibility.md)

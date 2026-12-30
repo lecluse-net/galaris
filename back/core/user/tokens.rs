@@ -226,9 +226,9 @@ impl TokenRow {
         user: i32,
         encryption: &Encryption,
     ) -> Result<Vec<TokenResponse>, sqlx::Error> {
-        let tokens: Vec<Self> = sqlx::query_as(&format!(
+        let tokens: Vec<Self> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {TOKEN_COLUMNS} FROM public.user_tokens WHERE user_id=$1 ORDER BY created_at DESC"
-        ))
+        )))
         .bind(user)
         .fetch_all(pool)
         .await?;
@@ -270,12 +270,12 @@ impl<'a> TokenWriter<'a> {
     }
 
     async fn change(mut self, id: i32, body: Update) -> Result<TokenRow, ApiError> {
-        let changed = sqlx::query_as(&format!(
+        let changed = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "UPDATE public.user_tokens SET label=coalesce($3,label),enabled=coalesce($4,enabled)
              WHERE id=$1 AND user_id=$2
                AND (label IS DISTINCT FROM coalesce($3,label) OR enabled IS DISTINCT FROM coalesce($4,enabled))
              RETURNING {TOKEN_COLUMNS}"
-        ))
+        )))
         .bind(id)
         .bind(self.owner)
         .bind(body.label)
@@ -284,9 +284,9 @@ impl<'a> TokenWriter<'a> {
         .await?;
         let row: TokenRow = match changed {
             Some(row) => row,
-            None => sqlx::query_as(&format!(
+            None => sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT {TOKEN_COLUMNS} FROM public.user_tokens WHERE id=$1 AND user_id=$2"
-            ))
+            )))
             .bind(id)
             .bind(self.owner)
             .fetch_optional(&mut *self.tx)

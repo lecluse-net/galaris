@@ -21,6 +21,7 @@ pub(in crate::app::lab) mod executor;
 mod generation;
 pub(in crate::app::lab) mod objective_checks;
 #[cfg(test)]
+#[path = "../tests/worker/candidate/mod.rs"]
 mod tests;
 
 pub(super) fn supports(mechanism: &str, decision: bool) -> bool {

@@ -889,7 +889,7 @@ test('mini calendar reaches both ends of its four-century year range and preserv
 })
 
 test('series editing preserves text drafts and uses the original series date, while dragging moves only the selected occurrence', async ({ page }) => {
-  const series = { ...detail, timezone: 'America/Havana', recurring: true, rrule: 'FREQ=WEEKLY;BYDAY=TH;UNTIL=20261120T045959Z' }
+  const series = { ...detail, timezone: 'America/Santiago', recurring: true, rrule: 'FREQ=WEEKLY;BYDAY=TH;UNTIL=20261120T025959Z' }
   const model = await calendar(page, { events: [{ ...event, recurring: true }], detail: series, master: { ...series, start: '2026-10-29T09:00:00Z', end: '2026-10-29T10:00:00Z' } })
   await start(page)
   await page.getByRole('button', { name: /Prepare synthetic review/ }).click()
@@ -901,10 +901,11 @@ test('series editing preserves text drafts and uses the original series date, wh
   await expect(editor.getByLabel('Title', { exact: true })).toHaveValue('Synthetic series draft')
   const lastDate = editor.getByLabel('Last recurrence date', { exact: true })
   await expect(lastDate).toHaveValue('2026-11-19')
-  await lastDate.fill('2027-03-13')
+  // Santiago jumps from 23:59:59 to 01:00:00 at this day boundary.
+  await lastDate.fill('2027-09-04')
   await editor.getByRole('button', { name: 'Save', exact: true }).click()
   await expect.poll(() => model.writes.find(row => row.method === 'PUT')?.body).toMatchObject({ scope: 'series', start: '2026-10-29T09:00:00Z', expected_revision: 1 })
-  expect(model.writes.find(row => row.method === 'PUT').body.rrule).toContain('UNTIL=20270314T045959Z')
+  expect(model.writes.find(row => row.method === 'PUT').body.rrule).toContain('UNTIL=20270905T035959Z')
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)

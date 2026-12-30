@@ -205,4 +205,5 @@ impl Admission<'_> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/datasets/runs/rejudge/mod.rs"]
 mod tests;

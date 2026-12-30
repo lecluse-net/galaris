@@ -94,7 +94,7 @@ pub(super) async fn authorize(
                 let projection =
                     super::super::sources::projection(mechanism).map_err(|_| DENIED)?;
                 let sql = format!("SELECT id FROM ({projection}) source WHERE id=ANY($1)");
-                sqlx::query_scalar::<_, Uuid>(&sql)
+                sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(&previous)
                     .fetch_all(&mut **tx)
                     .await

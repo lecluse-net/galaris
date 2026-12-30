@@ -24,4 +24,5 @@ pub(crate) async fn forget_in(
 }
 
 #[cfg(test)]
+#[path = "tests/forgetting/mod.rs"]
 mod tests;
