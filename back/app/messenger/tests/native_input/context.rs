@@ -33,3 +33,22 @@ fn historical_labels_use_the_offset_at_the_message_instant_and_keep_roles() {
     assert_ne!(identity("a|b"), identity("a/b"));
     assert_ne!(identity(&"界".repeat(65)), identity(&"界".repeat(66)));
 }
+
+#[test]
+fn historical_replies_get_one_header_and_user_quotes_survive() {
+    let sender = Sender {
+        created_at: "2025-01-03T08:30:00Z".parse().unwrap(),
+        name: Some("Alex Lee".into()),
+        agent: Some(7),
+        ..Default::default()
+    };
+    let old = "[2025-01-02T09:00+01:00 | Alex Lee (agent:7) | AI] Hello";
+    let mut reply = PromptMessage { role: PromptRole::Assistant, content: old.into() };
+    sender.render(&mut reply, Paris, Some(5));
+    assert_eq!(reply.content, "[2025-01-03T09:30+01:00 | Alex Lee (agent:7) | AI] Hello");
+
+    let user = Sender { name: Some("Sam Lee".into()), user_id: Some(12), ..Default::default() };
+    let mut quote = PromptMessage { role: PromptRole::User, content: old.into() };
+    user.render(&mut quote, Paris, None);
+    assert_eq!(quote.content, format!("[Sam Lee (user:12) | human] {old}"));
+}

@@ -79,6 +79,8 @@ async fn postgres_chat_history_limits_only_the_model_context()
     let pool = crate::core::database::pool(&settings.database);
     let mut db = pool.begin().await?;
     let target = fixture(&mut db).await?;
+    sqlx::query("UPDATE public.users SET display_name='Alex Lee' WHERE id=$1")
+        .bind(target.requester).execute(&mut *db).await?;
     let long = "界".repeat(8_001);
     let mut ids = Vec::new();
     for index in 0..26 {
@@ -106,7 +108,7 @@ async fn postgres_chat_history_limits_only_the_model_context()
     for (index, message) in context[..23].iter().enumerate() {
         assert_eq!(message.role, PromptRole::User);
         assert!(message.content.starts_with("[2024-07-"));
-        assert!(message.content.ends_with(&format!(" | Interlocutor | human] Message {}", index + 1)));
+        assert!(message.content.ends_with(&format!(" | Alex Lee (user:{}) | human] Message {}", target.requester, index + 1)));
         assert!(!message.content.contains("Synthetic Alex"));
     }
     assert_eq!(context[23].content.split_once(" | human] ").unwrap().1, "界".repeat(8_000));
@@ -117,12 +119,15 @@ async fn postgres_chat_history_limits_only_the_model_context()
         .bind(contact).bind(ids[1]).execute(&mut *db).await?;
     let attributed = history(&mut db, &target, ids[25]).await?;
     assert!(attributed[0].content.ends_with(&format!(
-        " | Directory Alex (contact:{contact}) | human] Message 1"
+        " | Alex Lee (user:{}; contact:{contact}) | human] Message 1", target.requester
     )));
-    assert!(!attributed[0].content.contains(&target.sender_external));
+    assert!(!attributed[0].content.contains("example.invalid"));
     assert!(crate::app::contact::reference::labels(&mut db, -1, &[contact]).await?.is_empty());
     mark_voice_input(&mut db, ids[1], Uuid::new_v4()).await.unwrap();
     let call = context::turn(&mut db, &target, ids[1], true, context::Audience::Internal).await?;
+    assert!(call.contains(&format!("user=Alex Lee (user:{})", target.requester)));
+    let external = context::turn(&mut db, &target, ids[1], true, context::Audience::External).await?;
+    assert!(!external.contains("Alex Lee") && !external.contains("user:"));
     assert!(call.contains("## Call context\n\ndatetime=2024-07-"));
     assert!(call.contains(&format!("sender={contact}; continuity=two-way live audio call")));
     for (messages, chars) in [(2, 3), (25, 8_001)] {

@@ -36,6 +36,7 @@ struct Sender {
     name: Option<String>,
     external: Option<String>,
     agent: Option<i32>,
+    user_id: Option<i32>,
     ai: Option<bool>,
     owner: Option<i32>,
     contact_label: Option<String>,
@@ -47,6 +48,9 @@ struct Sender {
 
 impl Sender {
     fn render(&self, message: &mut PromptMessage, zone: Tz, chars: Option<usize>) {
+        if message.role == PromptRole::Assistant {
+            crate::app::harness::inference::strip_history_headers(&mut message.content);
+        }
         let mut body = message.content.trim().to_owned();
         if let (Some(room), Some(Value::Array(files))) = (&self.locator, &self.attachments) {
             let room = super::super::native_history::encode_locator(room);
@@ -76,7 +80,10 @@ impl Sender {
         if body.is_empty() {
             return;
         }
-        let mut author = if let Some(label) = &self.contact_label {
+        let mut author = if self.user_id.is_some() {
+            self.name.as_deref().map(compact).filter(|name| !name.is_empty())
+                .or_else(|| self.contact_label.as_deref().map(compact)).unwrap_or_else(|| "User".into())
+        } else if let Some(label) = &self.contact_label {
             let mut name: String = compact(label).chars().take(128).collect();
             if name.is_empty() {
                 name.push_str("Interlocutor");
@@ -90,6 +97,12 @@ impl Sender {
                 .chars().take(64).collect()
         };
         let mut ids = Vec::new();
+        if let Some(id) = self.user_id {
+            ids.push(format!("user:{id}"));
+            if let Some(contact) = self.contact_id {
+                ids.push(format!("contact:{contact}"));
+            }
+        }
         if let Some(id) = self.agent {
             ids.push(format!("agent:{id}"));
         }
@@ -119,7 +132,7 @@ impl Sender {
     }
 }
 
-/// Read only snapshot fields needed for attribution, in the caller's authorized order.
+/// Resolve registered human names from the account linked to the recorded sender.
 /// Old rows may lack a snapshot, in which case use the recorded sender, never the recipient.
 pub(crate) async fn attributed(
     db: &mut Tx<'_>,
@@ -141,10 +154,12 @@ pub(crate) async fn attributed(
         Audience::Internal =>
         "SELECT m.created_at, c.agent_id AS owner, r.external_id AS locator,
                 CASE WHEN m.direction='outbound' THEN coalesce(nullif(m.metadata->>'sender_display_name',''),'Agent')
+                     WHEN profile.id IS NOT NULL THEN profile.display_name
                      WHEN u.is_ai THEN coalesce(m.metadata->>'sender_display_name',u.display_name) END AS name,
                 CASE WHEN m.direction='inbound' AND u.is_ai THEN u.external_id END AS external,
                 coalesce(u.agent_id, CASE WHEN m.direction='outbound' THEN c.agent_id END) AS agent,
                 u.is_ai AS ai,
+                profile.id AS user_id,
                 CASE WHEN m.direction='inbound' THEN m.contact_memory_item_id END AS contact_id,
                 (SELECT jsonb_agg(jsonb_build_object('id', f.id, 'name', coalesce(stored.name,f.name))
                                   ORDER BY a.position)
@@ -160,6 +175,8 @@ pub(crate) async fn attributed(
          JOIN public.connections c ON c.id=r.connection_id
          LEFT JOIN public.messenger_users u ON u.id=coalesce(m.sender_messenger_user_id,
              CASE WHEN m.direction='inbound' THEN m.messenger_user_id END) AND u.service_id=m.service_id
+         LEFT JOIN public.users profile ON m.direction='inbound' AND NOT u.is_ai
+             AND profile.id=u.galaris_user_id AND u.external_id='user:'||profile.id::text
          ORDER BY selected.position",
     };
     let mut senders = sqlx::query_as::<_, Sender>(query).bind(ids).bind(room).fetch_all(&mut **db).await?;
@@ -172,8 +189,8 @@ pub(crate) async fn attributed(
         for row in &mut senders {
             if row.agent.is_none() && row.ai != Some(true) {
                 row.contact_id = row.contact_id.filter(|id| names.contains_key(id));
-                row.contact_label = Some(row.contact_id.map(|id| names[&id].clone())
-                    .unwrap_or_else(|| "Interlocutor".into()));
+                row.contact_label = row.contact_id.map(|id| names[&id].clone())
+                    .or_else(|| row.user_id.is_none().then(|| "Interlocutor".into()));
             }
         }
     }
@@ -193,12 +210,15 @@ pub(crate) async fn turn(
     has_history: bool,
     audience: Audience,
 ) -> Result<String, sqlx::Error> {
-    let (at, language, contact, voice, location) = sqlx::query_as::<_, (DateTime<Utc>, Option<String>, Option<Uuid>, bool, Option<String>)>(
+    let (at, language, contact, voice, location, profile) = sqlx::query_as::<_, (DateTime<Utc>, Option<String>, Option<Uuid>, bool, Option<String>, Option<String>)>(
         "SELECT created_at, metadata->>'language', contact_memory_item_id,
                 coalesce(metadata ? 'voice_session_id', false),
-                (SELECT value FROM public.params WHERE name='LOCALIZATION')
+                (SELECT value FROM public.params WHERE name='LOCALIZATION'),
+                (SELECT coalesce(display_name, '') FROM public.users WHERE id=$3 AND id=requester_user_id)
          FROM public.messenger_messages WHERE id=$1 AND messenger_room_id=$2",
-    ).bind(input).bind(target.room_id).fetch_one(&mut **db).await?;
+    ).bind(input).bind(target.room_id)
+        .bind((audience == Audience::Internal).then_some(target.requester))
+        .fetch_one(&mut **db).await?;
     let continuity = if voice {
         "two-way live audio call already in progress; reply to the caller's latest turn; the opening greeting has already been handled; the call remains open unless the caller signals that it is ending"
     } else if has_history {
@@ -209,7 +229,12 @@ pub(crate) async fn turn(
     let datetime = at.with_timezone(&zone()).format("%Y-%m-%dT%H:%M:%S%:z").to_string();
     let mut fields = vec![("datetime", datetime.as_str())];
     let mut sender = String::new();
+    let user;
     if audience == Audience::Internal {
+        if let Some(name) = profile {
+            user = format!("{} (user:{})", compact(&name).replace(';', ","), target.requester);
+            fields.push(("user", user.trim()));
+        }
         if let Some(id) = contact && labels(db, target.agent_id, &[id]).await?.contains_key(&id) {
             sender = id.to_string();
         }

@@ -16,7 +16,7 @@ fn image_and_link_keep_the_same_file_uri_across_every_stream_split() {
     for prefix in [origin, "", &authority] {
         let input = format!("![Preview]({origin}{path})\n\n[Download]({prefix}{path})");
         let mut answer = input.clone();
-        ResponseSanitizer::answer(&mut answer);
+        ResponseSanitizer::default().answer(&mut answer);
         assert_eq!(answer, expected);
         for split in 1..input.len() {
             let mut sanitizer = ResponseSanitizer::default();
@@ -42,9 +42,9 @@ fn only_unambiguous_local_resource_links_are_rewritten() {
     let expected = format!(
         r#"Résumé «cloud://archive/A%20B». <a href="document://{id}/attachments/{attachment}">galaris://topic/{id}</a> (galaris://agent/3)"#
     );
-    ResponseSanitizer::answer(&mut text);
+    ResponseSanitizer::default().answer(&mut text);
     assert_eq!(text, expected);
-    ResponseSanitizer::answer(&mut text);
+    ResponseSanitizer::default().answer(&mut text);
     assert_eq!(text, expected);
 
     for original in [
@@ -67,7 +67,53 @@ fn only_unambiguous_local_resource_links_are_rewritten() {
         format!("file://{id}"),
     ] {
         let mut answer = original.clone();
-        ResponseSanitizer::answer(&mut answer);
+        ResponseSanitizer::default().answer(&mut answer);
         assert_eq!(answer, original);
+    }
+}
+
+#[test]
+fn conversation_headers_are_removed_across_every_stream_split() {
+    let input = "[2026-01-03T11:42+01:00 | Ana Silva (agent:7) | AI] Hello 🌿\n[2026-01-03T11:43-03:30 | Alex Lee (user:9) | human] [Notes] here";
+    let expected = "Hello 🌿\n[Notes] here";
+    let mut answer = input.to_owned();
+    ResponseSanitizer::conversation().answer(&mut answer);
+    assert_eq!(answer, expected);
+    let mut historical = input.to_owned();
+    strip_history_headers(&mut historical);
+    assert_eq!(historical, expected);
+    for (split, _) in input.char_indices() {
+        let mut sanitizer = ResponseSanitizer::conversation();
+        let mut first = AIMessage::text(input[..split].into(), "reply");
+        let mut last = AIMessage::text(input[split..].into(), "reply");
+        last.stream_complete = Some(true);
+        sanitizer.push(0, None, &mut first);
+        assert!(expected.starts_with(&first.content));
+        sanitizer.push(0, Some(&first), &mut last);
+        assert_eq!(first.content + &last.content, expected, "split at {split}");
+    }
+    for original in [input, "[2026-01-03T11:42+01:00 | status | OK] text", "[2026-01"] {
+        let mut text = original.to_owned();
+        ResponseSanitizer::default().answer(&mut text);
+        assert_eq!(text, original);
+        if original != input {
+            ResponseSanitizer::conversation().answer(&mut text);
+            assert_eq!(text, original);
+        }
+    }
+}
+
+#[test]
+fn conversation_headers_close_without_a_final_snapshot() {
+    for (input, expected) in [
+        ("[2026-01-03T11:42+01:00 | Ana Silva (agent:7) | AI]", ""),
+        ("[2026-01-03T11:42", "[2026-01-03T11:42"),
+    ] {
+        let mut sanitizer = ResponseSanitizer::conversation();
+        let mut blocks = [AIMessage::text(input.into(), "reply")];
+        assert!(!sanitizer.push(0, None, &mut blocks[0]));
+        let tail = sanitizer.finish(&mut blocks).map(|part| part.content).collect::<String>();
+        assert_eq!(tail, expected);
+        assert_eq!(blocks[0].content, expected);
     }
 }

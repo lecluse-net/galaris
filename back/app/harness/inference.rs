@@ -14,6 +14,7 @@ use super::structured_output::{ResolvedOutput, StructuredMode};
 
 mod retry;
 mod sanitization;
+pub(crate) use sanitization::strip_history_headers;
 
 use retry::CompletionFailure;
 pub(super) use retry::OutputViolation;
@@ -132,6 +133,10 @@ impl InferenceFacade {
         accepts_proposals: bool,
     ) -> PhysicalAgentStream {
         let mut result = AIResult::new(&request);
+        let conversation = matches!(
+            request.origin,
+            InferenceOrigin::Conversation { .. } | InferenceOrigin::Deep { .. }
+        );
         let validation = validate_request(&request);
         let input = match validation {
             Ok(validation) => {
@@ -156,7 +161,11 @@ impl InferenceFacade {
             let started = Instant::now();
             let deadline = timeout.and_then(|duration| started.checked_add(duration));
             let mut messages = HashMap::new();
-            let mut sanitizer = ResponseSanitizer::default();
+            let mut sanitizer = if conversation {
+                ResponseSanitizer::conversation()
+            } else {
+                ResponseSanitizer::default()
+            };
             let outcome = loop {
                 let event = tokio::select! {
                     biased;
@@ -237,12 +246,12 @@ impl InferenceFacade {
             };
             // Drop the owned adapter before publication, including on failure or cancellation.
             drop(driver_events);
+            if validator.is_none() {
+                sanitizer.answer(&mut result.result);
+            }
             // Some drivers close the turn without sending a final block snapshot.
             for message in sanitizer.finish(&mut result.messages) {
                 yield PhysicalAgentEvent::Message { message };
-            }
-            if validator.is_none() {
-                ResponseSanitizer::answer(&mut result.result);
             }
             let retry = match outcome {
                 Ok(()) => None,
