@@ -301,7 +301,7 @@ pub(super) async fn apply_locked(
         }
         let receipt = if op == Change::Update {
             let data = serde_json::from_value(args).map_err(|_| INVALID)?;
-            event_commands::update_in(tx, &feed, event, data, key, None).await.map(|(receipt, _)| receipt)
+            event_commands::update_in(tx, &feed, event, data, key, None).await
         } else {
             let data = serde_json::from_value(args).map_err(|_| INVALID)?;
             event_commands::delete_in(tx, &feed, event, data, key, None).await

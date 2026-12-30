@@ -16,7 +16,6 @@ use crate::{
         topic::{lock_existing, read::lock_topics},
     },
     core::{
-        events::{self, Fact},
         http::{ApiError, AppState},
         user::Actor,
     },
@@ -115,22 +114,6 @@ fn assignment_error(error: TopicAssignmentError) -> ApiError {
     }
 }
 
-// The Document writer verifies the expected previous topic under the row lock.
-// Reclassifying keywords within the same topic leaves both memberships intact.
-fn assignment_facts(facts: &mut Vec<Fact>, previous: Option<Uuid>, next: Option<Uuid>) {
-    if previous == next {
-        return;
-    }
-    if previous.is_some() {
-        facts.push(Fact::TopicItemRemoved);
-    }
-    if next.is_some() {
-        facts.extend([Fact::DocumentTopicChanged, Fact::TopicItemAdded]);
-    } else {
-        facts.push(Fact::DocumentTopicRemoved);
-    }
-}
-
 pub(super) async fn change_resource(
     State(state): State<AppState>,
     actor: Actor,
@@ -169,9 +152,7 @@ pub(super) async fn change_resource(
         change_topic_assignment(&mut db, id, actor.user.id, global, kind, assignment)
             .await
             .map_err(assignment_error)?;
-    let mut facts = Vec::new();
-    assignment_facts(&mut facts, data.expected_topic_id, Some(data.topic_id));
-    events::commit(db, facts).await?;
+    db.commit().await?;
     Ok(Json(ResourceAssigned {
         topic_id: data.topic_id,
         lock_version,
@@ -210,10 +191,6 @@ async fn move_library(
         return Err(invalid());
     }
     let ids: Vec<_> = documents.iter().map(|(id, _)| *id).collect();
-    let mut facts = Vec::new();
-    for (_, assignment) in &documents {
-        assignment_facts(&mut facts, assignment.expected_topic_id, assignment.topic_id);
-    }
     change_topic_assignments(
         &mut db,
         actor.user.id,
@@ -223,7 +200,7 @@ async fn move_library(
     )
     .await
     .map_err(assignment_error)?;
-    events::commit(db, facts).await?;
+    db.commit().await?;
     crate::app::document::after_document_updates(&state.pool, &ids, actor.user.id).await;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -28,7 +28,6 @@ use crate::{
         },
     },
     core::{
-        events::Fact,
         http::{ApiError, AppState},
         params::crypto::Encryption,
         user::Actor,
@@ -340,7 +339,7 @@ pub(super) async fn admit(
             },
         )
         .await?;
-        Fact::CalendarActionCancelled.commit(tx).await?;
+        tx.commit().await?;
         return Ok(());
     }
     if row.action_key != "event:start" && !row.action_key.starts_with("ical:") {
@@ -348,7 +347,7 @@ pub(super) async fn admit(
         if action.as_ref().map(|action| action.revision) != row.action_revision || action.is_none()
         {
             status(&mut tx, trigger, "cancelled", "stale_context").await?;
-            Fact::CalendarActionCancelled.commit(tx).await?;
+            tx.commit().await?;
             return Ok(());
         }
         snapshot.instructions = decrypt(
@@ -364,13 +363,11 @@ pub(super) async fn admit(
         ical::find_occurrence(&root, zone, &row.recurrence_key).map_err(invalid)?
     else {
         status(&mut tx, trigger, "cancelled", "stale_context").await?;
-        Fact::CalendarActionCancelled.commit(tx).await?;
         return Ok(());
     };
     let observed = ical::occurrence(&component, zone).map_err(invalid)?;
     if observed.status.eq_ignore_ascii_case("CANCELLED") {
         status(&mut tx, trigger, "cancelled", "stale_context").await?;
-        Fact::CalendarActionCancelled.commit(tx).await?;
         return Ok(());
     }
     let now = Utc::now();
@@ -383,7 +380,6 @@ pub(super) async fn admit(
         && row.created_at > observed.end
     {
         status(&mut tx, trigger, "skipped", "historical_event").await?;
-        Fact::CalendarActionSkipped.commit(tx).await?;
         return Ok(());
     }
     let mut scheduled = row.occurrence_at;
@@ -391,7 +387,7 @@ pub(super) async fn admit(
     if row.action_revision.is_some() && row.launch_number == 0 && now - row.occurrence_at > grace {
         if row.occurrence_at >= observed.start || now - observed.start > grace {
             status(&mut tx, trigger, "skipped", "deadline_missed").await?;
-            Fact::CalendarActionSkipped.commit(tx).await?;
+            tx.commit().await?;
             return Ok(());
         }
         snapshot.payload["missed_notification_at"] = json!(row.occurrence_at);
@@ -425,7 +421,7 @@ pub(super) async fn admit(
     let encrypted =
         key.encrypt(&serde_json::to_string(&snapshot).map_err(|_| ApiError::internal())?);
     let mut attempt = tx.begin().await?;
-    let outcome = if let Some(definition) = event.process_definition_id {
+    if let Some(definition) = event.process_definition_id {
         match process_admission::admit_calendar(
             &mut attempt,
             feed.agent_id
@@ -442,7 +438,6 @@ pub(super) async fn admit(
                      status='submitted',error_message=NULL,completed_at=$5,lease_token=NULL,lease_expires_at=NULL
                      WHERE id=$1")
                     .bind(trigger).bind(run).bind(scheduled).bind(encrypted).bind(now).execute(&mut *tx).await?;
-                Fact::CalendarActionSubmitted
             }
             Err(error) => {
                 attempt.rollback().await?;
@@ -461,7 +456,6 @@ pub(super) async fn admit(
                             .bind(trigger).bind(now).execute(&mut *tx).await?;
                     }
                 }
-                Fact::CalendarActionFailed
             }
         }
     } else {
@@ -486,19 +480,17 @@ pub(super) async fn admit(
                 sqlx::query("UPDATE public.calendar_triggers SET work_id=$2,occurrence_at=$3,dispatch_encrypted=$4,
                    status='submitted',error_message=NULL,completed_at=$5,lease_token=NULL,lease_expires_at=NULL
                    WHERE id=$1").bind(trigger).bind(work).bind(scheduled).bind(encrypted).bind(now).execute(&mut *tx).await?;
-                Fact::CalendarActionSubmitted
             }
             Err(error) => {
                 attempt.rollback().await?;
                 tracing::warn!(%trigger,kind=?std::mem::discriminant(&error), "Calendar Work was not admitted");
                 status(&mut tx, trigger, "error", "work_admission_failed").await?;
-                Fact::CalendarActionFailed
             }
         }
     };
     // A retryable error remains eligible on subsequent polls. Emit the
     // transition once, and still report a later successful submission.
-    outcome.commit_if(tx, outcome != Fact::CalendarActionFailed || row.status != "error").await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -532,10 +524,9 @@ pub(super) async fn relaunch(
             "Calendar actions are unavailable",
         ));
     }
-    let (result, created) = schedule_relaunch(
+    let (result, _) = schedule_relaunch(
         &mut tx, &feed, trigger, data, key, process_allowed,
     ).await?;
-    Fact::CalendarActionRelaunched.commit_if(tx, created).await?;
     Ok((StatusCode::CREATED, Json(result)))
 }
 

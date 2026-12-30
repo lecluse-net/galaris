@@ -131,9 +131,9 @@ async fn save(
     }
     let icon = validate_personal_icon(body.icon).await?;
     let (mut tx, global) = tree_write(&state, &actor, &headers).await?;
-    let changed = PersonalIcons::for_user(&mut tx, &actor)
+    PersonalIcons::for_user(&mut tx, &actor)
         .set(id, global, &icon, &headers).await?;
-    super::Fact::DocumentIconChanged.commit_if(tx, changed).await?;
+    tx.commit().await?;
     Ok(Json(Icon { icon }))
 }
 

@@ -217,14 +217,12 @@ pub(super) async fn managed(
         " FROM public.documents d CROSS JOIN (SELECT $2::boolean AS allowed, $2::boolean AS can_write, 0 AS global_access) a WHERE d.id = $1"
     )).bind(id).bind(mine).fetch_one(&mut *tx).await?;
     super::source::normalize_dates(&mut projection)?;
-    use crate::core::events::Fact;
     if let Some(upload) = upload {
-        upload.commit(tx, Fact::DocumentCreated).await?;
+        upload.commit(tx).await?;
     } else if let Some(prepared) = imported {
-        let facts = vec![Fact::DocumentCreated, Fact::DocumentImported];
-        prepared.finish(tx, id, limit, &mut projection, facts).await?;
+        prepared.finish(tx, id, limit, &mut projection).await?;
     } else {
-        crate::core::events::commit(tx, vec![Fact::DocumentCreated]).await?;
+        tx.commit().await?;
     }
     if !is_data
         && crate::app::memory::enqueue_document_projection(&state.pool, id)

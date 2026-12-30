@@ -12,7 +12,7 @@ use sqlx::PgConnection;
 
 use crate::core::{
     authorize,
-    events::Fact,
+    store::Invalidation,
     http::{ApiError, AppState, localized},
     team::{audit_agent_membership, audit_agent_memberships},
     user::{Actor, lock_account_sharing},
@@ -101,8 +101,8 @@ async fn change_membership(
     super::creation::require_grants(&grants, &headers, &[MEMBERS_EDIT])?;
     let changed =
         set_membership(&mut db, projection.0, actor.user.id, team, agent, body.present).await?;
-    let fact = if body.present { Fact::AgentTeamJoined } else { Fact::AgentTeamLeft };
-    fact.commit_if(db, changed).await?;
+    let invalidation = Invalidation::tables(&["agent_teams"]);
+    invalidation.commit_if(db, changed).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -130,11 +130,11 @@ pub(super) async fn set_membership(
     let change = [team];
     let (add, remove): (&[i32], &[i32]) = if present { (&change, &[]) } else { (&[], &change) };
     let changed = apply_locked(db, project, actor, agent, add, remove).await?;
-    if changed.is_empty() {
+    if !changed {
         // An explicit idempotent request still has its own audit record.
         audit_agent_membership(db, actor, team, agent, present, present).await?;
     }
-    Ok(!changed.is_empty())
+    Ok(changed)
 }
 
 /// Caller holds the sharing lock, the active agent and all affected teams.
@@ -146,9 +146,9 @@ pub(super) async fn apply_locked(
     agent: i32,
     add: &[i32],
     remove: &[i32],
-) -> Result<Vec<Fact>, sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     if add.is_empty() && remove.is_empty() {
-        return Ok(Vec::new());
+        return Ok(false);
     }
     let changes = sqlx::query_as::<_, (i32, bool)>(
         "WITH added AS (
@@ -168,16 +168,14 @@ pub(super) async fn apply_locked(
     .fetch_all(&mut *db)
     .await?;
     if changes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(false);
     }
     // Sharing triggers project each row. Signal the resulting document and
     // memory access once for the whole transaction.
     project(db).await?;
     crate::app::memory::realtime::invalidate_team_access(db).await?;
     audit_agent_memberships(db, actor, agent, &changes).await?;
-    Ok(changes.into_iter().map(|(_, joined)| {
-        if joined { Fact::AgentTeamJoined } else { Fact::AgentTeamLeft }
-    }).collect())
+    Ok(true)
 }
 
 #[cfg(test)]

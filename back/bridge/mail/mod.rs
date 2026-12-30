@@ -21,7 +21,7 @@ mod smtp;
 pub(crate) use administration::{
     Transport, browser_message, connection_test, mailbox_list, test_saved_connection,
 };
-pub(crate) use admission::{admit_message, still_admitted};
+pub(crate) use admission::admit_message;
 pub(crate) use journal::{
     answer_approval, approval_users, approve_delivery, inbound_detail, inbound_list, journal_status,
     operations_list, outbound_agents, outbound_detail, outbound_list, reject_delivery,

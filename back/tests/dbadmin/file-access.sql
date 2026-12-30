@@ -33,30 +33,12 @@ VALUES(:'file',:task,'file://'||:'file');
 
 CREATE FUNCTION pg_temp.check_file_readers(target uuid, humans integer[], bots integer[], stage text)
 RETURNS void LANGUAGE plpgsql AS $$
-DECLARE
-    grants jsonb;
 BEGIN
     IF ARRAY(SELECT user_id FROM file_user_access WHERE file_id=target ORDER BY user_id)
         <> ARRAY(SELECT unnest(humans) ORDER BY 1)
     OR ARRAY(SELECT agent_id FROM file_agent_access WHERE file_id=target ORDER BY agent_id)
         <> ARRAY(SELECT unnest(bots) ORDER BY 1) THEN
         RAISE EXCEPTION 'Unexpected file readers at %',stage;
-    END IF;
-    -- Check the projection used by the Project event producer even when the
-    -- last reader has left. Rebuilding rights alone never publishes a fact.
-    SELECT item->2 INTO STRICT grants
-      FROM jsonb_array_elements(project_file_readers(NULL,NULL,ARRAY[target])) item
-     WHERE item->>0=target::text;
-    IF ARRAY(SELECT (r->>1)::integer FROM jsonb_array_elements(grants) r
-            WHERE NOT (r->>0)::boolean ORDER BY 1)
-        <> ARRAY(SELECT unnest(humans) ORDER BY 1)
-    OR ARRAY(SELECT (r->>1)::integer FROM jsonb_array_elements(grants) r
-            WHERE (r->>0)::boolean ORDER BY 1)
-        <> ARRAY(SELECT unnest(bots) ORDER BY 1) THEN
-        RAISE EXCEPTION 'Unexpected event recipients at %',stage;
-    END IF;
-    IF EXISTS(SELECT FROM dream_event_occurrences WHERE resource_key=target) THEN
-        RAISE EXCEPTION 'Access maintenance published an event at %',stage;
     END IF;
 END $$;
 

@@ -315,8 +315,7 @@ pub(super) async fn update(
     }
     .save(&mut tx, id, Some(actor.user.id))
     .await?;
-    crate::core::events::Fact::LabCaseUpdated
-        .commit_if(tx, saved.revision != revision)
+    tx.commit()
         .await?;
     Ok(Json(saved))
 }

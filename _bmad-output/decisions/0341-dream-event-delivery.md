@@ -1,6 +1,6 @@
 # 0341 — Event delivery and the Dream scheduler
 
-Accepted for the opt-in pilot and the first domain integrations
+Superseded by [0364](0364-local-signals.md). Historical pilot only.
 
 The domain that owns a command confirms its facts. The final transaction owner
 collects the direct calls in memory and inserts each deferred occurrence and
@@ -30,7 +30,7 @@ can refresh Dream monitoring. Deliveries cannot themselves trigger another
 Dream run signal. Producers requiring resource access, account filters or stable
 external deduplication keys continue to use an explicit batch. A borrowed
 connection cannot confirm a command independently of the outer transaction.
-The [coverage table](../initiative-galaris/couverture-evenements.csv) lists entry points
+The former coverage table lists entry points
 separately from routing tests. Publication remains an administrator decision.
 
 The parameters API owns scheduler availability settings and Web Push settings.
@@ -305,9 +305,9 @@ and uses a fresh identity. A late scan from a previous tenure cannot finish
 the new request. Observation has no authority to claim or replay deliveries.
 
 The Dream Events tab renders the server catalogue and its rule graph. The
-[unavailable inventory](../../back/app/dream/events/unavailable.json) is informational.
+former unavailable inventory is informational.
 It grants no route, compatible action or execution right. The HTTP probe checks the
-disjoint union against the [coverage table](../initiative-galaris/couverture-evenements.csv).
+disjoint union against the former coverage table.
 Registration alone enables no rule. Operational and security signals whose failure
 must remain independent of Dream stay with their existing owners.
 

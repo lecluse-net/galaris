@@ -147,7 +147,7 @@ pub(super) async fn create(
     if let Some(params) = body.params {
         store_params(&mut tx, state, id, &cfg, params, false).await?;
     }
-    Fact::ConnectionCreated.commit(tx).await?;
+    Invalidation::listeners(&["connections", "connection_params"]).commit(tx).await?;
     Ok((
         StatusCode::CREATED,
         Json(json!({"id":id,"service_id":body.service_id,
@@ -197,8 +197,8 @@ pub(super) async fn update(
     } else {
         StoredParams::default()
     };
-    let facts = management_write::update_personal(&mut tx, id, active, body.active, saved.changed).await?;
-    commit_parameters(tx, &state, facts, saved.written).await?;
+    let changed = management_write::update_personal(&mut tx, id, active, body.active, saved.changed).await?;
+    commit_parameters(tx, &state, changed, saved.written).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -211,6 +211,6 @@ pub(super) async fn remove(
     let (mut tx, _) = begin_write(&state, &actor, &headers).await?;
     let (_, user, _) = lock(&mut tx, id, &actor, &headers).await?;
     Owner::User(user).remove(&mut tx, id).await?;
-    Fact::ConnectionDeleted.commit(tx).await?;
+    Invalidation::listeners(&["connections", "connection_params"]).commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

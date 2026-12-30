@@ -71,7 +71,7 @@ async fn remove(
         actor.lock_identity(&mut tx, &headers).await?;
     }
     retire(&mut tx, &actor, id, scope.actor_agent_id).await?;
-    crate::core::events::Fact::DocumentDeleted.commit(tx).await?;
+    tx.commit().await?;
     Ok(Json(json!({"document_id":id,"resources_deleted":0})))
 }
 

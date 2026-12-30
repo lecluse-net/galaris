@@ -94,11 +94,7 @@ async fn transfer(
     }
     let mut tx = state.pool.begin().await?;
     let (id, changed) = input.apply(&mut tx, &actor, &headers, &code).await?;
-    let facts = changed
-        .then_some(crate::core::events::Fact::ProcessDefinitionOwnerChanged)
-        .into_iter()
-        .collect();
-    definition_detail::finish_response(tx, id, &actor, false, facts).await
+    definition_detail::finish_response(tx, id, &actor, false, changed).await
 }
 
 impl Transfer {

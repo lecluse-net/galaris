@@ -96,12 +96,7 @@ async fn run(
                 return Err(failure(error));
             }
         };
-        let fact = match data.operation {
-            catalogue::Operation::Assign(_) => Fact::SkillOwnershipAssigned,
-            catalogue::Operation::Release => Fact::SkillOwnershipReleased,
-            catalogue::Operation::Transfer(_) => Fact::SkillOwnershipTransferred,
-        };
-        fact.commit_if(db, !old.replay).await?;
+        Invalidation::tables(&["skills", "skill_categories"]).commit_if(db, !old.replay).await?;
         let mut result = old.result;
         if cleanup(&state, &library, data.id).await.is_err() {
             result.cleanup_pending = true;

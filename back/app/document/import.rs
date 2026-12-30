@@ -80,10 +80,9 @@ impl Prepared {
         id: Uuid,
         limit: usize,
         projection: &mut Value,
-        facts: Vec<crate::core::events::Fact>,
     ) -> Result<(), ApiError> {
         if self.attachments.is_empty() {
-            crate::core::events::commit(tx, facts).await?;
+            tx.commit().await?;
             return Ok(());
         }
         #[cfg(target_os = "linux")]
@@ -120,10 +119,7 @@ impl Prepared {
             .bind(&projection["metadata"])
             .execute(&mut *tx)
             .await?;
-            crate::core::events::commit_with(tx, facts, move |tx| {
-                StagedFile::commit_uploads(tx, uploads, storage_error)
-            })
-            .await
+            StagedFile::commit_uploads(tx, uploads, storage_error).await
         }
         #[cfg(not(target_os = "linux"))]
         {

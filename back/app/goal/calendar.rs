@@ -9,7 +9,6 @@ use super::{
     commands, manual_run, schedule::Schedule,
 };
 use crate::core::params::crypto::Encryption;
-use crate::core::events::{self, Fact};
 
 const MATERIALIZE_LIMIT: usize = 100;
 const CANDIDATE_LIMIT: i64 = 16;
@@ -129,17 +128,16 @@ pub(super) async fn materialize(pool: &PgPool, now: DateTime<Utc>) -> Result<(),
         if !lock_goal(&mut tx, goal).await? {
             continue;
         }
-        let expired = sqlx::query("UPDATE public.goal_occurrences SET state='skipped' WHERE id IN (
+        sqlx::query("UPDATE public.goal_occurrences SET state='skipped' WHERE id IN (
             SELECT id FROM public.goal_occurrences WHERE goal_id=$1 AND state='waiting' AND expires_at<$2
             ORDER BY expires_at,id LIMIT 100)")
             .bind(goal).bind(now).execute(&mut *tx).await?;
-        events::commit(tx, vec![Fact::GoalOccurrenceSkipped; expired.rows_affected() as usize]).await?;
+        tx.commit().await?;
     }
     Ok(())
 }
 
-/// Preserve the original calendar segment and publish only passages actually
-/// inserted. A competing scheduler may have advanced the plan since discovery.
+/// Preserve the original calendar segment when inserting passages. A competing scheduler may have advanced the plan since discovery.
 async fn materialize_plan(
     pool: &PgPool,
     now: DateTime<Utc>,
@@ -183,18 +181,16 @@ async fn materialize_plan(
     if ids.is_empty() {
         return Ok(0);
     }
-    let skipped: Vec<bool> = sqlx::query_scalar(
+    sqlx::query(
         "WITH added AS (
             INSERT INTO public.goal_occurrences
                 (id,goal_id,plan_id,scheduled_at,title,timezone,expires_at,state)
             SELECT id,$1,$2,scheduled,$3,$4,expiry,
                    CASE WHEN expiry<$5 THEN 'skipped' ELSE 'waiting' END
             FROM unnest($6::uuid[],$7::timestamptz[],$8::timestamptz[]) AS batch(id,scheduled,expiry)
-            ON CONFLICT (plan_id,scheduled_at) DO NOTHING RETURNING scheduled_at,state
-         ), advanced AS (
-            UPDATE public.goal_calendar_plans SET next_at=$9 WHERE id=$2
+            ON CONFLICT (plan_id,scheduled_at) DO NOTHING
          )
-         SELECT state='skipped' FROM added ORDER BY scheduled_at",
+         UPDATE public.goal_calendar_plans SET next_at=$9 WHERE id=$2",
     )
     .bind(goal)
     .bind(id)
@@ -205,12 +201,9 @@ async fn materialize_plan(
     .bind(scheduled)
     .bind(expiries)
     .bind(plan.next_at)
-    .fetch_all(&mut *tx)
+    .execute(&mut *tx)
     .await?;
-    let facts = skipped.into_iter().map(|skipped| {
-        if skipped { Fact::GoalOccurrenceSkipped } else { Fact::GoalOccurrenceDue }
-    }).collect();
-    events::commit(tx, facts).await?;
+    tx.commit().await?;
     Ok(ids.len())
 }
 

@@ -232,7 +232,6 @@ pub(super) async fn run(
     mut db: Tx,
     node: Item,
     snapshot: Value,
-    context: super::events::Context,
 ) -> Result<Json<Value>, ApiError> {
     match node.node_kind.as_str() {
         "document" if matches!(node.document_format.as_deref(), Some("text" | "html")) => {
@@ -253,7 +252,7 @@ pub(super) async fn run(
     }
     let budget = manual::budget_seconds(&mut db).await?;
     let receipt = reservation
-        .commit(db, context, ManualState::Thumbnail { seconds: budget })
+        .commit(db, ManualState::Thumbnail { seconds: budget })
         .await?;
     // Complete the receipt even if the HTTP caller disconnects during capture.
     tokio::spawn(async move {

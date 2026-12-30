@@ -300,7 +300,7 @@ async fn write_admitted(
         library.publish(&row.code, owner, files, true)
     })
     .await?;
-    finish_change(db, Some(change), Fact::SkillFileUpdated).await?;
+    finish_change(db, Some(change)).await?;
     Ok(Json(NewRevision { revision }))
 }
 
@@ -328,6 +328,6 @@ async fn remove_admitted(
     let code = row.code.clone();
     let owner = row.owner_agent_id;
     let change = io(move || library.remove(&code, Some(owner))).await?;
-    finish_change(db, change, Fact::SkillDeleted).await?;
+    finish_change(db, change).await?;
     Ok(Json(row.reference(revision)))
 }

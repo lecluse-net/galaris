@@ -4,7 +4,6 @@ use super::*;
 use super::access::Access;
 use super::super::{source, text_edit::applications::{Declaration, declarations}};
 use crate::core::editorial::fragment::{Profile, parse_fragment};
-use crate::core::events::Fact;
 use axum::{
     Json, Router, extract::{Path, State, rejection::JsonRejection},
     response::{IntoResponse, Response}, routing::{get, post, put},
@@ -111,16 +110,16 @@ impl Host {
         alias: &str,
         revision: i32,
         access: Option<&str>,
-    ) -> Result<(Fact, bool), ApiError> {
+    ) -> Result<(), ApiError> {
         let write = access == Some("write");
         let item = self.binding(key, alias, revision, write)?;
-        let (fact, outcome) = if let Some(mode) = access {
+        if let Some(mode) = access {
             let target = resolve(tx, item, write).await?;
             let data = self.access.permissions(tx, target).await?;
             if write && !data.can_write {
                 return Err(unavailable());
             }
-            let outcome = sqlx::query("INSERT INTO public.dataset_app_consents
+            sqlx::query("INSERT INTO public.dataset_app_consents
                 (id,document_id,user_id,app_key,alias,dataset_id,document_revision,access,created_by)
                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$3)
                 ON CONFLICT (document_id,user_id,app_key,alias) DO UPDATE SET
@@ -130,15 +129,13 @@ impl Host {
                   IS DISTINCT FROM ($6,$7,$8)")
                 .bind(Uuid::new_v4()).bind(self.id).bind(actor.user.id).bind(key).bind(alias)
                 .bind(target).bind(self.revision).bind(mode).execute(&mut **tx).await?;
-            (Fact::DocumentAppPermissionGranted, outcome)
         } else {
-            let outcome = sqlx::query("UPDATE public.dataset_app_consents SET access=NULL,updated_by=$2,updated_at=clock_timestamp()
+            sqlx::query("UPDATE public.dataset_app_consents SET access=NULL,updated_by=$2,updated_at=clock_timestamp()
                 WHERE document_id=$1 AND user_id=$2 AND app_key=$3 AND alias=$4
                   AND access IS NOT NULL AND deleted_at IS NULL")
                 .bind(self.id).bind(actor.user.id).bind(key).bind(alias).execute(&mut **tx).await?;
-            (Fact::DocumentAppPermissionRevoked, outcome)
         };
-        Ok((fact, outcome.rows_affected() != 0))
+        Ok(())
     }
 
     async fn grants(&self, tx: &mut Transaction<'_, Postgres>, actor: &Actor) -> Result<Json<Value>, ApiError> {
@@ -210,11 +207,11 @@ async fn set_permission(
     }
     let write = access == Some("write");
     let host = Host::load(&mut tx, &actor, id, write).await?;
-    let (fact, changed) = host.set_permission(
+    host.set_permission(
         &mut tx, &actor, &key, &alias, request.document_revision, access,
     ).await?;
     let result = host.grants(&mut tx, &actor).await?;
-    fact.commit_if(tx, changed).await?;
+    tx.commit().await?;
     Ok(result)
 }
 

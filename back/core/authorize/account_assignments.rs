@@ -16,7 +16,6 @@ use super::{
     lock_any, preserve_locked_administrator, require_any,
 };
 use crate::core::{
-    events::{self, Fact},
     http::{ApiError, AppState, localized},
     user::{
         Actor, LocalizedAccount, PROFILE_COLUMNS, Profile, UserAccessObserver, UserOption,
@@ -133,14 +132,13 @@ pub(crate) async fn grant_bootstrap_role(
 }
 
 /// Insert all roles for a newly created account, or none when any role was
-/// removed. The caller publishes facts only after the account commits.
+/// removed.
 pub(crate) async fn assign_initial_roles(
     db: &mut PgConnection,
     user: i32,
     actor: i32,
     roles: &BTreeSet<i32>,
     default: Option<i32>,
-    facts: &mut Vec<Fact>,
 ) -> Result<(), ApiError> {
     if roles.is_empty() {
         return Ok(());
@@ -162,12 +160,6 @@ pub(crate) async fn assign_initial_roles(
     .await?;
     if inserted.rows_affected() != ids.len() as u64 {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Role not found"));
-    }
-    for role in ids {
-        facts.push(Fact::RoleAssigned);
-        if Some(role) == default {
-            facts.push(Fact::RoleDefaultChanged);
-        }
     }
     Ok(())
 }
@@ -296,11 +288,7 @@ async fn create(
     let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_ASSIGNMENT).await?;
     let body = input(body)?;
     let result = Assignment::grant(&mut tx, actor.user.id, body).await?;
-    let mut facts = vec![Fact::RoleAssigned];
-    if result.is_default {
-        facts.push(Fact::RoleDefaultChanged);
-    }
-    events::commit(tx, facts).await?;
+    tx.commit().await?;
     notify_access_changed(
         observer.map(|Extension(observer)| observer),
         &state.pool,
@@ -317,12 +305,8 @@ async fn remove(
     Path(id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_ASSIGNMENT).await?;
-    let (user_id, was_default) = Assignment::revoke(&mut tx, id, &headers).await?;
-    let mut facts = vec![Fact::RoleUnassigned];
-    if was_default {
-        facts.push(Fact::RoleDefaultChanged);
-    }
-    events::commit(tx, facts).await?;
+    let user_id = Assignment::revoke(&mut tx, id, &headers).await?;
+    tx.commit().await?;
     notify_access_changed(
         observer.map(|Extension(observer)| observer),
         &state.pool,
@@ -439,16 +423,16 @@ impl Assignment {
         .map_err(|error| write_error(error, "Assignment already exists"))
     }
 
-    async fn revoke(db: &mut PgConnection, id: i32, headers: &HeaderMap) -> Result<(i32, bool), ApiError> {
+    async fn revoke(db: &mut PgConnection, id: i32, headers: &HeaderMap) -> Result<i32, ApiError> {
         preserve_locked_administrator(db, None, Some(id), headers).await?;
-        let (user_id, was_default): (i32, bool) = sqlx::query_as(
-            "DELETE FROM assignments WHERE id=$1 AND deleted_at IS NULL RETURNING user_id,is_default",
+        let user_id = sqlx::query_scalar(
+            "DELETE FROM assignments WHERE id=$1 AND deleted_at IS NULL RETURNING user_id",
         )
         .bind(id)
         .fetch_optional(db)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Assignment not found"))?;
-        Ok((user_id, was_default))
+        Ok(user_id)
     }
 
     async fn select_default(pool: &PgPool, actor: &Actor, headers: &HeaderMap, id: i32) -> Result<Self, ApiError> {
@@ -495,7 +479,7 @@ impl Assignment {
                 return Err(not_found());
             }
         }
-        let (role_id, was_default): (i32, bool) = sqlx::query_as(
+        let role_id = sqlx::query_scalar(
             "WITH previous AS MATERIALIZED (
                 SELECT id,role_id,is_default FROM assignments
                 WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE
@@ -505,7 +489,7 @@ impl Assignment {
                 FROM previous WHERE a.user_id=$2 AND a.deleted_at IS NULL
                   AND a.is_default IS DISTINCT FROM (a.id=previous.id)
             )
-            SELECT role_id,is_default FROM previous",
+            SELECT role_id FROM previous",
         )
         .bind(id)
         .bind(owner)
@@ -513,7 +497,7 @@ impl Assignment {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(not_found)?;
-        Fact::RoleDefaultChanged.commit_if(tx, !was_default).await?;
+        tx.commit().await?;
         Ok(Self { id, user_id: owner, role_id, is_default: true })
     }
 }

@@ -216,7 +216,7 @@ pub(super) async fn dataset(
     }
     .insert(&mut tx, Some(actor.user.id))
     .await?;
-    crate::core::events::Fact::LabDatasetCreated.commit(tx).await?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
@@ -249,6 +249,6 @@ pub(super) async fn case(
     )
     .await?
     .ok_or_else(|| missing_dataset(&headers))?;
-    crate::core::events::Fact::LabCaseAdded.commit(tx).await?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(row)))
 }

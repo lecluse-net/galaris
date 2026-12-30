@@ -225,7 +225,7 @@ impl Reader {
         .map_err(|_| ApiError::internal())?;
         let publication = async {
             super::projection::set_thumbnail(&mut tx, self.document, key).await?;
-            crate::core::events::Fact::DocumentThumbnailReady.commit(tx).await
+            tx.commit().await
         }
         .await;
         // Also remove any unreferenced file after a failed pointer update.

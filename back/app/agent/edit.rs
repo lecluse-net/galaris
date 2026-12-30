@@ -21,7 +21,7 @@ use super::{
 use crate::app::dispatch::DriverPolicy;
 use crate::core::{
     authorize,
-    events::{self, Fact},
+    store::Invalidation,
     http::{ApiError, AppState, localized},
     user::{Actor, lock_account_sharing},
 };
@@ -133,7 +133,7 @@ async fn update(
     // Skills owns a catalogue-before-Agent lock order, even when the Agent is
     // only locked NO KEY UPDATE here. Never wait for its catalogue afterwards.
     (project.lock_skills)(&mut db).await?;
-    let (profile, facts) = apply_update(
+    let (profile, changed) = apply_update(
         &mut db,
         project,
         Editor::Web(actor.user.id, &grants),
@@ -143,7 +143,8 @@ async fn update(
         payload,
     )
     .await?;
-    events::commit(db, facts).await?;
+    Invalidation::listeners(&["agents", "agent_teams", "connections", "connection_params"])
+        .commit_if(db, changed).await?;
     Ok(Json(profile))
 }
 enum Editor<'a> {
@@ -192,7 +193,7 @@ async fn apply_update(
     headers: HeaderMap,
     id: i32,
     payload: Value,
-) -> Result<(Value, Vec<Fact>), ApiError> {
+) -> Result<(Value, bool), ApiError> {
     let operator = match editor {
         Editor::Web(operator, _) | Editor::Delegated(operator) => operator,
     };
@@ -234,40 +235,25 @@ async fn apply_update(
     }
     validate_identity(&current, &data, &headers)?;
     let fields = fill_fields(db, &current.fields, data, &headers).await?;
-    let mut facts = Vec::new();
-    let changed = fields != current.fields;
+    let mut changed = fields != current.fields;
     if changed {
-        if fields.profile_id != current.fields.profile_id
-            || fields.fallback_profile_id != current.fields.fallback_profile_id
-        {
-            facts.push(Fact::AgentProfileChanged);
-        }
-        if fields.personality != current.fields.personality
-            || fields.job_description != current.fields.job_description
-        {
-            facts.push(Fact::AgentInstructionsChanged);
-        }
         save_fields(db, id, operator, fields).await?;
     }
     if let Some(teams) = teams {
-        facts.extend(replace_teams(db, project.agent_team, operator, id, teams, &headers).await?);
+        changed |= replace_teams(db, project.agent_team, operator, id, teams, &headers).await?;
     }
     if let Some(manager) = manager {
-        let changed = manager != current.manager.user_id;
+        changed |= manager != current.manager.user_id;
         transfer_locked(db, operator, &headers, id, current.manager, manager, project.manager_transfer).await?;
-        if changed {
-            facts.push(Fact::AgentManagerChanged);
-        }
     }
-    if changed || !facts.is_empty() {
-        facts.push(Fact::AgentUpdated);
+    if changed {
         (project.refresh_skills)(db, id).await?;
         crate::app::memory::stage_agent_profiles(db, &[id]).await?;
     }
     let profile = profile_in(db, operator, global, id)
         .await?
         .ok_or_else(ApiError::internal)?;
-    Ok((profile, facts))
+    Ok((profile, changed))
 }
 
 fn validate_identity(
@@ -416,7 +402,7 @@ async fn replace_teams(
     agent: i32,
     mut requested: Vec<i32>,
     headers: &HeaderMap,
-) -> Result<Vec<Fact>, ApiError> {
+) -> Result<bool, ApiError> {
     requested.sort_unstable();
     requested.dedup();
     preferences::validate_teams(db, &requested, headers).await?;
@@ -428,7 +414,7 @@ async fn replace_teams(
     .fetch_all(&mut *db)
     .await?;
     if requested == previous {
-        return Ok(Vec::new());
+        return Ok(false);
     }
     let add: Vec<_> = requested.iter().copied()
         .filter(|id| previous.binary_search(id).is_err()).collect();

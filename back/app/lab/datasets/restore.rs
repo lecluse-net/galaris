@@ -96,7 +96,7 @@ pub(super) async fn restore(
     }
     .save(&mut tx, id, Some(actor.user.id))
     .await?;
-    crate::core::events::Fact::LabDatasetRestored.commit(tx).await?;
+    tx.commit().await?;
     Ok(Json(restored).into_response())
 }
 

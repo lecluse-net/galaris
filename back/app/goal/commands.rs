@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     app::document,
-    core::{editorial, events::Fact, http::ApiError, user::Actor, util},
+    core::{editorial, http::ApiError, user::Actor, util},
 };
 
 #[derive(Deserialize)]
@@ -432,7 +432,7 @@ pub(super) async fn apply(
     goal: Uuid,
     expected: i32,
     action: Action,
-) -> Result<Vec<Fact>, ApiError> {
+) -> Result<(), ApiError> {
     apply_as(
         tx,
         manual_run::Operator::from(actor),
@@ -451,7 +451,7 @@ pub(super) async fn apply_as(
     goal: Uuid,
     expected: i32,
     action: Action,
-) -> Result<Vec<Fact>, ApiError> {
+) -> Result<(), ApiError> {
     let operator = actor.user;
     if expected < 1 {
         return Err(invalid("Expected Goal revision must be positive."));
@@ -472,23 +472,16 @@ pub(super) async fn apply_as(
             return Err(conflict("Resume the Goal before starting another cycle."));
         }
     }
-    let mut facts = vec![Fact::GoalUpdated];
     if matches!(action, Action::Pause | Action::Complete) {
         if matches!(action, Action::Complete) {
             if target.is_weekly_retrospective {
                 return Err(conflict("The self-learning Goal can be paused instead of completed."));
             }
             super::cycles::stop_failed_judgement(tx, goal).await?;
-            if target.status != "COMPLETED" {
-                facts.push(Fact::GoalCompleted);
-            }
             sqlx::query("UPDATE public.goals SET status='COMPLETED',completed_at=clock_timestamp(),pause_reason=NULL,last_error=NULL,next_cycle_at=NULL,manual_run_requested_at=NULL,revision=revision+1,updated_by=$2,updated_at=clock_timestamp() WHERE id=$1").bind(goal).bind(operator).execute(&mut **tx).await?;
         } else {
             if target.status == "COMPLETED" {
                 return Err(conflict("A completed Goal cannot be paused."));
-            }
-            if target.status != "PAUSED" {
-                facts.push(Fact::GoalPaused);
             }
             sqlx::query("UPDATE public.goals SET status='PAUSED',pause_reason='MANUAL',
             manual_run_requested_at=NULL,revision=revision+1,updated_by=$2,updated_at=clock_timestamp()
@@ -500,7 +493,7 @@ pub(super) async fn apply_as(
             .await?;
         calendar::sync_plan(tx, goal, false).await?;
         crate::app::memory::stage_goal_projections(tx, &[goal]).await?;
-        return Ok(facts);
+        return Ok(());
     }
     if !target.is_weekly_retrospective && target.live_requester(tx).await?.is_none() {
         return Err(conflict(
@@ -533,7 +526,7 @@ pub(super) async fn apply_as(
             && target.status == "ACTIVE"
         {
             manual_run::record(tx, goal, &target, actor, requested_at, expected).await?;
-            return Ok(Vec::new());
+            return Ok(());
         }
     }
     let mut next = None;
@@ -572,11 +565,8 @@ pub(super) async fn apply_as(
         calendar::sync_plan(tx, goal, true).await?;
     }
     crate::app::memory::stage_goal_projections(tx, &[goal]).await?;
-    if target.status != "ACTIVE" {
-        facts.push(Fact::GoalResumed);
-    }
     if run_now {
-        manual_run::record(
+        return manual_run::record(
             tx,
             goal,
             &target,
@@ -584,10 +574,9 @@ pub(super) async fn apply_as(
             requested_at.ok_or_else(ApiError::internal)?,
             revision,
         )
-        .await?;
-        facts.push(Fact::GoalRunRequested);
+        .await;
     }
-    Ok(facts)
+    Ok(())
 }
 
 pub(super) async fn notify_updates(db: &mut sqlx::PgConnection, ids: &[Uuid]) -> Result<(), sqlx::Error> {

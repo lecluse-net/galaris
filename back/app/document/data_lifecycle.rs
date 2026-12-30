@@ -213,7 +213,7 @@ pub(crate) async fn create(
     let mut tx = transaction(state, actor, headers, true).await?;
     let id = create_in(&mut tx, actor, &title, &content, owner_agent_id, None).await?;
     let output = record(&mut tx, actor, id, false).await?;
-    crate::core::events::Fact::DocumentCreated.commit(tx).await?;
+    tx.commit().await?;
     Ok(output)
 }
 
@@ -643,7 +643,7 @@ pub(crate) async fn delete(
     }
     retire_data(&mut tx, id, row.share_id, actor.user.id).await?;
     publish_change(&mut tx, id, row.owner_agent_id, row.owner_user_id, row.revision, row.lock_version, true).await?;
-    crate::core::events::Fact::DocumentDeleted.commit(tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 

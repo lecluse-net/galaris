@@ -1,8 +1,8 @@
-//! One real owner command, two account scopes and the leased Dream effect.
+//! One real owner command and two account scopes.
 //! Only the provider's header and body responses are synthetic.
 use super::*;
 use crate::{
-    app::{dream::events::queue, services::native_capabilities::mail::Read},
+    app::services::native_capabilities::mail::Read,
     bridge::mail::agent::{Plan, fixture},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -56,41 +56,12 @@ pub(super) async fn exercise(
     sqlx::query("INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
         SELECT id,'mail_process',true,'enabled' FROM connections WHERE id IN ($1,$2)")
         .bind(account).bind(other).execute(pool).await?;
-    let read = || client.get(url).bearer_auth(token);
-    let catalog: Value = read().send().await?.error_for_status()?.json().await?;
-    let rule = json!({"key":"mail.monitor","enabled":true,"event":"mail.inbound.admitted",
-        "source":"mail","connection_id":account,"actions":["refresh_dream"],"level":"high"});
-    let mut draft = json!({"revision":catalog["registry"]["revision"],"rules":[rule]});
-    let publish = |body: &Value| client.put(url).bearer_auth(token).json(body);
-    for (field, invalid) in [("level",json!("immediate")),
-            ("connection_id",Value::Null),("connection_id",json!(0)),("actions",json!(["revalidate_files"]))] {
-        let mut bad = draft.clone();
-        bad["rules"][0][field] = invalid;
-        assert_eq!(publish(&bad).send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    }
-    for level in ["high", "normal", "low"] {
-        let mut valid = draft.clone();
-        valid["rules"][0]["level"] = json!(level);
-        let result: Value = client.post(format!("{url}/simulate")).bearer_auth(token)
-            .json(&json!({"draft":valid,"event":"mail.inbound.admitted","source":"mail","connection_id":account}))
-            .send().await?.error_for_status()?.json().await?;
-        assert_eq!(result["actions"][0]["level"], level);
-        assert_eq!(result["actions"][0]["action"], "refresh_dream");
-    }
-    for (connection, count) in [(account,1),(other,0)] {
-        let simulated: Value = client.post(format!("{url}/simulate")).bearer_auth(token)
-            .json(&json!({"draft":draft,"event":"mail.inbound.admitted","source":"mail","connection_id":connection}))
-            .send().await?.error_for_status()?.json().await?;
-        assert_eq!(simulated["actions"].as_array().unwrap().len(), count);
-    }
-    let published: Value = publish(&draft).send().await?.error_for_status()?.json().await?;
-    draft["revision"] = published["revision"].clone();
     let first = observe(pool,key,agent,&code,account,1).await?;
     let second = observe(pool,key,agent,&code,account,2).await?;
     let blocked = observe(pool,key,agent,&code,account,3).await?;
     let reserved = observe(pool,key,agent,&code,account,4).await?;
     let elsewhere = observe(pool,key,agent,&other_code,other,1).await?;
-    let journal = format!("{}/mail/inbound",url.strip_suffix("/dream/events").unwrap());
+    let journal = format!("{}/mail/inbound",url.split("/dream/").next().unwrap());
     let admit = |id: Uuid| client.post(format!("{journal}/{id}/admit")).bearer_auth(token)
         .json(&json!({"paused":true}));
     for privilege in ["MAIL_EDIT","WORK_EDIT"] {
@@ -104,16 +75,11 @@ pub(super) async fn exercise(
     sqlx::query("UPDATE mail_inbound_receipts SET dispatch_requested=true WHERE id=$1")
         .bind(reserved).execute(pool).await?;
     assert_eq!(admit(reserved).send().await?.status(),StatusCode::CONFLICT);
-    sqlx::query("ALTER TABLE dream_event_deliveries ADD CONSTRAINT test_mail_reject
-        CHECK(rule_key <> 'mail.monitor') NOT VALID").execute(pool).await?;
-    assert_eq!(admit(first).send().await?.status(),StatusCode::INTERNAL_SERVER_ERROR);
-    sqlx::query("ALTER TABLE dream_event_deliveries DROP CONSTRAINT test_mail_reject").execute(pool).await?;
-    let counts = || sqlx::query_as::<_, (i64,i64,i64)>(
+    let counts = || sqlx::query_as::<_, (i64,i64)>(
         "SELECT (SELECT count(*) FROM work WHERE agent_id=$1),
-         (SELECT count(*) FROM mail_inbound_receipts WHERE agent_id=$1 AND status='admitted'),
-         (SELECT count(*) FROM dream_event_occurrences WHERE agent_id=$1)",
+         (SELECT count(*) FROM mail_inbound_receipts WHERE agent_id=$1 AND status='admitted')",
     ).bind(agent).fetch_one(pool);
-    assert_eq!(counts().await?,(0,0,0));
+    assert_eq!(counts().await?,(0,0));
     let (a,b) = tokio::join!(admit(first).send(),admit(first).send());
     let (a,b) = (a?,b?);
     let mut statuses = [a.status().as_u16(),b.status().as_u16()];
@@ -125,55 +91,19 @@ pub(super) async fn exercise(
         .send().await?.error_for_status()?.json().await?;
     assert_eq!(detail["work_uri"],confirmed["work_uri"]);
     assert!(detail["admitted_at"].is_string());
-    assert_eq!(counts().await?,(1,1,1));
+    assert_eq!(counts().await?,(1,1));
     assert_eq!(admit(elsewhere).send().await?.status(),StatusCode::CREATED);
-    assert_eq!(counts().await?,(2,2,1));
+    assert_eq!(counts().await?,(2,2));
     sqlx::query("UPDATE work SET deleted_at=clock_timestamp()
         WHERE id=(SELECT work_id FROM mail_inbound_receipts WHERE id=$1)")
         .bind(elsewhere).execute(pool).await?;
     assert_eq!(admit(elsewhere).send().await?.status(),StatusCode::NOT_FOUND);
-    assert_eq!(counts().await?,(2,2,1));
-    // Retargeting the same rule key must freeze the old delivery.
-    draft["rules"][0]["connection_id"] = json!(other);
-    let published: Value = publish(&draft).send().await?.error_for_status()?.json().await?;
-    let mut tx = pool.begin().await?;
-    assert!(queue::claim(&mut tx,Uuid::new_v4(),30).await?.is_none());
-    tx.rollback().await?;
-    draft["revision"] = published["revision"].clone();
-    draft["rules"][0]["connection_id"] = json!(account);
-    publish(&draft).send().await?.error_for_status()?;
-    for (id, expected) in [(first,"success"),(second,"skipped")] {
-        if id == second {
-            assert_eq!(admit(id).send().await?.status(),StatusCode::CREATED);
-        }
-        let mut tx = pool.begin().await?;
-        let lease = Uuid::new_v4();
-        let delivery = queue::claim(&mut tx,lease,30).await?.unwrap();
-        tx.commit().await?;
-        if id == second {
+    assert_eq!(counts().await?,(2,2));
+    assert_eq!(admit(second).send().await?.status(),StatusCode::CREATED);
             sqlx::query("UPDATE connection_function_state SET enabled=false,state='disabled'
                 WHERE connection_id=$1 AND function_name='mail_process'").bind(account).execute(pool).await?;
-        }
-        let mut tx = pool.begin().await?;
-        assert!(queue::apply(&mut tx,&delivery,lease,Some(key),
-            &mut crate::app::dream::events::Batch::new(None)).await.unwrap());
-        tx.commit().await?;
-        let status: (String,Option<String>) = sqlx::query_as(
-            "SELECT d.status,d.reason FROM dream_event_deliveries d JOIN dream_event_occurrences e
-             ON e.id=d.occurrence_id WHERE e.resource_key=$1 AND e.connection_id=$2 AND d.priority=1 AND d.attempts=1",
-        ).bind(id).bind(account).fetch_one(pool).await?;
-        assert_eq!(status,(expected.to_owned(),(id==second).then(||"access_lost".to_owned())));
-    }
     assert_eq!(admit(first).send().await?.status(),StatusCode::NOT_FOUND);
-    assert_eq!(counts().await?,(3,3,2));
-    let history = client.get(format!("{url}/deliveries")).bearer_auth(token)
-        .send().await?.error_for_status()?.text().await?;
-    for private in ["Synthetic private subject","fixture@example.test","m1_", &first.to_string()] {
-        assert!(!history.contains(private));
-    }
-    sqlx::query("DELETE FROM dream_event_deliveries d USING dream_event_occurrences e
-        WHERE d.occurrence_id=e.id AND e.agent_id=$1").bind(agent).execute(pool).await?;
-    sqlx::query("DELETE FROM dream_event_occurrences WHERE agent_id=$1").bind(agent).execute(pool).await?;
+    assert_eq!(counts().await?,(3,3));
     sqlx::query("DELETE FROM mail_inbound_receipts WHERE agent_id=$1").bind(agent).execute(pool).await?;
     sqlx::query("DELETE FROM work WHERE agent_id=$1").bind(agent).execute(pool).await?;
     sqlx::query("DELETE FROM connection_function_state WHERE connection_id IN ($1,$2)")

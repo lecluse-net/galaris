@@ -155,18 +155,9 @@ async fn save(
     };
     edit.properties_changed = edit.write_properties(&mut tx, &editor, id).await?;
     if let Some(text) = text {
-        let properties_changed = edit.properties_changed;
         let changed = super::super::text_edit::publish(&mut tx, &actor, &editor, id, edit, text).await?;
         let output = editor.public(&mut tx, id).await?;
-        use crate::core::events::Fact;
-        let mut facts = Vec::new();
-        if changed {
-            facts.push(Fact::DocumentContentRevised);
-        }
-        if properties_changed {
-            facts.push(Fact::DocumentMetadataChanged);
-        }
-        crate::core::events::commit(tx, facts).await?;
+        tx.commit().await?;
         if changed {
             super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
         }
@@ -189,7 +180,6 @@ async fn save(
         {
             return Err(invalid("Expected a binary PNG edit."));
         }
-        use crate::core::events::Fact;
         let title = edit
             .title
             .as_deref()
@@ -202,11 +192,11 @@ async fn save(
             .transpose()?
             .map(|values| json!(values))
             .filter(|values| current["keywords"] != *values);
-        let mut facts = Vec::new();
+        let changed = title.is_some() || keywords.is_some() || edit.properties_changed;
         if (title.is_some() || keywords.is_some()) && current["deletion_protected"] == true {
             return Err(forbidden("Protected document metadata."));
         }
-        if title.is_some() || keywords.is_some() || edit.properties_changed {
+        if changed {
             if edit.expected_lock_version.is_none() {
                 return Err(conflict(
                     "Reload the document and supply expected_lock_version to change its metadata.",
@@ -225,16 +215,9 @@ async fn save(
             .bind(i32::from(edit.payload.is_none()))
             .execute(&mut *tx)
             .await?;
-            facts.extend([Fact::DocumentUpdated, Fact::DocumentMetadataChanged]);
-            if title.is_some() {
-                facts.push(Fact::DocumentRenamed);
-            }
-            if keywords.is_some() {
-                facts.push(Fact::DocumentKeywordsChanged);
-            }
         }
         if edit.payload.is_none() {
-            return finish(&state, tx, &editor, id, facts).await;
+            return finish(&state, tx, &editor, id, changed).await;
         }
         let Some(Payload { base64: Some(data), text: None }) = edit.payload else {
             return Err(invalid("Expected base64 document content."));
@@ -244,8 +227,7 @@ async fn save(
             &mut tx, id, editor.user, editor.selected, &head.document_format, bytes,
         ).await?;
         let output = editor.public(&mut tx, id).await?;
-        facts.push(Fact::DocumentContentRevised);
-        upload.commit_with_facts(tx, facts).await?;
+        upload.commit(tx).await?;
         super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
         return Ok(Json(output));
     }
@@ -305,9 +287,6 @@ async fn save(
     } else {
         false
     };
-    use crate::core::events::Fact;
-    let renamed = metadata.title.is_some();
-    let keywords = metadata.keywords.is_some();
     let edited = write_metadata(&mut tx, &actor, &row, metadata, !saved).await?;
     if edit.properties_changed && !saved && !edited {
         sqlx::query(
@@ -320,19 +299,7 @@ async fn save(
         .await?;
     }
     let edited = edited || edit.properties_changed;
-    let mut facts = Vec::new();
-    if saved || edited {
-        facts.push(Fact::DocumentUpdated);
-    }
-    if saved {
-        facts.push(Fact::DocumentContentRevised);
-    }
-    if edited {
-        facts.push(Fact::DocumentMetadataChanged);
-        if renamed { facts.push(Fact::DocumentRenamed); }
-        if keywords { facts.push(Fact::DocumentKeywordsChanged); }
-    }
-    finish(&state, tx, &editor, id, facts).await
+    finish(&state, tx, &editor, id, saved || edited).await
 }
 
 async fn restore(
@@ -383,7 +350,7 @@ async fn restore(
             &mut tx, id, editor.user, editor.selected, &head.document_format, bytes,
         ).await?;
         let output = editor.public(&mut tx, id).await?;
-        upload.commit(tx, crate::core::events::Fact::DocumentRevisionRestored).await?;
+        upload.commit(tx).await?;
         super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
         return Ok(Json(output));
     }
@@ -407,8 +374,7 @@ async fn restore(
         }
         replace_with_author(&mut tx, &actor, &mut row, &source, Author::Document(editor.author_user())).await?
     };
-    let facts = if changed { vec![crate::core::events::Fact::DocumentRevisionRestored] } else { vec![] };
-    finish(&state, tx, &editor, id, facts).await
+    finish(&state, tx, &editor, id, changed).await
 }
 
 // Parse a sealed version outside the sharing lock, exactly as for autosave.
@@ -452,7 +418,7 @@ async fn restore_text(
     drop(source);
     let changed = super::super::text_edit::publish(&mut tx, actor, &editor, id, edit, prepared).await?;
     let output = editor.public(&mut tx, id).await?;
-    crate::core::events::Fact::DocumentRevisionRestored.commit_if(tx, changed).await?;
+    tx.commit().await?;
     if changed {
         super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
     }
@@ -464,14 +430,13 @@ async fn finish(
     mut tx: Transaction<'static, Postgres>,
     editor: &Editor,
     id: Uuid,
-    facts: Vec<crate::core::events::Fact>,
+    changed: bool,
 ) -> Result<Json<Value>, ApiError> {
-    let changed = !facts.is_empty();
     let output = editor.public(&mut tx, id).await?;
     if changed {
         super::super::realtime::publish_public(&mut tx, &output).await?;
     }
-    crate::core::events::commit(tx, facts).await?;
+    tx.commit().await?;
     if changed {
         super::super::after_document_updates(&state.pool, &[id], editor.user).await;
     }

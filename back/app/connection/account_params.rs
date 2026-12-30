@@ -3,11 +3,11 @@
 
 use super::{
     administration::{invalid, missing},
-    parameters::{self, GlobalParams, LocalParams, MANAGEMENT_SCOPE, WORK_DELEGATION_SCOPE},
+    parameters::{self, GlobalParams, LocalParams, MANAGEMENT_SCOPE},
 };
 use crate::{
     app::services::management_read::ConnectionConfiguration,
-    core::{events::Fact, http::ApiError, params::crypto::Encryption},
+    core::{http::ApiError, params::crypto::Encryption},
 };
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
@@ -64,34 +64,15 @@ pub(super) struct StoredParams {
     pub(super) values: Vec<Value>,
     pub(super) changed: bool,
     pub(super) written: bool,
-    pub(super) facts: Vec<Fact>,
 }
 
-fn scope_change(
-    schema: &Value,
-    name: &str,
-    previous: Option<&str>,
-    next: Option<&str>,
-) -> Option<Fact> {
-    let fact = match name {
-        MANAGEMENT_SCOPE => Fact::ConnectionScopeChanged,
-        WORK_DELEGATION_SCOPE => Fact::ConnectionDelegationChanged,
-        _ => return None,
-    };
-    let default = schema["params"][name]["default"].as_str();
-    (previous.or(default) != next.or(default)).then_some(fact)
-}
-
-/// Deleting a delegation restores its declared default, which may change
-/// effective access. Emit the corresponding scope event only in that case.
 pub(super) async fn remove(
     db: &mut PgConnection,
     connection: i32,
     name: &str,
-    schema: &Value,
     headers: &HeaderMap,
-) -> Result<Vec<Fact>, ApiError> {
-    let previous: Option<String> = sqlx::query_scalar(
+) -> Result<(), ApiError> {
+    sqlx::query_scalar::<_, Option<String>>(
         "DELETE FROM public.connection_params WHERE connection_id=$1 AND param_name=$2 RETURNING param_value",
     )
     .bind(connection)
@@ -99,9 +80,7 @@ pub(super) async fn remove(
     .fetch_optional(db)
     .await?
     .ok_or_else(|| missing(headers))?;
-    let mut facts = vec![Fact::ConnectionParameterRemoved];
-    facts.extend(scope_change(schema, name, previous.as_deref(), None));
-    Ok(facts)
+    Ok(())
 }
 
 /// Missing voice consent is equivalent to false. The caller holds the
@@ -126,16 +105,12 @@ pub(super) async fn set_auto_answer(
     Ok(StoredParams {
         changed,
         written: previous.is_some(),
-        facts: changed
-            .then_some(Fact::ConnectionAutoAnswerChanged)
-            .into_iter()
-            .collect(),
         ..Default::default()
     })
 }
 
 /// A PATCH requires a pre-existing row. The same read supplies its stable
-/// ID and the old values needed for masking, comparisons and scope events.
+/// ID and the old values needed for masking and comparisons.
 pub(super) async fn save(
     db: &mut PgConnection,
     encryption: Option<&Encryption>,
@@ -190,7 +165,6 @@ pub(super) async fn save(
         let new = value.as_deref();
         if previous.is_none() || !parameters::same_value(schema, name, old, new, encryption) {
             saved.changed = true;
-            saved.facts.extend(scope_change(schema, name, old, new));
         } else if old == new
             || old.is_some_and(|text| encryption.is_some_and(|key| key.decrypt(text).is_ok()))
         {

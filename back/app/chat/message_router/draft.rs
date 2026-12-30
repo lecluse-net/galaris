@@ -163,9 +163,8 @@ async fn write(
     let mut db = authorize_draft(&state, &actor, room, &headers).await?;
     let Json(input) = input.map_err(|_| Rejection::Invalid("Invalid Chat draft content."))?;
     let mut retired = Vec::new();
-    let mut facts = Vec::new();
-    let result = save(&mut db, Scope::for_actor(&actor, room), input, &mut retired, &mut facts).await?;
-    crate::core::events::commit(db, facts).await?;
+    let result = save(&mut db, Scope::for_actor(&actor, room), input, &mut retired).await?;
+    db.commit().await?;
     #[cfg(target_os = "linux")]
     files::purge(&state.pool, retired).await;
     Ok(Json(result))
@@ -253,7 +252,6 @@ async fn save(
     scope: Scope<'_>,
     mut input: Update,
     retired: &mut Vec<Uuid>,
-    facts: &mut Vec<crate::core::events::Fact>,
 ) -> Result<Snapshot, Rejection> {
     if input.expected_revision < 0 {
         return Err(Rejection::Invalid("A valid draft revision is required."));
@@ -291,18 +289,6 @@ async fn save(
         files::reconcile(db, scope, previous, selected, retired).await?;
         #[cfg(not(target_os = "linux"))]
         return Err(Rejection::Unsupported);
-    }
-    let new = input.content.as_ref();
-    let selected = new.map(|item| item.files.as_slice()).unwrap_or_default();
-    use crate::core::events::Fact;
-    if old != new {
-        facts.push(if new.is_some() { Fact::ChatDraftSaved } else { Fact::ChatDraftCleared });
-    }
-    if selected.iter().any(|file| !previous.iter().any(|old| old.key == file.key)) {
-        facts.push(Fact::ChatDraftFileAdded);
-    }
-    if previous.iter().any(|file| !selected.iter().any(|new| new.key == file.key)) {
-        facts.push(Fact::ChatDraftFileRemoved);
     }
     let revision = current.revision + 1;
     let payload = input

@@ -127,20 +127,10 @@ pub(super) enum Admission {
 
 impl Admission {
     pub(super) async fn finish(&self, tx: Transaction<'_, Postgres>) -> Result<(), sqlx::Error> {
-        use crate::core::events::{self, Fact};
-        let facts = match self {
-            Self::Started(_) | Self::ProcessAdmitted(_) => {
-                let mut facts = vec![Fact::GoalCycleStarted, Fact::GoalOccurrenceLinked];
-                // A Process admission does not yet prove execution by its engine.
-                if matches!(self, Self::Started(_)) {
-                    facts.push(Fact::GoalCycleWorkAdmitted);
-                }
-                facts
-            }
-            Self::Failed => vec![Fact::GoalFailed],
-            Self::Deferred | Self::Obsolete => return tx.rollback().await,
-        };
-        events::commit(tx, facts).await
+        match self {
+            Self::Deferred | Self::Obsolete => tx.rollback().await,
+            Self::Started(_) | Self::ProcessAdmitted(_) | Self::Failed => tx.commit().await,
+        }
     }
 }
 

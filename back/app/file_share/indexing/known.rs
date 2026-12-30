@@ -4,7 +4,7 @@ use super::super::{
     browser, connected,
     console_browser::{self, uri},
 };
-use super::{AppState, Facts, Scope, Uuid, Value, events};
+use super::{AppState, Scope, Uuid, Value};
 use crate::app::{
     console::{ConsoleFiles, FileError},
     messenger,
@@ -26,7 +26,7 @@ struct Candidate {
     scope: Scope,
 }
 
-pub(super) async fn refresh(state: &AppState, engine: &events::Engine, only: Option<Uuid>) -> Result<bool, sqlx::Error> {
+pub(super) async fn refresh(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> {
     // Keep an active probe out of parallel workers, but make an interrupted
     // request eligible again after the worker's 90-second deadline.
     static NEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -62,28 +62,26 @@ pub(super) async fn refresh(state: &AppState, engine: &events::Engine, only: Opt
     } else {
         ResultKind::Unavailable
     };
-    finish(state, engine, entry, result).await?;
+    finish(state, entry, result).await?;
     Ok(true)
 }
 
 async fn finish(
     state: &AppState,
-    engine: &events::Engine,
     entry: Candidate,
     result: ResultKind,
 ) -> Result<(), sqlx::Error> {
     let scope = &entry.scope;
     let rebind = scope.stamp != entry.original;
     let mut tx = state.pool.begin().await?;
-    let mut facts = Facts::default();
     if !matches!(result, ResultKind::Unavailable) && active(&mut tx, scope).await?.is_some() {
         match result {
             ResultKind::Found(descriptor) if descriptor["uri"] == entry.uri => {
                 if !rebind || rebind_chat(&mut tx, &entry, &descriptor).await? {
-                    scope.observe(&mut tx, &descriptor, &mut facts).await?;
+                    scope.observe(&mut tx, &descriptor).await?;
                 }
             }
-            ResultKind::Missing if !rebind => scope.delete(&mut tx, &entry.uri, &mut facts).await?,
+            ResultKind::Missing if !rebind => scope.delete(&mut tx, &entry.uri).await?,
             _ => {}
         }
     }
@@ -98,9 +96,7 @@ async fn finish(
     if confirmed.rows_affected() != 1 {
         return tx.rollback().await;
     }
-    let mut batch = events::Batch::new(Some(axum::Extension(engine.clone())));
-    facts.record(&mut batch, Uuid::new_v4(), scope);
-    batch.commit_worker(tx).await
+    tx.commit().await
 }
 
 async fn rebind_chat(

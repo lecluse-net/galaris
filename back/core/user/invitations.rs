@@ -147,7 +147,7 @@ async fn resend(
     accounts::require_write(&mut tx, &actor, &headers, "UPDATE_USER").await?;
     let invitation = issue(&mut tx, id).await?;
     // Keep an issued link valid if the SMTP relay accepts it but the response is lost.
-    crate::core::events::Fact::InvitationCreated.commit(tx).await?;
+    crate::core::store::Invalidation::tables(&["users"]).commit(tx).await?;
     if !delivery.send(invitation, language).await {
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
@@ -246,7 +246,7 @@ impl Acceptance {
              invitation_expires_at=NULL,failed_login_attempts=0,locked_until=NULL WHERE {eligible} RETURNING id")))
             .bind(digest).bind(hash).fetch_optional(&mut *tx).await?.ok_or_else(invalid)?;
         (project.project_access)(&mut tx, id, true).await?;
-        crate::core::events::Fact::InvitationAccepted.commit(tx).await?;
+        crate::core::store::Invalidation::tables(&["users"]).commit(tx).await?;
         Ok(id)
     }
 }

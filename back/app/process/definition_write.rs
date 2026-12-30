@@ -20,7 +20,6 @@ use super::{
 };
 use crate::core::{
     authorize,
-    events::Fact,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -162,8 +161,7 @@ async fn create(
     })?;
     Ok((
         StatusCode::CREATED,
-        definition_detail::finish_response(tx, id, &actor, true, vec![Fact::ProcessDefinitionCreated])
-            .await?,
+        definition_detail::finish_response(tx, id, &actor, true, true).await?,
     ))
 }
 
@@ -266,14 +264,7 @@ async fn update(
     }
     .apply(&mut tx, actor.user.id)
     .await?;
-    let mut facts = Vec::new();
-    if changes.revised {
-        facts.push(Fact::ProcessDefinitionRevised);
-    }
-    if changes.renamed {
-        facts.push(Fact::ProcessDefinitionUpdated);
-    }
-    Ok(definition_detail::finish_response(tx, row.id, &actor, true, facts)
+    Ok(definition_detail::finish_response(tx, row.id, &actor, true, changes.revised || changes.renamed)
         .await?
         .into_response())
 }

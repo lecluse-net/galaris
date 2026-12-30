@@ -155,12 +155,12 @@ impl Avatar {
         headers: &HeaderMap,
         image: Option<Self>,
     ) -> Result<Profile, ApiError> {
-        use crate::core::events::Fact;
+        use crate::core::store::Invalidation;
         let mut tx = pool.begin().await?;
         actor.lock_web_session(&mut tx, headers).await?;
-        let (data, media, key, fact) = match image {
-            Some(image) => (Some(image.data), Some(image.content_type), Some(Uuid::new_v4()), Fact::UserAvatarChanged),
-            None => (None, None, None, Fact::UserAvatarRemoved),
+        let (data, media, key) = match image {
+            Some(image) => (Some(image.data), Some(image.content_type), Some(Uuid::new_v4())),
+            None => (None, None, None),
         };
         let row: Option<Profile> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "UPDATE public.users SET avatar=$2,avatar_mime_type=$3,avatar_key=$4
@@ -178,7 +178,7 @@ impl Avatar {
             Some(account) => account,
             None => profile(&mut *tx, actor.user.id).await?,
         };
-        fact.commit_if(tx, changed).await?;
+        Invalidation::tables(&["users"]).commit_if(tx, changed).await?;
         Ok(updated)
     }
 }

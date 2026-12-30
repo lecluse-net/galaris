@@ -37,7 +37,7 @@ async fn coalesce_misses_reject_late_results_and_release_on_disconnect() {
     assert_eq!(loads.load(Ordering::SeqCst), 1);
     observe(
         &pool,
-        Some(("reference.invalidate", &serde_json::json!(["unrelated"]))),
+        Some((crate::core::websocket::REFERENCE_INVALIDATE, &serde_json::json!(["unrelated"]))),
     );
     invalidate(&other, &[]);
     connected(&other, false);
@@ -110,7 +110,7 @@ async fn coalesce_misses_reject_late_results_and_release_on_disconnect() {
     assert_eq!(*read(1).await.unwrap(), "9");
     observe(
         &pool,
-        Some(("reference.invalidate", &serde_json::json!(["labels"]))),
+        Some((crate::core::websocket::REFERENCE_INVALIDATE, &serde_json::json!(["labels"]))),
     );
     assert_eq!(*read(1).await.unwrap(), "10");
 

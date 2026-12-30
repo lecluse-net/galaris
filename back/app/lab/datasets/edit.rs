@@ -300,8 +300,7 @@ async fn save(
     }
     let mut row = patch.save(&mut tx, id, Some(actor.user.id)).await?;
     configuration::resolve(&mut tx, mechanism, &mut row.configuration, &mut None).await?;
-    crate::core::events::Fact::LabDatasetUpdated
-        .commit_if(tx, row.revision != revision)
+    tx.commit()
         .await?;
     Ok(Json(row))
 }

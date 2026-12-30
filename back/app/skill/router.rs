@@ -15,7 +15,7 @@ use super::{
 };
 use crate::core::{
     authorize,
-    events::{self, Fact},
+    store::Invalidation,
     http::{ApiError, AppState, file_response},
     user::Actor,
 };
@@ -69,7 +69,7 @@ async fn rescan(
             .map_err(ownership::failure)?;
         let scan = io(move || seed::scan(library)).await?;
         let result = seed::apply(&mut db, scan).await?;
-        Fact::SkillRescanCompleted.commit(db).await?;
+        Invalidation::tables(&["skills", "skill_categories"]).commit(db).await?;
         Ok(Json(result))
     })
     .await
@@ -195,11 +195,13 @@ async fn settle<T: Send + 'static>(
 }
 
 async fn finish_change(
-    db: Transaction<'static, Postgres>,
+    mut db: Transaction<'static, Postgres>,
     change: Option<storage::Change>,
-    fact: Fact,
 ) -> Result<(), ApiError> {
-    events::commit_with(db, vec![fact], move |db| finalize_package(db, change)).await?;
+    let tables = &["skills", "skill_categories"];
+    crate::core::store::stage(&mut db, tables).await?;
+    finalize_package(db, change).await?;
+    crate::core::store::committed(tables);
     Ok(())
 }
 
@@ -418,7 +420,6 @@ struct ImportResult {
 }
 
 struct Install {
-    fact: Fact,
     code: String,
     label: String,
     category: Option<i32>,
@@ -443,7 +444,6 @@ impl Install {
         actor: i32,
     ) -> Result<ImportResult, ApiError> {
         let Self {
-            fact,
             code,
             label,
             category,
@@ -491,7 +491,7 @@ impl Install {
             Ok((change, row.inspect(&library)))
         })
         .await?;
-        finish_change(db, Some(change), fact).await?;
+        finish_change(db, Some(change)).await?;
         Ok(ImportResult {
             skill,
             created: previous.is_none(),
@@ -514,7 +514,6 @@ async fn create(
     ));
     let files = archives::Files::from([("SKILL.md".to_owned(), markdown.into_bytes())]);
     let result = Install {
-        fact: Fact::SkillCreated,
         code,
         label,
         category: payload.category_id,
@@ -630,7 +629,6 @@ async fn import(
     .to_owned();
     Ok(Json(
         Install {
-            fact: Fact::SkillImported,
             code,
             label,
             category: None,
@@ -685,7 +683,7 @@ async fn update_admitted(
         Ok((change, row.inspect(&library)))
     })
     .await?;
-    finish_change(db, change, Fact::SkillUpdated).await?;
+    finish_change(db, change).await?;
     Ok(Json(skill))
 }
 
@@ -718,7 +716,7 @@ async fn remove_admitted(
     }
     let affected_agent_ids = service::delete_shared(&mut db, id, actor.user.id).await?;
     let change = io(move || library.remove(&row.code, None)).await?;
-    finish_change(db, change, Fact::SkillDeleted).await?;
+    finish_change(db, change).await?;
     Ok(Json(DeleteResult { affected_agent_ids }))
 }
 
@@ -741,7 +739,6 @@ async fn enable(
     service::enable_shared(&mut db, id, payload.enabled, actor.user.id).await?;
     let row = record(&mut db, id).await?;
     let skill = io(move || Ok(row.inspect(&library))).await?;
-    let fact = if payload.enabled { Fact::SkillEnabled } else { Fact::SkillDisabled };
-    fact.commit_if(db, changed).await?;
+    Invalidation::tables(&["skills", "skill_categories"]).commit_if(db, changed).await?;
     Ok(Json(skill))
 }

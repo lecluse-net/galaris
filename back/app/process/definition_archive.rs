@@ -19,7 +19,6 @@ use super::{
 };
 use crate::core::{
     authorize,
-    events::Fact,
     http::{ApiError, AppState, query_flag},
     user::Actor,
 };
@@ -86,15 +85,8 @@ async fn archive(
     {
         return Ok(reply);
     }
-    let mut facts = Vec::new();
-    if set_archived(&mut tx, row.id, archived, actor.user.id).await? {
-        facts.push(if archived {
-            Fact::ProcessDefinitionArchived
-        } else {
-            Fact::ProcessDefinitionRestored
-        });
-    }
-    Ok(definition_detail::finish_response(tx, row.id, &actor, false, facts)
+    let changed = set_archived(&mut tx, row.id, archived, actor.user.id).await?;
+    Ok(definition_detail::finish_response(tx, row.id, &actor, false, changed)
         .await?
         .into_response())
 }
@@ -147,7 +139,6 @@ async fn restore(
     {
         return Ok(reply);
     }
-    let mut facts = Vec::new();
     let changes = Save {
         id: row.id,
         expected: input.expected_revision,
@@ -159,11 +150,7 @@ async fn restore(
     }
     .apply(&mut tx, actor.user.id)
     .await?;
-    if changes.revised {
-        facts.push(Fact::ProcessDefinitionRevised);
-        facts.push(Fact::ProcessDefinitionRevisionRestored);
-    }
-    Ok(definition_detail::finish_response(tx, row.id, &actor, true, facts)
+    Ok(definition_detail::finish_response(tx, row.id, &actor, true, changes.revised)
         .await?
         .into_response())
 }

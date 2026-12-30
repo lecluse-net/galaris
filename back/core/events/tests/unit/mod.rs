@@ -1,59 +1,44 @@
 use super::*;
 
+const CREATED: &str = "file.created";
+const RENAMED: &str = "file.renamed";
+
 #[test]
-fn large_registries_preserve_order_and_count_storage_characters() {
-    let mut rules = Vec::new();
-    for index in 0..129 {
-        rules.push(Rule {
-            key: format!("rule {index}"),
-            event: "file.created".to_owned(),
-            enabled: true,
-            level: Level::High,
-            actions: (0..17).map(|id| format!("action {id}")).collect(),
-            source: None,
-            connection_id: None,
-            observe_only: false,
-        });
-    }
-    rules[128].key = "é".repeat(80);
-    let registry = Registry::compile(1, rules.clone(), |_, _| true).unwrap();
-    let routes: Vec<_> = registry.routes("file.created", "project").collect();
-    assert_eq!(routes.len(), 129 * 17);
-    let (index, last, action) = routes.last().unwrap();
-    assert_eq!(
-        (*index, last.key.as_str(), *action),
-        (128, "é".repeat(80).as_str(), "action 16")
-    );
-    rules[128].key.push('x');
-    assert!(Registry::compile(2, rules, |_, _| true).is_err());
+fn subscriptions_are_local_and_receive_only_their_signal() {
+    let events = Events::default();
+    let other = Events::default();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let subscribe = || {
+        let calls = calls.clone();
+        events.on(CREATED, move |id: &u32| calls.lock().unwrap().push(*id))
+    };
+    let first = subscribe();
+    let second = subscribe();
+    other.emit(CREATED, &1_u32);
+    events.emit(RENAMED, &2);
+    events.emit(CREATED, &3);
+    events.off(first);
+    events.emit(CREATED, &4);
+    events.off(second);
+    events.emit(CREATED, &5);
+    assert_eq!(*calls.lock().unwrap(), [3, 3, 4]);
 }
 
 #[test]
-fn event_launch_requires_an_explicit_level_and_isolates_direct_errors() {
-    let mut value = serde_json::json!({"key":"r","event":"file.created","enabled":true,
-        "source":"project","actions":["refresh","wake"]});
-    for invalid in [serde_json::Value::Null, serde_json::json!("urgent")] {
-        value["level"] = invalid;
-        assert!(serde_json::from_value::<Rule>(value.clone()).is_err());
-    }
-    value["level"] = "immediate".into();
-    let rule: Rule = serde_json::from_value(value).unwrap();
-    let registry = Registry::compile(1, vec![rule.clone()], |_, _| true).unwrap();
-    assert!(Registry::compile(1, vec![rule.clone()], |_, a| a == "wake").is_err());
-    assert_eq!(registry.routes("file.created", "agent").count(), 0);
-    let mut pending = Direct::default();
-    for (_, r, action) in registry.routes("file.created", "project") {
-        assert_eq!(r.level.priority(), None);
-        pending.push(action);
-    }
-    let mut calls = vec![];
-    assert_eq!(
-        pending.dispatch(|a| {
-            calls.push(a);
-            if a == "refresh" { Err(()) } else { Ok(()) }
-        }),
-        1
-    );
-    assert_eq!(calls, ["refresh", "wake"]);
-    assert!(Registry::compile(2, vec![rule.clone(), rule], |_, _| true).is_err());
+fn removing_another_subscriber_cannot_stop_propagation() {
+    let events = Arc::new(Events::default());
+    let owner = Arc::downgrade(&events);
+    let next = Arc::new(Mutex::new(None));
+    let pending = next.clone();
+    let _first = events.on(CREATED, move |_: &()| {
+        if let Some(subscription) = pending.lock().unwrap().take() {
+            owner.upgrade().unwrap().off(subscription);
+        }
+    });
+    let count = Arc::new(Mutex::new(0));
+    let calls = count.clone();
+    *next.lock().unwrap() = Some(events.on(CREATED, move |_| *calls.lock().unwrap() += 1));
+    events.emit(CREATED, &());
+    events.emit(CREATED, &());
+    assert_eq!(*count.lock().unwrap(), 1);
 }

@@ -175,12 +175,9 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let desktop_retention = runtime.supervise("chat_desktop_expiry", false, move |shutdown| {
         app::chat::desktop_screen::serve_expiry(desktop_pool.clone(), shutdown)
     });
-    let events = app::dream::events::Engine::load(&pool).await?;
-    core::events::install(events.clone())?;
     // Every HTTP producer tracks rules, including a server without worker ownership.
-    let rule_updates = tokio::spawn(events.clone().maintain(pool.clone(), shutdown.clone()));
-    runtime.watch("event_rules", true, &rule_updates);
-    let maintenance = standalone_maintenance(&runtime, &pool, events.clone(), encryption.clone());
+    let definition_subscription = app::dream::subscribe();
+    let maintenance = standalone_maintenance(&runtime, &pool, encryption.clone());
     let rest_pool = pool.clone();
     let rest_key = encryption.clone();
     let rest_activities = runtime.supervise("process_rest_recovery", false, move |shutdown| {
@@ -286,9 +283,8 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         shutdown: shutdown.clone(),
     };
     let catalogue = state.clone();
-    let index_events = events.clone();
     let file_index = runtime.supervise("file_index", false, move |shutdown| {
-        app::file_share::serve_index_maintenance(catalogue.clone(), index_events.clone(), shutdown)
+        app::file_share::serve_index_maintenance(catalogue.clone(), shutdown)
     });
     let listeners_pool = pool.clone();
     let listeners_key = state.encryption.clone();
@@ -345,7 +341,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     use app::lab::scheduler::{self, Schedule};
     let mut wakeups = vec![
         core::store::wakeup(),
-        events.rules_wakeup(), app::llm::worker::capacity_wakeup(), app::llm::store::result_wakeup(),
+        app::llm::worker::capacity_wakeup(), app::llm::store::result_wakeup(),
         app::work::control_wakeup(), app::process::scheduled_worker::wakeup(),
         app::memory::document_wakeup(),
         app::signals::wakeup(),
@@ -494,8 +490,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         &app::realtime::POLICIES,
         wakeups,
     );
-    events.attach(realtime.clone());
-    let app = app.layer(axum::Extension(events))
+    let app = app
         .layer(axum::middleware::from_fn(core::http::performance::observe));
     let chat_push_dispatch = if let Some(worker) = chat_push {
         app::chat::set_native_push_sockets(realtime.clone())?;
@@ -536,12 +531,12 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     }
     runtime_monitor.await?;
     rate_refresh.await?;
-    rule_updates.await?;
     session_retention.await?;
     desktop_retention.await?;
     for task in maintenance {
         task.await?;
     }
+    app::process::DEFINITION_SIGNALS.off(definition_subscription);
     rest_activities.await?;
     listeners.await?;
     acquisition.await?;
@@ -654,7 +649,6 @@ fn account_routes() -> axum::Router<AppState> {
 fn standalone_maintenance(
     runtime: &health::Runtime,
     pool: &PgPool,
-    events: app::dream::events::Engine,
     encryption: Option<Arc<Encryption>>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     fn supervise<F: Future<Output = ()> + Send + 'static>(
@@ -680,7 +674,7 @@ fn standalone_maintenance(
         {
             let pool = pool.clone();
             runtime.supervise("dream", false, move |shutdown| {
-                app::dream::serve(pool.clone(), shutdown, events.clone(), encryption.clone())
+                app::dream::serve(pool.clone(), shutdown, encryption.clone())
             })
         },
         supervise(runtime, pool, "chat_storage_reconciliation", app::chat::storage_reconciliation::serve),

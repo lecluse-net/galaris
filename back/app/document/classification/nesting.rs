@@ -28,7 +28,7 @@ async fn move_under(
     if let Some(parent) = input.parent_document_id {
         order_placements::validate_ancestry(&mut tx, user, parent, &[id], &headers).await?;
     }
-    let facts = replace_placement(
+    replace_placement(
         &mut tx,
         user,
         id,
@@ -39,7 +39,7 @@ async fn move_under(
         input.parent_document_id,
     )
     .await?;
-    crate::core::events::commit(tx, facts).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

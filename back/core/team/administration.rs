@@ -91,8 +91,8 @@ pub(super) async fn create_team(
     let manager = body.manager()?;
     let mut tx = begin(&state.pool, &actor, &headers, EDIT, true).await?;
     let after = body.create(&mut tx, actor.user.id, name, manager, project).await?;
-    use crate::core::events::{self, Fact};
-    events::commit(tx, vec![Fact::TeamCreated, Fact::TeamUserJoined]).await?;
+    use crate::core::store::Invalidation;
+    Invalidation::tables(&["agent_groups", "agent_teams"]).commit(tx).await?;
     Ok((StatusCode::CREATED, Json(after)))
 }
 
@@ -107,7 +107,7 @@ pub(super) async fn update_team(
     let changes_manager = body.manager_user_id.is_some();
     let mut tx = begin(&state.pool, &actor, &headers, EDIT, changes_manager).await?;
     let (after, changed) = body.update(&mut tx, actor.user.id, name, team).await?;
-    crate::core::events::Fact::TeamUpdated.commit_if(tx, changed).await?;
+    crate::core::store::Invalidation::tables(&["agent_groups", "agent_teams"]).commit_if(tx, changed).await?;
     Ok(Json(after))
 }
 
@@ -120,7 +120,7 @@ pub(super) async fn archive_team(
     let mut tx = begin(&state.pool, &actor, &headers, EDIT, false).await?;
     TeamFields::archive(&mut tx, team, actor.user.id).await?;
     (project.0)(&mut tx, team, None).await?;
-    crate::core::events::Fact::TeamArchived.commit(tx).await?;
+    crate::core::store::Invalidation::tables(&["agent_groups", "agent_teams"]).commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

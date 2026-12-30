@@ -38,20 +38,34 @@ async fn read(
 ) -> Result<Json<Value>, ApiError> {
     let (mut tx, scope) = definition_store::snapshot(&state, &actor, &headers).await?;
     let definition = Definition::read(&mut tx, &code, &actor, scope).await?;
-    respond(tx, definition.id, &actor, scope, true, Vec::new()).await
+    respond(tx, definition.id, &actor, scope, true, false).await
 }
 
-/// Read under the caller's authorization, commit the command and its facts
+pub(super) async fn commit_definition(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    changed: bool,
+) -> Result<(), sqlx::Error> {
+    if changed {
+        crate::core::websocket::notify(&mut tx, crate::app::signals::DREAM_WAKE, None, Value::Null).await?;
+    }
+    tx.commit().await?;
+    if changed {
+        super::DEFINITION_SIGNALS.emit(super::DEFINITION_CHANGED, &());
+    }
+    Ok(())
+}
+
+/// Read under the caller's authorization and commit the command
 /// together, then compile the response outside the transaction.
 pub(super) async fn finish_response(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     id: i32,
     actor: &Actor,
     include_imports: bool,
-    facts: Vec<crate::core::events::Fact>,
+    changed: bool,
 ) -> Result<Json<Value>, ApiError> {
     let scope = super::run_access::Grants::read(&mut tx, actor).await?.management();
-    respond(tx, id, actor, scope, include_imports, facts).await
+    respond(tx, id, actor, scope, include_imports, changed).await
 }
 
 async fn respond(
@@ -60,7 +74,7 @@ async fn respond(
     actor: &Actor,
     (global, admin): (bool, bool),
     include_imports: bool,
-    facts: Vec<crate::core::events::Fact>,
+    changed: bool,
 ) -> Result<Json<Value>, ApiError> {
     let saved: Saved = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{PRINCIPALS}
@@ -97,7 +111,7 @@ async fn respond(
     .bind(include_imports)
     .fetch_one(&mut *tx)
     .await?;
-    crate::core::events::commit(tx, facts).await?;
+    commit_definition(tx, changed).await?;
     tokio::task::spawn_blocking(move || Json(saved.response()))
         .await
         .map_err(|_| ApiError::internal())

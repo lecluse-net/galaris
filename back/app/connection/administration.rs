@@ -20,7 +20,7 @@ use crate::{
     app::{agent::dialogue, services::management_read as services},
     core::{
         authorize,
-        events::{self, Fact},
+        store::Invalidation,
         http::{ApiError, AppState, localized, query_flag},
         user::Actor,
     },
@@ -374,7 +374,7 @@ pub(crate) async fn store_console_private_key(
         return Err(invalid("Console private key is not configured as a secret"));
     }
     let saved = store_params(&mut tx, state, id, &configuration, LocalParams::from([("private_key".into(), Some(key))]), false).await?;
-    commit_parameters(tx, state, Vec::new(), saved.written).await?;
+    commit_parameters(tx, state, false, saved.written).await?;
     Ok(())
 }
 
@@ -644,13 +644,13 @@ async fn store_params(
 async fn commit_parameters(
     tx: Transaction<'_, Postgres>,
     state: &AppState,
-    facts: Vec<Fact>,
+    changed: bool,
     written: bool,
 ) -> Result<(), sqlx::Error> {
-    if facts.is_empty() && written {
+    if !changed && written {
         crate::core::store::commit(tx, &state.pool, &["connection_params"]).await
     } else {
-        events::commit(tx, facts).await
+        Invalidation::listeners(&["connections", "connection_params"]).commit_if(tx, changed).await
     }
 }
 
@@ -681,7 +681,7 @@ async fn create(
         let delegated = delegation_authorized(&params, &actor, global, &headers)?;
         store_params(&mut tx, &state, id, &cfg, params, delegated).await?;
     }
-    crate::core::events::Fact::ConnectionCreated
+    crate::core::store::Invalidation::listeners(&["connections", "connection_params"])
         .commit(tx)
         .await?;
     Box::pin(super::refresh::after_change(&state, &[agent_id])).await;
@@ -736,25 +736,15 @@ async fn update(
         }
         Ok(())
     }).await?;
-    let mut facts = Vec::new();
+    let mut changed = moved || active != existing.active;
     let mut written = false;
     if let Some(params) = body.params {
         let delegated = delegation_authorized(&params, &actor, global, &headers)?;
         let saved = store_params(&mut tx, &state, id, &cfg, params, delegated).await?;
         written = saved.written;
-        if saved.changed {
-            facts.push(Fact::ConnectionParametersUpdated);
-            facts.extend(saved.facts);
-        }
+        changed |= saved.changed;
     }
-    if moved || active != existing.active || !facts.is_empty() {
-        facts.push(Fact::ConnectionUpdated);
-    }
-    if active != existing.active {
-        facts.push(if active { Fact::ConnectionEnabled } else { Fact::ConnectionDisabled });
-    }
-    let changed = !facts.is_empty();
-    commit_parameters(tx, &state, facts, written).await?;
+    commit_parameters(tx, &state, changed, written).await?;
     if changed {
         Box::pin(super::refresh::after_change(&state, &[existing.agent_id, agent_id])).await;
     }
@@ -773,7 +763,7 @@ async fn remove(
         return Err(denied(&headers));
     }
     Owner::Agent(existing.agent_id).remove(&mut tx, id).await?;
-    crate::core::events::Fact::ConnectionDeleted.commit(tx).await?;
+    crate::core::store::Invalidation::listeners(&["connections", "connection_params"]).commit(tx).await?;
     Box::pin(super::refresh::after_change(&state, &[existing.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -812,20 +802,16 @@ async fn set_params(
     id: i32,
     params: LocalParams,
     patch: bool,
-    event: Fact,
 ) -> Result<Vec<Value>, ApiError> {
     let (mut tx, global) = begin_write(state, actor, headers).await?;
     let (account, cfg, _) = lock_settings(&mut tx, id, None, actor, global, headers).await?;
     let delegated = delegation_authorized(&params, actor, global, headers)?;
     editable(&cfg, Some(&params), headers)?;
-    let mut saved = account_params::save(
+    let saved = account_params::save(
         &mut tx, state.encryption.as_deref(), id, &cfg, params, delegated, patch.then_some(headers),
     )
     .await?;
-    if saved.changed {
-        saved.facts.push(event);
-    }
-    commit_parameters(tx, state, saved.facts, saved.written).await?;
+    commit_parameters(tx, state, saved.changed, saved.written).await?;
     if saved.changed {
         Box::pin(super::refresh::after_change(state, &[account.agent_id])).await;
     }
@@ -847,7 +833,6 @@ async fn add_param(
         id,
         LocalParams::from([(body.param_name, body.param_value)]),
         false,
-        Fact::ConnectionParameterSet,
     )
     .await?;
     Ok((
@@ -866,7 +851,7 @@ async fn add_params(
     exact_body(id, body.connection_id)?;
     Ok((
         StatusCode::CREATED,
-        Json(set_params(&state, &actor, &headers, id, body.params, false, Fact::ConnectionParametersUpdated).await?),
+        Json(set_params(&state, &actor, &headers, id, body.params, false).await?),
     ))
 }
 
@@ -884,7 +869,6 @@ async fn patch_param(
         id,
         LocalParams::from([(name, body.param_value)]),
         true,
-        Fact::ConnectionParameterSet,
     )
     .await?;
     Ok(Json(values.pop().ok_or_else(ApiError::internal)?))
@@ -901,8 +885,8 @@ async fn remove_param(
     let params = LocalParams::from([(name.clone(), None)]);
     delegation_authorized(&params, &actor, global, &headers)?;
     editable(&cfg, Some(&params), &headers)?;
-    let facts = account_params::remove(&mut tx, id, &name, &cfg.schema, &headers).await?;
-    events::commit(tx, facts).await?;
+    account_params::remove(&mut tx, id, &name, &headers).await?;
+    Invalidation::listeners(&["connections", "connection_params"]).commit(tx).await?;
     Box::pin(super::refresh::after_change(&state, &[account.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -983,7 +967,7 @@ async fn set_delegation_scope(
         true,
     )
     .await?;
-    commit_parameters(tx, state, saved.facts, saved.written).await?;
+    commit_parameters(tx, state, saved.changed, saved.written).await?;
     if saved.changed {
         Box::pin(super::refresh::after_change(state, &[account.agent_id])).await;
     }
@@ -1009,7 +993,7 @@ async fn voice_auto_answer(
         return Err(invalid("Voice auto-answer requires a Chat connection"));
     }
     let saved = account_params::set_auto_answer(&mut tx, id, body.enabled).await?;
-    commit_parameters(tx, &state, saved.facts, saved.written).await?;
+    commit_parameters(tx, &state, saved.changed, saved.written).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

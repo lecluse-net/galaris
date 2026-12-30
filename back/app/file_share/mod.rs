@@ -73,7 +73,7 @@ mod input_sources;
 pub(crate) use input_sources::{chat_attachments, input_sources, process_reply_names};
 mod documentation_uri;
 mod indexing;
-pub(crate) use indexing::{FileTraversal, index_binding_current, serve_index_maintenance};
+pub(crate) use indexing::{FileTraversal, serve_index_maintenance};
 pub(crate) mod index_graph;
 pub(crate) mod index_search;
 #[cfg(target_os = "linux")]
@@ -137,7 +137,7 @@ pub(crate) fn console_path(uri: &str) -> Option<String> {
     console_browser::uri::path(uri)
 }
 mod file_access;
-pub(crate) use file_access::{can_reshare, can_reshare_all, has_event_access, lock_task_access};
+pub(crate) use file_access::{can_reshare, can_reshare_all, lock_task_access};
 mod models;
 mod privileges;
 
@@ -152,3 +152,15 @@ pub(crate) fn normalized_file_locator(path: &str) -> Option<String> {
     let decoded = console_browser::uri::relative_path(path)?;
     (decoded != ".").then(|| console_browser::uri::encode(&decoded, b"/!$&'()*+,;=@:"))
 }
+
+pub(crate) const EVENTS: crate::core::websocket::EventPolicy = crate::core::websocket::EventPolicy {
+    subject: "file",
+    privileges: &["FILE_ACCESS", "FILE_EDIT"],
+    explicit_subscription: &["invalidate"],
+    allow: |_, actor, action, room, data| {
+        Box::pin(async move {
+            Ok((action == "invalidate" && room.is_none() && data["recipient"] == actor.user.id)
+                .then(|| serde_json::json!({})))
+        })
+    },
+};

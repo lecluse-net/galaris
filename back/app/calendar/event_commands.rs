@@ -1,7 +1,6 @@
 //! Calendar commands. The HTTP adapters supply the owner's authorization and
 //! the store commits the revision, occurrence projection, and outbound work together.
 
-use crate::core::events::Fact;
 use axum::{
     Json,
     extract::{Path, State},
@@ -289,8 +288,8 @@ pub(super) async fn create(
     let feed = edit_target(
         &mut tx, &actor, global, id, None, data.contact_id, data.process_definition_id.is_some() && !launch,
     ).await?;
-    let (result, created) = create_in(&mut tx, &feed, encryption, data, Some(actor.user.id)).await?;
-    crate::core::events::Fact::CalendarEventCreated.commit_if(tx, created).await?;
+    let (result, _) = create_in(&mut tx, &feed, encryption, data, Some(actor.user.id)).await?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(result)))
 }
 
@@ -476,42 +475,14 @@ impl Update {
     }
 }
 
-fn elapsed(start: Temporal, end: Temporal, zone: Tz) -> Result<TimeDelta, ApiError> {
-    match (start, end) {
-        (Temporal::Day(a), Temporal::Day(b)) => Ok(b - a),
-        _ => Ok(end.utc(zone).map_err(invalid)? - start.utc(zone).map_err(invalid)?),
-    }
-}
-
-fn update_content(document: &mut Component, data: &Update, feed_zone: Tz) -> Result<Vec<Fact>, ApiError> {
-    let mut facts = Vec::new();
-    let previous_len = document.children.len();
+fn update_content(document: &mut Component, data: &Update, feed_zone: Tz) -> Result<(), ApiError> {
     let target = target(
         document,
         data.scope,
         data.recurrence_key.as_deref(),
         feed_zone,
     )?;
-    if document.children.len() > previous_len {
-        facts.push(Fact::CalendarOccurrenceExceptionCreated);
-    }
     let target = &mut document.children[target];
-    let recurrence = |event: &Component| {
-        ["RRULE", "RDATE", "EXDATE", "EXRULE"]
-            .into_iter()
-            .flat_map(|key| {
-                event
-                    .all(key)
-                    .map(move |property| (key, property.value.clone()))
-            })
-            .collect::<Vec<_>>()
-    };
-    let before = recurrence(target);
-    if let Some(location) = &data.location
-        && target.text("LOCATION") != *location
-    {
-        facts.push(Fact::CalendarEventLocationChanged);
-    }
     let (initial, finish) = ical::range(target, feed_zone).map_err(invalid)?;
     let display = data
         .timezone
@@ -538,16 +509,6 @@ fn update_content(document: &mut Component, data: &Update, feed_zone: Tz) -> Res
         let start = data.start.unwrap_or(initial);
         let end = data.end.unwrap_or(finish);
         pair(start, end, feed_zone)?;
-        if start != initial {
-            facts.push(if data.scope == Scope::Series {
-                Fact::CalendarEventRescheduled
-            } else {
-                Fact::CalendarOccurrenceRescheduled
-            });
-        }
-        if elapsed(initial, finish, feed_zone)? != elapsed(start, end, feed_zone)? {
-            facts.push(Fact::CalendarEventDurationChanged);
-        }
         target.remove(&["DURATION"]);
         target.set(start.property("DTSTART", display));
         target.set(end.property("DTEND", display));
@@ -566,10 +527,7 @@ fn update_content(document: &mut Component, data: &Update, feed_zone: Tz) -> Res
     target.set(Property::raw("SEQUENCE", sequence.to_string()));
     stamp(target);
     set_alarm(target, data.reminder_minutes_before, data.clear_reminder);
-    if before != recurrence(target) {
-        facts.push(Fact::CalendarEventRecurrenceChanged);
-    }
-    Ok(facts)
+    Ok(())
 }
 
 fn target(
@@ -720,8 +678,8 @@ pub(super) async fn update(
     let feed = edit_target(
         &mut tx, &actor, global, id, Some(event), data.contact_id.flatten(), data.process_definition_id.is_some() && !launch,
     ).await?;
-    let (result, facts) = update_in(&mut tx, &feed, EventKey::Id(event), data, encryption, Some(actor.user.id)).await?;
-    crate::core::events::commit(tx, facts).await?;
+    let result = update_in(&mut tx, &feed, EventKey::Id(event), data, encryption, Some(actor.user.id)).await?;
+    tx.commit().await?;
     Ok(Json(result))
 }
 
@@ -732,7 +690,7 @@ pub(super) async fn update_in(
     mut data: Update,
     encryption: &Encryption,
     actor: Option<i32>,
-) -> Result<(Receipt, Vec<Fact>), ApiError> {
+) -> Result<Receipt, ApiError> {
     data.validate()?;
     if actor.is_none() {
         validate_contact(tx, feed.agent_id, data.contact_id.flatten()).await?;
@@ -789,14 +747,7 @@ pub(super) async fn update_in(
         data.scope = Scope::Series;
         data.recurrence_key = None;
     }
-    let mut facts = update_content(&mut document, &data, zone)?;
-    facts.push(Fact::CalendarEventUpdated);
-    if parent.is_some() {
-        facts.push(Fact::CalendarEventCreated);
-        if !facts.contains(&Fact::CalendarEventRecurrenceChanged) {
-            facts.push(Fact::CalendarEventRecurrenceChanged);
-        }
-    }
+    update_content(&mut document, &data, zone)?;
     let result = store::save(
         &mut *tx,
         feed,
@@ -817,7 +768,7 @@ pub(super) async fn update_in(
         },
     )
     .await?;
-    Ok((store::receipt(feed, &result, "updated"), facts))
+    Ok(store::receipt(feed, &result, "updated"))
 }
 
 #[derive(Deserialize)]
@@ -840,10 +791,8 @@ pub(super) async fn delete(
     let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
     let feed =
         store::event_feed(&mut tx, id, actor.user.id, global, Some(event), true, true).await?;
-    let series = data.scope == Scope::Series;
     let result = delete_in(&mut tx, &feed, EventKey::Id(event), data, encryption, Some(actor.user.id)).await?;
-    let fact = if series { Fact::CalendarEventDeleted } else { Fact::CalendarOccurrenceExcluded };
-    fact.commit(tx).await?;
+    tx.commit().await?;
     Ok(Json(result))
 }
 
@@ -934,7 +883,7 @@ pub(super) async fn resolve(
         writable(&feed)?;
     }
     let result = store::resolve_conflict(&mut tx, &feed, &event, encryption, actor.user.id, local).await?;
-    crate::core::events::Fact::CalendarSyncConflictResolved.commit(tx).await?;
+    tx.commit().await?;
     Ok(Json(store::receipt(&feed, &result, "updated")))
 }
 
@@ -1050,7 +999,7 @@ async fn write_action(
     let key = key(&state)?;
     let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
     let feed = store::feed(&mut tx, id, actor.user.id, global, true).await?;
-    let (saved, changed) = write_action_in(
+    let (saved, _) = write_action_in(
         &mut tx,
         &feed,
         EventKey::Id(event),
@@ -1060,8 +1009,7 @@ async fn write_action(
         Some(actor.user.id),
     )
     .await?;
-    let fact = if action.is_none() { Fact::CalendarActionCreated } else { Fact::CalendarActionUpdated };
-    fact.commit_if(tx, changed).await?;
+    tx.commit().await?;
     Ok(saved)
 }
 

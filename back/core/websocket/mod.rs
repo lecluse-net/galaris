@@ -1,6 +1,10 @@
 //! Socket.IO transport. The application supplies resource policies and emits
 //! committed notices. A client subscription or room name never grants access.
 
+pub(crate) const REFERENCE_INVALIDATE: &str = "reference.invalidate";
+pub(crate) const LISTENERS_WAKE: &str = "listeners.wake";
+pub(crate) const SETTINGS_WAKE: &str = "settings.wake";
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -406,23 +410,6 @@ fn get_session(socket: &SocketRef) -> Option<Arc<Session>> {
     socket.extensions.get::<Arc<Session>>()
 }
 
-/// Local hint only. Protected data still goes through the authorized API.
-pub(crate) fn emit_hint(io: &SocketIo, user: i32, event: &str) -> Result<(), ()> {
-    let mut result = Ok(());
-    for socket in io.sockets() {
-        if socket.connected()
-            && let Some(session) = get_session(&socket)
-            && session.user_id == user
-            && let Ok(view) = session.view.lock()
-            && view.subscribed(event, true)
-            && socket.emit(event, &json!({"data": {}})).is_err()
-        {
-            result = Err(());
-        }
-    }
-    result
-}
-
 /// A subscription or room join is not presence. Only the authenticated
 /// socket's existing, explicitly displayed room can suppress an alert.
 pub(crate) fn is_displayed_by_user(io: &SocketIo, user_id: i32, room: &str) -> bool {
@@ -742,7 +729,7 @@ fn wake_workers(context: &Context, notice: &Notice<'_>) -> bool {
     // Private worker signals and table invalidations never target clients.
     if notice.room.is_none()
         && (notice.data.is_null()
-            || matches!(notice.name.as_ref(), "settings.wake" | "listeners.wake" | "reference.invalidate")
+            || matches!(notice.name.as_ref(), SETTINGS_WAKE | LISTENERS_WAKE | REFERENCE_INVALIDATE)
             || context.registry.private_notices.contains(&notice.name.as_ref()))
     {
         return false;

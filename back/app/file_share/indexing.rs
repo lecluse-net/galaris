@@ -10,7 +10,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::app::dream::events;
 use crate::core::{
     http::{ApiError, AppState, localized},
     user::Actor,
@@ -36,41 +35,8 @@ struct Scope {
     scheme: String,
 }
 
-// A provider may return the same entry twice. Keep one fact per resource
-// and operation, including for direct actions that have no durable ledger.
-#[derive(Default)]
-struct Facts(std::collections::BTreeSet<(&'static str, Uuid)>);
-
-impl Facts {
-    fn add(&mut self, kind: &'static str, id: Uuid) {
-        self.0.insert((kind, id));
-    }
-
-    fn record(self, batch: &mut events::Batch, operation: Uuid, scope: &Scope) {
-        for (kind, id) in self.0 {
-            batch.record_index(kind, operation, id, scope.agent_id, scope.connection_id, &scope.stamp);
-        }
-    }
-}
-
-pub(crate) async fn index_binding_current(
-    db: &mut sqlx::PgConnection, agent: i32, connection: i32, stamp: &str,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(concat!(
-        include_str!("live_bindings.sql"),
-        "SELECT EXISTS(SELECT FROM live_bindings b JOIN agents a ON a.id=b.agent_id
-           WHERE b.connection_id=$2 AND b.binding_stamp=$3 AND a.deleted_at IS NULL)"
-    ))
-    .bind(agent)
-    .bind(connection)
-    .bind(stamp)
-    .fetch_one(db)
-    .await
-}
-
 pub(crate) async fn serve_index_maintenance(
     state: AppState,
-    engine: events::Engine,
     shutdown: tokio_util::sync::CancellationToken,
 ) {
     use std::time::Duration;
@@ -78,7 +44,7 @@ pub(crate) async fn serve_index_maintenance(
         let mut clock = crate::app::signals::FILE_REPAIR.clock(Duration::from_secs(2));
         loop {
             clock.tick().await;
-            match repair::tick(&state, &engine, None).await {
+            match repair::tick(&state, None).await {
                 Ok(true) => {
                     crate::app::signals::FILE_CHECK.wake();
                     clock.retry();
@@ -97,7 +63,7 @@ pub(crate) async fn serve_index_maintenance(
         let mut clock = crate::app::signals::FILE_CHECK.clock(Duration::from_secs(2));
         loop {
             clock.tick().await;
-            match known::refresh(&state, &engine, None).await {
+            match known::refresh(&state, None).await {
                 Ok(false) => clock.after(Duration::from_secs(30)),
                 Ok(true) => clock.retry(),
                 _ => {
@@ -192,7 +158,6 @@ async fn progress(
 
 async fn cancel(
     State(state): State<AppState>,
-    context: events::Context,
     actor: Actor,
     headers: HeaderMap,
     Path(run): Path<String>,
@@ -210,9 +175,8 @@ async fn cancel(
         &["FILE_INDEX_RUN"],
     )
     .await?;
-    let mut batch = events::Batch::new(context);
     let mut runs = Runs { db: &mut db, agent: query.agent_id };
-    if !runs.cancel(run, &mut batch).await? {
+    if !runs.cancel(run).await? {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             localized(
@@ -225,7 +189,7 @@ async fn cancel(
             ),
         ));
     }
-    batch.commit(db).await?;
+    db.commit().await?;
     Ok(Json(json!({"cancelled": true})))
 }
 

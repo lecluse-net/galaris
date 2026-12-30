@@ -54,7 +54,7 @@ pub(super) async fn handle(
             ContactForgetError::Rollback { .. } => ApiError::internal(),
         })?
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Memory changed. Refresh and retry."))?;
-    crate::core::events::Fact::MemoryItemForgotten.commit(tx).await?;
+    tx.commit().await?;
     let count = result.resources_deleted;
     #[cfg(target_os = "linux")]
     let count = match roots {

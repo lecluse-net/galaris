@@ -25,7 +25,7 @@ use crate::core::{
         self,
         privileges::{MANAGE_ASSIGNMENT, READ_ASSIGNMENT},
     },
-    events::{self, Fact},
+    store::Invalidation,
     http::{ApiError, AppState, localized, query_flag},
     params::{self, ALLOW_USER_REGISTRATION},
 };
@@ -315,7 +315,7 @@ async fn register(
         authorize::grant_bootstrap_role(&mut tx, account.id).await?;
     }
     (project.project_access)(&mut tx, account.id, true).await?;
-    crate::core::events::Fact::UserCreated.commit(tx).await?;
+    crate::core::store::Invalidation::tables(&["users"]).commit(tx).await?;
     notify_access_changed(
         observer.map(|Extension(value)| value),
         &state.pool,
@@ -445,14 +445,13 @@ async fn create(
         body.invite,
     )
     .await?;
-    let mut facts = vec![Fact::UserCreated];
+    let mut invalidations = vec![Invalidation::tables(&["users"])];
     authorize::assign_initial_roles(
         &mut tx,
         account.id,
         actor.user.id,
         &role_ids,
         body.default_role_id,
-        &mut facts,
     ).await?;
     crate::core::team::assign_initial_teams(
         &mut tx,
@@ -460,7 +459,7 @@ async fn create(
         &account,
         &team_ids,
         &managed,
-        &mut facts,
+        &mut invalidations,
     ).await?;
     if active {
         (project.project_access)(&mut tx, account.id, true).await?;
@@ -472,12 +471,11 @@ async fn create(
         .write_settings(&mut tx, account.id, body.settings, &headers)
         .await?;
     let invitation = if delivery.is_some() {
-        facts.push(Fact::InvitationCreated);
         Some(invitations::issue(&mut tx, account.id).await?)
     } else {
         None
     };
-    events::commit(tx, facts).await?;
+    crate::core::store::Invalidation::commit_all(tx, invalidations).await?;
     notify_access_changed(
         observer.map(|Extension(value)| value),
         &state.pool,
@@ -719,16 +717,13 @@ async fn change(
     } else {
         previous
     };
-    let mut facts = Vec::new();
-    if changed || (admin && !body.settings.is_empty()) {
-        facts.push(Fact::UserUpdated);
-    }
+    let mut invalidations = Vec::new();
     if active_changed {
         (project.project_access)(&mut tx, id, account.is_active).await?;
-        facts.push(if account.is_active { Fact::UserActivated } else { Fact::UserDeactivated });
+        invalidations.push(Invalidation::listeners(&["users", "agents", "connections", "connection_params", "agent_groups", "agent_teams"]));
     }
-    if preferences_changed {
-        facts.push(Fact::UserPreferencesChanged);
+    if changed || preferences_changed || (admin && !body.settings.is_empty()) {
+        invalidations.push(Invalidation::tables(&["users"]));
     }
     if admin {
         project
@@ -738,7 +733,7 @@ async fn change(
     if revoke {
         sessions::revoke_other_sessions(&mut tx, id, None).await?;
     }
-    events::commit(tx, facts).await?;
+    crate::core::store::Invalidation::commit_all(tx, invalidations).await?;
     if body.is_active.is_some() || body.language.is_some() {
         notify_access_changed(observer, &state.pool, Some(id)).await;
     }
@@ -791,7 +786,7 @@ async fn delete(
     if deleted.rows_affected() == 0 {
         return Err(missing());
     }
-    crate::core::events::Fact::UserDeleted.commit(tx).await?;
+    crate::core::store::Invalidation::listeners(&["users", "agents", "connections", "connection_params", "agent_groups", "agent_teams"]).commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

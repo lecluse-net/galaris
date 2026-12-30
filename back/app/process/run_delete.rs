@@ -48,7 +48,7 @@ async fn remove(
     .await?
     .management();
     remove_terminal(&mut tx, id, actor.user.id, global, &headers, root).await?;
-    crate::core::events::Fact::ProcessRunDeleted.commit(tx).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

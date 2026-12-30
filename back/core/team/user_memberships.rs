@@ -13,7 +13,7 @@ use sqlx::{FromRow, PgConnection, PgExecutor, Postgres, Transaction, types::Json
 
 use crate::core::{
     authorize,
-    events::Fact,
+    store::Invalidation,
     http::{ApiError, AppState, query_flag},
     user::{
         AccountActor, Actor, HUMAN_COLUMNS, Human, LocalizedAccount, Profile, human_options,
@@ -375,7 +375,7 @@ pub(crate) async fn assign_initial_teams(
     account: &Profile,
     teams: &BTreeSet<i32>,
     managed: &BTreeSet<i32>,
-    facts: &mut Vec<Fact>,
+    invalidations: &mut Vec<Invalidation>,
 ) -> Result<(), ApiError> {
     if !managed.is_subset(teams)
         || (!managed.is_empty() && !account.is_active && !account.invitation_pending)
@@ -420,12 +420,12 @@ pub(crate) async fn assign_initial_teams(
         changes.push(json!({"action":"team.human","details":{
             "team":team,"user":account.id,"before":false,"after":true
         }}));
-        facts.push(Fact::TeamUserJoined);
+        invalidations.push(Invalidation::tables(&["agent_teams"]));
         if managed.contains(&team) {
             changes.push(json!({"action":"team.manager","details":{
                 "team":team,"before":previous,"after":account.id
             }}));
-            facts.push(Fact::TeamUpdated);
+            invalidations.push(Invalidation::tables(&["agent_groups", "agent_teams"]));
         }
     }
     audit_changes(db, actor, changes).await?;
@@ -553,8 +553,8 @@ async fn change_membership(
     if changed {
         (projection.0)(&mut tx, team, Some(user)).await?;
     }
-    let fact = if body.present { Fact::TeamUserJoined } else { Fact::TeamUserLeft };
-    fact.commit_if(tx, changed).await?;
+    let invalidation = Invalidation::tables(&["agent_teams"]);
+    invalidation.commit_if(tx, changed).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -570,6 +570,6 @@ async fn change_manager(
         return Err(invalid("Invalid user identifier"));
     }
     let changed = assign_manager(&mut tx, actor.user.id, team, body.user_id).await?;
-    Fact::TeamUpdated.commit_if(tx, changed).await?;
+    Invalidation::tables(&["agent_groups", "agent_teams"]).commit_if(tx, changed).await?;
     Ok(StatusCode::NO_CONTENT)
 }

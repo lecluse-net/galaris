@@ -519,6 +519,6 @@ pub(super) async fn remove(
     } else {
         plan.remove_unreferenced(&mut tx, id).await?;
     }
-    crate::core::events::Fact::ServiceDeleted.commit(tx).await?;
+    crate::core::store::Invalidation::listeners(&["services", "connections", "connection_params"]).commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

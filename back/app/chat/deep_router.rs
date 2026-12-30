@@ -159,7 +159,7 @@ async fn stop(
         .map_err(deep_operation_error)?
     {
         Stop::Accepted => {
-            crate::core::events::Fact::ChatDeepStopRequested.commit(db).await?;
+            db.commit().await?;
             Ok(StatusCode::NO_CONTENT)
         }
         Stop::NotFound => Err(not_found()),

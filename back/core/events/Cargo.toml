@@ -7,12 +7,3 @@ publish.workspace = true
 
 [lib]
 path = "mod.rs"
-
-[dependencies]
-futures-util.workspace = true
-serde.workspace = true
-sqlx.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
-tokio.workspace = true

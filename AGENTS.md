@@ -160,6 +160,8 @@ on `app` or `bridge`. See [decision 0355](_bmad-output/decisions/0355-backend-mo
 Expose stable Rust interfaces through the owning module’s public API. Keep composition
 imports in bootstrap code.
 
+- Define each event name (`module.event_type`) once as a string constant.
+  Use the same constant when emitting and subscribing to the signal.
 - Keep API, WebSocket and workers on the Rust server in `back/`. Use Axum, SQLx and
   existing RBAC. SeaORM is the ORM and shares the application SQLx pool. Decide
   RAM versus database reads with the user module by module. Avoid bulk conversions

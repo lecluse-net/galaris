@@ -4,39 +4,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
-pub(super) async fn index_rules(pool: &PgPool, owner: i32, connection: i32) -> events::Engine {
-    let rules: Vec<_> = [
-        events::OBSERVED, events::VERSION_CHANGED, events::METADATA_CHANGED, events::MOVED,
-        events::DELETED, events::OBSERVATION_FAILED, events::INDEX_STALE, events::INDEX_CANCELLED,
-        events::FOLDER_LISTED, events::FOLDER_RENAMED, events::FOLDER_MOVED, events::FOLDER_DELETED,
-    ].into_iter().enumerate().map(|(i, event)| json!({
-        "key":event, "event":event, "source":"file_index", "connection_id":connection,
-        "enabled":true, "level":(["high","normal","low"][i % 3]), "actions":["refresh_dream"]
-    })).collect();
-    sqlx::query("INSERT INTO dream_event_rulesets(id,rules,published_by)
-        SELECT coalesce(max(id),0)+1,$1,$2 FROM dream_event_rulesets")
-        .bind(json!(rules)).bind(owner).execute(pool).await.unwrap();
-    let engine = events::Engine::default();
-    engine.refresh(pool).await.unwrap();
-    engine
-}
-
-pub(super) async fn recorded(pool: &PgPool, connection: i32) -> Vec<String> {
-    sqlx::query_scalar("SELECT event_type FROM dream_event_occurrences e
-        JOIN dream_event_deliveries d ON d.occurrence_id=e.id
-        WHERE e.connection_id=$1 ORDER BY event_type")
-        .bind(connection).fetch_all(pool).await.unwrap()
-}
-
-pub(super) async fn clear_rules(pool: &PgPool, owner: i32) {
-    sqlx::query("DELETE FROM dream_event_deliveries d USING dream_event_occurrences e,
-        dream_event_rulesets r WHERE d.occurrence_id=e.id AND e.ruleset_id=r.id AND r.published_by=$1")
-        .bind(owner).execute(pool).await.unwrap();
-    sqlx::query("DELETE FROM dream_event_occurrences e USING dream_event_rulesets r
-        WHERE e.ruleset_id=r.id AND r.published_by=$1").bind(owner).execute(pool).await.unwrap();
-    sqlx::query("DELETE FROM dream_event_rulesets WHERE published_by=$1")
-        .bind(owner).execute(pool).await.unwrap();
-}
 use crate::app::{
     file_share::{
         routes as file_routes,
@@ -75,7 +42,7 @@ async fn dream_wakes(pool: &PgPool, notices: &mut sqlx::postgres::PgListener) ->
                 continue;
             }
             let event: Value = serde_json::from_str(notice.payload()).unwrap();
-            if event["name"] == "dream.wake" {
+            if event["name"] == crate::app::signals::DREAM_WAKE {
                 assert!(event["room"].is_null() && event["data"].is_null());
                 count += 1;
             }
@@ -132,7 +99,6 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
         "UPDATE file_index_runs SET connection_id=b.connection_id,binding_stamp=b.binding_stamp
          FROM live_bindings b WHERE b.connection_id=$2 AND id=$3"))
         .bind(first).bind(connection).bind(running).execute(&pool).await.unwrap();
-    let engine = index_rules(&pool, owner, connection).await;
     let finished = seed(&pool, first, "success").await;
     let foreign = seed(&pool, second, "queued").await;
     for id in [first, second] {
@@ -149,7 +115,7 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let router = file_routes().layer(axum::Extension(engine)).with_state(AppState {
+    let router = file_routes().with_state(AppState {
         pool: pool.clone(),
         encryption: Some(std::sync::Arc::new(
             crate::core::params::crypto::Encryption::from_master_key(
@@ -219,7 +185,7 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
     notices.listen("file_index_barrier").await.unwrap();
     let mut tx = pool.begin().await.unwrap();
     let mut runs = Runs { db: &mut tx, agent: first };
-    assert!(runs.cancel(running, &mut events::Batch::new(None)).await.unwrap());
+    assert!(runs.cancel(running).await.unwrap());
     tx.rollback().await.unwrap();
     assert_eq!(initial, read(progress()).await);
     send(cancel(running).bearer_auth(&reader), StatusCode::FORBIDDEN).await;
@@ -239,9 +205,7 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
     assert_eq!(cancelled["runs"][1], initial["runs"][1]);
     read(cancel(running).bearer_auth(&manager)).await;
     assert_eq!(cancelled, read(progress()).await);
-    assert_eq!(recorded(&pool, connection).await, [events::INDEX_CANCELLED]);
     assert_eq!(dream_wakes(&pool, &mut notices).await, 1);
-    clear_rules(&pool, owner).await;
 
     let (one, two) = tokio::join!(
         read(retry().bearer_auth(&manager)),

@@ -1,9 +1,9 @@
 //! Committed invalidations and in-memory deadlines. Each consumer has its own
 //! cursor. A burst needs one scan, including when it arrives during a scan.
-mod changes;
-pub(crate) use changes::Changes;
 
-use crate::core::websocket::Wakeup;
+use crate::core::websocket::{LISTENERS_WAKE, REFERENCE_INVALIDATE, SETTINGS_WAKE, Wakeup};
+
+pub(crate) const DREAM_WAKE: &str = "dream.wake";
 use std::{sync::{OnceLock, atomic::{AtomicBool, Ordering}}, time::Duration};
 use tokio::{sync::watch, time::Instant};
 
@@ -149,13 +149,13 @@ pub(crate) fn wakeup() -> Wakeup {
 fn observe(event: Option<(&str, &serde_json::Value)>) {
     // A single commit may change several domains. A connection wakeup
     // must not mask a newly available embedding model in the same notice.
-    if let Some((kind @ ("reference.invalidate" | "listeners.wake" | "settings.wake"), data)) = event {
+    if let Some((kind @ (REFERENCE_INVALIDATE | LISTENERS_WAKE | SETTINGS_WAKE), data)) = event {
         let names = data.as_array();
         let includes = |tables: &[&str]| names.is_some_and(|names| names.iter()
             .filter_map(|name| name.as_str()).any(|name| tables.contains(&name)));
-        let settings = kind == "settings.wake"
-            || (kind == "reference.invalidate" && names.is_none_or(Vec::is_empty));
-        if settings || kind == "listeners.wake"
+        let settings = kind == SETTINGS_WAKE
+            || (kind == REFERENCE_INVALIDATE && names.is_none_or(Vec::is_empty));
+        if settings || kind == LISTENERS_WAKE
             || includes(&["connections", "connection_params", "services", "agents"])
         {
             for signal in [&LISTENERS, &CALENDAR, &CALENDAR_SYNC, &BROWSER] {
@@ -182,7 +182,7 @@ fn observe(event: Option<(&str, &serde_json::Value)>) {
         Some(("dream.counts_requested", _)) => &[&DREAM_COUNTS_REQUESTED],
         Some(("dream.counts_ready", _)) => &[&DREAM_COUNTS_READY],
         Some(("document.create" | "document.update" | "document.delete" | "document.invalidate"
-            | "process_run.delete" | "voice_conversation.update" | "dream.wake", _)) => &[&DREAM],
+            | "process_run.delete" | "voice_conversation.update" | DREAM_WAKE, _)) => &[&DREAM],
         Some(("desktop_screen.wake", _)) => &[&DESKTOP_SCREEN, &DESKTOP_MCP],
         Some(("desktop_mcp.wake", _)) => &[&DESKTOP_MCP],
         Some(("editor.wake", _)) => &[&EDITOR],
@@ -258,13 +258,9 @@ pub(crate) async fn test_work_listener(state: crate::core::http::AppState) {
     assert!(online());
 }
 
-/// Install the same committed-fact publisher as main before warming a store.
+/// Enable catalogue caching for the isolated test pool.
 #[cfg(test)]
 pub(crate) async fn test_catalogues(pool: &sqlx::PgPool) {
-    // The test does not run the instance lease renewal worker.
-    let engine = crate::app::dream::events::Engine::default();
-    engine.refresh(pool).await.unwrap();
-    crate::core::events::install(engine).unwrap();
     let Wakeup::Observer(_, connected) = crate::core::store::wakeup() else {
         unreachable!()
     };

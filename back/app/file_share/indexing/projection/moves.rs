@@ -25,7 +25,6 @@ impl Scope {
         &self,
         db: &mut PgConnection,
         uri: &str,
-        facts: &mut Facts,
     ) -> Result<(), sqlx::Error> {
         let uri = self.canonical(uri)?;
         let prefix = if uri.ends_with("://") {
@@ -33,8 +32,8 @@ impl Scope {
         } else {
             format!("{}/", uri.trim_end_matches('/'))
         };
-        let ids = sqlx::query_as::<_, (Uuid, bool, bool, bool)>(
-            "SELECT id,present,memory_url_id IS NOT NULL,descriptor->'is_collection' IS NOT DISTINCT FROM 'true'::jsonb
+        let ids = sqlx::query_as::<_, (Uuid, bool, bool)>(
+            "SELECT id,present,memory_url_id IS NOT NULL
              FROM file_catalog_entries
              WHERE connection_id=$1 AND binding_stamp=$2 AND runtime=$3 AND operation_started_at<=$4
              AND (uri=$5 OR starts_with(uri,$6)) ORDER BY id FOR UPDATE",
@@ -48,10 +47,7 @@ impl Scope {
         .fetch_all(&mut *db)
         .await?;
         let mut deleted = Vec::with_capacity(ids.len());
-        for (id, present, linked, directory) in ids {
-            if present {
-                facts.add(if directory { events::FOLDER_DELETED } else { events::DELETED }, id);
-            }
+        for (id, present, linked) in ids {
             if present && linked {
                 memory::detach(db, id).await?;
             }
@@ -75,7 +71,6 @@ impl Scope {
         db: &mut PgConnection,
         source: &str,
         destination: &Value,
-        facts: &mut Facts,
     ) -> Result<(), sqlx::Error> {
         let source = self.canonical(source)?;
         let target = self.canonical(destination["uri"].as_str().ok_or_else(invalid)?)?;
@@ -98,7 +93,7 @@ impl Scope {
             .is_some_and(|(_, uri, _)| uri == &source || uri == &prefix)
         {
             // Reserve the old URI without reporting a move as a deletion.
-            return self.delete(db, &source, &mut Facts::default()).await;
+            return self.delete(db, &source).await;
         }
         for (id, uri, mut value) in entries {
             let root = uri == source || uri == prefix;
@@ -126,7 +121,7 @@ impl Scope {
             .await?;
             if occupied {
                 if root {
-                    return self.delete(db, &source, &mut Facts::default()).await;
+                    return self.delete(db, &source).await;
                 }
                 memory::detach(db, id).await?;
                 sqlx::query("UPDATE file_catalog_entries SET present=false,operation_started_at=$2 WHERE id=$1")
@@ -138,19 +133,8 @@ impl Scope {
             sqlx::query("UPDATE file_catalog_entries SET uri=$2,uri_key=$3,operation_started_at=$4,descriptor=$5 WHERE id=$1")
                 .bind(id).bind(&new).bind(key(&new)).bind(self.started_at).bind(&value).execute(&mut *db).await?;
             self.reserve(db, &uri).await?;
-            if root {
-                let kind = if !directory {
-                    events::MOVED
-                } else if source.trim_end_matches('/').rsplit_once('/').map(|p| p.0)
-                    == target.trim_end_matches('/').rsplit_once('/').map(|p| p.0)
-                {
-                    events::FOLDER_RENAMED
-                } else {
-                    events::FOLDER_MOVED
-                };
-                facts.add(kind, id);
-            } else {
-                self.observe(db, &value, facts).await?;
+            if !root {
+                self.observe(db, &value).await?;
             }
         }
         Ok(())

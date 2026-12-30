@@ -53,7 +53,6 @@ impl Upload {
 
 async fn upload(
     State(state): State<AppState>, actor: Actor, headers: HeaderMap,
-    context: events::Context,
     Path((task, action)): Path<(i32, String)>, mut form: Multipart,
 ) -> Result<Json<Value>> {
     if !matches!(action.as_str(), "attach" | "comment") { return Err(invalid()); }
@@ -93,19 +92,16 @@ async fn upload(
     }
     if files.is_empty() { return Err(invalid()); }
     let mut db = state.pool.begin().await?;
-    let mut batch = events::Batch::new(context);
-    let response = run_with_files(&mut db, state.encryption.as_deref(), caller(&actor), &action, payload, &mut files, &mut batch).await?;
-    batch.commit_with(db, move |tx| {
-        // A replay returns the original receipt without registering new bytes.
-        let uploads = files.into_iter().filter_map(|file| {
-            file.destination.map(|(disk, id)| (file.staged, disk, id))
-        });
-        StagedFile::commit_uploads(tx, uploads, |_| unavailable())
-    }).await?;
+    let response = run_with_files(&mut db, state.encryption.as_deref(), caller(&actor), &action, payload, &mut files).await?;
+    // A replay returns the original receipt without registering new bytes.
+    let uploads = files.into_iter().filter_map(|file| {
+        file.destination.map(|(disk, id)| (file.staged, disk, id))
+    });
+    StagedFile::commit_uploads(db, uploads, |_| unavailable()).await?;
     Ok(Json(response))
 }
 
-pub(super) async fn register(db: &mut Tx<'_>, a: &Caller, task: i32, comment: Option<Uuid>, files: &mut [Upload], batch: &mut events::Batch) -> Result<()> {
+pub(super) async fn register(db: &mut Tx<'_>, a: &Caller, task: i32, comment: Option<Uuid>, files: &mut [Upload]) -> Result<()> {
     if files.is_empty() { return Ok(()); }
     let root = storage::configured_file_root().ok_or_else(unavailable)?;
     // Revalidate after the upload, once for this transaction's whole batch.
@@ -134,9 +130,6 @@ pub(super) async fn register(db: &mut Tx<'_>, a: &Caller, task: i32, comment: Op
     insert(db, a, task, comment, &ids, &uris).await?;
     for (file, id) in files.iter_mut().zip(ids) {
         file.destination = Some((disk.clone(), id));
-        batch.record(events::FILE_CREATED, "project", id, Some(id), a.user);
-        batch.fact(Fact::ProjectTaskAttachmentAdded, id);
-        batch.record(events::ATTACHED, "project", id, Some(id), a.user);
     }
     Ok(())
 }
@@ -171,7 +164,6 @@ pub(super) async fn link(
     task: i32,
     comment: Option<Uuid>,
     uris: &[&str],
-    batch: &mut events::Batch,
 ) -> Result<()> {
     if uris.is_empty() {
         return Ok(());
@@ -221,10 +213,6 @@ pub(super) async fn link(
     }
     storage::add_aliases(db, &files, &aliases).await?;
     insert(db, a, task, comment, &ids, uris).await?;
-    for link in ids {
-        batch.fact(Fact::ProjectTaskAttachmentAdded, link);
-        batch.record(events::ATTACHED, "project", link, Some(link), a.user);
-    }
     Ok(())
 }
 
@@ -272,7 +260,6 @@ async fn download(State(state): State<AppState>, actor: Actor, Path((task, file)
 
 pub(super) async fn change(
     db: &mut Tx<'_>, a: &Caller, task: i32, action: &str, payload: &Value,
-    event: Uuid, batch: &mut events::Batch,
 ) -> Result<bool> {
     let file: Uuid = required(&payload["attachment_id"])?;
     // Retire only the retention alias created for this validated attachment.
@@ -282,7 +269,7 @@ pub(super) async fn change(
     {
         let alias = format!("task-attachment://{file}");
         if storage::has_alias(db, &alias).await? {
-            retire(db, &alias, a.user, event, batch).await?;
+            retire(db, &alias, a.user).await?;
         }
         return Ok(true);
     }
@@ -293,18 +280,15 @@ pub(super) async fn change(
     } else {
         sqlx::query("UPDATE project_task_attachments SET deleted_at=now(),deleted_by=$2 WHERE id=$1")
             .bind(file).bind(a.user).execute(&mut **db).await?;
-        retire(db, &format!("file://{file}"), a.user, event, batch).await?;
+        retire(db, &format!("file://{file}"), a.user).await?;
     }
     Ok(true)
 }
 
 async fn retire(
-    db: &mut Tx<'_>, alias: &str, user: Option<i32>, event: Uuid, batch: &mut events::Batch,
+    db: &mut Tx<'_>, alias: &str, user: Option<i32>,
 ) -> Result<()> {
     let root = storage::configured_file_root().ok_or_else(unavailable)?;
-    let retired = storage::retire_file_reference(db, &root, alias, user).await.map_err(|_| unavailable())?;
-    for file in retired {
-        batch.record(events::FILE_DELETED, "project", event, Some(file), user);
-    }
+    storage::retire_file_reference(db, &root, alias, user).await.map_err(|_| unavailable())?;
     Ok(())
 }

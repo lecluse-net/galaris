@@ -117,7 +117,7 @@ async fn create(
         definitions::create_locked(&mut tx, body, state.encryption.as_deref()).await?,
         &headers,
     )?;
-    crate::core::events::Fact::ServiceCreated.commit(tx).await?;
+    crate::core::store::Invalidation::listeners(&["services", "connections", "connection_params"]).commit(tx).await?;
     Ok((StatusCode::CREATED, Json(definition)))
 }
 
@@ -137,7 +137,7 @@ async fn update(
     let outcome = current.write(&mut tx, body, state.encryption.as_deref()).await?;
     let changed = matches!(&outcome, definitions::Outcome::Updated { changed: true, .. });
     let definition = definition_result(outcome, &headers)?;
-    crate::core::events::Fact::ServiceUpdated.commit_if(tx, changed).await?;
+    crate::core::store::Invalidation::listeners(&["services", "connections", "connection_params"]).commit_if(tx, changed).await?;
     Ok(Json(definition))
 }
 
@@ -255,7 +255,7 @@ async fn write_globals(
         if !written {
             tx.commit().await?;
         } else if changed {
-            crate::core::events::Fact::ServiceGlobalParametersChanged.commit(tx).await?;
+            crate::core::store::Invalidation::listeners(&["services", "connections", "connection_params"]).commit(tx).await?;
         } else {
             // Legacy cleartext may have been sealed without a logical value change.
             crate::core::store::commit(tx, &state.pool, &["services"]).await?;

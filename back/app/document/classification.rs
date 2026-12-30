@@ -11,7 +11,6 @@ use serde_json::json;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::core::events::Fact;
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
@@ -134,8 +133,8 @@ async fn move_document(
     if let Some(tag) = placement.tag_id {
         folder_parent(&mut tx, user, tag, &headers).await?;
     }
-    let facts = replace_placement(&mut tx, user, id, placement, None).await?;
-    crate::core::events::commit(tx, facts).await?;
+    replace_placement(&mut tx, user, id, placement, None).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -274,24 +273,13 @@ async fn replace_placement(
     id: Uuid,
     placement: Placement,
     parent: Option<Uuid>,
-) -> Result<Vec<Fact>, sqlx::Error> {
+) -> Result<(), sqlx::Error> {
     let previous = PlacementSnapshot::load(db, user).await?;
     let (mut changed_tags, mut parents, had_root) =
         order_placements::detach_documents(db, user, &[id], placement.at_root).await?;
     let previous_parent = parents.pop();
     let previously_classified = !changed_tags.is_empty() || had_root;
 
-    let mut facts = Vec::new();
-    if previous_parent != parent {
-        facts.push(Fact::DocumentParentChanged);
-    }
-    let removed = changed_tags.iter().any(|tag| Some(*tag) != placement.tag_id);
-    let added = placement.tag_id.is_some_and(|tag| !changed_tags.contains(&tag));
-    if removed { facts.push(Fact::DocumentTagRemoved); }
-    if added { facts.push(Fact::DocumentTagAdded); }
-    if added || removed || previously_classified != (placement.at_root || placement.tag_id.is_some()) {
-        facts.push(Fact::DocumentFolderChanged);
-    }
     if let Some(tag) = placement.tag_id {
         assign_folder(db, user, id, tag).await?;
         if !changed_tags.contains(&tag) {
@@ -320,8 +308,7 @@ async fn replace_placement(
             || previously_classified != (placement.at_root || placement.tag_id.is_some()),
         sharing_changed,
     )
-    .await?;
-    Ok(facts)
+    .await
 }
 
 async fn set_root(

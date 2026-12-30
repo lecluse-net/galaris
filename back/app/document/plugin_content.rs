@@ -3,7 +3,6 @@ use super::attachment_metadata::upload::storage_error;
 use crate::{
     app::plugin,
     core::{
-        events::{self, Fact},
         http::ApiError,
         params::stored_value_in,
         storage::{DiskIdentity, FileRegistration, StagedFile, configured_file_root},
@@ -105,19 +104,8 @@ impl Upload {
         Ok(Self { file, stage, disk })
     }
 
-    pub(super) async fn commit(self, tx: Tx<'_>, fact: Fact) -> Result<(), ApiError> {
-        self.commit_with_facts(tx, vec![fact]).await
-    }
-
-    pub(super) async fn commit_with_facts(
-        self,
-        tx: Tx<'_>,
-        facts: Vec<Fact>,
-    ) -> Result<(), ApiError> {
-        events::commit_with(tx, facts, move |tx| {
-            StagedFile::commit_uploads(tx, [(self.stage, self.disk, self.file)], storage_error)
-        })
-        .await
+    pub(super) async fn commit(self, tx: Tx<'_>) -> Result<(), ApiError> {
+        StagedFile::commit_uploads(tx, [(self.stage, self.disk, self.file)], storage_error).await
     }
 }
 

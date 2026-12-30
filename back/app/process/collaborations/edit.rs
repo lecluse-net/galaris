@@ -53,8 +53,7 @@ pub(super) async fn save(
     }
     .apply(&mut tx, actor.user.id)
     .await?;
-    crate::core::events::Fact::ProcessDefinitionRevised
-        .commit_if(tx, changes.revised)
+    crate::app::process::definition_detail::commit_definition(tx, changes.revised)
         .await?;
     Ok(Json(result))
 }

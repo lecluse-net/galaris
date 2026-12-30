@@ -21,7 +21,6 @@ use crate::core::{
 };
 
 use super::{ManagedDownload, access, managed};
-use crate::app::dream::events;
 use crate::core::storage::{self, DiskError, DiskIdentity, FileLock, display_name, file_key};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -502,7 +501,6 @@ async fn change_name(
     id: Uuid,
     editor: i32,
     name: String,
-    batch: &mut events::Batch,
 ) -> Result<Option<Record>, ApiError> {
     if !storage::lock_files(db, &[id], FileLock::Update).await? {
         return Ok(None);
@@ -512,7 +510,6 @@ async fn change_name(
         return Ok(None);
     }
     if row.name != name && storage::rename_file(db, id, &name, editor).await? {
-        batch.record(events::FILE_RENAMED, "file_share", Uuid::new_v4(), Some(id), Some(editor));
         row.name = name;
     }
     Ok(Some(row))
@@ -520,7 +517,6 @@ async fn change_name(
 
 async fn rename(
     State(state): State<AppState>,
-    context: crate::app::dream::events::Context,
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
@@ -529,12 +525,11 @@ async fn rename(
 ) -> Result<Json<Value>, ApiError> {
     let mut db = access::for_agent(&state, &actor, &headers, q.agent_id, &["FILE_EDIT"]).await?;
     let name = display_name(&input.name).ok_or_else(invalid)?;
-    let mut batch = events::Batch::new(context);
-    let row = change_name(&mut db, q.agent_id, id, actor.user.id, name, &mut batch)
+    let row = change_name(&mut db, q.agent_id, id, actor.user.id, name)
         .await?
         .ok_or_else(|| unavailable(&headers))?;
     let result = row.descriptor()?;
-    batch.commit(db).await?;
+    db.commit().await?;
     Ok(Json(result))
 }
 
@@ -631,7 +626,6 @@ pub(super) async fn remove(
     agent: i32,
     uri: &str,
     recursive: bool,
-    context: crate::app::dream::events::Context,
 ) -> Result<Json<Value>, ApiError> {
     let document = uri.strip_prefix("document://");
     let grants: &[&str] = if document.is_some() {
@@ -653,7 +647,7 @@ pub(super) async fn remove(
     } else {
         let id = managed::file_id(uri).ok_or_else(invalid)?;
         let root = configured_file_root().ok_or_else(|| unavailable(headers))?;
-        retire(state, db, &root, agent, id, actor.user.id, headers, context).await?;
+        retire(state, db, &root, agent, id, actor.user.id, headers).await?;
     }
     Ok(Json(
         json!({"uri":uri,"operation":"delete","state":"deleted","indexing_status":"excluded"}),
@@ -668,9 +662,7 @@ async fn retire(
     id: Uuid,
     user: i32,
     headers: &HeaderMap,
-    context: crate::app::dream::events::Context,
 ) -> Result<(), ApiError> {
-    use crate::app::dream::events;
     use crate::core::storage::{PurgeError, purge_retired_file, retire_file_reference};
     let alias = format!("agent-file://{agent}/{id}");
     let deleted = sqlx::query("DELETE FROM public.file_owners WHERE file_id=$1 AND agent_id=$2")
@@ -698,9 +690,7 @@ async fn retire(
             crate::app::memory::ContactForgetError::Database(cause) => ApiError::from(cause),
             _ => ApiError::new(StatusCode::CONFLICT, "Linked memory could not be retired"),
         })?;
-    let mut batch = events::Batch::new(context);
-    batch.record(events::FILE_DELETED, "file_share", Uuid::new_v4(), Some(id), Some(user));
-    batch.commit(db).await?;
+    db.commit().await?;
     if purge_retired_file(&state.pool, root, id).await.is_err() {
         tracing::warn!(file_id=%id,"Managed file removal committed, physical cleanup pending");
     }

@@ -1,8 +1,7 @@
 //! One receipt per foreground maintenance request. Synchronous effects and
 //! their final outcome share a commit. Rendering needs a visible lease first.
 use crate::{
-    app::dream::events::{Batch, Context},
-    core::{events::Fact, http::ApiError},
+    core::http::ApiError,
 };
 use serde_json::json;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -61,7 +60,6 @@ impl Manual {
     pub(crate) async fn commit(
         self,
         mut tx: Transaction<'_, Postgres>,
-        context: Context,
         state: ManualState,
     ) -> Result<Uuid, ApiError> {
         let id = Uuid::new_v4();
@@ -93,9 +91,7 @@ impl Manual {
         .bind(lease)
         .execute(&mut *tx)
         .await?;
-        let mut batch = Batch::new(context);
-        batch.run_fact(Fact::DreamManualRequested, id, id);
-        batch.commit(tx).await?;
+        tx.commit().await?;
         Ok(id)
     }
 

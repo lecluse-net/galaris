@@ -1,7 +1,7 @@
 //! File Share owns the durable directory frontier. Dream leases one page.
 //! No catalogue transaction or connection lock spans a provider request.
 use super::super::{browser, connected};
-use super::{Scope, Uuid, Value, events, json, projection::invalid, repair};
+use super::{Scope, Uuid, Value, json, projection::invalid, repair};
 use crate::core::params::crypto::Encryption;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
@@ -19,7 +19,6 @@ pub(crate) struct FileTraversal {
     pub(crate) scanned: i32,
     max_entries: i32,
     max_depth: i32,
-    queued: bool,
     #[sqlx(skip)]
     page: Option<Page>,
 }
@@ -38,7 +37,7 @@ impl FileTraversal {
             "SELECT id,agent_id,coalesce(connection_id,0) AS connection_id,binding_stamp AS stamp,
                 runtime,statement_timestamp() AS started_at,split_part(root_uri,'://',1) AS scheme,
                 root_uri,CASE WHEN jsonb_typeof(frontier)='array' THEN frontier ELSE '[]' END AS frontier,
-                scanned,max_entries,max_depth,status='queued' AS queued
+                scanned,max_entries,max_depth
              FROM file_index_runs WHERE {} ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED",
             FileTraversal::DUE,
         ));
@@ -97,18 +96,6 @@ impl FileTraversal {
         .await
     }
 
-    fn record(&self, batch: &mut events::Batch, kind: &'static str) {
-        let scope = &self.scope;
-        batch.record_index(
-            kind,
-            self.id,
-            self.id,
-            scope.agent_id,
-            scope.connection_id,
-            &scope.stamp,
-        );
-    }
-
     pub(crate) async fn eligible(&self, db: &mut PgConnection) -> Result<bool, sqlx::Error> {
         if let Some(parent) = self.parent()
             && self.authorized(db, &[parent]).await?
@@ -133,7 +120,6 @@ impl FileTraversal {
     pub(crate) async fn start(
         &self,
         db: &mut PgConnection,
-        batch: &mut events::Batch,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             "UPDATE file_index_runs SET status='running',updated_at=clock_timestamp() WHERE id=$1",
@@ -141,9 +127,6 @@ impl FileTraversal {
         .bind(self.id)
         .execute(db)
         .await?;
-        if self.queued {
-            self.record(batch, events::INDEX_STARTED);
-        }
         Ok(())
     }
 
@@ -256,7 +239,6 @@ impl FileTraversal {
     pub(crate) async fn defer(
         &self,
         db: &mut PgConnection,
-        batch: &mut events::Batch,
         attempts: i32,
         available: DateTime<Utc>,
         exhausted: bool,
@@ -270,17 +252,12 @@ impl FileTraversal {
             WHERE id=$1")
             .bind(self.id).bind(if exhausted {"error"} else {"retry"})
             .bind(attempts).bind(available).execute(db).await?;
-        if exhausted {
-            self.record(batch, events::INDEX_FAILED);
-        }
         Ok(())
     }
 
     pub(crate) async fn apply(
         &self,
         db: &mut PgConnection,
-        batch: &mut events::Batch,
-        receipt: Uuid,
     ) -> Result<i32, sqlx::Error> {
         if !self.current(db, false).await? {
             return Ok(0);
@@ -293,25 +270,20 @@ impl FileTraversal {
             parent: self.parent().ok_or_else(invalid)?,
             entries: page.entries.clone(),
             recursive: false,
-            complete: page.next.is_none(),
         };
-        let facts = repair::apply(db, &self.scope, action).await?;
-        facts.record(batch, receipt, &self.scope);
+        repair::apply(db, &self.scope, action).await?;
         let (frontier, limit) = self.advance(page)?;
         let count = page.entries.len() as i32;
-        let status: String = sqlx::query_scalar(
+        sqlx::query(
             "UPDATE file_index_runs SET frontier=$2,scanned=scanned+$3,
                 directories=directories+$4,attempts=0,updated_at=clock_timestamp(),
                 next_attempt_at=clock_timestamp(),
                 error_type=coalesce($5,CASE WHEN error_type IN ('DepthLimit','FrontierLimit') THEN error_type END),
                 status=CASE WHEN jsonb_array_length($2)>0 AND scanned+$3<max_entries THEN 'running'
                      WHEN $5 IS NOT NULL OR error_type IN ('DepthLimit','FrontierLimit') THEN 'partial'
-                     ELSE 'success' END WHERE id=$1 RETURNING status")
+                     ELSE 'success' END WHERE id=$1")
             .bind(self.id).bind(Json(frontier)).bind(count).bind(i32::from(page.next.is_none()))
-            .bind(limit).fetch_one(db).await?;
-        if status == "success" {
-            self.record(batch, events::INDEX_COMPLETED);
-        }
+            .bind(limit).execute(db).await?;
         Ok(count)
     }
 

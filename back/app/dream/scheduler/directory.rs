@@ -1,6 +1,6 @@
 //! A directory page uses the same durable identity as the monitoring counters.
-//! Only File Share can change traversal state or publish catalogue facts.
-use super::{Batch, Claim, FileTraversal, PgConnection, Settings, Uuid, json};
+//! Only File Share can change traversal state.
+use super::{Claim, FileTraversal, PgConnection, Settings, Uuid, json};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -30,7 +30,6 @@ pub(super) async fn retire(db: &mut PgConnection) -> Result<(), sqlx::Error> {
 pub(super) async fn claim(
     db: &mut PgConnection,
     config: &Settings,
-    batch: &mut Batch,
 ) -> Result<Option<Claim>, sqlx::Error> {
     let Some(run) = FileTraversal::next(db).await? else {
         return Ok(None);
@@ -63,7 +62,7 @@ pub(super) async fn claim(
     .fetch_optional(&mut *db)
     .await?;
     if let Some(mut row) = row {
-        run.start(db, batch).await?;
+        run.start(db).await?;
         row.directory = Some(run);
         return Ok(Some(row));
     }
@@ -80,7 +79,7 @@ pub(super) async fn claim(
     // A lease can expire between recovery and selection. Leave running
     // receipts to the next recovery cycle, never charge an extra attempt.
     if status != "running" {
-        run.defer(db, batch, attempts, available, status != "retry")
+        run.defer(db, attempts, available, status != "retry")
             .await?;
     }
     Ok(None)

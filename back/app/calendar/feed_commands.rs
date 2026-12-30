@@ -101,7 +101,7 @@ pub(super) async fn update(
         return Err(invalid("Invalid Calendar label length"));
     }
     let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
-    let facts = feeds::update(
+    feeds::update(
         &mut tx, id, actor.user.id, global, data, state.encryption.as_deref(),
     ).await?;
     let views = feeds::list(&mut tx, actor.user.id, global, None, None, Some(id)).await?;
@@ -110,7 +110,7 @@ pub(super) async fn update(
         .next()
         .ok_or_else(|| missing("Calendar not found"))?
         .project(state.encryption.as_deref(), true)?;
-    crate::core::events::commit(tx, facts).await?;
+    tx.commit().await?;
     Ok(Json(result))
 }
 
@@ -126,7 +126,7 @@ pub(super) async fn delete(
         return Err(invalid("The default personal agenda cannot be deleted"));
     }
     feeds::delete(&mut tx, id, actor.user.id).await?;
-    crate::core::events::Fact::CalendarDeleted.commit(tx).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

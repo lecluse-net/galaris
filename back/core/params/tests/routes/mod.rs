@@ -228,7 +228,7 @@ async fn postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grant
         let mut tx = pool.begin().await.unwrap();
         sqlx::query("UPDATE public.params SET value=$1 WHERE name='DEFAULT_LANGUAGE'")
             .bind(value).execute(&mut *tx).await.unwrap();
-        websocket::notify(&mut tx, "settings.wake", None, Value::Null).await.unwrap();
+        websocket::notify(&mut tx, crate::core::websocket::SETTINGS_WAKE, None, Value::Null).await.unwrap();
         let own = super::super::stored_value_in(&mut *tx, "DEFAULT_LANGUAGE").await.unwrap();
         assert_eq!(own.as_deref(), Some(value));
         assert_ne!(language().await.unwrap().as_deref(), Some(value));

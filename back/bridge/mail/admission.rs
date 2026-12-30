@@ -3,7 +3,6 @@
 use super::agent::{LockedReceipt, Plan};
 use crate::{
     app::{
-        dream::events::{Batch, Engine},
         harness::contracts::InferenceError,
         messenger::inbound_work::{InboundRoom, already_dispatched},
         services::authorization_views,
@@ -17,7 +16,7 @@ use crate::{
     },
 };
 use axum::{
-    Extension, Json,
+    Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
@@ -49,15 +48,6 @@ struct Receipt {
 }
 
 impl Receipt {
-    fn proof(&self, key: &Encryption, work: Uuid) -> Result<String, ApiError> {
-        let binding = serde_json::to_vec(&(
-            self.locked.id, work, self.agent, self.owner, self.account, &self.message_ref,
-            self.locked.authorization_generation, self.locked.authorization_id,
-            &self.locked.configuration_fingerprint,
-        )).map_err(|_| ApiError::internal())?;
-        Ok(hex::encode(key.authenticate(b"galaris-mail-admission-v1:", &binding)))
-    }
-
     async fn live_work(&self, tx: &mut Tx<'_>) -> Result<Option<Uuid>, ApiError> {
         let Some(work) = self.locked.work_id else { return Ok(None) };
         let owner = work::lock_mail_work_owner(tx, work, self.agent).await?;
@@ -73,7 +63,6 @@ impl Receipt {
         headers: &HeaderMap,
         key: &Encryption,
         paused: bool,
-        batch: &mut Batch,
     ) -> Result<Uuid, ApiError> {
         let room = InboundRoom {
             agent_id: self.agent,
@@ -86,7 +75,7 @@ impl Receipt {
         let work = Box::pin(work::admit_mail(tx, actor, self.agent, &self.selector, paused, key))
             .await
             .map_err(|error| work::native_router::map_error(error, headers))?;
-        let id = sqlx::query_scalar::<_, Uuid>(
+        sqlx::query_scalar::<_, Uuid>(
             "UPDATE public.mail_inbound_receipts SET work_id=$2,dispatch_requested=true,status='admitted',
              admitted_at=clock_timestamp(),updated_at=clock_timestamp(),error=NULL
              WHERE id=$1 AND status='authorized' AND NOT dispatch_requested AND admitted_at IS NULL
@@ -96,7 +85,6 @@ impl Receipt {
         .bind(work)
         .fetch_one(&mut **tx)
         .await?;
-        batch.record_mail(id, self.agent, self.account, &self.proof(key, work)?);
         Ok(work)
     }
 }
@@ -135,7 +123,7 @@ fn unavailable() -> ApiError {
 
 async fn admit(
     State(state): State<AppState>, actor: Actor, headers: HeaderMap,
-    Extension(engine): Extension<Engine>, Path(id): Path<Uuid>, Json(request): Json<Request>,
+    Path(id): Path<Uuid>, Json(request): Json<Request>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let mut tx = state.pool.begin().await?;
     actor.lock_identity(&mut tx, &headers).await?;
@@ -157,17 +145,7 @@ async fn admit(
         tx.commit().await?;
         return Ok((StatusCode::OK, response(work)));
     }
-    let mut batch = Batch::new(Some(Extension(engine)));
-    let work = row.dispatch(&mut tx, &actor, &headers, key, request.paused, &mut batch).await?;
-    batch.commit(tx).await?;
+    let work = row.dispatch(&mut tx, &actor, &headers, key, request.paused).await?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, response(work)))
-}
-
-pub(crate) async fn still_admitted(
-    tx: &mut Tx<'_>, key: &Encryption, id: Uuid, agent: i32, account: i32, proof: &str,
-) -> Result<bool, ApiError> {
-    let Some(row) = authorized(tx, key, id, None).await? else { return Ok(false) };
-    if !row.locked.admitted || row.agent != agent || row.account != account { return Ok(false); }
-    let Some(work) = row.live_work(tx).await? else { return Ok(false) };
-    Ok(row.proof(key, work)? == proof)
 }

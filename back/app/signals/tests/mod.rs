@@ -32,7 +32,7 @@ async fn clock_coalesces_bursts_without_delaying_the_next_notice() {
 async fn postgres_catalogues_observe_local_facts_and_transactional_peer_changes()
     -> Result<(), Box<dyn std::error::Error>>
 {
-    use crate::core::{events::{Fact, with_test_publisher}, store::{self, Store}};
+    use crate::core::store::{self, Invalidation, Store};
     use std::sync::Arc;
     static NAMES: Store<i32, String> = Store::new(&["roles"], 2, 128, |_, name| {
         size_of::<i32>() + size_of::<String>() + name.capacity()
@@ -45,8 +45,6 @@ async fn postgres_catalogues_observe_local_facts_and_transactional_peer_changes(
     let peer = sqlx::PgPool::connect(&url).await?;
     assert_eq!(sqlx::query_scalar::<_, String>("SELECT current_database()")
         .fetch_one(&pool).await?, "rust_test");
-    let engine = crate::app::dream::events::Engine::default();
-    engine.refresh(&pool).await?;
     let id: i32 = sqlx::query_scalar("INSERT INTO roles(code) VALUES('role-first') RETURNING id")
         .fetch_one(&pool).await?;
     let read = || NAMES.get_or_try_init(&pool, id, || {
@@ -58,13 +56,13 @@ async fn postgres_catalogues_observe_local_facts_and_transactional_peer_changes(
     connected(&pool, true);
     let first = read().await?;
     assert!(Arc::ptr_eq(&first, &read().await?));
-    with_test_publisher(engine.clone(), Fact::RoleAssigned.commit(pool.begin().await?)).await?;
+    pool.begin().await?.commit().await?;
     assert!(Arc::ptr_eq(&first, &read().await?));
     let mut tx = pool.begin().await?;
     sqlx::query("UPDATE roles SET code='role-local' WHERE id=$1")
         .bind(id).execute(&mut *tx).await?;
     assert!(Arc::ptr_eq(&first, &read().await?));
-    with_test_publisher(engine, Fact::RoleUpdated.commit(tx)).await?;
+    Invalidation::tables(&["roles"]).commit(tx).await?;
     assert_eq!(*read().await?, "role-local");
     connected(&pool, false);
 
@@ -161,17 +159,15 @@ async fn postgres_queue_commits_wake_all_consumers_and_rollback_stays_idle()
     timeout(Duration::from_millis(500), unrelated.tick()).await?;
     // A configuration commit reaches both elected supervisors. It must
     // not dispatch calls or process pending contact data on its own.
-    use crate::core::events::{Fact, with_test_publisher};
-    let engine = crate::app::dream::events::Engine::default();
-    engine.refresh(&pool).await?;
+    use crate::core::store::Invalidation;
     let mut incoming = LISTENERS.clock(Duration::from_millis(100));
     let mut contacts = CONTACT.clock(Duration::from_millis(100));
     let mut outgoing = DIAL.clock(Duration::from_millis(100));
     tokio::join!(incoming.tick(), contacts.tick(), outgoing.tick());
-    with_test_publisher(engine.clone(), Fact::ConnectionAutoAnswerChanged.commit(pool.begin().await?)).await?;
+    Invalidation::listeners(&["connections", "connection_params"]).commit(pool.begin().await?).await?;
     timeout(Duration::from_secs(2), incoming.tick()).await?;
     assert!(timeout(Duration::from_millis(250), contacts.tick()).await.is_err());
-    with_test_publisher(engine, Fact::SettingsUpdated.commit(pool.begin().await?)).await?;
+    Invalidation::settings().commit(pool.begin().await?).await?;
     timeout(Duration::from_secs(2), async { tokio::join!(incoming.tick(), contacts.tick()); }).await?;
     assert!(timeout(Duration::from_millis(250), outgoing.tick()).await.is_err());
     let mut source = MEMORY_SOURCE.clock(Duration::from_secs(5));

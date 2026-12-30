@@ -222,7 +222,7 @@ async fn create(
     validate(&link)?;
     let mut edit = Edit::begin(&state, &actor, &headers).await?;
     let result = edit.insert(link).await?;
-    crate::core::events::Fact::ProcessDefinitionCreated.commit(edit.tx).await?;
+    crate::app::process::definition_detail::commit_definition(edit.tx, true).await?;
     Ok((StatusCode::CREATED, Json(result)))
 }
 
@@ -263,8 +263,7 @@ async fn update(
     let Json(changes) = input.map_err(|_| invalid("Invalid process definition"))?;
     let mut edit = Edit::begin(&state, &actor, &headers).await?;
     let (result, changed) = edit.update(id, changes).await?;
-    crate::core::events::Fact::ProcessDefinitionUpdated
-        .commit_if(edit.tx, changed)
+    crate::app::process::definition_detail::commit_definition(edit.tx, changed)
         .await?;
     Ok(Json(result))
 }

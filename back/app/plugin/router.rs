@@ -157,6 +157,10 @@ async fn preview(
     Ok(Json(preview.map_err(api_error)?))
 }
 
+const PLUGIN_CACHE: crate::core::store::Invalidation = crate::core::store::Invalidation::tables(
+    &["services", "connections", "connection_params", "skills", "skill_categories"],
+);
+
 async fn install(
     State(state): State<AppState>,
     Extension(config): Extension<Result<ProviderPolicy, &'static str>>,
@@ -169,10 +173,10 @@ async fn install(
     let upload = read_upload(body, true).await?;
     let (archive, bundle) = verify(upload.file, &policy).await?;
     let mut db = writer(&state, &actor, &headers).await?;
-    let mut facts = Vec::new();
+    let mut changed = false;
     let release = registry::install(
         &mut db,
-        &mut facts,
+        &mut changed,
         &policy,
         actor.user.id,
         &archive,
@@ -183,7 +187,7 @@ async fn install(
     )
     .await
     .map_err(api_error)?;
-    crate::core::events::commit(db, facts).await?;
+    PLUGIN_CACHE.commit_if(db, changed).await?;
     Ok(Json(release))
 }
 
@@ -221,10 +225,10 @@ async fn change(
     };
     let policy = policy(config)?;
     let mut db = writer(&state, &actor, &headers).await?;
-    let mut facts = Vec::new();
+    let mut changed = false;
     let selection = registry::change(
         &mut db,
-        &mut facts,
+        &mut changed,
         &policy,
         actor.user.id,
         &code,
@@ -235,7 +239,7 @@ async fn change(
     .await
     .map_err(api_error)?;
     let value = serde_json::to_value(selection).map_err(|_| ApiError::internal())?;
-    crate::core::events::commit(db, facts).await?;
+    PLUGIN_CACHE.commit_if(db, changed).await?;
     Ok(Json(value))
 }
 

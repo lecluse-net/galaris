@@ -15,24 +15,9 @@ if [[ "$scope" == --coverage ]]; then
     coverage_filter="${2:-}"
     shift
 fi
-events_files_only=false
-events_admin_only=false
-events_commands_only=false
-if [[ "$scope" == --events-commands ]]; then
-    scope=--events
-    events_commands_only=true
-fi
-if [[ "$scope" == --events-admin ]]; then
-    scope=--events
-    events_admin_only=true
-fi
-if [[ "$scope" == --events-files ]]; then
-    scope=--events
-    events_files_only=true
-fi
 filter=""
 usage() {
-    printf 'Usage: %s [TEST_FILTER|--live-image|--quick|--coverage [--main|TEST_FILTER]|--events|--events-files|--events-admin|--events-consumers|--events-producers|--events-commands|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
+    printf 'Usage: %s [TEST_FILTER|--live-image|--quick|--coverage [--main|TEST_FILTER]|--events|--events-consumers|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
     exit 2
 }
 [[ -z "$coverage_filter" || "$coverage_filter" == --main || "$coverage_filter" =~ ^[[:alnum:]_:]+$ ]] || usage
@@ -43,7 +28,7 @@ else
     (($# <= 1)) || usage
 fi
 case "$scope" in
-    ""|--live-image|--quick|--events|--events-consumers|--events-producers|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade) ;;
+    ""|--live-image|--quick|--events|--events-consumers|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade) ;;
     *)
         [[ "$scope" =~ ^[[:alnum:]_:]+$ ]] || usage
         filter=$scope
@@ -58,7 +43,6 @@ browser_network_created=false
 compose=(docker compose --env-file /dev/null -p "$project" -f back/tests/compose/base.yaml)
 if [[ "$scope" == "--checkout" ]]; then compose+=(--profile checkout); fi
 if [[ "$scope" == "--console-admin" ]]; then compose+=(-f back/tests/compose/console.yaml); fi
-if [[ "$scope" == "--events" ]]; then compose+=(-f back/tests/compose/events.yaml); fi
 if [[ "$scope" == "--process-python" ]]; then compose+=(-f back/tests/compose/process.yaml); fi
 if [[ "$scope" == "--agent-browser" ]]; then compose+=(-f back/tests/compose/agent.yaml); fi
 
@@ -198,9 +182,6 @@ agent_database_tests() {
     if [[ "$scope" == --quick && "$RUST_TEST_COVERAGE" == 1 ]]; then
         options+=(-v "$coverage_dir:/reports" -e RUST_TEST_COVERAGE=1)
     fi
-    if [[ "$scope" == --events-producers ]]; then
-        options+=(-v "$PWD/back/tests/events-producers.sh:/events-producers.sh:ro")
-    fi
     if [[ -z "$scope" || "$scope" == --work || "$scope" == --agentic || "$coverage_filter" == --main ||
           ( "$scope" == --filter && ( "$browser_test" == *"$filter"* || "$claude_browser_test" == *"$filter"* || "$html_test" == *"$filter"* ) ) ]]; then
         start_browser_executor
@@ -233,9 +214,6 @@ agent_database_tests() {
             fi
             if [ "$1" = "--agentic" ]; then check_ignored_inventory; fi
             if [ -z "$1" ] || [ "$1" = "--agentic" ] || [ "$4" = --main ]; then media_store_test; fi
-            if [ "$1" = "--events-producers" ]; then
-                exec bash /events-producers.sh
-            fi
             if [ "$1" = "--console-admin" ]; then
                 required_test "$console_test"
                 exit 0
@@ -438,24 +416,6 @@ if [[ "$scope" == "--agent-browser" ]]; then
     exit 0
 fi
 
-if [[ "$scope" == "--events" ]]; then
-    "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
-    if [[ "$events_files_only" == true || "$events_commands_only" == true ]]; then
-        "${compose[@]}" build backend
-    elif [[ "$events_admin_only" == true ]]; then
-        "${compose[@]}" build backend events-ui events-browser
-    else
-        "${compose[@]}" build unit backend events-ui events-browser
-    fi
-    "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
-    # Keep the HTTP servers independent of active Work fixtures left by the
-    # WebSocket tests. Dream must use its real idle guard in both scenarios.
-    database -q -c 'CREATE DATABASE rust_events TEMPLATE rust_test'
-    if [[ "$events_files_only" == false && "$events_admin_only" == false && "$events_commands_only" == false ]]; then agent_database_tests; fi
-    source back/tests/events.sh
-    exit 0
-fi
-
 if [[ "$scope" == "--checkout" ]]; then
     # Resolve the server and test sources in the same build. A second build
     # after database setup could pick up a different revision of the checkout.
@@ -575,7 +535,7 @@ if [[ "$scope" == --quick ]]; then
     exit 0
 fi
 
-if [[ "$scope" == "--filter" || "$scope" == "--events-consumers" || "$scope" == "--events-producers" || "$scope" == "--agentic" || "$scope" == "--work" || "$scope" == "--project" || "$scope" == "--memory" || "$scope" == "--calendar" ]]; then
+if [[ "$scope" == "--filter" || "$scope" == "--events-consumers" || "$scope" == "--events" || "$scope" == "--agentic" || "$scope" == "--work" || "$scope" == "--project" || "$scope" == "--memory" || "$scope" == "--calendar" ]]; then
     start_unit_database
     if [[ "$scope" == --filter ]]; then prepare_dbadmin_databases "$filter"; fi
     if [[ "$scope" == --events-consumers ]]; then

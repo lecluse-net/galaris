@@ -4,7 +4,6 @@ use futures_util::future::BoxFuture;
 use sqlx::PgPool;
 
 mod actions;
-pub(crate) mod events;
 mod findings;
 mod manual;
 mod media;
@@ -23,6 +22,16 @@ mod privileges;
 mod receipts;
 mod scheduler;
 pub(crate) use scheduler::serve;
+
+pub(crate) fn subscribe() -> crate::core::events::Subscription<()> {
+    use crate::app::{process, signals};
+    process::DEFINITION_SIGNALS.on(process::DEFINITION_CHANGED, |_| {
+        // Online workers already receive the transactional PostgreSQL notice.
+        if !signals::online() {
+            signals::DREAM.wake();
+        }
+    })
+}
 mod source_admission;
 mod topic;
 

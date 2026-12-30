@@ -30,6 +30,7 @@
 - [0342 — Online application updates](0342-online-application-updates.md)
 
 - [0341 — Event delivery and the Dream scheduler](0341-dream-event-delivery.md)
+- [0364 — Local signals](0364-local-signals.md)
 - [0338 — Project tasks and execution evidence](0338-project-tasks.md)
 - [0337 — Retirer les harnais managés](0337-retire-managed-harnesses.md)
 - [0336 — Work is the durable unit assigned to an agent](0336-work-domain.md)

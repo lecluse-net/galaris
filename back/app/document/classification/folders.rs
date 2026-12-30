@@ -124,7 +124,6 @@ async fn write(
     let user = actor.user.id;
     let (mut tx, _) = tree_write(&state, &actor, &headers).await?;
     let ancestor_icon = validate_parent(&mut tx, user, id, edit.parent_id, &headers).await?;
-    let mut facts = Vec::new();
     let (tag, sharing_changed) = if let Some(id) = id {
         let old: Tag = sqlx::query_as(
             "SELECT id,name,parent_id,position,icon,memory_item_id FROM public.document_tags
@@ -133,12 +132,6 @@ async fn write(
         .bind(id).bind(user).fetch_optional(&mut *tx).await?
         .ok_or_else(|| missing_folder(&headers))?;
         let moving = old.parent_id != edit.parent_id;
-        if moving { facts.push(Fact::FolderMoved); }
-        if old.name != edit.name { facts.push(Fact::FolderRenamed); }
-        if edit.icon.as_ref().is_some_and(|icon| icon != &old.icon) {
-            facts.push(Fact::FolderIconChanged);
-        }
-        if !facts.is_empty() { facts.push(Fact::FolderUpdated); }
         let previous = if moving {
             Some(PlacementSnapshot::load(&mut tx, user).await?)
         } else {
@@ -149,7 +142,7 @@ async fn write(
         } else {
             old.position
         };
-        let tag = if facts.is_empty() {
+        let tag = if !moving && edit.name == old.name && edit.icon.as_ref().is_none_or(|icon| icon == &old.icon) {
             old
         } else {
             sqlx::query_as(
@@ -175,7 +168,6 @@ async fn write(
         };
         (tag, sharing_changed)
     } else {
-        facts.push(Fact::FolderCreated);
         let previous = if edit.parent_id.is_some() {
             Some(PlacementSnapshot::load(&mut tx, user).await?)
         } else {
@@ -207,7 +199,7 @@ async fn write(
     };
     stage_placements(&mut tx, user, &[], true).await?;
     publish_change(&mut tx, user, vec![], vec![], true, false, sharing_changed).await?;
-    crate::core::events::commit(tx, facts).await?;
+    tx.commit().await?;
     Ok(Json(tag))
 }
 
@@ -245,7 +237,7 @@ async fn remove(
         branch.retire(&mut tx, user).await?;
         response.deleted = true;
     }
-    Fact::FolderDeleted.commit_if(tx, response.deleted).await?;
+    tx.commit().await?;
     Ok(Json(response))
 }
 
@@ -342,27 +334,18 @@ async fn assign(
     folder_parent(&mut tx, user, tag, &headers).await?;
     let previous = PlacementSnapshot::load(&mut tx, user).await?;
     let mut changed_documents = vec![document];
-    let mut facts = Vec::new();
     if remove {
-        let deleted = sqlx::query(
+        sqlx::query(
             "DELETE FROM public.document_tag_assignments WHERE tag_id=$1 AND document_id=$2",
         )
         .bind(tag)
         .bind(document)
         .execute(&mut *tx)
         .await?;
-        if deleted.rows_affected() > 0 {
-            facts.extend([Fact::DocumentTagRemoved, Fact::DocumentFolderChanged]);
-        }
     } else {
-        if let Some(parent) = clear_parent(&mut tx, user, document).await? {
-            changed_documents.push(parent);
-            facts.push(Fact::DocumentParentChanged);
-        }
+        changed_documents.extend(clear_parent(&mut tx, user, document).await?);
         set_root(&mut tx, user, document, false).await?;
-        if assign_folder(&mut tx, user, document, tag).await? {
-            facts.extend([Fact::DocumentTagAdded, Fact::DocumentFolderChanged]);
-        }
+        assign_folder(&mut tx, user, document, tag).await?;
     }
     let changed = previous.reconcile(&mut tx, user, document).await?;
     stage_placements(&mut tx, user, &[document], false).await?;
@@ -376,6 +359,6 @@ async fn assign(
         changed,
     )
     .await?;
-    crate::core::events::commit(tx, facts).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

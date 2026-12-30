@@ -132,6 +132,6 @@ async fn remove(
     if !super::store::retire_case(&mut tx, id, Some(dataset), Some(actor.user.id)).await? {
         return Err(missing(&headers));
     }
-    crate::core::events::Fact::LabCaseRemoved.commit(tx).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

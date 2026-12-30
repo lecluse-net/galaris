@@ -245,10 +245,7 @@ async fn postgres_dream_manual_media_checks_access_and_revalidates_both_sources(
         secure_cookies: false,
         shutdown: CancellationToken::new(),
     };
-    let events = dream::events::Engine::load(&pool).await?;
-    let app = dream::routes()
-        .with_state(state)
-        .layer(axum::Extension(events));
+    let app = dream::routes().with_state(state);
     let socket = TcpListener::bind("127.0.0.1:0").await?;
     let root = format!("http://{}/api/dream/memory", socket.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(socket, app).await });

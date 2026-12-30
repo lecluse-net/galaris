@@ -8,6 +8,11 @@ mod document_format_migration;
 mod decisions;
 mod definition_history;
 mod definition_detail;
+
+/// Committed changes can make a definition eligible for projection.
+pub(crate) const DEFINITION_CHANGED: &str = "process.definition_changed";
+pub(crate) static DEFINITION_SIGNALS: std::sync::LazyLock<crate::core::events::Events<()>> =
+    std::sync::LazyLock::new(Default::default);
 pub(crate) use definition_detail::compiled as compiled_definition;
 mod definition_archive;
 mod definition_store;

@@ -98,18 +98,17 @@ pub(crate) fn invalidate(pool: &PgPool, tables: &[&str]) {
     }
 }
 
-/// The final transaction owner calls this after commit, before dispatch.
-/// No database identity or value is transferred through a domain fact.
+/// Invalidate local readers only after the database accepts the write.
 pub(crate) fn committed(tables: &[&str]) {
     if !tables.is_empty() {
         RUNTIME.lock().unwrap().invalidate(tables);
     }
 }
 
-/// For a mutation without typed facts, stage one payload containing only
+/// Stage one payload containing only
 /// the affected table names. PostgreSQL publishes it on successful commit.
 pub(crate) async fn stage(db: &mut sqlx::PgConnection, tables: &[&str]) -> Result<(), sqlx::Error> {
-    websocket::notify(db, "reference.invalidate", None, serde_json::json!(tables)).await
+    websocket::notify(db, websocket::REFERENCE_INVALIDATE, None, serde_json::json!(tables)).await
 }
 
 pub(crate) async fn commit(
@@ -123,14 +122,68 @@ pub(crate) async fn commit(
     Ok(())
 }
 
+/// A transaction can touch multiple catalogues. Notify peers once and
+/// invalidate the same tables locally before returning to the caller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Invalidation {
+    tables: &'static [&'static str],
+    channel: &'static str,
+}
+
+impl Invalidation {
+    pub(crate) const fn tables(tables: &'static [&'static str]) -> Self {
+        Self { tables, channel: websocket::REFERENCE_INVALIDATE }
+    }
+
+    pub(crate) const fn listeners(tables: &'static [&'static str]) -> Self {
+        Self { tables, channel: websocket::LISTENERS_WAKE }
+    }
+
+    pub(crate) const fn settings() -> Self {
+        Self { tables: &["params"], channel: websocket::SETTINGS_WAKE }
+    }
+
+    pub(crate) async fn commit(self, tx: sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), sqlx::Error> {
+        Self::commit_all(tx, [self]).await
+    }
+
+    pub(crate) async fn commit_if(self, tx: sqlx::Transaction<'_, sqlx::Postgres>, changed: bool) -> Result<(), sqlx::Error> {
+        if changed { self.commit(tx).await } else { tx.commit().await }
+    }
+
+    pub(crate) async fn commit_all(
+        mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+        changes: impl IntoIterator<Item = Self>,
+    ) -> Result<(), sqlx::Error> {
+        let mut tables = Vec::new();
+        let mut channel = websocket::REFERENCE_INVALIDATE;
+        for change in changes {
+            if channel != websocket::SETTINGS_WAKE && change.channel != websocket::REFERENCE_INVALIDATE {
+                channel = change.channel;
+            }
+            for &table in change.tables {
+                if !tables.contains(&table) {
+                    tables.push(table);
+                }
+            }
+        }
+        if !tables.is_empty() {
+            websocket::notify(&mut tx, channel, None, serde_json::json!(tables)).await?;
+        }
+        tx.commit().await?;
+        committed(&tables);
+        Ok(())
+    }
+}
+
 pub(crate) fn wakeup() -> Wakeup {
     Wakeup::Observer(
         |pool, event| match event {
-            Some(("settings.wake" | "listeners.wake" | "reference.invalidate", data)) => {
+            Some((websocket::SETTINGS_WAKE | websocket::LISTENERS_WAKE | websocket::REFERENCE_INVALIDATE, data)) => {
                 if let Some(names) = data.as_array() {
                     let tables: Vec<_> = names.iter().filter_map(|v| v.as_str()).collect();
                     invalidate(pool, &tables);
-                } else if matches!(event, Some(("settings.wake", _))) {
+                } else if matches!(event, Some((websocket::SETTINGS_WAKE, _))) {
                     invalidate(pool, &["params"]);
                 } else {
                     // Older writers have no dependency list.

@@ -145,7 +145,7 @@ async fn generate(
         return Err(conflict(&headers));
     }
     replace_avatar_in(&mut tx, id, actor.user.id, Some(jpeg)).await?;
-    crate::core::events::Fact::AgentAvatarGenerated.commit(tx).await?;
+    crate::core::store::Invalidation::tables(&["agents"]).commit(tx).await?;
     Ok(Json(json!({
         "agent_id":id,
         "resource_uri":format!("galaris://agent/{id}"),

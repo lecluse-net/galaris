@@ -12,7 +12,6 @@
     <q-tabs v-model="activeTab" class="dream-tabs text-primary" active-color="primary" indicator-color="primary" align="left">
       <q-tab name="tracking" icon="bedtime" :label="t('dream.tabs.tracking')" />
       <q-tab name="history" icon="history" :label="t('dream.tabs.history')" />
-      <q-tab v-if="canReadEvents" name="events" icon="account_tree" :label="t('dream.events.title')" />
     </q-tabs>
     <q-separator class="q-mb-md" />
 
@@ -354,9 +353,6 @@
         </q-card>
 
       </q-tab-panel>
-      <q-tab-panel v-if="canReadEvents" name="events" class="q-pa-none">
-        <EventPanel :editable="privilegeStore.hasPrivilege(privileges.DREAM_EDIT)" @receipt="openReceiptId" />
-      </q-tab-panel>
     </q-tab-panels>
 
     <q-dialog v-model="detailOpen">
@@ -417,14 +413,10 @@
                 </div>
               </div>
 
-              <div v-if="canReadEvents || (selectedWorkId && canViewWorkItems)" class="row q-gutter-sm q-mt-sm">
+              <div v-if="selectedWorkId && canViewWorkItems" class="row q-gutter-sm q-mt-sm">
                 <q-btn v-if="selectedWorkId && canViewWorkItems" color="primary" icon="psychology"
                   :label="t('dream.detail.work')" @click="detailWorkId = selectedWorkId" />
-                <q-btn v-if="canReadEvents" color="primary" icon="list_alt"
-                  :label="t('dream.events.receiptHistory')" @click="receiptEvents = true" />
               </div>
-              <EventTrace v-if="receiptEvents && canReadEvents" :key="selectedReceipt.id"
-                :scope="{ receipt_id: selectedReceipt.id }" @close="receiptEvents = false" @denied="denyReceiptEvents" />
             </q-card-section>
 
             <q-separator />
@@ -558,7 +550,7 @@
 
 <script setup lang="ts">
 import { navigationIcon } from '@/core/navigation'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
@@ -594,23 +586,11 @@ const $q = useQuasar()
 const route = useRoute()
 const privilegeStore = usePrivilegeStore()
 const canViewWorkItems = computed(() => privilegeStore.hasAnyPrivilege([privileges.WORK_ACCESS, privileges.WORK_EDIT]))
-const EventPanel = defineAsyncComponent(() => import('../components/EventPanel.vue'))
-const EventTrace = defineAsyncComponent(() => import('../components/EventTrace.vue'))
-const receiptEvents = ref(false)
 const monitoringDenied = ref(false)
 let monitoringVersion = 0
 const canReadReceipts = computed(() => privilegeStore.hasPrivilege(privileges.DREAM_ACCESS)
   && privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL))
-const canReadEvents = computed(() => !monitoringDenied.value && canReadReceipts.value
-  && privilegeStore.hasPrivilege(privileges.DREAM_CONFIG_ACCESS))
-const activeTab = ref<'tracking' | 'history' | 'events'>('tracking')
-watch(canReadEvents, allowed => {
-  if (!allowed) receiptEvents.value = false
-  if (!allowed && activeTab.value === 'events') {
-    detailOpen.value = false
-    activeTab.value = 'tracking'
-  }
-})
+const activeTab = ref<'tracking' | 'history'>('tracking')
 const overview = ref<DreamOverview | null>(null)
 const overviewRequests = ref(0)
 const receipts = ref<DreamReceiptSummary[]>([])
@@ -618,7 +598,6 @@ const selectedReceipt = ref<DreamReceiptDetail | null>(null)
 const { id: detailWorkId, target: detailWorkTarget } = useResourceDetail('work')
 watch(() => selectedReceipt.value?.id, () => {
   detailWorkId.value = null
-  receiptEvents.value = false
 })
 const refreshing = ref(false)
 const historyLoading = ref(false)
@@ -838,7 +817,7 @@ function cancelMonitoring() {
 }
 
 function denyMonitoring() {
-  // Overview, receipt details, history and the event registry all require
+  // Overview, receipt details all require
   // monitoring access. Invalidate sibling reads already in flight.
   cancelMonitoring()
   monitoringDenied.value = true
@@ -1018,12 +997,6 @@ async function openReceiptId(receiptId: string): Promise<void> {
   await loadReceiptDetail(receiptId)
 }
 
-function denyReceiptEvents() {
-  // A nested lookup can detect revocation before the privilege store refreshes.
-  detailOpen.value = false
-  if (activeTab.value === 'events') activeTab.value = 'tracking'
-  error.value = t('dream.events.denied')
-}
 
 async function loadReceiptDetail(receiptId: string): Promise<void> {
   const request = ++receiptRequest

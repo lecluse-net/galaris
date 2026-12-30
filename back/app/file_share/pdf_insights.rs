@@ -13,13 +13,8 @@ use uuid::Uuid;
 const CLASSIFY: &str = "classify_pdf";
 const SUMMARIZE: &str = "summarize_pdf";
 const THUMBNAIL: &str = "thumbnail_pdf";
-pub(crate) const ACTIONS: [&str; 3] = [CLASSIFY, SUMMARIZE, THUMBNAIL];
 const MAX_EXCERPTS: usize = 3;
 type Tx<'a> = Transaction<'a, Postgres>;
-
-pub(crate) fn is_action(action: &str) -> bool {
-    ACTIONS.contains(&action)
-}
 
 pub(crate) fn is_pdf(media: &str) -> bool {
     media.split(';').next().is_some_and(|s| s.trim().eq_ignore_ascii_case("application/pdf"))

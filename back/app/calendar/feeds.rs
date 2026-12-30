@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::{
     app::services::{calendar, management_read::is_sealed_connection_value},
     bridge::calendar::transport::parse_https,
-    core::{events::Fact, http::ApiError, params::crypto::Encryption},
+    core::{http::ApiError, params::crypto::Encryption},
 };
 
 #[derive(FromRow)]
@@ -263,7 +263,7 @@ pub(super) async fn update(
     global: bool,
     data: Changes,
     key: Option<&Encryption>,
-) -> Result<Vec<Fact>, ApiError> {
+) -> Result<(), ApiError> {
     let before = super::event_store::feed(db, id, user, global, true).await?;
     if !before.connection_active {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Calendar connection is inactive"));
@@ -274,18 +274,13 @@ pub(super) async fn update(
     if before.agent_id.is_none() && data.actions_enabled == Some(true) {
         return Err(invalid("Calendar actions require an agent"));
     }
-    let mut facts = Vec::new();
-    if let Some(active) = data.active && active != before.active {
-        facts.push(if active { Fact::CalendarEnabled } else { Fact::CalendarDisabled });
-    }
-    if facts.is_empty()
+    if data.active.is_none_or(|active| active == before.active)
         && data.label.as_ref().is_none_or(|label| label == &before.label)
         && data.owner_label.as_ref().is_none_or(|owner| owner == &before.owner_label)
         && data.actions_enabled.is_none_or(|enabled| enabled == before.configured_actions)
     {
-        return Ok(facts);
+        return Ok(());
     }
-    facts.push(Fact::CalendarUpdated);
     sqlx::query(
         "UPDATE public.calendar_feeds SET label=COALESCE($2,label),
              owner_label=CASE WHEN $3 THEN $4 ELSE owner_label END, active=COALESCE($5,active),
@@ -304,7 +299,7 @@ pub(super) async fn update(
         let feed = super::event_store::feed(db, id, user, global, false).await?;
         super::event_store::replan_feed(db, &feed, key.ok_or_else(ApiError::internal)?).await?;
     }
-    Ok(facts)
+    Ok(())
 }
 
 pub(super) async fn delete(db: &mut PgConnection, id: i32, user: i32) -> Result<(), ApiError> {

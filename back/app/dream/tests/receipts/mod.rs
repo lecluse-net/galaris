@@ -9,7 +9,6 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::core::params::{self, crypto::Encryption};
 
-mod event_rules;
 mod mail;
 
 #[tokio::test]
@@ -74,9 +73,8 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
         encryption: Some(encryption.clone()),
         shutdown: CancellationToken::new(),
     };
-    let events = crate::app::dream::events::Engine::load(&pool).await?;
     let app = routes().merge(crate::app::messenger::mail::routes())
-        .with_state(state).layer(axum::Extension(events.clone()));
+        .with_state(state);
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     crate::core::tls::install_default();
     let client = reqwest::Client::builder()
@@ -115,7 +113,7 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
         .execute(&pool)
         .await?;
     }
-    event_rules::journey(&pool, &client, &base, &token, role, user, &events, &encryption).await?;
+    mail::exercise(&pool, &client, &base, &token, role, user, &encryption).await?;
     let publisher = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO public.dream_monitoring(id,publisher,runtime,published_at)
@@ -254,7 +252,7 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
         .execute(&mut *other)
         .await?;
     let stop = CancellationToken::new();
-    let task = tokio::spawn(super::super::serve(pool.clone(), stop.clone(), events, None));
+    let task = tokio::spawn(super::super::serve(pool.clone(), stop.clone(), None));
     let _stop_on_failure = stop.clone().drop_guard();
     let native: Uuid = tokio::time::timeout(Duration::from_secs(6), async {
         loop {

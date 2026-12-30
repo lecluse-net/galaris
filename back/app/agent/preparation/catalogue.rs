@@ -87,7 +87,7 @@ pub(super) async fn create_title(
     let input = title(body)?;
     let mut tx = write(&state, &actor, &headers, false).await?;
     let created = persist_create_title(&mut tx, input).await?;
-    crate::core::events::Fact::AgentTitleCreated.commit(tx).await?;
+    crate::core::store::Invalidation::tables(&["titles", "agents"]).commit(tx).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -101,7 +101,7 @@ pub(super) async fn update_title(
     let input = title(body)?;
     let mut tx = write(&state, &actor, &headers, false).await?;
     let (updated, changed) = persist_update_title(&mut tx, &headers, id, input).await?;
-    crate::core::events::Fact::AgentTitleUpdated.commit_if(tx, changed).await?;
+    crate::core::store::Invalidation::tables(&["titles", "agents"]).commit_if(tx, changed).await?;
     Ok(Json(updated))
 }
 
@@ -113,7 +113,7 @@ pub(super) async fn delete_title(
 ) -> Result<StatusCode, ApiError> {
     let mut tx = write(&state, &actor, &headers, false).await?;
     persist_delete_title(&mut tx, &headers, id).await?;
-    crate::core::events::Fact::AgentTitleDeleted.commit(tx).await?;
+    crate::core::store::Invalidation::tables(&["titles", "agents"]).commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

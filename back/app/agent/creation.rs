@@ -17,7 +17,7 @@ use super::{DEFAULT_CREATION_DRIVER, management_read::profile_in, team_membershi
 use crate::core::{
     authorize,
     dbadmin::DbAdminError,
-    events::{self, Fact},
+    store::Invalidation,
     http::{ApiError, AppState, localized},
     user::{Actor, lock_account_sharing},
 };
@@ -175,8 +175,7 @@ async fn create(
     }
     // The decoded list is unique and the new agent has no previous memberships.
     let endpoint = data.work_harness_id;
-    let mut facts = vec![Fact::AgentCreated];
-    facts.extend(std::iter::repeat_n(Fact::AgentTeamJoined, data.team_ids.len()));
+    let mut invalidations = vec![Invalidation::listeners(&["agents", "agent_teams", "connections", "connection_params"])];
     let id = insert_agent(
         &mut db,
         actor.user.id,
@@ -196,7 +195,7 @@ async fn create(
         .await
         .map_err(|error| provisioning_failed("mandatory service connections", error))?;
     if let Some(harness_id) = endpoint {
-        facts.extend(crate::app::harnesses::assign_endpoint(
+        invalidations.extend(crate::app::harnesses::assign_endpoint(
             &mut db, &state, actor.user.id, global, id, harness_id, &headers,
         ).await?);
     }
@@ -209,7 +208,7 @@ async fn create(
     let profile = profile_in(&mut db, actor.user.id, global, id)
         .await?
         .ok_or_else(ApiError::internal)?;
-    events::commit(db, facts).await?;
+    crate::core::store::Invalidation::commit_all(db, invalidations).await?;
     // The executor must only see committed agents. A failed self-test leaves
     // the reserved account inactive for an explicit retry by its manager.
     if let Some(initial) = console

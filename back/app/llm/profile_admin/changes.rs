@@ -135,7 +135,7 @@ pub(super) async fn create(
     .fetch_one(&mut *tx)
     .await?;
     configured_models::normalize_dates(&mut p)?;
-    crate::core::events::Fact::LlmProviderProfileCreated
+    crate::core::store::Invalidation::tables(&["llm_profiles", "llms", "llm_providers"])
         .commit(tx)
         .await?;
     Ok(p)
@@ -277,7 +277,7 @@ pub(super) async fn update(
     if let Some(callback) = notify {
         (callback.0)(&mut tx).await?;
     }
-    crate::core::events::Fact::LlmProviderProfileUpdated
+    crate::core::store::Invalidation::tables(&["llm_profiles", "llms", "llm_providers"])
         .commit(tx)
         .await?;
     Ok(p)
@@ -421,7 +421,7 @@ pub(super) async fn remove(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    crate::core::events::Fact::LlmProviderProfileRemoved
+    crate::core::store::Invalidation::tables(&["llm_profiles", "llms", "llm_providers", "agents", "params"])
         .commit(tx)
         .await?;
     Ok(())

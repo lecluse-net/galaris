@@ -126,16 +126,14 @@ fn members<'a>(document: &'a mut Carrier, key: &str) -> Result<&'a mut Vec<Value
         .ok_or_else(invalid)
 }
 
-fn apply(document: &mut Carrier, update: &Update) -> Result<Vec<Fact>, ApiError> {
+fn apply(document: &mut Carrier, update: &Update) -> Result<bool, ApiError> {
     let current = manifest(document)?;
-    // A legacy URI may occupy several slots or appear more than once in
-    // the request. Confirm only one logical transition for each URI.
     let mut seen = HashSet::new();
     let delta = update.uris.iter()
         .filter(|uri| seen.insert(*uri) && current.contains(uri) == update.remove)
         .collect::<Vec<_>>();
     if delta.is_empty() {
-        return Ok(Vec::new());
+        return Ok(false);
     }
     if document.lock_version != update.expected_lock_version {
         return Err(conflict());
@@ -153,14 +151,7 @@ fn apply(document: &mut Carrier, update: &Update) -> Result<Vec<Fact>, ApiError>
             entries.push(json!(uri));
         }
     }
-    Ok(delta.into_iter().map(|uri| match (family(uri), update.remove) {
-        ("dataset_attachments", false) => Fact::DocumentDataLinked,
-        ("dataset_attachments", true) => Fact::DocumentDataUnlinked,
-        ("process_attachments", false) => Fact::DocumentProcessLinked,
-        ("process_attachments", true) => Fact::DocumentProcessUnlinked,
-        (_, false) => Fact::DocumentReferenceAdded,
-        (_, true) => Fact::DocumentReferenceRemoved,
-    }).collect())
+    Ok(true)
 }
 
 async fn describe(
@@ -284,19 +275,19 @@ async fn references(
         update.is_some(),
     )
     .await?;
-    let facts = match update {
+    let changed = match update {
         Some(change) => apply(&mut live, &change)?,
-        None => Vec::new(),
+        None => false,
     };
     if manifest(&live)? != uris {
         return Err(conflict());
     }
-    if !facts.is_empty() {
+    if changed {
         live.save(&mut tx, actor.user.id).await?;
-        events::commit(tx, facts).await?;
+    }
+    tx.commit().await?;
+    if changed {
         super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
-    } else {
-        tx.commit().await?;
     }
     Ok(Json(
         json!({"items":items,"lock_version":live.lock_version}),

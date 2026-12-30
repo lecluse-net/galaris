@@ -1,5 +1,5 @@
 //! Catalogue controls bound to a single authorized agent and transaction.
-use super::{Uuid, Value, events};
+use super::{Uuid, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
@@ -9,9 +9,9 @@ pub(super) struct Runs<'a> {
 }
 
 /// Queue the signal in the same statement as the transition. PostgreSQL
-/// publishes it only after the caller commits, including any event facts.
+/// publishes it only after the caller commits, alongside the status change.
 pub(super) fn wake_notice() -> Result<String, sqlx::Error> {
-    crate::core::websocket::encode_notice("dream.wake", None, Value::Null)
+    crate::core::websocket::encode_notice(crate::app::signals::DREAM_WAKE, None, Value::Null)
 }
 
 impl Runs<'_> {
@@ -25,15 +25,14 @@ impl Runs<'_> {
     }
 
     /// A concurrent or repeated request also acknowledges the terminal
-    /// result. Only the transaction that changed the status emits the fact.
+    /// result. Only the transaction that changed the status wakes Dream.
     pub(super) async fn cancel(
         &mut self,
         run: Uuid,
-        batch: &mut events::Batch,
     ) -> Result<bool, sqlx::Error> {
-        let row: Option<(Option<i32>, String, bool)> = sqlx::query_as(
+        let row: Option<Uuid> = sqlx::query_scalar(
             "WITH locked AS MATERIALIZED (
-                SELECT id,status,connection_id,binding_stamp FROM public.file_index_runs
+                SELECT id,status FROM public.file_index_runs
                 WHERE id=$1 AND agent_id=$2 FOR UPDATE
              ), changed AS (
                 UPDATE public.file_index_runs r SET status='cancelled',updated_at=clock_timestamp()
@@ -41,7 +40,7 @@ impl Runs<'_> {
                   AND l.status IN ('queued','running','retry')
                 RETURNING r.id,pg_catalog.pg_notify($3,$4)
              )
-             SELECT l.connection_id,l.binding_stamp,c.id IS NOT NULL
+             SELECT l.id
              FROM locked l LEFT JOIN changed c ON c.id=l.id",
         )
         .bind(run)
@@ -50,16 +49,6 @@ impl Runs<'_> {
         .bind(wake_notice()?)
         .fetch_optional(&mut *self.db)
         .await?;
-        if let Some((Some(connection), ref stamp, true)) = row {
-            batch.record_index(
-                events::INDEX_CANCELLED,
-                run,
-                run,
-                self.agent,
-                connection,
-                stamp,
-            );
-        }
         Ok(row.is_some())
     }
 

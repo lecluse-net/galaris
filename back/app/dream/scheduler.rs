@@ -1,8 +1,8 @@
 //! Standalone Dream polling. A monitoring count request never authorizes execution.
-//! Deliveries, structure repairs, Process projections and directory pages share one slot.
+//! Structure repairs, Process projections and directory pages share one slot.
 use crate::{
     app::{file_share::FileTraversal, signals, voice, work},
-    core::{events::Fact, http::ApiError, params, params::crypto::Encryption, websocket},
+    core::{http::ApiError, params, params::crypto::Encryption, websocket},
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -16,7 +16,6 @@ use uuid::Uuid;
 mod directory;
 mod process;
 mod publisher;
-use super::events::{Batch, Engine, queue};
 use publisher::{Outcome, Snapshot};
 
 #[cfg(test)]
@@ -87,8 +86,6 @@ struct Claim {
     subject_id: String,
     prepared_payload: Option<Value>,
     #[sqlx(skip)]
-    delivery: Option<queue::Delivery>,
-    #[sqlx(skip)]
     directory: Option<FileTraversal>,
 }
 
@@ -111,24 +108,11 @@ impl Claim {
     }
 }
 
-async fn recover(db: &mut PgConnection, attempts: i32, batch: &mut Batch) -> Result<(), sqlx::Error> {
-    let recovered: Vec<(Uuid, Option<Uuid>, bool)> =
-        sqlx::query_as(include_str!("scheduler/recover.sql"))
+async fn recover(db: &mut PgConnection, attempts: i32) -> Result<(), sqlx::Error> {
+    sqlx::query(include_str!("scheduler/recover.sql"))
             .bind(MECHANISMS.as_slice())
             .bind(attempts)
-            .fetch_all(&mut *db)
-            .await?;
-    for (id, token, failed) in recovered {
-        if let Some(token) = token {
-            batch.run_fact(Fact::DreamRunLeaseExpired, token, id);
-            if !failed {
-                batch.run_fact(Fact::DreamRunRecovered, token, id);
-            }
-        }
-        if failed {
-            batch.run_fact(Fact::DreamRunFailed, id, id);
-        }
-    }
+            .execute(db).await?;
     Ok(())
 }
 
@@ -137,10 +121,8 @@ struct Pending {
     expired: bool,
     lease: Option<DateTime<Utc>>,
     directory_retry: bool,
-    deliveries: bool,
     retries: bool,
     next_retry: Option<DateTime<Utc>>,
-    scheduled: Option<DateTime<Utc>>,
     files: bool,
 }
 
@@ -167,23 +149,6 @@ async fn claim(
     process_first: bool,
 ) -> Result<Option<Claim>, sqlx::Error> {
     let token = Uuid::new_v4();
-    // Both legacy maintenance scans run at background priority. They only
-    // discover new subjects once the explicit queue has no ready delivery.
-    if pending.deliveries
-        && let Some(delivery) = queue::claim(db, token, config.lease).await?
-    {
-        let id = delivery.id;
-        return Ok(Some(Claim {
-            id,
-            lease_token: token,
-            mechanism_key: queue::KEY.into(),
-            subject_kind: "delivery".into(),
-            subject_id: id.to_string(),
-            prepared_payload: None,
-            delivery: Some(delivery),
-            directory: None,
-        }));
-    }
     if pending.retries
         && let Some(row) = sqlx::query_as::<_, Claim>(
             "UPDATE public.dream_receipts SET
@@ -238,11 +203,7 @@ async fn settle(
     row: &Claim,
     attempts: i32,
     interrupted: bool,
-    batch: &mut Batch,
 ) -> Result<(), sqlx::Error> {
-    if row.mechanism_key == queue::KEY {
-        return queue::settle(db, row.id, row.lease_token, attempts, interrupted).await;
-    }
     let changed=sqlx::query_as::<_, (i32,chrono::DateTime<chrono::Utc>,bool)>("UPDATE public.dream_receipts SET
     status=CASE WHEN NOT $4 AND attempts>=$3 THEN 'error' ELSE 'retry' END,
     available_at=clock_timestamp()+CASE WHEN $4 THEN interval '0 seconds'
@@ -255,12 +216,7 @@ async fn settle(
     .bind(row.id).bind(row.lease_token).bind(attempts).bind(interrupted).fetch_optional(&mut *db).await?;
     if let Some((count, available, exhausted)) = changed {
         if let Some(run) = &row.directory {
-            run.defer(db, batch, count, available, exhausted).await?;
-        }
-        if exhausted {
-            batch.run_fact(Fact::DreamRunFailed, row.id, row.id);
-        } else if !interrupted {
-            batch.run_fact(Fact::DreamRunRetryScheduled, row.lease_token, row.id);
+            run.defer(db, count, available, exhausted).await?;
         }
         notify(db, row.id).await?;
     }
@@ -270,14 +226,9 @@ async fn settle(
 async fn apply(
     tx: &mut Tx<'_>,
     row: &Claim,
-    key: Option<&Encryption>,
-    batch: &mut Batch,
 ) -> Result<bool, ApiError> {
     if !settings(tx).await?.enabled || pause(tx, true).await?.is_some() {
         return Ok(false);
-    }
-    if let Some(delivery) = &row.delivery {
-        return queue::apply(tx, delivery, row.lease_token, key, batch).await;
     }
     let owned:Option<Uuid>=sqlx::query_scalar("SELECT id FROM public.dream_receipts
      WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp()
@@ -290,7 +241,7 @@ async fn apply(
     let (count, payload) = match row.mechanism_key.as_str() {
         directory::KEY => {
             let run = row.directory.as_ref().ok_or(sqlx::Error::RowNotFound)?;
-            let count = Box::pin(run.apply(tx, batch, row.id)).await?;
+            let count = Box::pin(run.apply(tx)).await?;
             (
                 count,
                 json!({"discovery":{"identity":row.subject_id,"run_id":run.id}}),
@@ -322,8 +273,6 @@ async fn apply(
     if result.rows_affected() != 1 {
         return Ok(false);
     }
-    batch.run_fact(Fact::DreamRunApplied, row.id, row.id);
-    batch.run_fact(Fact::DreamRunSucceeded, row.id, row.id);
     notify(tx, row.id).await?;
     Ok(true)
 }
@@ -332,7 +281,6 @@ async fn select(
     tx: &mut Tx<'_>,
     config: &Settings,
     runtime: &watch::Sender<Snapshot>,
-    batch: &mut Batch,
 ) -> Result<(Option<Claim>, Outcome, Option<DateTime<Utc>>), sqlx::Error> {
     if !sqlx::query_scalar::<_, bool>(
         "SELECT pg_try_advisory_xact_lock(hashtextextended('galaris:dream:scheduler',0))",
@@ -344,7 +292,7 @@ async fn select(
     }
     let mut pending = Pending::read(tx, config.attempts).await?;
     if pending.expired {
-        recover(tx, config.attempts, batch).await?;
+        recover(tx, config.attempts).await?;
         // Recovery can make a previously leased subject eligible now.
         pending = Pending::read(tx, config.attempts).await?;
     }
@@ -364,25 +312,17 @@ async fn select(
     let process_first = runtime.borrow().process_first();
     let row = match claim(tx, config, &pending, process_first).await? {
         Some(row) => Some(row),
-        None if pending.files => directory::claim(tx, config, batch).await?,
+        None if pending.files => directory::claim(tx, config).await?,
         None => None,
     };
-    // Delivering a rule must never produce a fresh run for that same rule.
-    if let Some(claim) = &row && claim.delivery.is_none() {
-        batch.run_fact(Fact::DreamRunClaimed, claim.lease_token, claim.id);
-    }
     if row.is_some() {
         return Ok((row, Outcome::Complete, None));
     }
-    let delivery = match pending.scheduled {
-        Some(at) => queue::next_delivery(tx, at).await?,
-        None => None,
-    };
     // SKIP LOCKED is not proof of completion. Older workers can also
     // release a row or change its deadline without publishing a notice.
-    let contended = (pending.deliveries || pending.files || pending.retries || pending.expired)
+    let contended = (pending.files || pending.retries || pending.expired)
         .then(|| Utc::now() + chrono::Duration::seconds(15));
-    let next = [pending.next_retry, delivery, contended].into_iter().flatten().min();
+    let next = [pending.next_retry, contended].into_iter().flatten().min();
     Ok((None, Outcome::Empty, next))
 }
 
@@ -417,18 +357,11 @@ async fn extend_claim(
     db: impl sqlx::PgExecutor<'_>,
     id: Uuid,
     token: Uuid,
-    delivery: bool,
     seconds: i32,
 ) -> Result<bool, sqlx::Error> {
-    let statement = if delivery {
-        "UPDATE public.dream_event_deliveries SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer)
-         WHERE id=(SELECT id FROM public.dream_event_deliveries WHERE id=$1 AND lease_token=$2
-                   AND status='running' AND lease_expires_at>clock_timestamp() FOR UPDATE SKIP LOCKED)"
-    } else {
-        "UPDATE public.dream_receipts SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer)
+    let statement = "UPDATE public.dream_receipts SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer)
          WHERE id=(SELECT id FROM public.dream_receipts WHERE id=$1 AND lease_token=$2
-                   AND status='running' AND lease_expires_at>clock_timestamp() FOR UPDATE SKIP LOCKED)"
-    };
+                   AND status='running' AND lease_expires_at>clock_timestamp() FOR UPDATE SKIP LOCKED)";
     Ok(sqlx::query(statement)
         .bind(id)
         .bind(token)
@@ -442,10 +375,10 @@ async fn extend_claim(
 /// Preparation can involve live catalogue reads before acquiring the
 /// exclusive effect lock. Keep the existing lease alive independently
 /// of the user-configured operation deadline. Never reclaim a lost lease.
-async fn renew_claim(pool: &PgPool, id: Uuid, token: Uuid, delivery: bool, seconds: i32) {
+async fn renew_claim(pool: &PgPool, id: Uuid, token: Uuid, seconds: i32) {
     loop {
         sleep(Duration::from_secs(seconds as u64) / 2).await;
-        if let Err(error) = extend_claim(pool, id, token, delivery, seconds).await {
+        if let Err(error) = extend_claim(pool, id, token, seconds).await {
             tracing::warn!(sqlstate = ?error.as_database_error().and_then(|e| e.code()),
                 "Could not renew Dream claim");
         }
@@ -456,18 +389,15 @@ async fn cycle(
     pool: &PgPool,
     shutdown: &CancellationToken,
     runtime: &watch::Sender<Snapshot>,
-    events: &Engine,
     empty_cycles: u32,
     key: Option<&Encryption>,
 ) -> Result<(Duration, Outcome), sqlx::Error> {
     let mut tx = pool.begin().await?;
     let config = settings(&mut tx).await?;
-    let batch = || Batch::new(Some(axum::Extension(events.clone())));
-    let mut admission = batch();
     let (row, outcome, deadline) = tokio::select! {
         biased;
         _=shutdown.cancelled()=>return Ok((config.poll,Outcome::Busy)),
-        result=timeout(config.timeout,select(&mut tx,&config,runtime,&mut admission))=> {
+        result=timeout(config.timeout,select(&mut tx,&config,runtime))=> {
             match result {
                 Ok(result)=>result?,
                 Err(_)=>{
@@ -477,30 +407,16 @@ async fn cycle(
             }
         }
     };
-    admission.commit_worker(tx).await?;
-    match outcome {
-        Outcome::Empty | Outcome::Complete => events.observe_slot(Some(true)),
-        Outcome::Disabled | Outcome::Voice | Outcome::Work => events.observe_slot(Some(false)),
-        Outcome::Busy | Outcome::Failed(_) => {}
-    }
+    tx.commit().await?;
     if let Some(mut row) = row {
-        if row.delivery.as_ref().is_some_and(|d| d.retry_due) {
-            events.retry_due();
-        }
         runtime.send_modify(|s| s.applying(&row));
         let renew = renew_claim(
             pool,
             row.id,
             row.lease_token,
-            row.delivery.is_some(),
             config.lease,
         );
         let operation = async {
-            if let Some(delivery) = &mut row.delivery {
-                delivery.prepare(pool).await?;
-            } else if !batch().start_run(pool, row.id, row.lease_token).await? {
-                return Ok::<_, ApiError>(false);
-            }
             if let Some(run) = &mut row.directory {
                 Box::pin(run.prepare(pool, key)).await?;
             }
@@ -509,11 +425,10 @@ async fn cycle(
                 .bind(config.timeout.as_millis().to_string())
                 .execute(&mut *tx)
                 .await?;
-            let mut effects = batch();
-            if !apply(&mut tx, &row, key, &mut effects).await? {
+            if !apply(&mut tx, &row).await? {
                 return Ok::<_, ApiError>(false);
             }
-            effects.commit_worker(tx).await?;
+            tx.commit().await?;
             Ok(true)
         };
         let failure = tokio::select! {
@@ -528,16 +443,14 @@ async fn cycle(
           }
         };
         let mut tx = pool.begin().await?;
-        let mut retry = batch();
         settle(
             &mut tx,
             &row,
             config.attempts,
             failure.is_none(),
-            &mut retry,
         )
         .await?;
-        retry.commit_worker(tx).await?;
+        tx.commit().await?;
         return Ok((config.poll, failure.map_or(Outcome::Busy, Outcome::Failed)));
     }
     let delay = next_wait(outcome, config.poll, empty_cycles, signals::online(), Utc::now(), deadline);
@@ -547,13 +460,12 @@ async fn cycle(
 pub(crate) async fn serve(
     pool: PgPool,
     shutdown: CancellationToken,
-    events: Engine,
     key: Option<std::sync::Arc<Encryption>>,
 ) {
     let (runtime, observations) = watch::channel(Snapshot::starting());
     tokio::join!(
         publisher::run(&pool, observations),
-        schedule(&pool, &shutdown, runtime, &events, key.as_deref())
+        schedule(&pool, &shutdown, runtime, key.as_deref())
     );
 }
 
@@ -561,7 +473,6 @@ async fn schedule(
     pool: &PgPool,
     shutdown: &CancellationToken,
     runtime: watch::Sender<Snapshot>,
-    events: &Engine,
     key: Option<&Encryption>,
 ) {
     // Both subscriptions must exist before discovery. The shared listener
@@ -574,7 +485,7 @@ async fn schedule(
     while !shutdown.is_cancelled() {
         runtime.send_modify(Snapshot::begin);
         let (delay, outcome) =
-            match cycle(pool, shutdown, &runtime, events, empty_cycles, key).await {
+            match cycle(pool, shutdown, &runtime, empty_cycles, key).await {
                 Ok(result) => result,
                 Err(_) => {
                     tracing::warn!("Dream scheduler iteration failed");
@@ -596,11 +507,9 @@ async fn schedule(
         tokio::select! {
             _ = shutdown.cancelled() => break,
             _ = sleep(delay) => {},
-            _ = events.notified(), if interruptible => empty_cycles = 0,
             _ = changes.tick(), if interruptible => empty_cycles = 0,
             _ = work.tick(), if outcome == Outcome::Work => empty_cycles = 0,
         }
     }
-    events.observe_slot(None);
     runtime.send_modify(Snapshot::stop);
 }

@@ -414,7 +414,7 @@ async fn response_request(
 pub(super) enum Poll {
     Waiting,
     Observed,
-    Decided { stop: bool, failure: bool },
+    Decided,
 }
 
 // Loss of a committed file can never establish a verdict. The small SQL
@@ -605,7 +605,7 @@ pub(super) async fn poll(
     calendar::sync_plan(tx, source.goal, !stop).await?;
     cycles::enqueue_children(tx, source.goal, source.cycle).await?;
     crate::app::memory::stage_goal_projections(tx, &[source.goal]).await?;
-    Ok(Poll::Decided { stop, failure })
+    Ok(Poll::Decided)
 }
 
 #[cfg(test)]

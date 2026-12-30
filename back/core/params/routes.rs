@@ -172,7 +172,7 @@ async fn update(
     let (previous, previous_digest) = administration::lock(&mut tx, &name)
         .await?
         .ok_or_else(not_found)?;
-    let mut facts = Vec::new();
+    let mut changed = false;
     let result = if parameter.secret && update.value.is_none() && !update.clear_secret {
         item(&state, parameter, previous, previous_digest.as_deref())?
     } else {
@@ -195,28 +195,13 @@ async fn update(
             ),
             other => other,
         };
-        if stored != previous {
-            use crate::core::events::Fact;
-            facts.push(if stored.is_none() { Fact::SettingsReset } else { Fact::SettingsUpdated });
-            // Older rows can still use aliases or the implicit default. A
-            // canonical rewrite alone must not signal a runtime transition.
-            if matches!(name.as_str(), "DREAM_ENABLED" | "WEB_PUSH_DELAY_SECONDS" | "WEB_PUSH_VAPID_SUBJECT")
-                && super::normalized_runtime_value(&name, previous.as_deref()) != stored
-            {
-                facts.push(match (name.as_str(), stored.as_deref()) {
-                    ("DREAM_ENABLED", Some("true")) => Fact::DreamEnabled,
-                    ("DREAM_ENABLED", _) => Fact::DreamDisabled,
-                    _ => Fact::SettingsPushChanged,
-                });
-            }
-        }
-        if stored != previous || (current_digest.is_some() && current_digest != previous_digest) {
+        changed = stored != previous;
+        if changed || (current_digest.is_some() && current_digest != previous_digest) {
             administration::save(&mut tx, &name, stored.as_deref(), current_digest.as_deref()).await?;
         }
         item(&state, parameter, stored, current_digest.as_deref())?
     };
-    let changed = !facts.is_empty();
-    crate::core::events::commit(tx, facts).await?;
+    crate::core::store::Invalidation::settings().commit_if(tx, changed).await?;
     if changed {
         super::invalidate(&state.pool);
     }

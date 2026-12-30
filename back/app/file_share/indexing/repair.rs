@@ -1,6 +1,6 @@
 //! Reconcile journaled metadata. Remote operations have already succeeded;
 //! only read-only verification of the resulting resource is permitted here.
-use super::{AppState, Facts, Scope, Uuid, Value, events, json, known, projection::invalid};
+use super::{AppState, Scope, Uuid, Value, json, known, projection::invalid};
 use sqlx::{Acquire, PgConnection};
 
 #[cfg(test)]
@@ -46,7 +46,7 @@ impl Repair {
 
 pub(super) enum Action {
     Observe(Value),
-    Listing { parent: String, entries: Vec<Value>, recursive: bool, complete: bool },
+    Listing { parent: String, entries: Vec<Value>, recursive: bool },
     Delete(String),
     MovedAway(String),
     Move(String, Value),
@@ -87,7 +87,6 @@ async fn prepare(state: &AppState, scope: &Scope, payload: &Value) -> Result<Act
             parent: scope.canonical(uri)?,
             entries: result["entries"].as_array().ok_or_else(invalid)?.clone(),
             recursive,
-            complete: !recursive && result["truncated"] == false && result["next_cursor"].is_null(),
         }),
         "ResourceMutation" if result["operation"] == "delete" => {
             if result["state"] != "deleted" {
@@ -135,54 +134,49 @@ async fn prepare(state: &AppState, scope: &Scope, payload: &Value) -> Result<Act
     }
 }
 
-pub(super) async fn apply(db: &mut PgConnection, scope: &Scope, action: Action) -> Result<Facts, sqlx::Error> {
-    let mut facts = Facts::default();
+pub(super) async fn apply(db: &mut PgConnection, scope: &Scope, action: Action) -> Result<(), sqlx::Error> {
     match action {
         Action::Observe(value) => {
-            scope.observe(db, &value, &mut facts).await?;
+            scope.observe(db, &value).await?;
         }
-        Action::Delete(uri) => scope.delete(db, &uri, &mut facts).await?,
+        Action::Delete(uri) => scope.delete(db, &uri).await?,
         // The target belongs to another binding. Reserve the source only.
-        Action::MovedAway(uri) => scope.delete(db, &uri, &mut Facts::default()).await?,
+        Action::MovedAway(uri) => scope.delete(db, &uri).await?,
         Action::Move(source, destination) => {
-            scope.rename(db, &source, &destination, &mut facts).await?;
-            scope.observe(db, &destination, &mut facts).await?;
+            scope.rename(db, &source, &destination).await?;
+            scope.observe(db, &destination).await?;
         }
         Action::Copy(items) => {
             for value in items {
-                scope.observe(db, &value, &mut facts).await?;
+                scope.observe(db, &value).await?;
             }
         }
-        Action::Listing { parent, entries, recursive, mut complete } => {
+        Action::Listing { parent, entries, recursive } => {
             let raw = parent.split_once("://").ok_or_else(invalid)?.1;
             let path = crate::app::file_share::console_browser::uri::relative_path(raw)
                 .ok_or_else(invalid)?;
             let name = if path == "." { "/" } else { &path };
             let directory = json!({"uri":parent,"name":name,"is_collection":true,"media_type":"inode/directory"});
-            let folder = scope.observe(db, &directory, &mut facts).await?;
+            scope.observe(db, &directory).await?;
             let mut links = super::projection::Links::default();
             for value in entries {
                 let uri = value["uri"].as_str().ok_or_else(invalid)?;
                 if uri.split_once("://").ok_or_else(invalid)?.0 != scope.scheme {
-                    complete = false;
                     continue;
                 }
-                scope.project(db, &value, &mut facts, &mut links).await?;
+                scope.project(db, &value, &mut links).await?;
                 if !recursive && value["is_collection"] == true {
                     links.add(&parent, &scope.canonical(uri)?);
                 }
             }
             links.publish(db, scope).await?;
-            if complete && let Some(id) = folder {
-                facts.add(events::FOLDER_LISTED, id);
-            }
         }
     }
-    Ok(facts)
+    Ok(())
 }
 
 pub(super) async fn tick(
-    state: &AppState, engine: &events::Engine, only: Option<Uuid>,
+    state: &AppState, only: Option<Uuid>,
 ) -> Result<bool, sqlx::Error> {
     let Some(row)=sqlx::query_as::<_,Repair>("SELECT id,connection_id,agent_id,binding_stamp AS stamp,
         runtime,started_at,payload FROM file_observation_repairs WHERE status='pending'
@@ -212,7 +206,6 @@ pub(super) async fn tick(
     if pending.is_none() {
         return Ok(false);
     }
-    let mut batch = events::Batch::new(Some(axum::Extension(engine.clone())));
     if let (true, Some(scope), Some(action)) = (current, scope, action) {
         let mut savepoint = tx.begin().await?;
         let result = match action {
@@ -220,9 +213,8 @@ pub(super) async fn tick(
             Err(error) => Err(error),
         };
         match result {
-            Ok(facts) => {
+            Ok(()) => {
                 savepoint.commit().await?;
-                facts.record(&mut batch, row.id, &scope);
                 sqlx::query("UPDATE file_observation_repairs SET status='success' WHERE id=$1")
                     .bind(row.id)
                     .execute(&mut *tx)
@@ -236,15 +228,11 @@ pub(super) async fn tick(
                     sqlx::Error::RowNotFound => "ResourceUnavailable",
                     _ => "ProjectionError",
                 };
-                let exhausted: bool = sqlx::query_scalar("UPDATE file_observation_repairs SET attempts=attempts+1,error_type=$2,
+                sqlx::query("UPDATE file_observation_repairs SET attempts=attempts+1,error_type=$2,
                     status=CASE WHEN attempts>=4 THEN 'error' ELSE 'pending' END,
                     next_attempt_at=clock_timestamp()+make_interval(secs=>least(3600,30*power(2,attempts+1)))
-                    WHERE id=$1 RETURNING status='error'")
-                    .bind(row.id).bind(kind).fetch_one(&mut *tx).await?;
-                if exhausted {
-                    batch.record_index(events::OBSERVATION_FAILED, row.id, row.id,
-                        scope.agent_id, scope.connection_id, &scope.stamp);
-                }
+                    WHERE id=$1")
+                    .bind(row.id).bind(kind).execute(&mut *tx).await?;
             }
         }
     } else {
@@ -253,6 +241,6 @@ pub(super) async fn tick(
             .execute(&mut *tx)
             .await?;
     }
-    batch.commit_worker(tx).await?;
+    tx.commit().await?;
     Ok(true)
 }

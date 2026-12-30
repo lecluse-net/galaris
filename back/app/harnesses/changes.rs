@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::catalogue::Scope;
 use crate::app::work;
-use crate::core::events::Fact;
+use crate::core::store::Invalidation;
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -47,7 +47,7 @@ pub(super) async fn select(
     actor: i32,
     agent: i32,
     choice: Choice,
-) -> Result<Vec<Fact>, Error> {
+) -> Result<Vec<Invalidation>, Error> {
     // Lock the catalogue before the agent, as for disabling/removing an
     // endpoint. Delay endpoint errors until management access is confirmed.
     let endpoint = match &choice {
@@ -98,15 +98,12 @@ pub(super) async fn select(
     if let Some((id, _)) = target && current == Some(Some(id)) {
         return Ok(Vec::new());
     }
-    let mut facts = Vec::new();
+    let mut invalidations = Vec::new();
     if driver != old_driver {
-        facts.push(Fact::AgentDriverChanged);
+        invalidations.push(Invalidation::listeners(&["agents", "agent_teams", "connections", "connection_params"]));
     }
-    if current.flatten().is_some() {
-        facts.push(Fact::HarnessUnassigned);
-    }
-    if target.is_some() {
-        facts.push(Fact::HarnessAssigned);
+    if current.flatten().is_some() || target.is_some() {
+        invalidations.push(Invalidation::tables(&["harness_execution_configurations", "agents"]));
     }
     if current.is_some() {
         sqlx::query("DELETE FROM public.agent_harnesses WHERE agent_id=$1")
@@ -131,7 +128,7 @@ pub(super) async fn select(
     )
     .bind(agent).bind(driver).bind(target.map(|(id, _)| id)).bind(actor)
     .execute(db).await?;
-    Ok(facts)
+    Ok(invalidations)
 }
 
 pub(super) async fn remove(

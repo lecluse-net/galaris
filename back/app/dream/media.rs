@@ -2,7 +2,6 @@
 //! admitted source bytes. No source or database lock is held over inference.
 use super::{
     actions::{self, Item},
-    events::Context,
     manual,
     receipts::{Manual, ManualState},
     thumbnail::Request,
@@ -352,11 +351,10 @@ pub(super) async fn run(
     mut tx: Tx,
     node: Item,
     action: String,
-    context: Context,
 ) -> Result<Json<Value>, ApiError> {
     let seconds = manual::budget_seconds(&mut tx).await?;
     let receipt = reservation
-        .commit(tx, context, ManualState::Analysis { seconds })
+        .commit(tx, ManualState::Analysis { seconds })
         .await?;
     let pool = request.state.pool.clone();
     let cancel = request.state.shutdown.child_token();

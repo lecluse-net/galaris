@@ -1,6 +1,5 @@
 //! Binary Memory bodies use the same verified file store as historical revisions.
 use super::*;
-use crate::core::events::{self, Fact};
 #[cfg(target_os = "linux")]
 use crate::core::storage::{
     DiskError, DiskIdentity, FileRegistration, StagedFile, configured_file_root,
@@ -79,16 +78,11 @@ pub(super) async fn stage(
 pub(super) async fn finish(
     tx: Transaction<'_, Postgres>,
     pending: Option<Pending>,
-    event: Fact,
-    changed: bool,
 ) -> Result<(), ApiError> {
     #[cfg(target_os = "linux")]
     if let Some(pending) = pending {
-        return events::commit_with(tx, vec![event], move |tx| {
-            StagedFile::commit_uploads(tx, [pending.file], storage_error)
-        })
-        .await;
+        return StagedFile::commit_uploads(tx, [pending.file], storage_error).await;
     }
-    event.commit_if(tx, changed).await?;
+    tx.commit().await?;
     Ok(())
 }

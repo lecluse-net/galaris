@@ -5,7 +5,6 @@ use sqlx::{Acquire, FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{calendar, cycles, judgement};
-use crate::core::events::{self, Fact};
 use crate::{
     app::{
         llm::profile_selection::goal_decision_declared,
@@ -49,7 +48,8 @@ struct LockedCycle {
 #[derive(Debug, Eq, PartialEq)]
 enum Transition {
     Unchanged,
-    Changed(Vec<Fact>),
+    Checkpointed,
+    Decided,
 }
 
 async fn candidates(pool: &PgPool, cursor: Cursor) -> Result<Vec<Candidate>, sqlx::Error> {
@@ -132,17 +132,8 @@ async fn reconcile(
         .await?;
         return Ok(match result {
             judgement::Poll::Waiting => Transition::Unchanged,
-            judgement::Poll::Observed => Transition::Changed(Vec::new()),
-            judgement::Poll::Decided { stop, failure } => {
-                let mut facts = cycles::decision_facts(stop, false);
-                if failure {
-                    facts.push(Fact::GoalCycleJudgementFailed);
-                }
-                if stop {
-                    facts.push(Fact::GoalCompleted);
-                }
-                Transition::Changed(facts)
-            }
+            judgement::Poll::Observed => Transition::Checkpointed,
+            judgement::Poll::Decided => Transition::Decided,
         });
     }
 
@@ -220,14 +211,7 @@ async fn reconcile(
         return Ok(if unchanged && !reserved {
             Transition::Unchanged
         } else {
-            let mut facts = Vec::new();
-            if cycle.work_finished_at.is_none() {
-                facts.push(Fact::GoalCycleExecutionFinished);
-            }
-            if cycle.status != "JUDGING" {
-                facts.push(Fact::GoalCycleJudging);
-            }
-            Transition::Changed(facts)
+            Transition::Checkpointed
         });
     }
 
@@ -279,7 +263,7 @@ async fn reconcile(
     calendar::sync_plan(tx, candidate.goal, goal.status == "ACTIVE").await?;
     cycles::enqueue_children(tx, candidate.goal, candidate.cycle).await?;
     crate::app::memory::stage_goal_projections(tx, &[candidate.goal]).await?;
-    Ok(Transition::Changed(cycles::decision_facts(stopped, cycle.work_finished_at.is_none())))
+    Ok(Transition::Decided)
 }
 
 pub(super) async fn advance(
@@ -296,8 +280,8 @@ pub(super) async fn advance(
         let runtime = encryption.map(|encryption| judgement::Runtime { pool, encryption });
         match reconcile(&mut tx, &candidate, runtime.as_ref()).await? {
             Transition::Unchanged => tx.rollback().await?,
-            Transition::Changed(facts) => {
-                events::commit(tx, facts).await?;
+            Transition::Checkpointed | Transition::Decided => {
+                tx.commit().await?;
                 changed = true;
             }
         }

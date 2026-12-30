@@ -184,7 +184,7 @@ async fn remove(
         ));
     }
     store::retire_dataset(&mut tx, id, Some(actor.user.id)).await?;
-    crate::core::events::Fact::LabDatasetDeleted.commit(tx).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

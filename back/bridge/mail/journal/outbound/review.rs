@@ -189,8 +189,6 @@ async fn decide(
         }
     }
     let delivery = delivery.ok_or_else(|| forbidden(&headers))?;
-    use crate::core::events::Fact;
-    let mut reviewed = false;
     let mut submitted = None;
     let mut description =
         "Authorization recorded; the original caller resumes the prepared Mail operation";
@@ -242,7 +240,6 @@ async fn decide(
             if !accepted {
                 return Err(closed(&headers));
             }
-            reviewed = true;
             if let Some(text) = &reason {
                 sqlx::query("UPDATE public.mail_outbound_deliveries SET rejection_reason=nullif($2,''),updated_at=now()
                     WHERE id=$1 AND rejection_reason IS DISTINCT FROM nullif($2,'')")
@@ -327,7 +324,6 @@ async fn decide(
             }
         }
         choices::expire_mail_approval(&mut tx, delivery.agent_id, id).await?;
-        reviewed = true;
     }
     if !approved {
         let scope = Scope {
@@ -340,13 +336,10 @@ async fn decide(
             .as_array_mut()
             .and_then(Vec::pop)
             .ok_or_else(ApiError::internal)?;
-        Fact::MailOutboundRejected.commit_if(tx, reviewed).await?;
+        tx.commit().await?;
         return Ok(Json(result));
     }
-    let mut facts = Vec::new();
-    if reviewed { facts.push(Fact::MailOutboundApproved); }
-    if submitted.is_some() { facts.push(Fact::MailOutboundSubmitting); }
-    crate::core::events::commit(tx, facts).await?;
+    tx.commit().await?;
     if let Some(submission) = submitted {
         // Keep the durable outcome even if the HTTP caller disconnects during DATA.
         let receipt = tokio::spawn(submission.submit(state.pool.clone(), id, delivery.agent_id))

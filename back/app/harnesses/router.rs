@@ -112,15 +112,15 @@ pub(crate) async fn assign_endpoint(
     agent: i32,
     harness_id: Uuid,
     headers: &HeaderMap,
-) -> Result<Vec<crate::core::events::Fact>, ApiError> {
+) -> Result<Vec<crate::core::store::Invalidation>, ApiError> {
     let scope = Scope { user_id: actor, global };
-    let facts = changes::select(tx, scope, actor, agent, Choice::Endpoint { harness_id })
+    let invalidations = changes::select(tx, scope, actor, agent, Choice::Endpoint { harness_id })
         .await
         .map_err(|error| change_error(error, headers))?;
     if super::external::resolve(tx, agent, state.encryption.as_deref()).await?.is_none() {
         return Err(ApiError::new(StatusCode::CONFLICT, "The selected Harness is unavailable."));
     }
-    Ok(facts)
+    Ok(invalidations)
 }
 
 async fn change_selection(
@@ -133,7 +133,7 @@ async fn change_selection(
     let mut tx = state.pool.begin().await?;
     let scope = write_scope(&mut tx, actor, &headers, "AGENT_EDIT", false).await?;
     let choice = choice.ok_or_else(|| ApiError::invalid_body("value_error", "Invalid Harness selection"))?;
-    let facts = match choice {
+    let invalidations = match choice {
         Choice::Endpoint { harness_id } => {
             assign_endpoint(&mut tx, state, actor.user.id, scope.global, id, harness_id, &headers).await?
         }
@@ -146,7 +146,7 @@ async fn change_selection(
             SelectionError::Database(error) => error.into(),
             _ => ApiError::new(StatusCode::CONFLICT, "The agent Harness selection is inconsistent."),
         })?;
-    crate::core::events::commit(tx, facts).await?;
+    crate::core::store::Invalidation::commit_all(tx, invalidations).await?;
     Ok((StatusCode::ACCEPTED, Json(selected)))
 }
 
@@ -159,7 +159,7 @@ async fn delete_catalogue(
     let mut tx = state.pool.begin().await?;
     write_scope(&mut tx, &actor, &headers, EDIT, true).await?;
     changes::remove(&mut tx, actor.user.id, id).await.map_err(|error| change_error(error, &headers))?;
-    crate::core::events::Fact::HarnessRetired.commit(tx).await?;
+    crate::core::store::Invalidation::tables(&["harness_execution_configurations", "agents"]).commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

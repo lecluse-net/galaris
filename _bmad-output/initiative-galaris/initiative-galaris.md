@@ -29,7 +29,7 @@ les questions ouvertes. Chaque fiche reste à préciser avant sa mise en œuvre.
 
 ### Extensions
 
-- [Événements et Dream après le pilote](../backlog/story-execution-evenements.md) — Mesurer la capacité sur la machine cible, vérifier chaque nouvelle vue et qualifier les extensions du registre Dream avec leur domaine.
+- [Événements et Dream après le pilote](../backlog/story-execution-evenements.md) — Pilote abandonné. Les modules utilisent désormais des signaux locaux.
 - [Carte mémoire 3D — navigation multiechelle et placement précalculé](../backlog/story-graphe-memoire-multiechelle.md) — Préparer les générations en amont et lire par région. Distinguer les emplacements d’un même fichier et mesurer le passage aux grands volumes.
 - [Conversations Deep sur un dépôt Code](../backlog/story-conversations-deep.md) — Qualifier les outils et les branches avec pièces jointes sur le dépôt ouvert, puis l’édition dans le terminal et le rattachement à une session existante.
 - [Appels LLM — extensions de l'admission par fournisseur](../backlog/story-ordonnancement-llm-par-fournisseur.md) — Vérifier la provenance et les limites par transport et sur plusieurs serveurs. Mesurer l’attente sous charge et étudier les priorités par opération.

@@ -182,7 +182,7 @@ async fn set_global(
     let changed = policy::change_global(&mut db, id, value).await?;
     let after = policy::matrix(&mut db, &filters, actor.user.id, true).await?;
     let response = assigned_authorization(library, after, query.agent_id).await?;
-    Fact::SkillPermissionChanged.commit_if(db, changed).await?;
+    Invalidation::tables(&["skills", "skill_categories"]).commit_if(db, changed).await?;
     Ok(response)
 }
 
@@ -207,7 +207,7 @@ async fn set_agent(
     };
     let rows = policy::matrix(&mut db, &filters, actor.user.id, global).await?;
     let response = assigned_authorization(library, rows, agent).await?;
-    Fact::SkillPermissionChanged.commit_if(db, changed).await?;
+    Invalidation::tables(&["skills", "skill_categories"]).commit_if(db, changed).await?;
     Ok(response)
 }
 
@@ -236,7 +236,7 @@ async fn create_category(
     }
     let category =
         policy::change_category(&mut db, previous.map(|(id, _)| id), label, actor.user.id).await?;
-    crate::core::events::Fact::SkillCategoryCreated.commit(db).await?;
+    crate::core::store::Invalidation::tables(&["skills", "skill_categories"]).commit(db).await?;
     Ok((
         StatusCode::CREATED,
         Json(CategoryResult {
@@ -274,7 +274,7 @@ async fn rename_category(
         return Err(conflict("Une catégorie utilise déjà ce libellé"));
     }
     let category = policy::change_category(&mut db, Some(id), label, actor.user.id).await?;
-    crate::core::events::Fact::SkillCategoryUpdated.commit(db).await?;
+    crate::core::store::Invalidation::tables(&["skills", "skill_categories"]).commit(db).await?;
     Ok(Json(CategoryResult {
         category,
         affected_agent_ids: vec![],
@@ -297,7 +297,7 @@ async fn delete_category(
     let affected_skill_ids = policy::remove_category(&mut db, id, actor.user.id)
         .await?
         .ok_or_else(missing_category)?;
-    crate::core::events::Fact::SkillCategoryDeleted.commit(db).await?;
+    crate::core::store::Invalidation::tables(&["skills", "skill_categories"]).commit(db).await?;
     Ok(Json(CategoryDeleted {
         affected_skill_ids,
         affected_agent_ids: Vec::new(),
@@ -330,7 +330,7 @@ async fn set_category_for_agent(
         payload.state,
     )
     .await?;
-    Fact::SkillCategoryPermissionChanged.commit_if(db, changed).await?;
+    Invalidation::tables(&["skills", "skill_categories"]).commit_if(db, changed).await?;
     Ok(Json(CategoryAuthorization {
         category_id: id,
         agent_id: agent,
@@ -369,7 +369,7 @@ async fn assign_category(
     };
     let changed = policy::set_category(&mut db, &mut row, category).await?;
     let skill = io(move || Ok(row.inspect(&library))).await?;
-    Fact::SkillCategoryChanged.commit_if(db, changed).await?;
+    Invalidation::tables(&["skills", "skill_categories"]).commit_if(db, changed).await?;
     Ok(Json(CategoryAssignment {
         skill,
         affected_agent_ids: Vec::new(),

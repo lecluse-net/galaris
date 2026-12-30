@@ -154,8 +154,6 @@ pub(crate) async fn start(
         "SELECT id,coalesce(created_by=$2 AND requester_user_id=$2,false) FROM public.voice_sessions
          WHERE messenger_room_id=$1 AND status='ACTIVE' AND deleted_at IS NULL ORDER BY id FOR UPDATE")
         .bind(room).bind(user).fetch_all(&mut *db).await?;
-    use crate::core::events::Fact;
-    let mut facts = Vec::new();
     for (previous, local) in active {
         if !local || !ownership::try_exclusive(&mut db, previous).await? {
             return Err(ApiError::new(
@@ -164,7 +162,6 @@ pub(crate) async fn start(
             ));
         }
         close(&mut db, previous, room, user, agent, true).await?;
-        facts.push(Fact::VoiceFailed);
     }
     let started_at=sqlx::query_scalar(
         "INSERT INTO public.voice_sessions(id,messenger_room_id,requester_user_id,started_at,created_by)
@@ -172,8 +169,7 @@ pub(crate) async fn start(
         .bind(id).bind(room).bind(user).fetch_one(&mut *db).await?;
     history_notice::notify_update(&mut db, id).await?;
     notify(&mut db, room, id, "active").await?;
-    facts.push(Fact::VoiceStarted);
-    crate::core::events::commit(db, facts).await?;
+    db.commit().await?;
     Ok(Session {
         id,
         room,
@@ -329,13 +325,7 @@ impl Session {
             // An administrative hangup fenced the session before teardown.
             notify(&mut tx, self.room, self.id, "ended").await?;
         }
-        use crate::core::events::Fact;
-        let fact = if failed {
-            Fact::VoiceFailed
-        } else {
-            Fact::VoiceEnded
-        };
-        fact.commit_if(tx, active == Some(true)).await?;
+        tx.commit().await?;
         self.finalized = true;
         Ok(())
     }

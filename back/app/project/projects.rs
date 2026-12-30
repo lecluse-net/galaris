@@ -50,7 +50,7 @@ fn fields(p: &Value) -> Result<(&str, Option<&str>, &str)> {
     Ok((label, icon, optional(&p["description"])?.unwrap_or_default()))
 }
 
-pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value, batch: &mut events::Batch) -> Result<Value> {
+pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value) -> Result<Value> {
     let user = a.user.ok_or_else(denied)?;
     if action == "projects" {
         let rows: Vec<(Uuid, i32, i32, Value)> = sqlx::query_as(concat!(
@@ -89,9 +89,7 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value,
     let id: Option<i32> = required(&p["id"])?;
     if action == "select_project" {
         if let Some(id) = id {
-            if select(db, a, id).await? {
-                batch.fact(Fact::ProjectSelected, Uuid::new_v4());
-            }
+            select(db, a, id).await?;
         } else {
             sqlx::query("DELETE FROM user_project_preferences WHERE user_id=$1")
                 .bind(user)
@@ -101,20 +99,17 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value,
         return Ok(json!({}));
     }
     let id = if let Some(id) = id {
-        let track = action == "share_project" && batch.tracks_access();
-        let (mut data, key, owner, version, before): (Value, Uuid, i32, i32, Option<access_events::Capture>) = sqlx::query_as(concat!(
+        let (mut data, key, owner, version): (Value, Uuid, i32, i32) = sqlx::query_as(concat!(
             include_str!("acl.sql"),
-            " SELECT CASE WHEN $6 THEN jsonb_build_object('id',p.id,'label',p.label,'icon',p.icon,
+            " SELECT CASE WHEN $5 THEN jsonb_build_object('id',p.id,'label',p.label,'icon',p.icon,
                 'description',p.description,'lock_version',p.lock_version) ELSE '{}'::jsonb END,
-                p.share_id,p.owner_user_id,p.lock_version,
-                CASE WHEN $5 AND p.owner_user_id=$1 THEN project_file_readers(p.id,NULL,'{}') END
+                p.share_id,p.owner_user_id,p.lock_version
               FROM accessible_projects v JOIN projects p USING(id) WHERE v.id=$4 AND v.level>0",
         ))
         .bind(user)
         .bind(a.agent)
         .bind(a.admin)
         .bind(id)
-        .bind(track)
         .bind(action == "project")
         .fetch_optional(&mut **db)
         .await?
@@ -148,23 +143,6 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value,
                     share::UpdateError::Database(error) => error.into(),
                     _ => invalid(),
                 })?;
-            let operation = Uuid::new_v5(&key, &version.to_be_bytes());
-            if state.level != update.level || state.can_write != update.can_write {
-                batch.fact(Fact::SharePolicyChanged, operation);
-            }
-            let mut previous: std::collections::BTreeMap<_,_> = state.grants.iter()
-                .filter(|g| g.kind == share::Kind::User).map(|g| (g.id, g.can_write)).collect();
-            for grant in update.grants.iter().filter(|g| g.kind == share::Kind::User) {
-                let kind = match previous.remove(&grant.id) {
-                    None => events::GRANTED,
-                    Some(write) if write != grant.can_write => events::GRANT_CHANGED,
-                    _ => continue,
-                };
-                batch.record(kind, "project", operation, Some(key), Some(grant.id));
-            }
-            for user in previous.keys() {
-                batch.record(events::REVOKED, "project", operation, Some(key), Some(*user));
-            }
         }
         if !manage {
             return Err(denied());
@@ -179,7 +157,6 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value,
             if result.rows_affected() == 0 {
                 return Err(conflict());
             }
-            batch.fact(Fact::ProjectDeleted, key);
         } else if action == "save_project" {
             let (label, icon, description) = fields(p)?;
             let updated = sqlx::query(
@@ -198,15 +175,9 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value,
             if updated.rows_affected() == 0 {
                 return Ok(json!({"id":id}));
             }
-            batch.fact(Fact::ProjectUpdated, Uuid::new_v5(&key, &version.to_be_bytes()));
         } else {
-            let after: Option<access_events::Capture> = sqlx::query_scalar(
-                "UPDATE projects SET updated_at=now(),updated_by=$2,lock_version=lock_version+1 WHERE id=$1
-                 RETURNING CASE WHEN $3::uuid[] IS NOT NULL THEN project_file_readers(NULL,NULL,$3) END")
-                .bind(id).bind(user).bind(before.as_ref().map(|b| b.files())).fetch_one(&mut **db).await?;
-            if let (Some(before), Some(after)) = (before, after) {
-                before.compare(&after, Uuid::new_v5(&key, &version.to_be_bytes()), batch);
-            }
+            sqlx::query("UPDATE projects SET updated_at=now(),updated_by=$2,lock_version=lock_version+1 WHERE id=$1")
+                .bind(id).bind(user).execute(&mut **db).await?;
         }
         id
     } else if action == "save_project" {
@@ -226,7 +197,6 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value,
         .fetch_one(&mut **db)
         .await
         .map_err(input_error)?;
-        batch.fact(Fact::ProjectCreated, Uuid::new_v4());
         id
     } else {
         return Err(invalid());

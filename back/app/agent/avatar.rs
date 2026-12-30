@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::core::{
     authorize,
-    events::Fact,
+    store::Invalidation,
     http::{ApiError, AppState, localized},
     user::Actor,
 };
@@ -151,11 +151,11 @@ async fn write(
     .fetch_optional(&mut *tx)
     .await?;
     require_target(global, previous.map(|v| v.0), actor.user.id, &headers)?;
-    let fact = if avatar.is_some() { Fact::AgentAvatarChanged } else { Fact::AgentAvatarRemoved };
+    let invalidation = Invalidation::tables(&["agents"]);
     // Optimistic portrait publication must lose even to a same-bytes upload
     // or a clear that finds the avatar already empty.
     replace_avatar_in(&mut tx, id, actor.user.id, avatar).await?;
-    fact.commit_if(tx, previous.is_some_and(|v| v.1)).await?;
+    invalidation.commit_if(tx, previous.is_some_and(|v| v.1)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

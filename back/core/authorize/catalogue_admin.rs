@@ -372,7 +372,7 @@ impl Role {
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| write_error(error, "Role code already exists"))?;
-        crate::core::events::Fact::RoleCreated.commit(tx).await?;
+        crate::core::store::Invalidation::tables(&["roles"]).commit(tx).await?;
         Ok(role)
     }
 
@@ -403,7 +403,7 @@ impl Role {
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| write_error(error, "Role code already exists"))?;
-        crate::core::events::Fact::RoleUpdated.commit(tx).await?;
+        crate::core::store::Invalidation::tables(&["roles"]).commit(tx).await?;
         Ok(role)
     }
 
@@ -424,14 +424,11 @@ impl Role {
         } else {
             "DELETE FROM public.role_privileges WHERE role_id=$1 AND privilege_id=ANY($2)"
         };
-        let changed = !ids.is_empty() && sqlx::query(statement)
-            .bind(id)
-            .bind(ids)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected() > 0;
+        if !ids.is_empty() {
+            sqlx::query(statement).bind(id).bind(ids).execute(&mut *tx).await?;
+        }
         let result = role_with_privileges(&mut *tx, id, headers).await?;
-        crate::core::events::Fact::RolePrivilegesChanged.commit_if(tx, changed).await?;
+        tx.commit().await?;
         Ok(result)
     }
 
@@ -443,7 +440,7 @@ impl Role {
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        crate::core::events::Fact::RoleDeleted.commit(tx).await?;
+        crate::core::store::Invalidation::tables(&["roles"]).commit(tx).await?;
         Ok(())
     }
 }

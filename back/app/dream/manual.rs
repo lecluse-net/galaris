@@ -1,7 +1,6 @@
 //! Authorize manual maintenance and commit receipts with their effects.
 use super::{
     actions::{Target, inspect_authorized},
-    events::Context,
     findings::detect,
     receipts::{Manual, ManualState},
     structure,
@@ -35,7 +34,6 @@ pub(super) async fn budget_seconds(db: &mut PgConnection) -> Result<f64, ApiErro
 pub(super) async fn run(
     State(state): State<AppState>,
     actor: Actor,
-    context: Context,
     headers: HeaderMap,
     Path((item, action)): Path<(String, String)>,
     query: Result<Query<Target>, QueryRejection>,
@@ -124,7 +122,6 @@ pub(super) async fn run(
             tx,
             node,
             action,
-            context,
         )
         .await;
     }
@@ -141,7 +138,6 @@ pub(super) async fn run(
             tx,
             node,
             snapshot,
-            context,
         )
         .await;
     }
@@ -168,11 +164,11 @@ pub(super) async fn run(
         }
         Err(error) => {
             effects.rollback().await?;
-            request.commit(tx, context, ManualState::Failed).await?;
+            request.commit(tx, ManualState::Failed).await?;
             return Err(error);
         }
     };
-    let receipt = request.commit(tx, context, ManualState::Applied(count)).await?;
+    let receipt = request.commit(tx, ManualState::Applied(count)).await?;
     Ok(Json(json!({"receipt_id":receipt,"result_count":count})))
 }
 

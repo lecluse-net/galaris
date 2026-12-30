@@ -87,7 +87,6 @@ impl Permit {
                 event_commands::update_in(&mut sp, feed, event, data, key, None)
                     .await
                     .map_err(domain)?
-                    .0
             } else {
                 let data = serde_json::from_value(args).map_err(|_| INVALID)?;
                 event_commands::delete_in(&mut sp, feed, event, data, key, None)

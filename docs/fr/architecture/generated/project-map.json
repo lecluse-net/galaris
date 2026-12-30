@@ -146,15 +146,6 @@
       },
       {
         "files": [
-          "back/app/agent/archive.rs",
-          "back/app/agent/avatar/generation.rs",
-          "back/app/agent/preparation/catalogue.rs"
-        ],
-        "source": "app.agent",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/app/agent/creation/editorial.rs",
           "back/app/agent/management_read.rs",
           "back/app/agent/manager_transfer.rs"
@@ -182,6 +173,10 @@
       },
       {
         "files": [
+          "back/app/agent/archive.rs",
+          "back/app/agent/avatar/generation.rs",
+          "back/app/agent/creation.rs",
+          "back/app/agent/preparation/catalogue.rs",
           "back/app/agent/preparation/titles.rs",
           "back/app/agent/service.rs"
         ],
@@ -347,15 +342,6 @@
         ],
         "source": "app.calendar",
         "target": "core.dbadmin"
-      },
-      {
-        "files": [
-          "back/app/calendar/event_commands.rs",
-          "back/app/calendar/feed_commands.rs",
-          "back/app/calendar/sync.rs"
-        ],
-        "source": "app.calendar",
-        "target": "core.events"
       },
       {
         "files": [
@@ -571,15 +557,6 @@
         ],
         "source": "app.chat",
         "target": "core.dbadmin"
-      },
-      {
-        "files": [
-          "back/app/chat/deep_router.rs",
-          "back/app/chat/message_router/draft.rs",
-          "back/app/chat/room_router.rs"
-        ],
-        "source": "app.chat",
-        "target": "core.events"
       },
       {
         "files": [
@@ -826,13 +803,6 @@
       },
       {
         "files": [
-          "back/app/connection/administration.rs"
-        ],
-        "source": "app.connection",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/app/connection/mcp_oauth/refresh.rs",
           "back/app/connection/metadata.rs",
           "back/app/connection/mod.rs",
@@ -1005,14 +975,6 @@
         ],
         "source": "app.contact",
         "target": "core.editorial"
-      },
-      {
-        "files": [
-          "back/app/contact/forget_http.rs",
-          "back/app/contact/router.rs"
-        ],
-        "source": "app.contact",
-        "target": "core.events"
       },
       {
         "files": [
@@ -1584,25 +1546,6 @@
       },
       {
         "files": [
-          "back/app/document/attachment_metadata/changes.rs",
-          "back/app/document/classification.rs",
-          "back/app/document/classification/folders.rs",
-          "back/app/document/classification/nesting.rs",
-          "back/app/document/create.rs",
-          "back/app/document/data_lifecycle.rs",
-          "back/app/document/data_lifecycle/applications.rs",
-          "back/app/document/data_lifecycle/native_edit.rs",
-          "back/app/document/deletion.rs",
-          "back/app/document/import.rs",
-          "back/app/document/library_keywords.rs",
-          "back/app/document/ownership.rs",
-          "back/app/document/thumbnail.rs"
-        ],
-        "source": "app.document",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/app/document/attachment_metadata.rs",
           "back/app/document/classification/folders.rs",
           "back/app/document/data_lifecycle/revisions.rs",
@@ -1737,13 +1680,6 @@
       },
       {
         "files": [
-          "back/app/dream/events/queue.rs"
-        ],
-        "source": "app.dream",
-        "target": "app.file_share"
-      },
-      {
-        "files": [
           "back/app/dream/live/scheduler.rs",
           "back/app/dream/receipts.rs"
         ],
@@ -1759,7 +1695,6 @@
       },
       {
         "files": [
-          "back/app/dream/events.rs",
           "back/app/dream/monitoring.rs"
         ],
         "source": "app.dream",
@@ -1771,13 +1706,6 @@
         ],
         "source": "app.dream",
         "target": "app.topic"
-      },
-      {
-        "files": [
-          "back/app/dream/events/queue.rs"
-        ],
-        "source": "app.dream",
-        "target": "bridge.mail"
       },
       {
         "files": [
@@ -1795,16 +1723,15 @@
       },
       {
         "files": [
-          "back/app/dream/events.rs",
-          "back/app/dream/events/queue/inspection.rs"
+          "back/app/dream/mod.rs"
         ],
         "source": "app.dream",
         "target": "core.events"
       },
       {
         "files": [
-          "back/app/dream/events/queue.rs",
           "back/app/dream/receipts.rs",
+          "back/app/dream/receipts/manual.rs",
           "back/app/dream/structure.rs",
           "back/app/dream/structure/references.rs"
         ],
@@ -1813,24 +1740,10 @@
       },
       {
         "files": [
-          "back/app/dream/events/queue.rs"
-        ],
-        "source": "app.dream",
-        "target": "core.params"
-      },
-      {
-        "files": [
           "back/app/dream/structure.rs"
         ],
         "source": "app.dream",
         "target": "core.user"
-      },
-      {
-        "files": [
-          "back/app/dream/events/queue.rs"
-        ],
-        "source": "app.dream",
-        "target": "core.websocket"
       },
       {
         "files": [
@@ -1934,16 +1847,6 @@
       },
       {
         "files": [
-          "back/app/file_share/console_browser.rs",
-          "back/app/file_share/downloads.rs",
-          "back/app/file_share/indexing.rs",
-          "back/app/file_share/uploads.rs"
-        ],
-        "source": "app.file_share",
-        "target": "app.dream"
-      },
-      {
-        "files": [
           "back/app/file_share/console_browser/native/data.rs",
           "back/app/file_share/directory_receipts.rs"
         ],
@@ -2025,7 +1928,8 @@
       },
       {
         "files": [
-          "back/app/file_share/indexing.rs"
+          "back/app/file_share/indexing.rs",
+          "back/app/file_share/indexing/runs.rs"
         ],
         "source": "app.file_share",
         "target": "app.signals"
@@ -2173,6 +2077,7 @@
         "files": [
           "back/app/file_share/indexing/runs.rs",
           "back/app/file_share/indexing/start.rs",
+          "back/app/file_share/mod.rs",
           "back/app/file_share/observations.rs"
         ],
         "source": "app.file_share",
@@ -2314,18 +2219,6 @@
       },
       {
         "files": [
-          "back/app/goal/calendar.rs",
-          "back/app/goal/cycles.rs",
-          "back/app/goal/manual_run.rs",
-          "back/app/goal/process.rs",
-          "back/app/goal/router.rs",
-          "back/app/goal/terminal.rs"
-        ],
-        "source": "app.goal",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/app/goal/manual_run.rs",
           "back/app/goal/mcp.rs",
           "back/app/goal/read.rs",
@@ -2448,15 +2341,6 @@
       },
       {
         "files": [
-          "back/app/harnesses/changes.rs",
-          "back/app/harnesses/router.rs",
-          "back/app/harnesses/router/endpoints.rs"
-        ],
-        "source": "app.harnesses",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/app/harnesses/endpoints.rs"
         ],
         "source": "app.harnesses",
@@ -2472,7 +2356,9 @@
       },
       {
         "files": [
-          "back/app/harnesses/router.rs"
+          "back/app/harnesses/changes.rs",
+          "back/app/harnesses/router.rs",
+          "back/app/harnesses/router/endpoints.rs"
         ],
         "source": "app.harnesses",
         "target": "core.store"
@@ -2795,18 +2681,6 @@
         ],
         "source": "app.lab",
         "target": "core.dbadmin"
-      },
-      {
-        "files": [
-          "back/app/lab/datasets.rs",
-          "back/app/lab/datasets/case_edit.rs",
-          "back/app/lab/datasets/cases.rs",
-          "back/app/lab/datasets/create.rs",
-          "back/app/lab/datasets/edit.rs",
-          "back/app/lab/datasets/restore.rs"
-        ],
-        "source": "app.lab",
-        "target": "core.events"
       },
       {
         "files": [
@@ -3346,14 +3220,6 @@
         ],
         "source": "app.llm",
         "target": "core.dbadmin"
-      },
-      {
-        "files": [
-          "back/app/llm/profile_admin/changes.rs",
-          "back/app/llm/provider_admin.rs"
-        ],
-        "source": "app.llm",
-        "target": "core.events"
       },
       {
         "files": [
@@ -3971,15 +3837,6 @@
       },
       {
         "files": [
-          "back/app/memory/item_router.rs",
-          "back/app/memory/item_router/binary.rs",
-          "back/app/memory/item_router/forget.rs"
-        ],
-        "source": "app.memory",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/app/memory/file_search.rs",
           "back/app/memory/findings/merge.rs",
           "back/app/memory/findings/resolution.rs",
@@ -4212,13 +4069,6 @@
         ],
         "source": "app.messenger",
         "target": "core.editorial"
-      },
-      {
-        "files": [
-          "back/app/messenger/native_preferences.rs"
-        ],
-        "source": "app.messenger",
-        "target": "core.events"
       },
       {
         "files": [
@@ -4493,14 +4343,6 @@
       },
       {
         "files": [
-          "back/app/plugin/registry.rs",
-          "back/app/plugin/router.rs"
-        ],
-        "source": "app.plugin",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/app/plugin/mod.rs",
           "back/app/plugin/router.rs",
           "back/app/plugin/samples.rs"
@@ -4514,6 +4356,13 @@
         ],
         "source": "app.plugin",
         "target": "core.settings"
+      },
+      {
+        "files": [
+          "back/app/plugin/router.rs"
+        ],
+        "source": "app.plugin",
+        "target": "core.store"
       },
       {
         "files": [
@@ -4676,6 +4525,7 @@
       },
       {
         "files": [
+          "back/app/process/definition_detail.rs",
           "back/app/process/external_worker.rs",
           "back/app/process/external_worker/monitor.rs",
           "back/app/process/human_requests.rs",
@@ -4747,11 +4597,7 @@
       },
       {
         "files": [
-          "back/app/process/collaborations/edit.rs",
-          "back/app/process/definition_detail.rs",
-          "back/app/process/definition_owner.rs",
-          "back/app/process/external_edits.rs",
-          "back/app/process/run_delete.rs"
+          "back/app/process/mod.rs"
         ],
         "source": "app.process",
         "target": "core.events"
@@ -4839,6 +4685,7 @@
       },
       {
         "files": [
+          "back/app/process/definition_detail.rs",
           "back/app/process/mcp/change/signal.rs",
           "back/app/process/rest_activities.rs",
           "back/app/process/rest_activities/scheduled.rs",
@@ -4857,14 +4704,6 @@
       },
       {
         "files": [
-          "back/app/project/mod.rs"
-        ],
-        "source": "app.project",
-        "target": "app.dream"
-      },
-      {
-        "files": [
-          "back/app/project/access_events.rs",
           "back/app/project/attachments.rs"
         ],
         "source": "app.project",
@@ -4889,7 +4728,6 @@
       },
       {
         "files": [
-          "back/app/project/access_events.rs",
           "back/app/project/dbadmin.rs",
           "back/app/project/models.rs"
         ],
@@ -5267,15 +5105,6 @@
       },
       {
         "files": [
-          "back/app/services/administration.rs",
-          "back/app/services/administration/deletion.rs",
-          "back/app/services/administration/exchange.rs"
-        ],
-        "source": "app.services",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/app/services/desktop_mcp/mod.rs",
           "back/app/services/external_mcp/catalogue.rs",
           "back/app/services/external_mcp/chat.rs",
@@ -5330,6 +5159,8 @@
       {
         "files": [
           "back/app/services/administration.rs",
+          "back/app/services/administration/deletion.rs",
+          "back/app/services/administration/exchange.rs",
           "back/app/services/delegated_definition.rs",
           "back/app/services/desktop_mcp/register.rs",
           "back/app/services/global_policy.rs",
@@ -5391,20 +5222,6 @@
         ],
         "source": "app.share",
         "target": "core.dbadmin"
-      },
-      {
-        "files": [
-          "back/app/signals/mod.rs"
-        ],
-        "source": "app.signals",
-        "target": "app.dream"
-      },
-      {
-        "files": [
-          "back/app/signals/mod.rs"
-        ],
-        "source": "app.signals",
-        "target": "core.events"
       },
       {
         "files": [
@@ -5489,13 +5306,6 @@
       },
       {
         "files": [
-          "back/app/skill/router/policy.rs"
-        ],
-        "source": "app.skill",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/app/skill/files.rs",
           "back/app/skill/router.rs"
         ],
@@ -5515,6 +5325,8 @@
           "back/app/skill/change/files.rs",
           "back/app/skill/files/generated.rs",
           "back/app/skill/learning.rs",
+          "back/app/skill/router.rs",
+          "back/app/skill/router/policy.rs",
           "back/app/skill/service.rs"
         ],
         "source": "app.skill",
@@ -5593,13 +5405,6 @@
         ],
         "source": "app.topic",
         "target": "core.editorial"
-      },
-      {
-        "files": [
-          "back/app/topic/router.rs"
-        ],
-        "source": "app.topic",
-        "target": "core.events"
       },
       {
         "files": [
@@ -5700,14 +5505,6 @@
         ],
         "source": "app.voice",
         "target": "core.dbadmin"
-      },
-      {
-        "files": [
-          "back/app/voice/browser.rs",
-          "back/app/voice/listeners/session.rs"
-        ],
-        "source": "app.voice",
-        "target": "core.events"
       },
       {
         "files": [
@@ -6383,13 +6180,6 @@
       },
       {
         "files": [
-          "back/bridge/mail/journal/outbound/review.rs"
-        ],
-        "source": "bridge.mail",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/bridge/mail/personal/submission/scheduled.rs",
           "back/bridge/mail/personal/watching.rs"
         ],
@@ -6889,13 +6679,6 @@
       },
       {
         "files": [
-          "back/core/authorize/catalogue_admin.rs"
-        ],
-        "source": "core.authorize",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/core/authorize/accessors.rs"
         ],
         "source": "core.authorize",
@@ -6903,7 +6686,8 @@
       },
       {
         "files": [
-          "back/core/authorize/catalogue.rs"
+          "back/core/authorize/catalogue.rs",
+          "back/core/authorize/catalogue_admin.rs"
         ],
         "source": "core.authorize",
         "target": "core.store"
@@ -7002,13 +6786,7 @@
       },
       {
         "files": [
-          "back/core/params/routes.rs"
-        ],
-        "source": "core.params",
-        "target": "core.events"
-      },
-      {
-        "files": [
+          "back/core/params/routes.rs",
           "back/core/params/store.rs"
         ],
         "source": "core.params",
@@ -7045,13 +6823,6 @@
       },
       {
         "files": [
-          "back/core/team/administration.rs"
-        ],
-        "source": "core.team",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/core/team/administration.rs",
           "back/core/team/catalogue.rs"
         ],
@@ -7075,15 +6846,6 @@
       },
       {
         "files": [
-          "back/core/user/accounts.rs",
-          "back/core/user/avatars.rs",
-          "back/core/user/invitations.rs"
-        ],
-        "source": "core.user",
-        "target": "core.events"
-      },
-      {
-        "files": [
           "back/core/user/avatars.rs",
           "back/core/user/bearer.rs",
           "back/core/user/login.rs",
@@ -7096,7 +6858,10 @@
       },
       {
         "files": [
-          "back/core/user/directory.rs"
+          "back/core/user/accounts.rs",
+          "back/core/user/avatars.rs",
+          "back/core/user/directory.rs",
+          "back/core/user/invitations.rs"
         ],
         "source": "core.user",
         "target": "core.store"
@@ -7280,15 +7045,7 @@
         ],
         [
           "app.dream",
-          "app.file_share"
-        ],
-        [
-          "app.dream",
           "app.llm"
-        ],
-        [
-          "app.dream",
-          "app.signals"
         ],
         [
           "app.file_share",
@@ -7611,7 +7368,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 464,
+      "domain_edges": 459,
       "fan_in": [
         {
           "count": 38,
@@ -7824,7 +7581,7 @@
           ]
         },
         {
-          "count": 19,
+          "count": 18,
           "module": "app.file_share",
           "modules": [
             "app.agent",
@@ -7833,7 +7590,6 @@
             "app.connection",
             "app.conversation",
             "app.document",
-            "app.dream",
             "app.image",
             "app.llm",
             "app.mcp",
@@ -8021,21 +7777,6 @@
           ]
         },
         {
-          "count": 9,
-          "module": "bridge.mail",
-          "modules": [
-            "app.chat",
-            "app.connection",
-            "app.conversation",
-            "app.dream",
-            "app.file_share",
-            "app.llm",
-            "app.mcp",
-            "app.messenger",
-            "app.services"
-          ]
-        },
-        {
           "count": 8,
           "module": "app.console",
           "modules": [
@@ -8047,6 +7788,20 @@
             "app.mcp",
             "app.services",
             "bridge.vscode"
+          ]
+        },
+        {
+          "count": 8,
+          "module": "bridge.mail",
+          "modules": [
+            "app.chat",
+            "app.connection",
+            "app.conversation",
+            "app.file_share",
+            "app.llm",
+            "app.mcp",
+            "app.messenger",
+            "app.services"
           ]
         },
         {
@@ -8110,18 +7865,6 @@
             "app.process",
             "app.services",
             "bridge.calendar"
-          ]
-        },
-        {
-          "count": 6,
-          "module": "app.dream",
-          "modules": [
-            "app.conversation",
-            "app.file_share",
-            "app.llm",
-            "app.project",
-            "app.signals",
-            "app.work"
           ]
         },
         {
@@ -8245,6 +7988,15 @@
             "app.file_share",
             "app.mcp",
             "app.memory"
+          ]
+        },
+        {
+          "count": 3,
+          "module": "app.dream",
+          "modules": [
+            "app.conversation",
+            "app.llm",
+            "app.work"
           ]
         },
         {
@@ -8605,7 +8357,7 @@
           ]
         },
         {
-          "count": 27,
+          "count": 26,
           "module": "app.file_share",
           "modules": [
             "app.agent",
@@ -8618,7 +8370,6 @@
             "app.conversation",
             "app.document",
             "app.documentation",
-            "app.dream",
             "app.goal",
             "app.harness",
             "app.image",
@@ -8931,23 +8682,6 @@
           ]
         },
         {
-          "count": 11,
-          "module": "app.dream",
-          "modules": [
-            "app.agent",
-            "app.browser",
-            "app.contact",
-            "app.conversation",
-            "app.document",
-            "app.file_share",
-            "app.llm",
-            "app.memory",
-            "app.signals",
-            "app.topic",
-            "bridge.mail"
-          ]
-        },
-        {
           "count": 10,
           "module": "app.connection",
           "modules": [
@@ -8992,6 +8726,21 @@
             "app.signals",
             "app.work",
             "bridge.calendar"
+          ]
+        },
+        {
+          "count": 9,
+          "module": "app.dream",
+          "modules": [
+            "app.agent",
+            "app.browser",
+            "app.contact",
+            "app.conversation",
+            "app.document",
+            "app.llm",
+            "app.memory",
+            "app.signals",
+            "app.topic"
           ]
         },
         {
@@ -9057,11 +8806,10 @@
           ]
         },
         {
-          "count": 5,
+          "count": 4,
           "module": "app.project",
           "modules": [
             "app.agent",
-            "app.dream",
             "app.file_share",
             "app.harness",
             "app.services"
@@ -9257,13 +9005,6 @@
         },
         {
           "count": 1,
-          "module": "app.signals",
-          "modules": [
-            "app.dream"
-          ]
-        },
-        {
-          "count": 1,
           "module": "bridge.affine",
           "modules": [
             "app.file_share"
@@ -9427,7 +9168,6 @@
           "app.project",
           "app.realtime",
           "app.services",
-          "app.signals",
           "app.skill",
           "app.topic",
           "app.voice",
@@ -11524,44 +11264,16 @@
         "table": "documentation_passages"
       },
       {
-        "constant": "RULESETS",
-        "file": "back/app/dream/models.rs",
-        "line": 12,
-        "module": "app.dream",
-        "table": "dream_event_rulesets"
-      },
-      {
-        "constant": "EVENT_INSTANCES",
-        "file": "back/app/dream/models.rs",
-        "line": 26,
-        "module": "app.dream",
-        "table": "dream_event_instances"
-      },
-      {
-        "constant": "OCCURRENCES",
-        "file": "back/app/dream/models.rs",
-        "line": 38,
-        "module": "app.dream",
-        "table": "dream_event_occurrences"
-      },
-      {
-        "constant": "DELIVERIES",
-        "file": "back/app/dream/models.rs",
-        "line": 73,
-        "module": "app.dream",
-        "table": "dream_event_deliveries"
-      },
-      {
         "constant": "DREAM_MONITORING",
         "file": "back/app/dream/models.rs",
-        "line": 113,
+        "line": 8,
         "module": "app.dream",
         "table": "dream_monitoring"
       },
       {
         "constant": "DREAM_RECEIPTS",
         "file": "back/app/dream/models.rs",
-        "line": 132,
+        "line": 27,
         "module": "app.dream",
         "table": "dream_receipts"
       },
@@ -13394,7 +13106,6 @@
       {
         "capabilities": [
           "actions.rs",
-          "events.rs",
           "findings.rs",
           "live.rs",
           "manual.rs",
@@ -13494,7 +13205,6 @@
       },
       {
         "capabilities": [
-          "access_events.rs",
           "attachments.rs",
           "dbadmin.rs",
           "journal.rs",
@@ -16424,7 +16134,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/mute",
         "file": "back/app/chat/preference_router.rs",
         "handler": "mute",
-        "line": 43,
+        "line": 42,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16432,7 +16142,7 @@
         "declared_path": "/api/chat/rooms/{room_id}",
         "file": "back/app/chat/preference_router.rs",
         "handler": "presentation",
-        "line": 44,
+        "line": 43,
         "method": "PATCH",
         "module": "app.chat"
       },
@@ -16440,7 +16150,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/archive",
         "file": "back/app/chat/preference_router.rs",
         "handler": "archive",
-        "line": 45,
+        "line": 44,
         "method": "PATCH",
         "module": "app.chat"
       },
@@ -17536,7 +17246,7 @@
         "declared_path": "/api/documents/{document_id}/attachments",
         "file": "back/app/document/attachment_metadata/upload.rs",
         "handler": "add",
-        "line": 27,
+        "line": 26,
         "method": "POST",
         "module": "app.document"
       },
@@ -17672,7 +17382,7 @@
         "declared_path": "/api/documents/tags",
         "file": "back/app/document/classification.rs",
         "handler": "catalogue",
-        "line": 34,
+        "line": 33,
         "method": "GET",
         "module": "app.document"
       },
@@ -17680,7 +17390,7 @@
         "declared_path": "/api/documents/{document_id}/tags",
         "file": "back/app/document/classification.rs",
         "handler": "move_document",
-        "line": 40,
+        "line": 39,
         "method": "PUT",
         "module": "app.document"
       },
@@ -17696,7 +17406,7 @@
         "declared_path": "/api/documents/{document_id}/app-permissions",
         "file": "back/app/document/data_lifecycle/applications.rs",
         "handler": "permissions",
-        "line": 19,
+        "line": 18,
         "method": "GET",
         "module": "app.document"
       },
@@ -17704,7 +17414,7 @@
         "declared_path": "/api/documents/{document_id}/app-permissions/{app_key}/{alias}",
         "file": "back/app/document/data_lifecycle/applications.rs",
         "handler": "set_permission",
-        "line": 20,
+        "line": 19,
         "method": "PUT",
         "module": "app.document"
       },
@@ -17712,7 +17422,7 @@
         "declared_path": "/api/documents/{document_id}/apps/{app_id}/datasets/{alias}",
         "file": "back/app/document/data_lifecycle/applications.rs",
         "handler": "dataset",
-        "line": 21,
+        "line": 20,
         "method": "POST",
         "module": "app.document"
       },
@@ -17904,7 +17614,7 @@
         "declared_path": "/api/documents/{document_id}/dataset-attachments",
         "file": "back/app/document/references.rs",
         "handler": "list_data",
-        "line": 29,
+        "line": 28,
         "method": "GET",
         "module": "app.document"
       },
@@ -17912,7 +17622,7 @@
         "declared_path": "/api/documents/{document_id}/dataset-attachments",
         "file": "back/app/document/references.rs",
         "handler": "add_data",
-        "line": 29,
+        "line": 28,
         "method": "PUT",
         "module": "app.document"
       },
@@ -17920,7 +17630,7 @@
         "declared_path": "/api/documents/{document_id}/dataset-attachments/{dataset_id}",
         "file": "back/app/document/references.rs",
         "handler": "remove_data",
-        "line": 30,
+        "line": 29,
         "method": "DELETE",
         "module": "app.document"
       },
@@ -18093,82 +17803,10 @@
         "module": "app.document"
       },
       {
-        "declared_path": "/api/dream/events",
-        "file": "back/app/dream/events/api.rs",
-        "handler": "catalog",
-        "line": 18,
-        "method": "GET",
-        "module": "app.dream"
-      },
-      {
-        "declared_path": "/api/dream/events",
-        "file": "back/app/dream/events/api.rs",
-        "handler": "publish",
-        "line": 18,
-        "method": "PUT",
-        "module": "app.dream"
-      },
-      {
-        "declared_path": "/api/dream/events/simulate",
-        "file": "back/app/dream/events/api.rs",
-        "handler": "simulate",
-        "line": 19,
-        "method": "POST",
-        "module": "app.dream"
-      },
-      {
-        "declared_path": "/api/dream/events/rules/{key}/suspend",
-        "file": "back/app/dream/events/api.rs",
-        "handler": "suspend",
-        "line": 20,
-        "method": "POST",
-        "module": "app.dream"
-      },
-      {
-        "declared_path": "/api/dream/events/rules/{key}/resume",
-        "file": "back/app/dream/events/api.rs",
-        "handler": "resume",
-        "line": 21,
-        "method": "POST",
-        "module": "app.dream"
-      },
-      {
-        "declared_path": "/api/dream/events/deliveries",
-        "file": "back/app/dream/events/api.rs",
-        "handler": "history",
-        "line": 22,
-        "method": "GET",
-        "module": "app.dream"
-      },
-      {
-        "declared_path": "/api/dream/events/trace",
-        "file": "back/app/dream/events/api.rs",
-        "handler": "trace",
-        "line": 23,
-        "method": "GET",
-        "module": "app.dream"
-      },
-      {
-        "declared_path": "/api/dream/events/diagnostics",
-        "file": "back/app/dream/events/api.rs",
-        "handler": "diagnostics",
-        "line": 24,
-        "method": "GET",
-        "module": "app.dream"
-      },
-      {
-        "declared_path": "/api/dream/events/deliveries/{id}/retry",
-        "file": "back/app/dream/events/api.rs",
-        "handler": "retry",
-        "line": 25,
-        "method": "POST",
-        "module": "app.dream"
-      },
-      {
         "declared_path": "/api/dream/memory/{item_id}/actions/{action}",
         "file": "back/app/dream/receipts.rs",
         "handler": "super::manual::run",
-        "line": 29,
+        "line": 28,
         "method": "POST",
         "module": "app.dream"
       },
@@ -18176,7 +17814,7 @@
         "declared_path": "/api/dream/runtime",
         "file": "back/app/dream/receipts.rs",
         "handler": "super::monitoring::runtime",
-        "line": 34,
+        "line": 33,
         "method": "GET",
         "module": "app.dream"
       },
@@ -18184,7 +17822,7 @@
         "declared_path": "/api/dream/overview",
         "file": "back/app/dream/receipts.rs",
         "handler": "super::monitoring::overview",
-        "line": 35,
+        "line": 34,
         "method": "GET",
         "module": "app.dream"
       },
@@ -18192,7 +17830,7 @@
         "declared_path": "/api/dream/receipts",
         "file": "back/app/dream/receipts.rs",
         "handler": "list",
-        "line": 36,
+        "line": 35,
         "method": "GET",
         "module": "app.dream"
       },
@@ -18200,7 +17838,7 @@
         "declared_path": "/api/dream/receipts/{receipt_id}",
         "file": "back/app/dream/receipts.rs",
         "handler": "detail",
-        "line": 37,
+        "line": 36,
         "method": "GET",
         "module": "app.dream"
       },
@@ -18208,7 +17846,7 @@
         "declared_path": "/api/dream/topic-assignment",
         "file": "back/app/dream/receipts.rs",
         "handler": "super::topic::audit",
-        "line": 38,
+        "line": 37,
         "method": "GET",
         "module": "app.dream"
       },
@@ -18216,7 +17854,7 @@
         "declared_path": "/api/dream/memory/{item_id}/actions",
         "file": "back/app/dream/receipts.rs",
         "handler": "super::actions::available",
-        "line": 39,
+        "line": 38,
         "method": "GET",
         "module": "app.dream"
       },
@@ -18320,7 +17958,7 @@
         "declared_path": "/api/file-share/files/{file_id}/content",
         "file": "back/app/file_share/downloads.rs",
         "handler": "download",
-        "line": 52,
+        "line": 51,
         "method": "GET",
         "module": "app.file_share"
       },
@@ -18328,7 +17966,7 @@
         "declared_path": "/api/file-share/files/{file_id}",
         "file": "back/app/file_share/downloads.rs",
         "handler": "rename",
-        "line": 53,
+        "line": 52,
         "method": "PATCH",
         "module": "app.file_share"
       },
@@ -18336,7 +17974,7 @@
         "declared_path": "/api/file-share/files/{file_id}/thumbnail",
         "file": "back/app/file_share/downloads.rs",
         "handler": "thumbnail::direct",
-        "line": 57,
+        "line": 56,
         "method": "GET",
         "module": "app.file_share"
       },
@@ -18344,7 +17982,7 @@
         "declared_path": "/api/file-share/browser/thumbnail",
         "file": "back/app/file_share/downloads.rs",
         "handler": "thumbnail::browser",
-        "line": 61,
+        "line": 60,
         "method": "GET",
         "module": "app.file_share"
       },
@@ -18352,7 +17990,7 @@
         "declared_path": "/api/file-share/indexing",
         "file": "back/app/file_share/indexing.rs",
         "handler": "progress",
-        "line": 131,
+        "line": 97,
         "method": "GET",
         "module": "app.file_share"
       },
@@ -18360,7 +17998,7 @@
         "declared_path": "/api/file-share/indexing",
         "file": "back/app/file_share/indexing.rs",
         "handler": "start::create",
-        "line": 131,
+        "line": 97,
         "method": "POST",
         "module": "app.file_share"
       },
@@ -18368,7 +18006,7 @@
         "declared_path": "/api/file-share/indexing/{run_id}/cancel",
         "file": "back/app/file_share/indexing.rs",
         "handler": "cancel",
-        "line": 135,
+        "line": 101,
         "method": "POST",
         "module": "app.file_share"
       },
@@ -18376,7 +18014,7 @@
         "declared_path": "/api/file-share/indexing/repairs/retry",
         "file": "back/app/file_share/indexing.rs",
         "handler": "retry",
-        "line": 136,
+        "line": 102,
         "method": "POST",
         "module": "app.file_share"
       },
@@ -18432,7 +18070,7 @@
         "declared_path": "/api/goals/agenda",
         "file": "back/app/goal/router.rs",
         "handler": "read_agenda",
-        "line": 65,
+        "line": 64,
         "method": "GET",
         "module": "app.goal"
       },
@@ -18440,7 +18078,7 @@
         "declared_path": "/api/goals/runtime-status",
         "file": "back/app/goal/router.rs",
         "handler": "runtime_status",
-        "line": 66,
+        "line": 65,
         "method": "GET",
         "module": "app.goal"
       },
@@ -18448,7 +18086,7 @@
         "declared_path": "/api/goals/settings",
         "file": "back/app/goal/router.rs",
         "handler": "read_settings",
-        "line": 67,
+        "line": 66,
         "method": "GET",
         "module": "app.goal"
       },
@@ -18456,7 +18094,7 @@
         "declared_path": "/api/goals/settings",
         "file": "back/app/goal/router.rs",
         "handler": "write_settings",
-        "line": 67,
+        "line": 66,
         "method": "PATCH",
         "module": "app.goal"
       },
@@ -18464,7 +18102,7 @@
         "declared_path": "/api/goals/tree",
         "file": "back/app/goal/router.rs",
         "handler": "read_tree",
-        "line": 71,
+        "line": 70,
         "method": "GET",
         "module": "app.goal"
       },
@@ -18472,7 +18110,7 @@
         "declared_path": "/api/goals/categories",
         "file": "back/app/goal/router.rs",
         "handler": "list_categories",
-        "line": 72,
+        "line": 71,
         "method": "GET",
         "module": "app.goal"
       },
@@ -18480,7 +18118,7 @@
         "declared_path": "/api/goals/categories",
         "file": "back/app/goal/router.rs",
         "handler": "create_category",
-        "line": 72,
+        "line": 71,
         "method": "POST",
         "module": "app.goal"
       },
@@ -18488,7 +18126,7 @@
         "declared_path": "/api/goals/categories/{id}",
         "file": "back/app/goal/router.rs",
         "handler": "rename_category",
-        "line": 76,
+        "line": 75,
         "method": "PUT",
         "module": "app.goal"
       },
@@ -18496,7 +18134,7 @@
         "declared_path": "/api/goals/categories/{id}",
         "file": "back/app/goal/router.rs",
         "handler": "delete_category",
-        "line": 76,
+        "line": 75,
         "method": "DELETE",
         "module": "app.goal"
       },
@@ -18504,7 +18142,7 @@
         "declared_path": "/api/goals/{id}/cycles",
         "file": "back/app/goal/router.rs",
         "handler": "list_cycles",
-        "line": 80,
+        "line": 79,
         "method": "GET",
         "module": "app.goal"
       },
@@ -18512,7 +18150,7 @@
         "declared_path": "/api/goals",
         "file": "back/app/goal/router.rs",
         "handler": "list_goals",
-        "line": 81,
+        "line": 80,
         "method": "GET",
         "module": "app.goal"
       },
@@ -18520,7 +18158,7 @@
         "declared_path": "/api/goals/process-options",
         "file": "back/app/goal/router.rs",
         "handler": "process_options",
-        "line": 82,
+        "line": 81,
         "method": "GET",
         "module": "app.goal"
       },
@@ -18528,7 +18166,7 @@
         "declared_path": "/api/goals/{id}",
         "file": "back/app/goal/router.rs",
         "handler": "read_goal",
-        "line": 83,
+        "line": 82,
         "method": "GET",
         "module": "app.goal"
       },
@@ -18536,7 +18174,7 @@
         "declared_path": "/api/goals/{id}",
         "file": "back/app/goal/router.rs",
         "handler": "delete_goal",
-        "line": 83,
+        "line": 82,
         "method": "DELETE",
         "module": "app.goal"
       },
@@ -18544,7 +18182,7 @@
         "declared_path": "/api/goals/{id}/pause",
         "file": "back/app/goal/router.rs",
         "handler": "pause_goal",
-        "line": 84,
+        "line": 83,
         "method": "POST",
         "module": "app.goal"
       },
@@ -18552,7 +18190,7 @@
         "declared_path": "/api/goals/{id}/complete",
         "file": "back/app/goal/router.rs",
         "handler": "complete_goal",
-        "line": 85,
+        "line": 84,
         "method": "POST",
         "module": "app.goal"
       },
@@ -18560,7 +18198,7 @@
         "declared_path": "/api/goals",
         "file": "back/app/goal/router.rs",
         "handler": "create_goal",
-        "line": 90,
+        "line": 89,
         "method": "POST",
         "module": "app.goal"
       },
@@ -18568,7 +18206,7 @@
         "declared_path": "/api/goals/{id}",
         "file": "back/app/goal/router.rs",
         "handler": "update_goal",
-        "line": 91,
+        "line": 90,
         "method": "PUT",
         "module": "app.goal"
       },
@@ -18576,7 +18214,7 @@
         "declared_path": "/api/goals/referrers/messenger",
         "file": "back/app/goal/router.rs",
         "handler": "list_referrers",
-        "line": 92,
+        "line": 91,
         "method": "GET",
         "module": "app.goal"
       },
@@ -18584,7 +18222,7 @@
         "declared_path": "/api/goals/{id}/resume",
         "file": "back/app/goal/router.rs",
         "handler": "resume_goal",
-        "line": 93,
+        "line": 92,
         "method": "POST",
         "module": "app.goal"
       },
@@ -18592,7 +18230,7 @@
         "declared_path": "/api/goals/{id}/run-now",
         "file": "back/app/goal/router.rs",
         "handler": "queue_goal_run",
-        "line": 94,
+        "line": 93,
         "method": "POST",
         "module": "app.goal"
       },
@@ -20168,7 +19806,7 @@
         "declared_path": "/api/plugins/{code}/templates/{template_code}",
         "file": "back/app/plugin/router.rs",
         "handler": "template",
-        "line": 383,
+        "line": 387,
         "method": "GET",
         "module": "app.plugin"
       },
@@ -20176,7 +19814,7 @@
         "declared_path": "/api/plugins/assets/{digest}/{filename}",
         "file": "back/app/plugin/router.rs",
         "handler": "asset",
-        "line": 387,
+        "line": 391,
         "method": "GET",
         "module": "app.plugin"
       },
@@ -20240,7 +19878,7 @@
         "declared_path": "/api/processes/internal/definitions/{code}/archive",
         "file": "back/app/process/definition_archive.rs",
         "handler": "archive",
-        "line": 31,
+        "line": 30,
         "method": "POST",
         "module": "app.process"
       },
@@ -20248,7 +19886,7 @@
         "declared_path": "/api/processes/internal/definitions/{code}/restore",
         "file": "back/app/process/definition_archive.rs",
         "handler": "restore",
-        "line": 35,
+        "line": 34,
         "method": "POST",
         "module": "app.process"
       },
@@ -20312,7 +19950,7 @@
         "declared_path": "/api/processes/internal/definitions",
         "file": "back/app/process/definition_write.rs",
         "handler": "create",
-        "line": 30,
+        "line": 29,
         "method": "POST",
         "module": "app.process"
       },
@@ -20320,7 +19958,7 @@
         "declared_path": "/api/processes/internal/definitions/{code}",
         "file": "back/app/process/definition_write.rs",
         "handler": "update",
-        "line": 31,
+        "line": 30,
         "method": "PUT",
         "module": "app.process"
       },
@@ -21752,7 +21390,7 @@
         "declared_path": "/api/authorize/users/{user_id}/assignments",
         "file": "back/core/authorize/account_assignments.rs",
         "handler": "list",
-        "line": 201,
+        "line": 193,
         "method": "GET",
         "module": "core.authorize"
       },
@@ -21760,7 +21398,7 @@
         "declared_path": "/api/authorize/assignment-user-options",
         "file": "back/core/authorize/account_assignments.rs",
         "handler": "user_options",
-        "line": 202,
+        "line": 194,
         "method": "GET",
         "module": "core.authorize"
       },
@@ -21768,7 +21406,7 @@
         "declared_path": "/api/authorize/assignments",
         "file": "back/core/authorize/account_assignments.rs",
         "handler": "list_all",
-        "line": 203,
+        "line": 195,
         "method": "GET",
         "module": "core.authorize"
       },
@@ -21776,7 +21414,7 @@
         "declared_path": "/api/authorize/assignments/{id}/default",
         "file": "back/core/authorize/account_assignments.rs",
         "handler": "set_default",
-        "line": 208,
+        "line": 200,
         "method": "PUT",
         "module": "core.authorize"
       },
@@ -21784,7 +21422,7 @@
         "declared_path": "/api/authorize/assignments",
         "file": "back/core/authorize/account_assignments.rs",
         "handler": "create",
-        "line": 209,
+        "line": 201,
         "method": "POST",
         "module": "core.authorize"
       },
@@ -21792,7 +21430,7 @@
         "declared_path": "/api/authorize/assignments/{id}",
         "file": "back/core/authorize/account_assignments.rs",
         "handler": "remove",
-        "line": 210,
+        "line": 202,
         "method": "DELETE",
         "module": "core.authorize"
       },
@@ -22600,7 +22238,7 @@
         "declared_path": "/api/n8n/settings",
         "file": "back/app/process/mod.rs",
         "handler": "n8n::settings",
-        "line": 250,
+        "line": 255,
         "method": "GET",
         "module": "app.process"
       },
@@ -22608,7 +22246,7 @@
         "declared_path": "/api/n8n/test",
         "file": "back/app/process/mod.rs",
         "handler": "n8n::test_connection",
-        "line": 251,
+        "line": 256,
         "method": "POST",
         "module": "app.process"
       }
@@ -23434,11 +23072,8 @@
       },
       {
         "files": [
-          "front/app/dream/components/EventPanel.vue",
-          "front/app/dream/components/useEventPage.ts",
           "front/app/dream/pages/index.vue",
-          "front/app/dream/services/dreamService.ts",
-          "front/app/dream/services/eventService.ts"
+          "front/app/dream/services/dreamService.ts"
         ],
         "source": "app/dream",
         "target": "core/api"
@@ -23461,11 +23096,6 @@
       },
       {
         "files": [
-          "front/app/dream/components/EventDeliveryList.vue",
-          "front/app/dream/components/EventDiagnostics.vue",
-          "front/app/dream/components/EventPanel.vue",
-          "front/app/dream/components/EventRule.vue",
-          "front/app/dream/components/EventTrace.vue",
           "front/app/dream/pages/index.vue"
         ],
         "source": "app/dream",
@@ -26103,7 +25733,6 @@
       },
       {
         "capabilities": [
-          "components",
           "i18n.ts",
           "navigation.ts",
           "pages",
@@ -26887,18 +26516,13 @@
       "TRACE",
       "WARNING"
     ],
-    "env_example": [
-      "AGENT_MCP_CONVERSATION_MOUNT_CONCURRENCY",
-      "AGENT_MCP_MOUNT_CONCURRENCY",
+    "env_example": [],
+    "env_only": [],
+    "missing_from_env_example": [
       "APP_ENV",
       "APP_HOST",
       "APP_NAME",
-      "BACK_ALLOWED_HOSTS",
-      "BROWSER_EXECUTOR_CPUS",
-      "BROWSER_EXECUTOR_MEMORY_LIMIT",
-      "BROWSER_RENDER_TIMEOUT_SECONDS",
-      "CLAUDE_MAX_PROCESSES",
-      "CONVERSATION_WORKER_CONCURRENCY",
+      "CRITICAL",
       "DBADMIN_COMMAND_TIMEOUT_SECONDS",
       "DB_LOCK_TIMEOUT_MS",
       "DB_MAX_OVERFLOW",
@@ -26906,88 +26530,19 @@
       "DB_POOL_RECYCLE",
       "DB_POOL_SIZE",
       "DB_POOL_TIMEOUT",
-      "DB_PROBE_TIMEOUT_SECONDS",
       "DB_STATEMENT_TIMEOUT_MS",
-      "DEV_DEBUGPY_PORT",
-      "DEV_HOST_USER_ID",
-      "ENCRYPTION_MASTER_KEY",
-      "LOG_LEVEL",
-      "PLUGIN_CATALOG_DIRECTORY",
-      "PLUGIN_CATALOG_REMOTE_PUBLIC_KEY",
-      "PLUGIN_CATALOG_REMOTE_URL",
-      "PLUGIN_EXECUTABLE_PUBLISHERS",
-      "PLUGIN_TRUSTED_PUBLISHERS",
-      "POSTGRES_DB",
-      "POSTGRES_HOST",
-      "POSTGRES_MODE",
-      "POSTGRES_PASSWORD",
-      "POSTGRES_PORT",
-      "POSTGRES_USER",
-      "PROCESS_PYTHON_RUNNER_TOKEN",
-      "PROCESS_PYTHON_RUNNER_URL",
-      "REMOTE_CONTROL_TIMEOUT_SECONDS",
-      "SSH_EXECUTOR_CPUS",
-      "SSH_EXECUTOR_ENABLED",
-      "SSH_EXECUTOR_MEMORY_LIMIT",
-      "TZ",
-      "WEBRTC_ICE_URLS",
-      "WEBRTC_TURN_CPUS",
-      "WEBRTC_TURN_HOST",
-      "WEBRTC_TURN_IMAGE",
-      "WEBRTC_TURN_MAX_PORT",
-      "WEBRTC_TURN_MEMORY_LIMIT",
-      "WEBRTC_TURN_MIN_PORT",
-      "WEBRTC_TURN_MODE",
-      "WEBRTC_TURN_PORT",
-      "WEBRTC_TURN_RELAY_IP",
-      "WEBRTC_TURN_RELAY_IP_RESOLVED",
-      "WEBRTC_TURN_SHARED_SECRET",
-      "WEBRTC_TURN_TTL_SECONDS"
-    ],
-    "env_only": [
-      "AGENT_MCP_CONVERSATION_MOUNT_CONCURRENCY",
-      "AGENT_MCP_MOUNT_CONCURRENCY",
-      "BACK_ALLOWED_HOSTS",
-      "BROWSER_EXECUTOR_CPUS",
-      "BROWSER_EXECUTOR_MEMORY_LIMIT",
-      "BROWSER_RENDER_TIMEOUT_SECONDS",
-      "CLAUDE_MAX_PROCESSES",
-      "CONVERSATION_WORKER_CONCURRENCY",
-      "DB_PROBE_TIMEOUT_SECONDS",
-      "DEV_DEBUGPY_PORT",
-      "DEV_HOST_USER_ID",
-      "PLUGIN_CATALOG_DIRECTORY",
-      "PLUGIN_CATALOG_REMOTE_PUBLIC_KEY",
-      "PLUGIN_CATALOG_REMOTE_URL",
-      "PLUGIN_EXECUTABLE_PUBLISHERS",
-      "PLUGIN_TRUSTED_PUBLISHERS",
-      "POSTGRES_MODE",
-      "PROCESS_PYTHON_RUNNER_TOKEN",
-      "PROCESS_PYTHON_RUNNER_URL",
-      "SSH_EXECUTOR_CPUS",
-      "SSH_EXECUTOR_ENABLED",
-      "SSH_EXECUTOR_MEMORY_LIMIT",
-      "TZ",
-      "WEBRTC_ICE_URLS",
-      "WEBRTC_TURN_CPUS",
-      "WEBRTC_TURN_HOST",
-      "WEBRTC_TURN_IMAGE",
-      "WEBRTC_TURN_MAX_PORT",
-      "WEBRTC_TURN_MEMORY_LIMIT",
-      "WEBRTC_TURN_MIN_PORT",
-      "WEBRTC_TURN_MODE",
-      "WEBRTC_TURN_PORT",
-      "WEBRTC_TURN_RELAY_IP",
-      "WEBRTC_TURN_RELAY_IP_RESOLVED",
-      "WEBRTC_TURN_SHARED_SECRET",
-      "WEBRTC_TURN_TTL_SECONDS"
-    ],
-    "missing_from_env_example": [
-      "CRITICAL",
       "DEBUG",
+      "ENCRYPTION_MASTER_KEY",
       "ERROR",
       "GALARIS_MEMORY_ROOT",
       "INFO",
+      "LOG_LEVEL",
+      "POSTGRES_DB",
+      "POSTGRES_HOST",
+      "POSTGRES_PASSWORD",
+      "POSTGRES_PORT",
+      "POSTGRES_USER",
+      "REMOTE_CONTROL_TIMEOUT_SECONDS",
       "SUCCESS",
       "TRACE",
       "WARNING"

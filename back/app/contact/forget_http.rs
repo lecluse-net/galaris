@@ -61,7 +61,7 @@ async fn forget(
     let id = parse_id(&raw)?;
     let mut tx = state.pool.begin().await?;
     let mut result = forget_in(&mut tx, &actor, id).await.map_err(failure)?;
-    crate::core::events::Fact::ContactForgotten.commit(tx).await?;
+    tx.commit().await?;
 
     let removed = result.resources_deleted
         + roots

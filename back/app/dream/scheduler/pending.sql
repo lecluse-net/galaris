@@ -15,20 +15,10 @@ WITH receipts AS (
     WHERE (mechanism_key=ANY($1) OR
            (mechanism_key='memory.file_catalogue' AND subject_kind='file_directory'))
       AND status IN ('running','retry')
-), leases AS (
-    SELECT bool_or(lease_expires_at<=statement_timestamp()) AS expired,
-        min(lease_expires_at) FILTER (WHERE lease_expires_at>statement_timestamp()) AS lease
-    FROM public.dream_event_deliveries WHERE status='running'
 )
-SELECT coalesce(r.expired,false) OR coalesce(l.expired,false) AS expired,
-       least(r.lease,l.lease) AS lease,
+SELECT coalesce(r.expired,false) AS expired, r.lease,
        coalesce(r.directory_retry,false) AS directory_retry,
        coalesce(r.ready,false) AS retries,
        r.next_retry,
-       EXISTS(SELECT FROM public.dream_event_deliveries
-           WHERE status IN ('pending','retry') AND available_at<=statement_timestamp()) AS deliveries,
-       CASE WHEN EXISTS(SELECT FROM public.dream_event_deliveries
-           WHERE status IN ('pending','retry') AND available_at>statement_timestamp())
-           THEN statement_timestamp() END AS scheduled,
        EXISTS(SELECT FROM public.file_index_runs WHERE {due}) AS files
-FROM receipts r CROSS JOIN leases l
+FROM receipts r

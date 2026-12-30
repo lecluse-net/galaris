@@ -75,28 +75,6 @@ pub(crate) async fn lock_task_access(
     .await
 }
 
-/// A previous gain/change event carries no grant. Delivery must consult
-/// the recipient's current projection, including private agent ownership.
-pub(crate) async fn has_event_access(
-    db: &mut sqlx::PgConnection,
-    file: uuid::Uuid,
-    user: Option<i32>,
-    agent: Option<i32>,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.file_user_access WHERE file_id=$1 AND user_id=$2
-           AND (via_task OR via_document OR via_chat))
-         OR EXISTS(SELECT FROM public.file_agent_access WHERE file_id=$1 AND agent_id=$3
-           AND (via_task OR via_document OR via_chat OR EXISTS (
-             SELECT FROM public.file_owners WHERE file_id=$1 AND agent_id=$3)))",
-    )
-    .bind(file)
-    .bind(user)
-    .bind(agent)
-    .fetch_one(db)
-    .await
-}
-
 /// Check the exact principal while holding the file lock until the destination
 /// alias commits. A project permission alone cannot authorize another domain.
 pub(crate) async fn can_reshare(

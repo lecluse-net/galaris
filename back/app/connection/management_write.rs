@@ -12,7 +12,7 @@ use crate::{
         agent,
         services::management_read::{self as services, ConnectionConfiguration},
     },
-    core::{events::Fact, http::ApiError, user::Actor},
+    core::{http::ApiError, user::Actor},
 };
 use axum::http::HeaderMap;
 use serde::Serialize;
@@ -302,8 +302,7 @@ pub(super) async fn update_personal(
     before: bool,
     active: Option<bool>,
     changed: bool,
-) -> Result<Vec<Fact>, ApiError> {
-    let mut facts = Vec::new();
+) -> Result<bool, ApiError> {
     if changed {
         let shared = sqlx::query(
             "SELECT FROM public.connection_resource_shares r JOIN public.share_configs sc ON sc.id=r.share_id
@@ -318,7 +317,6 @@ pub(super) async fn update_personal(
                 "Revoke resource shares before changing the account",
             ));
         }
-        facts.push(Fact::ConnectionParametersUpdated);
     }
     if let Some(active) = active.filter(|active| *active != before) {
         sqlx::query("UPDATE public.connections SET active=$2 WHERE id=$1")
@@ -326,14 +324,7 @@ pub(super) async fn update_personal(
             .bind(active)
             .execute(db)
             .await?;
-        facts.push(if active {
-            Fact::ConnectionEnabled
-        } else {
-            Fact::ConnectionDisabled
-        });
+        return Ok(true);
     }
-    if !facts.is_empty() {
-        facts.push(Fact::ConnectionUpdated);
-    }
-    Ok(facts)
+    Ok(changed)
 }

@@ -196,6 +196,6 @@ pub(super) async fn import(
     };
     let mut result = definition_result(outcome, &headers)?;
     result["created"] = json!(created);
-    crate::core::events::Fact::ServiceImported.commit(tx).await?;
+    crate::core::store::Invalidation::listeners(&["services", "connections", "connection_params"]).commit(tx).await?;
     Ok(Json(result))
 }

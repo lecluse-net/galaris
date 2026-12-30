@@ -255,13 +255,7 @@ async fn create(
         Some(body) => body,
         None => items::public_item(&mut tx, item, true).await?,
     };
-    binary::finish(
-        tx,
-        upload,
-        crate::core::events::Fact::MemoryItemCreated,
-        duplicate.is_none(),
-    )
-    .await?;
+    binary::finish(tx, upload).await?;
     Ok((StatusCode::CREATED, Json(body)))
 }
 
@@ -362,21 +356,14 @@ async fn replace(
     } else {
         None
     };
-    let changed =
-        items::replace(&mut tx, &row, actor.user.id, query.actor_agent_id, &draft).await?;
+    items::replace(&mut tx, &row, actor.user.id, query.actor_agent_id, &draft).await?;
     let body = items::public_item(
         &mut tx,
         item,
         global || !draft.fields.read_only.unwrap_or(row.read_only),
     )
     .await?;
-    binary::finish(
-        tx,
-        upload,
-        crate::core::events::Fact::MemoryItemUpdated,
-        changed,
-    )
-    .await?;
+    binary::finish(tx, upload).await?;
     Ok(Json(body))
 }
 

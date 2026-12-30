@@ -16,12 +16,15 @@ fn event_launch_occurrence_changes_use_effective_local_dates() {
         ..Update::default()
     };
     let zone = chrono_tz::Europe::Paris;
-    let facts = update_content(&mut document, &data, zone).unwrap();
-    assert!(facts.contains(&Fact::CalendarOccurrenceExceptionCreated));
-    assert!(facts.contains(&Fact::CalendarOccurrenceRescheduled));
-    assert!(facts.contains(&Fact::CalendarEventLocationChanged));
-    assert!(!facts.contains(&Fact::CalendarEventDurationChanged));
-    assert!(update_content(&mut document, &data, zone).unwrap().is_empty());
+    for _ in 0..2 {
+        update_content(&mut document, &data, zone).unwrap();
+        assert_eq!(document.children.len(), 2);
+        let exception = &document.children[1];
+        assert_eq!(exception.text("LOCATION"), "Room A");
+        let (start, end) = ical::range(exception, zone).unwrap();
+        assert_eq!(start, data.start.unwrap());
+        assert_eq!(end, data.end.unwrap());
+    }
 }
 
 #[test]

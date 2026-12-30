@@ -95,9 +95,7 @@ async fn listener_with_encryption(
         .merge(crate::app::services::authorization_read_router::routes())
         .merge(crate::app::agent::management_read::routes())
         .merge(crate::app::mcp::tokens::routes())
-        .merge(crate::app::messenger::mail::routes().layer(axum::Extension(
-            crate::app::dream::events::Engine::default(),
-        )))
+        .merge(crate::app::messenger::mail::routes())
         .with_state(AppState {
             pool,
             encryption,
