@@ -116,7 +116,6 @@ pub const ACTIVE: &[Module] = &[
     app::connection::MODULE,
     app::calendar::MODULE,
     app::skill::MODULE,
-    app::webhook::MODULE,
     app::llm::MODULE,
     app::topic::MODULE,
     app::document::MODULE,

@@ -267,7 +267,7 @@ parameter is absent, the first update generates a new key without reading `.env`
 old access tokens and MFA recovery codes. Subsequent updates preserve it. An invalid persistent
 value stops startup instead of silently rotating the key.
 
-The generic `/api/webhook/*` endpoint is disabled and `AUTH_WEBHOOK_TOKEN` is retired.
+The generic `/api/webhook/*` endpoint has been removed and `AUTH_WEBHOOK_TOKEN` is retired.
 Messaging bridge callbacks and user tokens remain independent. After verifying persistent
 credentials, `make update` removes the legacy `AUTH_SECRET_KEY`, `BROWSER_EXECUTOR_TOKEN` and
 `AUTH_WEBHOOK_TOKEN` variables from `.env`. `ENCRYPTION_MASTER_KEY` remains in `.env`, with its

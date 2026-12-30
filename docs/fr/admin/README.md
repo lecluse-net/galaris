@@ -273,7 +273,7 @@ sans reprise du `.env` : les anciens jetons d’accès et codes de secours MFA d
 invalides. Les mises à jour suivantes conservent cette clé. Une valeur persistée invalide bloque
 le démarrage au lieu de provoquer une rotation silencieuse.
 
-Le webhook générique `/api/webhook/*` est désactivé ; `AUTH_WEBHOOK_TOKEN` est retiré.
+Le webhook générique `/api/webhook/*` a été supprimé ; `AUTH_WEBHOOK_TOKEN` est retiré.
 Les callbacks des bridges de messagerie et les tokens utilisateur restent indépendants.
 Après vérification des secrets persistés, `make update` retire du `.env` les anciennes
 variables `AUTH_SECRET_KEY`, `BROWSER_EXECUTOR_TOKEN` et `AUTH_WEBHOOK_TOKEN`.

@@ -3692,15 +3692,9 @@ notify its conversation. Eligible definitions/results project into Memory. Opera
 starts, stale active runs, recent failures and separate retention for raw snapshots, events, outputs
 and runs.
 
-### Generic webhooks
-
-The Webhook module exposes no generic Work-creation endpoint. Dedicated Process callbacks, messaging
-integrations and authenticated APIs retain their own controls; conversational input normalises and
-enters through Messenger.
-
 Sources: [API](../../../back/app/process/mod.rs), [schemas](../../../back/app/process/mod.rs),
 [flow](../architecture/flows/process.md), [n8n](../../../back/bridge/n8n/mod.rs),
-[Webhook](../../../back/app/webhook/mod.rs), [n8n example](../n8n/README.md).
+[n8n example](../n8n/README.md).
 
 <a id="lab"></a>
 ## 25. AI Lab and evaluation
@@ -4376,7 +4370,6 @@ for subsequent calls without editing client files. Logs retain token name and ac
 | Agent Lab | Optional globally off-by-default connection/skill; only the skill is individually granted to the initial assistant. AI benchmarks do not automatically apply settings to production. Process campaigns execute real runs/effects. Captures/diagnosis need Admin. |
 | Synthetic cases | 1–20 contextual cases, all drafts, saved wholly or not at all. |
 | Lab assessments | Missing scores are not zero; agent/human/judge reviews separate; descriptive comparison is not statistical superiority. |
-| Generic webhook | No active endpoint; dedicated integrations retain their own contracts. |
 | Traces | Only provider/runtime-exposed data, with limits and redaction. |
 | Work organization | Direct actions, durable milestones or clarification before execution; declared progress remains distinct from proof of success. |
 | Execution scope | Sourced requirements/targets for new work items; checks for functions declaring effects, preserving ACLs and native authorization. |
@@ -4885,7 +4878,6 @@ Each declared module maps to one or more sections. Runtime activation and config
 | `app.harnesses` | [Harness catalogue, selection and lifecycle](#harnais) |
 | `app.connection` | [Agent connections/settings](#outils) |
 | `app.skill` | [Library/permissions](#skills), [learning](#dream) |
-| `app.webhook` | [No active generic endpoint; dedicated integration input](#processus) |
 | `app.llm` | [Models, profiles, gateways, credits and durable inference](#modeles), [document reading/analysis](#harnais), [traces/costs](#supervision) |
 | `app.topic` | [Topics and classification](#sujets) |
 | `app.document` | [Text, Data and Mind Map documents, current summaries, versions, applications, rights and filing](#documents), [authoring and contextual conversation](#chat) |

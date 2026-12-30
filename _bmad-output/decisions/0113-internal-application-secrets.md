@@ -25,10 +25,10 @@ Un fichier existant invalide arrête l’opération au lieu d’être écrasé.
 La décision 0115 applique aussi la génération interne à Web Push.
 Les sauvegardes incluent toujours `.env`, la base et le nouveau volume navigateur.
 
-Le router webhook générique obsolète ne déclare plus de routes. Le module et son contrat
-restent déclarés pour conserver la traduction métier en vue d’une éventuelle modernisation. Les anciens tests
-de parsing HTTP sont remplacés par la garantie que l’endpoint ne peut plus être appelé ;
-les garanties d’idempotence du service métier restent testées.
+Le 30 décembre 2026, à la demande de l’utilisateur, le module générique `app.webhook`
+a été supprimé. Seule sa déclaration subsistait dans le serveur Rust. Le test HTTP
+conserve la garantie que les anciennes routes renvoient 404. Les callbacks dédiés
+des intégrations restent indépendants.
 
 Après un démarrage sain, une vérification en lecture seule valide les secrets persistés
 avant de supprimer uniquement `AUTH_SECRET_KEY`,

@@ -489,10 +489,6 @@ Local admission delay is separate from provider latency and is not a billing cei
 
 `make tests-rust-dbadmin` covers native schema transitions and recovery on disposable PostgreSQL.
 
-Generic webhooks accept `Idempotency-Key` (1–255 characters). Replaying the same payload
-for the same connection returns the original Work. Reusing that key with another payload
-returns 409. Requests without a key remain distinct.
-
 Memory revision endpoints accept `limit`/`offset`, default 50, maximum 500; subsequent pages
 remain available in the UI. Document browsing does not load revision relationships and
 deduplicates keyword facets in SQL. Conversation and Process owners release completed traces

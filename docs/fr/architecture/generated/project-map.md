@@ -9,7 +9,7 @@ tests restent l’autorité sur le comportement.
 
 ## Résumé
 
-- 76 modules backend déclarés ;
+- 75 modules backend déclarés ;
 - 39 modules frontend déclarés ;
 - 769 arêtes de dépendance backend ;
 - 239 arêtes de dépendance frontend ;
@@ -43,7 +43,6 @@ tests restent l’autorité sur le comportement.
 | `app.connection` | app | non | oui | `account_params.rs`, `administration.rs`, `agent_change.rs`, `authorization.rs`, `calendar_oauth.rs`, `capabilities.rs`, `delegated_catalogue.rs`, `diagnostics.rs`, `initial_grants.rs`, `management_read.rs`, `management_write.rs`, `mcp_oauth.rs`, `messenger_account.rs`, `metadata.rs`, `mod.rs`, `models.rs`, `oauth.rs`, `parameters.rs`, `policy_router.rs`, `privileges.rs`, `refresh.rs`, `resources.rs`, `runtime.rs`, `singleton_migration.rs` |
 | `app.calendar` | app | non | oui | `dbadmin.rs`, `diagnostics.rs`, `dispatch.rs`, `event_commands.rs`, `event_read.rs`, `event_store.rs`, `execution_read.rs`, `feed_commands.rs`, `feeds.rs`, `ical.rs`, `ical_wire.rs`, `journal.rs`, `legacy_task_admissions.rs`, `mcp.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `provider_codec.rs`, `resources.rs`, `router.rs`, `sync.rs` |
 | `app.skill` | app | non | oui | `archives.rs`, `authorization.rs`, `change.rs`, `files.rs`, `learning.rs`, `mcp.rs`, `metadata.rs`, `migration.rs`, `mod.rs`, `models.rs`, `ownership.rs`, `personal.rs`, `privileges.rs`, `router.rs`, `runtime.rs`, `seed.rs`, `service.rs`, `storage.rs` |
-| `app.webhook` | app | non | oui | `mod.rs` |
 | `app.llm` | app | non | oui | `analysis_read.rs`, `audio_transport.rs`, `budget_router.rs`, `call_read.rs`, `call_reconciliation.rs`, `call_router.rs`, `chat_dictation.rs`, `chat_proxy.rs`, `chat_speech.rs`, `codex_accounts.rs`, `configured_embeddings.rs`, `configured_models.rs`, `contact.rs`, `context_warning.rs`, `cost.rs`, `decision_execution.rs`, `decision_router.rs`, `discovery.rs`, `document_summary.rs`, `embedded_anthropic.rs`, `embedded_limit.rs`, `embedded_receipts.rs`, `embedding.rs`, `embedding_router.rs`, `event_retention.rs`, `inference_router.rs`, `mod.rs`, `model_admission.rs`, `models.rs`, `personal_audio.rs`, `personal_preferences.rs`, `privileges.rs`, `process.rs`, `profile_admin.rs`, `profile_selection.rs`, `provider_admin.rs`, `provider_capacity.rs`, `provider_catalog.rs`, `provider_catalog_index.rs`, `provider_pricing.rs`, `provider_resources.rs`, `provider_router.rs`, `provider_seed.rs`, `provider_signed.rs`, `provider_specialized.rs`, `rig.rs`, `run_usage.rs`, `setup_status.rs`, `speech_transport.rs`, `store.rs`, `trace_retention.rs`, `video_output_migration.rs`, `worker.rs` |
 | `app.topic` | app | non | oui | `catalogue.rs`, `change.rs`, `content.rs`, `edit.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `read.rs`, `resources.rs`, `router.rs`, `tools.rs` |
 | `app.document` | app | non | oui | `agent_library.rs`, `attachment_metadata.rs`, `browse_references.rs`, `chart.rs`, `chat.rs`, `classification.rs`, `create.rs`, `data_lifecycle.rs`, `data_query.rs`, `deletion.rs`, `export_pdf.rs`, `file_browser.rs`, `file_change.rs`, `file_search.rs`, `folder_collections.rs`, `format_migration.rs`, `formats.rs`, `goal_tracking.rs`, `human_memory.rs`, `import.rs`, `library.rs`, `library_facets.rs`, `library_keywords.rs`, `link_card.rs`, `live_acl.rs`, `logical_folder.rs`, `managed_write.rs`, `manager_projection.rs`, `mcp_reads.rs`, `mcp_share.rs`, `mindmap_summary.rs`, `mod.rs`, `models.rs`, `owner_options.rs`, `ownership.rs`, `plugin_content.rs`, `privilege_migration.rs`, `privileges.rs`, `projection.rs`, `realtime.rs`, `references.rs`, `resource_cleanup.rs`, `safety.rs`, `sharing_level.rs`, `sharing_reads.rs`, `source.rs`, `summary.rs`, `summary_http.rs`, `summary_source.rs`, `text_attachments.rs`, `text_edit.rs`, `thumbnail.rs`, `topic_assignment.rs`, `topic_catalogue.rs`, `work_files.rs` |
@@ -585,7 +584,7 @@ tests restent l’autorité sur le comportement.
 | `app.memory` | `core.websocket` | `back/app/memory/cleanup_journal.rs`, `back/app/memory/indexing/documents.rs`, `back/app/memory/indexing/repair.rs`, `back/app/memory/projection.rs` |
 | `app.messenger` | `app.agent` | `back/app/messenger/directory.rs`, `back/app/messenger/external_ingress/input.rs`, `back/app/messenger/native_room_list.rs`, `back/app/messenger/process_choices.rs` |
 | `app.messenger` | `app.connection` | `back/app/messenger/archived_accounts.rs`, `back/app/messenger/catalogue.rs`, `back/app/messenger/external_ingress.rs`, `back/app/messenger/external_ingress/talk.rs`, `back/app/messenger/external_ingress/whatsapp.rs`, `back/app/messenger/remote.rs` |
-| `app.messenger` | `app.contact` | `back/app/messenger/native_input.rs`, `back/app/messenger/native_reply.rs` |
+| `app.messenger` | `app.contact` | `back/app/messenger/native_input.rs`, `back/app/messenger/native_input/context.rs`, `back/app/messenger/native_reply.rs` |
 | `app.messenger` | `app.dispatch` | `back/app/messenger/native_input/recovery.rs` |
 | `app.messenger` | `app.document` | `back/app/messenger/native_history/delivery/files.rs` |
 | `app.messenger` | `app.file_share` | `back/app/messenger/external_ingress/push.rs` |

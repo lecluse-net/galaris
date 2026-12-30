@@ -4667,16 +4667,9 @@ conversation d’origine. Des définitions/résultats admissibles sont projetés
 L’exploitation expose les départs en attente, les runs anciens encore actifs, les échecs récents et
 la rétention séparée des snapshots bruts, événements, sorties et runs.
 
-### Webhooks génériques
-
-Le module Webhook ne publie aucun endpoint générique de création de travail. Les entrées externes
-disponibles passent par les intégrations dédiées : callbacks Process, canaux de messagerie et
-API authentifiées. Les callbacks des bridges conservent leurs propres contrôles ; les messages
-conversationnels sont normalisés et admis par Messenger.
-
 Sources : [Process](../../../back/app/process/mod.rs), [contrats](../../../back/app/process/mod.rs),
 [flux](../architecture/flows/process.md), [n8n](../../../back/bridge/n8n/mod.rs),
-[webhook](../../../back/app/webhook/mod.rs), [exemple n8n](../n8n/README.md).
+[exemple n8n](../n8n/README.md).
 
 <a id="lab"></a>
 ## 25. Lab IA et évaluation
@@ -5512,7 +5505,6 @@ nom du jeton utilisé et conserve le fournisseur et le modèle réellement solli
 | Lab agentique | Connexion et compétence optionnelles, inactives globalement par défaut ; seule la compétence est attribuée individuellement à l’assistant Galaris initial. Les benchmarks IA n’appliquent pas automatiquement leurs réglages à la production. Les campagnes Process exécutent de vrais runs et leurs effets. Captures et diagnostics exigent l’inspection Admin. |
 | Génération synthétique | De 1 à 20 cas adaptés au mécanisme et éventuellement au contexte d’un jeu ; tous restent brouillons et le jeu est enregistré intégralement ou pas du tout. |
 | Notes et revues du Lab | Une note absente ne vaut pas zéro ; avis agents, revues humaines et juge restent distincts. Les comparaisons descriptives ne prouvent pas une supériorité statistique. |
-| Webhook générique | Aucun endpoint actif ; les callbacks et entrées des intégrations dédiées gardent leurs contrats propres. |
 | Traces | Restitution de ce que le provider/runtime expose, avec limites et expurgation. |
 | Organisation du travail | Actions directes, suivi durable par jalons ou clarification avant exécution ; progrès déclaré distinct des preuves de réussite. |
 | Portée d’exécution | Exigences et cibles sourcées pour les nouveaux travaux ; contrôles d’effets pour les fonctions qui les déclarent, sans remplacer ACL et autorisations natives. |
@@ -6036,7 +6028,6 @@ d’activation et de configuration restent celles du runtime.
 | `app.harnesses` | [Catalogue, sélection et cycle de vie des harnais](#harnais) |
 | `app.connection` | [Connexions par agent et paramètres](#outils) |
 | `app.skill` | [Bibliothèque et autorisations](#skills), [apprentissage](#dream) |
-| `app.webhook` | [Module sans endpoint générique actif ; entrées externes via les intégrations dédiées](#processus) |
 | `app.llm` | [Modèles, profils, passerelles, crédits et inférences durables](#modeles), [lecture et analyses documentaires](#harnais), [traces et coûts](#supervision) |
 | `app.topic` | [Dossiers thématiques et classement](#sujets) |
 | `app.document` | [Documents Texte, Données et Carte mentale, résumés courants, versions, applications, droits et classement](#documents), [rédaction et conversation contextuelle](#chat) |

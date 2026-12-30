@@ -4037,6 +4037,7 @@
       {
         "files": [
           "back/app/messenger/native_input.rs",
+          "back/app/messenger/native_input/context.rs",
           "back/app/messenger/native_reply.rs"
         ],
         "source": "app.messenger",
@@ -13037,16 +13038,6 @@
         "layer": "app",
         "name": "app.skill",
         "path": "back/app/skill"
-      },
-      {
-        "capabilities": [
-          "mod.rs"
-        ],
-        "conditional": false,
-        "exists": true,
-        "layer": "app",
-        "name": "app.webhook",
-        "path": "back/app/webhook"
       },
       {
         "capabilities": [

@@ -545,10 +545,6 @@ ne constitue un plafond garanti de facturation.
 
 `make tests-rust-dbadmin` couvre les évolutions déclaratives et la reprise avec le moteur natif sur un PostgreSQL jetable.
 
-Le webhook générique accepte `Idempotency-Key` (1 à 255 caractères). Une même clé pour une
-même connexion et un même payload renvoie le même travail, même après perte de réponse.
-La réutilisation avec un autre payload renvoie 409 ; sans clé, deux demandes restent distinctes.
-
 Les révisions Memory se consultent avec `limit`/`offset`, 50 par défaut et 500 au maximum.
 L'interface conserve l'accès aux pages suivantes. La bibliothèque ne charge pas les relations
 de révisions ; les facettes sont dédupliquées en SQL. Les traces LLM libérées par Conversation

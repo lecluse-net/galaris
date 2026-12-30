@@ -38,4 +38,3 @@ pub(crate) mod skill;
 pub(crate) mod work;
 pub(crate) mod topic;
 pub(crate) mod voice;
-pub(crate) mod webhook;
