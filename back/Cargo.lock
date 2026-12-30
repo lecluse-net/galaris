@@ -1923,18 +1923,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "galaris-app-progress-metrics"
-version = "0.1.0"
-dependencies = [
- "libc",
- "serde",
- "sqlx",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
 name = "galaris-backend"
 version = "0.1.0"
 dependencies = [
@@ -1953,7 +1941,6 @@ dependencies = [
  "fernet",
  "flate2",
  "futures-util",
- "galaris-app-progress-metrics",
  "galaris-core-backup-validation",
  "galaris-core-buffers",
  "galaris-core-editorial",

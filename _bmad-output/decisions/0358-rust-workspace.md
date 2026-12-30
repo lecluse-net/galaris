@@ -7,13 +7,12 @@ module sans dépendance cyclique devient une bibliothèque du workspace de
 
 ## Périmètre
 
-L’inventaire porte sur les 96 modules de la [décision 0355](0355-backend-module-boundaries.md).
+L’inventaire couvre 95 modules après le retrait de `app.progress_metrics` demandé le 30 décembre 2026. Voir la [décision 0355](0355-backend-module-boundaries.md).
 Il tient compte des imports groupés, des références au module parent, des tests
 et du registre. Cargo vérifie les frontières extraites.
 
 | Module | Dépendance interne de compilation |
 | --- | --- |
-| `app/progress_metrics` | Aucune |
 | `core/backup_validation` | Aucune |
 | `core/buffers` | Aucune |
 | `core/editorial` | Aucune |
@@ -64,12 +63,10 @@ téléchargement. Dans les builds sur archive, le cache conserve la date du
 dernier changement de contenu de chaque crate, même si les fichiers restaurés
 ont des dates plus anciennes.
 
-- `make tests-rust-module` lance les tests unitaires des neuf bibliothèques.
+- `make tests-rust-module` lance les tests unitaires des huit bibliothèques.
 - `make tests-rust-module MODULE=core/editorial` cible une seule bibliothèque.
   `ARGS=project_cards` restreint la sélection aux noms contenant ce texte.
   Les noms sont relatifs à la bibliothèque.
-- `make tests ARGS=app::progress_metrics::` conserve le parcours avec PostgreSQL
-  jetable et les noms qualifiés du serveur.
 
 La commande locale réutilise les artefacts Cargo du volume Docker
 `galaris-rust-module-tests`. Le serveur lie les bibliothèques. La suite

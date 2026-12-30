@@ -51,7 +51,6 @@ codegen-units = 256
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_coverage)'] }
 
 [dependencies]
-galaris-app-progress-metrics = { path = "app/progress_metrics" }
 galaris-core-backup-validation = { path = "core/backup_validation" }
 galaris-core-buffers = { path = "core/buffers" }
 galaris-core-editorial = { path = "core/editorial" }

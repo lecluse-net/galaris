@@ -275,28 +275,17 @@ for both the archive and extracted images.
 
 ## Progress and pressure
 
-Independent measurement jobs run every ten seconds. Labels contain only engine or notification
-kind, never payloads, account identifiers or secrets. Initial staging thresholds:
+Calibrate these initial thresholds in staging.
 
 | Metric | Initial threshold | Response |
 |---|---|---|
-| `process_oldest_pending_seconds` | > 60 s for 2 min | Inspect admission and engine availability; never resubmit an uncertain effect |
-| `process_oldest_observation_seconds` | > 120 s for 2 min | Repair the connection and refresh the same run |
-| `process_unknown_runs` | > 0 for 2 min | Distinguish observation failure from uncertain delivery |
 | `runtime_event_loop_lag_seconds` | > 1 s for 1 min | Correlate CPU and I/O, reduce competing work and restore failed components |
-| `work_oldest_ready_seconds` | > 60 s for 5 min | Inspect capacity and occupied agents |
-| `work_expired_leases` | Nonzero for two samples | Inspect event loop, pool and scheduler recovery |
-| `conversation_oldest_notification_seconds` | > 60 s for 5 min | Verify the destination and resolve with evidence |
 | `buffered_io_reserved_bytes` | > 90% of 1 GiB for 5 min | Reduce buffered workload and inspect active operations |
-| `db_pool_checked_out / db_pool_capacity` | > 90% for 1 min | Find long transactions before enlarging the pool |
 | `db_pool_acquisition_seconds` | p95 > 0.5 s for 1 min | Inspect queueing, connection establishment, pre-ping and timeouts |
-| `temporary_filesystem_free_bytes` | < 1 GiB | Free temporary storage before retrying transfers |
 
-Observation age includes runs never observed. Work notification age uses its last update, not
-a delivery percentile. The pool histogram measures acquisition including queueing, connection
-establishment and pre-ping, labelled `acquired`, `timeout` or `error`. Hourly
-`db_relation_storage_bytes` includes data, TOAST and indexes; `db_relation_estimated_rows`
-uses catalogue estimates, without scanning payloads. Initial service objectives are HTTP/login p95
+The pool histogram measures acquisition including queueing, connection establishment and pre-ping. Outcomes are `acquired`, `timeout` or `error`.
+
+Initial service objectives are HTTP/login p95
 below one second excluding providers, admission p95 below 60 seconds excluding quota waits,
 and no expired leases under nominal load. These require measurement on the target installation.
 

@@ -730,18 +730,6 @@ fn standalone_maintenance(
         supervise(
             runtime,
             pool,
-            "runtime_progress",
-            app::progress_metrics::serve,
-        ),
-        supervise(
-            runtime,
-            pool,
-            "database_storage",
-            app::progress_metrics::serve_storage,
-        ),
-        supervise(
-            runtime,
-            pool,
             "plugin_catalogue",
             app::plugin::serve_catalogue,
         ),

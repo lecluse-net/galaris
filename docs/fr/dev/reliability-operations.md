@@ -297,30 +297,16 @@ Prévoyez l’espace disque pour l’archive et les images décompressées.
 
 ## Progression et pression
 
-Les jobs de mesure indépendants s'exécutent toutes les dix secondes. Les labels sont
-limités au moteur ou au type de notification ; aucun contenu, identifiant de compte
-ou secret n'est une dimension de métrique. Seuils initiaux à calibrer en préproduction :
+Ces seuils initiaux sont à calibrer en préproduction.
 
 | Indicateur | Seuil initial | Action |
 |---|---|---|
-| `process_oldest_pending_seconds` | > 60 s pendant 2 min | Vérifier la file et la disponibilité du moteur, sans resoumettre un effet incertain |
-| `process_oldest_observation_seconds` | > 120 s pendant 2 min | Examiner le dernier échec ; corriger connexion/credentials puis rafraîchir le même run |
-| `process_unknown_runs` | > 0 pendant 2 min | Séparer indisponibilité d'observation et livraison incertaine |
 | `runtime_event_loop_lag_seconds` | > 1 s pendant 1 min | Corréler CPU et I/O, réduire la charge et rétablir les composants en échec |
-| `work_oldest_ready_seconds` | > 60 s pendant 5 min | Examiner l'admission et les agents occupés |
-| `work_expired_leases` | > 0 pendant deux mesures | Contrôler boucle, pool SQL et reprise du scheduler |
-| `conversation_oldest_notification_seconds` | > 60 s pendant 5 min | Vérifier la destination et résoudre avec preuve |
 | `buffered_io_reserved_bytes` | > 90 % de 1 Gio pendant 5 min | Réduire la charge binaire ; examiner les opérations actives |
-| `db_pool_checked_out / db_pool_capacity` | > 90 % pendant 1 min | Rechercher les transactions longues avant d'augmenter le pool |
 | `db_pool_acquisition_seconds` | p95 > 0,5 s pendant 1 min | Distinguer attente de place, connexion et pré-ping ; examiner les timeouts |
-| `temporary_filesystem_free_bytes` | < 1 Gio | Libérer le stockage temporaire avant de relancer les transferts |
 
-L'âge d'observation inclut les runs jamais observés. L'âge d'une notification travail
-part de sa dernière mise à jour ; ce n'est pas un percentile de livraison. L'histogramme
-du pool mesure toute l'acquisition, attente, ouverture et pré-ping compris, avec issue
-`acquired`, `timeout` ou `error`. Les mesures de boucle et du système complètent ces jauges.
-Les jauges horaires `db_relation_storage_bytes` (données, TOAST et index) et
-`db_relation_estimated_rows` (estimation du catalogue) suivent chaque table sans scanner ses contenus.
+L’histogramme du pool mesure le temps d’acquisition, y compris l’attente,
+l’ouverture et le pré-ping. Les résultats possibles sont `acquired`, `timeout` et `error`.
 
 Objectifs initiaux d'exploitation : login/lecture HTTP p95 < 1 s hors fournisseur,
 attente d'admission p95 < 60 s hors quota et absence de lease expiré sous charge nominale.
