@@ -16,10 +16,10 @@ fn native_backup_preserves_links_and_excludes_only_the_separate_files_tree() -> 
         fs::set_permissions(&source, fs::Permissions::from_mode(0o600))?;
         fs::hard_link(&source, data.join("link"))?;
         symlink("/data/files/separate", data.join("reference"))?;
-        archive::pack(&data, &archive)?;
-        assert!(archive::pack(&data, &archive).is_err());
+        archive::pack(&data, &archive, &partial())?;
+        assert!(archive::pack(&data, &archive, &partial()).is_err());
         assert_eq!(archive.metadata()?.mode() & 0o777, 0o600);
-        archive::extract(&archive, &restored, false)?;
+        archive::extract(&archive, &restored, &partial())?;
         assert!(!restored.join("files").exists());
         assert_eq!(
             fs::read_link(restored.join("reference"))?,
@@ -59,9 +59,9 @@ fn private_runs_restore_after_replay_expiry_and_reject_links() -> Result<()> {
         }
         fs::remove_file(journal)?;
         let archive = dir.join("data.tar");
-        archive::pack(&data, &archive)?;
+        archive::pack(&data, &archive, &partial())?;
         let restored = dir.join("restored");
-        archive::extract(&archive, &restored, false)?;
+        archive::extract(&archive, &restored, &partial())?;
         let restored_run = restored.join(run.strip_prefix(&data).unwrap());
         assert_eq!(restored_run.metadata()?.mode() & 0o777, 0o700);
         assert_eq!(fs::read_to_string(restored_run.join("input.json"))?, "input");
@@ -69,10 +69,10 @@ fn private_runs_restore_after_replay_expiry_and_reject_links() -> Result<()> {
         assert_eq!(fs::read_dir(restored_run)?.count(), 2);
 
         fs::hard_link(&result, data.join("public"))?;
-        assert!(archive::pack(&data, &dir.join("linked.tar")).is_err());
+        assert!(archive::pack(&data, &dir.join("linked.tar"), &partial()).is_err());
         fs::remove_file(data.join("public"))?;
         symlink("input.json", run.join("redirect"))?;
-        assert!(archive::pack(&data, &dir.join("redirect.tar")).is_err());
+        assert!(archive::pack(&data, &dir.join("redirect.tar"), &partial()).is_err());
         Ok(())
     })
 }
@@ -101,11 +101,11 @@ fn native_backup_rejects_unsafe_members_before_creating_destination() -> Result<
                 tar.append_data(&mut header, file, io::empty())?;
             }
             tar.finish()?;
-            assert!(archive::extract(&source, &dest, false).is_err(), "{name}");
+            assert!(archive::extract(&source, &dest, &partial()).is_err(), "{name}");
             assert!(!dest.exists());
         }
         fs::write(&source, [])?;
-        assert!(archive::extract(&source, &dest, false).is_err());
+        assert!(archive::extract(&source, &dest, &partial()).is_err());
         assert!(!dest.exists());
         Ok(())
     })
@@ -128,4 +128,34 @@ fn native_backup_redacts_installed_credentials_and_rejects_connection_strings() 
     installed.insert("POSTGRES_DB".into(), "dbname=sample".into());
     assert!(postgres::Postgres::new(&installed).is_err());
     Ok(())
+}
+
+fn partial() -> Selection {
+    let mut selection = Selection::default();
+    selection.exclude("files").unwrap();
+    selection
+}
+
+#[test]
+fn script_selection_controls_root_entries_and_rejects_traversal() -> Result<()> {
+    workspace(&env::temp_dir(), "selection", |dir| {
+        let data = dir.join("data");
+        let archive = dir.join("data.tar");
+        let restored = dir.join("restored");
+        fs::create_dir_all(data.join("files/cache"))?;
+        fs::write(data.join("cache"), "external")?;
+        fs::write(data.join("local"), "external")?;
+        let mut selection = Selection::default();
+        for bad in ["", ".", "..", "/cache", "files/cache", "../cache"] {
+            assert!(selection.exclude(bad).is_err());
+        }
+        selection.exclude("cache")?;
+        selection.exclude("local")?;
+        archive::pack(&data, &archive, &selection)?;
+        archive::extract(&archive, &restored, &selection)?;
+        assert!(restored.join("files/cache").is_dir());
+        assert!(!restored.join("cache").exists());
+        assert!(!restored.join("local").exists());
+        Ok(())
+    })
 }

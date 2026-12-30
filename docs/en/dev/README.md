@@ -148,8 +148,8 @@ Keep that image and the container sharing the `/data` root
 (`ssh-executor` by default, `code-executor` if `SSH_EXECUTOR_ENABLED=false`).
 
 For qualified bundles, retain the complete `RELEASE_DIR` at its original path
-and the qualified images. The Rust CLI `galaris-backend release` in
-`back/core/release/mod.rs` produces and verifies release evidence.
+and the qualified images. The Rust CLI `galaris-instance release` in
+`tooling/instance/release/mod.rs` produces and verifies release evidence.
 See the
 [qualification workflow](reliability-operations.md).
 Services stay stopped after a restore.

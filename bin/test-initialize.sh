@@ -21,19 +21,20 @@ case " $* " in
         service=${!#}
         printf 'sha256:%064d test/%s\n' 1 "${service#test-}" ;;
     *" config --format json "*) echo '{}' ;;
-    *" dbadmin fresh-layout "*)
+    *" fresh-layout "*)
         cat >/dev/null
         printf 'volumes existing\nnetworks test-net\ndatabase %s\nidentity 102:103\n' "$mode"
         if [[ "$failure" == bind ]]; then echo "bind $PWD/data"; fi ;;
     *"target=/probe,"*) exit 12 ;;
-    *" dbadmin volume-overlay "*) cat >/dev/null; echo 'services: {}' ;;
-    *" dbadmin init-data-volume "*) if [[ "$failure" == storage ]]; then exit 36; fi ;;
+    *" volume-overlay "*) cat >/dev/null; echo 'services: {}' ;;
+    *" init-data-volume "*) if [[ "$failure" == storage ]]; then exit 36; fi ;;
     *" storage-compose"*) cat >/dev/null; echo '{"services":{"back":{"user":"102:103"}}}' ;;
     *" validate-standalone-compose "*)
         cat >/dev/null
         if [[ "$failure" == target ]]; then exit 13; fi ;;
+    *" database-settings "*) cat ;;
     *" dbadmin empty-database "*)
-        if [[ "${!#}" == --compose ]]; then cat >/dev/null; fi
+        if [[ "${!#}" == --stdin ]]; then cat >/dev/null; fi
         if [[ "$failure" == database ]]; then exit 14; fi ;;
     *" dbadmin synchronize "*)
         if [[ "$failure" == schema ]]; then echo 'synthetic schema failure' >&2; exit 31; fi ;;
@@ -96,7 +97,7 @@ for mode in embedded external; do
         grep -q ' up -d .* postgres$' "$TRACE"
     else
         if grep -q ' up -d .* postgres$' "$TRACE"; then exit 1; fi
-        grep -q 'dbadmin empty-database --compose$' "$TRACE"
+        grep -q 'dbadmin empty-database --stdin$' "$TRACE"
     fi
     grep -q -- '--profile provision build --pull$' "$TRACE"
     test -s "$site/artifacts/online/compose.json"
@@ -105,7 +106,7 @@ for mode in embedded external; do
     grep -q ' pull --ignore-buildable$' "$TRACE"
     grep -q ' run --rm --no-deps .* browser-secrets$' "$TRACE"
     grep -q ' run --rm --no-deps .* code-secrets$' "$TRACE"
-    grep -q ' --user 0:0 back dbadmin init-data-volume$' "$TRACE"
+    grep -q ' --user 0:0 back init-data-volume$' "$TRACE"
     if grep -E '(^compose .* (run|up|exec) .* backend( |$)|--entrypoint python|^image inspect .* test-backend$)' "$TRACE"; then exit 1; fi
     awk '
       / dbadmin synchronize$/ { schema=NR }

@@ -171,7 +171,7 @@ automatiquement dans `.env`.
 des identifiants TURN REST temporaires pour chaque utilisateur authentifié. Le secret partagé ne
 quitte jamais le serveur. Aucune variable WebRTC n'est donc requise pour le mode intégré : le
 navigateur utilise le nom dérivé d'`APP_HOST` ainsi que l'IPv4 LAN détectée comme chemin de secours,
-et le backend rejoint automatiquement coturn par `host.docker.internal`, y compris lorsque le nom
+et le backend rejoint automatiquement coturn par `galaris-turn`, y compris lorsque le nom
 applicatif est résolu différemment par le navigateur, un DNS interne ou l'hôte Galaris.
 Au lancement, le compose détecte l'adresse publique et force les sockets relay sur l'adresse IPv4
 LAN principale. Il passe cette paire à coturn sous la forme `--external-ip=<public>/<LAN>` afin que

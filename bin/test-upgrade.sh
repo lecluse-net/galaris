@@ -28,10 +28,10 @@ if [[ -n "${UPGRADE_PREVIOUS_RUST_IMAGE:-}" ]]; then
   test "$(awk '$2 ~ /^galaris-release-rust-back:/ {print $1}' "$evidence/IMAGE_IDS")" = "$candidate_id"
   RESTORE_TEST_IMAGE="$candidate_id" bash bin/test-restore.sh --upgrade "$previous_id"
   tests_sha256=$(sha256sum bin/test-upgrade.sh bin/test-restore.sh back/tests/document-accounts.sh \
-    tooling/compose/restore.yaml back/tests/compose/base.yaml tooling/compose/dbadmin.yaml back/core/release/*.rs back/core/release/tests/unit/*.rs \
+    tooling/compose/restore.yaml back/tests/compose/base.yaml tooling/compose/dbadmin.yaml tooling/instance/release/*.rs tooling/instance/release/tests/unit/*.rs \
     | sha256sum | cut -d ' ' -f1)
   docker run --rm --pull never --network none --read-only --user "$(id -u):$(id -g)" \
-    -v "$evidence:/evidence" "$candidate_id" release record-upgrade /evidence \
+    --entrypoint /usr/local/bin/galaris-instance -v "$evidence:/evidence" "$candidate_id" release record-upgrade /evidence \
     --previous-rust "$previous_id" --candidate-rust "$candidate_id" \
     --tests-commit "$(git rev-parse HEAD)" --tests-sha256 "$tests_sha256"
   exit

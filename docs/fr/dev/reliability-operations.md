@@ -244,7 +244,7 @@ Chromium, Firefox et WebKit. Il retrouve une autorisation après rechargement, c
 une tâche et reçoit la fin du travail par Socket.IO. Le test vérifie les écritures
 et les reçus. Le lot exporte les cinq images de production dans `images.tar.gz`.
 
-Le pipeline exécute la CLI `galaris-backend release` de l’image Rust sans réseau.
+Le pipeline exécute la CLI `galaris-instance release` de l’image Rust sans réseau.
 La production et la vérification des preuves se font entièrement en Rust.
 
 | Commande interne | Rôle dans le parcours |
@@ -254,7 +254,7 @@ La production et la vérification des preuves se font entièrement en Rust.
 | `qualify` | Après les essais du serveur autonome, les parcours navigateur et les contrôles d’images, `make tests-release` lie `QUALIFICATION.json` aux images testées et à l’empreinte de la preuve de migration. |
 | `promote` | Vérifier les images candidates, les preuves de test et la configuration Compose effective. |
 
-Les tests de `back/core/release/tests/unit/mod.rs` couvrent notamment le rejet
+Les tests de `tooling/instance/release/tests/unit/mod.rs` couvrent notamment le rejet
 d’une preuve modifiée après qualification, d’une image remplacée et d’une
 configuration Compose incohérente. Le diagnostic indique le nom du réglage
 en cause sans en afficher la valeur.

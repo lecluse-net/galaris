@@ -6,6 +6,7 @@ services:
       context: ./back
       target: runtime
       additional_contexts:
+        instance_source: ./tooling/instance
         galaris_exec_source: ./galaris-exec
         code_executor: ./code-executor
         skills_source: ./back/assets/system_skills

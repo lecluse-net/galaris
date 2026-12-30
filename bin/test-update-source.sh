@@ -37,8 +37,8 @@ case " $* " in
     *" inspect "*Config.User*)
         if [[ "$failure" == identity ]]; then echo 0:0; else echo 102:103; fi ;;
     *" config --format json "*) echo '{}' ;;
-    *" dbadmin volume-overlay "*) cat >/dev/null; echo 'services: {}' ;;
-    *" dbadmin init-data-volume --runs-only "*) if [[ "$failure" == runs ]]; then exit 33; fi ;;
+    *" volume-overlay "*) cat >/dev/null; echo 'services: {}' ;;
+    *" init-data-volume --runs-only "*) if [[ "$failure" == runs ]]; then exit 33; fi ;;
     *" storage-compose"*|*" validate-standalone-compose "*)
         cat >/dev/null
         if [[ "$failure" == target && "$*" == *validate-standalone-compose* ]]; then exit 31; fi
@@ -90,7 +90,7 @@ refuse_selection() {
 check_start() {
     grep -q 'compose.override.yaml .*build back frontend$' "$STANDALONE_TRACE"
     grep -q ' back dbadmin synchronize$' "$STANDALONE_TRACE"
-    grep -q ' back dbadmin init-data-volume --runs-only$' "$STANDALONE_TRACE"
+    grep -q ' back init-data-volume --runs-only$' "$STANDALONE_TRACE"
     grep -q 'artifacts/online/compose.json up -d .*--wait ' "$STANDALONE_TRACE"
     grep -q 'back galaris-backend documentation refresh --expected-revision' "$STANDALONE_TRACE"
     if grep -Eq ' (run|build|exec) (.* )?backend( |$)' "$STANDALONE_TRACE"; then exit 1; fi

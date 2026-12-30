@@ -142,7 +142,7 @@ YAML
 # The renderer consumes the historical mount declaration, without defining
 # a legacy service in the running stack.
 printf '%s\n' '{"services":{"backend":{"volumes":[{"type":"volume","source":"files","target":"/data"}]}}}' |
-    docker run --rm -i --pull never --network none --read-only "$rust_image" \
+    docker run --rm -i --pull never --network none --read-only --entrypoint /usr/local/bin/galaris-instance "$rust_image" \
         storage-compose-standalone "$owner" > storage.json
 if docker network inspect "$project-net" >/dev/null 2>&1 ||
    docker volume inspect "$project-rollback" >/dev/null 2>&1 ||
@@ -226,7 +226,7 @@ docker run --rm --pull never --network none --user 0:0 \
     --entrypoint sh "$rust_image" -ec 'cp -a /data/. /restore/'
 docker run --rm --pull never --network none --user 0:0 \
     --mount "type=volume,source=$project-files,target=/data" \
-    -e GALARIS_VOLUME_OWNER="$owner" "$rust_image" dbadmin init-data-volume
+    -e GALARIS_VOLUME_OWNER="$owner" --entrypoint /usr/local/bin/galaris-instance "$rust_image" init-data-volume
 
 native() {
     "${compose[@]}" run --rm --no-deps -T --pull never back "$@"

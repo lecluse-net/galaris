@@ -1,9 +1,6 @@
+pub(crate) mod backup;
 // The aggregate harness keeps qualified test names, test-only hooks and coverage maps.
 // The server links the same sources through their workspace libraries.
-#[cfg(any(test, galaris_coverage))]
-pub(crate) mod backup_validation;
-#[cfg(not(any(test, galaris_coverage)))]
-pub(crate) use galaris_core_backup_validation as backup_validation;
 #[cfg(any(test, galaris_coverage))]
 pub(crate) mod buffers;
 #[cfg(not(any(test, galaris_coverage)))]
@@ -26,10 +23,6 @@ pub use galaris_core_health as health;
 pub mod http;
 pub(crate) mod outbound_https;
 pub mod params;
-#[cfg(any(test, galaris_coverage))]
-pub(crate) mod release;
-#[cfg(not(any(test, galaris_coverage)))]
-pub(crate) use galaris_core_release as release;
 #[cfg(any(test, galaris_coverage))]
 pub mod settings;
 #[cfg(not(any(test, galaris_coverage)))]

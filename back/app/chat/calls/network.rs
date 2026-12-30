@@ -17,7 +17,7 @@ impl Network {
         let embedded = get("WEBRTC_TURN_MODE", "embedded") == "embedded";
         let browser = Relay::configured(&get);
         let mut backend = Relay::configured(|key, fallback| match key {
-            "WEBRTC_TURN_HOST" if embedded => "host.docker.internal".into(),
+            "WEBRTC_TURN_HOST" if embedded => "galaris-turn".into(),
             "WEBRTC_TURN_RELAY_IP_RESOLVED" if embedded => String::new(),
             _ => get(key, fallback),
         });

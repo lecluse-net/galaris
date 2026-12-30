@@ -43,43 +43,14 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         authorize::accessors::run(options)?;
         return Ok(ExitCode::SUCCESS);
     }
-    if let [command, options @ ..] = arguments.as_slice()
-        && command == "release"
-    {
-        core::release::run(options)?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    if let [command, directory, project] = arguments.as_slice()
-        && command == "backup-validate-installation"
-    {
-        core::backup_validation::validate(directory, project)?;
-        return Ok(ExitCode::SUCCESS);
-    }
     if let [command, backup @ ..] = arguments.as_slice()
         && command == "backup"
     {
-        dbadmin::backup::run(backup)?;
+        core::backup::run(backup)?;
         return Ok(ExitCode::SUCCESS);
     }
-    if let Some(result) = dbadmin::volume::command(&arguments).await {
+    if let Some(result) = dbadmin::preflight::command(&arguments).await {
         result?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    if arguments == ["validate-standalone-compose"] {
-        core::storage::validate_standalone_compose(read_json("-")?)?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    if let [command, identity] = arguments.as_slice()
-        && matches!(command.as_str(), "storage-compose" | "storage-compose-standalone")
-    {
-        let compose = read_json("-")?;
-        let overlay = if command == "storage-compose-standalone" {
-            core::storage::standalone_storage_overlay(&compose, identity)?
-        } else {
-            core::storage::storage_overlay(&compose, identity)?
-        };
-        // Compose interpolates even quoted values, including literal dollars in bind paths.
-        println!("{}", overlay.to_string().replace('$', "$$"));
         return Ok(ExitCode::SUCCESS);
     }
     if arguments.first().map(String::as_str) == Some("documentation")

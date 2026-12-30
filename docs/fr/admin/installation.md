@@ -345,12 +345,12 @@ Rust et ses clients PostgreSQL (`pg_dump`, `pg_restore`, `psql`) dans un contene
 temporaire.
 
 Pour un déploiement par images, gardez le dossier `RELEASE_DIR` complet à son
-emplacement initial et les images qualifiées. Le déploiement, la sauvegarde et
-la restauration utilisent `galaris-backend release promote` dans l’image Rust
+emplacement initial et les images qualifiées. L’outillage de déploiement et de maintenance utilise
+`galaris-instance release promote` dans l’image Rust
 pour contrôler les preuves et la configuration Compose effective hors ligne.
 
-La sauvegarde s’effectue sans synchronisation DbAdmin.
-Elle suspend les services applicatifs actifs pour figer leurs écritures.
+Le script `bin/backup.sh` choisit les fichiers. Le module `core.backup` coordonne l’archive et appelle DbAdmin pour le dump PostgreSQL, sans synchroniser le schéma.
+La commande `make save` suspend les services applicatifs actifs pour figer leurs écritures.
 PostgreSQL reste disponible.
 Après sauvegarde, ces services sont relancés, même si la copie échoue. Un verrou commun interdit
 les sauvegardes, restaurations et déploiements concurrents depuis ces commandes.

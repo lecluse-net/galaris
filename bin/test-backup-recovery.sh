@@ -10,6 +10,23 @@ sql() { psql -XAtq -v ON_ERROR_STOP=1 -d "$1" -c "$2"; }
 sql postgres 'CREATE DATABASE recovery_probe'
 sql recovery_probe "CREATE TABLE probe(value text); INSERT INTO probe VALUES ('saved')"
 echo saved >/data/skills/value
+# Exercise the same policy with just a local executable, instance paths and
+# PostgreSQL settings. No deployment client or service discovery is needed.
+(
+    cd /probe
+    mkdir -p instance/files
+    echo original >instance/value
+    echo separate >instance/files/document
+    touch instance.env
+    args=(local.tar.gz --data "$PWD/instance" --configuration "$PWD/instance.env")
+    bash /scripts/backup.sh save "${args[@]}"
+    echo edited >instance/value
+    echo newer >instance/files/document
+    GALARIS_BACKUP_REPLACE=1 bash /scripts/backup.sh restore "${args[@]}"
+    test "$(cat instance/value)" = original
+    test "$(cat instance/files/document)" = newer
+    test ! -e artifacts/restore-state/pending
+)
 "$backend" backup save /probe/archive.tar.gz
 sql postgres "CREATE ROLE backup_reader LOGIN PASSWORD 'synthetic-recovery'"
 if POSTGRES_USER=backup_reader POSTGRES_PASSWORD=synthetic-recovery "$backend" backup verify /probe/archive.tar.gz 2>/probe/denial; then

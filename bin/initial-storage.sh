@@ -40,7 +40,7 @@ source_image() {
 # can be initialized. The configuration stream carries secrets. Never log it.
 fresh_layout() {
     local resources kind name existing resolved
-    resources=$("${base[@]}" --profile offline config --format json | "${validator[@]}" dbadmin fresh-layout "$APP_NAME") || return
+    resources=$("${base[@]}" --profile offline config --format json | "${validator[@]}" fresh-layout "$APP_NAME") || return
     local volumes networks
     volumes=$(docker volume ls --format '{{.Name}}') || return
     networks=$(docker network ls --format '{{.Name}}') || return
@@ -54,7 +54,7 @@ fresh_layout() {
                 resolved=$(realpath -e -- "$name") || return
                 [[ "$resolved" == "$name" && -d "$name" ]] || { echo 'Unsafe bind directory.' >&2; return 2; }
                 docker run --rm --network none --pull never --read-only --mount "type=bind,source=$name,target=/probe,readonly" \
-                    --user 0:0 --entrypoint /usr/local/bin/galaris-backend "$rust" dbadmin empty-directory || return
+                    --user 0:0 --entrypoint /usr/local/bin/galaris-instance "$rust" empty-directory || return
                 continue ;;
             *) echo 'Unrecognized installation metadata.' >&2; return 2 ;;
         esac
@@ -70,9 +70,9 @@ fresh_layout() {
 empty_database() {
     if [[ "${1:-}" == external ]]; then
         # Probe before creating project networks, volumes or the update fence.
-        "${base[@]}" --profile offline config --format json |
+        "${base[@]}" --profile offline config --format json | "${validator[@]}" database-settings |
             docker run --rm --pull never --read-only -i --add-host host.docker.internal:host-gateway \
-                --entrypoint /usr/local/bin/galaris-backend "$rust" dbadmin empty-database --compose
+                --entrypoint /usr/local/bin/galaris-backend "$rust" dbadmin empty-database --stdin
     else
         "${base[@]}" -f "$stage/empty.yaml" run --rm --no-deps -T --pull never \
             --entrypoint /usr/local/bin/galaris-backend back dbadmin empty-database

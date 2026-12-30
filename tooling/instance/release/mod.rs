@@ -11,9 +11,7 @@ use std::{
 };
 
 mod compose;
-// Share storage's pure Compose contract without linking the server or DbAdmin.
-#[path = "../storage/compose/environment.rs"]
-mod environment;
+use crate::compose::environment;
 #[cfg(test)]
 #[path = "tests/unit/mod.rs"]
 mod tests;

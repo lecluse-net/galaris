@@ -1,8 +1,7 @@
 //! Offline installation checks. The Compose input contains credentials and
 //! must never be written to disk or reflected in diagnostics.
 use serde_json::{Value, json};
-use sqlx::{Connection, PgConnection, postgres::PgConnectOptions};
-use std::{collections::BTreeSet, env};
+use std::collections::BTreeSet;
 
 #[cfg(target_os = "linux")]
 mod prepare;
@@ -14,30 +13,18 @@ mod tests;
 const CATALOGUE: &str = "/data/plugins/catalog";
 type Check<T> = Result<T, &'static str>;
 
-pub(crate) async fn command(arguments: &[String]) -> Option<Result<(), String>> {
-    let [group, task, args @ ..] = arguments else {
-        return None;
-    };
-    if group != "dbadmin" {
-        return None;
-    }
-    let input = || crate::read_json::<Value>("-");
-    Some(match (task.as_str(), args) {
+pub(crate) fn command(task: &str, args: &[String]) -> Result<(), String> {
+    let input = crate::input;
+    match (task, args) {
         ("fresh-layout", [project]) => input()
             .and_then(|config| layout(&config, project).map_err(String::from))
             .map(|out| print!("{out}")),
         ("volume-overlay", []) => input()
             .and_then(|config| overlay(&config).map_err(String::from))
             .map(|out| println!("{out}")),
-        ("empty-database", [flag]) if flag == "--compose" => match input() {
-            Ok(config) => empty_database(Some(&config["services"]["back"]["environment"])).await,
-            Err(error) => Err(error),
-        },
-        ("empty-database", []) => empty_database(None).await,
         ("python-layout", [directory, project]) => input()
             .and_then(|v| python::layout(&v, directory, project).map_err(String::from))
             .map(|out| print!("{out}")),
-        ("verify-python-database", []) => python_database().await,
         ("empty-directory", []) => match std::fs::read_dir("/probe") {
             Ok(mut entries) => match entries.next() {
                 None => Ok(()),
@@ -54,8 +41,8 @@ pub(crate) async fn command(arguments: &[String]) -> Option<Result<(), String>> 
         ("init-data-volume", [flag]) if flag == "--from-python" => {
             prepare::run(prepare::Mode::Python)
         }
-        _ => return None,
-    })
+        _ => Err("Invalid storage operation".into()),
+    }
 }
 
 fn identity(value: &str) -> Check<(u32, u32)> {
@@ -283,87 +270,4 @@ fn overlay(config: &Value) -> Check<String> {
         json!(volumes)
     )
     .replace('$', "$$"))
-}
-
-async fn read_only_database(config: Option<&Value>) -> Result<PgConnection, String> {
-    let get = |name: &str| {
-        match config {
-            Some(values) => values[name].as_str().map(str::to_owned),
-            None => env::var(name).ok(),
-        }
-        .filter(|s| !s.is_empty())
-        .ok_or("Missing PostgreSQL setting")
-    };
-    let options = PgConnectOptions::new_without_pgpass()
-        .host(&get("POSTGRES_HOST")?)
-        .port(
-            get("POSTGRES_PORT")?
-                .parse()
-                .map_err(|_| "Invalid PostgreSQL port")?,
-        )
-        .database(&get("POSTGRES_DB")?)
-        .username(&get("POSTGRES_USER")?)
-        .password(&get("POSTGRES_PASSWORD")?)
-        .options([("default_transaction_read_only", "on")]);
-    PgConnection::connect_with(&options)
-        .await
-        .map_err(|_| "Cannot connect to the target PostgreSQL database".into())
-}
-
-// Bound the entire read-only probe, including a stalled response after login.
-// The connection belongs to the probe and is dropped on cancellation.
-async fn preflight(
-    config: Option<&Value>,
-    operation: impl Future<Output = Result<(), String>>,
-) -> Result<(), String> {
-    let value = match config {
-        Some(values) => values["DB_PROBE_TIMEOUT_SECONDS"].as_str().map(str::to_owned),
-        None => env::var("DB_PROBE_TIMEOUT_SECONDS").ok(),
-    };
-    let seconds = crate::core::settings::db_probe_seconds(value.as_deref(), 10);
-    crate::core::settings::db_probe(seconds, operation)
-        .await
-        .map_err(|_| "PostgreSQL preflight timed out".to_string())?
-}
-
-// A redirected host, empty database or lost key must never be treated as a
-// new installation. A retry may already have renamed tasks to work.
-async fn python_database() -> Result<(), String> {
-    preflight(None, verify_identity()).await
-}
-
-async fn verify_identity() -> Result<(), String> {
-    use crate::core::params::{crypto::Encryption, reveal_auth_key};
-    let mut db = read_only_database(None).await?;
-    let stored = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM public.params WHERE name='AUTH_SECRET_KEY'
-         AND to_regclass('public.users') IS NOT NULL AND to_regclass('public.documents') IS NOT NULL
-         AND COALESCE(to_regclass('public.tasks'),to_regclass('public.work')) IS NOT NULL",
-    )
-    .fetch_one(&mut db)
-    .await
-    .map_err(|_| "Cannot verify the existing Galaris database and signing identity")?;
-    let key = env::var("ENCRYPTION_MASTER_KEY").map_err(|_| "Missing encryption master key")?;
-    let encryption =
-        Encryption::from_master_key(Some(&key), env::var("APP_ENV").as_deref() == Ok("dev"))?;
-    reveal_auth_key(Some(&stored), &encryption)
-        .map_err(|_| "Cannot authenticate the installed Galaris signing identity")?;
-    Ok(())
-}
-
-async fn empty_database(config: Option<&Value>) -> Result<(), String> {
-    preflight(config, verify_empty(config)).await
-}
-
-async fn verify_empty(config: Option<&Value>) -> Result<(), String> {
-    let mut db = read_only_database(config).await?;
-    let empty:bool=sqlx::query_scalar("SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_namespace WHERE nspname !~ '^pg_' AND nspname NOT IN ('information_schema','public'))
-   AND NOT EXISTS (SELECT FROM pg_catalog.pg_depend WHERE refclassid='pg_namespace'::regclass AND refobjid='public'::regnamespace)
-   AND NOT EXISTS (SELECT FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql')
-   AND NOT EXISTS (SELECT FROM pg_catalog.pg_largeobject_metadata)")
-        .fetch_one(&mut db).await.map_err(|_|"PostgreSQL catalogue preflight failed")?;
-    if !empty {
-        return Err("A fresh installation requires an empty PostgreSQL database".into());
-    }
-    Ok(())
 }

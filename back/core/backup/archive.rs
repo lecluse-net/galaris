@@ -75,8 +75,8 @@ impl Context {
         )?;
         workspace(directory, "save", |dir| {
             self.postgres.dump(&dir.join(PAYLOADS[0]))?;
-            if !self.include_files {
-                pack(&self.data, &dir.join(PAYLOADS[1]))?;
+            if !self.selection.full() {
+                pack(&self.data, &dir.join(PAYLOADS[1]), &self.selection)?;
             }
             fs::copy(&self.configuration, dir.join(PAYLOADS[2]))?;
             serde_json::to_writer(output(&dir.join(PAYLOADS[3]))?, &self.secrets)?;
@@ -87,9 +87,9 @@ impl Context {
                 Compression::default(),
             ));
             for name in PAYLOADS {
-                if self.include_files && name == "data.tar" {
+                if self.selection.full() && name == "data.tar" {
                     let mut stream = Parts::new(&mut tar);
-                    write_data(&self.data, &mut stream, true)?;
+                    write_data(&self.data, &mut stream, &self.selection)?;
                     hashes.insert(name, hex::encode(stream.hash.finalize()));
                     continue;
                 }
@@ -97,13 +97,13 @@ impl Context {
                 hashes.insert(name, digest(&dir.join(name))?);
             }
             let mut manifest = json!({
-                "format":"galaris-backup","version":1,"excluded":["/data/files"],
-                "image":env::var("GALARIS_BACKUP_IMAGE").unwrap_or_else(|_|"unknown".into()),
+                "format":"galaris-backup","version":1,"excluded":self.selection.manifest(),
+                "image":env::var("GALARIS_BACKUP_REVISION").unwrap_or_else(|_|"unknown".into()),
                 "postgres_version":self.postgres.version()?,
                 "encryption_key_sha256":key_hash(&self.secrets[KEYS[0]]),
                 "sha256":hashes
             });
-            if self.include_files {
+            if self.selection.full() {
                 manifest["version"] = json!(2);
                 manifest["excluded"] = json!([]);
             }
@@ -124,8 +124,8 @@ impl Context {
 
     pub(super) fn verify(&self, archive: &Path, dir: &Path) -> Result<Verified> {
         let (digest, (members, bytes)) =
-            stream_data(archive, Some(dir), self.include_files, |input| {
-                inspect(input, self.include_files)
+            stream_data(archive, Some(dir), &self.selection, |input| {
+                inspect(input, &self.selection)
             })?;
         let manifest: Value = serde_json::from_reader(File::open(dir.join(MANIFEST))?)?;
         check(
@@ -220,10 +220,10 @@ impl Verified {
         self,
         archive: &Path,
         destination: &Path,
-        include_files: bool,
+        selection: &Selection,
     ) -> Result<()> {
-        let (digest, ()) = stream_data(archive, None, include_files, |input| {
-            extract_checked(input, destination, include_files, &self.members)
+        let (digest, ()) = stream_data(archive, None, selection, |input| {
+            extract_checked(input, destination, selection, &self.members)
         })?;
         check(
             digest == self.digest,
@@ -238,13 +238,13 @@ impl Verified {
 fn stream_data<T: Send>(
     archive: &Path,
     dir: Option<&Path>,
-    include_files: bool,
+    selection: &Selection,
     read: impl FnOnce(io::PipeReader) -> Result<T> + Send,
 ) -> Result<(String, T)> {
     let (reader, writer) = io::pipe()?;
     std::thread::scope(|scope| {
         let consumer = scope.spawn(move || read(reader));
-        let result = unpack(archive, dir, include_files, writer);
+        let result = unpack(archive, dir, selection, writer);
         let parsed = consumer
             .join()
             .map_err(|_| failure("Data archive reader failed"))?;
@@ -262,7 +262,7 @@ fn stream_data<T: Send>(
 fn unpack(
     archive: &Path,
     dir: Option<&Path>,
-    include_files: bool,
+    selection: &Selection,
     mut pipe: io::PipeWriter,
 ) -> Result<String> {
     check(
@@ -281,7 +281,7 @@ fn unpack(
         let name = path.to_str().unwrap_or_default();
         if name.starts_with("data.tar.") {
             check(
-                include_files,
+                selection.full(),
                 "Full archive requires INCLUDE_FILES=1 to replace /data/files",
             )?;
             check(
@@ -296,7 +296,7 @@ fn unpack(
             index += 1;
         } else {
             check(
-                name != "data.tar" || !include_files,
+                name != "data.tar" || !selection.full(),
                 "Archive excludes /data/files, omit INCLUDE_FILES=1",
             )?;
             check(
@@ -340,10 +340,10 @@ fn unpack(
     let manifest: Value = serde_json::from_reader(File::open(dir.join(MANIFEST))?)?;
     check(
         manifest["format"] == "galaris-backup"
-            && if include_files {
+            && if selection.full() {
                 manifest["version"] == 2 && manifest["excluded"] == json!([])
             } else {
-                manifest["version"] == 1 && manifest["excluded"] == json!(["/data/files"])
+                manifest["version"] == 1 && manifest["excluded"] == json!(selection.manifest())
             },
         "Unsupported backup manifest",
     )?;
@@ -367,11 +367,11 @@ fn unpack(
     Ok(data_hash)
 }
 
-pub(super) fn pack(data: &Path, path: &Path) -> Result<()> {
-    write_data(data, BufWriter::new(output(path)?), false)
+pub(super) fn pack(data: &Path, path: &Path, selection: &Selection) -> Result<()> {
+    write_data(data, BufWriter::new(output(path)?), selection)
 }
 
-fn write_data(data: &Path, writer: impl Write, include_files: bool) -> Result<()> {
+fn write_data(data: &Path, writer: impl Write, selection: &Selection) -> Result<()> {
     let mut tar = Builder::new(writer);
     tar.follow_symlinks(false);
     // Both archive versions restore regular files, never GNU sparse entries.
@@ -405,7 +405,7 @@ fn write_data(data: &Path, writer: impl Write, include_files: bool) -> Result<()
                 children
                     .into_iter()
                     .rev()
-                    .filter(|name| include_files || name != Path::new("files")),
+                    .filter(|name| !selection.excludes(name)),
             );
         } else if meta.is_file() || meta.is_symlink() {
             if meta.is_file() && meta.nlink() > 1 {
@@ -432,7 +432,7 @@ fn write_data(data: &Path, writer: impl Write, include_files: bool) -> Result<()
     tar.into_inner()?.flush()
 }
 
-fn relative(path: &Path, include_files: bool) -> Result<PathBuf> {
+fn relative(path: &Path, selection: &Selection) -> Result<PathBuf> {
     check(
         path.components()
             .all(|part| matches!(part, Component::CurDir | Component::Normal(_))),
@@ -449,7 +449,7 @@ fn relative(path: &Path, include_files: bool) -> Result<PathBuf> {
         })
         .collect::<PathBuf>();
     check(
-        !name.as_os_str().is_empty() && (include_files || !name.starts_with("files")),
+        !name.as_os_str().is_empty() && !selection.excludes(&name),
         "Unsafe data archive member",
     )?;
     Ok(name)
@@ -457,14 +457,14 @@ fn relative(path: &Path, include_files: bool) -> Result<PathBuf> {
 
 // Validate the complete graph first, regardless of entry order. In particular
 // absolute symlinks are legitimate leaves, never writable parent directories.
-fn inspect(input: impl Read, include_files: bool) -> Result<(BTreeMap<PathBuf, EntryType>, u64)> {
+fn inspect(input: impl Read, selection: &Selection) -> Result<(BTreeMap<PathBuf, EntryType>, u64)> {
     let mut bytes = 0u64;
     let mut tar = Archive::new(BufReader::new(input));
     let mut members = BTreeMap::new();
     let mut links = Vec::new();
     for entry in tar.entries()? {
         let mut entry = entry?;
-        let name = relative(&entry.path()?, include_files)?;
+        let name = relative(&entry.path()?, selection)?;
         let kind = entry.header().entry_type();
         Attributes::read(entry.header())?;
         if name.starts_with("runs") {
@@ -485,7 +485,7 @@ fn inspect(input: impl Read, include_files: bool) -> Result<(BTreeMap<PathBuf, E
                 .link_name()?
                 .ok_or_else(|| failure("Missing archive link target"))?;
             if kind.is_hard_link() {
-                links.push(relative(&target, include_files)?);
+                links.push(relative(&target, selection)?);
             }
         }
         if kind.is_file() {
@@ -513,7 +513,7 @@ fn inspect(input: impl Read, include_files: bool) -> Result<(BTreeMap<PathBuf, E
             "Unsafe data archive hardlink",
         )?;
     }
-    if include_files {
+    if selection.full() {
         check(
             members
                 .get(Path::new("files"))
@@ -525,15 +525,15 @@ fn inspect(input: impl Read, include_files: bool) -> Result<(BTreeMap<PathBuf, E
 }
 
 #[cfg(test)]
-pub(super) fn extract(source: &Path, destination: &Path, include_files: bool) -> Result<()> {
-    let (members, _) = inspect(File::open(source)?, include_files)?;
-    extract_checked(File::open(source)?, destination, include_files, &members)
+pub(super) fn extract(source: &Path, destination: &Path, selection: &Selection) -> Result<()> {
+    let (members, _) = inspect(File::open(source)?, selection)?;
+    extract_checked(File::open(source)?, destination, selection, &members)
 }
 
 fn extract_checked(
     input: impl Read,
     destination: &Path,
-    include_files: bool,
+    selection: &Selection,
     members: &BTreeMap<PathBuf, EntryType>,
 ) -> Result<()> {
     let mut tar = Archive::new(BufReader::new(input));
@@ -542,7 +542,7 @@ fn extract_checked(
     fs::DirBuilder::new().mode(0o700).create(destination)?;
     for item in tar.entries()? {
         let mut entry = item?;
-        let name = relative(&entry.path()?, include_files)?;
+        let name = relative(&entry.path()?, selection)?;
         let kind = entry.header().entry_type();
         check(
             members.get(&name) == Some(&kind),
@@ -567,7 +567,7 @@ fn extract_checked(
                 unix::symlink(&target, &path)?;
                 unix::lchown(&path, Some(attrs.uid), Some(attrs.gid))?;
             } else {
-                let target = relative(&target, include_files)?;
+                let target = relative(&target, selection)?;
                 check(
                     !target.starts_with("runs")
                         && members.get(&target).is_some_and(|kind| kind.is_file()),

@@ -42,7 +42,7 @@ qualify_release_compose() {
   local resolved
   resolved=$(docker compose "${release_compose[@]}" --profile offline --profile provision config --format json) || return
   docker run --rm --interactive --pull never --network none --read-only --user "$(id -u):$(id -g)" \
-    -v "$release_directory:/evidence:ro" "$candidate_rust_id" \
+    --entrypoint /usr/local/bin/galaris-instance -v "$release_directory:/evidence:ro" "$candidate_rust_id" \
     release promote /evidence --compose-config \
     <<< "$resolved"
 }
@@ -69,7 +69,7 @@ else
   update_journal_command storage-compose release_storage "${release_compose[@]}"
   standalone=(docker compose "${release_compose[@]}" -f "$standalone_storage_file")
   validator=(docker compose "${release_compose[@]}" run --rm --no-deps -T --pull never \
-    --entrypoint /usr/local/bin/galaris-backend back)
+    --entrypoint /usr/local/bin/galaris-instance back)
   release_compose+=(-f "$update_storage_file")
   update_stage database-target
   update_journal_command compose-database-target validate_target "${release_compose[@]}"

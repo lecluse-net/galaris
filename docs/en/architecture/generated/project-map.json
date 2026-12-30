@@ -4068,6 +4068,7 @@
         "files": [
           "back/app/messenger/clarification.rs",
           "back/app/messenger/native_input.rs",
+          "back/app/messenger/native_input/context.rs",
           "back/app/messenger/native_reply.rs",
           "back/app/messenger/native_resources.rs",
           "back/app/messenger/native_room/directory.rs",
@@ -6822,23 +6823,23 @@
       },
       {
         "files": [
-          "back/core/dbadmin/volume/python.rs"
+          "back/core/backup/mod.rs"
         ],
-        "source": "core.dbadmin",
-        "target": "core.backup_validation"
+        "source": "core.backup",
+        "target": "core.dbadmin"
       },
       {
         "files": [
-          "back/core/dbadmin/volume.rs"
+          "back/core/dbadmin/preflight.rs"
         ],
         "source": "core.dbadmin",
         "target": "core.params"
       },
       {
         "files": [
-          "back/core/dbadmin/backup/postgres.rs",
+          "back/core/dbadmin/backup.rs",
           "back/core/dbadmin/driver/postgresql/connection.rs",
-          "back/core/dbadmin/volume.rs"
+          "back/core/dbadmin/preflight.rs"
         ],
         "source": "core.dbadmin",
         "target": "core.settings"
@@ -6924,13 +6925,6 @@
         ],
         "source": "core.params",
         "target": "core.user"
-      },
-      {
-        "files": [
-          "back/core/release/mod.rs"
-        ],
-        "source": "core.release",
-        "target": "core.storage"
       },
       {
         "files": [
@@ -12640,13 +12634,13 @@
           "mod.rs",
           "model.rs",
           "module_actions.rs",
+          "preflight.rs",
           "reference.rs",
           "replication.rs",
           "roles.rs",
           "schema_projection.rs",
           "table.rs",
-          "triggers.rs",
-          "volume.rs"
+          "triggers.rs"
         ],
         "conditional": false,
         "exists": true,
@@ -12733,7 +12727,6 @@
       },
       {
         "capabilities": [
-          "compose.rs",
           "disk.rs",
           "identity.rs",
           "image.rs",

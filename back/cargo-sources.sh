@@ -9,9 +9,6 @@ for manifest in {app,core,bridge}/*/Cargo.toml; do
     [[ -f "$manifest" ]] || continue
     module=${manifest%/*}
     inputs=("$module")
-    if [[ $module == core/release ]]; then
-        inputs+=(core/storage/compose/environment.rs)
-    fi
     digest=$(find "${inputs[@]}" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
     stamp="$stamps/${module//\//-}"
     if [[ ! -f $stamp || $(<"$stamp") != "$digest" ]]; then

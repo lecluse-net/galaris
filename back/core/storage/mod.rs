@@ -1,10 +1,8 @@
 use crate::modules::Module;
-mod compose;
 #[cfg(target_os="linux")]
 mod sealed;
 #[cfg(target_os="linux")]
 pub(crate) use sealed::sealed_file;
-pub(crate) use compose::{standalone_storage_overlay, storage_overlay, validate_standalone_compose};
 
 #[cfg(target_os = "linux")]
 mod disk;

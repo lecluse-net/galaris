@@ -49,7 +49,7 @@ python_installation() {
         docker inspect "${ids[@]}" || return
         printf ']'
     } | docker run --rm -i --network none --read-only --pull never \
-            --entrypoint /usr/local/bin/galaris-backend "$image" dbadmin python-layout "$directory" "${APP_NAME:-galaris}") || return
+            --entrypoint /usr/local/bin/galaris-instance "$image" python-layout "$directory" "${APP_NAME:-galaris}") || return
     while IFS=' ' read -r kind name; do
         case "$kind" in
             network) docker network inspect --format '{{.Name}}' "$name" >/dev/null || return ;;

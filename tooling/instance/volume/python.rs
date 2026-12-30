@@ -1,7 +1,7 @@
 //! Source upgrades from the last Python deployments. The host streams Compose
 //! and Docker metadata here. Never echo settings or run the retired entrypoint.
 use super::{Check, Value, catalogue, mounts};
-use crate::core::backup_validation::{check_database_target, checked_mount};
+use crate::installation::{check_database_target, checked_mount};
 
 fn setting<'a>(container: &'a Value, key: &str) -> Check<Option<&'a str>> {
     let mut values = container["Config"]["Env"]

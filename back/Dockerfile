@@ -18,6 +18,11 @@ COPY bridge ./bridge
 COPY core ./core
 COPY assets/agent/galaris.jpg ./assets/agent/galaris.jpg
 
+FROM rust-dependencies AS instance-tools
+WORKDIR /instance
+COPY --from=instance_source . ./
+RUN --network=none cargo test --locked --offline && cargo build --locked --offline --release
+
 FROM builder AS check
 ARG CARGO_BUILD_JOBS
 ARG TARGETARCH
@@ -212,6 +217,7 @@ COPY --from=backup-clients /clients/ /opt/backup-clients/
 RUN LD_LIBRARY_PATH=/opt/backup-clients /opt/backup-clients/pg_dump --version \
     && LD_LIBRARY_PATH=/opt/backup-clients /opt/backup-clients/pg_restore --version
 COPY --from=release /build/galaris-backend /usr/local/bin/galaris-backend
+COPY --from=instance-tools /instance/target/release/galaris-instance /usr/local/bin/galaris-instance
 COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/
 COPY --from=claude-package /package/claude /usr/local/bin/claude
 COPY --from=skills_source . /opt/galaris/skills

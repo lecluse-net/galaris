@@ -327,12 +327,12 @@ Backup and restore use the installed Rust binary and its
 PostgreSQL clients (`pg_dump`, `pg_restore`, `psql`) in a temporary container.
 
 For an image deployment, retain the complete `RELEASE_DIR` at its original
-path and the qualified images. Deployment, backup and restore use
-`galaris-backend release promote` in the Rust image to verify the evidence
+path and the qualified images. Deployment and maintenance scripts use
+`galaris-instance release promote` in the Rust image to verify the evidence
 and effective Compose configuration offline.
 
-Backup runs without DbAdmin synchronization.
-It pauses running application services to stop writes. PostgreSQL remains available. Save
+The `bin/backup.sh` script selects files. The `core.backup` module coordinates the archive and calls DbAdmin to dump PostgreSQL without synchronizing the schema.
+`make save` pauses running application services to stop writes. PostgreSQL remains available. Save
 resumes those services even if copying fails. A shared lock prevents concurrent backup,
 restore and deployment commands.
 

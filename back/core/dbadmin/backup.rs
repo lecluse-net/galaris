@@ -1,23 +1,9 @@
-//! Offline installation archives. Unlike the schema-oriented DDL backup,
-//! these preserve the PostgreSQL dump, the data tree and the recovery keys.
+//! PostgreSQL dumps and staged database replacement for instance backups.
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    env,
-    fs::{self, File},
-    io::{self, Result},
-    os::unix::fs::{DirBuilderExt, MetadataExt},
-    path::{Path, PathBuf},
-};
-use uuid::Uuid;
+use std::{collections::BTreeMap, env, io::{self, Result}, path::Path};
 
-mod archive;
-mod postgres;
-mod restore;
-#[cfg(test)]
-#[path = "tests/backup/mod.rs"]
-mod tests;
+type Environment = BTreeMap<String, String>;
 
 #[track_caller]
 fn failure(message: impl std::fmt::Display) -> io::Error {
@@ -25,185 +11,286 @@ fn failure(message: impl std::fmt::Display) -> io::Error {
 }
 
 fn check(condition: bool, message: &str) -> Result<()> {
-    if !condition {
-        return Err(failure(message));
-    }
+    if !condition { return Err(failure(message)); }
     Ok(())
 }
 
-fn workspace<T>(
-    parent: &Path,
-    operation: &str,
-    action: impl FnOnce(&Path) -> Result<T>,
-) -> Result<T> {
-    let dir = parent.join(format!(".galaris-{operation}-{}", Uuid::new_v4().simple()));
-    fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    let result = action(&dir);
-    if let Err(cleanup) = fs::remove_dir_all(&dir) {
-        eprintln!(
-            "Backup workspace cleanup failed at {}:{}: {cleanup}",
-            file!(),
-            line!()
-        );
-        if result.is_ok() {
-            return Err(cleanup);
-        }
-    }
-    result
+fn identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+fn literal(name: &str) -> String {
+    format!("E'{}'", name.replace('\\', "\\\\").replace('\'', "''"))
 }
 
-type Environment = BTreeMap<String, String>;
-const KEYS: [&str; 2] = ["ENCRYPTION_MASTER_KEY", "AUTH_SECRET_KEY"];
 
-struct Context {
-    data: PathBuf,
-    configuration: PathBuf,
-    postgres: postgres::Postgres,
-    secrets: Environment,
-    verify_key: String,
-    include_files: bool,
+use std::process::{Command, Stdio};
+
+pub(crate) struct Postgres {
+    pub(crate) database: String,
+    variables: Environment,
+    private: Vec<String>,
 }
 
-impl Context {
-    fn load(data: PathBuf, configuration: PathBuf, installed: &Path) -> Result<Self> {
-        let root = fs::symlink_metadata(&data)?;
-        check(root.is_dir(), "Data root must be a real directory")?;
-        let witness = env::var("GALARIS_BACKUP_ROOT").ok();
-        if let Some(expected) = &witness {
-            check(
-                *expected == format!("{}:{}", root.dev(), root.ino()),
-                "Data root changed during maintenance",
-            )?;
-            if let Ok(expected) = env::var("GALARIS_BACKUP_RUNS") {
-                let runs = fs::symlink_metadata(data.join("runs"))?;
-                check(
-                    runs.is_dir() && expected == format!("{}:{}", runs.dev(), runs.ino()),
-                    "Run storage changed during maintenance",
-                )?;
-            }
-        }
-        let mut current = Environment::new();
-        let configured = installed.try_exists()?;
-        if configured {
-            let entries: Vec<String> = serde_json::from_reader(File::open(installed)?)
-                .map_err(|_| failure("Invalid installed environment"))?;
-            for item in &entries {
-                if let Some((key, value)) = item.split_once('=')
-                    && (KEYS.contains(&key) || key.starts_with("POSTGRES_"))
-                {
-                    current.insert(key.to_owned(), value.to_owned());
-                }
-            }
-        } else {
-            check(witness.is_none(), "Missing installed environment")?;
-        }
-        if witness.is_some() {
-            for name in [
-                "POSTGRES_HOST",
-                "POSTGRES_PORT",
-                "POSTGRES_DB",
-                "POSTGRES_USER",
-                "POSTGRES_PASSWORD",
-                KEYS[0],
-            ] {
-                check(
-                    current.get(name).is_some_and(|s| !s.is_empty()),
-                    "Incomplete installed database or encryption settings",
-                )?;
-            }
-        }
-        let mut secrets = Environment::new();
-        for key in KEYS {
-            if configured && key == KEYS[1] && !current.contains_key(key) {
-                continue;
-            }
-            secrets.insert(
-                key.to_owned(),
-                current
-                    .get(key)
-                    .cloned()
-                    .or_else(|| env::var(key).ok())
-                    .unwrap_or_default(),
+impl Postgres {
+    pub(crate) fn new(installed: &Environment) -> Result<Self> {
+        let setting = |name: &str, default: &str| {
+            installed
+                .get(name)
+                .cloned()
+                .or_else(|| env::var(name).ok())
+                .unwrap_or_else(|| default.into())
+        };
+        let database = setting("POSTGRES_DB", "galaris");
+        // libpq also accepts connection strings in --dbname. Only a single,
+        // exact PostgreSQL database name may be used for a replacement.
+        check(
+            !database.is_empty()
+                && database.len() <= 63
+                && !database.contains('=')
+                && !database.contains("://")
+                && !database.contains('\0'),
+            "Invalid PostgreSQL database name",
+        )?;
+        let mut variables = Environment::new();
+        for (suffix, default) in [
+            ("HOST", "postgres"),
+            ("PORT", "5432"),
+            ("USER", "galaris"),
+            ("PASSWORD", ""),
+        ] {
+            variables.insert(
+                format!("PG{suffix}"),
+                setting(&format!("POSTGRES_{suffix}"), default),
             );
         }
-        // The offline launcher pins the installed key. A direct invocation
-        // may supply a recovery key without changing the safety copy.
-        let verify_key = if witness.is_some() {
-            secrets[KEYS[0]].clone()
-        } else {
-            env::var(KEYS[0]).unwrap_or_else(|_| secrets[KEYS[0]].clone())
-        };
-        let postgres = postgres::Postgres::new(&current)?;
+        let seconds = crate::core::settings::db_probe_seconds(
+            Some(&setting("DB_PROBE_TIMEOUT_SECONDS", "")), 10,
+        );
+        variables.insert("PGCONNECT_TIMEOUT".into(), seconds.to_string());
+        let mut private = Vec::new();
+        for name in ["ENCRYPTION_MASTER_KEY", "AUTH_SECRET_KEY", "POSTGRES_PASSWORD"] {
+            for secret in [installed.get(name).cloned(), env::var(name).ok()]
+                .into_iter()
+                .flatten()
+            {
+                if !secret.is_empty() {
+                    private.push(secret);
+                }
+            }
+        }
+        private.sort_by_key(|s| std::cmp::Reverse(s.len()));
         Ok(Self {
-            data,
-            configuration,
-            postgres,
-            secrets,
-            verify_key,
-            include_files: false,
+            database,
+            variables,
+            private,
         })
     }
+
+    pub(crate) fn endpoint(&self) -> String {
+        let address = (
+            &self.variables["PGHOST"],
+            &self.variables["PGPORT"],
+            &self.variables["PGUSER"],
+        );
+        hex::encode(Sha256::digest(json!(address).to_string()))
+    }
+
+    pub(crate) fn redact(&self, message: &str) -> String {
+        let mut redacted = message.to_owned();
+        for value in &self.private {
+            redacted = redacted.replace(value, "***");
+        }
+        redacted
+    }
+
+    fn execute(
+        &self,
+        program: &str,
+        db: Option<&str>,
+        args: &[&str],
+        path: Option<&Path>,
+    ) -> Result<String> {
+        let clients = Path::new("/opt/backup-clients");
+        let bundled = matches!(program, "pg_dump" | "pg_restore") && clients.is_dir();
+        let mut command = if bundled {
+            Command::new(clients.join(program))
+        } else {
+            Command::new(program)
+        };
+        command
+            .env_clear()
+            .envs(&self.variables)
+            .env("PATH", env::var_os("PATH").unwrap_or_default())
+            .stdin(Stdio::null())
+            .arg("--no-password");
+        if bundled {
+            command.env("LD_LIBRARY_PATH", clients);
+        }
+        if let Some(name) = db {
+            command.arg("--dbname").arg(name);
+        }
+        command.args(args);
+        if let Some(path) = path {
+            command.arg(path).stdout(Stdio::null());
+        }
+        let result = command
+            .output()
+            .map_err(|e| failure(format!("Cannot execute {program}: {e}")))?;
+        let warning = self.redact(&String::from_utf8_lossy(&result.stderr));
+        if !result.status.success() {
+            return Err(failure(format!(
+                "{program} failed ({}): {warning}",
+                result.status
+            )));
+        }
+        if !warning.is_empty() {
+            eprintln!("{program} stderr (exit 0): {warning}");
+        }
+        Ok(String::from_utf8_lossy(&result.stdout).trim().to_owned())
+    }
+    fn sql(&self, statement: &str) -> Result<String> {
+        self.execute(
+            "psql",
+            Some("postgres"),
+            &[
+                "-X",
+                "--set",
+                "ON_ERROR_STOP=1",
+                "--tuples-only",
+                "--no-align",
+                "--command",
+                statement,
+            ],
+            None,
+        )
+    }
+    pub(crate) fn version(&self) -> Result<String> {
+        self.sql("SHOW server_version_num")
+    }
+    pub(crate) fn dump(&self, path: &Path) -> Result<()> {
+        self.execute(
+            "pg_dump",
+            Some(&self.database),
+            &["--format=custom", "--file"],
+            Some(path),
+        )?;
+        self.inspect(path)
+    }
+    pub(crate) fn inspect(&self, path: &Path) -> Result<()> {
+        self.execute("pg_restore", None, &["--list", "--"], Some(path))
+            .map(drop)
+    }
+    pub(crate) fn import(&self, staged: &str, path: &Path) -> Result<()> {
+        // Use the installed schema without its rows. Delay indexes, triggers
+        // and foreign keys until COPY has populated even cyclic references.
+        let has_tables = self.execute(
+            "psql",
+            Some(&self.database),
+            &[
+                "-XAt",
+                "--set",
+                "ON_ERROR_STOP=1",
+                "--command",
+                "SELECT EXISTS (
+                    SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE c.relkind IN ('r','p') AND n.nspname !~ '^pg_'
+                      AND n.nspname <> 'information_schema'
+                      AND NOT EXISTS (SELECT FROM pg_depend d
+                        WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e')
+                )",
+            ],
+            None,
+        )?;
+        let schema = path.with_file_name("target-schema.dump");
+        match has_tables.as_str() {
+            "f" => return self.restore_section(staged, path, &[]),
+            "t" => self.execute(
+                "pg_dump",
+                Some(&self.database),
+                &["--format=custom", "--schema-only", "--file"],
+                Some(&schema),
+            )?,
+            _ => return Err(failure("Cannot determine target database structure")),
+        };
+        self.restore_section(staged, &schema, &["--section=pre-data"])?;
+        self.restore_section(staged, path, &["--data-only"])?;
+        self.restore_section(staged, &schema, &["--section=post-data"])
+    }
+
+    fn restore_section(&self, staged: &str, path: &Path, section: &[&str]) -> Result<()> {
+        let mut args = vec!["--exit-on-error", "--no-owner", "--single-transaction"];
+        args.extend_from_slice(section);
+        args.push("--");
+        self.execute("pg_restore", Some(staged), &args, Some(path))
+            .map(drop)
+    }
 }
 
-pub(crate) fn run(args: &[String]) -> std::result::Result<(), String> {
-    let usage = "Usage: galaris-backend backup (save|verify|restore) ARCHIVE [--data DIR] [--configuration FILE]";
-    let [operation, filename, options @ ..] = args else {
-        return Err(usage.into());
-    };
-    let mut data = PathBuf::from("/data");
-    let mut configuration = PathBuf::from("/installation.env");
-    let mut include_files = false;
-    for pair in options.chunks(2) {
-        let [key, value] = pair else {
-            return Err(usage.into());
-        };
-        match key.as_str() {
-            "--include-files" if value == "1" => include_files = true,
-            "--data" => data = PathBuf::from(value),
-            "--configuration" => configuration = PathBuf::from(value),
-            _ => return Err(usage.into()),
+impl Postgres {
+    pub(crate) fn check_restore_access(&self) -> Result<()> {
+        check(
+            !matches!(
+                self.database.as_str(),
+                "postgres" | "template0" | "template1"
+            ),
+            "Refusing to replace a PostgreSQL maintenance database",
+        )?;
+        let rights = self.sql(&format!(
+            "SELECT d.datallowconn AND (r.rolsuper OR (r.rolcreatedb AND pg_has_role(r.oid, d.datdba, 'USAGE')))
+             FROM pg_catalog.pg_database d CROSS JOIN pg_catalog.pg_roles r
+             WHERE r.rolname=current_user AND d.datname={}",
+            literal(&self.database)
+        ))?;
+        check(
+            rights == "t",
+            "Restore requires an accessible target, database ownership and CREATEDB",
+        )
+    }
+
+
+    pub(crate) fn database_ids(&self, staged: &str, previous: &str) -> Result<Value> {
+        let query = format!(
+            "SELECT json_build_array((SELECT oid::bigint FROM pg_database WHERE datname={}),
+                (SELECT oid::bigint FROM pg_database WHERE datname={}),
+                (SELECT oid::bigint FROM pg_database WHERE datname={}))",
+            literal(&self.database),
+            literal(staged),
+            literal(previous)
+        );
+        Ok(serde_json::from_str(&self.sql(&query)?)?)
+    }
+
+
+    pub(crate) fn create_staging(&self, name: &str) -> Result<()> {
+        self.sql(&format!("CREATE DATABASE {} TEMPLATE template0", identifier(name))).map(drop)
+    }
+
+    pub(crate) fn discard(&self, name: &str) -> Result<()> {
+        self.sql(&format!("DROP DATABASE IF EXISTS {}", identifier(name))).map(drop)
+    }
+
+    pub(crate) fn exists(&self, name: &str) -> Result<bool> {
+        match self.sql(&format!("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname={})", literal(name)))?.as_str() {
+            "t" => Ok(true),
+            "f" => Ok(false),
+            _ => Err(failure("Uncertain database swap outcome")),
         }
     }
-    let archive = Path::new(filename);
-    let mut ctx = Context::load(
-        data,
-        configuration,
-        Path::new("/installed-environment.json"),
-    )
-    .map_err(|error| {
-        format!(
-            "Backup initialization failed: {error} at {}:{}",
-            file!(),
-            line!()
-        )
-    })?;
-    ctx.include_files = include_files;
-    if include_files && !fs::symlink_metadata(ctx.data.join("files")).is_ok_and(|m| m.is_dir()) {
-        return Err("Full backup requires a real files directory".into());
-    }
-    let result = match operation.as_str() {
-        "recover" => ctx.recover(archive),
-        "verify" => ctx.check_restore_access().and_then(|_| {
-            workspace(parent(archive), "verify", |dir| {
-                ctx.verify(archive, dir).map(drop)
-            })
-        }),
-        "save" => ctx.save(archive),
-        "restore" => ctx.restore(archive),
-        _ => return Err(usage.into()),
-    };
-    result.map_err(|error| {
-        format!(
-            "Backup {operation} failed: {} at {}:{}",
-            ctx.postgres.redact(&error.to_string()),
-            file!(),
-            line!()
-        )
-    })
-}
 
-fn parent(path: &Path) -> &Path {
-    path.parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
+    pub(crate) fn fence(&self) -> Result<()> {
+        self.sql(&format!("ALTER DATABASE {} ALLOW_CONNECTIONS false", identifier(&self.database)))?;
+        self.sql(&format!("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname={} AND pid<>pg_backend_pid()", literal(&self.database))).map(drop)
+    }
+
+    pub(crate) fn reopen(&self) -> Result<()> {
+        self.sql(&format!("ALTER DATABASE {} ALLOW_CONNECTIONS true", identifier(&self.database))).map(drop)
+    }
+
+    pub(crate) fn exchange(&self, aside: &str, incoming: &str) -> Result<()> {
+        let original = identifier(&self.database);
+        self.sql(&format!(
+            "BEGIN; ALTER DATABASE {original} RENAME TO {}; ALTER DATABASE {} RENAME TO {original}; COMMIT",
+            identifier(aside), identifier(incoming)
+        )).map(drop)
+    }
 }

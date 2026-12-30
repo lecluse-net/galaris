@@ -180,11 +180,11 @@ FORCE:
 .PHONY: FORCE
 
 save: ## Save PostgreSQL and data (INCLUDE_FILES=1 adds data/files, FILE=<archive>)
-	@bash bin/backup.sh save $(COMPOSE_FILES)
+	@bash bin/instance-maintenance.sh save $(COMPOSE_FILES)
 .PHONY: save
 
 restore: ## Restore offline (FILE=<archive>, INCLUDE_FILES=1 for full archives, REPLACE=1 to confirm)
-	@bash bin/backup.sh restore $(COMPOSE_FILES)
+	@bash bin/instance-maintenance.sh restore $(COMPOSE_FILES)
 .PHONY: restore
 
 ifeq ($(firstword $(MAKECMDGOALS)),restore)

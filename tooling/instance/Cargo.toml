@@ -1,0 +1,16 @@
+[package]
+name = "galaris-instance"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "galaris-instance"
+path = "main.rs"
+
+[dependencies]
+chrono = { version = "0.4.46", features = ["serde"] }
+libc = "0.2.192"
+serde_json = { version = "1.0.157", features = ["arbitrary_precision", "raw_value"] }
+sha2 = "0.10.9"
+uuid = { version = "1.29.3", features = ["serde", "v4", "v5"] }

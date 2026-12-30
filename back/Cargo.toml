@@ -51,12 +51,10 @@ codegen-units = 256
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_coverage)'] }
 
 [dependencies]
-galaris-core-backup-validation = { path = "core/backup_validation" }
 galaris-core-buffers = { path = "core/buffers" }
 galaris-core-editorial = { path = "core/editorial" }
 galaris-core-events = { path = "core/events" }
 galaris-core-health = { path = "core/health" }
-galaris-core-release = { path = "core/release" }
 galaris-core-settings = { path = "core/settings" }
 galaris-core-tls = { path = "core/tls" }
 

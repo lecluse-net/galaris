@@ -38,7 +38,7 @@ case " $* " in
     *" inspect "*config_files*) echo "$PWD/compose.yaml" ;;
     *" inspect "*Config.User*) echo 102:103 ;;
     *" config --format json "*) echo '{}' ;;
-    *" dbadmin volume-overlay "*) cat >/dev/null; echo 'services: {}' ;;
+    *" volume-overlay "*) cat >/dev/null; echo 'services: {}' ;;
     *" storage-compose-standalone "*|*" validate-standalone-compose "*) cat >/dev/null; echo '{}' ;;
     *validate_backend_environment*) cat >/dev/null ;;
     *"id -u app"*) echo '102:103' ;;

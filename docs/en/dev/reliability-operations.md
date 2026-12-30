@@ -225,7 +225,7 @@ Rust digests. Chromium, Firefox and WebKit connect to the bundle's frontend and
 server. They reopen a pending approval, create a task and receive the Work result
 through Socket.IO. The test checks the database effects and receipts. The bundle exports five production images in `images.tar.gz`.
 
-The pipeline runs the Rust image's `galaris-backend release` CLI with networking
+The pipeline runs the Rust image's `galaris-instance release` CLI with networking
 disabled. Rust handles all evidence generation and verification.
 
 | Internal command | Role in the workflow |
@@ -235,7 +235,7 @@ disabled. Rust handles all evidence generation and verification.
 | `qualify` | After standalone server checks, browser workflows and image checks, `make tests-release` binds `QUALIFICATION.json` to the tested images and the digest of the upgrade evidence. |
 | `promote` | Verify the candidate images, test evidence and effective Compose configuration. |
 
-Tests in `back/core/release/tests/unit/mod.rs` cover rejection of evidence changed
+Tests in `tooling/instance/release/tests/unit/mod.rs` cover rejection of evidence changed
 after qualification, replaced images and inconsistent Compose settings.
 Diagnostics identify the affected setting without revealing its value.
 

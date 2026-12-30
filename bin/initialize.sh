@@ -25,7 +25,7 @@ prepare_images() {
 update_stage initial-images
 update_journal_command source-images prepare_images
 rust=$(<"$stage/rust")
-validator=(docker run --rm --pull never --network none --read-only -i --entrypoint /usr/local/bin/galaris-backend "$rust")
+validator=(docker run --rm --pull never --network none --read-only -i --entrypoint /usr/local/bin/galaris-instance "$rust")
 generate_mounts() {
     local identity
     identity=$(<"$stage/identity")

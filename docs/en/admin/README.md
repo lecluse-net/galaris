@@ -168,7 +168,7 @@ in `.env`.
 temporary TURN REST credentials for each authenticated user. The shared secret never leaves the
 server. Therefore, no WebRTC variable is required for embedded mode: the browser uses the name
 derived from `APP_HOST` and the detected LAN IPv4 address as a fallback path, and the backend
-automatically connects to coturn through `host.docker.internal`, including when the application name
+automatically connects to coturn through `galaris-turn`, including when the application name
 is resolved differently by the browser, an internal DNS server, or the Galaris host.
 At startup, Compose detects the public address and forces relay sockets onto the primary LAN IPv4
 address. It passes this pair to coturn as `--external-ip=<public>/<LAN>` so that candidates announce

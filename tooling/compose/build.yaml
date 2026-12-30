@@ -5,6 +5,7 @@ services:
     build:
       context: ${RELEASE_BUILD_SOURCE:?required}/back
       additional_contexts:
+        instance_source: ${RELEASE_BUILD_SOURCE}/tooling/instance
         galaris_exec_source: ${RELEASE_BUILD_SOURCE}/galaris-exec
         code_executor: ${RELEASE_BUILD_SOURCE}/code-executor
         skills_source: ${RELEASE_BUILD_SOURCE}/back/assets/system_skills

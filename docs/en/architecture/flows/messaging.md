@@ -799,7 +799,7 @@ retain their order through `response_sequence` and `sequence`.
 For browser transport, the API provides the client and `aiortc` with the same ICE relay and the
 same temporary identifiers. In integrated mode without an explicit URL, their locators differ: the
 browser receives the name derived from `APP_HOST` and the detected LAN IPv4, while `aiortc` joins
-the same coturn through `host.docker.internal`. The browser can therefore bypass internal DNS, an
+the same coturn through `galaris-turn`. The browser can therefore bypass internal DNS, an
 application proxy, or a hairpin NAT that would make the nominal locator unsuitable for TURN. In an
 environment treated as production, this list must contain an authenticated TURN relay. Like a
 native mobile client, the browser immediately sends its offer and then transmits ICE candidates

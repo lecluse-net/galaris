@@ -27,7 +27,7 @@ update_render_storage_overlay() (
     trap 'rm -f -- "$draft"' EXIT
     docker compose "$@" --profile offline config --format json |
         docker compose "$@" run --rm --no-deps -T --pull never \
-            --entrypoint /usr/local/bin/galaris-backend back "$command" "$identity" >"$draft" || return
+            --entrypoint /usr/local/bin/galaris-instance back "$command" "$identity" >"$draft" || return
     if [[ ! -s "$draft" ]]; then
         echo 'Missing generated Rust storage configuration.' >&2
         return 2

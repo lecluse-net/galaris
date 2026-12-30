@@ -31,9 +31,7 @@ volumes. `make tests-backup` exercises backup and restore.
 
 Direct source migration from Python `0.3.1` or the last Python revision of
 `main` (`9d41762d`) requires a [stopped installation](../admin/installation.md).
-The Rust server verifies the project, data owner, volumes, PostgreSQL connection
-and encrypted signing key before convergence. It prepares new directories with
-the installed identity. If DbAdmin fails, retain the stopped containers and retry
+The external `galaris-instance` tool checks the project, owner and volumes and prepares directories under the installed identity. DbAdmin verifies the PostgreSQL connection and encrypted signing key before convergence. If DbAdmin fails, retain the stopped containers and retry
 `make update` from the same sources. Never start Python against the migrated database.
 
 To qualify local images against disposable historical data, run
@@ -43,7 +41,7 @@ The `pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f3
 The scenario checks lock contention, migration and replay, the proxy to Rust,
 documentation indexing and restoration into a separate database and volume.
 
-The Rust binary prepares storage with `dbadmin init-data-volume`. Before removing
+The external `galaris-instance init-data-volume` command prepares storage. Before removing
 obsolete entries from `.env`, deployment checks persisted secrets with
 `dbadmin verify-internal-secrets`. This check never recreates keys.
 For installation archives, `make save` and `make restore` use the installed

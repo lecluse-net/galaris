@@ -125,7 +125,7 @@ update_stage storage-mounts
 update_journal_command storage-compose installed_storage "$@"
 standalone=(docker compose "$@" -f "$standalone_storage_file")
 set -- "$@" -f "$update_storage_file"
-validator=("${base[@]}" run --rm --no-deps -T --pull never --entrypoint /usr/local/bin/galaris-backend back)
+validator=("${base[@]}" run --rm --no-deps -T --pull never --entrypoint /usr/local/bin/galaris-instance back)
 update_stage database-target
 update_journal_command compose-database-target validate_target "$@"
 update_journal_command confirm-offline online_require_stopped "${base[@]:2}"

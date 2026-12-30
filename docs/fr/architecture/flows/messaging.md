@@ -845,7 +845,7 @@ via `response_sequence` et `sequence`.
 Pour le transport navigateur, l'API fournit au client et à `aiortc` le même relais ICE et les mêmes
 identifiants temporaires. En mode intégré sans URL explicite, leurs locators diffèrent : le
 navigateur reçoit le nom dérivé d'`APP_HOST` et l'IPv4 LAN détectée, tandis qu'`aiortc` rejoint le
-même coturn sur `host.docker.internal`. Le navigateur peut ainsi contourner un DNS interne, un
+même coturn sur `galaris-turn`. Le navigateur peut ainsi contourner un DNS interne, un
 proxy applicatif ou un hairpin NAT qui rendrait le locator nominal impropre à TURN. En
 environnement assimilé à la production, cette liste contient obligatoirement un relais TURN
 authentifié. Comme un client mobile natif, le navigateur envoie immédiatement son offre puis

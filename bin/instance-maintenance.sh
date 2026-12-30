@@ -1,5 +1,11 @@
+#!/usr/bin/env bash
+# The deployment owns quiescence, service recovery and access to the installed instance.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source bin/backup.sh
+
 # The installed Rust digest must also be the qualified release candidate.
-verify_backup_release() {
+verify_instance_release() {
     local directory=${release%/*} name checksum digest revision
     [[ "$directory" == "$(realpath -e -- "$directory")" ]] || return 2
     for name in SOURCE_COMMIT IMAGE_IDS TESTED_IMAGE_IDS compose.release.yaml QUALIFICATION.json UPGRADE_QUALIFICATION.json; do
@@ -16,12 +22,12 @@ verify_backup_release() {
     docker compose "$@" --profile offline config --format json |
         docker run --rm --pull never --network none --read-only -i --user "$(id -u):$(id -g)" \
             --mount "type=bind,source=$directory,target=/evidence,readonly" \
-            --entrypoint /usr/local/bin/galaris-backend "$image" \
+            --entrypoint /usr/local/bin/galaris-instance "$image" \
             release promote /evidence --compose-config
 }
 
 # Use the exact installed binary with no application entrypoint or dependencies.
-standalone_backup() {
+prepare_instance() {
     local rust witness project validation network root installed_root pinned_root running provenance
     local -a details run_binding=()
     rust=$(docker compose "$@" ps --all --quiet back)
@@ -46,7 +52,7 @@ standalone_backup() {
     done
     if [[ -n "$release" ]]; then
         set -- "$@" -f "$release"
-        verify_backup_release "$@" || {
+        verify_instance_release "$@" || {
             echo 'Cannot verify the installed release. Retain the qualified bundle and its Rust image.' >&2
             exit 2
         }
@@ -71,8 +77,8 @@ standalone_backup() {
         printf ','
         docker inspect "$rust" "$witness" || exit
         printf ']'
-    } | docker run --rm --pull never --network none --read-only -i --entrypoint /usr/local/bin/galaris-backend "$image" \
-        backup-validate-installation "$PWD" "$project")
+    } | docker run --rm --pull never --network none --read-only -i --entrypoint /usr/local/bin/galaris-instance "$image" \
+        validate-installation "$PWD" "$project")
     mapfile -t details <<< "$validation"
     [[ ${#details[@]} == 4 ]] || exit 2
     network=${details[0]}
@@ -107,7 +113,7 @@ standalone_backup() {
         echo 'Cannot determine the state of the installed storage witness.' >&2
         exit 2
     fi
-    if (( ${#scope[@]} )); then
+    if "$full"; then
         local split pinned_files
         split=$(docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' "$witness")
         if grep -Eq '^/data/files(/|$)' <<< "$split"; then
@@ -154,7 +160,7 @@ standalone_backup() {
     # Run only the archive command. Do not inherit application mounts,
     # entrypoints or Compose dependencies. Restore verifies the installed key.
     helper=(docker run --rm --pull never --network "$network" --add-host host.docker.internal:host-gateway
-        --user 0:0 --mount "$root" -e "GALARIS_BACKUP_IMAGE=$image" -e "GALARIS_BACKUP_ROOT=$pinned_root" "${run_binding[@]}"
+        --user 0:0 --mount "$root" -e "GALARIS_BACKUP_REVISION=$image" -e "GALARIS_BACKUP_ROOT=$pinned_root" "${run_binding[@]}"
         -e "GALARIS_BACKUP_UID=$(id -u)" -e "GALARIS_BACKUP_GID=$(id -g)"
         --mount "type=bind,source=$PWD/.env,target=/installation.env,readonly"
         --mount "type=bind,source=$environment_file,target=/installed-environment.json,readonly"
@@ -163,3 +169,109 @@ standalone_backup() {
         --entrypoint /usr/local/bin/galaris-backend "$image" backup)
     resume_options=(--no-deps)
 }
+
+operation=${1:?save or restore is required}
+shift
+[[ "$operation" == save || "$operation" == restore ]] || exit 2
+select_backup_data
+source bin/update-journal.sh
+update_journal_start "$operation"
+mkdir -p -m 700 artifacts/restore-state
+recover=false
+if [[ -f artifacts/restore-state/pending ]]; then
+    recover=true
+    full=false
+fi
+update_stage backup-preflight
+umask 077
+[[ ! -L artifacts/backups ]] || { echo 'Refusing a symlinked backup directory.' >&2; exit 2; }
+mkdir -p artifacts/backups
+archive=${GALARIS_BACKUP_ARCHIVE:-}
+if [[ "$operation" == save ]]; then
+    archive=${archive:-artifacts/backups/galaris-$(date -u +%Y%m%dT%H%M%SZ)-$$.tar.gz}
+    [[ ! -e "$archive" && ! -L "$archive" ]] || { echo 'Backup already exists.' >&2; exit 2; }
+    mkdir -p -- "$(dirname "$archive")"
+else
+    [[ -n "$archive" && -f "$archive" && ! -L "$archive" ]] || { echo 'Use make restore FILE=<archive> or make restore <archive>.' >&2; exit 2; }
+fi
+archive=$(realpath -m -- "$archive")
+archive_directory=$(dirname "$archive")
+archive_name=$(basename "$archive")
+resume_options=()
+environment_file=$(mktemp "${TMPDIR:-/tmp}/galaris-backup-env.XXXXXX.json")
+trap 'result=$?; rm -f -- "$environment_file" || true; update_journal_finish "$result"' EXIT
+backend=$(docker compose "$@" ps --all --quiet backend)
+if [[ -n "$backend" ]]; then
+    echo 'Backup requires a standalone installation. Use the installed version for other layouts.' >&2
+    exit 2
+fi
+prepare_instance "$@"
+data_source=$(realpath -m -- "$data_source")
+[[ "$data_source" != *$'\n'* ]] || { echo "Unsupported newline in data mount path." >&2; exit 2; }
+case "$archive/" in "$data_source/"*) echo "Store backups outside the data directory." >&2; exit 2 ;; esac
+configured=$("${compose[@]}" config --services)
+configured_lines=$'\n'"$configured"$'\n'
+running=$("${compose[@]}" ps --status running --services)
+services=()
+while IFS= read -r service; do
+    if [[ -n "$service" && "$service" != postgres && "$configured_lines" == *$'\n'"$service"$'\n'* ]]; then
+        services+=("$service")
+    fi
+done <<< "$running"
+stopped=false
+finish() {
+    local result=$1 resume_result=0 failed_phase=$update_phase
+    trap - EXIT
+    # A restoration deliberately remains offline for version/rsync coordination.
+    # A failed restore also remains offline so no writer races recovery.
+    if [[ "$operation" == save && "$stopped" == true && ${#services[@]} -gt 0 && "${GALARIS_BACKUP_KEEP_STOPPED:-}" != 1 ]]; then
+        if [[ "$result" -ne 0 ]]; then
+            update_journal_event failed "$result" || echo 'Unable to persist the original backup failure.' >&2
+        fi
+        update_stage backup-resume || { [[ "$result" -ne 0 ]] || result=74; }
+        update_journal_command backup-resume "${compose[@]}" up -d --no-build --no-recreate \
+            --pull never --wait --wait-timeout 300 "${resume_options[@]}" "${services[@]}" || resume_result=$?
+        if [[ "$resume_result" -ne 0 ]]; then
+            echo "Backup service recovery failed: exit_code=$resume_result" >&2
+            [[ "$result" -ne 0 ]] || result=$resume_result
+        fi
+        if [[ "$1" -ne 0 ]]; then update_phase=$failed_phase; fi
+    fi
+    rm -f -- "$environment_file" || { [[ "$result" -ne 0 ]] || result=74; }
+    update_journal_finish "$result"
+}
+trap 'finish "$?"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if "$recover"; then
+    (( ${#services[@]} == 0 )) || { echo 'Stop application services before recovery.' >&2; exit 2; }
+    update_stage restore-recovery
+    update_journal_command backup-recover "${helper[@]}" recover "/backup/$archive_name"
+    echo 'Recovery finished. Services remain stopped. No new import was attempted.'
+    exit 0
+fi
+if [[ "$operation" == restore ]]; then
+    # Validate checksums, paths and encryption key before downtime.
+    update_journal_command backup-verify "${helper[@]}" verify "/backup/$archive_name" "${scope[@]}"
+    confirm_restore "$archive_name"
+fi
+update_stage backup-quiescence
+if (( ${#services[@]} )); then
+    stopped=true
+    update_journal_command backup-stop "${compose[@]}" stop "${services[@]}"
+fi
+update_stage "backup-$operation"
+update_journal_command "backup-$operation" "${helper[@]}" "$operation" "/backup/$archive_name" "${scope[@]}"
+if [[ "$operation" == save ]]; then
+    echo "Backup archive: $archive"
+    if [[ "${GALARIS_BACKUP_KEEP_STOPPED:-}" == 1 ]]; then
+        echo 'Application services remain stopped.'
+    fi
+else
+    if "$full"; then
+        echo 'Database and data including /data/files restored. Services remain stopped.'
+    else
+        echo 'Database and data restored. /data/files was left intact.'
+        echo 'Services remain stopped: coordinate the separate rsync copy and the application version before starting.'
+    fi
+fi

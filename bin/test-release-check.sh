@@ -323,8 +323,8 @@ echo 'PASS: a source rehearsal cannot qualify an immutable release'
 
 green
 native_evidence="$case_root/native-evidence"
-mkdir -p "$native_evidence" tooling/compose back/tests/compose back/core/release/tests/unit
-touch back/tests/document-accounts.sh back/core/release/mod.rs back/core/release/tests/unit/mod.rs \
+mkdir -p "$native_evidence" tooling/compose back/tests/compose tooling/instance/release/tests/unit
+touch back/tests/document-accounts.sh tooling/instance/release/mod.rs tooling/instance/release/tests/unit/mod.rs \
   tooling/compose/restore.yaml back/tests/compose/base.yaml tooling/compose/dbadmin.yaml
 native_previous="sha256:$(printf '%064d' 42)"
 native_candidate="sha256:$(printf '%064d' 43)"

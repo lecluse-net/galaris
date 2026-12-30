@@ -25,6 +25,7 @@ services:
       args:
         SERVER_PROFILE: "${RUST_TEST_PROFILE:-release}"
       additional_contexts:
+        instance_source: "$PWD/tooling/instance"
         galaris_exec_source: "$PWD/galaris-exec"
         code_executor: "$PWD/code-executor"
         skills_source: "$PWD/back/assets/system_skills"
@@ -38,7 +39,7 @@ cp Makefile "$backup_test_root/"
 mkdir -p "$backup_test_root/tooling/compose"
 printf 'services: {}\n' > "$backup_test_root/tooling/compose/storage.yaml"
 printf 'services: {}\n' > "$backup_test_root/compose.ssh.yaml"
-cp bin/backup*.sh bin/update-journal.sh bin/redact-update-log.awk "$backup_test_root/bin/"
+cp bin/backup.sh bin/instance-maintenance.sh bin/update-journal.sh bin/redact-update-log.awk "$backup_test_root/bin/"
 cat > "$backup_test_root/.env" <<EOF
 APP_ENV=prod
 APP_NAME=$backup_test_project
@@ -78,6 +79,8 @@ services:
 EOF
 "${compose[@]}" up -d --no-build --wait postgres
 docker run --init --rm -i --network "${backup_test_project}_default" --user 0:0 \
+    --mount "type=bind,source=$PWD/bin/backup.sh,target=/scripts/backup.sh,readonly" \
+    --mount "type=bind,source=$PWD/bin/update-journal.sh,target=/scripts/update-journal.sh,readonly" \
     --tmpfs /limited:size=1m -e PGHOST=postgres -e PGUSER=testuser -e PGPASSWORD=synthetic-backup-test-password \
     -e POSTGRES_USER=testuser -e POSTGRES_PASSWORD=synthetic-backup-test-password \
     --entrypoint bash "$backup_test_project-back" < bin/test-backup-recovery.sh
@@ -319,7 +322,7 @@ services:
 EOF_CONFIG
 external=("${compose[@]}" -f "$backup_test_root/compose.override.yaml")
 mv "$storage" "$storage.original"
-"${external[@]}" --profile offline config --format json | docker run --rm --network none -i --entrypoint /usr/local/bin/galaris-backend \
+"${external[@]}" --profile offline config --format json | docker run --rm --network none -i --entrypoint /usr/local/bin/galaris-instance \
     "$rust_id" storage-compose-standalone 101:101 > "$storage"
 external+=(-f "$storage")
 "${external[@]}" up -d --wait --no-build --no-recreate
@@ -363,7 +366,7 @@ for component in rust-back front ssh-executor; do
 done
 touch "$release/images.tar.gz"
 qualification=(docker run --rm --pull never --network none --read-only --user "$(id -u):$(id -g)"
-    --mount "type=bind,source=$release,target=/evidence" --entrypoint /usr/local/bin/galaris-backend "$rust_id" release)
+    --mount "type=bind,source=$release,target=/evidence" --entrypoint /usr/local/bin/galaris-instance "$rust_id" release)
 "${qualification[@]}" record-upgrade /evidence --candidate-rust "$rust_id" --previous-rust "$rust_id" \
     --tests-commit "$revision" --tests-sha256 fixture
 "${qualification[@]}" qualify /evidence --standalone-tested --native-browser-tested --tests-commit "$revision" --tests-sha256 fixture

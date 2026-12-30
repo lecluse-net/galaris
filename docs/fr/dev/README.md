@@ -152,8 +152,8 @@ installée. Gardez cette image et le conteneur qui partage la racine `/data`
 (`ssh-executor` par défaut, `code-executor` si `SSH_EXECUTOR_ENABLED=false`).
 
 Pour un lot qualifié, gardez le dossier `RELEASE_DIR` complet à son emplacement
-initial et les images qualifiées. La CLI Rust `galaris-backend release` de
-`back/core/release/mod.rs` produit et vérifie les preuves de livraison.
+initial et les images qualifiées. La CLI Rust `galaris-instance release` de
+`tooling/instance/release/mod.rs` produit et vérifie les preuves de livraison.
 Voir le
 [parcours de qualification](reliability-operations.md).
 Après restauration, les services restent arrêtés.

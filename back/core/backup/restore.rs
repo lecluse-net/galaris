@@ -4,13 +4,6 @@ use std::{
     os::unix::ffi::{OsStrExt, OsStringExt},
 };
 
-fn identifier(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-fn literal(name: &str) -> String {
-    format!("E'{}'", name.replace('\\', "\\\\").replace('\'', "''"))
-}
-
 struct Swap<'a> {
     ctx: &'a Context,
     work: PathBuf,
@@ -22,14 +15,12 @@ struct Swap<'a> {
     fenced: bool,
 }
 
-const STATE: &str = "/restore-state";
-
-fn lock_state() -> Result<Option<File>> {
-    if !Path::new(STATE).try_exists()? {
+fn lock_state(path: &Path) -> Result<Option<File>> {
+    if !path.try_exists()? {
         // Direct CLI rehearsals may not have a host maintenance directory.
         return Ok(None);
     }
-    let file = File::open(STATE)?;
+    let file = File::open(path)?;
     file.try_lock()
         .map_err(|_| failure("Another restore is active"))?;
     Ok(Some(file))
@@ -46,29 +37,9 @@ fn sync_tree(root: &Path) -> Result<()> {
 }
 
 impl Context {
-    pub(super) fn check_restore_access(&self) -> Result<()> {
-        check(
-            !matches!(
-                self.postgres.database.as_str(),
-                "postgres" | "template0" | "template1"
-            ),
-            "Refusing to replace a PostgreSQL maintenance database",
-        )?;
-        let rights = self.postgres.sql(&format!(
-            "SELECT d.datallowconn AND (r.rolsuper OR (r.rolcreatedb AND pg_has_role(r.oid, d.datdba, 'USAGE')))
-             FROM pg_catalog.pg_database d CROSS JOIN pg_catalog.pg_roles r
-             WHERE r.rolname=current_user AND d.datname={}",
-            literal(&self.postgres.database)
-        ))?;
-        check(
-            rights == "t",
-            "Restore requires an accessible target, database ownership and CREATEDB",
-        )
-    }
-
     pub(super) fn recover(&self, archive: &Path) -> Result<()> {
-        let state = lock_state()?.ok_or_else(|| failure("Missing restore state directory"))?;
-        let record: Value = serde_json::from_reader(File::open(Path::new(STATE).join("pending"))?)?;
+        let state = lock_state(&self.state)?.ok_or_else(|| failure("Missing restore state directory"))?;
+        let record: Value = serde_json::from_reader(File::open(self.state.join("pending"))?)?;
         let id = Uuid::parse_str(record["id"].as_str().unwrap_or_default())
             .map_err(|_| failure("Invalid restore identifier"))?
             .simple();
@@ -78,8 +49,8 @@ impl Context {
                 && record["archive"] == archive.metadata()?.ino()
                 && record["endpoint"] == self.postgres.endpoint()
                 && record["database"] == self.postgres.database
-                && record["image"] == env::var("GALARIS_BACKUP_IMAGE").unwrap_or_default(),
-            "Installed storage, database or image changed during recovery",
+                && record["image"] == env::var("GALARIS_BACKUP_REVISION").unwrap_or_default(),
+            "Instance storage, database or revision changed during recovery",
         )?;
         let ids = swap.database_ids()?;
         let original = record["ids"][0]
@@ -172,15 +143,7 @@ impl<'a> Swap<'a> {
     }
 
     fn database_ids(&self) -> Result<Value> {
-        let query = format!(
-            "SELECT json_build_array((SELECT oid::bigint FROM pg_database WHERE datname={}),
-                (SELECT oid::bigint FROM pg_database WHERE datname={}),
-                (SELECT oid::bigint FROM pg_database WHERE datname={}))",
-            literal(&self.ctx.postgres.database),
-            literal(&self.staged),
-            literal(&self.previous)
-        );
-        Ok(serde_json::from_str(&self.ctx.postgres.sql(&query)?)?)
+        self.ctx.postgres.database_ids(&self.staged, &self.previous)
     }
 
     fn publish(
@@ -199,7 +162,7 @@ impl<'a> Swap<'a> {
             "id": self.staged.trim_start_matches("galaris_restore_"),
             "ids": ids, "database": self.ctx.postgres.database,
             "root": self.ctx.data.metadata()?.ino(),
-            "image": env::var("GALARIS_BACKUP_IMAGE").unwrap_or_default(),
+            "image": env::var("GALARIS_BACKUP_REVISION").unwrap_or_default(),
             "endpoint": self.ctx.postgres.endpoint(),
             "archive": archive.metadata()?.ino(),
             "scratch": dir.file_name().and_then(|s| s.to_str()).and_then(|s| s.strip_prefix(".galaris-restore-")),
@@ -207,30 +170,30 @@ impl<'a> Swap<'a> {
             "work": self.work.metadata()?.ino(),
             "incoming": incoming.map(|items| items.iter().map(|name| hex::encode(name.as_bytes())).collect::<Vec<_>>()),
         });
-        Self::write_record(state, &record)
+        self.write_record(state, &record)
     }
 
-    fn write_record(state: &File, record: &Value) -> Result<()> {
-        let draft = Path::new(STATE).join("draft");
+    fn write_record(&self, state: &File, record: &Value) -> Result<()> {
+        let draft = self.ctx.state.join("draft");
         if draft.try_exists()? {
             fs::remove_file(&draft)?;
         }
         let file = File::create_new(&draft)?;
         serde_json::to_writer(&file, &record)?;
         file.sync_all()?;
-        fs::rename(draft, Path::new(STATE).join("pending"))?;
+        fs::rename(draft, self.ctx.state.join("pending"))?;
         state.sync_all()
     }
 
     fn finish(&self, state: Option<&File>, success: bool) -> Result<()> {
-        let pending = Path::new(STATE).join("pending");
+        let pending = self.ctx.state.join("pending");
         if let Some(state) = state
             && pending.try_exists()?
         {
             sync_tree(&self.ctx.data)?;
             let mut record: Value = serde_json::from_reader(File::open(&pending)?)?;
             record["finished"] = json!(success);
-            Self::write_record(state, &record)?;
+            self.write_record(state, &record)?;
             self.cleanup(success)?;
             sync_tree(&self.ctx.data)?;
             fs::remove_file(pending)?;
@@ -248,12 +211,12 @@ impl Context {
                 .starts_with(self.data.canonicalize()?),
             "Backup archives must be stored outside /data",
         )?;
-        let state = lock_state()?;
+        let state = lock_state(&self.state)?;
         check(
-            !Path::new(STATE).join("pending").try_exists()?,
+            !self.state.join("pending").try_exists()?,
             "Restore recovery required",
         )?;
-        self.check_restore_access()?;
+        self.postgres.check_restore_access()?;
         let id = Uuid::new_v4().simple();
         let recovery = parent(archive).join(format!("before-restore-{id}.tar.gz"));
         let mut swap = Swap::new(self, id);
@@ -262,10 +225,7 @@ impl Context {
             // This must succeed before creating even the temporary database.
             self.save(&recovery)?;
             eprintln!("Recovery archive: {}", recovery.display());
-            self.postgres.sql(&format!(
-                "CREATE DATABASE {} TEMPLATE template0",
-                identifier(&swap.staged)
-            ))?;
+            self.postgres.create_staging(&swap.staged)?;
             let result = swap.replace(archive, dir, state.as_ref(), verified);
             if result.is_err()
                 && let Err(error) = swap.rollback()
@@ -316,17 +276,17 @@ impl Swap<'_> {
             self.publish(state, archive, dir, None)?;
         }
         pg.import(&self.staged, &dir.join("database.dump"))?;
-        verified.extract(archive, &new, self.ctx.include_files)?;
-        provision_legacy_runs(&self.ctx.data, &new)?;
+        verified.extract(archive, &new, &self.ctx.selection)?;
+        if !self.ctx.selection.excludes(Path::new("runs")) {
+            provision_legacy_runs(&self.ctx.data, &new)?;
+        }
         let incoming = names(&new)?;
         sync_tree(&self.ctx.data)?;
         if let Some(state) = state {
             self.publish(state, archive, dir, Some(&incoming))?;
         }
-        // Full archives swap files with the rest of the tree. Partial restores
-        // leave that directory (possibly its own mount) in place.
         for child in names(&self.ctx.data)? {
-            if (!self.ctx.include_files && child == "files")
+            if self.ctx.selection.excludes(Path::new(&child))
                 || Some(child.as_os_str()) == self.work.file_name()
             {
                 continue;
@@ -344,21 +304,8 @@ impl Swap<'_> {
         }
         sync_tree(&self.ctx.data)?;
         self.fenced = true;
-        pg.sql(&format!(
-            "ALTER DATABASE {} ALLOW_CONNECTIONS false",
-            identifier(&pg.database)
-        ))?;
-        pg.sql(&format!("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname={} AND pid<>pg_backend_pid()",literal(&pg.database)))?;
-        self.exchange(&self.previous, &self.staged)
-    }
-
-    fn exchange(&self, aside: &str, incoming: &str) -> Result<()> {
-        let pg = &self.ctx.postgres;
-        let original = identifier(&pg.database);
-        pg.sql(&format!(
-            "BEGIN; ALTER DATABASE {original} RENAME TO {}; ALTER DATABASE {} RENAME TO {original}; COMMIT",
-            identifier(aside),identifier(incoming)))?;
-        Ok(())
+        pg.fence()?;
+        pg.exchange(&self.previous, &self.staged)
     }
 
     fn rollback(&self) -> Result<()> {
@@ -366,16 +313,8 @@ impl Swap<'_> {
         if self.fenced {
             // A lost COMMIT response is ambiguous. Inspect PostgreSQL before
             // reversing any file move or dropping either database.
-            match pg
-                .sql(&format!(
-                    "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname={})",
-                    literal(&self.previous)
-                ))?
-                .as_str()
-            {
-                "t" => self.exchange(&self.staged, &self.previous)?,
-                "f" => {}
-                _ => return Err(failure("Uncertain database swap outcome")),
+            if pg.exists(&self.previous)? {
+                pg.exchange(&self.staged, &self.previous)?;
             }
         }
         for name in self.moved_new.iter().rev() {
@@ -390,10 +329,7 @@ impl Swap<'_> {
             fs::rename(self.work.join("old").join(name), dest)?;
         }
         if self.fenced {
-            pg.sql(&format!(
-                "ALTER DATABASE {} ALLOW_CONNECTIONS true",
-                identifier(&pg.database)
-            ))?;
+            pg.reopen()?;
         }
         Ok(())
     }
@@ -404,10 +340,7 @@ impl Swap<'_> {
         } else {
             &self.staged
         };
-        self.ctx.postgres.sql(&format!(
-            "DROP DATABASE IF EXISTS {}",
-            identifier(disposable)
-        ))?;
+        self.ctx.postgres.discard(disposable)?;
         if self.created {
             fs::remove_dir_all(&self.work)?;
         }
@@ -433,7 +366,7 @@ fn provision_legacy_runs(current: &Path, staged: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-include!("../tests/backup/restore/cases.rs");
+include!("tests/restore/cases.rs");
 
 fn names(root: &Path) -> Result<Vec<OsString>> {
     let mut names = fs::read_dir(root)?

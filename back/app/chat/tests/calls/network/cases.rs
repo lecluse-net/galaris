@@ -36,7 +36,7 @@ fn browser_calls_require_relay_and_only_alias_embedded_udp() {
     });
     assert!(!tcp_only.available());
     let account = embedded.backend("agent:1");
-    assert!(account[0].urls[0].contains("host.docker.internal"));
+    assert!(account[0].urls[0].contains("galaris-turn"));
     assert!(
         account[1]
             .username

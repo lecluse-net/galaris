@@ -1941,12 +1941,10 @@ dependencies = [
  "fernet",
  "flate2",
  "futures-util",
- "galaris-core-backup-validation",
  "galaris-core-buffers",
  "galaris-core-editorial",
  "galaris-core-events",
  "galaris-core-health",
- "galaris-core-release",
  "galaris-core-settings",
  "galaris-core-tls",
  "getrandom 0.4.4",
@@ -2010,13 +2008,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "galaris-core-backup-validation"
-version = "0.1.0"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
 name = "galaris-core-buffers"
 version = "0.1.0"
 
@@ -2060,16 +2051,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
-]
-
-[[package]]
-name = "galaris-core-release"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde_json",
- "sha2 0.10.9",
- "uuid",
 ]
 
 [[package]]

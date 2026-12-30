@@ -64,14 +64,15 @@ case " $* " in
     *" image inspect "*"com.docker.compose.project"*)
         image=${!#}
         printf 'sha256:%064d %s/%s\n' 1 "$APP_NAME" "${image#"$APP_NAME"-}" ;;
-    *" dbadmin fresh-layout "*)
+    *" fresh-layout "*)
         cat >/dev/null
         printf "database external\nidentity 102:103\n" ;;
+    *" database-settings "*) cat ;;
     *" dbadmin empty-database "*)
-        if [[ "${!#}" == --compose ]]; then cat >/dev/null; fi ;;
-    *" --entrypoint /usr/local/bin/galaris-backend sha256:"*" storage-compose"*)
+        if [[ "${!#}" == --stdin ]]; then cat >/dev/null; fi ;;
+    *" --entrypoint /usr/local/bin/galaris-instance sha256:"*" storage-compose"*)
         cat >/dev/null; echo '{"services":{"back":{"user":"102:103"}}}' ;;
-    *" --entrypoint /usr/local/bin/galaris-backend sha256:"*" validate-standalone-compose "*)
+    *" --entrypoint /usr/local/bin/galaris-instance sha256:"*" validate-standalone-compose "*)
         cat >/dev/null ;;
     *" logs "*)
         if [[ "${UPDATE_TEST_DIAGNOSTICS:-}" == 1 ]]; then
@@ -241,8 +242,8 @@ case " $* " in
             [[ "${UPDATE_TEST_FAILURE:-}" != build ]]
         fi ;;
     *" down "*) [[ "${UPDATE_TEST_FAILURE:-}" != down ]] ;;
-    *" dbadmin volume-overlay "*) cat >/dev/null; echo "{}" ;;
-    *" back dbadmin init-data-volume "*) [[ "${UPDATE_TEST_FAILURE:-}" != data_permissions ]] ;;
+    *" volume-overlay "*) cat >/dev/null; echo "{}" ;;
+    *" back init-data-volume "*) [[ "${UPDATE_TEST_FAILURE:-}" != data_permissions ]] ;;
     *" stop frontend back "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != quiescence ]] || exit 1
         if [[ -n "${UPDATE_TEST_CONTAINER_STATE:-}" ]]; then echo stopped > "$UPDATE_TEST_CONTAINER_STATE"; fi

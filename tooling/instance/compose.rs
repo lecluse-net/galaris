@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use std::path::{Component, Path};
 
-mod environment;
+pub(crate) mod environment;
 mod standalone;
 pub(crate) use standalone::{standalone_storage_overlay, validate_standalone_compose};
 

@@ -11,7 +11,7 @@ tests restent l’autorité sur le comportement.
 
 - 75 modules backend déclarés ;
 - 39 modules frontend déclarés ;
-- 769 arêtes de dépendance backend ;
+- 768 arêtes de dépendance backend ;
 - 239 arêtes de dépendance frontend ;
 - 460 arêtes entre domaines `app`/`bridge` ;
 - 123 paires de domaines directement bidirectionnelles ;
@@ -26,12 +26,12 @@ tests restent l’autorité sur le comportement.
 
 | Module | Couche | Conditionnel | Existe | Fichiers Rust |
 |---|---|---:|---:|---|
-| `core.dbadmin` | core | non | oui | `backup.rs`, `contraction.rs`, `dataset.rs`, `dataset_schedule.rs`, `diagnostics.rs`, `directory.rs`, `internal_secrets.rs`, `maintenance.rs`, `mod.rs`, `model.rs`, `module_actions.rs`, `reference.rs`, `replication.rs`, `roles.rs`, `schema_projection.rs`, `table.rs`, `triggers.rs`, `volume.rs` |
+| `core.dbadmin` | core | non | oui | `backup.rs`, `contraction.rs`, `dataset.rs`, `dataset_schedule.rs`, `diagnostics.rs`, `directory.rs`, `internal_secrets.rs`, `maintenance.rs`, `mod.rs`, `model.rs`, `module_actions.rs`, `preflight.rs`, `reference.rs`, `replication.rs`, `roles.rs`, `schema_projection.rs`, `table.rs`, `triggers.rs` |
 | `core.params` | core | non | oui | `administration.rs`, `crypto.rs`, `definitions.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `prompt.rs`, `routes.rs`, `store.rs`, `web_push.rs` |
 | `core.user` | core | non | oui | `accounts.rs`, `avatars.rs`, `bearer.rs`, `directory.rs`, `invitations.rs`, `lifecycle.rs`, `login.rs`, `mfa.rs`, `mod.rs`, `models.rs`, `password.rs`, `privileges.rs`, `sessions.rs`, `smtp.rs`, `tokens.rs` |
 | `core.authorize` | core | non | oui | `accessors.rs`, `account_assignments.rs`, `audience.rs`, `catalogue.rs`, `catalogue_admin.rs`, `default_lists.rs`, `migration.rs`, `mod.rs`, `models.rs`, `privileges.rs` |
 | `core.team` | core | non | oui | `administration.rs`, `catalogue.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `user_memberships.rs` |
-| `core.storage` | core | non | oui | `compose.rs`, `disk.rs`, `identity.rs`, `image.rs`, `lifecycle.rs`, `mod.rs`, `models.rs`, `registry.rs`, `sealed.rs` |
+| `core.storage` | core | non | oui | `disk.rs`, `identity.rs`, `image.rs`, `lifecycle.rs`, `mod.rs`, `models.rs`, `registry.rs`, `sealed.rs` |
 | `app.incident` | app | non | oui | `agent_run.rs`, `capture.rs`, `inspection.rs`, `mod.rs`, `models.rs`, `observation.rs`, `privileges.rs`, `read.rs`, `retention.rs`, `router.rs`, `sanitizer.rs` |
 | `app.services` | app | non | oui | `administration.rs`, `agent_admin_request.rs`, `agent_capabilities.rs`, `agent_connections.rs`, `assistant_installation.rs`, `authorization_read.rs`, `authorization_read_router.rs`, `authorization_views.rs`, `builtin_calendar.rs`, `builtin_console.rs`, `builtin_documentation.rs`, `calendar.rs`, `catalog_icon.rs`, `catalog_validation.rs`, `configuration_fields.rs`, `context_revocation.rs`, `conversation_policy_migration.rs`, `deferred.rs`, `definition_update.rs`, `delegated_connections.rs`, `delegated_definition.rs`, `discovery.rs`, `external_mcp.rs`, `global_policy.rs`, `inventory_router.rs`, `legacy_service_administration.rs`, `legacy_service_families.rs`, `legacy_service_migration.rs`, `legacy_service_names.rs`, `legacy_work_policies.rs`, `management_read.rs`, `mandatory.rs`, `mod.rs`, `models.rs`, `naming_migration.rs`, `native_capabilities.rs`, `parameter_schema.rs`, `persisted_tool_call.rs`, `privileges.rs`, `protocol_catalogue.rs`, `rest.rs`, `runtime_authorizations.rs`, `runtime_grants.rs`, `runtime_permissions.rs`, `service_catalogue.rs`, `service_change.rs`, `service_detail.rs`, `service_reads.rs`, `setup_status.rs`, `team_directory.rs`, `tools.rs` |
 | `app.plugin` | app | non | oui | `archive.rs`, `catalogue.rs`, `maintenance.rs`, `manifest.rs`, `mod.rs`, `models.rs`, `operations.rs`, `presets.rs`, `privileges.rs`, `provider.rs`, `registry.rs`, `router.rs`, `samples.rs` |
@@ -588,7 +588,7 @@ tests restent l’autorité sur le comportement.
 | `app.messenger` | `app.dispatch` | `back/app/messenger/native_input/recovery.rs` |
 | `app.messenger` | `app.document` | `back/app/messenger/native_history/delivery/files.rs` |
 | `app.messenger` | `app.file_share` | `back/app/messenger/external_ingress/push.rs` |
-| `app.messenger` | `app.harness` | `back/app/messenger/clarification.rs`, `back/app/messenger/native_input.rs`, `back/app/messenger/native_reply.rs`, `back/app/messenger/native_resources.rs`, `back/app/messenger/native_room/directory.rs`, `back/app/messenger/process_choices.rs` |
+| `app.messenger` | `app.harness` | `back/app/messenger/clarification.rs`, `back/app/messenger/native_input.rs`, `back/app/messenger/native_input/context.rs`, `back/app/messenger/native_reply.rs`, `back/app/messenger/native_resources.rs`, `back/app/messenger/native_room/directory.rs`, `back/app/messenger/process_choices.rs` |
 | `app.messenger` | `app.process` | `back/app/messenger/interaction_answer.rs`, `back/app/messenger/process_choices/reminders.rs` |
 | `app.messenger` | `app.signals` | `back/app/messenger/listeners.rs`, `back/app/messenger/process_choices/reminders.rs` |
 | `app.messenger` | `app.work` | `back/app/messenger/process_choices/reminders.rs` |
@@ -892,9 +892,9 @@ tests restent l’autorité sur le comportement.
 | `core.authorize` | `core.params` | `back/core/authorize/accessors.rs` |
 | `core.authorize` | `core.store` | `back/core/authorize/catalogue.rs` |
 | `core.authorize` | `core.user` | `back/core/authorize/audience.rs`, `back/core/authorize/mod.rs` |
-| `core.dbadmin` | `core.backup_validation` | `back/core/dbadmin/volume/python.rs` |
-| `core.dbadmin` | `core.params` | `back/core/dbadmin/volume.rs` |
-| `core.dbadmin` | `core.settings` | `back/core/dbadmin/backup/postgres.rs`, `back/core/dbadmin/driver/postgresql/connection.rs`, `back/core/dbadmin/volume.rs` |
+| `core.backup` | `core.dbadmin` | `back/core/backup/mod.rs` |
+| `core.dbadmin` | `core.params` | `back/core/dbadmin/preflight.rs` |
+| `core.dbadmin` | `core.settings` | `back/core/dbadmin/backup.rs`, `back/core/dbadmin/driver/postgresql/connection.rs`, `back/core/dbadmin/preflight.rs` |
 | `core.dbadmin` | `core.store` | `back/core/dbadmin/dataset.rs`, `back/core/dbadmin/mod.rs`, `back/core/dbadmin/table.rs`, `back/core/dbadmin/table/load.rs` |
 | `core.health` | `core.settings` | `back/core/health/mod.rs` |
 | `core.http` | `core.buffers` | `back/core/http/body.rs` |
@@ -906,7 +906,6 @@ tests restent l’autorité sur le comportement.
 | `core.params` | `core.events` | `back/core/params/routes.rs` |
 | `core.params` | `core.store` | `back/core/params/store.rs` |
 | `core.params` | `core.user` | `back/core/params/definitions.rs` |
-| `core.release` | `core.storage` | `back/core/release/mod.rs` |
 | `core.storage` | `core.dbadmin` | `back/core/storage/identity.rs`, `back/core/storage/models.rs` |
 | `core.storage` | `core.params` | `back/core/storage/disk.rs` |
 | `core.team` | `core.dbadmin` | `back/core/team/models.rs` |
