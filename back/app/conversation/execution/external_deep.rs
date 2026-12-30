@@ -25,7 +25,7 @@ use crate::{
         },
         harnesses::external::{self, DRIVER, Endpoint},
         messenger::{
-            native_input::{self, Target},
+            native_input::{self, Target, context::{self, Audience}},
             native_reply::{Reply, ReplySource, publish_reply},
         },
     },
@@ -149,9 +149,10 @@ pub(in crate::app::conversation) async fn admit(
             return Err(TextRejection::Busy);
         }
     }
-    let system = instructions(tx, target.agent_id).await?;
+    let mut system = instructions(tx, target.agent_id).await?;
     let limit = deep::pair_limit(tx).await?;
-    let history = deep::history(tx, target.room_id, session, false, Some(limit)).await?;
+    let history = deep::history(tx, target.room_id, session, deep::HistoryFormat::Attributed(Audience::External), Some(limit)).await?;
+    system.push_str(&context::turn(tx, target, turn.message_id, !history.is_empty(), Audience::External).await?);
     let submission = Uuid::new_v4();
     let lease = Uuid::new_v4();
     let prompt = text_admission::reply_prompt(turn.text, turn.reply);
@@ -164,7 +165,7 @@ pub(in crate::app::conversation) async fn admit(
     let admission = json!({"native_external":true,"call_id":Uuid::new_v4(),"claim":lease,"role_id":role,
         "references":references,"journal_digest":digest(&system,&history,&base),
         "reply_id":turn.reply.map(native_input::Anchor::id),
-        "history_format":2,"history_pairs":limit,"digest":digest(&system,&history,&prompt)});
+        "history_format":3,"history_pairs":limit,"digest":digest(&system,&history,&prompt)});
     sqlx::query("INSERT INTO public.deep_submissions(id,session_id,message_id,state,last_sequence,lease_until,lease_token,inference_admission)
         VALUES($1,$2,$3,CASE WHEN $7 THEN 'queued' ELSE 'running' END,0,
             CASE WHEN NOT $7 THEN clock_timestamp()+make_interval(secs=>$4) END,
@@ -283,12 +284,19 @@ async fn validate(
     };
     let text = deep::command_argument(&text, "@deep").unwrap_or(&text);
     let prompt = text_admission::reply_prompt(text, reply.as_ref());
-    let system = instructions(tx, row.agent).await?;
-    let legacy = admission.get("history_format").is_none();
+    let mut system = instructions(tx, row.agent).await?;
+    let format = match admission.get("history_format") {
+        None => deep::HistoryFormat::Legacy,
+        Some(value) if value == 3 => deep::HistoryFormat::Attributed(Audience::External),
+        Some(_) => deep::HistoryFormat::Plain,
+    };
     // Older v2 receipts used the entire journal. Replay the admitted window even
     // if the session preference has changed since submission.
     let limit = admission.get("history_pairs").and_then(Value::as_i64);
-    let history = deep::history(tx, job.room, row.session, legacy, limit).await?;
+    let history = deep::history(tx, job.room, row.session, format, limit).await?;
+    if format == deep::HistoryFormat::Attributed(Audience::External) {
+        system.push_str(&context::turn(tx, &target, row.anchor, !history.is_empty(), Audience::External).await?);
+    }
     let base = digest(&system, &history, &prompt);
     if let Some(recorded) = admission.get("journal_digest") {
         if *recorded != base || admission["references"] != references {

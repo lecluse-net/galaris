@@ -166,10 +166,7 @@ pub(crate) async fn prepare(
     let (model, mut system_prompt) =
         model_context(db, target.agent_id, language, TextTier::Conversation).await?;
     let policy = crate::app::agent::prompts::render(db, target.agent_id, "chat", &["ai.conversation-action-policy"]).await?;
-    system_prompt.push_str(&format!(
-        "\n\n{policy}\n\nPrivate Chat turn received at {}.",
-        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-    ));
+    system_prompt.push_str(&format!("\n\n{policy}"));
     let (request_limit, tool_call_limit) = embedded_limit::limits(db, true).await?;
     Ok(Plan(Admission::New(NewRound {
         model,
@@ -429,12 +426,16 @@ pub(crate) async fn admit(
         target.speakers(),
     )
     .await?;
+    let mut system_prompt = plan.system_prompt;
+    system_prompt.push_str(&native_input::context::turn(
+        db, target, turn.message_id, !history.is_empty(), native_input::context::Audience::Internal,
+    ).await?);
     let request = InferenceRequest {
         run_id: round_id,
         llm_id: claim.model_id,
         origin: claim.origin(),
         prompt,
-        system_prompt: plan.system_prompt,
+        system_prompt,
         history,
         parameters,
         output: Output::Text,

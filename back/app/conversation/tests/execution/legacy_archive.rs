@@ -515,9 +515,10 @@ async fn postgres_deep_history_counts_messages_and_freezes_the_window() {
     assert!(capture.previous.is_none());
     let first = canonical_history::snapshot(&mut db, &scope, Some(initial), None).await.unwrap();
     assert_eq!(first.messages.len(), 24);
-    assert_eq!(first.messages[0].content, "Question 1");
-    assert_eq!(first.messages[22].content, "Question 12");
-    assert_eq!(first.messages[23].content, OLD_REPLY);
+    assert!(first.messages[0].content.ends_with(" | human] Question 1"));
+    assert!(first.messages[22].content.ends_with(" | human] Question 12"));
+    assert!(first.messages[23].content.ends_with(&format!(" | AI] {OLD_REPLY}")));
+    assert!(first.messages[23].content.contains(&format!("agent:{}", room.agent_id)));
     for (count, pairs) in [(5, 2), (1, 0), (26, 13)] {
         sqlx::query("UPDATE params SET value=$1 WHERE name='MESSENGER_SESSION_MAX_MESSAGES'")
             .bind(count.to_string())
@@ -526,12 +527,13 @@ async fn postgres_deep_history_counts_messages_and_freezes_the_window() {
             .unwrap();
         let limit = deep::pair_limit(&mut db).await.unwrap();
         assert_eq!(limit, pairs);
-        let plain = deep::history(&mut db, room.id, session, false, Some(limit)).await.unwrap();
+        let plain = deep::history(&mut db, room.id, session, deep::HistoryFormat::Plain, Some(limit)).await.unwrap();
         let fresh = canonical_history::snapshot(&mut db, &scope, Some(limit), None).await.unwrap();
         assert_eq!(plain.len(), pairs as usize * 2);
         assert_eq!(fresh.messages.len(), plain.len());
         let replay = canonical_history::snapshot(&mut db, &scope, Some(initial), Some(&first.digest)).await.unwrap();
         assert_eq!(replay.digest, first.digest);
+        assert_eq!(json!(replay.messages), json!(first.messages));
     }
     db.rollback().await.unwrap();
 }

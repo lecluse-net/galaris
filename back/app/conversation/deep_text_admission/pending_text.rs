@@ -19,7 +19,7 @@ use crate::{
         },
         llm::store::InferenceStore,
         messenger::{
-            native_input::{ConversationImage, channel_enabled, target_enabled, text_target},
+            native_input::{context, ConversationImage, channel_enabled, target_enabled, text_target},
             native_reply::lock_text_room,
         },
     },
@@ -446,6 +446,9 @@ async fn launch_head(
     }
     let limit = super::pair_limit(db).await?;
     let (history, digest) = freeze_history(db, &target, &session, head.message_id, limit).await?;
+    pending.request.system_prompt.push_str(&context::turn(
+        db, &target, head.message_id, !history.is_empty(), context::Audience::Internal,
+    ).await?);
     pending.request.history = history;
     let mut redirect_proof = None;
     if let Some(source) = pending.redirect {

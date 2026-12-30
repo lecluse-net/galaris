@@ -17,7 +17,7 @@ use crate::{
             InferenceError, InferenceRequest, ModelParameters, Output, PromptMessage, PromptRole,
         },
         llm::{embedded_limit, profile_selection, store::InferenceStore},
-        messenger::native_input::{Anchor, ConversationImage, Target},
+        messenger::native_input::{context, Anchor, ConversationImage, Target},
         services::team_directory::{self, DirectoryRead},
     },
     core::params::crypto::Encryption,
@@ -310,6 +310,9 @@ pub(crate) async fn admit_for_requester_role(
     let session_id = session.id;
     let limit = pair_limit(db).await?;
     let (history, canonical_digest) = freeze_history(db, target, &session, message_id, limit).await?;
+    system_prompt.push_str(&context::turn(
+        db, target, message_id, !history.is_empty(), context::Audience::Internal,
+    ).await?);
     let (request_limit, tool_limit) =
         embedded_limit::limits(db, image_uri.is_none() && checkout.is_none()).await?;
     if driver != DeepDriver::ClaudeEmbedded {
@@ -858,15 +861,23 @@ pub(super) async fn pair_limit(db: &mut Tx<'_>) -> Result<i64, sqlx::Error> {
     Ok(limits.messages / 2)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum HistoryFormat {
+    Legacy,
+    Plain,
+    Attributed(context::Audience),
+}
+
 pub(super) async fn history(
     db: &mut Tx<'_>,
     room_id: Uuid,
     session_id: Uuid,
-    legacy: bool,
+    format: HistoryFormat,
     pairs_limit: Option<i64>,
 ) -> Result<Vec<PromptMessage>, sqlx::Error> {
-    let pairs = sqlx::query_as::<_, (String, Option<String>, bool)>(
-        "SELECT input.text, reply.text, d.redirects_submission_id IS NOT NULL
+    let legacy = format == HistoryFormat::Legacy;
+    let pairs = sqlx::query_as::<_, (Uuid, String, Option<Uuid>, Option<String>, bool)>(
+        "SELECT input.id, input.text, reply.id, reply.text, d.redirects_submission_id IS NOT NULL
          FROM public.deep_submissions d
          JOIN public.deep_sessions s ON s.id = d.session_id AND s.room_id = $2
          JOIN public.messenger_messages input ON input.id = d.message_id
@@ -884,7 +895,7 @@ pub(super) async fn history(
     ).bind(session_id).bind(room_id).bind(if legacy { Some(50) } else { pairs_limit })
      .fetch_all(&mut **db).await?;
     let mut history = Vec::with_capacity(pairs.len().saturating_mul(2));
-    for (input, reply, redirected) in pairs.into_iter().rev() {
+    for (input_id, input, reply_id, reply, redirected) in pairs.into_iter().rev() {
         let input = if legacy {
             input.chars().take(100_000).collect()
         } else {
@@ -892,26 +903,30 @@ pub(super) async fn history(
         };
         let text =
             command_argument(&input, if redirected { "@steer" } else { "@deep" }).unwrap_or(&input);
-        history.push(PromptMessage {
+        history.push((input_id, PromptMessage {
             role: PromptRole::User,
             content: if legacy {
                 text.chars().take(3000).collect()
             } else {
                 text.to_owned()
             },
-        });
-        if let Some(content) = reply {
-            history.push(PromptMessage {
+        }));
+        if let (Some(id), Some(content)) = (reply_id, reply) {
+            history.push((id, PromptMessage {
                 role: PromptRole::Assistant,
                 content: if legacy {
                     content.chars().take(3000).collect()
                 } else {
                     content
                 },
-            });
+            }));
         }
     }
-    Ok(history)
+    if let HistoryFormat::Attributed(audience) = format {
+        context::attributed(db, room_id, history, None, audience).await
+    } else {
+        Ok(history.into_iter().map(|(_, message)| message).collect())
+    }
 }
 
 async fn freeze_history(
@@ -922,7 +937,8 @@ async fn freeze_history(
     limit: i64,
 ) -> Result<(Vec<PromptMessage>, Option<String>), TextRejection> {
     let History::Canonical { archive, workspace } = session.history else {
-        let messages = history(db, target.room_id, session.id, false, Some(limit)).await?;
+        let format = HistoryFormat::Attributed(context::Audience::Internal);
+        let messages = history(db, target.room_id, session.id, format, Some(limit)).await?;
         return Ok((messages, None));
     };
     let history = canonical_history::snapshot(

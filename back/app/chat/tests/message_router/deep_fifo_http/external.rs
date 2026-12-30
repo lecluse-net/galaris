@@ -509,11 +509,18 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
     assert!(calls[8..].iter().all(|body| body["stream"] == false));
     assert_eq!(calls[0]["messages"].as_array().unwrap().len(), 2);
     assert_eq!(calls[0]["messages"][1]["content"], "First question");
-    assert_eq!(calls[1]["messages"][1]["content"], "First question");
-    assert_eq!(
-        calls[1]["messages"][2],
-        json!({"role":"assistant","content":"Synthetic Deep answer"})
-    );
+    assert!(calls[1]["messages"][0]["content"].as_str().unwrap()
+        .contains("continuity=ongoing text chat with prior messages"));
+    for (index, role, suffix) in [
+        (1, "user", " | human] First question"),
+        (2, "assistant", " | AI] Synthetic Deep answer"),
+    ] {
+        let message = &calls[1]["messages"][index];
+        assert_eq!(message["role"], role);
+        let content = message["content"].as_str().unwrap();
+        assert!(content.starts_with('[') && content.contains(" | unknown | ") && content.ends_with(suffix));
+        assert!(!content.contains("id:") && !content.contains("agent:"));
+    }
     for (message, role, quoted, question) in [
         (
             &calls[1]["messages"][3],

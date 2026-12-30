@@ -39,7 +39,7 @@ async fn postgres_instance_directories_load_once_and_refresh_after_commit()
     assert_eq!(count.load(Ordering::SeqCst), 0);
     let (first, second) = tokio::join!(get(&pool, ids[0].0), get(&peer, ids[1].0));
     let first = first?.unwrap();
-    assert_eq!(second?.unwrap().user_id, ids[1].1);
+    assert_eq!(second?.unwrap().id, ids[1].0);
     assert!(Arc::ptr_eq(&first, &get(&peer, ids[0].0).await?.unwrap()));
     assert!(get(&pool, -1).await?.is_none());
     assert_eq!(count.load(Ordering::SeqCst), 1);

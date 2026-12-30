@@ -3,7 +3,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::super::deep_checkout::{self, CheckoutBinding};
-use super::{Tx, Uuid, command_argument};
+use super::{Tx, Uuid, command_argument, context};
 use crate::app::harness::contracts::{InferenceError, PromptMessage, PromptRole};
 
 pub(in crate::app::conversation) const DIGEST_FIELD: &str = "canonical_history_digest";
@@ -249,17 +249,29 @@ pub(in crate::app::conversation) async fn snapshot(
             return Err(InferenceError::Forbidden);
         }
     }
-    let mut messages = Vec::with_capacity(pairs.len().saturating_mul(2));
+    // Reproduce the original plain transcript for existing v1/v2 admissions.
+    // New admissions bind both the journal and the exact displayed attribution.
+    let plain = previous == Some(digest.as_str());
+    let mut entries = Vec::with_capacity(pairs.len().saturating_mul(2));
     for pair in pairs {
-        messages.push(PromptMessage {
+        entries.push((pair.input_id, PromptMessage {
             role: PromptRole::User,
             content: pair.input,
-        });
-        messages.push(PromptMessage {
+        }));
+        entries.push((pair.reply_id, PromptMessage {
             role: PromptRole::Assistant,
             content: pair.reply,
-        });
+        }));
     }
+    let messages = if plain {
+        entries.into_iter().map(|(_, message)| message).collect()
+    } else {
+        let messages = context::attributed(
+            db, scope.room, entries, None, context::Audience::Internal,
+        ).await.map_err(|_| InferenceError::Storage)?;
+        digest = hex::encode(hash(&("galaris.deep-canonical-history/v3", &digest, &messages))?);
+        messages
+    };
     Ok(Snapshot { digest, messages })
 }
 

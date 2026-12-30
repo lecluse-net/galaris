@@ -587,7 +587,9 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         );
         assert!(
             next.iter().any(|message| message["role"] == "assistant"
-                && message["content"] == "Réponse synthétique")
+                && message["content"].as_str().is_some_and(|text|
+                    text.starts_with('[') && text.contains(&format!("agent:{agent_id}"))
+                    && text.ends_with(" | AI] Réponse synthétique")))
         );
     }
     let standard_model = seed_deep_model(&pool, agent_id, &upstream_url, &encryption).await;
@@ -696,10 +698,14 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     let request: InferenceRequest = serde_json::from_value(claim.request).unwrap();
     assert_eq!(request.llm_id, standard_model);
     assert_eq!(request.prompt, "Compare les résultats.");
-    assert_eq!(json!(request.history), json!([
-        {"role":"user","content":"Question historique."},
-        {"role":"assistant","content":"Réponse historique."}
-    ]));
+    assert!(request.system_prompt.contains("## Turn context\n\ndatetime="));
+    assert!(request.system_prompt.contains("continuity=ongoing text chat with prior messages"));
+    let history = json!(request.history);
+    assert_eq!(history.as_array().unwrap().len(), 2);
+    assert_eq!(history[0]["role"], "user");
+    assert_eq!(history[1]["role"], "assistant");
+    assert!(request.history[0].content.ends_with(" | human] Question historique."));
+    assert!(request.history[1].content.ends_with(" | AI] Réponse historique."));
     // Substitute the external model at the same queue boundary as the
     // steering journey. Replay the terminal projection after the first commit.
     let mut answer = AIResult::new(&request);

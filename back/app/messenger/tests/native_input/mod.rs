@@ -98,12 +98,33 @@ async fn postgres_chat_history_limits_only_the_model_context()
         };
         ids.push(insert(&mut db, &target, &input, None).await?.unwrap());
     }
+    sqlx::query("UPDATE messenger_messages SET created_at='2024-07-15 10:34:56+00',
+        metadata=metadata || '{\"sender_display_name\":\"Synthetic Alex\"}'::jsonb WHERE id=ANY($1)")
+        .bind(&ids).execute(&mut *db).await?;
     let context = history(&mut db, &target, ids[25]).await?;
     assert_eq!(context.len(), 24);
     for (index, message) in context[..23].iter().enumerate() {
-        assert_eq!(message.content, format!("Message {}", index + 1));
+        assert_eq!(message.role, PromptRole::User);
+        assert!(message.content.starts_with("[2024-07-"));
+        assert!(message.content.ends_with(&format!(" | Interlocutor | human] Message {}", index + 1)));
+        assert!(!message.content.contains("Synthetic Alex"));
     }
-    assert_eq!(context[23].content, "界".repeat(8_000));
+    assert_eq!(context[23].content.split_once(" | human] ").unwrap().1, "界".repeat(8_000));
+    let contact = crate::app::contact::observe_messenger(
+        &mut db, target.agent_id, "mail", "alex@example.org", "Directory Alex", None,
+    ).await.unwrap();
+    sqlx::query("UPDATE messenger_messages SET contact_memory_item_id=$1 WHERE id=$2")
+        .bind(contact).bind(ids[1]).execute(&mut *db).await?;
+    let attributed = history(&mut db, &target, ids[25]).await?;
+    assert!(attributed[0].content.ends_with(&format!(
+        " | Directory Alex (contact:{contact}) | human] Message 1"
+    )));
+    assert!(!attributed[0].content.contains(&target.sender_external));
+    assert!(crate::app::contact::reference::labels(&mut db, -1, &[contact]).await?.is_empty());
+    mark_voice_input(&mut db, ids[1], Uuid::new_v4()).await.unwrap();
+    let call = context::turn(&mut db, &target, ids[1], true, context::Audience::Internal).await?;
+    assert!(call.contains("## Call context\n\ndatetime=2024-07-"));
+    assert!(call.contains(&format!("sender={contact}; continuity=two-way live audio call")));
     for (messages, chars) in [(2, 3), (25, 8_001)] {
         for (name, value) in [
             ("MESSENGER_SESSION_MAX_MESSAGES", messages),
@@ -117,7 +138,7 @@ async fn postgres_chat_history_limits_only_the_model_context()
         }
         let updated = history(&mut db, &target, ids[25]).await?;
         assert_eq!(updated.len(), messages);
-        assert_eq!(updated.last().unwrap().content, "界".repeat(chars));
+        assert_eq!(updated.last().unwrap().content.split_once(" | human] ").unwrap().1, "界".repeat(chars));
     }
     let stored: Vec<String> = sqlx::query_scalar(
         "SELECT text FROM public.messenger_messages WHERE id=ANY($1) ORDER BY journal_position",

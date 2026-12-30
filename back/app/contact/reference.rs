@@ -3,6 +3,29 @@ use std::collections::BTreeMap;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+/// Model-facing names come only from the agent's live contact directory.
+pub(crate) async fn labels(
+    db: &mut PgConnection,
+    agent: i32,
+    ids: &[Uuid],
+) -> Result<BTreeMap<Uuid, String>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows = sqlx::query_as::<_, (Uuid, String, serde_json::Value)>(
+        "SELECT id, title, metadata FROM public.memory_items
+         WHERE owner_agent_id=$1 AND id=ANY($2) AND source_managed
+           AND managed_source_kind='messenger_contact' AND deleted_at IS NULL",
+    )
+    .bind(agent)
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|(id, title, metadata)| {
+        (id, super::directory::display_name(&metadata, &title, &[]))
+    }).collect())
+}
+
 /// Use the same lock as directory merges and forgetting during migration.
 pub(crate) async fn validate(
     db: &mut PgConnection,
