@@ -68,8 +68,13 @@ async fn aliases(
     Ok(models(rows.into_iter()))
 }
 
+/// Return true only for technical system messages to omit from the dialogue.
+pub(crate) trait SystemContext {
+    fn consume(&mut self, content: &str) -> Result<bool, ApiError>;
+}
+
 #[derive(Deserialize)]
-pub(crate) struct Request {
+pub(crate) struct Request<C> {
     model: String,
     #[serde(default)]
     pub messages: Vec<Message>,
@@ -80,7 +85,7 @@ pub(crate) struct Request {
     // Agent selection delegates sampling to the selected profile. Extra
     // client sampling fields do not affect admission or override that profile.
     #[serde(flatten)]
-    pub correlation: crate::app::process::AgentCorrelation,
+    pub context: C,
 }
 #[derive(Deserialize)]
 pub(crate) struct Message {
@@ -123,13 +128,8 @@ pub(crate) enum Selection {
     Run(i32, String, Completion),
 }
 
-impl Request {
-    pub(crate) async fn select(
-        &mut self,
-        db: &mut Tx<'_>,
-        actor: &Actor,
-        janus: bool,
-    ) -> Result<Selection, ApiError> {
+impl<C: SystemContext> Request<C> {
+    fn prepare_messages(&mut self) -> Result<(), ApiError> {
         if self.messages.is_empty()
             && let Some(Value::Object(mut message)) = self.user_message.take()
         {
@@ -143,7 +143,7 @@ impl Request {
         for message in self.messages.drain(..) {
             if message.role == "system"
                 && let Some(content) = message.content.as_str()
-                && self.correlation.consume(content)?
+                && self.context.consume(content)?
             {
                 continue;
             }
@@ -165,6 +165,16 @@ impl Request {
                 "Invalid chat completion",
             ));
         }
+        Ok(())
+    }
+
+    pub(crate) async fn select(
+        &mut self,
+        db: &mut Tx<'_>,
+        actor: &Actor,
+        janus: bool,
+    ) -> Result<Selection, ApiError> {
+        self.prepare_messages()?;
         let mut reply = Completion::new(
             self.stream,
             janus,
@@ -226,3 +236,7 @@ impl Request {
         Ok(Selection::Run(selected.id, selected.driver.clone(), reply))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/openai/context.rs"]
+mod context_tests;

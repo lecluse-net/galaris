@@ -1,5 +1,6 @@
 //! Attach an inbound Agent API call to its existing execution. A remote
 //! workflow identifier alone is never evidence that a Process is running.
+use crate::app::agent::openai::SystemContext;
 use crate::core::{authorize, http::ApiError, user::Actor};
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -25,10 +26,10 @@ fn invalid() -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, "Process correlation unavailable")
 }
 
-impl AgentCorrelation {
+impl SystemContext for AgentCorrelation {
     /// A valid technical context is consumed here, never in the prompt.
     /// Explicit top-level values take precedence over embedded defaults.
-    pub(crate) fn consume(&mut self, content: &str) -> Result<bool, ApiError> {
+    fn consume(&mut self, content: &str) -> Result<bool, ApiError> {
         let Some(context) = content.strip_prefix("galaris_process_context:") else {
             return Ok(false);
         };
@@ -56,7 +57,9 @@ impl AgentCorrelation {
         }
         Ok(true)
     }
+}
 
+impl AgentCorrelation {
     pub(crate) async fn record(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -96,3 +99,7 @@ impl AgentCorrelation {
         Ok(Some(*run))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/agent_call.rs"]
+mod tests;

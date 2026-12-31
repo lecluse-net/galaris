@@ -1,11 +1,11 @@
 //! Translate an authorized Agent API request into a single scheduler-owned Work.
 //! HTTP clients only observe this Work. A dropped stream cannot resubmit a call.
 use super::*;
-use crate::app::process::ExecutionLookup;
+use crate::app::process::{AgentCorrelation, ExecutionLookup};
 use crate::{
     app::agent::{
         dialogue::lock_human_dialogue_for_role,
-        openai::{Completion, PRIVILEGE, Request, Selection},
+        openai::{Completion, PRIVILEGE, Request as AgentRequest, Selection},
     },
     core::{
         http::{ApiError, AppState},
@@ -19,6 +19,8 @@ use axum::{
     response::Response,
     routing::post,
 };
+
+type Request = AgentRequest<AgentCorrelation>;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -57,7 +59,7 @@ async fn receive(
         Selection::Run(id, driver, reply) => (id, driver, reply),
     };
     if let Some(pending) = request
-        .correlation
+        .context
         .lookup(&mut tx, &actor, agent, lookup)
         .await?
     {
@@ -74,7 +76,7 @@ async fn receive(
         pending.attach(&mut tx, &actor, status).await?;
     }
     let process = request
-        .correlation
+        .context
         .record(&mut tx, &actor, agent, &reply.model)
         .await?;
     let id = Uuid::new_v4();
