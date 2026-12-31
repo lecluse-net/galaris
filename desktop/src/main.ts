@@ -1,7 +1,8 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session } from 'electron'
 import { AppImageUpdater, autoUpdater } from 'electron-updater'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readServer, writeServer } from './preferences.ts'
 import { partitionFor, remotePreferences, sameOrigin, serverOrigin } from './policy.ts'
 import { Workspace, tabsURL } from './workspace.ts'
@@ -212,6 +213,7 @@ async function connect(input: unknown): Promise<void> {
     })
     window.show()
     launcher.hide()
+    openCalendars()
   } catch {
     if (attempt === generation) {
       if (!state.error) state.error = 'connectionFailed'
@@ -469,9 +471,35 @@ async function quitWorkspace(workspace: Workspace): Promise<void> {
   }
 }
 
+const pendingCalendars: string[] = []
+function queueCalendars(args: string[], cwd: string) {
+  for (const arg of args.slice(1)) {
+    if (arg.startsWith('-')) continue
+    try {
+      const file = /^file:/i.test(arg) ? fileURLToPath(arg) : path.resolve(cwd, arg)
+      if (path.extname(file).toLowerCase() === '.ics') pendingCalendars.push(file)
+    } catch { /* Other launch arguments are not local files. */ }
+  }
+}
+
+function openCalendars() {
+  const workspace = remote
+  if (!workspace || workspace.window.isDestroyed()) return
+  for (const file of pendingCalendars.splice(0)) {
+    void readFile(file, 'utf8').then(content => {
+      if (workspace === remote) workspace.openCalendar(path.basename(file), content)
+    }).catch(error => {
+      dialog.showErrorBox(t('calendarError'), path.basename(file) + ' (' + error.code + ')')
+    })
+  }
+}
+
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
-  app.on('second-instance', () => {
+  queueCalendars(process.argv, process.cwd())
+  app.on('second-instance', (_event, args, cwd) => {
+    queueCalendars(args, cwd)
+    openCalendars()
     const win = remote?.window ?? launcher
     if (!win || win.isDestroyed()) return
     if (win.isMinimized()) win.restore()

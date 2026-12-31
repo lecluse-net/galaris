@@ -1298,3 +1298,167 @@ test('the personal default remains protected alongside calendars identified by t
   await expect(page.getByText('Last synchronized', { exact: false })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Request synchronization', exact: true })).toHaveCount(0)
 })
+
+test('ICS import waits for a writable destination and retries without losing the file', async ({ page }, testInfo) => {
+  await calendar(page, { feeds: [feed, { ...feed, id: 11, writable: false, label: 'Locked' }] })
+  const writes = []
+  await page.route('**/api/calendars/9/import', route => {
+    writes.push(route.request().postDataJSON())
+    return writes.length === 1 ? route.fulfill({ status: 409, json: { detail: 'Existing UID' } }) : route.fulfill({ json: [{ sync_state: 'local' }] })
+  })
+  await start(page)
+  const row = page.locator('.calendar-choice').filter({ hasText: feed.label })
+  await row.hover()
+  const file = { name: 'sample.ics', mimeType: 'text/calendar', buffer: Buffer.from(invitation.replace('END:VCALENDAR', 'BEGIN:VEVENT\r\nUID:second\r\nDTSTART:20261114T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR')) }
+  await page.locator('[data-calendar-import]').setInputFiles(file)
+  const submit = page.getByRole('button', { name: 'Import .ics file' })
+  await expect(page.getByText(/This file contains multiple events/)).toBeVisible()
+  await page.getByLabel('Choose a writable calendar').first().click()
+  await expect(page.getByRole('option', { name: 'Locked' })).toHaveCount(0)
+  await page.getByRole('option', { name: feed.label }).click()
+  await page.screenshot({ path: testInfo.outputPath('calendar-import.png') })
+  await submit.click()
+  await expect(page.getByText('Existing UID')).toBeVisible()
+  await submit.click()
+  await expect(submit).toHaveCount(0)
+  await row.getByText(feed.label, { exact: true }).click({ button: 'right' })
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('menuitem', { name: 'Import .ics file' }).click()
+  await (await chooser).setFiles(file)
+  await expect(page.getByText(/This file contains multiple events/)).toBeVisible()
+  await expect(submit).toBeEnabled()
+  await submit.click()
+  await expect(submit).toHaveCount(0)
+  expect(writes).toEqual(Array(3).fill(file.buffer.toString()))
+})
+
+test('ICS import on mobile respects revoked edit rights', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await calendar(page)
+  await start(page)
+  await expect(page.getByRole('button', { name: 'Show calendars', exact: true })).toBeVisible()
+  await page.locator('[data-calendar-import]').setInputFiles({ name: 'appointment.ics', mimeType: 'text/calendar', buffer: Buffer.from('BEGIN:VCALENDAR\nEND:VCALENDAR') })
+  await page.getByLabel('Choose a writable calendar').first().click()
+  await page.getByRole('option', { name: feed.label }).click()
+  const submit = page.getByRole('button', { name: 'Import .ics file' })
+  await expect(submit).toBeEnabled()
+  await page.screenshot({ path: testInfo.outputPath('mobile-import.png') })
+  await setPrivileges(page, ['CALENDAR_ACCESS'])
+  await expect(submit).toHaveCount(0)
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(page.getByText('appointment.ics')).toHaveCount(0)
+})
+
+const invitation = [
+  'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:invite@example.test',
+  'DTSTART;TZID=Europe/Paris:20261112T143000', 'DTEND;TZID=Europe/Paris:20261112T153000',
+  'SUMMARY:Planning session', 'LOCATION:Room A', 'DESCRIPTION:First line\\nSecond line',
+  'END:VEVENT', 'END:VCALENDAR',
+].join('\r\n')
+
+async function dropInvitation(target, text = invitation) {
+  return target.evaluate((element, text) => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File([text], 'meeting.ICS', { type: 'text/calendar' }))
+    const send = type => !element.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }))
+    return [send('dragover'), send('drop')]
+  }, text)
+}
+
+test('ICS drop anywhere opens an editable draft and saves only on confirmation', async ({ page }, testInfo) => {
+  const model = await calendar(page)
+  await start(page)
+  await expect(page.getByRole('button', { name: /Prepare synthetic review/ }).first()).toBeVisible()
+  expect(await dropInvitation(page.locator('.calendar-toolbar'))).toEqual([true, true])
+  const editor = page.getByRole('dialog')
+  await expect(editor.getByLabel('Title', { exact: true })).toHaveValue('Planning session')
+  await expect(editor.getByLabel('Start date', { exact: true })).toHaveValue('2026-11-12')
+  await expect(editor.getByLabel('Start time', { exact: true })).toHaveValue('14:30')
+  await expect(editor.getByLabel('Location', { exact: true })).toHaveValue('Room A')
+  await expect(editor.getByText(feed.label, { exact: true })).toBeVisible()
+  await editor.getByLabel('Title', { exact: true }).click()
+  await page.screenshot({ path: testInfo.outputPath('ics-draft.png') })
+  expect(model.writes).toEqual([])
+  await editor.getByLabel('Title', { exact: true }).fill('Edited session')
+  await editor.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(editor).toHaveCount(0)
+  expect(model.writes).toHaveLength(1)
+  expect(model.writes[0].body).toMatchObject({ summary: 'Edited session', uid: 'invite@example.test', description: 'First line\nSecond line', location: 'Room A' })
+  await expect(page.getByRole('button', { name: /Edited session/ }).first()).toBeVisible()
+})
+
+test('ICS drop targets the named calendar and respects read-only and revoked access', async ({ page }) => {
+  const model = await calendar(page, { feeds: [
+    feed, { ...feed, id: 11, label: 'Locked', writable: false, is_default: false },
+    { ...feed, id: 12, label: 'Other calendar', is_default: false },
+  ] })
+  await start(page)
+  const row = label => page.locator('.calendar-choice').filter({ hasText: label })
+  await expect(row('Other calendar')).toBeVisible()
+  await dropInvitation(row('Locked'))
+  await expect(page.getByText('Choose a writable calendar').first()).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await dropInvitation(row('Other calendar').getByText('Other calendar', { exact: true }))
+  const editor = page.getByRole('dialog')
+  await expect(editor.getByText('Other calendar', { exact: true })).toBeVisible()
+  await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await row(feed.label).getByRole('checkbox').click()
+  await dropInvitation(page.locator('.month-cell').first())
+  await expect(editor.getByText('Other calendar', { exact: true })).toBeVisible()
+  await setPrivileges(page, ['CALENDAR_ACCESS'])
+  await expect(editor).toHaveCount(0)
+  await dropInvitation(page.locator('.calendar-board'))
+  await expect(editor).toHaveCount(0)
+  expect(model.writes).toEqual([])
+})
+
+test('ICS Desktop handoff opens New event after personal calendars load and allows choosing another destination', async ({ page }) => {
+  const model = await calendar(page)
+  const other = { ...personal, id: 13, label: 'Family', is_default: false }
+  await jsonRoute(page, '**/api/calendars/personal', [personal, other])
+  await page.route('**/api/calendars/13/events', route => {
+    model.writes.push(route.request().postDataJSON())
+    return route.fulfill({ json: { event_id: appointment.event_id, calendar_id: 13, sync_state: 'local' } })
+  })
+  await page.addInitScript(content => {
+    const observer = new MutationObserver(() => {
+      const input = document.querySelector('input[type=file][data-calendar-import]')
+      if (!input) return
+      observer.disconnect()
+      const transfer = new DataTransfer()
+      transfer.items.add(new File([content], 'Invite.ics', { type: 'text/calendar' }))
+      input.files = transfer.files
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    observer.observe(document, { subtree: true, childList: true })
+  }, invitation)
+  await start(page, { route: '/calendar' })
+  const editor = page.getByRole('dialog')
+  await expect(editor.getByLabel('Title', { exact: true })).toHaveValue('Planning session')
+  await editor.getByText(personal.label, { exact: true }).click()
+  await page.getByRole('option', { name: other.label, exact: true }).click()
+  expect(model.writes).toEqual([])
+  await editor.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(editor).toHaveCount(0)
+  expect(model.writes).toHaveLength(1)
+  expect(model.writes[0]).toMatchObject({ uid: 'invite@example.test', summary: 'Planning session', location: 'Room A' })
+})
+
+test('ICS file chooser recovers from malformed input and previews an all-day event', async ({ page }) => {
+  const model = await calendar(page)
+  await start(page)
+  const row = page.locator('.calendar-choice').filter({ hasText: feed.label })
+  await dropInvitation(row, 'Invalid calendar')
+  await expect(page.getByText(/Could not read the event/)).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await row.getByText(feed.label, { exact: true }).click({ button: 'right' })
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('menuitem', { name: 'Import .ics file' }).click()
+  const content = invitation.replace(/DTSTART[^\n]*\nDTEND[^\n]*/, 'DTSTART;VALUE=DATE:20261112\r\nDTEND;VALUE=DATE:20261115\r')
+  await (await chooser).setFiles({ name: 'holiday.ics', mimeType: 'text/calendar', buffer: Buffer.from(content) })
+  const editor = page.getByRole('dialog')
+  await expect(editor.getByRole('checkbox', { name: 'All day', exact: true })).toBeChecked()
+  await expect(editor.getByLabel('End date (inclusive)', { exact: true })).toHaveValue('2026-11-14')
+  await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
+  expect(model.writes).toEqual([])
+})

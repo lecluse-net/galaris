@@ -175,6 +175,8 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
             .status(),
         StatusCode::FORBIDDEN
     );
+    let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:sample-import\r\nDTSTART:20300110T090000Z\r\nDTEND:20300110T100000Z\r\nSUMMARY:Imported meeting\r\nEND:VEVENT\r\nEND:VCALENDAR";
+    write(Method::POST, &format!("/{feed}/import"), json!(ics), StatusCode::FORBIDDEN).await?;
     let events = format!("/{feed}/events");
     let create = json!({"summary":"Synthetic meeting","uid":"test-meeting","timezone":"UTC",
         "start":"2030-01-07T09:00:00Z","end":"2030-01-07T10:00:00Z","reminder_minutes_before":90});
@@ -723,6 +725,14 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
     ] {
         assert_eq!(get(&path).send().await?.status(), StatusCode::NOT_FOUND);
     }
+
+    let import = format!("/{personal}/import");
+    write(Method::POST, &format!("/{private}/import"), json!(ics), StatusCode::NOT_FOUND).await?;
+    write(Method::POST, &import, json!("invalid"), StatusCode::UNPROCESSABLE_ENTITY).await?;
+    let imported = write(Method::POST, &import, json!(ics), StatusCode::OK).await?;
+    assert_eq!(imported[0]["uid"], "sample-import");
+    assert_eq!(write(Method::POST, &import, json!(ics), StatusCode::OK).await?, imported);
+    write(Method::POST, &import, json!(ics.replace("Imported", "Changed")), StatusCode::CONFLICT).await?;
 
     let appointment = write(Method::POST, &format!("/{personal}/events"), json!({
         "summary":"Private meeting","timezone":"UTC",

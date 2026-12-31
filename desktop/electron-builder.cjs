@@ -10,6 +10,7 @@ module.exports = {
     { from: 'dist/THIRD-PARTY-NOTICES.txt', to: 'THIRD-PARTY-NOTICES.txt' }
   ],
   asar: true,
+  fileAssociations: [{ ext: 'ics', name: 'iCalendar', mimeType: 'text/calendar', role: 'Viewer' }],
   forceCodeSigning: process.env.DESKTOP_REQUIRE_SIGNING === '1',
   artifactName: 'Galaris-${version}-${arch}.${ext}',
   publish: [{ provider: 'github', owner: 'lecluse-net', repo: 'galaris', vPrefixedTagName: false, releaseType: 'release' }],

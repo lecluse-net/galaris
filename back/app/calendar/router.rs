@@ -56,6 +56,7 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/calendars/{id}/process-options",
             get(event_commands::process_options),
         )
+        .route("/api/calendars/{id}/import", post(event_commands::import_ics))
         .route("/api/calendars/{id}/events", post(event_commands::create))
         .route(
             "/api/calendars/{id}/events/{event}",

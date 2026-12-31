@@ -33,6 +33,8 @@ export interface EventDetail {
   rrule: string | null; rdates: string[]; exdates: string[]; sync_state: SyncState; ical: string
   alarms: { key: string; at: string; anchor: 'start' | 'end' | 'absolute'; offset_seconds: number | null }[]
 }
+export type CalendarDraft = Pick<EventDetail, 'uid' | 'summary' | 'description' | 'location' | 'timezone' |
+  'start' | 'end' | 'all_day' | 'start_date' | 'end_date' | 'rrule' | 'rdates' | 'exdates'>
 export interface CalendarReminder {
   id: string; calendar_id: number; calendar_label: string; event_uid: string; event_summary: string
   reminder_at: string; dispatch_status: string; work_uri: string | null; work_status: string | null
@@ -48,7 +50,7 @@ export interface EventCreate {
   contact_id?: string | null
   process_definition_id?: number | null
   summary: string; description: string; location: string; start: string; end: string; timezone: string
-  uid?: string; rrule?: string | null; reminder_minutes_before?: number | null
+  uid?: string; rrule?: string | null; rdates?: string[]; exdates?: string[]; reminder_minutes_before?: number | null
 }
 export type EventUpdate = Partial<EventCreate> & { expected_revision: number; scope: EventScope; recurrence_key?: string; clear_recurrence?: boolean; clear_reminder?: boolean }
 export interface MutationReceipt { event_id: string; calendar_id: number; uid: string; revision: number; sync_state: SyncState; state: string }
@@ -90,6 +92,9 @@ export const calendarService = {
   },
   async processOptions(calendar: number, signal: AbortSignal): Promise<CalendarProcessOption[]> {
     return (await api.get(`/calendars/${calendar}/process-options`, { signal })).data
+  },
+  async importIcs(calendar: number, content: string): Promise<MutationReceipt[]> {
+    return (await api.post(`/calendars/${calendar}/import`, JSON.stringify(content), { headers: { 'Content-Type': 'application/json' } })).data
   },
   async createEvent(calendar: number, data: EventCreate): Promise<MutationReceipt> { return (await api.post(`/calendars/${calendar}/events`, data)).data },
   async updateEvent(calendar: number, event: string, data: EventUpdate): Promise<MutationReceipt> { return (await api.put(eventPath(calendar, event), data)).data },

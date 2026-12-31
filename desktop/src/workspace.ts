@@ -185,6 +185,36 @@ export class Workspace {
     else { this.layout(); this.changed() }
     return view
   }
+  openCalendar(name: string, content: string): void {
+    if (this.closing || this.destroying) return
+    const contents = this.create().webContents
+    // Login may precede the Vue route. Deliver only to this tab, once its picker mounts.
+    const deliver = () => {
+      if (!sameOrigin(contents.getURL(), this.origin)) return
+      void contents.executeJavaScriptInIsolatedWorld(1004, [{ code: `
+        new Promise(resolve => {
+          const observer = new MutationObserver(attach)
+          function attach() {
+            if (location.origin !== ${JSON.stringify(this.origin)} || location.pathname !== '/calendar') return
+            const input = document.querySelector('input[type=file][data-calendar-import]')
+            if (!input) return
+            observer.disconnect()
+            const transfer = new DataTransfer()
+            transfer.items.add(new File([${JSON.stringify(content)}], ${JSON.stringify(name)}, { type: 'text/calendar' }))
+            input.files = transfer.files
+            input.dispatchEvent(new Event('change', { bubbles: true }))
+            resolve(true)
+          }
+          observer.observe(document, { childList: true, subtree: true })
+          attach()
+        })
+      ` }]).then(() => contents.removeListener('dom-ready', deliver)).catch(() => {
+        // A full login redirect destroys the previous document. Retry on dom-ready.
+      })
+    }
+    contents.on('dom-ready', deliver)
+    void contents.loadURL(this.origin + '/calendar').catch(() => { /* did-fail-load reports navigation errors. */ })
+  }
   async open(url = `${this.origin}/`, background = false): Promise<void> {
     if (this.closing || this.destroying || !sameOrigin(url, this.origin)) return
     const view = this.create(background)

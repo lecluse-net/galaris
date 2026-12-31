@@ -49,15 +49,15 @@ import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { ContactSelect } from '@/app/memory'
 import { addDays, wallTime, zonedInstant } from '../calendarDates'
 import { calendarLabel } from '../presentation'
-import { calendarService, type CalendarFeed, type CalendarProcessOption, type EventDetail, type EventScope, type EventCreate, type MutationReceipt } from '../services/calendarService'
+import { calendarService, type CalendarDraft, type CalendarFeed, type CalendarProcessOption, type EventDetail, type EventScope, type EventCreate, type MutationReceipt } from '../services/calendarService'
 import RecurrenceEditor from './RecurrenceEditor.vue'
-const props = defineProps<{ initialSummary?: string; initialDescription?: string; feeds: CalendarFeed[]; detail?: EventDetail; master?: EventDetail; recurrenceKey?: string; date: string; time?: string; endTime?: string; timezone: string; calendarId?: number }>()
+const props = defineProps<{ draft?: CalendarDraft; initialSummary?: string; initialDescription?: string; feeds: CalendarFeed[]; detail?: EventDetail; master?: EventDetail; recurrenceKey?: string; date: string; time?: string; endTime?: string; timezone: string; calendarId?: number }>()
 const emit = defineEmits<{ close: []; saved: [receipt: MutationReceipt]; reload: [] }>()
 const { t } = useI18n(), $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
 const busy = ref(false), error = ref(''), conflict = ref(false)
 const scope = ref<EventScope>(props.detail?.recurring && props.recurrenceKey ? 'occurrence' : 'series')
-const uid = `galaris-${crypto.randomUUID()}`
+const uid = props.draft?.uid || `galaris-${crypto.randomUUID()}`
 let alive = true
 onBeforeUnmount(() => { alive = false })
 const form = reactive({ summary: props.initialSummary ?? '', description: props.initialDescription ?? '', location: '', calendarId: props.calendarId ?? props.feeds.find(feed => feed.is_default && feed.writable && feed.active)?.id ?? props.feeds.find(feed => feed.writable && feed.active)?.id ?? null,
@@ -71,14 +71,15 @@ const processLoading = ref(false), processLoadError = ref(false), processRetry =
 const processOptions = computed(() => [{ id: 'work', label: t('agenda.defaultWork') }, ...processes.value])
 const processLabel = computed(() => processOptions.value.find(option => option.id === processSelection.value)?.label
   ?? props.detail?.process_label ?? t('agenda.processUnavailable'))
-function fill(detail: EventDetail): void {
+function fill(detail: CalendarDraft): void {
   const start = wallTime(detail.start, detail.timezone), end = wallTime(detail.end, detail.timezone)
-  Object.assign(form, { summary: detail.summary, description: detail.description, location: detail.location, calendarId: detail.calendar_id, allDay: detail.all_day,
-    contactId: detail.contact_id ?? null,
+  Object.assign(form, { summary: detail.summary, description: detail.description, location: detail.location, calendarId: props.detail?.calendar_id ?? form.calendarId, allDay: detail.all_day,
+    contactId: props.detail?.contact_id ?? null,
     startDate: detail.all_day ? detail.start_date ?? start.slice(0, 10) : start.slice(0, 10), endDate: detail.all_day ? addDays(detail.end_date ?? end.slice(0, 10), -1) : end.slice(0, 10),
     startTime: start.slice(11), endTime: end.slice(11), timezone: detail.timezone, rrule: detail.rrule })
 }
 if (props.detail) fill(props.detail)
+else if (props.draft) fill(props.draft)
 else if (props.endTime) { form.endTime = props.endTime === '24:00' ? '00:00' : props.endTime; if (props.endTime === '24:00') form.endDate = addDays(props.date, 1) }
 else if (props.time?.startsWith('23:')) { form.endDate = addDays(props.date, 1); form.endTime = `00:${props.time.slice(3)}` }
 watch(() => form.calendarId, () => { processSelection.value = 'work' })
@@ -105,7 +106,7 @@ function applyScope(): void {
   const draft = { summary: form.summary, description: form.description, location: form.location, rrule: form.rrule, contactId: form.contactId }
   fill(detail); Object.assign(form, draft)
 }
-const calendarOptions = computed(() => props.feeds.filter(feed => feed.writable && feed.active || feed.id === props.detail?.calendar_id).map(feed => ({ value: feed.id, label: calendarLabel(feed, t) })))
+const calendarOptions = computed(() => props.feeds.filter(feed => feed.writable && feed.active && (!props.draft || feed.source_kind !== 'ical') || feed.id === props.detail?.calendar_id).map(feed => ({ value: feed.id, label: calendarLabel(feed, t) })))
 const nativeProvider = computed(() => ['google', 'microsoft'].includes(props.feeds.find(feed => feed.id === form.calendarId)?.source_kind ?? ''))
 const scopeOptions = computed(() => ['occurrence', 'following', 'series'].map(value => ({ value, label: t(`agenda.scopes.${value}`) })))
 function changeStart(field: 'startDate' | 'startTime', value: string): void {
@@ -129,7 +130,7 @@ async function save(): Promise<void> {
   try {
       let data: EventCreate
       try {
-        const original = scope.value === 'series' ? props.master ?? props.detail : props.detail
+        const original = props.draft ?? (scope.value === 'series' ? props.master ?? props.detail : props.detail)
         const start = form.allDay ? form.startDate : temporal(`${form.startDate}T${form.startTime}`, original?.start)
         const end = form.allDay ? addDays(form.endDate, 1) : temporal(`${form.endDate}T${form.endTime}`, original?.end)
         if (!start || !end || (form.allDay ? end <= start : Date.parse(end) <= Date.parse(start))) throw new Error('invalidDate')
@@ -140,6 +141,10 @@ async function save(): Promise<void> {
           data.process_definition_id = processId
         }
         if (!props.detail || scope.value !== 'occurrence') data.rrule = form.rrule
+        if (props.draft && props.draft.rrule === form.rrule) {
+          data.rdates = props.draft.rdates
+          data.exdates = props.draft.exdates
+        }
       } catch { error.value = t('agenda.invalidDate'); return }
       const receipt = props.detail ? await calendarService.updateEvent(form.calendarId, props.detail.event_id, { ...data,
         expected_revision: props.detail.revision, scope: scope.value, ...(scope.value !== 'series' ? { recurrence_key: props.recurrenceKey } : {}),
@@ -147,7 +152,7 @@ async function save(): Promise<void> {
         : await calendarService.createEvent(form.calendarId, { ...data, uid })
     if (alive) emit('saved', receipt)
   } catch (caught) {
-    conflict.value = isAxiosError(caught) && caught.response?.status === 409
+    conflict.value = !props.draft && isAxiosError(caught) && caught.response?.status === 409
     error.value = conflict.value ? t('agenda.conflictError') : `${t('agenda.error')} ${apiErrorDetail(caught) ?? ''}`
   } finally { busy.value = false }
 }

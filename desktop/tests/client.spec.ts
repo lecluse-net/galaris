@@ -134,6 +134,11 @@ test.beforeAll(async () => {
       </div>`)
       return
     }
+    if (request.url === '/calendar') {
+      response.writeHead(200, { 'Content-Type': 'text/html' })
+      response.end('<input type="file" data-calendar-import onchange="document.title=this.files[0].name">')
+      return
+    }
     if (request.url === '/download') {
       response.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="synthetic.txt"' })
       response.end('Synthetic desktop export')
@@ -220,9 +225,9 @@ test.afterEach(async ({}, info) => {
   expect(pageErrors).toEqual([])
 })
 
-async function launch(expectVisible = true, env: Record<string, string> = {}): Promise<Page> {
+async function launch(expectVisible = true, env: Record<string, string> = {}, files: string[] = []): Promise<Page> {
   client = await electron.launch({
-    args: ['--no-sandbox', '--lang=en-US', '--use-fake-device-for-media-stream', '.'],
+    args: ['--no-sandbox', '--lang=en-US', '--use-fake-device-for-media-stream', '.', ...files],
     env: { ...process.env, ...env, LANG: 'en_US.UTF-8', GALARIS_DESKTOP_USER_DATA: profile, CODEX_HOME: profile }
   })
   const launcher = await client.firstWindow()
@@ -1317,4 +1322,20 @@ test('the real updater rejects corrupted bytes and downloads a verified retry wi
     feed.closeAllConnections()
     await new Promise<void>(resolve => feed.close(() => resolve()))
   }
+})
+
+test('ICS files open Agenda on launch and in the running instance', async () => {
+  const file = path.join(profile, 'Invitation 1.ICS')
+  const content = 'BEGIN:VCALENDAR\r\nSUMMARY:Meeting "A"\r\nEND:VCALENDAR'
+  await writeFile(file, content)
+  await openServer(await launch(true, {}, [file]))
+  const calendars = () => client!.windows().filter(page => page.url() === origin + '/calendar')
+  await expect.poll(() => calendars().length).toBe(1)
+  await expect(calendars()[0]!).toHaveTitle('Invitation 1.ICS')
+  expect(await calendars()[0]!.locator('input').evaluate(input => (input as HTMLInputElement).files![0]!.text())).toBe(content)
+  await client!.evaluate(({ app }, file) => {
+    app.emit('second-instance', {} as Electron.Event, ['galaris', file], '', {})
+  }, new URL('file://' + file).href)
+  await expect.poll(() => calendars().length).toBe(2)
+  await expect(calendars()[1]!).toHaveTitle('Invitation 1.ICS')
 })

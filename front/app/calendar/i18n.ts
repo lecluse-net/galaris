@@ -1,6 +1,9 @@
 const en = {
   newSync: 'New synchronization', historyPageSize: 'Entries per page',
   tabs: { settings: 'Settings', synchronization: 'Synchronization' },
+  invalidIcs: 'Could not read the event. Check the .ics format and the start and end dates.',
+  multipleEvents: 'This file contains multiple events. Import the whole file into the selected calendar.',
+  importIcs: 'Import .ics file', chooseTarget: 'Choose a writable calendar', importFailed: 'Could not import the calendar file',
   openCalendar: 'Open calendar', hideCalendar: 'Hide calendar', showCalendar: 'Show calendar',
   defaultCalendar: 'Default calendar',
   color: 'Calendar color', colorStorageError: 'The color applies for this session but could not be saved in this browser.',
@@ -75,6 +78,9 @@ const en = {
 const fr: typeof en = {
   newSync: 'Nouvelle synchronisation', historyPageSize: 'Entrées par page',
   tabs: { settings: 'Réglages', synchronization: 'Synchronisation' },
+  invalidIcs: 'Impossible de lire le rendez-vous. Vérifiez le format .ics et les dates de début et de fin.',
+  multipleEvents: 'Ce fichier contient plusieurs événements. Importez le fichier complet dans l’agenda sélectionné.',
+  importIcs: 'Importer un fichier .ics', chooseTarget: 'Choisir un agenda accessible en écriture', importFailed: 'Impossible d’importer le fichier de calendrier',
   openCalendar: 'Ouvrir l’agenda', hideCalendar: 'Masquer l’agenda', showCalendar: 'Afficher l’agenda',
   defaultCalendar: 'Agenda par défaut',
   color: 'Couleur de l’agenda', colorStorageError: 'La couleur s’applique pour cette session mais n’a pas pu être enregistrée dans ce navigateur.',
@@ -149,6 +155,9 @@ const fr: typeof en = {
 const zh: typeof en = {
   newSync: '新建同步', historyPageSize: '每页记录数',
   tabs: { settings: '设置', synchronization: '同步' },
+  invalidIcs: '无法读取事件。请检查 .ics 格式及开始和结束日期。',
+  multipleEvents: '此文件包含多个事件。将整个文件导入所选日历。',
+  importIcs: '导入 .ics 文件', chooseTarget: '选择可写的日历', importFailed: '无法导入日历文件',
   openCalendar: '打开日历', hideCalendar: '隐藏日历', showCalendar: '显示日历',
   defaultCalendar: '默认日历',
   color: '日历颜色', colorStorageError: '颜色已应用于当前会话，但无法保存在此浏览器中。',

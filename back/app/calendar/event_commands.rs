@@ -358,7 +358,6 @@ pub(super) async fn create_in(
     data: Create,
     actor: Option<i32>,
 ) -> Result<(Receipt, bool), ApiError> {
-    let id = feed.id;
     writable(feed)?;
     if feed.agent_id.is_none()
         && (data.contact_id.is_some() || data.process_definition_id.is_some())
@@ -368,38 +367,77 @@ pub(super) async fn create_in(
         ));
     }
     let document = create_content(&data, feed.zone()?)?;
-    restrict_provider(feed, ical::recurring(&document, 0))?;
-    let uid = document.children[0].text("UID");
-    if let Some(event) = store::by_uid(db, id, &uid).await? {
-        let same = event.content_hash == ical::content_hash(&document)
+    create_document(db, feed, encryption, &document, actor, data.contact_id, data.process_definition_id).await
+}
+
+pub(super) async fn import_ics(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(id): Path<i32>,
+    Json(content): Json<String>,
+) -> Result<Json<Vec<Receipt>>, ApiError> {
+    let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
+    let feed = store::event_feed(&mut tx, id, actor.user.id, global, None, true, true).await?;
+    writable(&feed)?;
+    let documents = ical::resources(content.trim_start_matches('\u{feff}'), feed.zone()?)
+        .map_err(invalid)?;
+    if documents.is_empty() {
+        return Err(invalid("No calendar events in this file"));
+    }
+    let mut receipts = Vec::new();
+    for document in documents.values() {
+        let (receipt, _) = create_document(
+            &mut tx, &feed, key(&state)?, document, Some(actor.user.id), None, None,
+        ).await?;
+        receipts.push(receipt);
+    }
+    tx.commit().await?;
+    Ok(Json(receipts))
+}
+
+async fn create_document(
+    db: &mut PgConnection,
+    feed: &Feed,
+    encryption: &Encryption,
+    document: &Component,
+    actor: Option<i32>,
+    contact: Option<Uuid>,
+    process: Option<i32>,
+) -> Result<(Receipt, bool), ApiError> {
+    let master = ical::master(document).map_err(invalid)?;
+    restrict_provider(feed, ical::recurring(document, master))?;
+    let uid = document.children[master].text("UID");
+    if let Some(event) = store::by_uid(db, feed.id, &uid).await? {
+        let same = event.content_hash == ical::content_hash(document)
             || ical::content_hash(&store::document(db, &event, encryption).await?)
-                == ical::content_hash(&document);
+                == ical::content_hash(document);
         if event.deleted
             || !same
-            || event.contact_id != data.contact_id
-            || event.process_definition_id != data.process_definition_id
+            || event.contact_id != contact
+            || event.process_definition_id != process
             || (actor.is_none()
-                && data.process_definition_id.is_some()
+                && process.is_some()
                 && !event.process_scheduled_by_agent)
         {
             return Err(conflict("Event UID already exists with different content"));
         }
         return Ok((store::receipt(feed, &event, "created"), false));
     }
-    validate_process(db, feed.agent_id, data.process_definition_id).await?;
+    validate_process(db, feed.agent_id, process).await?;
     let result = store::save(
         db,
         feed,
         encryption,
         Save {
-            document: &document,
+            document,
             existing: None,
-            contact: data.contact_id,
-            process: data.process_definition_id,
+            contact,
+            process,
             parent: None,
             actor,
             local: true,
-            scheduled_by_agent: actor.is_none() && data.process_definition_id.is_some(),
+            scheduled_by_agent: actor.is_none() && process.is_some(),
         },
     )
     .await?;

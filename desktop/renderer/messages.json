@@ -1,5 +1,6 @@
 {
   "en": {
+    "calendarError": "Could not open the calendar file",
     "sharingMenu": "VNC · Desktop sharing",
     "stopSharing": "Stop desktop sharing",
     "shareUnavailable": "Control requires a private chat on Wayland",
@@ -77,6 +78,7 @@
     "updateFailed": "The desktop update failed. You can continue working and try again later."
   },
   "fr": {
+    "calendarError": "Impossible d’ouvrir le fichier de calendrier",
     "sharingMenu": "VNC · Partage du bureau",
     "stopSharing": "Arrêter le partage du bureau",
     "shareUnavailable": "Le contrôle nécessite un chat privé sous Wayland",
@@ -154,6 +156,7 @@
     "updateFailed": "La mise à jour du client a échoué. Vous pouvez continuer à travailler et réessayer plus tard."
   },
   "zh": {
+    "calendarError": "无法打开日历文件",
     "sharingMenu": "VNC · 桌面共享",
     "stopSharing": "停止桌面共享",
     "shareUnavailable": "控制桌面需要在 Wayland 下打开私聊",

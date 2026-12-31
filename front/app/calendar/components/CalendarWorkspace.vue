@@ -1,7 +1,20 @@
 <template>
-  <q-page class="calendar-workspace q-pa-md">
+  <q-page class="calendar-workspace q-pa-md" @dragover.capture="dragFile" @drop.capture="dropFile">
     <PageHeader icon="calendar_month" :title="t('calendars.title')" :description="t('agenda.workspaceDescription')" />
     <q-banner v-if="error || feedError || goalError || memoryError || choicesError" class="q-mb-md" role="alert">{{ error || feedError || goalError || memoryError || choicesError }}<template #action><q-btn outline color="primary" :label="t('agenda.retry')" @click="initialize()" /></template></q-banner>
+    <input v-if="ready && !loading" ref="icsInput" hidden type="file" accept=".ics,text/calendar" data-calendar-import @change="selectFile" />
+    <q-banner v-if="icsFile" class="q-mb-md">
+      <div class="row items-center q-gutter-sm">
+        <strong class="ellipsis">{{ icsFile.name }}</strong>
+        <q-select v-if="canEdit" v-model="importTarget" class="col" style="min-width: 180px" outlined dense emit-value map-options
+          :options="importOptions" :label="t('agenda.chooseTarget')" :disable="importing" />
+        <span v-else>{{ t('agenda.readOnly') }}</span>
+        <q-btn outline color="primary" :label="t('agenda.cancel')" :disable="importing" @click="clearImport" />
+        <q-btn v-if="canEdit" color="primary" icon="upload_file" :label="t('agenda.importIcs')" :disable="!validTarget" :loading="importing" @click="importFile()" />
+      </div>
+      <div v-if="wholeFile">{{ t('agenda.multipleEvents') }}</div>
+      <div v-if="importError" role="alert" class="text-negative">{{ importError }}</div>
+    </q-banner>
     <div class="calendar-toolbar">
       <AgentSelect v-model="agentId" :options="ownerOptions" :use-remembered="false" outlined dense :label="t('calendars.owner')" class="agent-select" />
       <div class="calendar-date-navigation">
@@ -24,12 +37,12 @@
         <q-input :model-value="date" type="date" outlined dense stack-label :label="t('agenda.date')" @update:model-value="selectDate" />
         <div class="text-subtitle2 q-mt-md">{{ t('agenda.calendars') }}</div>
         <q-linear-progress v-if="loading" indeterminate color="primary" />
-        <q-list dense><q-item v-for="(feed, index) in feeds" :key="feed.id" class="calendar-choice" clickable role="button" :aria-label="t('agenda.settingsForCalendar', { calendar: calendarLabel(feed, t) })" @click="settingsId = feed.id; settingsOpen = true"><q-item-section>
+        <q-list dense><q-item v-for="(feed, index) in feeds" :key="feed.id" :data-calendar-id="feed.id" class="calendar-choice" clickable role="button" :aria-label="t('agenda.settingsForCalendar', { calendar: calendarLabel(feed, t) })" @click="settingsId = feed.id; settingsOpen = true"><q-item-section>
           <div class="row items-center no-wrap"><q-checkbox v-model="selectedIds" :val="feed.id" :disable="!feed.active" :aria-label="calendarLabel(feed, t)" :style="{ '--calendar-accent': solaireCss[calendarColor(feed.id, index)].accent }" @click.stop />
             <div class="col"><span>{{ calendarLabel(feed, t) }}</span><q-icon v-if="feed.is_default" name="star" size="16px" class="q-ml-xs" :style="{ color: solaireCss.yellow.accent }" role="img" :aria-label="t('agenda.defaultCalendar')"><q-tooltip>{{ t('agenda.defaultCalendar') }}</q-tooltip></q-icon></div>
           </div>
           <q-item-label caption class="q-pl-sm">{{ calendarSourceLabel(feed, t) }}<q-icon v-if="!feed.writable" name="lock" size="12px" :title="t('agenda.readOnly')" /></q-item-label>
-        </q-item-section><q-item-section side @click.stop><CalendarRowMenu :id="feed.id" :label="calendarLabel(feed, t)" :visible="selectedIds.includes(feed.id)" :active="feed.active" :synchronizable="canEdit && feed.source_kind !== 'internal'" @visibility="toggleFeed(feed.id)" @edit="settingsId = feed.id; settingsOpen = true" @sync="syncFeedId = feed.id" /></q-item-section></q-item>
+        </q-item-section><q-item-section side @click.stop><CalendarRowMenu :id="feed.id" :label="calendarLabel(feed, t)" :visible="selectedIds.includes(feed.id)" :active="feed.active" :importable="canEdit && feed.active && feed.writable && feed.source_kind !== 'ical' && !importing" @import-ics="pickFile(feed.id)" :synchronizable="canEdit && feed.source_kind !== 'internal'" @visibility="toggleFeed(feed.id)" @edit="settingsId = feed.id; settingsOpen = true" @sync="syncFeedId = feed.id" /></q-item-section></q-item>
           <q-item v-if="canReadGoals" class="calendar-choice" clickable role="button" :aria-label="t('agenda.settingsForCalendar', { calendar: t('goal.agenda.layer') })" @click="settingsId = 0; settingsOpen = true"><q-item-section>
             <div class="row items-center no-wrap"><q-checkbox v-model="showGoals" :aria-label="t('goal.agenda.layer')" :style="{ '--calendar-accent': solaireCss[calendarColor(0)].accent }" @click.stop /><span class="col">{{ t('goal.agenda.layer') }}</span></div>
             <q-item-label caption class="q-pl-sm">{{ t('agenda.sources.internal') }}</q-item-label>
@@ -54,7 +67,7 @@
     <GoalAgendaPanel v-if="selectedEvent?.goal_event && canReadGoals && !editor" :event="selectedEvent.goal_event" @close="selectedEvent = null" @changed="loadEvents(false)" />
     <MemoryItemDialog v-if="selectedEvent?.memory_event && canReadMemory && agentId" :key="`${agentId}:${selectedEvent.memory_event.memory_id}`"
       :item-id="selectedEvent.memory_event.memory_id" :agent-id="agentId" @close="selectedEvent = null; loadEvents(false)" @changed="loadEvents(false)" />
-    <CalendarEventEditor v-if="editor" :key="editorKey" :feeds="feeds" :detail="editor.detail" :master="editor.master" :recurrence-key="editor.recurrenceKey" :date="editor.date" :time="editor.time" :end-time="editor.endTime" :timezone="timezone" :calendar-id="editor.calendarId" @close="editor = null" @saved="saved" @reload="reloadEditor" />
+    <CalendarEventEditor v-if="editor" :key="editorKey" :draft="editor.draft" :feeds="feeds" :detail="editor.detail" :master="editor.master" :recurrence-key="editor.recurrenceKey" :date="editor.date" :time="editor.time" :end-time="editor.endTime" :timezone="timezone" :calendar-id="editor.calendarId" @close="editor = null" @saved="saved" @reload="reloadEditor" />
     <CalendarSettings v-if="settingsOpen" :feeds="feeds" :colors="calendarColors" :initial-id="settingsId" :can-edit="canEdit" @close="settingsOpen = false" @changed="force => loadFeeds(true, force)" @color="setCalendarColor" />
     <q-dialog :model-value="syncFeedId !== null" @update:model-value="!$event && (syncFeedId = null)">
       <q-card class="galaris-dialog-card">
@@ -85,12 +98,13 @@ import { PageHeader, solaireColors, solaireCss, type SolaireColor } from '@/core
 import { calendarLabel, calendarSourceLabel, defaultCalendarColor } from '../presentation'
 import { isActiveExecution, retainCalendarEvents, retainExecutionStates } from '../calendarState'
 import { MONTH_VISIBLE_EVENTS, addDays, addMonths, eventsByDay, isoWeekNumber, occurrenceKey, queryWindows, visibleDays, wallTime, zonedInstant, type CalendarView } from '../calendarDates'
-import { calendarService, type CalendarEvent, type EventDetail, type EventScope, type MutationReceipt } from '../services/calendarService'
+import { calendarService, type CalendarDraft, type CalendarEvent, type EventDetail, type EventScope, type MutationReceipt } from '../services/calendarService'
 import { useCalendarCatalogueStore } from '../stores/calendarCatalogueStore'
 import CalendarBoard from './CalendarBoard.vue'
 import CalendarConfirmDialog from './CalendarConfirmDialog.vue'
 import CalendarTimezoneSelect from './CalendarTimezoneSelect.vue'
 import CalendarMiniDate from './CalendarMiniDate.vue'
+import { icsDraft } from '../icsDraft'
 import CalendarRowMenu from './CalendarRowMenu.vue'
 import CalendarSyncMonitor from './CalendarSyncMonitor.vue'
 import type { EventExecutionSummary } from './CalendarEventChip.vue'
@@ -145,7 +159,7 @@ const feeds = computed(() => agentId.value === null ? catalogue.personal : catal
 const selectedIds = ref<number[]>([]), events = shallowRef<CalendarEvent[]>([]), executions = shallowRef<Record<string, EventExecutionSummary>>({})
 const loading = ref(false), refreshing = ref(false), error = ref(''), feedError = ref(''), stale = ref(false), sidebarOpen = ref(false)
 const selectedEvent = ref<CalendarEvent | null>(null), selectedFeed = computed(() => feeds.value.find(feed => feed.id === selectedEvent.value?.calendar_id))
-interface Editor { date: string; time?: string; endTime?: string; calendarId?: number; detail?: EventDetail; master?: EventDetail; recurrenceKey?: string }
+interface Editor { draft?: CalendarDraft; date: string; time?: string; endTime?: string; calendarId?: number; detail?: EventDetail; master?: EventDetail; recurrenceKey?: string }
 const editor = ref<Editor | null>(null), editorKey = ref(0), settingsOpen = ref(false), settingsId = ref<number>()
 const syncFeedId = ref<number | null>(null)
 const syncMonitor = useTemplateRef<InstanceType<typeof CalendarSyncMonitor>>('syncMonitor')
@@ -167,6 +181,98 @@ const periodLabel = computed(() => {
   return view.value === 'week' ? t('agenda.weekPeriod', { week: isoWeekNumber(date.value), period }) : period
 })
 const dateLocale = computed(() => ({ days: Array.from({ length: 7 }, (_, n) => new Intl.DateTimeFormat(locale.value, { weekday: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(2026, 0, 4 + n)))), daysShort: Array.from({ length: 7 }, (_, n) => new Intl.DateTimeFormat(locale.value, { weekday: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(2026, 0, 4 + n)))), months: Array.from({ length: 12 }, (_, n) => new Intl.DateTimeFormat(locale.value, { month: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(2026, n, 1)))), monthsShort: Array.from({ length: 12 }, (_, n) => new Intl.DateTimeFormat(locale.value, { month: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(2026, n, 1)))) }))
+const icsInput = useTemplateRef<HTMLInputElement>('icsInput')
+const wholeFile = ref(false)
+const icsFile = shallowRef<File | null>(null)
+const importTarget = ref<number | null>(null)
+const importing = ref(false), importError = ref('')
+const importOptions = computed(() => writableFeeds.value.filter(feed => feed.source_kind !== 'ical')
+  .map(feed => ({ value: feed.id, label: calendarLabel(feed, t) })))
+const validTarget = computed(() => canEdit.value && importOptions.value.some(option => option.value === importTarget.value))
+let pickedTarget: number | null = null
+function pickFile(id: number) {
+  pickedTarget = id
+  icsInput.value?.click()
+}
+function clearImport() {
+  wholeFile.value = false
+  icsFile.value = null
+  importTarget.value = pickedTarget = null
+  importError.value = ''
+}
+function dragFile(event: DragEvent) {
+  if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
+}
+function dropFile(event: DragEvent) {
+  const files = event.dataTransfer?.files
+  if (!files?.length) return
+  event.preventDefault()
+  event.stopPropagation()
+  const file = Array.from(files).find(item => /\.ics$/i.test(item.name) || item.type === 'text/calendar')
+  if (!file || importing.value) return
+  const row = event.target instanceof Element ? event.target.closest<HTMLElement>('.calendar-choice') : null
+  const target = row ? Number(row.dataset.calendarId) : preferredImportTarget()
+  if (!canEdit.value || !target || !importOptions.value.some(option => option.value === target)) {
+    $q.notify({ type: 'warning', message: t('agenda.chooseTarget') })
+    return
+  }
+  clearImport()
+  icsFile.value = file
+  importTarget.value = target
+  void importFile(true)
+}
+function preferredImportTarget() {
+  const visible = writableFeeds.value.filter(feed => feed.source_kind !== 'ical' && selectedIds.value.includes(feed.id))
+  return visible.find(feed => feed.id === linkedCalendar.value)?.id
+    ?? visible.find(feed => feed.is_default)?.id ?? visible[0]?.id ?? null
+}
+function selectFile(event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  if (!input?.files?.[0]) return
+  wholeFile.value = false
+  icsFile.value = input.files[0]
+  input.value = ''
+  importTarget.value = pickedTarget ?? preferredImportTarget()
+  pickedTarget = null
+  importError.value = ''
+  if (validTarget.value) void importFile(true)
+}
+watch(agentId, () => { importTarget.value = null })
+async function importFile(automatic = false) {
+  const file = icsFile.value, target = importTarget.value
+  if (!file || !target || !validTarget.value || importing.value) return
+  importing.value = true
+  importError.value = ''
+  try {
+    const content = await file.text()
+    if (file !== icsFile.value || target !== importTarget.value || !validTarget.value || !alive) return
+    let draft: CalendarDraft | null
+    try {
+      draft = icsDraft(content, feeds.value.find(feed => feed.id === target)?.timezone || timezone.value)
+    } catch (reason) {
+      importError.value = t(reason instanceof RangeError ? 'agenda.invalidDate' : 'agenda.invalidIcs')
+      return
+    }
+    if (draft) {
+      selectedEvent.value = null
+      editorKey.value++
+      editor.value = { calendarId: target, date: date.value, draft }
+      clearImport()
+      return
+    }
+    if (automatic) {
+      wholeFile.value = true
+      return
+    }
+    const receipts = await calendarService.importIcs(target, content)
+    if (!alive || file !== icsFile.value) return
+    clearImport()
+    $q.notify({ type: 'positive', message: t(receipts.some(item => item.sync_state === 'pending') ? 'agenda.pendingSync' : 'agenda.saved') })
+    await loadEvents(false)
+  } catch (caught) {
+    if (file === icsFile.value) importError.value = [t('agenda.importFailed'), apiErrorDetail(caught)].filter(Boolean).join(' · ')
+  } finally { importing.value = false }
+}
 function colorKey(id: number): string { return id > 0 ? `feed:${id}` : `agent:${agentId.value}:${id}` }
 function calendarColor(id: number, index = 0): SolaireColor { return colorOverrides.value[colorKey(id)] ?? defaultCalendarColor(id, index) }
 const calendarColors = computed(() => Object.fromEntries([...feeds.value.map((feed, index) => [feed.id, calendarColor(feed.id, index)]), [0, calendarColor(0)], [-1, calendarColor(-1)]]))
@@ -413,7 +519,7 @@ watch(() => [route.query.agent_id, route.query.date, route.query.view, route.que
 watch(() => route.query.calendar_id, value => { if (ready && value) void initialize() })
 watch(canRead, allowed => { if (!allowed) { ready = false; initialGeneration++; resetContext(); agentId.value = null } else void initialize() })
 watch(canEdit, allowed => { if (!allowed) { editor.value = null; moving.value = null; syncFeedId.value = null } })
-function sessionChanged(): void { const current = sessionGeneration(); if (current !== session) { session = current; ready = false; initialGeneration++; resetContext(); agentId.value = null; void initialize() } }
+function sessionChanged(): void { const current = sessionGeneration(); if (current !== session) { clearImport(); session = current; ready = false; initialGeneration++; resetContext(); agentId.value = null; void initialize() } }
 watchEffect(cleanup => {
   if (!canRead.value || !hasLayers.value || loading.value || refreshing.value) return
   const stable = unchanged.value && !error.value && !goalError.value && !memoryError.value && !stale.value
