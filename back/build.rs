@@ -16,6 +16,7 @@ fn json(path: impl AsRef<Path>) -> Value {
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=bridge");
+    println!("cargo:rustc-check-cfg=cfg(composed_parameters)");
     println!("cargo:rustc-check-cfg=cfg(room_polling)");
     println!("cargo:rustc-check-cfg=cfg(webdav)");
     let mut installed = String::new();
@@ -78,6 +79,9 @@ fn main() {
             parameters.as_array_mut().unwrap().push(param.clone());
         }
         descriptions.as_object_mut().unwrap().extend(json(path.join("descriptions.json")).as_object().unwrap().clone());
+    }
+    if !owners.is_empty() || !polling.is_empty() {
+        println!("cargo:rustc-cfg=composed_parameters");
     }
     parameters.as_array_mut().unwrap().sort_by(|a,b| a["name"].as_str().cmp(&b["name"].as_str()));
     println!("cargo:rustc-env=ROOM_CONTACT_PATTERN={pattern}");

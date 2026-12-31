@@ -26,6 +26,15 @@ fn embedded_parameter_contract_has_a_unique_policy_and_usable_defaults() {
             parameter.name
         );
     }
+    for key in ["ai.planner-system-prompt", "ai.work-objective-system-prompt"] {
+        let prompt = find_parameter(key).unwrap();
+        let default = prompt.prompt_default().unwrap();
+        assert!(!default.trim().is_empty());
+        assert_eq!(prompt.display_value(None).as_deref(), Some(default));
+        assert_eq!(prompt.normalize(Some(default.into()), false).unwrap(), None);
+        let custom = Some("Synthetic custom instructions".to_owned());
+        assert_eq!(prompt.normalize(custom.clone(), false).unwrap(), custom);
+    }
     let work = find_parameter("WORK_ROOT_RESERVE_TOKENS").unwrap();
     assert_eq!(
         work.privileges(),

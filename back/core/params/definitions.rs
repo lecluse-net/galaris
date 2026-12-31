@@ -88,7 +88,11 @@ struct DefaultFingerprint<'a> {
 pub(super) fn catalogue() -> &'static [Parameter] {
     static PARAMETERS: OnceLock<Vec<Parameter>> = OnceLock::new();
     PARAMETERS.get_or_init(|| {
-        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/catalogue.json")))
+        #[cfg(not(composed_parameters))]
+        let source = include_str!("catalogue.json");
+        #[cfg(composed_parameters)]
+        let source = include_str!(concat!(env!("OUT_DIR"), "/catalogue.json"));
+        serde_json::from_str(source)
             .expect("the embedded parameter catalogue must match the native schema")
     })
 }
@@ -115,11 +119,11 @@ impl Parameter {
             "ai.executor-system-prompt" => include_str!("executor.md").trim_end(),
             "ai.conversation-executor-system-prompt" => include_str!("conversation-executor.md").trim_end(),
             "ai.work-objective-system-prompt" => {
-                include_str!("../../app/conversation/work_command/work-objective-default.md")
+                include_str!("work-objective-default.md")
                     .trim_end_matches('\n')
             }
             "ai.planner-system-prompt" => {
-                include_str!("../../app/orchestration/work/native_plan/planner-default.md").trim_end_matches('\n')
+                include_str!("planner-default.md").trim_end_matches('\n')
             }
             _ => prompt
                 .default
@@ -289,16 +293,13 @@ impl Rule {
             Self::MessengerChannels => {
                 let channels: Vec<String> = serde_json::from_str(&value)
                     .map_err(|_| "MESSENGER_ENABLED_CHANNELS must be a JSON string array")?;
+                let drivers = find_parameter("MESSENGER_DRIVER")
+                    .and_then(|parameter| parameter.runtime.as_ref())
+                    .expect("messenger driver choices belong to the parameter catalogue");
                 let mut unique = std::collections::BTreeSet::new();
                 for channel in &channels {
-                    if !matches!(
-                        channel.as_str(),
-                        "internal"
-                            | "telegram"
-                            | "matrix"
-                            | "whatsapp"
-                            | "one_bot"
-                    ) && Some(channel.as_str()) != option_env!("ROOM_PROTOCOL") || !unique.insert(channel)
+                    if (channel != "internal" && !drivers.choices.contains(channel))
+                        || !unique.insert(channel)
                     {
                         return Err("Channels must be supported and unique");
                     }
