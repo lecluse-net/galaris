@@ -609,6 +609,18 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
         serde_json::from_str::<Value>(memory.payload()).unwrap(),
         json!({"name":"memory.invalidate","room":null,"data":{"scope":"teams"}})
     );
+    let references = tokio::time::timeout(Duration::from_secs(3), notices.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(references.payload()).unwrap(),
+        json!({
+            "name": crate::core::websocket::REFERENCE_INVALIDATE,
+            "room": null,
+            "data": ["agent_groups", "agent_teams"]
+        })
+    );
     assert_eq!(audits("team.delete").await.unwrap().len(), 1);
     expect(endpoint(Method::DELETE, &path, &api), StatusCode::NOT_FOUND).await;
     expect(

@@ -1,3 +1,4 @@
+use crate::core::authorize::ActorGrants as _;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},

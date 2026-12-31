@@ -6,36 +6,25 @@ use std::{
     time::Duration,
 };
 
+use axum::http::StatusCode;
 use jsonwebtoken::{EncodingKey, Header, encode};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
-use super::*;
-use crate::app::{document, goal, services, skill};
-use crate::core::{crypto::Encryption, params};
+use crate::app::agent::{
+    creation::routes,
+    lifecycle::{CREATED, CREATIONS},
+    management_read,
+};
+use crate::core::{crypto::Encryption, http::{ApiError, AppState}, params};
 
 static REJECTED_ID: AtomicI32 = AtomicI32::new(0);
 
-fn services_or_failure(db: &mut PgConnection, id: i32) -> BoxFuture<'_, Result<(), DbAdminError>> {
-    Box::pin(async move {
-        services::initialize_agent_connections(db, id).await?;
-        let fail: bool =
-            sqlx::query_scalar("SELECT first_name='Synthetic failure' FROM agents WHERE id=$1")
-                .bind(id)
-                .fetch_one(db)
-                .await?;
-        if fail {
-            REJECTED_ID.store(id, Ordering::SeqCst);
-            return Err(DbAdminError::Message("synthetic post-provisioning failure"));
-        }
-        Ok(())
-    })
-}
-
-async fn principal(
+pub(super) async fn principal(
     db: &mut PgConnection,
     tag: &str,
     privileges: &[&str],
@@ -98,7 +87,7 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
     );
     let tag = Uuid::new_v4().simple().to_string();
     let mut db = pool.begin().await?;
-    let (owner, editor) = principal(&mut db, &format!("owner-{tag}"), EDIT).await?;
+    let (owner, editor) = principal(&mut db, &format!("owner-{tag}"), &["AGENT_EDIT"]).await?;
     let (other, reader) = principal(&mut db, &format!("reader-{tag}"), &["AGENT_ACCESS"]).await?;
     let (administrator, global) = principal(
         &mut db,
@@ -190,28 +179,34 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
         }),
         &EncodingKey::from_secret(signing_key.as_bytes()).expect("valid test signing key"),
     )?;
-    let initializers = Initializers {
-        skills: |db, id| {
-            Box::pin(async move {
-                skill::initialize_agent_assignments(db, id)
-                    .await
-                    .map_err(Into::into)
-            })
-        },
-        retrospective: |tx, actor, id, headers| {
-            Box::pin(goal::ensure_weekly_retrospective(tx, actor, id, headers))
-        },
-        document: document::initialize_agent_document_access,
-        services: services_or_failure,
-        agent_team: document::project_agent_team_access,
-    };
+    crate::subscribe_agent_events();
+    let failure = CREATIONS.on(CREATED, move |event| {
+        if event.data.operator != administrator {
+            return;
+        }
+        event.apply(|tx, created, _| Box::pin(async move {
+            let fail: bool = sqlx::query_scalar(
+                "SELECT first_name='Synthetic failure' AND EXISTS(
+                     SELECT FROM connections WHERE agent_id=$1
+                 ) FROM agents WHERE id=$1",
+            )
+            .bind(created.id)
+            .fetch_one(&mut **tx)
+            .await?;
+            if fail {
+                REJECTED_ID.store(created.id, Ordering::SeqCst);
+                return Err(ApiError::internal());
+            }
+            Ok(())
+        }));
+    });
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}/api/agents", listener.local_addr()?);
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
-            super::routes(initializers)
-                .merge(super::super::management_read::routes())
+            routes()
+                .merge(management_read::routes())
                 .with_state(AppState {
                     pool,
                     secure_cookies: false,
@@ -392,6 +387,7 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
         StatusCode::INTERNAL_SERVER_ERROR,
     )
     .await;
+    CREATIONS.off(failure);
     let rejected = REJECTED_ID.load(Ordering::SeqCst);
     assert!(
         rejected > 0,

@@ -1,4 +1,5 @@
 //! An upload creates one independent revision. Expanding a ZIP is read-only.
+use crate::core::authorize::ActorGrants as _;
 use super::{
     create,
     data_lifecycle::{self, invalid},

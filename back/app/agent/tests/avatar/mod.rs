@@ -12,7 +12,9 @@ use uuid::Uuid;
 use super::*;
 use crate::app::agent::management_read;
 
-mod generation_tests;
+pub(crate) fn normalized_fixture(bytes: &[u8]) -> Vec<u8> {
+    normalize(bytes).unwrap()
+}
 
 fn png_image() -> Vec<u8> {
     let mut bytes = Cursor::new(Vec::new());

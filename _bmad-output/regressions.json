@@ -160,7 +160,7 @@
     "test": "app::chat::interaction_router::tests::mail::postgres_chat_mail_approval_reviews_once_and_preserves_uncertain_delivery",
     "additional_tests": [
       "app::chat::deep_router::tests::postgres_chat_deep_controls_replay_and_stop_with_current_room_authority",
-      "app::agent::management_read::tests::postgres_agent_management_http_separates_owner_dialogue_and_live_role_scope",
+      "app::agent_lifecycle::management_read::postgres_agent_management_http_separates_owner_dialogue_and_live_role_scope",
       "bridge::mail::approval_notifications::tests::postgres_mail_approval_notifications_retry_once_and_repair_without_smtp",
       "bridge::mail::journal::tests::postgres_mail_journal_projects_scoped_receipts_review_and_work_without_provider"
     ],

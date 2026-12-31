@@ -86,6 +86,7 @@ async fn listener_with_encryption(
     encryption: Option<std::sync::Arc<crate::core::crypto::Encryption>>,
 ) -> (Client, String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    crate::subscribe_agent_events();
     let base = format!("http://{}/api/mcp", listener.local_addr().unwrap());
     let app = sources.map_or_else(
         || routes(APP_ORIGIN, crate::app::documentation::Snapshots::new(false)),

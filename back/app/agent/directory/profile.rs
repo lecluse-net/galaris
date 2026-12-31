@@ -2,7 +2,7 @@
 //! separate from management views, credentials and binary photo contents.
 
 use super::{FromRow, DirectoryError, Postgres, Transaction, Value, json};
-use crate::app::{dispatch::DriverPolicy, harnesses::configuration, llm::profile_selection};
+use crate::app::{dispatch::DriverPolicy, harnesses::configuration, agent::configuration::catalogue};
 
 #[derive(FromRow)]
 struct Profile {
@@ -34,7 +34,7 @@ pub(crate) async fn read(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|_| DirectoryError::Storage)? else {return Ok(None)};
-    let model = profile_selection::executor_label(tx, p.profile_id)
+    let model = (catalogue().executor_label)(tx, p.profile_id)
         .await
         .map_err(|_| DirectoryError::Storage)?;
     let policy =

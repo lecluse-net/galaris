@@ -1,5 +1,6 @@
 //! A room selects its own Console agent. A workspace grant permits reopening
 //! that checkout but never enumerating the account's other directories.
+use crate::core::authorize::ActorGrants as _;
 use super::*;
 use crate::app::{
     console::{RepositoryListing, SelectedConsole},

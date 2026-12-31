@@ -1,5 +1,6 @@
 //! OpenAI-compatible Agent and Janus catalogues, dialogue routing and wire format.
 //! Admission of actual requests belongs to the scheduler in Work.
+use crate::core::authorize::ActorGrants as _;
 use super::dialogue::{self, RoutingAgent as Agent, lock_human_dialogue_for_role};
 use crate::core::{
     http::{ApiError, AppState},

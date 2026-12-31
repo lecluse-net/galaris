@@ -160,3 +160,29 @@ async fn compensate(agent: i32, code: &str, key: Option<&str>) -> Result<(), Api
     .map_err(|error| unavailable(error.detail()))?;
     Ok(())
 }
+
+/// Reserve inside the HTTP transaction. Only a committed agent can reach
+/// the executor. A failed self-test leaves the account inactive for retry.
+pub(crate) fn subscribe_to_agents() {
+    use crate::app::agent::lifecycle::{AfterCommit, HTTP_CREATED, HTTP_CREATIONS};
+    static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBED.call_once(|| {
+        let _ = HTTP_CREATIONS.on(HTTP_CREATED, |event| {
+            event.apply(|db, agent, state| Box::pin(async move {
+                if !manager::embedded_enabled() {
+                    return Ok(None);
+                }
+                let Some(initial) = connection::reserve_initial_console(db, agent).await? else {
+                    return Ok(None);
+                };
+                let state = state.clone();
+                let task: AfterCommit = Box::pin(async move {
+                    if initialize_console(&state, initial).await.is_err() {
+                        tracing::warn!(agent_id = agent, "Initial Console provisioning failed");
+                    }
+                });
+                Ok(Some(task))
+            }));
+        });
+    });
+}

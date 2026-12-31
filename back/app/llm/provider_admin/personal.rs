@@ -1,6 +1,7 @@
 //! Personal ChatGPT assignments share the legacy assignment lock. A former
 //! transport identity must never resolve to its successor's OAuth credential.
 
+use crate::core::authorize::ActorGrants as _;
 use super::*;
 
 type Tx<'a> = Transaction<'a, Postgres>;

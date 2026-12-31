@@ -1,5 +1,6 @@
 //! Standalone named-profile embeddings and their physical call journal.
 
+use crate::core::authorize::ActorGrants as _;
 use std::time::Instant;
 
 use axum::{

@@ -273,14 +273,14 @@ agent_database_tests() {
                     core::user::session_reads::postgres_auth_session_reads_recheck_credentials \
                     core::authorize::access_observer_tests::postgres_role_access_hook_observes_committed_changes_without_reversing_them \
                     app::document::team_tests::postgres_team_management_preserves_membership_authorization_projection_and_audits \
-                    app::agent::preparation::tests::postgres_agent_preparation_http_limits_catalogues_and_manager_scope \
-                    app::agent::management_read::tests::postgres_agent_management_http_separates_owner_dialogue_and_live_role_scope \
-                    app::agent::team_membership::tests::postgres_agent_team_membership_http_preserves_roles_projection_and_audit \
+                    app::agent_lifecycle::preparation::postgres_agent_preparation_http_limits_catalogues_and_manager_scope \
+                    app::agent_lifecycle::management_read::postgres_agent_management_http_separates_owner_dialogue_and_live_role_scope \
+                    app::agent_lifecycle::team_membership::postgres_agent_team_membership_http_preserves_roles_projection_and_audit \
                     app::agent::avatar::tests::postgres_agent_avatar_http_checks_live_scope_and_preserves_revisions \
-                    app::agent::avatar::tests::generation_tests::postgres_public_portrait_generation_admits_journals_and_guards_publication \
-                    app::agent::creation::tests::postgres_agent_creation_http_is_scoped_and_atomic \
-                    app::agent::edit::tests::postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_memberships \
-                    app::agent::archive::tests::postgres_agent_archive_http_releases_code_and_revokes_derived_access_atomically \
+                    app::agent_lifecycle::generation::postgres_public_portrait_generation_admits_journals_and_guards_publication \
+                    app::agent_lifecycle::creation::postgres_agent_creation_http_is_scoped_and_atomic \
+                    app::agent_lifecycle::edit::postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_memberships \
+                    app::agent_lifecycle::archive::postgres_agent_archive_http_releases_code_and_revokes_derived_access_atomically \
                     app::inference::model_admission::tests::postgres_codex_rechecks_confirmation_owner_and_credential_before_permit \
                     app::inference::model_admission::tests::postgres_capped_requester_and_provider_limits_are_enforced_before_physical_admission \
                     app::inference::call_router::tests::postgres_running_calls_http_keeps_live_scope_filters_and_private_traces \

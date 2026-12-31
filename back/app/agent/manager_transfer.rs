@@ -95,7 +95,3 @@ fn denied(headers: &HeaderMap) -> ApiError {
         "只有当前管理者或全局智能体管理者可以编辑。转交管理权需要全局智能体管理权限。",
     ]))
 }
-
-#[cfg(test)]
-#[path = "tests/manager_transfer/mod.rs"]
-mod tests;

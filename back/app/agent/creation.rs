@@ -1,7 +1,8 @@
 //! A new Agent and its required resources are committed together.
 
+use crate::core::authorize::ActorGrants as _;
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     extract::{State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     routing::post,
@@ -31,27 +32,9 @@ const TEAM_PRIVILEGES: [&str; 2] = ["TEAM_ACCESS", "TEAM_MEMBERS_EDIT"];
 pub(crate) type Initializer = fn(&mut PgConnection, i32) -> BoxFuture<'_, Result<(), DbAdminError>>;
 pub(crate) type DocumentAccess =
     fn(&mut PgConnection, i32) -> BoxFuture<'_, Result<(), sqlx::Error>>;
-pub(crate) type Retrospective = for<'a, 'pool> fn(
-    &'a mut Transaction<'pool, Postgres>,
-    &'a Actor,
-    i32,
-    &'a HeaderMap,
-) -> BoxFuture<'a, Result<Option<Uuid>, ApiError>>;
 
-/// Bootstrap supplies the owners of the required effects. No best-effort hooks.
-#[derive(Clone, Copy)]
-pub(crate) struct Initializers {
-    pub(crate) skills: Initializer,
-    pub(crate) retrospective: Retrospective,
-    pub(crate) document: DocumentAccess,
-    pub(crate) services: Initializer,
-    pub(crate) agent_team: team_membership::Project,
-}
-
-pub(crate) fn routes(initializers: Initializers) -> Router<AppState> {
-    Router::new()
-        .route("/api/agents", post(create))
-        .layer(Extension(initializers))
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new().route("/api/agents", post(create))
 }
 
 #[derive(Deserialize)]
@@ -143,7 +126,6 @@ impl AgentCreate {
 
 async fn create(
     State(state): State<AppState>,
-    Extension(initializers): Extension<Initializers>,
     actor: Actor,
     headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
@@ -175,7 +157,7 @@ async fn create(
     }
     // The decoded list is unique and the new agent has no previous memberships.
     let endpoint = data.work_harness_id;
-    let mut invalidations = vec![Invalidation::listeners(&["agents", "agent_teams", "connections", "connection_params"])];
+    let mut invalidations = super::lifecycle::invalidations();
     let id = insert_agent(
         &mut db,
         actor.user.id,
@@ -183,40 +165,21 @@ async fn create(
         data,
         driver,
         &headers,
-        initializers.agent_team,
     )
     .await?;
-    (initializers.skills)(&mut db, id)
-        .await
-        .map_err(|error| provisioning_failed("skill assignments", error))?;
-    (initializers.retrospective)(&mut db, &actor, id, &headers).await?;
-    (initializers.document)(&mut db, id).await?;
-    (initializers.services)(&mut db, id)
-        .await
-        .map_err(|error| provisioning_failed("mandatory service connections", error))?;
     if let Some(harness_id) = endpoint {
         invalidations.extend(crate::app::harnesses::assign_endpoint(
             &mut db, &state, actor.user.id, global, id, harness_id, &headers,
         ).await?);
     }
-    crate::app::memory::stage_agent_profiles(&mut db, &[id]).await?;
-    let console = if crate::app::console::embedded_enabled() {
-        crate::app::connection::reserve_initial_console(&mut db, id).await?
-    } else {
-        None
-    };
+    super::lifecycle::profiles_changed(&mut db, vec![id]).await?;
+    let after_commit = super::lifecycle::prepare_http_commit(&mut db, id, &state).await?;
     let profile = profile_in(&mut db, actor.user.id, global, id)
         .await?
         .ok_or_else(ApiError::internal)?;
-    crate::core::store::Invalidation::commit_all(db, invalidations).await?;
-    // The executor must only see committed agents. A failed self-test leaves
-    // the reserved account inactive for an explicit retry by its manager.
-    if let Some(initial) = console
-        && crate::app::console::initialize_console(&state, initial)
-            .await
-            .is_err()
-    {
-        tracing::warn!(agent_id = id, "Initial Console provisioning failed");
+    Invalidation::commit_all(db, invalidations).await?;
+    for task in after_commit {
+        task.await;
     }
     Ok((StatusCode::CREATED, Json(profile)))
 }
@@ -228,7 +191,6 @@ async fn insert_agent(
     data: AgentCreate,
     driver: &str,
     headers: &HeaderMap,
-    project: team_membership::Project,
 ) -> Result<i32, ApiError> {
     let voice = preferences::validate(db, manager, &data, headers).await?;
     reserve_code(db, &data.code, headers).await?;
@@ -261,7 +223,8 @@ async fn insert_agent(
         }
     })?;
     // validate_teams locked every group and this transaction owns the new row.
-    team_membership::apply_locked(db, project, operator, id, &data.team_ids, &[]).await?;
+    team_membership::apply_locked(db, super::lifecycle::membership_changed, operator, id, &data.team_ids, &[]).await?;
+    super::lifecycle::created(db, operator, id, headers).await?;
     Ok(id)
 }
 
@@ -273,7 +236,6 @@ pub(super) async fn delegated_create(
     global: bool,
     input: Value,
 ) -> Result<Value, ApiError> {
-    use crate::app::{document, goal, services, skill};
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-editorial-profile-version",
@@ -295,16 +257,9 @@ pub(super) async fn delegated_create(
         data,
         driver,
         &headers,
-        document::project_agent_team_access,
     )
     .await?;
-    skill::initialize_agent_assignments(db, id).await?;
-    goal::initialize_retrospective(db, operator, id, &headers).await?;
-    document::initialize_agent_document_access(db, id).await?;
-    services::initialize_agent_connections(db, id)
-        .await
-        .map_err(|error| provisioning_failed("mandatory service connections", error))?;
-    crate::app::memory::stage_agent_profiles(db, &[id]).await?;
+    super::lifecycle::profiles_changed(db, vec![id]).await?;
     profile_in(db, operator, global, id)
         .await?
         .ok_or_else(ApiError::internal)
@@ -422,12 +377,3 @@ pub(super) async fn release_code(
     }
     Err(unavailable_code(headers))
 }
-
-fn provisioning_failed(stage: &'static str, error: DbAdminError) -> ApiError {
-    tracing::error!(stage, cause = %error, "Agent initialization rolled back");
-    ApiError::internal()
-}
-
-#[cfg(test)]
-#[path = "tests/creation/mod.rs"]
-mod tests;

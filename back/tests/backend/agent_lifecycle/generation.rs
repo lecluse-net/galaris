@@ -10,7 +10,15 @@ use axum::{Json, response::IntoResponse};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-use super::*;
+use std::{io::Cursor, time::Duration};
+use axum::{Router, extract::State, http::{HeaderMap, StatusCode}, routing::post};
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use sqlx::PgPool;
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+use crate::core::http::AppState;
+use super::creation::principal;
 
 struct Provider {
     pool: PgPool,
@@ -90,6 +98,7 @@ async fn provider(
 #[ignore = "requires synchronized disposable PostgreSQL rust_test"]
 async fn postgres_public_portrait_generation_admits_journals_and_guards_publication()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_agent_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT current_database()")
@@ -108,7 +117,7 @@ async fn postgres_public_portrait_generation_admits_journals_and_guards_publicat
         &["AGENT_EDIT", "AGENT_ACCESS", "LLM_CALL_ACCESS"],
     )
     .await?;
-    let (outsider, _) = principal(&mut db, &format!("generation-outsider-{tag}"), EDIT).await?;
+    let (outsider, _) = principal(&mut db, &format!("generation-outsider-{tag}"), &["AGENT_EDIT"]).await?;
     let password = "Synthetic avatar test+42";
     let email: String =
         sqlx::query_scalar("UPDATE users SET hashed_password=$2 WHERE id=$1 RETURNING email")
@@ -160,7 +169,7 @@ async fn postgres_public_portrait_generation_admits_journals_and_guards_publicat
     let mut previous = Cursor::new(Vec::new());
     DynamicImage::ImageRgba8(RgbaImage::from_pixel(8, 8, Rgba([255, 0, 0, 255])))
         .write_to(&mut previous, ImageFormat::Png)?;
-    let previous = normalize(&previous.into_inner()).unwrap();
+    let previous = crate::app::agent::avatar::tests::normalized_fixture(&previous.into_inner());
     let insert_agent = "INSERT INTO agents(user_id,title_id,code,first_name,last_name,personality,profile_id,avatar)
                         VALUES($1,$2,$3,'Lyra','Synthetic','<p>Patient <b>observer</b>.</p>',$4,$5) RETURNING id";
     let agent: i32 = sqlx::query_scalar(insert_agent)

@@ -1,5 +1,6 @@
 //! Read-only File Share projection of a live Mail account. The human browser
 //! never admits a receipt for autonomous processing or authorizes a mutation.
+use crate::core::authorize::ActorGrants as _;
 use super::{Actor, ApiError, AppState, HeaderMap, Json, Response, StatusCode, Value, json, uri};
 use crate::{
     app::connection::runtime,

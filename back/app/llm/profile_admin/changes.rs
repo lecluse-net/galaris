@@ -1,5 +1,6 @@
 //! Serialize profile edits, including the selected profile, the unique fallback
 //! and the vector index callback. Publish changes only after commit.
+use crate::core::authorize::ActorGrants as _;
 use super::{
     EDIT, OnVectorChange, clean_label, invalid, missing, profile_selection, provider_admin,
 };

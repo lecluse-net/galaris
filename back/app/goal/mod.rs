@@ -32,9 +32,9 @@ pub(crate) use judgement::{
 };
 pub(crate) use manual_run::serve_manual_runs;
 pub(crate) use read::lock_work_context;
-pub(crate) use retrospective::{
-    ensure_weekly_retrospective, initialize_retrospective, serve_weekly_retrospectives,
-};
+#[cfg(test)]
+pub(crate) use retrospective::initialize_retrospective;
+pub(crate) use retrospective::{serve_weekly_retrospectives, subscribe_to_agents};
 pub(crate) use router::{EVENTS, routes};
 
 pub(crate) const MODULE: Module = Module {

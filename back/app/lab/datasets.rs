@@ -1,4 +1,5 @@
 //! Dataset metadata and aggregate counts, without reading case payloads.
+use crate::core::authorize::ActorGrants as _;
 use super::privileges::read_privileges;
 use crate::core::{
     authorize,

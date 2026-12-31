@@ -1,3 +1,4 @@
+use crate::core::authorize::ActorGrants as _;
 use super::*;
 use futures_util::{StreamExt, stream};
 use sqlx::Row;

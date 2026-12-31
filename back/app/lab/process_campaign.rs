@@ -1,4 +1,5 @@
 //! Campaigns are visible to the owning user or a current manager of the owning agent.
+use crate::core::authorize::ActorGrants as _;
 use crate::core::{
     authorize,
     http::{ApiError, AppState},

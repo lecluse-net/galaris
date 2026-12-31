@@ -169,3 +169,14 @@ pub(crate) const MODULE: Module = Module {
     )],
     ..Module::new("app.connection")
 };
+
+pub(crate) fn subscribe_to_agents() {
+    use crate::app::agent::lifecycle::{INVALIDATING, INVALIDATIONS};
+    use crate::core::store::Invalidation;
+    static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBED.call_once(|| {
+        let _ = INVALIDATIONS.on(INVALIDATING, |changes| {
+            changes.borrow_mut().push(Invalidation::listeners(&["connections", "connection_params"]));
+        });
+    });
+}

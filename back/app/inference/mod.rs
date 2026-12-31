@@ -21,7 +21,7 @@ pub(crate) mod probe;
 pub(crate) mod structured_output;
 pub(crate) mod submission;
 pub(crate) mod transport;
-pub(crate) use call_read::inspection;
+pub(crate) use call_read::{agent_data_usages, inspection};
 pub(crate) use call_read::{
     CallRead, call_access, dream_receipt_calls, voice_turn_call_counts, voice_turn_calls,
 };

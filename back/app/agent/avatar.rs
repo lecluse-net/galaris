@@ -293,4 +293,4 @@ fn decode_gif(bytes: &[u8]) -> Option<DynamicImage> {
 
 #[cfg(test)]
 #[path = "tests/avatar/mod.rs"]
-mod tests;
+pub(crate) mod tests;

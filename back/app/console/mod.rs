@@ -24,7 +24,7 @@ mod models;
 mod native;
 mod privileges;
 mod provision;
-pub(crate) use provision::initialize_console;
+pub(crate) use provision::subscribe_to_agents;
 mod router;
 mod sftp;
 mod transport;

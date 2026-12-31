@@ -1,34 +1,23 @@
 //! Archive the Agent without deleting its identity or leaving derived authority.
 
 use axum::{
-    Extension, Router,
+    Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::delete,
 };
-use futures_util::future::BoxFuture;
-use sqlx::{FromRow, PgConnection};
+use sqlx::FromRow;
 
-use super::{creation::release_code, edit::SkillCatalogueLock};
+use super::creation::release_code;
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
     user::{Actor, lock_account_sharing},
 };
 
-type Effect = fn(&mut PgConnection, i32) -> BoxFuture<'_, Result<(), sqlx::Error>>;
-
-#[derive(Clone, Copy)]
-pub(crate) struct Projections {
-    pub(crate) lock_skills: SkillCatalogueLock,
-    pub(crate) deactivate_owned_skills: Effect,
-    pub(crate) document: Effect,
-}
-
-pub(crate) fn routes(project: Projections) -> Router<AppState> {
+pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/agents/{id}", delete(archive))
-        .layer(Extension(project))
 }
 
 #[derive(FromRow)]
@@ -39,7 +28,6 @@ struct Agent {
 
 async fn archive(
     State(state): State<AppState>,
-    Extension(project): Extension<Projections>,
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
@@ -51,15 +39,14 @@ async fn archive(
     let global = super::creation::lock_editor(&mut db, &actor, &headers, false)
         .await?
         .contains("AGENT_MANAGE_ALL");
-    (project.lock_skills)(&mut db).await?;
-    archive_in(&mut db, project, actor.user.id, global, &headers, id).await?;
-    crate::core::store::Invalidation::listeners(&["agents", "agent_teams", "connections", "connection_params"]).commit(db).await?;
+    super::lifecycle::before_write(&mut db).await?;
+    archive_in(&mut db, actor.user.id, global, &headers, id).await?;
+    crate::core::store::Invalidation::commit_all(db, super::lifecycle::invalidations()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub(super) async fn archive_in(
     db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    project: Projections,
     operator: i32,
     global: bool,
     headers: &HeaderMap,
@@ -103,12 +90,6 @@ pub(super) async fn archive_in(
         .bind(operator)
         .execute(&mut **db)
         .await?;
-    (project.deactivate_owned_skills)(db, id).await?;
-    (project.document)(db, id).await?;
-    crate::app::memory::stage_agent_archive(db, id).await?;
+    super::lifecycle::changed(db, super::lifecycle::ARCHIVED, id).await?;
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "tests/archive/mod.rs"]
-mod tests;

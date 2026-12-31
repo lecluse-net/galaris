@@ -1,5 +1,6 @@
 //! Native Document summary reads and optimistic regeneration.
 
+use crate::core::authorize::ActorGrants as _;
 use std::future::Future;
 
 use axum::{

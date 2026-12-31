@@ -1,14 +1,15 @@
-use axum::response::IntoResponse;
+use axum::{http::{HeaderMap, StatusCode}, response::IntoResponse};
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::*;
+use crate::app::agent::manager_transfer::{Manager, ProjectTransfer, transfer_in};
 use crate::{
     app::services::deferred::{self, Context, Function, Phase, Scope},
-    core::{http::AppState, crypto::Encryption},
+    core::{crypto::Encryption, http::AppState, user::Actor},
 };
 
 async fn user(

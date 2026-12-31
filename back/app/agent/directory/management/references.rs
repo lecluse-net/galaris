@@ -1,44 +1,65 @@
 use super::*;
-use std::{collections::BTreeMap, sync::{LazyLock, OnceLock}};
 
-struct Input {
-    schema: Value,
-    validator: OnceLock<Option<jsonschema::Validator>>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Change {
+    GroupCreate,
+    GroupDelete,
+    GroupUpdate,
+    TitleCreate,
+    TitleDelete,
+    TitleUpdate,
+    TeamSet,
+    AvatarDelete,
+    ProfileUpdate,
+    Archive,
+    AgentCreate,
+    AvatarSet,
+    AvatarGenerate,
 }
 
-fn input(change: Reference) -> Option<&'static Input> {
-    static INPUTS: LazyLock<BTreeMap<String, Input>> = LazyLock::new(|| {
-        serde_json::from_str::<BTreeMap<String, Value>>(include_str!("reference_inputs.json"))
-            .expect("Agent reference schemas")
-            .into_iter()
-            .map(|(name, schema)| (name, Input { schema, validator: OnceLock::new() }))
-            .collect()
-    });
-    INPUTS.get(change.tool().name)
-}
-
-pub(super) fn schema(change: Reference) -> Value {
-    input(change).map_or(Value::Null, |definition| definition.schema.clone())
+impl Change {
+    pub(crate) const fn group(self) -> bool {
+        matches!(
+            self,
+            Self::GroupCreate | Self::GroupDelete | Self::GroupUpdate
+        )
+    }
+    pub(crate) const fn creation(self) -> bool {
+        matches!(
+            self,
+            Self::GroupCreate | Self::TitleCreate | Self::AgentCreate
+        )
+    }
+    pub(crate) const fn deletion(self) -> bool {
+        matches!(
+            self,
+            Self::GroupDelete | Self::TitleDelete | Self::Archive
+        )
+    }
+    pub(crate) const fn key(self) -> &'static str {
+        if matches!(
+            self,
+            Self::TeamSet
+                | Self::AvatarGenerate
+                | Self::AvatarSet
+                | Self::AvatarDelete
+                | Self::ProfileUpdate
+                | Self::Archive
+        ) {
+            "agent_id"
+        } else if self.group() {
+            "group_id"
+        } else {
+            "title_id"
+        }
+    }
 }
 
 pub(crate) fn reference_target(
-    change: Reference,
+    change: Change,
     arguments: &Value,
 ) -> Result<Option<i32>, DirectoryError> {
-    let definition = input(change).ok_or(DirectoryError::Storage)?;
-    if !definition.validator
-        .get_or_init(|| jsonschema::validator_for(&definition.schema).ok())
-        .as_ref()
-        .ok_or(DirectoryError::Storage)?
-        .is_valid(arguments)
-    {
-        return Err(INVALID);
-    }
-    if change.account() {
-        crate::app::connection::agent_change::validate(change, arguments)?;
-        return positive_id(arguments, "agent_id").map(Some);
-    }
-    if change == Reference::AgentCreate {
+    if change == Change::AgentCreate {
         let configuration = &arguments["configuration"];
         positive_id(configuration, "user_id")?;
         positive_id(configuration, "title_id")?;
@@ -49,18 +70,18 @@ pub(crate) fn reference_target(
         {
             return Err(INVALID);
         }
-    } else if change == Reference::AvatarGenerate {
+    } else if change == Change::AvatarGenerate {
         if arguments["instructions"]
             .as_str()
             .is_some_and(|s| s.contains('\0'))
         {
             return Err(INVALID);
         }
-    } else if change == Reference::AvatarSet {
+    } else if change == Change::AvatarSet {
         portrait::Source::parse(arguments)?;
-    } else if change == Reference::TeamSet {
+    } else if change == Change::TeamSet {
         positive_id(arguments, "team_id")?;
-    } else if change == Reference::ProfileUpdate {
+    } else if change == Change::ProfileUpdate {
         let changes = arguments["changes"].as_object().ok_or(INVALID)?;
         if changes.contains_key("agent_driver")
             || changes.contains_key("code")
@@ -71,7 +92,7 @@ pub(crate) fn reference_target(
         {
             return Err(INVALID);
         }
-    } else if !change.deletion() && change != Reference::AvatarDelete {
+    } else if !change.deletion() && change != Change::AvatarDelete {
         let values = arguments[if change.creation() {
             "configuration"
         } else {
@@ -106,40 +127,23 @@ fn positive_id(arguments: &Value, key: &str) -> Result<i32, DirectoryError> {
         .ok_or(INVALID)
 }
 
-impl Permit {
+impl Scope {
     /// Bind the human decision to the exact row. Check indirect changes to
     /// the caller again even if the decision was already recorded.
     pub(crate) async fn reference_state(
         &self,
         tx: &mut Tx<'_>,
+        op: Change,
         id: Option<i32>,
         arguments: &Value,
     ) -> Result<Value, DirectoryError> {
-        let AgentReference::Change(op) = self.query else {
-            return Err(DirectoryError::Forbidden);
-        };
-        if op.account() {
-            let agent = id.ok_or(INVALID)?;
-            self.target(tx, agent).await?;
-            if op == Reference::AccountFunction {
-                let required: &[&str] = if matches!(arguments["state"].as_str(), Some("disabled" | "ask")) {
-                    &["PERMISSION_DECIDE", "PERMISSION_REVOKE"]
-                } else {
-                    &["PERMISSION_DECIDE"]
-                };
-                if !has_all(tx, self.manager, required).await? {
-                    return Err(DirectoryError::Forbidden);
-                }
-            }
-            return crate::app::connection::agent_change::snapshot(tx, agent, op, arguments).await;
-        }
         if (op.group()
             || matches!(
                 op,
-                Reference::TeamSet
-                    | Reference::ProfileUpdate
-                    | Reference::Archive
-                    | Reference::AgentCreate
+                Change::TeamSet
+                    | Change::ProfileUpdate
+                    | Change::Archive
+                    | Change::AgentCreate
             ))
             && !crate::core::user::try_lock_account_sharing(tx)
                 .await
@@ -147,12 +151,12 @@ impl Permit {
         {
             return Err(DirectoryError::Forbidden);
         }
-        if op == Reference::AgentCreate {
+        if op == Change::AgentCreate {
             return self.creation_state(tx, &arguments["configuration"]).await;
         }
         let Some(id) = id else { return Ok(Value::Null) };
-        if op == Reference::Archive {
-            crate::app::skill::lock_agent_assignment_catalogue(tx)
+        if op == Change::Archive {
+            crate::app::agent::lifecycle::before_write(tx)
                 .await
                 .map_err(|_| DirectoryError::Storage)?;
             self.target_status(tx, id, true).await?;
@@ -163,28 +167,28 @@ impl Permit {
                 ELSE 'null'::jsonb END FROM public.agents WHERE id=$1 FOR UPDATE")
                 .bind(id).fetch_optional(&mut **tx).await.map_err(|_|DirectoryError::Storage)?.ok_or(DirectoryError::Forbidden);
         }
-        if op == Reference::ProfileUpdate {
+        if op == Change::ProfileUpdate {
             return self.profile_state(tx, id, &arguments["changes"]).await;
         }
-        if op == Reference::TeamSet {
+        if op == Change::TeamSet {
             return self
                 .membership_state(tx, id, positive_id(arguments, "team_id")?)
                 .await;
         }
-        if op == Reference::AvatarGenerate {
+        if op == Change::AvatarGenerate {
             self.target(tx, id).await?;
             return crate::app::agent::avatar::generation::delegated_snapshot(tx, id)
                 .await
                 .map_err(|_| DirectoryError::Storage)?
                 .ok_or(DirectoryError::Forbidden);
         }
-        if matches!(op, Reference::AvatarDelete | Reference::AvatarSet) {
+        if matches!(op, Change::AvatarDelete | Change::AvatarSet) {
             self.target(tx, id).await?;
             let mut row:Value = sqlx::query_scalar(
                 "SELECT jsonb_build_object('manager',user_id,'revision',updated_at,'digest',encode(sha256(avatar),'hex'))
                  FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE")
                 .bind(id).fetch_optional(&mut **tx).await.map_err(|_|DirectoryError::Storage)?.ok_or(DirectoryError::Forbidden)?;
-            if op == Reference::AvatarSet {
+            if op == Change::AvatarSet {
                 row["source"] = json!(
                     portrait::Source::parse(arguments)?
                         .digest(tx, self.caller, self.manager)
@@ -274,37 +278,25 @@ impl Permit {
             .map_err(|_| DirectoryError::Storage)?
             .ok_or(DirectoryError::Forbidden)
     }
-    pub(super) async fn persist_reference(
+    pub(crate) async fn persist_reference(
         &self,
         tx: &mut Tx<'_>,
-        op: Reference,
+        op: Change,
         arguments: Value,
-        encryption: Option<&crate::core::crypto::Encryption>,
     ) -> Result<Value, DirectoryError> {
         let id = reference_target(op, &arguments)?;
-        let previous = self.reference_state(tx, id, &arguments).await?;
-        if op == Reference::AvatarGenerate {
+        let previous = self.reference_state(tx, op, id, &arguments).await?;
+        if op == Change::AvatarGenerate {
             return Err(DirectoryError::Forbidden);
-        }
-        if op.account() {
-            return crate::app::connection::agent_change::apply(
-                tx,
-                id.ok_or(INVALID)?,
-                op,
-                &arguments,
-                &previous,
-                encryption.ok_or(DirectoryError::Forbidden)?,
-            )
-            .await;
         }
         if id.is_some() && previous.is_null() {
             return Err(DirectoryError::Forbidden);
         }
-        if op == Reference::TeamSet {
+        if op == Change::TeamSet {
             let agent = id.ok_or(INVALID)?;
             crate::app::agent::team_membership::set_membership(
                 tx,
-                crate::app::document::project_agent_team_access,
+                crate::app::agent::lifecycle::membership_changed,
                 self.manager,
                 positive_id(&arguments, "team_id")?,
                 agent,
@@ -317,9 +309,9 @@ impl Permit {
             self.target(tx, agent).await?;
             return self.profile(tx, agent).await;
         }
-        if matches!(op, Reference::AvatarDelete | Reference::AvatarSet) {
+        if matches!(op, Change::AvatarDelete | Change::AvatarSet) {
             let agent = id.ok_or(INVALID)?;
-            let image = if op == Reference::AvatarSet {
+            let image = if op == Change::AvatarSet {
                 Some(
                     portrait::Source::parse(&arguments)?
                         .normalized(tx, &previous["source"])
@@ -333,7 +325,7 @@ impl Permit {
                 .map_err(|_| DirectoryError::Storage)?;
             return self.profile(tx, agent).await;
         }
-        if op == Reference::ProfileUpdate {
+        if op == Change::ProfileUpdate {
             let agent = id.ok_or(INVALID)?;
             let result = crate::app::agent::edit::delegated_update(
                 tx,
@@ -353,18 +345,11 @@ impl Permit {
             self.target(tx, agent).await?;
             return Ok(result);
         }
-        if op == Reference::Archive {
-            use crate::app::{agent::archive, document, skill};
+        if op == Change::Archive {
+            use crate::app::agent::archive;
             let agent = id.ok_or(INVALID)?;
             archive::archive_in(
                 tx,
-                archive::Projections {
-                    lock_skills: |db| Box::pin(skill::lock_agent_assignment_catalogue(db)),
-                    deactivate_owned_skills: |db, id| {
-                        Box::pin(skill::deactivate_owned_assignments(db, id))
-                    },
-                    document: document::project_agent_archive,
-                },
                 self.manager,
                 self.global_manager,
                 &axum::http::HeaderMap::new(),
@@ -376,7 +361,7 @@ impl Permit {
                 json!({"agent_id":agent,"resource_uri":format!("galaris://agent/{agent}"),"deleted":true}),
             );
         }
-        if op == Reference::AgentCreate {
+        if op == Change::AgentCreate {
             let created = crate::app::agent::creation::delegated_create(
                 tx,
                 self.manager,
@@ -413,25 +398,23 @@ impl Permit {
     pub(crate) async fn verify_reference(
         &self,
         tx: &mut Tx<'_>,
+        op: Change,
         arguments: &Value,
         result: &Value,
     ) -> Result<(), DirectoryError> {
-        let AgentReference::Change(op) = self.query else {
-            return Err(DirectoryError::Forbidden);
-        };
         let id = result[if op.deletion() { op.key() } else { "id" }]
             .as_i64()
             .and_then(|v| i32::try_from(v).ok())
             .ok_or(DirectoryError::Forbidden)?;
-        let row = self.reference_state(tx, Some(id), arguments).await?;
-        if op == Reference::AgentCreate {
+        let row = self.reference_state(tx, op, Some(id), arguments).await?;
+        if op == Change::AgentCreate {
             self.target(tx, id).await?;
             if self.profile(tx, id).await? != *result {
                 return Err(DirectoryError::Forbidden);
             }
             return Ok(());
         }
-        if op == Reference::AvatarSet {
+        if op == Change::AvatarSet {
             use sha2::{Digest, Sha256};
             let image = portrait::Source::parse(arguments)?
                 .normalized(tx, &row["source"])
@@ -444,7 +427,7 @@ impl Permit {
             }
             return Ok(());
         }
-        if matches!(op, Reference::AvatarDelete | Reference::ProfileUpdate) {
+        if matches!(op, Change::AvatarDelete | Change::ProfileUpdate) {
             if Some(id) != reference_target(op, arguments)?
                 || !row["digest"].is_null()
                 || self.profile(tx, id).await? != *result
@@ -453,7 +436,7 @@ impl Permit {
             }
             return Ok(());
         }
-        if op == Reference::TeamSet {
+        if op == Change::TeamSet {
             if Some(id) != reference_target(op, arguments)?
                 || arguments["present"] != row["present"]
                 || self.profile(tx, id).await? != *result

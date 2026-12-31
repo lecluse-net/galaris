@@ -58,7 +58,7 @@ mod projection;
 pub(crate) use projection::sources::process::project_process;
 #[cfg(test)]
 pub(crate) use projection::stage_index;
-pub(crate) use projection::{stage_agent_archive, stage_agent_profiles, stage_goal_projections};
+pub(crate) use projection::stage_goal_projections;
 pub(crate) use projection::{enqueue_document_projections, enqueue_document_projection, stage_document_structure};
 pub(crate) use projection::{DUE_DOCUMENT_PROJECTIONS, consume_document_projections};
 mod recall;
@@ -106,3 +106,32 @@ pub(crate) const MODULE: Module = Module {
     reconcilers: &[&cleanup_journal::STORAGE_CLEANUP],
     ..Module::new("app.memory")
 };
+
+pub(crate) fn subscribe_to_agents() {
+    use crate::app::agent::lifecycle::{
+        ARCHIVED, CHANGES, MEMBERSHIP_CHANGED, MEMBERSHIPS, PROFILES, PROFILES_CHANGED,
+        TEAM_RETIRED, TEAMS, UPDATED,
+    };
+    static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBED.call_once(|| {
+        let _ = PROFILES.on(PROFILES_CHANGED, |event| {
+            event.apply(|db, ids| Box::pin(async move {
+                projection::stage_agent_profiles(db, &ids).await
+            }));
+        });
+        let _ = CHANGES.on(UPDATED, |event| {
+            event.apply(|db, id| Box::pin(async move {
+                projection::stage_agent_profiles(db, &[id]).await
+            }));
+        });
+        let _ = CHANGES.on(ARCHIVED, |event| {
+            event.apply(|db, id| Box::pin(projection::stage_agent_archive(db, id)));
+        });
+        let _ = MEMBERSHIPS.on(MEMBERSHIP_CHANGED, |event| {
+            event.apply(|db, ()| Box::pin(realtime::invalidate_team_access(db)));
+        });
+        let _ = TEAMS.on(TEAM_RETIRED, |event| {
+            event.apply(|db, _| Box::pin(realtime::invalidate_team_access(db)));
+        });
+    });
+}

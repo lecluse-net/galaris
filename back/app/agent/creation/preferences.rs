@@ -3,7 +3,7 @@ use sqlx::PgConnection;
 
 use super::{AgentCreate, invalid_body};
 use crate::{
-    app::llm::profile_selection,
+    app::agent::configuration::catalogue,
     core::{http::{ApiError, localized}, user},
 };
 
@@ -57,7 +57,7 @@ pub(in crate::app::agent) async fn validate_profiles(
     profiles.sort_unstable();
     profiles.dedup();
     if !profiles.is_empty() {
-        let found = profile_selection::lock_profiles(db, &profiles).await?;
+        let found = (catalogue().lock_profiles)(db, &profiles).await?;
         if found != profiles {
             return Err(bad_selection(
                 headers,
@@ -99,7 +99,7 @@ pub(in crate::app::agent) async fn validate_voice(
     };
     let (model, capability, canonical) =
         voice_selection(value).ok_or_else(|| invalid_body(headers))?;
-    let found = profile_selection::lock_capability(db, model, capability).await?;
+    let found = (catalogue().lock_capability)(db, model, capability).await?;
     if found.is_none() {
         return Err(bad_selection(
             headers,

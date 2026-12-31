@@ -197,6 +197,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         app::chat::desktop_screen::serve_expiry(desktop_pool.clone(), shutdown)
     });
     // Every HTTP producer tracks rules, including a server without worker ownership.
+    subscribe_agent_events();
     let definition_subscription = app::dream::subscribe();
     let maintenance = standalone_maintenance(&runtime, &pool, encryption.clone());
     let rest_pool = pool.clone();
@@ -430,7 +431,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             ))
             .merge(agent_write_routes())
             .merge(app::agent::team_membership::routes(
-                app::document::project_agent_team_access,
+                app::agent::lifecycle::membership_changed,
             ))
             .merge(app::chat::inbox_routes())
             .merge(app::chat::active_agent_routes())
@@ -621,37 +622,30 @@ fn project_team_access(
     })
 }
 
+fn subscribe_agent_events() {
+    use app::llm::profile_selection as profiles;
+    app::agent::configuration::bind(app::agent::configuration::Catalogue {
+        lock_profiles: |db, ids| Box::pin(profiles::lock_profiles(db, ids)),
+        lock_capability: |db, id, capability| Box::pin(profiles::lock_capability(db, id, capability)),
+        executor_label: |db, id| Box::pin(profiles::executor_label(db, id)),
+        profile_options: |db, skip, limit| Box::pin(profiles::profile_options(db, skip, limit)),
+        speech_options: |db, skip, limit| Box::pin(profiles::speech_options(db, skip, limit)),
+        profile_labels: profiles::PROFILE_LABELS,
+        portrait: app::file_share::portrait::resolve,
+    });
+    app::skill::subscribe_to_agents();
+    app::goal::subscribe_to_agents();
+    app::document::subscribe_to_agents();
+    app::memory::subscribe_to_agents();
+    app::services::subscribe_to_agents();
+    app::connection::subscribe_to_agents();
+    app::console::subscribe_to_agents();
+}
+
 fn agent_write_routes() -> axum::Router<AppState> {
-    app::agent::creation::routes(
-        app::agent::creation::Initializers {
-            skills: |db, id| {
-                Box::pin(async move {
-                    app::skill::initialize_agent_assignments(db, id)
-                        .await
-                        .map_err(Into::into)
-                })
-            },
-            retrospective: |tx, actor, id, headers| {
-                Box::pin(app::goal::ensure_weekly_retrospective(tx, actor, id, headers))
-            },
-            document: app::document::initialize_agent_document_access,
-            services: |db, id| Box::pin(app::services::initialize_agent_connections(db, id)),
-            agent_team: app::document::project_agent_team_access,
-        },
-    )
-    .merge(app::agent::edit::routes(app::agent::edit::Projections {
-        lock_skills: |db| Box::pin(app::skill::lock_agent_assignment_catalogue(db)),
-        refresh_skills: |db, id| Box::pin(app::skill::initialize_agent_assignments(db, id)),
-        manager_transfer: app::document::project_agent_manager_transfer,
-        agent_team: app::document::project_agent_team_access,
-    }))
-    .merge(app::agent::archive::routes(app::agent::archive::Projections {
-        lock_skills: |db| Box::pin(app::skill::lock_agent_assignment_catalogue(db)),
-        deactivate_owned_skills: |db, id| {
-            Box::pin(app::skill::deactivate_owned_assignments(db, id))
-        },
-        document: app::document::project_agent_archive,
-    }))
+    app::agent::creation::routes()
+    .merge(app::agent::edit::routes())
+    .merge(app::agent::archive::routes())
 }
 
 fn account_routes() -> axum::Router<AppState> {

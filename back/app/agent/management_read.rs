@@ -24,7 +24,10 @@ use crate::core::{
 pub(super) mod options;
 
 static PROFILES: LazyLock<String> =
-    LazyLock::new(|| dialogue::with_contacts(include_str!("management_read/profiles.sql")));
+    LazyLock::new(|| {
+        dialogue::with_contacts(include_str!("management_read/profiles.sql"))
+            .replace("{labels}", super::configuration::catalogue().profile_labels)
+    });
 const MANAGE_ALL: &[&str] = &["AGENT_MANAGE_ALL"];
 const TEAM_ACCESS: &[&str] = &["TEAM_ACCESS"];
 
@@ -283,7 +286,3 @@ pub(super) fn avatar_mime(bytes: &[u8]) -> &'static str {
         "image/jpeg"
     }
 }
-
-#[cfg(test)]
-#[path = "tests/management_read/mod.rs"]
-mod tests;

@@ -6,6 +6,7 @@ pub(super) mod memory;
 #[path = "tests/from_source/mod.rs"]
 mod tests;
 
+use crate::core::authorize::ActorGrants as _;
 use super::{
     datasets::{
         self,

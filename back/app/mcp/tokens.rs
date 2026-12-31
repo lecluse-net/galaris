@@ -1,5 +1,6 @@
 //! Browser management of visible agent credentials. Managed runtime tokens
 //! belong to their provisioning flow, even if a caller knows their row ID.
+use crate::core::authorize::ActorGrants as _;
 use super::credentials::{self, Kind};
 use crate::core::{
     authorize,

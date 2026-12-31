@@ -1,5 +1,6 @@
 use crate::modules::Module;
 pub(crate) mod locator;
+pub(crate) mod portrait;
 
 mod access;
 pub(crate) mod agent_directory;

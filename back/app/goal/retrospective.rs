@@ -8,10 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     app::document,
-    core::{
-        http::{ApiError, localized},
-        user::Actor,
-    },
+    core::http::{ApiError, localized},
 };
 
 mod maintenance;
@@ -23,18 +20,23 @@ const DESCRIPTION_EN: &str =
     "<p>Review recent work and improve your personal skills from observable evidence.</p>";
 const DESCRIPTION_FR: &str = "<p>Examiner le travail récent et améliorer ses compétences personnelles à partir de preuves observables.</p>";
 
+pub(crate) fn subscribe_to_agents() {
+    use crate::app::agent::lifecycle::{CREATED, CREATIONS};
+
+    static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBED.call_once(|| {
+        let _ = CREATIONS.on(CREATED, |event| {
+            event.apply(|tx, created, headers| Box::pin(async move {
+                initialize_retrospective(tx, created.operator, created.id, headers).await?;
+                Ok(())
+            }));
+        });
+    });
+}
+
 /// Called in the authorized Agent creation transaction, never after commit.
 /// An existing active or paused retrospective retains its identity and its
 /// edited configuration. Goal owns its plan; no Calendar event is created.
-pub(crate) async fn ensure_weekly_retrospective(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &Actor,
-    agent_id: i32,
-    headers: &HeaderMap,
-) -> Result<Option<Uuid>, ApiError> {
-    initialize_retrospective(tx, actor.user.id, agent_id, headers).await
-}
-
 pub(crate) async fn initialize_retrospective(
     tx: &mut Transaction<'_, Postgres>,
     operator: i32,

@@ -1,12 +1,11 @@
 //! Edit the Agent profile without replacing its identity or runtime.
 
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     extract::{Path, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     routing::put,
 };
-use futures_util::future::BoxFuture;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
@@ -15,7 +14,7 @@ use std::collections::BTreeSet;
 use super::{
     creation::{editorial, invalid_body, lock_editor, preferences, require_grants},
     management_read::profile_in,
-    manager_transfer::{Manager, ProjectTransfer, transfer_locked},
+    manager_transfer::{Manager, transfer_locked},
     team_membership,
 };
 use crate::app::dispatch::DriverPolicy;
@@ -28,22 +27,9 @@ use crate::core::{
 
 const EDIT: &[&str] = &["AGENT_EDIT"];
 
-pub(crate) type SkillCatalogueLock =
-    fn(&mut PgConnection) -> BoxFuture<'_, Result<(), sqlx::Error>>;
-pub(crate) type SkillRefresh = fn(&mut PgConnection, i32) -> BoxFuture<'_, Result<(), sqlx::Error>>;
-
-#[derive(Clone, Copy)]
-pub(crate) struct Projections {
-    pub(crate) lock_skills: SkillCatalogueLock,
-    pub(crate) refresh_skills: SkillRefresh,
-    pub(crate) manager_transfer: ProjectTransfer,
-    pub(crate) agent_team: team_membership::Project,
-}
-
-pub(crate) fn routes(projections: Projections) -> Router<AppState> {
+pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/agents/{id}", put(update))
-        .layer(Extension(projections))
 }
 
 #[derive(Default)]
@@ -118,7 +104,6 @@ struct Fields {
 
 async fn update(
     State(state): State<AppState>,
-    Extension(project): Extension<Projections>,
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
@@ -130,12 +115,9 @@ async fn update(
     lock_account_sharing(&mut db).await?;
     let grants = lock_editor(&mut db, &actor, &headers, payload.get("team_ids").is_some()).await?;
     let global = grants.contains("AGENT_MANAGE_ALL");
-    // Skills owns a catalogue-before-Agent lock order, even when the Agent is
-    // only locked NO KEY UPDATE here. Never wait for its catalogue afterwards.
-    (project.lock_skills)(&mut db).await?;
+    super::lifecycle::before_write(&mut db).await?;
     let (profile, changed) = apply_update(
         &mut db,
-        project,
         Editor::Web(actor.user.id, &grants),
         global,
         headers,
@@ -143,8 +125,11 @@ async fn update(
         payload,
     )
     .await?;
-    Invalidation::listeners(&["agents", "agent_teams", "connections", "connection_params"])
-        .commit_if(db, changed).await?;
+    if changed {
+        Invalidation::commit_all(db, super::lifecycle::invalidations()).await?;
+    } else {
+        db.commit().await?;
+    }
     Ok(Json(profile))
 }
 enum Editor<'a> {
@@ -152,8 +137,7 @@ enum Editor<'a> {
     Delegated(i32),
 }
 
-/// The MCP port has already locked the delegation and the account-sharing and
-/// skill catalogues. Use the same validation, projections and activation rules.
+/// The MCP port already prepared the write and locked the delegation and account sharing.
 pub(super) async fn delegated_update(
     db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     manager: i32,
@@ -161,12 +145,6 @@ pub(super) async fn delegated_update(
     id: i32,
     payload: Value,
 ) -> Result<Value, ApiError> {
-    let project = Projections {
-        lock_skills: |db| Box::pin(crate::app::skill::lock_agent_assignment_catalogue(db)),
-        refresh_skills: |db, id| Box::pin(crate::app::skill::initialize_agent_assignments(db, id)),
-        manager_transfer: crate::app::document::project_agent_manager_transfer,
-        agent_team: crate::app::document::project_agent_team_access,
-    };
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-editorial-profile-version",
@@ -174,7 +152,6 @@ pub(super) async fn delegated_update(
     );
     apply_update(
         db,
-        project,
         Editor::Delegated(manager),
         global,
         headers,
@@ -187,7 +164,6 @@ pub(super) async fn delegated_update(
 
 async fn apply_update(
     db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    project: Projections,
     editor: Editor<'_>,
     global: bool,
     headers: HeaderMap,
@@ -240,15 +216,14 @@ async fn apply_update(
         save_fields(db, id, operator, fields).await?;
     }
     if let Some(teams) = teams {
-        changed |= replace_teams(db, project.agent_team, operator, id, teams, &headers).await?;
+        changed |= replace_teams(db, operator, id, teams, &headers).await?;
     }
     if let Some(manager) = manager {
         changed |= manager != current.manager.user_id;
-        transfer_locked(db, operator, &headers, id, current.manager, manager, project.manager_transfer).await?;
+        transfer_locked(db, operator, &headers, id, current.manager, manager, super::lifecycle::manager_changed).await?;
     }
     if changed {
-        (project.refresh_skills)(db, id).await?;
-        crate::app::memory::stage_agent_profiles(db, &[id]).await?;
+        super::lifecycle::changed(db, super::lifecycle::UPDATED, id).await?;
     }
     let profile = profile_in(db, operator, global, id)
         .await?
@@ -397,7 +372,6 @@ async fn save_fields(
 
 async fn replace_teams(
     db: &mut PgConnection,
-    project_team: team_membership::Project,
     actor: i32,
     agent: i32,
     mut requested: Vec<i32>,
@@ -425,7 +399,7 @@ async fn replace_teams(
         .bind(agent)
         .fetch_one(&mut *db)
         .await?;
-    Ok(team_membership::apply_locked(db, project_team, actor, agent, &add, &remove).await?)
+    Ok(team_membership::apply_locked(db, super::lifecycle::membership_changed, actor, agent, &add, &remove).await?)
 }
 
 fn missing(headers: &HeaderMap) -> ApiError {
@@ -455,7 +429,3 @@ fn denied(headers: &HeaderMap) -> ApiError {
 fn bad(headers: &HeaderMap, details: [&str; 3]) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, localized(headers, details))
 }
-
-#[cfg(test)]
-#[path = "tests/edit/mod.rs"]
-mod tests;

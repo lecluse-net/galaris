@@ -1,5 +1,6 @@
 //! Human repository registration preserves the exact checkout and its grants.
 
+use crate::core::authorize::ActorGrants as _;
 use std::path::Path as LocalPath;
 
 use axum::{

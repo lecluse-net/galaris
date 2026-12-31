@@ -56,6 +56,7 @@ async fn postgres_work_calendar_reads() -> Result<(), Box<dyn std::error::Error>
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_work_tools_fence_mutations_across_attempts()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_agent_events();
     let settings = Settings::from_env()?;
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");

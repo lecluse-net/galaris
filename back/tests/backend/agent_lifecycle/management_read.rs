@@ -6,7 +6,12 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::*;
+use axum::http::{StatusCode, header};
+use chrono::Utc;
+use serde_json::Value;
+use sqlx::{PgPool, Postgres, Transaction};
+use crate::app::agent::{dialogue, management_read::routes};
+use crate::core::{authorize, http::AppState};
 use crate::core::{crypto::Encryption, params};
 
 async fn role(
@@ -39,6 +44,7 @@ async fn payload(request: reqwest::RequestBuilder) -> Result<Value, reqwest::Err
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_agent_management_http_separates_owner_dialogue_and_live_role_scope()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_agent_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     let database: String = sqlx::query_scalar("SELECT current_database()").fetch_one(&pool).await?;
     assert_eq!(database, "rust_test");
@@ -197,7 +203,7 @@ async fn postgres_agent_management_http_separates_owner_dialogue_and_live_role_s
     // A global caller's authority is independent of the target manager's
     // activity. Background actions on behalf of that manager must stop.
     let mut db = pool.begin().await?;
-    let granted = authorize::lock_any(&mut db, owner, Some(global), MANAGE_ALL).await?;
+    let granted = authorize::lock_any(&mut db, owner, Some(global), &["AGENT_MANAGE_ALL"]).await?;
     assert!(granted);
     use crate::app::agent::{lock_active_profile, lock_requester_driver, lock_scheduled_requester};
     assert_eq!(lock_scheduled_requester(&mut db, peer, None).await?.unwrap().0, other);
