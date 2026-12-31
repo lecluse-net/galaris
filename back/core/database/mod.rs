@@ -1,8 +1,9 @@
 use sqlx::{PgPool, postgres::{PgConnectOptions, PgPoolOptions}};
 
-use super::{dbadmin::driver::postgresql::session_is_idle, settings::DatabaseSettings};
+use dbadmin::driver::postgresql::session_is_idle;
+use galaris_core_settings::{self as settings, DatabaseSettings};
 
-pub(crate) mod preflight;
+pub mod preflight;
 
 pub fn pool(settings: &DatabaseSettings) -> PgPool {
     let options = PgConnectOptions::new_without_pgpass()
@@ -32,5 +33,3 @@ pub fn pool(settings: &DatabaseSettings) -> PgPool {
 #[cfg(test)]
 #[path = "tests/connection.rs"]
 mod connection_tests;
-#[cfg(test)]
-mod tests;

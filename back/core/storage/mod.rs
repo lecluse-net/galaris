@@ -1,4 +1,3 @@
-use crate::modules::Module;
 #[cfg(target_os="linux")]
 mod sealed;
 #[cfg(target_os="linux")]
@@ -75,9 +74,8 @@ pub(crate) fn configured_file_root() -> Option<std::path::PathBuf> {
         .filter(|root| root.is_absolute())
 }
 
-pub(crate) const MODULE: Module = Module {
-    models: models::MODELS,
+pub(crate) use models::MODELS;
+pub(crate) const RECONCILERS: &[&crate::core::dbadmin::module_actions::ModuleReconciler] = &[
     #[cfg(target_os = "linux")]
-    reconcilers: &[&identity::RECONCILER],
-    ..Module::new("core.storage")
-};
+    &identity::RECONCILER,
+];

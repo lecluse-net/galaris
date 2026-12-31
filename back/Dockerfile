@@ -6,7 +6,7 @@ RUN mkdir -p "$TMPDIR" \
     && apt-get install -y --no-install-recommends libclang-dev libkrb5-dev libssl-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock cargo-progress.sh ./
-COPY --parents core/*/Cargo.toml ./
+COPY --parents */*/Cargo.toml ./
 RUN bash cargo-progress.sh fetch --locked
 
 FROM rust-dependencies AS builder

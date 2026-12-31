@@ -5,7 +5,7 @@ set -euo pipefail
 touch main.rs build.rs
 stamps="${CARGO_TARGET_DIR:-target}/galaris-sources"
 mkdir -p "$stamps"
-for manifest in {app,core,bridge}/*/Cargo.toml; do
+for manifest in {app,core,bridge,plugins}/*/Cargo.toml; do
     [[ -f "$manifest" ]] || continue
     module=${manifest%/*}
     inputs=("$module")

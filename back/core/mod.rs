@@ -1,4 +1,7 @@
+#[cfg(any(test, galaris_coverage))]
 pub(crate) mod backup;
+#[cfg(not(any(test, galaris_coverage)))]
+pub(crate) use galaris_core_backup as backup;
 // The aggregate harness keeps qualified test names, test-only hooks and coverage maps.
 // The server links the same sources through their workspace libraries.
 #[cfg(any(test, galaris_coverage))]
@@ -10,7 +13,15 @@ pub mod authorize;
 pub mod crypto;
 #[cfg(not(any(test, galaris_coverage)))]
 pub use galaris_core_crypto as crypto;
-pub mod database;
+#[cfg(any(test, galaris_coverage))]
+pub mod database {
+    use super::{dbadmin, settings as galaris_core_settings};
+    include!("database/mod.rs");
+    #[cfg(test)]
+    mod tests;
+}
+#[cfg(not(any(test, galaris_coverage)))]
+pub use galaris_core_database as database;
 #[cfg(any(test, galaris_coverage))]
 #[path = "database/tests/dbadmin.rs"]
 pub mod dbadmin;
@@ -29,7 +40,13 @@ pub mod health;
 #[cfg(not(any(test, galaris_coverage)))]
 pub use galaris_core_health as health;
 pub mod http;
-pub(crate) mod outbound_https;
+#[cfg(any(test, galaris_coverage))]
+pub(crate) mod outbound_https {
+    use super::{settings as galaris_core_settings, tls as galaris_core_tls};
+    include!("outbound_https/mod.rs");
+}
+#[cfg(not(any(test, galaris_coverage)))]
+pub(crate) use galaris_core_outbound_https as outbound_https;
 pub mod params;
 #[cfg(any(test, galaris_coverage))]
 pub mod settings;

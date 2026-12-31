@@ -1941,6 +1941,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "galaris-app-audio"
+version = "0.1.0"
+dependencies = [
+ "galaris-core-buffers",
+ "libc",
+ "tokio",
+]
+
+[[package]]
 name = "galaris-backend"
 version = "0.1.0"
 dependencies = [
@@ -1960,11 +1969,15 @@ dependencies = [
  "fernet",
  "flate2",
  "futures-util",
+ "galaris-app-audio",
+ "galaris-core-backup",
  "galaris-core-buffers",
  "galaris-core-crypto",
+ "galaris-core-database",
  "galaris-core-editorial",
  "galaris-core-events",
  "galaris-core-health",
+ "galaris-core-outbound-https",
  "galaris-core-settings",
  "galaris-core-tls",
  "galaris-core-util",
@@ -2030,6 +2043,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "galaris-core-backup"
+version = "0.1.0"
+dependencies = [
+ "dbadmin",
+ "flate2",
+ "galaris-core-settings",
+ "hex",
+ "libc",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "uuid",
+]
+
+[[package]]
 name = "galaris-core-buffers"
 version = "0.1.0"
 
@@ -2043,6 +2071,17 @@ dependencies = [
  "hmac 0.12.1",
  "pbkdf2 0.12.2",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "galaris-core-database"
+version = "0.1.0"
+dependencies = [
+ "dbadmin",
+ "galaris-core-settings",
+ "serde_json",
+ "sqlx",
+ "tokio",
 ]
 
 [[package]]
@@ -2078,6 +2117,18 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "galaris-core-outbound-https"
+version = "0.1.0"
+dependencies = [
+ "galaris-core-settings",
+ "galaris-core-tls",
+ "reqwest",
+ "rustls",
+ "tokio",
+ "url",
 ]
 
 [[package]]

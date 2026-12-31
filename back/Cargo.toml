@@ -8,6 +8,9 @@ rust-version = "1.100.1"
 publish = false
 
 [workspace.dependencies]
+flate2 = "1.1.11"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "multipart"] }
+tar = { version = "0.4.47", default-features = false }
 url = "2.5.9"
 ammonia = "=4.2.6"
 axum = { version = "0.8.9", features = ["multipart"] }
@@ -62,16 +65,20 @@ serde_json.workspace = true
 [dependencies]
 dbadmin = { path = "core/dbadmin" }
 http = "1.6.0"
+galaris-app-audio = { path = "app/audio" }
+galaris-core-backup = { path = "core/backup" }
 galaris-core-buffers = { path = "core/buffers" }
 galaris-core-crypto = { path = "core/crypto" }
+galaris-core-database = { path = "core/database" }
 galaris-core-editorial = { path = "core/editorial" }
 galaris-core-events = { path = "core/events" }
 galaris-core-health = { path = "core/health" }
+galaris-core-outbound-https = { path = "core/outbound_https" }
 galaris-core-settings = { path = "core/settings" }
 galaris-core-tls = { path = "core/tls" }
 galaris-core-util = { path = "core/util" }
 
-tar = { version = "0.4.47", default-features = false }
+tar.workspace = true
 async-trait = "0.1.92"
 opus-rs = "=0.1.42"
 rtc = { version = "=0.21.4", default-features = false, features = ["crypto-ring"] }
@@ -88,7 +95,7 @@ chrono-tz = "0.10.4"
 data-encoding = "2.11.1"
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["alloc", "zeroize"] }
 fernet.workspace = true
-flate2 = "1.1.11"
+flate2.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
@@ -109,7 +116,7 @@ pbkdf2.workspace = true
 png = "0.18.1"
 pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
 regex.workspace = true
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "multipart"] }
+reqwest.workspace = true
 rig-core = { version = "=0.45.0", default-features = false }
 rig-reqwest = { version = "=0.45.0", default-features = false }
 ring = "=0.17.14"

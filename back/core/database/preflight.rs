@@ -9,8 +9,9 @@ use std::env;
 #[path = "tests/preflight.rs"]
 mod tests;
 
-pub(crate) async fn command(
+pub async fn command(
     arguments: &[String],
+    read_stdin: impl FnOnce() -> Result<Value, String>,
     verify_identity: impl AsyncFnOnce(PgConnection) -> Result<(), String>,
 ) -> Option<Result<(), String>> {
     let [group, task, args @ ..] = arguments else {
@@ -20,7 +21,7 @@ pub(crate) async fn command(
         return None;
     }
     Some(match (task.as_str(), args) {
-        ("empty-database", [flag]) if flag == "--stdin" => match crate::read_json::<Value>("-") {
+        ("empty-database", [flag]) if flag == "--stdin" => match read_stdin() {
             Ok(settings) => empty_database(Some(&settings)).await,
             Err(error) => Err(error),
         },
@@ -67,8 +68,8 @@ async fn preflight(
         Some(values) => values["DB_PROBE_TIMEOUT_SECONDS"].as_str().map(str::to_owned),
         None => env::var("DB_PROBE_TIMEOUT_SECONDS").ok(),
     };
-    let seconds = crate::core::settings::db_probe_seconds(value.as_deref(), 10);
-    crate::core::settings::db_probe(seconds, operation)
+    let seconds = super::settings::db_probe_seconds(value.as_deref(), 10);
+    super::settings::db_probe(seconds, operation)
         .await
         .map_err(|_| "PostgreSQL preflight timed out".to_string())?
 }

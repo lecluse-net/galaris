@@ -68,6 +68,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     }
     if let Some(result) = database::preflight::command(
         &arguments,
+        || read_json("-"),
         params::internal_secrets::verify_identity,
     ).await {
         result?;

@@ -27,7 +27,7 @@ async fn request_preserves_authorization_on_its_tls_peer_but_never_follows_redir
     // is reachable only through this test's manual pin, not production egress.
     let cert = include_bytes!("../../tls/tests/unit/fixtures/synthetic-cert.der");
     let key = include_bytes!("../../tls/tests/unit/fixtures/synthetic-key.der");
-    let provider = crate::core::tls::provider();
+    let provider = galaris_core_tls::provider();
     let server = Arc::new(
         ServerConfig::builder_with_provider(Arc::new(provider))
             .with_safe_default_protocol_versions()

@@ -176,7 +176,7 @@ impl Context {
     }
 }
 
-pub(crate) fn run(args: &[String]) -> std::result::Result<(), String> {
+pub fn run(args: &[String]) -> std::result::Result<(), String> {
     let usage = "Usage: galaris-backend backup (save|verify|restore|recover) ARCHIVE [--exclude ENTRY ... | --include-files 1] [--data DIR] [--configuration FILE] [--state DIR]";
     let [operation, filename, options @ ..] = args else {
         return Err(usage.into());

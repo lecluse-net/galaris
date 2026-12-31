@@ -358,7 +358,12 @@ pub const ACTIVE: &[Module] = &[
         }),
         ..Module::new("core.authorize")
     },
-    core::storage::MODULE,
+    Module {
+        name: "core.storage",
+        models: core::storage::MODELS,
+        reconcilers: core::storage::RECONCILERS,
+        ..Module::new("core.storage")
+    },
     app::incident::MODULE,
     app::services::MODULE,
     app::plugin::MODULE,
@@ -390,7 +395,11 @@ pub const ACTIVE: &[Module] = &[
     app::conversation::MODULE,
     app::browser::MODULE,
     app::image::MODULE,
-    app::audio::MODULE,
+    Module {
+        name: "app.audio",
+        privileges: app::audio::PRIVILEGES,
+        ..Module::new("app.audio")
+    },
     app::onboarding::MODULE,
     app::voice::MODULE,
     app::file_share::MODULE,

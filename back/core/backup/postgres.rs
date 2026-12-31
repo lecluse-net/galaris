@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, env};
 
-pub(super) use crate::core::dbadmin::backup::Postgres;
+pub(super) use dbadmin::backup::Postgres;
 
 pub(super) fn configured(installed: &BTreeMap<String, String>) -> std::io::Result<Postgres> {
     let setting = |name: &str, default: &str| {
@@ -23,7 +23,7 @@ pub(super) fn configured(installed: &BTreeMap<String, String>) -> std::io::Resul
             setting(&format!("POSTGRES_{suffix}"), default),
         );
     }
-    let seconds = crate::core::settings::db_probe_seconds(
+    let seconds = galaris_core_settings::db_probe_seconds(
         Some(&setting("DB_PROBE_TIMEOUT_SECONDS", "")), 10,
     );
     variables.insert("PGCONNECT_TIMEOUT".into(), seconds.to_string());

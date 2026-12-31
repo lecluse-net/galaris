@@ -1,4 +1,4 @@
-//! One HTTPS request to a validated, DNS-pinned public destination.
+// One HTTPS request to a validated, DNS-pinned public destination.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -9,12 +9,12 @@ use reqwest::{
 use url::{Host, Url};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Error {
+pub enum Error {
     Refused,
     Unavailable,
 }
 
-pub(crate) fn validate_url(url: &Url) -> Result<(), Error> {
+pub fn validate_url(url: &Url) -> Result<(), Error> {
     if url.scheme() != "https"
         || url.host().is_none()
         || url.port_or_known_default() == Some(0)
@@ -27,7 +27,7 @@ pub(crate) fn validate_url(url: &Url) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn public_ip(ip: IpAddr) -> bool {
+pub fn public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
@@ -56,7 +56,7 @@ pub(crate) fn public_ip(ip: IpAddr) -> bool {
 }
 
 fn client_builder() -> ClientBuilder {
-    crate::core::tls::install_default();
+    galaris_core_tls::install_default();
     Client::builder()
         .https_only(true)
         .no_proxy()
@@ -92,7 +92,7 @@ async fn pinned_client(url: &Url, connect: Option<std::time::Duration>) -> Resul
     builder.build().map_err(|_| Error::Unavailable)
 }
 
-pub(crate) async fn send(
+pub async fn send(
     method: Method,
     url: Url,
     headers: HeaderMap,
@@ -104,17 +104,21 @@ pub(crate) async fn send(
 
 /// Bound DNS resolution as well as the reply, without changing negotiated
 /// transfer durations for downloads or the delivery rules for notifications.
-pub(crate) async fn send_control(
+pub async fn send_control(
     method: Method,
     url: Url,
     headers: HeaderMap,
     body: Option<Vec<u8>>,
     default: u32,
 ) -> Result<Response, Error> {
-    let client = crate::core::settings::remote_control(default, pinned_client(&url, None))
+    let client = galaris_core_settings::remote_control(default, pinned_client(&url, None))
         .await
         .map_err(|_| Error::Unavailable)??;
-    crate::core::http::control_request(request(&client, method, url, headers, body), default)
+    let request = request(&client, method, url, headers, body);
+    match galaris_core_settings::remote_control_timeout(default) {
+        Some(duration) => request.timeout(duration),
+        None => request,
+    }
         .send()
         .await
         .map_err(|_| Error::Unavailable)
@@ -122,7 +126,7 @@ pub(crate) async fn send_control(
 
 /// A delivery with no response after connection is ambiguous. Only failures
 /// known to precede transmission can safely go back into the delivery queue.
-pub(crate) async fn deliver_once(
+pub async fn deliver_once(
     url: Url,
     headers: HeaderMap,
     body: Vec<u8>,
@@ -164,4 +168,5 @@ fn request(
 }
 
 #[cfg(test)]
+#[path = "tests/mod.rs"]
 mod tests;

@@ -1,29 +1,17 @@
-use crate::modules::Module;
-
-#[cfg(test)]
-#[path = "tests/support/normalization.rs"]
-pub(crate) mod normalization;
 mod privileges;
-#[cfg(test)]
-#[path = "tests/support/transcription.rs"]
-pub(crate) mod transcription;
-
-pub(crate) const MODULE: Module = Module {
-    privileges: privileges::DEFINITIONS,
-    ..Module::new("app.audio")
-};
+pub use privileges::DEFINITIONS as PRIVILEGES;
 
 use std::{io, process::Stdio};
 use tokio::process::Command;
 
-pub(crate) const TRANSCRIPTION_CHUNK_SECONDS: u32 = 600;
+pub const TRANSCRIPTION_CHUNK_SECONDS: u32 = 600;
 
-pub(crate) fn codec_command(executable: &str) -> Command {
+pub fn codec_command(executable: &str) -> Command {
     let mut command = Command::new(executable);
     command.kill_on_drop(true).env_clear().stderr(Stdio::null());
     #[cfg(target_os = "linux")]
     {
-        let capacity = crate::core::allocation_capacity() as libc::rlim_t;
+        let capacity = galaris_core_buffers::allocation_capacity() as libc::rlim_t;
         // SAFETY: the post-fork hook invokes only getrlimit/setrlimit and errno.
         // Never raise an inherited operating-system limit. A malformed image
         // cannot require more address space than the host or container provides.

@@ -1,6 +1,19 @@
 pub(crate) mod signals;
 pub(crate) mod agent;
-pub(crate) mod audio;
+#[cfg(not(any(test, galaris_coverage)))]
+pub(crate) use galaris_app_audio as audio;
+#[cfg(any(test, galaris_coverage))]
+pub(crate) mod audio {
+    include!("audio/mod.rs");
+
+    // These server integration tests use the runtime image with FFmpeg.
+    #[cfg(test)]
+    #[path = "tests/support/normalization.rs"]
+    pub(crate) mod normalization;
+    #[cfg(test)]
+    #[path = "tests/support/transcription.rs"]
+    pub(crate) mod transcription;
+}
 pub(crate) mod browser;
 pub(crate) mod calendar;
 pub(crate) mod chat;

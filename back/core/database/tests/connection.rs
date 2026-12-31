@@ -4,7 +4,7 @@ use std::{error::Error, time::Duration};
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn postgres_pool_isolates_interrupted_requests() -> Result<(), Box<dyn Error>> {
-    let mut settings = crate::core::settings::Settings::from_env()?.database;
+    let mut settings = super::settings::Settings::from_env()?.database;
     assert_eq!(settings.name, "rust_test");
     settings.max_connections = 1;
     let mut observer =
