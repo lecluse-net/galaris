@@ -154,5 +154,5 @@ actif, bloqué, sans sélection et désactivé.
 Consulter cette page avant une modification visuelle pour comparer les éléments entre eux,
 puis vérifier le consommateur concerné dans l’application. Ses interactions restent locales ;
 elle ne charge pas les icônes personnelles des utilisateurs. Les contributions visuelles des
-domaines sont composées dans `front/core/util/composition/graphicReferenceContributions.ts`, sur le même principe
+domaines sont composées dans `front/composition/graphicReferenceContributions.ts`, sur le même principe
 que les autres points de composition frontend.

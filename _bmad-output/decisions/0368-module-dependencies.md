@@ -86,3 +86,17 @@ Le nouveau câblage ne change ni les permissions ni les choix de l’utilisateur
 L’interface charge les paramètres et droits du bridge à la composition.
 Le générateur d’accesseurs produit un fichier séparé par bridge déclarant des
 paramètres. Les traductions et la marque appartiennent au même répertoire.
+
+## Utilisateurs, équipes et paramètres, 31 décembre 2026
+
+Les équipes, leurs membres et leur ordre relèvent de User. Le serveur regroupe
+les modèles et privilèges dans la déclaration de ce module. Le sous-répertoire
+interne de gestion des équipes conserve les routes et les contrats existants.
+L’interface intègre la gestion des équipes aux utilisateurs et conserve le
+raccourci `/team` vers l’onglet des équipes. Les contributions des agents
+restent fournies par Agent.
+
+Params possède les valeurs par défaut de `ai.planner-system-prompt` et
+`ai.work-objective-system-prompt`. Les consommateurs demandent les paramètres
+par leur clé. Conserver les textes et leur normalisation préserve les empreintes
+et les personnalisations existantes.

@@ -13,14 +13,33 @@ pour la propriété des contrats, les adaptateurs et la compatibilité des conso
 | Couche | Rôle | Dépendances autorisées |
 |---|---|---|
 | `back/core` | Infrastructure réutilisable | `core`, bibliothèques externes ; jamais `app` ou `bridge` |
-| `back/app` | Domaine métier Galaris | `core` et surfaces publiques d’autres domaines `app` |
-| `back/bridge` | Adaptateur d’un système externe | `core` et contrats/façades `app` nécessaires |
+| `back/app` | Domaine métier Galaris | `core`, façades des autres domaines et capacités de bridge dont il est gestionnaire |
+| `back/bridge` | Adaptateur d’un système externe | Contrats nécessaires sans dépendance de retour vers le gestionnaire |
+| `back/plugins` | Modules Rust de plugins | Même règle de découpage que les autres modules Rust |
 | `front/core` | Shell, API, auth, navigation, i18n | Infrastructure frontend |
 | `front/app` | Pages et états métier | `front/core` et surfaces publiques frontend |
 | `front/bridge` | Configuration et guides des systèmes externes | Contributions aux écrans génériques sans dupliquer les domaines métier |
 
 Choisir `app` par défaut pour un nouveau métier. Choisir `bridge` si le package traduit un
 protocole ou gère le cycle de vie d’un système autonome externe.
+
+## Vérifier le sens des dépendances
+
+Appliquer la [décision 0368](../../../_bmad-output/decisions/0368-module-dependencies.md).
+Sur le backend et le frontend, suivre les dépendances transitives, y compris les
+réexports, les inclusions de fichiers et les découvertes automatiques. Aucun chemin
+ne doit revenir au module de départ. Vérifier que `core` peut se construire,
+démarrer et fonctionner en l’absence de `app` et de `bridge`.
+
+Identifier le gestionnaire unique de chaque capacité externe. Lui seul peut
+utiliser directement l’adaptateur depuis `app`. Les autres appelants passent par
+sa façade. Si le gestionnaire relève de `core`, la composition externe lui fournit
+l’adaptateur via un contrat générique de `core`.
+
+Dans `back/{core,app,bridge,plugins}/`, viser une correspondance exacte entre
+un sous-répertoire direct, un module Galaris et une crate bibliothèque Rust.
+Le `Cargo.toml` du module se trouve dans ce sous-répertoire. Les dossiers plus
+profonds restent internes au module. Résoudre les cycles avant l’extraction.
 
 ## Vérifier l’activation
 

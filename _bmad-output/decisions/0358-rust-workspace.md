@@ -1,5 +1,8 @@
 # 0358 — Crates Rust des modules sans cycle
 
+Précision du 31 décembre 2026. La [décision 0368](0368-module-dependencies.md)
+fixe la cible à une crate par module Rust. Le regroupement décrit ici est transitoire.
+
 Décision du 30 décembre 2026. Pour raccourcir les itérations locales, chaque
 module sans dépendance cyclique devient une bibliothèque du workspace de
 `back/Cargo.toml`. Les modules pris dans un cycle restent dans

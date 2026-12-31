@@ -14,6 +14,10 @@ layer owns it. Never assume an unstated requirement or move responsibilities
 on your own. If scope or ownership is unclear, ask before making the change.
 Report issues outside the request and wait for approval before addressing them.
 
+Obtain the user's explicit prior approval before any intervention on the
+update system, backups, restores or DbAdmin, including indirect changes
+made as part of other work. Earlier approvals do not cover new interventions.
+
 This applies in particular to adding or tightening checks, refusals, prerequisites,
 fallbacks, restrictions or failure conditions, even when described as safety,
 quality or reliability improvements. Never reintroduce a rejected behavior under
