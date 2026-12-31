@@ -1056,8 +1056,8 @@ pour contourner une transaction métier, sauf worker explicitement autonome.
 Le fichier `mod.rs` d’un module Rust expose son interface publique. Le domaine
 regroupe ses types, sa logique métier et sa persistance SQLx. Pour un exemple de
 routes Axum avec contrôles d’accès et tests HTTP, voir
-[`back/core/params/routes.rs`](../../../back/core/params/routes.rs) et
-[ses tests](../../../back/core/params/tests/routes/mod.rs).
+[`back/core/authorize/parameters.rs`](../../../back/core/authorize/parameters.rs) et
+[ses tests](../../../back/tests/backend/parameter_routes.rs).
 
 Les routeurs restent minces. Ils valident, autorisent, appellent un service et sérialisent la
 réponse. Les erreurs HTTP visibles doivent passer par le catalogue i18n lorsqu’elles sont

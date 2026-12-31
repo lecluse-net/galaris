@@ -55,6 +55,19 @@ Le regroupement historique dans `galaris-backend` est une étape de migration.
 Résoudre les cycles permet d’extraire les modules et de les compiler et tester
 séparément. Le serveur conserve un exécutable unique.
 
+### Core au 31 décembre 2026
+
+Les 19 modules de Core ont chacun leur crate. Le serveur lie leurs bibliothèques
+et conserve son montage de tests et de couverture. WebSocket utilise Authorize
+pour les droits des abonnés. Database établit les abonnements PostgreSQL et
+signale les connexions et déconnexions aux observateurs. Store traite les
+invalidations des caches. WebSocket garde les règles de diffusion aux clients.
+
+Le test de partage du pool SeaORM appartient à HTTP, qui adapte `AppState`.
+Le test HTTP des paramètres avec notifications WebSocket et le test du
+catalogue de droits de tous les modules relèvent du serveur assemblé.
+Les dépendances de test entre crates Core respectent le même ordre acyclique.
+
 ## Contexte des appels OpenAI à Agent et Janus
 
 Le 31 décembre 2026, le contrat `SystemContext` de `app.agent` remplace la
@@ -100,3 +113,60 @@ Params possède les valeurs par défaut de `ai.planner-system-prompt` et
 `ai.work-objective-system-prompt`. Les consommateurs demandent les paramètres
 par leur clé. Conserver les textes et leur normalisation préserve les empreintes
 et les personnalisations existantes.
+
+## Configuration des moteurs dans Agent
+
+Le 31 décembre 2026, pour supprimer la dépendance réciproque avec Harnesses,
+Agent définit dans son catalogue les opérations de sélection d’un moteur,
+de lecture de ses capacités et d’affectation à la création. Le serveur injecte
+les implémentations de Harnesses au démarrage. L’affectation conserve la
+transaction de création, les droits de l’acteur et les invalidations du cache.
+
+## Identité et droits sur le serveur
+
+Le 31 décembre 2026, User devient une crate autonome pour l’identité, les
+sessions, le profil personnel et les équipes. La connexion et la modification
+du profil fonctionnent sans rôle. Authorize utilise les identités de User,
+implémente les contrôles de droits et porte les routes administratives des
+comptes, des équipes et des paramètres. Les URL restent inchangées.
+
+À la composition, le serveur fournit à User la résolution du rôle de session
+et la protection du dernier administrateur. Les contrôles restent dans la
+transaction de l’opération. User ne consulte pas les tables de droits.
+
+HTTP, Params et Store deviennent aussi des crates. Params fournit le catalogue
+intégré et accepte le catalogue assemblé au démarrage. Store expose les
+notifications d’invalidation auxquelles WebSocket se raccorde.
+
+Le 31 décembre 2026, Harnesses regroupe aussi dans chaque déclaration de moteur
+la prise en charge du planificateur, de l’effort élevé et des appels de modèles.
+Dispatch applique les règles de routage à ces caractéristiques. Agent reçoit
+uniquement la reconnaissance du moteur et l’indicateur du planificateur par
+le catalogue injecté. La disponibilité du moteur reste vérifiée séparément.
+
+## Changements de comptes et d’équipes
+
+Le 31 décembre 2026, User fournit deux événements pour préparer les
+invalidations des comptes et des appartenances aux équipes. Authorize utilise
+les mêmes événements pour les opérations administratives. Agent et Connection
+déclarent les tables qu’ils possèdent. Les abonnés ajoutent leurs invalidations
+sans effectuer d’écriture. Store envoie une notification transactionnelle et
+invalide les caches locaux après validation. Une annulation reste sans effet.
+
+User conserve les préférences comme données typées du profil. Les modules
+consommateurs interprètent ces valeurs. Params doit rester indépendant des
+contrôles d’installation et des prérequis propres aux services externes.
+
+## Identité de signature pendant une migration
+
+Le 31 décembre 2026, Galaris enregistre le script `back/migrations/signing_key.rs`
+dans `after_convergence` avant la validation de la transaction. La migration depuis Python exige une clé déchiffrable
+avant toute modification, sans sonder les tables métier. La synchronisation
+native lit la clé après l’expansion du schéma. Sur une base vierge, le
+jeu de données obligatoire initialise la clé. Une valeur présente
+mais illisible interrompt la migration sans remplacement.
+
+Le contrôle final des secrets avant nettoyage du fichier `.env` reste une
+commande de déploiement dans `back/migrations/internal_secrets.rs`. La lecture
+du fichier Browser reste indépendante des transactions de convergence.
+Le moteur DbAdmin ne connaît ni ces secrets ni les modules de Galaris.

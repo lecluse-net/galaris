@@ -1025,8 +1025,8 @@ to bypass a business transaction, except for an explicitly autonomous worker.
 A Rust module exposes its public interface in `mod.rs`. The domain owns its
 types, business logic and SQLx persistence. For an example of Axum routes with
 access checks and HTTP tests, see
-[`back/core/params/routes.rs`](../../../back/core/params/routes.rs) and
-[its tests](../../../back/core/params/tests/routes/mod.rs).
+[`back/core/authorize/parameters.rs`](../../../back/core/authorize/parameters.rs) and
+[its tests](../../../back/tests/backend/parameter_routes.rs).
 
 Routers remain thin. They validate, authorize, call a service, and serialize the
 response. Visible HTTP errors must pass through the i18n catalog when intended for the user.

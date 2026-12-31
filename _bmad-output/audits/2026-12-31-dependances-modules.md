@@ -1,17 +1,26 @@
 # Dépendances des modules de Galaris — 31 décembre 2026
 
+## Suivi du 31 décembre — les 19 crates de Core
+
+Storage, Authorize et WebSocket complètent l’extraction des 19 modules Rust.
+Le tri topologique des manifestes donne 39 dépendances internes de production
+et 43 en incluant les dépendances de test. Les deux graphes sont acycliques.
+Les tests de partage du pool SQL et de notifications des paramètres ne créent
+plus les chemins inverses Database → HTTP et Authorize → WebSocket.
+
+La compilation et les tests des bibliothèques isolées couvrent Core sans les
+sources App et Bridge. Le démarrage d’un serveur Core autonome reste à vérifier.
+
 ## Suivi du 31 décembre — User et Params
 
 User regroupe désormais les comptes et les équipes sur les deux couches.
-Le cycle User ↔ Team du relevé initial a disparu. Le chemin User → Authorize
-reste présent pour les rôles, les contrôles de droits et la protection du dernier
-administrateur. Authorize utilise notamment les acteurs et sessions de User.
+Le cycle User ↔ Team du relevé initial a disparu. Sur le serveur, Authorize
+dépend de User. Le chemin inverse a disparu. User, Params, Store et HTTP
+compilent sans le répertoire Authorize. WebSocket raccorde les notifications
+de Store. L’interface User utilise encore Authorize pour les droits.
 
-Les deux inclusions de fichiers App depuis Params ont disparu. Les valeurs
-par défaut du planificateur et de l’objectif sont locales au catalogue.
-Les routes et l’administration des paramètres utilisent encore les acteurs,
-les autorisations et les types HTTP. La carte générée ne détecte pas tous ces
-imports groupés. Le cache passe aussi par Store, qui utilise WebSocket.
+Les valeurs par défaut du planificateur et de l’objectif sont locales au
+catalogue de Params. Authorize porte les routes d’administration des paramètres.
 
 ## Suivi du 31 décembre — isolation de Nextcloud
 

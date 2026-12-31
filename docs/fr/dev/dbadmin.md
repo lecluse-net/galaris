@@ -34,7 +34,7 @@ d’avant migration et le stockage correspondant, puis utilisez les images d’o
 
 La migration directe des sources Python `0.3.1` et de la dernière révision Python
 de `main` (`9d41762d`) exige une [installation arrêtée](../admin/installation.md).
-L’outil `galaris-instance` vérifie le projet, le propriétaire et les volumes, puis prépare les répertoires avec l’identité d’origine. DbAdmin vérifie la connexion PostgreSQL et la clé de signature chiffrée avant la convergence. En cas d’échec
+L’outil `galaris-instance` vérifie le projet, le propriétaire et les volumes, puis prépare les répertoires avec l’identité d’origine. Avant la convergence, le script de migration Galaris [signing_key.rs](../../../back/migrations/signing_key.rs) lit et déchiffre la clé de signature sur la connexion PostgreSQL cible. Une clé illisible bloque la migration sans être remplacée. En cas d’échec
 de DbAdmin, conservez les conteneurs arrêtés et relancez `make update` avec
 les mêmes sources. Le serveur Python ne doit plus démarrer sur la base migrée.
 

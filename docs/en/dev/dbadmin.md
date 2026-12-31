@@ -31,7 +31,7 @@ volumes. `make tests-backup` exercises backup and restore.
 
 Direct source migration from Python `0.3.1` or the last Python revision of
 `main` (`9d41762d`) requires a [stopped installation](../admin/installation.md).
-The external `galaris-instance` tool checks the project, owner and volumes and prepares directories under the installed identity. DbAdmin verifies the PostgreSQL connection and encrypted signing key before convergence. If DbAdmin fails, retain the stopped containers and retry
+The external `galaris-instance` tool checks the project, owner and volumes and prepares directories under the installed identity. Before convergence, the Galaris migration script [signing_key.rs](../../../back/migrations/signing_key.rs) reads and decrypts the signing key on the target PostgreSQL connection. An unreadable key stops the migration and remains unchanged. If DbAdmin fails, retain the stopped containers and retry
 `make update` from the same sources. Never start Python against the migrated database.
 
 To qualify local images against disposable historical data, run
