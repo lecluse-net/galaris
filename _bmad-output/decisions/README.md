@@ -6,7 +6,11 @@
 
 - [0363 — Détection et masquage des secrets dans le texte](0363-text-secrets.md)
 
+- [0362 — Adaptateurs de fournisseurs LLM](0362-llm-provider-adapters.md)
+
 - [0361 — Exploitation et sauvegarde des données d’une instance](0361-instance-backup.md)
+
+- [0360 — Adaptateur Ollama et façade LLM](0360-ollama-provider.md)
 
 - [0359 — Intégration de code-server](0359-code-server.md)
 
