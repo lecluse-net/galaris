@@ -19,10 +19,35 @@ mod service;
 mod storage;
 
 pub(crate) use router::{routes, service_skill_target};
+#[cfg(test)]
+pub(crate) use service::{deactivate_owned_assignments, initialize_agent_assignments};
 pub(crate) use service::{
-    deactivate_owned_assignments, has_configured_skills, initialize_agent_assignments,
-    initialize_galaris_agent_skills, lock_agent_assignment_catalogue,
+    has_configured_skills, initialize_galaris_agent_skills, lock_agent_assignment_catalogue,
 };
+
+/// Agent and Skill share a transaction for the lifetime of each change.
+pub(crate) fn subscribe_to_agents() {
+    use crate::app::agent::lifecycle::{ARCHIVED, BEFORE_WRITE, CHANGES, CREATED, CREATIONS, PREPARATIONS, UPDATED};
+
+    static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBED.call_once(|| {
+        let _ = PREPARATIONS.on(BEFORE_WRITE, |event| {
+            event.apply(|db, ()| Box::pin(service::lock_agent_assignment_catalogue(db)));
+        });
+        let _ = CREATIONS.on(CREATED, |event| {
+            event.apply(|tx, created, _| Box::pin(async move {
+                service::initialize_agent_assignments(tx, created.id).await?;
+                Ok(())
+            }));
+        });
+        let _ = CHANGES.on(UPDATED, |event| {
+            event.apply(|db, id| Box::pin(service::initialize_agent_assignments(db, id)));
+        });
+        let _ = CHANGES.on(ARCHIVED, |event| {
+            event.apply(|db, id| Box::pin(service::deactivate_owned_assignments(db, id)));
+        });
+    });
+}
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,

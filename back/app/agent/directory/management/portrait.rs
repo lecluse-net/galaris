@@ -1,26 +1,18 @@
 //! An approval pins both the source bytes and the destination portrait.
 use super::*;
-use crate::app::{
-    agent::{avatar, directory::profile},
-    file_share::managed,
-};
-use crate::core::storage::{configured_file_root, read_immutable_file};
+use crate::app::agent::{avatar, configuration::{PortraitResource, catalogue}, directory::profile};
 use sha2::{Digest, Sha256};
 
 pub(super) enum Source {
     Portrait(i32),
-    File(uuid::Uuid),
-    Attachment(uuid::Uuid, uuid::Uuid),
+    Resource(Box<dyn PortraitResource>),
 }
 
 impl Source {
     pub(super) fn parse(args: &Value) -> Result<Self, DirectoryError> {
         let uri = args["uri"].as_str().ok_or(INVALID)?;
-        if let Some(file) = managed::file_id(uri) {
-            return Ok(Self::File(file));
-        }
-        if let Some((doc, file)) = crate::app::file_share::attachment_ids(uri) {
-            return Ok(Self::Attachment(doc, file));
+        if let Some(resource) = (catalogue().portrait)(uri) {
+            return Ok(Self::Resource(resource));
         }
         let agent = uri
             .strip_prefix("galaris://agent/")
@@ -41,16 +33,7 @@ impl Source {
             Self::Portrait(id) => {
                 profile::avatar_digest(tx, caller, *id).await
             }
-            Self::Attachment(doc, id) => {
-                let (_, digest) = crate::app::document::lock_owned_image_with_digest(
-                    tx, *doc, *id, caller, manager, None,
-                )
-                .await
-                .map_err(|_| DirectoryError::Storage)?
-                .ok_or(DirectoryError::Forbidden)?;
-                Ok(Some(digest))
-            }
-            Self::File(id) => managed::owned_digest(tx, caller, *id).await,
+            Self::Resource(resource) => return resource.lock_digest(tx, caller, manager).await,
         }
         .map_err(|_| DirectoryError::Storage)?
         .ok_or(DirectoryError::Forbidden)
@@ -70,13 +53,7 @@ impl Source {
                     .await
                     .map_err(|_| DirectoryError::Storage)?
             }
-            Self::File(id) | Self::Attachment(_, id) => read_immutable_file(
-                tx,
-                &configured_file_root().ok_or(DirectoryError::Storage)?,
-                *id,
-            )
-            .await
-            .map_err(|_| DirectoryError::Forbidden)?,
+            Self::Resource(resource) => resource.read_locked(tx).await?,
         };
         tokio::task::spawn_blocking(move || {
             (

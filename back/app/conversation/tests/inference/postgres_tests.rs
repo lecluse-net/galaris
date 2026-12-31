@@ -25,6 +25,7 @@ use uuid::Uuid;
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_agent_events();
     let settings = Settings::from_env()?;
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");

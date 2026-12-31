@@ -2,13 +2,13 @@ use crate::modules::Module;
 
 pub(crate) mod archive;
 pub(crate) mod avatar;
+pub(crate) mod configuration;
 pub(crate) mod creation;
 pub(crate) use creation::preferences::voice_selection;
 mod dbadmin;
 pub(crate) mod defaults;
 pub(crate) mod dialogue;
 pub(crate) mod directory;
-pub(crate) use directory::data_usages;
 pub(crate) mod edit;
 mod entities;
 #[cfg(test)]
@@ -24,12 +24,13 @@ pub(crate) use entities::{
     lock_manager, lock_manager_language, lock_requester_driver,
     lock_scheduled_requester, lock_skill_owners, managed, managed_all, manager, owned_ids,
     profiles::{
-        ConversationProfile, clear_model_voices, lock_analysis_profile, lock_by_code,
+        ConversationProfile, clear_model_voices, lock_by_code,
         lock_conversation_profile, lock_driver, lock_external_instructions,
         lock_initial_console_agent, lock_managed_driver, lock_managed_identity, lock_profile_in,
         lock_work_profile, managed_driver, profile_in, profiles_in, voice_profile,
     },
 };
+pub(crate) mod lifecycle;
 pub(crate) mod management_read;
 pub(crate) mod manager_transfer;
 pub(crate) mod memory_source;

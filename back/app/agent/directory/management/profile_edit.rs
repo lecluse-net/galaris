@@ -1,13 +1,13 @@
 //! Additional live conditions for a delegated profile change.
 use super::*;
 
-impl Permit {
+impl Scope {
     pub(super) async fn creation_state(
         &self,
         tx: &mut Tx<'_>,
         input: &Value,
     ) -> Result<Value, DirectoryError> {
-        crate::app::skill::lock_agent_assignment_catalogue(tx)
+        crate::app::agent::lifecycle::before_write(tx)
             .await
             .map_err(|_| DirectoryError::Storage)?;
         let manager: i32 = serde_json::from_value(input["user_id"].clone()).map_err(|_| INVALID)?;
@@ -58,7 +58,7 @@ impl Permit {
         agent: i32,
         changes: &Value,
     ) -> Result<Value, DirectoryError> {
-        crate::app::skill::lock_agent_assignment_catalogue(tx)
+        crate::app::agent::lifecycle::before_write(tx)
             .await
             .map_err(|_| DirectoryError::Storage)?;
         self.target(tx, agent).await?;

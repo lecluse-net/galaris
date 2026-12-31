@@ -7,6 +7,7 @@ pub(crate) fn process_administration_sql() -> &'static str {
 }
 
 mod administration;
+pub(crate) mod agent_management;
 pub(crate) use administration::catalogue::{
     base_preset_codes, catalogue_preset, yaml as parse_catalogue_yaml,
 };
@@ -141,3 +142,21 @@ pub(crate) const MODULE: Module = Module {
     )],
     ..Module::new("app.services")
 };
+
+/// Both direct and delegated creations must have their required accounts
+/// before the caller can commit or publish an agent.
+pub(crate) fn subscribe_to_agents() {
+    use crate::app::agent::lifecycle::{CREATED, CREATIONS};
+    static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBED.call_once(|| {
+        let _ = CREATIONS.on(CREATED, |event| {
+            event.apply(|tx, created, _| Box::pin(async move {
+                initialize_agent_connections(tx, created.id).await.map_err(|error| {
+                    tracing::error!(stage = "mandatory service connections", cause = %error,
+                        "Agent initialization rolled back");
+                    crate::core::http::ApiError::internal()
+                })
+            }));
+        });
+    });
+}

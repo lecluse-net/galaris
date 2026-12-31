@@ -3,15 +3,17 @@ use std::{
     time::Duration,
 };
 
+use axum::http::StatusCode;
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::*;
-use crate::app::{document, skill};
+use crate::app::agent::{archive::routes, management_read};
+use crate::core::http::AppState;
 
 static AFTER_DOCUMENT: AtomicBool = AtomicBool::new(false);
 
@@ -20,7 +22,6 @@ fn project_then_maybe_fail(
     agent: i32,
 ) -> BoxFuture<'_, Result<(), sqlx::Error>> {
     Box::pin(async move {
-        document::project_agent_archive(db, agent).await?;
         let fail: bool =
             sqlx::query_scalar("SELECT first_name='Synthetic fail' FROM public.agents WHERE id=$1")
                 .bind(agent)
@@ -189,13 +190,16 @@ async fn postgres_agent_archive_http_releases_code_and_revokes_derived_access_at
         encryption: None,
         shutdown: CancellationToken::new(),
     };
-    let router = routes(Projections {
-        lock_skills: |db| Box::pin(skill::lock_agent_assignment_catalogue(db)),
-        deactivate_owned_skills: |db, id| Box::pin(skill::deactivate_owned_assignments(db, id)),
-        document: project_then_maybe_fail,
-    })
-    .merge(super::super::management_read::routes())
-    .with_state(state);
+    crate::subscribe_agent_events();
+    use crate::app::agent::lifecycle::{ARCHIVED, CHANGES};
+    let failure = CHANGES.on(ARCHIVED, move |event| {
+        if event.data == failed {
+            event.apply(project_then_maybe_fail);
+        }
+    });
+    let router = routes()
+        .merge(management_read::routes())
+        .with_state(state);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}/api/agents", listener.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
@@ -231,16 +235,18 @@ async fn postgres_agent_archive_http_releases_code_and_revokes_derived_access_at
     .await;
     expect(delete(agent, &unrelated), StatusCode::FORBIDDEN).await;
     expect(delete(failed, &global), StatusCode::INTERNAL_SERVER_ERROR).await;
+    CHANGES.off(failure);
     assert!(AFTER_DOCUMENT.load(Ordering::SeqCst));
     assert_eq!(stored(failed).await?, (fail_code, false, None, 22));
     assert!(projection(failed).await? && assignment(failed, failed_skill).await?);
 
     expect(delete(agent, &editor), StatusCode::NO_CONTENT).await;
-    let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_automation_jobs
+    let jobs = |id: i32| sqlx::query_scalar::<_, i64>("SELECT count(*) FROM memory_automation_jobs
         WHERE kind='source_projection' AND payload->>'source_kind'='agent'
           AND payload->>'source_id'=$1 AND payload->>'action'='delete'")
-        .bind(agent.to_string()).fetch_one(&pool).await?;
-    assert_eq!(jobs, 1);
+        .bind(id.to_string()).fetch_one(&pool);
+    assert_eq!(jobs(failed).await?, 0);
+    assert_eq!(jobs(agent).await?, 1);
     let (released, archived, by, authorization_version) = stored(agent).await?;
     assert!(released.starts_with(&historical_code.chars().take(39).collect::<String>()));
     assert_ne!(released, historical_code);

@@ -220,3 +220,31 @@ pub(crate) async fn after_document_updates(pool: &sqlx::PgPool, ids: &[uuid::Uui
 #[cfg(test)]
 #[path = "tests/team_tests.rs"]
 mod team_tests;
+
+pub(crate) fn subscribe_to_agents() {
+    use crate::app::agent::lifecycle::{
+        ARCHIVED, CHANGES, CREATED, CREATIONS, MANAGER_CHANGED, MEMBERSHIP_CHANGED,
+        MEMBERSHIPS, TEAM_RETIRING, TEAMS, TRANSFERS,
+    };
+    static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBED.call_once(|| {
+        let _ = CREATIONS.on(CREATED, |event| {
+            event.apply(|tx, created, _| Box::pin(async move {
+                initialize_agent_document_access(tx, created.id).await?;
+                Ok(())
+            }));
+        });
+        let _ = CHANGES.on(ARCHIVED, |event| event.apply(project_agent_archive));
+        let _ = MEMBERSHIPS.on(MEMBERSHIP_CHANGED, |event| {
+            event.apply(|db, ()| project_agent_team_access(db));
+        });
+        let _ = TRANSFERS.on(MANAGER_CHANGED, |event| {
+            event.apply(|db, transfer| project_agent_manager_transfer(
+                db, transfer.agent, transfer.previous, transfer.next,
+            ));
+        });
+        let _ = TEAMS.on(TEAM_RETIRING, |event| {
+            event.apply(|db, team| project_team_access(db, team, None));
+        });
+    });
+}

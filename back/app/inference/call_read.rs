@@ -496,3 +496,22 @@ pub(crate) async fn dream_receipt_calls(
         .try_collect()
         .await
 }
+
+/// Document Data reports use only matching live traces in the manager's scope.
+pub(crate) async fn agent_data_usages(
+    db: &mut PgConnection,
+    uris: &[String],
+    user: i32,
+    global: bool,
+    size: i64,
+    offset: i64,
+) -> Result<(i64, Value), sqlx::Error> {
+    sqlx::query_as(include_str!("call_read/agent_data_usages.sql"))
+        .bind(uris)
+        .bind(user)
+        .bind(global)
+        .bind(size)
+        .bind(offset)
+        .fetch_one(db)
+        .await
+}

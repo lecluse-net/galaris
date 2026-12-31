@@ -242,6 +242,7 @@ enum Scenario {
 }
 
 async fn journey(scenario: Scenario) -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_agent_events();
     let codex = matches!(scenario, Scenario::Codex);
     let decision = match scenario {
         Scenario::Image(value) => value,

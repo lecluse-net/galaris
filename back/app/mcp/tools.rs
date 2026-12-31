@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::{LazyLock, OnceLock}};
 
 use crate::{
     app::{
-        agent::directory::management as agent_management,
+        services::agent_management,
         contact::mcp as contact,
         file_share::documentation_navigation::{self, Error as NavigationError},
         inference::contracts::InferenceError,

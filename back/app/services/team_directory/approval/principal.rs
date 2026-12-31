@@ -1,7 +1,7 @@
 //! Visible MCP tokens have no Work checkpoint. Recover the exact operation
 //! from sealed arguments and verify the live token and signed snapshot.
 use super::*;
-use crate::app::agent::directory::management::Permit;
+use crate::app::services::agent_management::Permit;
 
 pub(super) fn sealed_arguments(
     proposal: &DirectoryApprovalProposal,

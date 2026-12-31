@@ -10,7 +10,7 @@ use sqlx::{Acquire, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::{
-    agent::directory::management as agent_management,
+    services::agent_management,
     contact::mcp as contact,
     conversation::inference::{
         DeepClaim, RoundClaim, authorize_round, deep_directory,

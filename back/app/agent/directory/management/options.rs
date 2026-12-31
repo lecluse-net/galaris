@@ -12,7 +12,7 @@ struct Selection {
     limit: i64,
 }
 
-impl Permit {
+impl Scope {
     pub(super) async fn options(
         &self,
         tx: &mut Tx<'_>,
@@ -41,18 +41,18 @@ impl Permit {
             }
             return Ok(page);
         }
-        use crate::app::{harnesses::external, llm::profile_selection};
+        use crate::app::{harnesses::external, agent::configuration::catalogue};
         let (items, total) = match category.as_str() {
-            "profiles" => profile_selection::profile_options(tx, skip, limit).await,
+            "profiles" => (catalogue().profile_options)(tx, skip, limit).await,
             "harnesses" => external::options(tx, skip, limit).await,
-            "voices" => profile_selection::speech_options(tx, skip, limit).await,
+            "voices" => (catalogue().speech_options)(tx, skip, limit).await,
             _ => return Err(INVALID),
         }.map_err(|_| DirectoryError::Storage)?;
         Ok(json!({"agent_id":null,"items":items,"total":total,"skip":skip,"limit":limit}))
     }
 }
 
-impl Permit {
+impl Scope {
     /// Append live provider voices after stored TTS models and paginate the
     /// combined catalogue, even if a page crosses the boundary.
     pub(crate) fn append_voices(
@@ -60,9 +60,6 @@ impl Permit {
         page: &mut Value,
         voices: Vec<(i32, String, String)>,
     ) -> Result<(), DirectoryError> {
-        if self.query != AgentReference::Options {
-            return Err(DirectoryError::Forbidden);
-        }
         let total = page["total"].as_u64().ok_or(INVALID)?;
         let offset = page["skip"].as_u64().ok_or(INVALID)?.saturating_sub(total);
         let limit = page["limit"].as_u64().ok_or(INVALID)?;

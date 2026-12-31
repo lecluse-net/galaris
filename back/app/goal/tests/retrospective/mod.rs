@@ -2,7 +2,7 @@ use serde_json::Value;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 
 use super::*;
-use crate::core::user;
+use crate::core::user::{self, Actor};
 
 #[test]
 fn weekly_anchor_keeps_the_local_slot_and_excludes_the_current_instant() {
@@ -89,7 +89,7 @@ async fn postgres_goal_retrospective_rolls_back_agent_and_tracking_when_plan_fai
     .unwrap();
     let headers = HeaderMap::new();
     assert!(
-        ensure_weekly_retrospective(&mut tx, &actor, agent, &headers)
+        initialize_retrospective(&mut tx, actor.user.id, agent, &headers)
             .await
             .is_err()
     );
@@ -120,7 +120,7 @@ async fn postgres_goal_retrospective_provisions_once_and_keeps_an_edited_pause()
     let provision = || async {
         let mut tx = pool.begin().await.unwrap();
         let headers = HeaderMap::new();
-        let id = ensure_weekly_retrospective(&mut tx, &actor, agent, &headers)
+        let id = initialize_retrospective(&mut tx, actor.user.id, agent, &headers)
             .await
             .unwrap();
         tx.commit().await.unwrap();

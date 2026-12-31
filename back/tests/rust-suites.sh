@@ -162,8 +162,8 @@ event_consumer_cases=(
     app::process::run_router::tests::control::events::postgres_process_run_events_serialize_replays_and_protect_armed_waits
     app::process::signal_deliveries::tests::postgres_process_signal_delivery_preserves_scope_deadline_order_and_one_receipt
     app::goal::terminal::tests::postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_declared_judge
-    app::agent::edit::tests::postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_memberships
-    app::agent::team_membership::tests::postgres_agent_team_membership_http_preserves_roles_projection_and_audit
+    app::agent_lifecycle::edit::postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_memberships
+    app::agent_lifecycle::team_membership::postgres_agent_team_membership_http_preserves_roles_projection_and_audit
     app::skill::router::tests::postgres_skill_ownership_replays_receipts_and_revokes_earlier_owners_and_grants
     core::user::session_reads::postgres_auth_session_reads_recheck_credentials
     app::plugin::provider_tests::postgres_plugin_mutations_keep_samples_and_signed_selection_separate

@@ -2,7 +2,7 @@
 //! to documents, so retirement projects the former members before detaching them.
 use super::{ALL, EDIT, Group, Title};
 use crate::{
-    app::{document, memory},
+    app::agent::lifecycle,
     core::{
         authorize,
         http::{ApiError, AppState, localized},
@@ -244,7 +244,7 @@ async fn persist_update_title(
     .bind(&row.gender)
     .fetch_all(&mut **tx)
     .await?;
-    memory::stage_agent_profiles(tx, &agents).await?;
+    lifecycle::profiles_changed(tx, agents).await?;
     Ok((row, true))
 }
 
@@ -338,7 +338,7 @@ async fn persist_update_group(
         json!({"before":before,"after":after}),
     )
     .await?;
-    memory::stage_agent_profiles(tx, &agents).await?;
+    lifecycle::profiles_changed(tx, agents).await?;
     Ok((row, changed))
 }
 
@@ -355,7 +355,7 @@ async fn persist_delete_group(
         .bind(manager)
         .execute(&mut **tx)
         .await?;
-    document::project_team_access(tx, id, None).await?;
+    lifecycle::team_changed(tx, lifecycle::TEAM_RETIRING, id).await?;
     let agents = sqlx::query_scalar(
         "WITH detached AS (
            DELETE FROM public.agent_teams WHERE team_id=$1 RETURNING agent_id
@@ -365,18 +365,18 @@ async fn persist_delete_group(
     .bind(id)
     .fetch_all(&mut **tx)
     .await?;
-    memory::stage_agent_profiles(tx, &agents).await?;
+    lifecycle::profiles_changed(tx, agents).await?;
     Ok(())
 }
 
 pub(in crate::app::agent) async fn apply_reference(
     tx: &mut Transaction<'_, Postgres>,
-    operation: crate::app::services::native_capabilities::Reference,
+    operation: crate::app::agent::directory::management::Change,
     manager: i32,
     target: Option<i32>,
     arguments: Value,
 ) -> Result<Value, ApiError> {
-    use crate::app::services::native_capabilities::Reference::*;
+    use crate::app::agent::directory::management::Change::*;
     let id = || target.ok_or_else(invalid);
     let input = &arguments[if operation.creation() {
         "configuration"
@@ -396,8 +396,7 @@ pub(in crate::app::agent) async fn apply_reference(
     let headers = HeaderMap::new();
     Ok(match operation {
         TeamSet | AvatarGenerate | AvatarSet | AvatarDelete | ProfileUpdate | Archive
-        | AgentCreate | AccountCreate | AccountDelete | AccountFunction | AccountRemoveParam
-        | AccountParams | AccountUpdate => {
+        | AgentCreate => {
             return Err(invalid());
         } // handled by their respective domains
         TitleCreate => json!(persist_create_title(tx, title_input()?).await?),
@@ -412,7 +411,7 @@ pub(in crate::app::agent) async fn apply_reference(
         }
         GroupDelete => {
             persist_delete_group(tx, manager, &headers, id()?).await?;
-            memory::realtime::invalidate_team_access(tx).await?;
+            lifecycle::team_changed(tx, lifecycle::TEAM_RETIRED, id()?).await?;
             json!({"agent_id":null,"group_id":id()?,"deleted":true})
         }
     })

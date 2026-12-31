@@ -10,7 +10,7 @@ pub(crate) struct Agent {
 }
 
 static AGENTS: Snapshot<HashMap<i32, Arc<Agent>>> = Snapshot::new(
-    &["agents", "llm_profiles", "llms", "harnesses"],
+    &["agents", "harnesses"],
 );
 
 pub(crate) async fn get(pool: &PgPool, agent_id: i32) -> Result<Option<Arc<Agent>>, sqlx::Error> {

@@ -50,7 +50,7 @@ SELECT jsonb_build_object(
 FROM page a
 LEFT JOIN public.titles title ON title.id = a.title_id
 LEFT JOIN public.users manager ON a.managed AND manager.id = a.user_id
-LEFT JOIN public.llm_profiles profile ON a.managed AND profile.id = a.profile_id
-LEFT JOIN public.llm_profiles fallback ON a.managed AND fallback.id = a.fallback_profile_id
+LEFT JOIN ({labels}) profile ON a.managed AND profile.id = a.profile_id
+LEFT JOIN ({labels}) fallback ON a.managed AND fallback.id = a.fallback_profile_id
 ORDER BY lower(a.first_name) COLLATE "und-x-icu",
          lower(a.last_name) COLLATE "und-x-icu", a.id

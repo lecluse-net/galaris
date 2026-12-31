@@ -170,14 +170,8 @@ pub(super) async fn apply_locked(
     if changes.is_empty() {
         return Ok(false);
     }
-    // Sharing triggers project each row. Signal the resulting document and
-    // memory access once for the whole transaction.
+    // Notify subscribers once after all changed rows have been projected.
     project(db).await?;
-    crate::app::memory::realtime::invalidate_team_access(db).await?;
     audit_agent_memberships(db, actor, agent, &changes).await?;
     Ok(true)
 }
-
-#[cfg(test)]
-#[path = "tests/team_membership/mod.rs"]
-mod tests;

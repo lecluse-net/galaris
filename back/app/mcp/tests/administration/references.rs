@@ -11,6 +11,7 @@ pub(super) async fn run(
     session: &str,
     approvals: &str,
 ) -> Result<(), sqlx::Error> {
+    crate::subscribe_agent_events();
     let listings = || modern(client, url, token, "tools/list", json!({}));
     let invoke = |name: &str, args: Value, meta: Value| {
         legacy(

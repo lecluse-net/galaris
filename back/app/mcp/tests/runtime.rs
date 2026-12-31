@@ -6,6 +6,7 @@ use std::sync::Arc;
 #[ignore = "requires disposable PostgreSQL initialized by Rust DbAdmin"]
 async fn postgres_mcp_managed_runtime_is_serialized_and_revocable()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_agent_events();
     let pool = PgPoolOptions::new()
         .max_connections(8)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)

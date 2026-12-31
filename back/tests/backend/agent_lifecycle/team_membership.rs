@@ -9,8 +9,14 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::*;
-use crate::app::document::project_agent_team_access;
+use axum::http::StatusCode;
+use futures_util::future::BoxFuture;
+use sqlx::PgConnection;
+use crate::app::agent::{team_membership::routes, lifecycle::membership_changed};
+use crate::core::http::AppState;
+
+const ACCESS: &str = "TEAM_ACCESS";
+const MEMBERS_EDIT: &str = "TEAM_MEMBERS_EDIT";
 use crate::core::{crypto::Encryption, params};
 
 async fn principal(
@@ -65,7 +71,7 @@ async fn expect(request: reqwest::RequestBuilder, expected: StatusCode) -> Value
 
 fn failed_projection(db: &mut PgConnection) -> BoxFuture<'_, Result<(), sqlx::Error>> {
     Box::pin(async move {
-        project_agent_team_access(db).await?;
+        membership_changed(db).await?;
         Err(sqlx::Error::Protocol("synthetic Agent membership projection failure".into()))
     })
 }
@@ -74,6 +80,7 @@ fn failed_projection(db: &mut PgConnection) -> BoxFuture<'_, Result<(), sqlx::Er
 #[ignore = "requires synchronized disposable PostgreSQL rust_test"]
 async fn postgres_agent_team_membership_http_preserves_roles_projection_and_audit()
 -> Result<(), Box<dyn std::error::Error>> {
+    crate::subscribe_agent_events();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     let db_name: String = sqlx::query_scalar("SELECT current_database()").fetch_one(&pool).await?;
     assert_eq!(db_name, "rust_test");
@@ -125,8 +132,8 @@ async fn postgres_agent_team_membership_http_preserves_roles_projection_and_audi
         shutdown: CancellationToken::new() };
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}/api/agents", listener.local_addr()?);
-    let router = routes(project_agent_team_access)
-        .merge(super::super::management_read::routes()).with_state(state.clone());
+    let router = routes(membership_changed)
+        .merge(crate::app::agent::management_read::routes()).with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
     crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(8)).build()?;

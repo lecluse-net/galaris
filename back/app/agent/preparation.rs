@@ -12,8 +12,7 @@ use sqlx::{FromRow, PgPool};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
-    user::team,
-    user::{self, Actor, Manager},
+    user::{self, Actor, Manager, team},
 };
 
 pub(in crate::app::agent) mod catalogue;
@@ -227,4 +226,4 @@ async fn list_drivers(
 
 #[cfg(test)]
 #[path = "tests/preparation/mod.rs"]
-mod tests;
+pub(crate) mod tests;

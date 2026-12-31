@@ -130,6 +130,7 @@ async fn postgres_chat_approval_survives_worker_loss_without_repeating_the_effec
 }
 
 async fn directory_journey(approval_only: bool) {
+    crate::subscribe_agent_events();
     crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(6)
@@ -220,7 +221,7 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
     // The test runner mounts the disposable file store in the unit container.
     // Bind it here so screenshot consent works even when this test runs alone.
     let mut setup = pool.begin().await.unwrap();
-    for reconciler in crate::core::storage::MODULE.reconcilers {
+    for reconciler in crate::core::storage::RECONCILERS {
         (reconciler.apply)(&mut setup).await.unwrap();
     }
     setup.commit().await.unwrap();

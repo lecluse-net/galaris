@@ -3,15 +3,17 @@ use std::{
     time::Duration,
 };
 
-use serde_json::json;
+use axum::http::StatusCode;
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::*;
-use crate::app::{document, skill};
+use crate::app::agent::{edit::routes, management_read};
+use crate::core::http::AppState;
 
 static LATE_FAILURE_REACHED: AtomicBool = AtomicBool::new(false);
 
@@ -59,7 +61,6 @@ async fn principal(
 
 fn late_skill_failure(db: &mut PgConnection, id: i32) -> BoxFuture<'_, Result<(), sqlx::Error>> {
     Box::pin(async move {
-        skill::initialize_agent_assignments(db, id).await?;
         let must_fail: bool =
             sqlx::query_scalar("SELECT first_name='Synthetic fail' FROM public.agents WHERE id=$1")
                 .bind(id)
@@ -96,8 +97,8 @@ async fn postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_mem
     );
     let tag = Uuid::new_v4().simple().to_string();
     let mut tx = pool.begin().await?;
-    let (owner, owner_token) = principal(&mut tx, &format!("old-{tag}"), EDIT).await?;
-    let (next, next_token) = principal(&mut tx, &format!("next-{tag}"), EDIT).await?;
+    let (owner, owner_token) = principal(&mut tx, &format!("old-{tag}"), &["AGENT_EDIT"]).await?;
+    let (next, next_token) = principal(&mut tx, &format!("next-{tag}"), &["AGENT_EDIT"]).await?;
     let (admin, admin_token) = principal(
         &mut tx,
         &format!("admin-{tag}"),
@@ -137,12 +138,13 @@ async fn postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_mem
         .await?;
     tx.commit().await?;
 
-    let projections = Projections {
-        lock_skills: |db| Box::pin(skill::lock_agent_assignment_catalogue(db)),
-        refresh_skills: late_skill_failure,
-        manager_transfer: document::project_agent_manager_transfer,
-        agent_team: document::project_agent_team_access,
-    };
+    use crate::app::agent::lifecycle::{CHANGES, UPDATED};
+    crate::subscribe_agent_events();
+    let failure = CHANGES.on(UPDATED, move |event| {
+        if event.data == id {
+            event.apply(late_skill_failure);
+        }
+    });
     let state = AppState {
         pool: pool.clone(),
         secure_cookies: false,
@@ -154,8 +156,8 @@ async fn postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_mem
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
-            routes(projections)
-                .merge(super::super::management_read::routes())
+            routes()
+                .merge(management_read::routes())
                 .with_state(state),
         )
         .await
@@ -247,6 +249,17 @@ async fn postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_mem
     assert_eq!(revision().await?, (owner, 9));
     assert_eq!(expect(get(&owner_token), StatusCode::OK).await, changed);
 
+    let profile_jobs = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM memory_automation_jobs
+             WHERE kind='source_projection' AND payload->>'source_kind'='agent'
+               AND payload->>'source_id'=$1 AND payload->>'action'='upsert'",
+        )
+        .bind(id.to_string())
+        .fetch_one(&pool)
+    };
+    assert_eq!(profile_jobs().await?, 1);
+
     let late_skill: i32 = sqlx::query_scalar(
         "INSERT INTO skills(code,label) VALUES($1,'Synthetic late skill') RETURNING id",
     )
@@ -256,6 +269,7 @@ async fn postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_mem
     let failed = expect(edit(&admin_token, json!({
         "first_name":"Synthetic fail","user_id":next,"team_ids":[],"fallback_profile_id":null,
     })), StatusCode::INTERNAL_SERVER_ERROR).await;
+    CHANGES.off(failure);
     assert!(LATE_FAILURE_REACHED.load(Ordering::SeqCst));
     assert!(!failed.to_string().contains("replayable"));
     assert_eq!(revision().await?, (owner, 9));
@@ -271,12 +285,21 @@ async fn postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_mem
     .fetch_one(&pool)
     .await?;
     assert_eq!(rolled_back, (0, 0));
+    assert_eq!(profile_jobs().await?, 1);
 
     let transferred = expect(
         edit(&admin_token, json!({"user_id":next,"team_ids":[]})),
         StatusCode::OK,
     )
     .await;
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM agent_skills WHERE agent_id=$1 AND skill_id=$2)",
+    )
+    .bind(id)
+    .bind(late_skill)
+    .fetch_one(&pool)
+    .await?);
+    assert_eq!(profile_jobs().await?, 2);
     assert_eq!(transferred["user_id"], next);
     assert_eq!(transferred["team_ids"], json!([]));
     assert_eq!(revision().await?, (next, 10));

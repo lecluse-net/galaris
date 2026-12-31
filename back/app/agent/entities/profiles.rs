@@ -1,6 +1,5 @@
 //! Driver and model selections for admission. Retain the caller's locks and
 //! keep personal instructions and model choices out of shared catalogues.
-use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgExecutor};
 
 /// Reserve the agent for an effect, or share its current identity for a read.
@@ -178,28 +177,6 @@ pub(crate) async fn lock_profile_in(
     .bind(id)
     .bind(owner)
     .fetch_optional(db)
-    .await
-}
-
-/// Keep the profile and both model labels in one statement for Work analysis.
-pub(crate) async fn lock_analysis_profile(
-    db: &mut PgConnection,
-    id: i32,
-    default: Option<i32>,
-) -> Result<Value, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT jsonb_build_object('personality',a.personality,'job_title',a.job_title,
-           'job_description',a.job_description,
-           'standard_model',CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('id',s.id,'label',s.label,'model',s.llm_name) END,
-           'high_model',CASE WHEN h.id IS NOT NULL THEN jsonb_build_object('id',h.id,'label',h.label,'model',h.llm_name) END)
-         FROM public.agents a LEFT JOIN public.llm_profiles p ON p.id=coalesce(a.profile_id,$2)
-         LEFT JOIN public.llms s ON s.id=p.text_standard_llm_id
-         LEFT JOIN public.llms h ON h.id=coalesce(p.text_high_llm_id,p.text_standard_llm_id)
-         WHERE a.id=$1 AND a.deleted_at IS NULL FOR SHARE OF a",
-    )
-    .bind(id)
-    .bind(default)
-    .fetch_one(db)
     .await
 }
 

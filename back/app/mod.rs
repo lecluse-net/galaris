@@ -1,5 +1,8 @@
 pub(crate) mod signals;
 pub(crate) mod agent;
+#[cfg(test)]
+#[path = "../tests/backend/agent_lifecycle/mod.rs"]
+mod agent_lifecycle;
 #[cfg(not(any(test, galaris_coverage)))]
 pub(crate) use galaris_app_audio as audio;
 #[cfg(any(test, galaris_coverage))]

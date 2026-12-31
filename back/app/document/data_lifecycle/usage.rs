@@ -1,7 +1,7 @@
 //! Authorize the Data document and each referring domain independently.
 //! Counts and pages observe the same live policy snapshot.
 use super::*;
-use crate::app::{agent, process};
+use crate::app::{inference, process};
 use serde::Deserialize;
 
 #[derive(Default, Deserialize, Serialize)]
@@ -85,7 +85,7 @@ pub(crate) async fn list(
                 process::data_usages(&mut tx, &uris, user, global, admin, runs, size, offset)
                     .await?
             }
-            Kind::Agents => agent::data_usages(&mut tx, &uris, user, global, size, offset).await?,
+            Kind::Agents => inference::agent_data_usages(&mut tx, &uris, user, global, size, offset).await?,
         }
     } else {
         (0, json!([]))
