@@ -60,6 +60,7 @@ pub(crate) use projection::sources::process::project_process;
 pub(crate) use projection::stage_index;
 pub(crate) use projection::{stage_agent_archive, stage_agent_profiles, stage_goal_projections};
 pub(crate) use projection::{enqueue_document_projections, enqueue_document_projection, stage_document_structure};
+pub(crate) use projection::{DUE_DOCUMENT_PROJECTIONS, consume_document_projections};
 mod recall;
 mod rebuild;
 pub(crate) use rebuild::rebuild;

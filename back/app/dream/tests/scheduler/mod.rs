@@ -63,6 +63,10 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     sqlx::query("UPDATE public.document_tags SET deleted_at=now() WHERE deleted_at IS NULL")
         .execute(&mut *tx)
         .await?;
+    sqlx::query("UPDATE public.memory_automation_jobs SET status='success'
+                 WHERE kind='document_projection' AND status='pending'")
+        .execute(&mut *tx)
+        .await?;
     let source = Uuid::new_v4();
     let folder = Uuid::new_v4();
     let (agent,user)=sqlx::query_as::<_,(i32,i32)>(
@@ -114,6 +118,10 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
         300.
     );
     let (runtime, _observations) = watch::channel(Snapshot::starting());
+    crate::app::memory::stage_document_structure(&mut tx, &[source], &[folder]).await?;
+    let completed = "SELECT count(*) FROM public.memory_automation_jobs
+        WHERE kind='document_projection' AND status='success' AND attempts=1
+          AND payload->>'identity' IN ($1,$2)";
     assert!(config.enabled);
     assert!(matches!(
         select(&mut tx, &config, &runtime).await?,
@@ -205,7 +213,11 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
         .0
         .unwrap();
     assert_eq!(recovered.id, first.id);
+    assert_eq!(sqlx::query_scalar::<_, i64>(completed)
+        .bind(source.to_string()).bind(folder.to_string()).fetch_one(&mut *tx).await?, 0);
     assert!(apply(&mut tx, &recovered).await.unwrap());
+    assert_eq!(sqlx::query_scalar::<_, i64>(completed)
+        .bind(source.to_string()).bind(folder.to_string()).fetch_one(&mut *tx).await?, 1);
     settle(&mut tx, &resumed, config.attempts, false).await?;
     let receipt: (String, i32, i32, Option<Uuid>) = sqlx::query_as(
         "SELECT status,attempts,result_count,lease_token FROM public.dream_receipts WHERE id=$1",
@@ -223,6 +235,24 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.document_tags t JOIN public.memory_items m
     ON m.id=t.memory_item_id WHERE t.id=$1 AND m.owner_user_id=$2 AND m.node_kind='folder' AND m.deleted_at IS NULL)")
     .bind(folder).bind(user).fetch_one(&mut *tx).await?);
+    assert!(select(&mut tx, &config, &runtime).await?.1 == Outcome::Empty);
+    assert_eq!(sqlx::query_scalar::<_, i64>(completed)
+        .bind(source.to_string()).bind(folder.to_string()).fetch_one(&mut *tx).await?, 2);
+
+    // Two changes after today's pass share one refresh, even without a new revision.
+    crate::app::memory::stage_document_structure(&mut tx, &[source], &[]).await?;
+    crate::app::memory::stage_document_structure(&mut tx, &[source], &[]).await?;
+    let queued = select(&mut tx, &config, &runtime).await?.0.unwrap();
+    assert_eq!(queued.identity(), Some(source));
+    sqlx::query("SAVEPOINT before_effects").execute(&mut *tx).await?;
+    assert!(apply(&mut tx, &queued).await.unwrap());
+    sqlx::query("ROLLBACK TO SAVEPOINT before_effects").execute(&mut *tx).await?;
+    assert_eq!(sqlx::query_scalar::<_, i64>(completed)
+        .bind(source.to_string()).bind(folder.to_string()).fetch_one(&mut *tx).await?, 2);
+    assert!(apply(&mut tx, &queued).await.unwrap());
+    assert!(!apply(&mut tx, &queued).await.unwrap());
+    assert_eq!(sqlx::query_scalar::<_, i64>(completed)
+        .bind(source.to_string()).bind(folder.to_string()).fetch_one(&mut *tx).await?, 4);
     assert!(select(&mut tx, &config, &runtime).await?.1 == Outcome::Empty);
     sqlx::query("UPDATE public.memory_items SET lock_version=lock_version+1 WHERE id=$1")
         .bind(source)

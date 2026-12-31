@@ -172,7 +172,11 @@ async fn claim(
     if process_first && let Some(row) = process::claim(db, token, config.lease).await? {
         return Ok(Some(row));
     }
-    if let Some(row) = sqlx::query_as::<_, Claim>(include_str!("scheduler/structure.sql"))
+    static STRUCTURE: LazyLock<String> = LazyLock::new(|| format!(
+        include_str!("scheduler/structure.sql"),
+        projections = crate::app::memory::DUE_DOCUMENT_PROJECTIONS,
+    ));
+    if let Some(row) = sqlx::query_as::<_, Claim>(STRUCTURE.as_str())
         .bind(KEY)
         .bind(token)
         .bind(config.lease)
@@ -250,6 +254,8 @@ async fn apply(
         process::KEY => process::apply(tx, row).await?,
         KEY => {
             let id = row.identity().ok_or(sqlx::Error::RowNotFound)?;
+            crate::app::memory::consume_document_projections(tx, id, row.subject_kind == "folder")
+                .await?;
             let count = super::structure::scheduled(tx, &row.subject_kind, id).await?;
             (count as i32, json!({"identity":id}))
         }
