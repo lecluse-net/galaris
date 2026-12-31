@@ -247,6 +247,12 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
     assert_eq!(stored["cost_estimated"], true);
     assert_eq!(stored["source"], "pricing");
     assert_eq!(stored["effective_model"], "fixture-ollama");
+    let provider: String = sqlx::query_scalar("SELECT provider_code FROM llm_calls WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(provider, "ollama");
 
     let legacy = request(
         &bearer,
@@ -408,6 +414,25 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
          FROM llm_calls WHERE requester_user_id=$1 AND status='failed' AND purpose='profile.embedding'",
     ).bind(requester).fetch_one(&pool).await.unwrap();
     assert_eq!(failures, (6, 1));
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    sqlx::query("UPDATE llm_providers SET base_url=$1 WHERE name=$2")
+        .bind(format!("http://{}/private-route", socket.local_addr().unwrap()))
+        .bind(format!("fixture-ollama-{marker}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let refused = request(&bearer, json!({"model":ollama,"input":"private-input"}))
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_GATEWAY);
+    let body: Value = serde_json::from_slice(&refused.bytes().await.unwrap()).unwrap();
+    assert_eq!(body["detail"], crate::app::llm::embedding::CONNECTION_FAILED);
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM failure_incidents i JOIN llm_calls c ON c.id=i.llm_call_id
+         WHERE c.requester_user_id=$1 AND c.provider_code='ollama' AND i.error_code='connection'",
+    ).bind(requester).fetch_one(&pool).await.unwrap();
+    assert_eq!(recorded, 1);
     sqlx::query("UPDATE llm_providers SET deleted_at=clock_timestamp() WHERE name = ANY($1)")
         .bind([
             format!("fixture-embed-{marker}"),

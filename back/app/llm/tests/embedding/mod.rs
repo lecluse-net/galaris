@@ -12,6 +12,24 @@ use rig_core::http_client::Bytes;
 
 use super::*;
 
+#[tokio::test]
+async fn embedding_connection_failure_preserves_only_safe_diagnostics() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    // Reserve the port without listening so the connection is refused.
+    let base = format!("http://{}/private-route", socket.local_addr().unwrap());
+    let driver = EmbeddingDriver::new(&base, "fixture".into(), "private-key".into(), false, None).unwrap();
+    let batch = EmbeddingBatch::new(vec!["private-input".into()], None).unwrap();
+    let mut diagnostic = Value::Null;
+    let Err(error) = driver.run_traced(batch, &mut diagnostic).await else {
+        panic!("Expected a connection failure");
+    };
+    assert_eq!(diagnostic["reason"], "connection");
+    assert_eq!(diagnostic["http_status"], Value::Null);
+    assert!(!diagnostic.to_string().contains("private"));
+    assert!(!error.to_string().contains("private"));
+}
+
 #[derive(Default)]
 struct Probe {
     asks: Mutex<Vec<String>>,

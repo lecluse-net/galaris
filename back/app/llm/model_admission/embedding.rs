@@ -131,7 +131,7 @@ pub(in crate::app::llm) async fn admit_embedding_in(
         llm_id: model.llm_id,
         provider_id: model.provider_id,
         provider_name: model.provider_name,
-        provider_code: model.catalog_code,
+        provider_code: model.catalog_code.or_else(|| ollama.then(|| model.provider_type.clone())),
         model: model.model_name,
         pricing: TokenPricing {
             cached_input: None,

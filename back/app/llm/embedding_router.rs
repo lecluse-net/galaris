@@ -372,6 +372,7 @@ impl Accepted {
 }
 
 fn embedding_failure(error: InferenceError, headers: &HeaderMap) -> ApiError {
+    use super::embedding::{CONNECTION_FAILED, READ_FAILED, TIMED_OUT, TRANSPORT_FAILED};
     let status = if error == InferenceError::Cancelled {
         StatusCode::SERVICE_UNAVAILABLE
     } else {
@@ -381,11 +382,33 @@ fn embedding_failure(error: InferenceError, headers: &HeaderMap) -> ApiError {
         status,
         localized(
             headers,
-            [
-                "Embedding inference did not complete.",
-                "L’inférence d’embeddings n’a pas abouti.",
-                "向量嵌入推理未完成。",
-            ],
+            match error {
+                InferenceError::Provider(CONNECTION_FAILED) => [
+                    CONNECTION_FAILED,
+                    "Connexion au fournisseur d’embeddings impossible.",
+                    "无法连接到向量嵌入服务。",
+                ],
+                InferenceError::Provider(TIMED_OUT) => [
+                    TIMED_OUT,
+                    "Le délai de réponse du fournisseur d’embeddings a expiré.",
+                    "向量嵌入服务请求超时。",
+                ],
+                InferenceError::Provider(READ_FAILED) => [
+                    READ_FAILED,
+                    "Impossible de lire la réponse du fournisseur d’embeddings.",
+                    "无法读取向量嵌入服务的响应。",
+                ],
+                InferenceError::Provider(TRANSPORT_FAILED) => [
+                    TRANSPORT_FAILED,
+                    "La communication avec le fournisseur d’embeddings a échoué.",
+                    "与向量嵌入服务通信失败。",
+                ],
+                _ => [
+                    "Embedding inference did not complete.",
+                    "L’inférence d’embeddings n’a pas abouti.",
+                    "向量嵌入推理未完成。",
+                ],
+            },
         ),
     )
 }
