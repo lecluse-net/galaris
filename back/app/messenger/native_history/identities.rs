@@ -1,7 +1,7 @@
-//! Resolve remote identities for read projections and initial Talk imports.
+//! Resolve remote identities for read projections and initial provider imports.
 use super::{Member, Tx};
 use crate::app::{
-    connection::{messenger_account::matches_protocol, parameters},
+    connection::{parameters},
     services::management_read::is_sealed_connection_value,
 };
 use std::collections::HashMap;
@@ -41,11 +41,7 @@ pub(super) async fn enrich(
         {
             continue;
         }
-        let role = if matches_protocol(source, "nextcloud_talk") {
-            "login"
-        } else {
-            "user_id"
-        };
+        let role = super::super::text::author_parameter(source);
         requested.insert(person.id, role);
     }
     let matches = configured_agents(db, requested).await?;
@@ -60,7 +56,7 @@ pub(super) async fn enrich(
 
 /// Only freshly inserted observations may acquire an initial agent binding.
 /// Conflict losers never overwrite a local human link or a previous agent.
-pub(super) async fn bind_new_talk_accounts(
+pub(super) async fn bind_imported_accounts(
     db: &mut Tx<'_>,
     inserted: &[(Uuid, String)],
 ) -> Result<(), sqlx::Error> {

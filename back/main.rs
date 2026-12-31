@@ -43,7 +43,21 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     if let [command, options @ ..] = arguments.as_slice()
         && command == "generate-accessors"
     {
-        authorize::accessors::run(options)?;
+        // Each bridge ships its own frontend policies. Validate the same
+        // privilege pairs as the main catalogue before writing either output.
+        let owner = match options {
+            [target] => target.strip_prefix("parameters-ts:"),
+            _ => None,
+        };
+        let parameters = [String::from("parameters-ts")];
+        authorize::accessors::run(
+            if owner.is_some() { &parameters } else { options },
+            modules::ACTIVE.iter().flat_map(|module| module.privileges.iter().copied()),
+            params::access_policies().filter(|(name, _)| {
+                bridge::PARAMETER_OWNERS.iter().find(|(_, key)| key == name)
+                    .map(|(bridge, _)| *bridge) == owner
+            }),
+        )?;
         return Ok(ExitCode::SUCCESS);
     }
     if let [command, backup @ ..] = arguments.as_slice()

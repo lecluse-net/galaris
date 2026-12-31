@@ -1,4 +1,4 @@
-import type { ProjectWork } from '@/core/util/composition/projectWork'
+import type { ProjectWork } from '@/composition/projectWork'
 import type { SharingState } from '@/app/share'
 import type { ProjectTask, TaskStatus } from './service'
 

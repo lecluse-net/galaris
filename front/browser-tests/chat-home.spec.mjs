@@ -315,7 +315,7 @@ test('home finds unread internal conversations and excludes archives and externa
   await page.setViewportSize({ width: 390, height: 900 })
   const rooms = [
     { ...room, unread_count: 1 },
-    { ...room, id: 'external-unread', label: 'Synthetic external discussion', source: 'nextcloud_talk', unread_count: 1 },
+    { ...room, id: 'external-unread', label: 'Synthetic external discussion', source: 'matrix', unread_count: 1 },
     { ...room, id: 'archived', label: 'Synthetic archived discussion', archived: true, unread_count: 0 },
   ]
   const { requests } = await home(page, { rooms })

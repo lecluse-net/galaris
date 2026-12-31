@@ -8,7 +8,7 @@ import { quasar, transformAssetUrls } from '@quasar/vite-plugin'
 import { VitePWA } from 'vite-plugin-pwa'
 import { developmentWorkerRecovery } from './pwa/developmentWorkerRecovery'
 import { documentRuntimeLibraries } from './core/util/composition/vite/documentRuntimeLibraries'
-import { localeCatalogs } from './core/util/composition/vite/localeCatalogs'
+import { localeCatalogs } from './composition/vite/localeCatalogs'
 import { backendProxy } from './core/util/composition/vite/backendProxy'
 
 interface RouteFolder {
@@ -82,7 +82,7 @@ export default defineConfig({
         rolldownOptions: {
             output: {
                 codeSplitting: {
-                    groups: [{ name: 'startup', test: /[\\/]core[\\/]main\.ts$/, includeDependenciesRecursively: true }],
+                    groups: [{ name: 'startup', test: /[\\/]main\.ts$/, includeDependenciesRecursively: true }],
                 },
             },
         },

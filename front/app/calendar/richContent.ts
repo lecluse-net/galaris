@@ -1,6 +1,5 @@
 import type { RichContentContribution } from '@/core/util'
 import { referenceCardHtml } from '@/core/util/facade'
-import { calendarService } from './services/calendarService'
 import { calendarLabel } from './presentation'
 
 function idFrom(value: string): string | null {
@@ -13,19 +12,21 @@ function idFrom(value: string): string | null {
   } catch { return null }
 }
 
+const service = async () => (await import('./services/calendarService')).calendarService
+
 export default {
   schemes: ['galaris'],
   canonical(value) { const id = idFrom(value); return id ? `galaris://calendar/${id}` : null },
   async search(query, formatting) {
-    return (await calendarService.searchResources(query)).map(calendar => ({ uri: calendar.uri, title: calendar.label, context: formatting.t('agenda.calendar') }))
+    return (await (await service()).searchResources(query)).map(calendar => ({ uri: calendar.uri, title: calendar.label, context: formatting.t('agenda.calendar') }))
   },
   href(uri) { const id = idFrom(uri); return id ? `/calendar?calendar_id=${id}` : null },
   target(uri, title = '', agentId = null) { const id = idFrom(uri); return id ? { kind: 'calendar', id, title, agentId } : null },
-  async title(uri) { const id = idFrom(uri); return id ? (await calendarService.get(Number(id))).label : uri },
+  async title(uri) { const id = idFrom(uri); return id ? (await (await service()).get(Number(id))).label : uri },
   async card(uri, _agentId, formatting) {
     const id = idFrom(uri)
     if (!id) throw new Error('Invalid Calendar reference')
-    const calendar = await calendarService.get(Number(id))
+    const calendar = await (await service()).get(Number(id))
     return referenceCardHtml(`galaris://calendar/${id}`, calendarLabel(calendar, formatting.t), [formatting.t('agenda.calendar'), calendar.timezone])
   },
 } satisfies RichContentContribution

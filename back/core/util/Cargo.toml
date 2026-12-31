@@ -10,3 +10,4 @@ path = "mod.rs"
 
 [dependencies]
 regex.workspace = true
+url.workspace = true

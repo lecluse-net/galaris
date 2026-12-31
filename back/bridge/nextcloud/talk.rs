@@ -1,16 +1,10 @@
-//! Talk transport shared by the live inbox and private Goal questions.
-//! Each reader maintains its own cursor, independent of passive history.
-use super::history;
+//! Room transport. The caller owns authorization, delivery and the transaction.
+use super::{Account,history};
+use crate::core::http::remote_json as remote;
 mod inbox;
-use crate::{
-    app::messenger::{
-        external_delivery::{self, Anchor, Claim, DeliveryBatch, DeliveryError, Sent},
-        external_ingress::{RoomKind, Scope},
-        remote::{self, Account},
-    },
-    core::{http::AppState, crypto::Encryption},
-};
-pub(crate) use inbox::{archive_matches, serve};
+mod journal;
+pub(crate) use journal::scopes;
+pub(crate) use inbox::{archive_matches,bound,synchronize,Receiver,POLL,INTERVAL};
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,78 +12,25 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 type Tx<'a> = Transaction<'a, Postgres>;
-const DENIED: DeliveryError = DeliveryError::Revoked;
 
-pub(crate) async fn binding(
-    tx: &mut Tx<'_>,
-    scope: Scope,
-    key: &Encryption,
-    base: &str,
-    anchor: &Anchor,
-) -> Result<[u8; 32], DeliveryError> {
-    proof(tx, scope, key, Some(base), anchor, None).await
+pub(crate) enum Error {
+    Revoked,
+    Conflict,
+    Storage(sqlx::Error),
 }
 
-pub(crate) async fn admitted_binding(
-    tx: &mut Tx<'_>,
-    scope: Scope,
-    key: &Encryption,
-    source: Uuid,
-) -> Result<[u8; 32], DeliveryError> {
-    let anchor = external_delivery::resolve_anchor(tx, scope, source).await?;
-    proof(tx, scope, key, None, &anchor, None).await
+impl From<sqlx::Error> for Error {
+    fn from(error: sqlx::Error) -> Self { Self::Storage(error) }
 }
+const DENIED: Error = Error::Revoked;
 
-async fn proof(
-    tx: &mut Tx<'_>,
-    scope: Scope,
-    key: &Encryption,
-    base: Option<&str>,
-    anchor: &Anchor,
-    transport: Option<&Account>,
-) -> Result<[u8; 32], DeliveryError> {
-    let (values, current) = remote::binding(tx, scope).await.ok_or(DENIED)?;
-    if scope.protocol != "nextcloud_talk"
-        || base.is_some_and(|url| url != current)
-        || values
-            .value("login", Some(key))
-            .map_err(|_| DENIED)?
-            .as_deref()
-            != Some(anchor.bot_id())
-        || !valid_token(anchor.room_id())
-    {
-        return Err(DENIED);
-    }
-    if base.is_none() && !inbox::bound(tx, scope, &current, anchor.bot_id()).await? {
-        return Err(DENIED);
-    }
-    let fingerprint = values.fingerprint(key).map_err(|_| DENIED)?;
-    if transport.is_some_and(|client| !client.matches_binding(scope, &current, fingerprint)) {
-        return Err(DENIED);
-    }
-    let mut proof = json!([
-            current,
-            fingerprint,
-            anchor.room_id(),
-            anchor.sender_id(),
-            anchor.remote_id()
-        ]);
-    if matches!(anchor.room_kind(), RoomKind::Group) {
-        if base.is_some() {
-            return Err(DENIED);
-        }
-        proof.as_array_mut().ok_or(DENIED)?.push(json!("group"));
-    }
-    Ok(Sha256::digest(proof.to_string()).into())
-}
-
-fn request(account: &Account, method: Method, path: &str) -> Option<RequestBuilder> {
+fn request(account: &impl Account, method: Method, path: &str) -> Option<RequestBuilder> {
     Some(
         account
-            .client
+            .client()
             .request(
                 method,
-                format!("{}/ocs/v2.php/apps/spreed/api/{path}", account.base),
+                format!("{}/ocs/v2.php/apps/spreed/api/{path}", account.base()),
             )
             .basic_auth(account.value("login")?, Some(account.value("password")?))
             .header("OCS-APIRequest", "true")
@@ -152,8 +93,8 @@ fn joined(members: &Value, bot: &str, group: bool) -> Option<std::collections::H
     Some(ids)
 }
 
-async fn participants(
-    account: &Account,
+pub(crate) async fn participants(
+    account: &impl Account,
     token: &str,
     bot: &str,
     expected_group: bool,
@@ -179,139 +120,21 @@ async fn participants(
 #[cfg(test)]
 include!("tests/talk/cases.rs");
 
-async fn checked(
-    tx: &mut Tx<'_>,
-    state: &AppState,
-    account: &Account,
-    source: Uuid,
-    expected: [u8; 32],
-    referrer: bool,
-) -> Result<Anchor, DeliveryError> {
-    let scope = account.scope();
-    let anchor = if referrer {
-        external_delivery::resolve_referrer(tx, scope, source).await?
-    } else {
-        external_delivery::resolve_anchor(tx, scope, source).await?
-    };
-    if proof(
-        tx,
-        scope,
-        state.encryption.as_deref().ok_or(DENIED)?,
-        referrer.then_some(account.base.as_str()),
-        &anchor,
-        Some(account),
-    )
-    .await?
-        != expected
-    {
-        return Err(DENIED);
-    }
-    Ok(anchor)
+pub(crate) fn prepare(account: &impl Account, room: &str, parent: &str, text: &str) -> Option<(RequestBuilder,u64)> {
+    let parent = parent.parse::<u64>().ok()?;
+    let send = request(account, Method::POST, &format!("v1/chat/{}", segment(room)))?
+        .json(&json!({"message":text,"replyTo":parent}));
+    Some((send,parent))
 }
 
-async fn open(
-    state: &AppState,
-    scope: Scope,
-    source: Uuid,
-    expected: [u8; 32],
-    referrer: bool,
-) -> Result<(Account, Anchor), DeliveryError> {
-    let account = Account::load(state, scope).await.ok_or(DENIED)?;
-    let mut tx = state.pool.begin().await?;
-    let anchor = checked(&mut tx, state, &account, source, expected, referrer).await?;
-    tx.commit().await?;
-    let group = matches!(anchor.room_kind(), RoomKind::Group);
-    if (group && referrer)
-        || !participants(&account, anchor.room_id(), anchor.bot_id(), group)
-            .await
-            .is_some_and(|members| members.contains(anchor.sender_id()))
-    {
-        return Err(DENIED);
-    }
-    Ok((account, anchor))
-}
-
-pub(crate) async fn reply_to_admitted(
-    state: &AppState,
-    scope: Scope,
-    source: Uuid,
-    delivery: Uuid,
-    text: &str,
-    expected: [u8; 32],
-) -> Result<Vec<Uuid>, DeliveryError> {
-    send(state, scope, source, delivery, text, expected, false).await
-}
-
-pub(crate) async fn reply(
-    state: &AppState,
-    scope: Scope,
-    source: Uuid,
-    delivery: Uuid,
-    text: &str,
-    expected: [u8; 32],
-) -> Result<Vec<Uuid>, DeliveryError> {
-    send(state, scope, source, delivery, text, expected, true).await
-}
-
-async fn send(
-    state: &AppState,
-    scope: Scope,
-    source: Uuid,
-    delivery: Uuid,
-    text: &str,
-    expected: [u8; 32],
-    referrer: bool,
-) -> Result<Vec<Uuid>, DeliveryError> {
-    let (account, anchor) = open(state, scope, source, expected, referrer).await?;
-    let parent = anchor.remote_id().parse::<u64>().map_err(|_| DENIED)?;
-    let send = request(
-        &account,
-        Method::POST,
-        &format!("v1/chat/{}", segment(anchor.room_id())),
-    )
-    .ok_or(DENIED)?
-    .json(&json!({"message":text,"replyTo":parent}));
-    let parts = [text];
-    let batch = DeliveryBatch::new(delivery, &parts)?;
-    let mut tx = state.pool.begin().await?;
-    let current = checked(&mut tx, state, &account, source, expected, referrer).await?;
-    let attempt = match external_delivery::claim(&mut tx, scope, &current, &batch, 0).await? {
-        Claim::Sent(id) => return Ok(vec![id]),
-        Claim::NotSafeToRetry => return Err(DeliveryError::Conflict),
-        Claim::Attempt(a) => a,
-    };
-    tx.commit().await?;
-    let receipt = tokio::select! {
-        biased;
-        _=state.shutdown.cancelled()=>None,
-        result=data(send)=>result,
-    };
-    let mut tx = state.pool.begin().await?;
-    let Some(remote) = receipt
+pub(crate) async fn deliver((send,parent): (RequestBuilder,u64), bot: &str, room: &str) -> Option<u64> {
+    data(send).await
         .filter(|v| {
-            v["actorId"] == anchor.bot_id()
-                && v["token"].as_str().is_none_or(|t| t == anchor.room_id())
+            v["actorId"] == bot
+                && v["token"].as_str().is_none_or(|t| t == room)
         })
         .and_then(|v| number(&v["id"]))
         .filter(|&id| id != 0 && id != parent)
-    else {
-        external_delivery::mark_unknown(&mut tx, scope, &attempt).await?;
-        tx.commit().await?;
-        return Err(DeliveryError::Conflict);
-    };
-    checked(&mut tx, state, &account, source, expected, referrer).await?;
-    let id = external_delivery::finish(
-        &mut tx,
-        scope,
-        &attempt,
-        Sent {
-            remote_id: &remote.to_string(),
-            observed_at: chrono::Utc::now(),
-        },
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(vec![id])
 }
 
 fn number(value: &Value) -> Option<u64> {
@@ -327,20 +150,15 @@ pub(crate) struct Reply {
 }
 
 pub(crate) async fn replies(
-    state: &AppState,
-    scope: Scope,
-    source: Uuid,
-    expected: [u8; 32],
-    after: u64,
-) -> Result<(u64, Vec<Reply>), DeliveryError> {
-    let (account, anchor) = open(state, scope, source, expected, true).await?;
-    let rows = page(&account, anchor.room_id(), Some(after)).await?;
+    account: &impl Account, room: &str, sender: &str, after: u64,
+) -> Result<(u64, Vec<Reply>), Error> {
+    let rows = page(account, room, Some(after)).await?;
     let mut cursor = after;
     let mut replies = Vec::new();
     for row in &rows {
         let id = number(&row["id"]).ok_or(DENIED)?;
         cursor = cursor.max(id);
-        if id <= after || row["actorType"] != "users" || row["actorId"] != anchor.sender_id() {
+        if id <= after || row["actorType"] != "users" || row["actorId"] != sender {
             continue;
         }
         let Some(parent) = number(&row["parent"]["id"]).filter(|&p| p != 0 && p != id) else {
@@ -364,10 +182,10 @@ pub(crate) async fn replies(
 }
 
 async fn page(
-    account: &Account,
+    account: &impl Account,
     token: &str,
     after: Option<u64>,
-) -> Result<Vec<Value>, DeliveryError> {
+) -> Result<Vec<Value>, Error> {
     let mut url = request(account, Method::GET, &format!("v1/chat/{}", segment(token)))
         .ok_or(DENIED)?
         .build()
@@ -384,7 +202,7 @@ async fn page(
             .append_pair("lastKnownMessageId", &after.to_string());
     }
     *url.timeout_mut() = crate::core::settings::remote_control_timeout(20);
-    let response = account.client.execute(url).await.map_err(|_| DENIED)?;
+    let response = account.client().execute(url).await.map_err(|_| DENIED)?;
     if matches!(response.status().as_u16(), 204 | 304) {
         return Ok(vec![]);
     }
@@ -405,3 +223,21 @@ async fn page(
     rows.sort_by_key(|r| number(&r["id"]));
     Ok(rows)
 }
+
+pub(crate) const PROTOCOL: &str = env!("ROOM_PROTOCOL");
+pub(crate) const CURSOR: &str = "talk_cursor";
+pub(crate) const DEADLINE: &str = "talk_poll_at";
+pub(crate) const LABEL: &str = "Nextcloud Talk";
+pub(crate) const WORKER: &str = "rust-talk-text";
+pub(crate) const OWNER: &str = "rust-talk-delivery";
+pub(crate) const AUTHOR: &str = "login";
+pub(crate) const UNCONFIRMED: &str = "Talk delivery unconfirmed";
+pub(crate) const RECEIPT: &str = "awaiting_nextcloud_talk_receipt";
+
+pub(crate) const SETTINGS: &[(&str,&str,&str)] = &[
+    ("base_url", "Base Url", "Nextcloud server URL shared by the Tool"),
+];
+pub(crate) const PARAMETERS: &[(&str,&str,&str)] = &[
+    ("login", "Login", "Nextcloud login for the agent account"),
+    ("password", "Password", "Nextcloud password"),
+];

@@ -39,7 +39,8 @@ fn aliases(platform: &str) -> Result<&'static [&'static str], Failure> {
         "discord" => &["discord"],
         "whatsapp" => &["whatsapp", "wa.me"],
         "one_bot" => &["onebot", "one_bot", "qq"],
-        "nextcloud_talk" => &["nextcloud"],
+        #[cfg(room_polling)]
+        env!("ROOM_PROTOCOL") => &[env!("ROOM_CONTACT_ALIAS")],
         _ => return Err(Failure::Invalid),
     })
 }

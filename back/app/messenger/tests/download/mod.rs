@@ -146,16 +146,16 @@ async fn postgres_archived_download_follows_the_original_account_and_drops_revok
     INSERT INTO agents(user_id,title_id,code,first_name,last_name) SELECT owner.id,title.id,$2,'Synthetic','Files' FROM owner,title RETURNING id")
         .bind(format!("{marker}@example.invalid")).bind(format!("media-{marker}")).fetch_one(&pool).await.unwrap();
     sqlx::query("UPDATE params SET value=CASE WHEN name='MESSENGER_ENABLED_CHANNELS' THEN $1 ELSE $2 END WHERE name IN ('MESSENGER_ENABLED_CHANNELS','MESSENGER_WHATSAPP_GRAPH_URL')")
-        .bind(r#"["matrix","telegram","nextcloud_talk","whatsapp"]"#).bind(&base).execute(&pool).await.unwrap();
+        .bind(serde_json::json!(["matrix","telegram",crate::modules::ROOM_PROTOCOL,"whatsapp"]).to_string()).bind(&base).execute(&pool).await.unwrap();
 
     let mut outcomes = Vec::new();
     for (kind, room, external, url, config) in [
         (
-            "nextcloud_talk",
+            crate::modules::ROOM_PROTOCOL.expect("polling fixture"),
             "demo",
             "44",
             "sender.txt",
-            json!({"service":"nextcloud_talk","settings":{"base_url":base},"param_map":{"login":"login","password":"token"}}),
+            json!({"service":crate::modules::ROOM_PROTOCOL.expect("polling fixture"),"settings":{"base_url":base},"param_map":{"login":"login","password":"token"}}),
         ),
         (
             "telegram",

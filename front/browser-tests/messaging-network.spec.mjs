@@ -1,3 +1,4 @@
+import { adapters } from '../test-support/bridge-capabilities.mjs'
 import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 
 test('Matrix reception displays the encryption error and clears it after a successful retry', async ({ page }, testInfo) => {
@@ -30,7 +31,7 @@ test('reception checks are scoped to the selected messaging provider', async ({ 
     return route.fulfill({ json: { provider, ok: false, connections: [] } })
   })
   await mount(page, 'core/params/components/MessagingSettingsPanel.vue', { privileges: ['MESSAGING_CONFIG_EDIT'] })
-  for (const [label, provider] of [['Telegram', 'telegram'], ['Matrix', 'matrix'], ['Nextcloud Talk', 'nextcloud_talk'], ['OneBot 11', 'one_bot'], ['WhatsApp', 'whatsapp'], ['Galaris', 'internal']]) {
+  for (const [label, provider] of [['Telegram', 'telegram'], ['Matrix', 'matrix'], ...adapters.map(item => [item.label, item.messaging]), ['OneBot 11', 'one_bot'], ['WhatsApp', 'whatsapp'], ['Galaris', 'internal']]) {
     await page.getByRole('tab', { name: label, exact: true }).click()
     await page.getByRole('button', { name: 'Test reception', exact: true }).click()
     await expect.poll(() => providers.at(-1)).toBe(provider)
@@ -79,7 +80,7 @@ for (const locale of ['fr', 'en', 'zh']) {
     await expect(page.getByRole('alert')).toBeVisible()
     await expect(page.getByRole('alert')).toContainText('https://[fd12::1]')
     await expect(page.getByRole('alert')).toContainText('localhost')
-    for (const kind of ['telegram', 'matrix', 'nextcloud_talk']) {
+    for (const kind of ['telegram', 'matrix', ...adapters.map(item => item.messaging)]) {
       await page.evaluate(kind => window.testApp.setProps({ kind, origin: 'http://localhost:8484' }), kind)
       await expect(page.getByRole('alert')).toHaveCount(0)
       await expect(page.getByRole('note')).toBeVisible()

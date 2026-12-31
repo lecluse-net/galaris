@@ -352,10 +352,10 @@ import { reactive, ref, computed, onMounted, onActivated, onDeactivated, onBefor
 import type { QTableProps } from 'quasar'
 import { useQuasar } from 'quasar'
 import { useConnectionStore, type Connection } from '../stores/connectionStore'
-import { accountLabel, useWorkspaceAccounts } from '@/core/util/composition/workspace/workspaceAccounts'
+import { accountLabel, useWorkspaceAccounts } from '@/composition/workspace/workspaceAccounts'
 import connectionService, { personalConnections, type PersonalConnection, type PersonalDraft,
   type ConnectionActionResult, type ConnectionCreate, type ConnectionUpdate } from '../services/connectionService'
-import WorkspaceUserSelect from '@/core/util/composition/workspace/WorkspaceUserSelect.vue'
+import WorkspaceUserSelect from '@/composition/workspace/WorkspaceUserSelect.vue'
 import { AgentSelect, useAgentChoices } from '@/app/agent'
 import ConnectionForm from './ConnectionForm.vue'
 import ConnectionTestButton from './ConnectionTestButton.vue'

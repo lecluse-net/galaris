@@ -1,3 +1,4 @@
+import type { TokenResponse } from '@/core/api'
 import api, {
     clearStoredSession,
     getStoredAccessToken,
@@ -76,10 +77,7 @@ export type UserAdminSubmission =
     | { create: UserAdminCreate }
     | { userId: number; update: UserUpdate & UserAdminSettings }
 
-export interface TokenResponse {
-    access_token: string
-    token_type: string
-}
+export type { TokenResponse } from '@/core/api'
 
 export interface MfaStatus {
     enabled: boolean

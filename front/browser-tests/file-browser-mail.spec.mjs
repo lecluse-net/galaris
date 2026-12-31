@@ -99,7 +99,7 @@ test('mail remains selectable and refreshable after its preview closes in the fi
     return route.fulfill({ json: listing(uri, uri === 'mail://' ? [folder] : [item('m1_first')]) })
   })
   await jsonRoute(page, '**/api/mail/browser/message?*', { ...detail('m1_first'), attachments: [] })
-  await mount(page, 'core/util/composition/resources/resourcePicker.vue', { props: { modelValue: true, agentId: 7 }, privileges: ['FILE_ACCESS', 'MAIL_ACCESS'] })
+  await mount(page, 'composition/resources/resourcePicker.vue', { props: { modelValue: true, agentId: 7 }, privileges: ['FILE_ACCESS', 'MAIL_ACCESS'] })
   await page.getByRole('button', { name: 'Open Mail', exact: true }).click()
   await page.getByRole('button', { name: 'Open INBOX', exact: true }).click()
   await page.getByRole('button', { name: 'Preview m1_first.eml', exact: true }).click()

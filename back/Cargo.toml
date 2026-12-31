@@ -8,6 +8,7 @@ rust-version = "1.100.1"
 publish = false
 
 [workspace.dependencies]
+url = "2.5.9"
 ammonia = "=4.2.6"
 axum = { version = "0.8.9", features = ["multipart"] }
 base64 = "0.23.1"
@@ -54,6 +55,9 @@ codegen-units = 256
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_coverage)'] }
+
+[build-dependencies]
+serde_json.workspace = true
 
 [dependencies]
 dbadmin = { path = "core/dbadmin" }
@@ -135,7 +139,7 @@ tracing.workspace = true
 tracing-subscriber = "0.3.24"
 unicode-normalization.workspace = true
 unicode-properties.workspace = true
-url = "2.5.9"
+url.workspace = true
 uuid.workspace = true
 xml = "1.4.0"
 zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

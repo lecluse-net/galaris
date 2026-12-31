@@ -19,7 +19,7 @@ pub(crate) mod mistral;
 pub(crate) mod models_dev;
 pub(crate) mod n8n;
 pub(crate) mod openai_messages;
-pub(crate) mod nextcloud;
+include!(concat!(env!("OUT_DIR"), "/installed.rs"));
 pub(crate) mod nvidia;
 pub(crate) mod ollama;
 pub(crate) mod one_bot;

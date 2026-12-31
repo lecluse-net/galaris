@@ -18,7 +18,7 @@ pub(crate) fn matches_protocol(configured: &str, protocol: &str) -> bool {
         .replace(['-', ' '], "_");
     let kind = value.strip_prefix("messenger.").unwrap_or(&value);
     match kind {
-        "nextcloud" | "talk" => protocol == "nextcloud_talk",
+        alias if crate::modules::ROOM_ALIASES.contains(&alias) => Some(protocol) == crate::modules::ROOM_PROTOCOL,
         "wa" => protocol == "whatsapp",
         "onebot" => protocol == "one_bot",
         _ => kind == protocol,

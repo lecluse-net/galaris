@@ -164,7 +164,7 @@ pub(crate) fn file_indexing_modes(
 ) -> Result<Vec<&'static str>, &'static str> {
     static MODES: OnceLock<Result<BridgeModes, serde_json::Error>> = OnceLock::new();
     let catalogue = MODES
-        .get_or_init(|| serde_json::from_str(include_str!("file_indexing_modes.json")))
+        .get_or_init(|| serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/file_indexing_modes.json"))))
         .as_ref()
         .map_err(|_| "invalid compiled File Share indexing catalogue")?;
     let provider = file_config["service"].as_str();

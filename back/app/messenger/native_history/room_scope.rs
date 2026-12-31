@@ -231,7 +231,7 @@ impl Room {
             && self
                 .source
                 .as_deref()
-                .is_some_and(|kind| matches_protocol(kind, "nextcloud_talk")))
+                .is_some_and(|kind| crate::modules::ROOM_PROTOCOL.is_some_and(|p| matches_protocol(kind, p))))
         .then(|| (self.connection_id, self.id, self.external_id.clone()))
     }
 

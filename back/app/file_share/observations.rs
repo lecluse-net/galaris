@@ -100,7 +100,7 @@ impl Observation<'_> {
         payload: serde_json::Value,
         browser: Option<Browser<'_>>,
     ) -> Result<bool, sqlx::Error> {
-        let queued = sqlx::query(concat!(include_str!("live_bindings.sql"), "
+        let queued = sqlx::query(concat!(include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")), "
             INSERT INTO public.file_observation_repairs
              (id,agent_id,connection_id,binding_stamp,runtime,started_at,payload,status,attempts,next_attempt_at)
             SELECT gen_random_uuid(),agent_id,connection_id,binding_stamp,'internal',$3,$4,'pending',0,statement_timestamp()

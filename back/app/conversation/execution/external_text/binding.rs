@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::messenger::external_ingress::input::{self, ContactAuthority, InputStatus};
-use crate::bridge::telegram::live::observed_binding;
+use crate::app::messenger::external_reply::{account_binding, observed_binding};
 use sha2::{Digest, Sha256};
 
 pub(super) struct Inputs {
@@ -14,50 +14,6 @@ pub(super) struct Inputs {
     pub prompt: String,
 }
 
-async fn account_binding(
-    tx: &mut Tx<'_>,
-    scope: Scope,
-    key: &Encryption,
-    row: &input::ExternalInput,
-) -> Result<[u8; 32], InferenceError> {
-    let room = row.room_id();
-    let sender = row.sender_id();
-    let bot = row.recipient_id();
-    use crate::{
-        app::messenger::external_delivery::DeliveryError,
-        bridge::{matrix, one_bot, whatsapp},
-    };
-    let delivery_error = |error| match error {
-        DeliveryError::Storage(_) => InferenceError::Storage,
-        _ => DENIED,
-    };
-    Ok(match scope.protocol {
-        "matrix" => {
-            matrix::admitted_room_binding(tx, scope, key, room, sender, bot, row.is_direct())
-                .await?
-        }
-        "whatsapp" => whatsapp::admitted_binding(tx, scope, key, room, sender, bot)
-            .await
-            .map_err(delivery_error)?,
-        "nextcloud_talk" => {
-            crate::bridge::nextcloud::talk::admitted_binding(tx, scope, key, row.id())
-                .await
-                .map_err(delivery_error)?
-        }
-        "one_bot" => {
-            one_bot::admitted_binding(tx, scope, key, room, sender, bot, row.is_direct())
-                .await
-                .map_err(delivery_error)?
-        }
-        "telegram" => observed_binding(tx, scope, key, row)
-            .await
-            .map_err(|error| match error {
-                crate::bridge::telegram::polling::Error::Journal => InferenceError::Storage,
-                _ => DENIED,
-            })?,
-        _ => return Err(DENIED),
-    })
-}
 
 pub(super) async fn capture(
     tx: &mut Tx<'_>,
@@ -87,14 +43,14 @@ pub(super) async fn capture(
     let (room,requester,language,contact,group):(Uuid,Option<i32>,String,String,bool)=sqlx::query_as(
         "SELECT room.id,r.requester_user_id,r.language,r.contact_permission_key,room.kind='group'
          FROM public.conversation_rounds r JOIN public.messenger_rooms room ON room.id=r.room_id
-         WHERE room.connection_id=$2 AND (room.kind='direct' OR (room.kind='group' AND $5 IN ('one_bot','matrix','telegram','nextcloud_talk'))) AND room.deleted_at IS NULL
+         WHERE room.connection_id=$2 AND (room.kind='direct' OR (room.kind='group' AND $5::boolean)) AND room.deleted_at IS NULL
            AND EXISTS(SELECT FROM public.agents WHERE id=$4 AND agent_driver IN ('internal','claude_embedded') AND deleted_at IS NULL)
            AND r.id=$1 AND r.contact_permission_key IS NOT NULL AND NOT r.contact_authorization_pending
            AND r.voice_session_id IS NULL AND r.driver_code='internal' AND r.control_action IS NULL
            AND NOT r.response_only AND r.encrypted_checkpoint IS NULL AND r.delivery_state='PENDING'
            AND NOT r.effect_started AND (r.source_round_id IS NULL OR EXISTS (SELECT FROM public.conversation_rounds prior JOIN public.conversation_round_attempts p ON p.round_id=prior.id AND p.attempt_number=prior.attempt_count WHERE prior.id=r.source_round_id AND prior.room_id=r.room_id AND prior.status='SUPERSEDED' AND prior.resolved_by_round_id=r.id AND p.worker_id=$3 AND p.status='SUCCESS'))
          FOR NO KEY UPDATE OF room,r"
-    ).bind(round).bind(connection).bind(channel.worker).bind(agent).bind(channel.protocol).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+    ).bind(round).bind(connection).bind(channel.worker).bind(agent).bind(channel.groups).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     let ids:Vec<Uuid>=sqlx::query_scalar(
         "SELECT message_id FROM public.conversation_round_messages WHERE round_id=$1 AND role='input'
          AND consumed_at IS NULL ORDER BY sequence FOR SHARE"
@@ -122,12 +78,7 @@ pub(super) async fn capture(
     }
     if channel.protocol == "telegram" && group {
         for row in rows.iter().skip(1) {
-            observed_binding(tx, scope, key, row)
-                .await
-                .map_err(|error| match error {
-                    crate::bridge::telegram::polling::Error::Journal => InferenceError::Storage,
-                    _ => DENIED,
-                })?;
+            observed_binding(tx, scope, key, row).await?;
         }
     }
     // Every row now has the same locked sender, requester and contact.

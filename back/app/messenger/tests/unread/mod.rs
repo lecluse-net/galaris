@@ -1,6 +1,6 @@
 //! Shared with the Messenger discovery fixture so only one test edits the
 //! global channel setting and both consumers use the same Talk account.
-use crate::app::messenger::native_history::talk::tests as history;
+use crate::app::messenger::native_history::provider::tests as history;
 use axum::{Json, Router, http::HeaderMap, routing::get};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -68,13 +68,13 @@ impl Talk {
         ), local_message AS (
             INSERT INTO messenger_messages(id,connection_id,service_id,platform,remote_message_id,
                 direction,messenger_room_id,text,counts_as_unread)
-            SELECT gen_random_uuid(),$1,c.service_id,'nextcloud_talk',gen_random_uuid()::text,
+            SELECT gen_random_uuid(),$1,c.service_id,$2,gen_random_uuid()::text,
                 'outbound',r.id,'Synthetic observation',true FROM rooms r JOIN connections c ON c.id=$1
             WHERE r.external_id='local'
         )
         INSERT INTO messenger_room_users(room_id,user_id,archived)
         SELECT rooms.id,identity.id,rooms.external_id='archived' FROM rooms CROSS JOIN identity")
-            .bind(connection).execute(pool).await.unwrap();
+            .bind(connection).bind(crate::modules::ROOM_PROTOCOL).execute(pool).await.unwrap();
         let base = url.strip_suffix("/messenger").unwrap();
         history::verify(pool, connection, token, base, client).await;
         let page = |number: usize| async move {

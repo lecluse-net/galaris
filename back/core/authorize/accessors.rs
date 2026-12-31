@@ -7,16 +7,15 @@ use std::{
     io::{self, Write as _},
 };
 
-use crate::{core::params, modules::ACTIVE};
-
-pub(crate) fn run(options: &[String]) -> Result<(), Box<dyn Error>> {
+pub(crate) fn run(
+    options: &[String],
+    codes: impl Iterator<Item = &'static str>,
+    policies: impl Iterator<Item = (&'static str, [&'static str; 2])>,
+) -> Result<(), Box<dyn Error>> {
     let [target] = options else {
         return Err("Usage: generate-accessors privileges-ts|parameters-ts|privileges-py".into());
     };
-    let codes = ACTIVE
-        .iter()
-        .flat_map(|module| module.privileges.iter().copied());
-    let content = render(target, codes, params::access_policies())?;
+    let content = render(target, codes, policies)?;
     io::stdout().lock().write_all(content.as_bytes())?;
     Ok(())
 }

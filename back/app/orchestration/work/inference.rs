@@ -702,7 +702,7 @@ pub(super) async fn authorize_step_in(
                   AND i.status='RESOLVED' AND i.kind='goal_referrer_question'
                   AND g.requester_user_id=work.requester_user_id AND (
                     (g.referrer_platform='internal' AND i.user_id='user:'||work.requester_user_id::text)
-                    OR (g.referrer_platform IN ('matrix','telegram','whatsapp','nextcloud_talk','one_bot') AND i.metadata ? (g.referrer_platform||'_source')
+                    OR (g.referrer_platform = ANY($7::text[]) AND i.metadata ? (g.referrer_platform||'_source')
                         AND i.metadata->(g.referrer_platform||'_answer')=i.resolution->'message_id'))
                   AND i.agent_id=work.agent_id AND i.connection_id=g.referrer_connection_id AND i.user_id=g.referrer_user_id
                   AND i.metadata->'work_id'=to_jsonb(work.id) AND i.metadata->'goal_id'=to_jsonb(g.id)
@@ -820,6 +820,7 @@ pub(super) async fn authorize_step_in(
     .bind(step.code())
     .bind(NATIVE_TEXT_WORKER)
     .bind(new_call.is_some() && step == WorkStep::Execute && claim.driver == WorkDriver::Internal)
+    .bind(crate::app::messenger::referrer::PROTOCOLS)
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|_| InferenceError::Storage)?

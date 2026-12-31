@@ -16,14 +16,14 @@ pub(crate) async fn seed(
              INSERT INTO connections(service_id,agent_id,active) SELECT id,$5,true FROM service RETURNING id,service_id")
             .bind(&code)
             .bind(json!({"params":{"account":{"type":"string"},"credential":{"type":"password"}}}))
-            .bind(json!({"service":"nextcloud_talk","settings":{"base_url":"https://example.invalid"},"param_map":{"login":"account","password":"credential"}}))
+            .bind(json!({"service":crate::modules::ROOM_PROTOCOL.expect("polling fixture"),"settings":{"base_url":"https://example.invalid"},"param_map":{"login":"account","password":"credential"}}))
             .bind(json!({"account":{"value":"local","forced":true},"credential":{"value":key.encrypt("synthetic-test"),"forced":true}}))
             .bind(agent).fetch_one(pool).await.unwrap();
     let previous = crate::core::params::stored_value(pool, "MESSENGER_ENABLED_CHANNELS")
         .await
         .unwrap();
     sqlx::query("UPDATE params SET value=$1 WHERE name='MESSENGER_ENABLED_CHANNELS'")
-        .bind(r#"["internal","nextcloud_talk"]"#)
+        .bind(serde_json::json!(["internal",crate::modules::ROOM_PROTOCOL]).to_string())
         .execute(pool)
         .await
         .unwrap();
@@ -154,7 +154,7 @@ async fn postgres_voice_outbound_claim_is_single_use_and_rechecks_account() {
         .unwrap();
     assert_eq!(
         list_calls(&mut tx, agent, user, false).await.unwrap(),
-        format!("- call_id=voice-{pending} room_id=test transport=nextcloud_talk")
+        format!("- call_id=voice-{pending} room_id=test transport={}", crate::modules::ROOM_PROTOCOL.unwrap())
     );
     let stop = StopTarget::Work {
         connection: Some(connection),

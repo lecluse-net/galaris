@@ -138,21 +138,32 @@ durations. Ask the user first.
 
 The active module lists are `back/modules.rs` and `front/modules.ts`.
 
-Every backend module, including internal technical modules, has its own directory
-directly under `back/core/`, `back/app/` or `back/bridge/`. A standalone Rust file
-at the layer root cannot serve as a module. Keep generic, non-business code in
+The four backend module containers are `back/core/`, `back/app/`, `back/bridge/`
+and `back/plugins/`. The target is **one direct subdirectory = one Galaris
+module = one Rust library crate** with its own `Cargo.toml`, including internal
+technical modules. Nested directories belong to that module. A standalone Rust
+file at the container root cannot serve as a module. Keep generic, non-business code in
 `core`, business logic in `app` and external-system specifics in `bridge`.
 
-A bridge must never be the caller-facing interface. Callers always go through
-an `app` or `core` module that selects and routes to the appropriate bridge.
-For routing in `core`, bind adapters at composition time so `core` never depends
-on `app` or `bridge`. See [decision 0355](_bmad-output/decisions/0355-backend-module-boundaries.md).
+Keep module dependencies acyclic across all layers in both backend and frontend.
+Shared dependencies are allowed. Eliminate direct and indirect cycles.
+Grouping cyclic modules in the server crate is temporary.
+
+`core` must build, start and run on its own without `app` or `bridge`, including
+their files, registration code and runtime services. Keep composition outside
+`core`. Bind optional external adapters through generic contracts owned by `core`.
+
+Each bridge capability has exactly one managing module. Only its `app` manager
+may directly select and call the concrete adapter. Other callers use the
+manager's public API. A `core` manager uses only the injected contract.
+See [decision 0368](_bmad-output/decisions/0368-module-dependencies.md).
 
 | Layer | Responsibility | Dependency rule |
 |---|---|---|
 | `back/core` | Reusable infrastructure: DB, API, auth, RBAC, i18n, websocket | Never depends on `app` or `bridge` |
-| `back/app` | Galaris business domains | Consumes other domains' public interfaces |
+| `back/app` | Galaris business domains | Uses public domain APIs and bridge capabilities it manages |
 | `back/bridge` | External system adapters | Translates external protocols into Galaris contracts |
+| `back/plugins` | Rust plugin modules | One crate per direct module directory |
 | `front/core` | Shell, API, auth, navigation, i18n | Contains no application business logic |
 | `front/app` | Domain pages and state | Declared modules and file-based routes |
 | `front/bridge` | External system configuration and guides | Contributes to generic screens without duplicating business domains |
@@ -270,7 +281,7 @@ in `SOURCE.md`. Upstream examples never authorize extra actions.
 - Use unit tests for logic, real disposable databases for persistence, components for
   interactions and end-to-end checks for critical journeys. Mock external boundaries.
   Keep backend regression tests in Rust. Diagnose failures before changing expectations.
-- Every backend module under `back/{core,app,bridge}/<module>/` must have its own
+- Every backend module under `back/{core,app,bridge,plugins}/<module>/` must have its own
   `tests/` directory, tracked with a `.gitkeep` when empty. Put all module tests,
   test suites and dedicated fixtures there. Never scatter tests in production
   files or in separate test directories next to individual implementation files.

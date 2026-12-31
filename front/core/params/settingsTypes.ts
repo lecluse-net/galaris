@@ -42,6 +42,8 @@ export interface BridgeSettingsContribution {
     area: SettingsArea
     placement?: 'provider' | 'overview'
     kind: string
+    sourceKeys?: Record<string, string>
+    connectionParams?: string[]
     label: string
     icon: string
     guideKey: string

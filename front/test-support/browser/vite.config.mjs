@@ -8,7 +8,7 @@ import vue from '@vitejs/plugin-vue'
 import { quasar, transformAssetUrls } from '@quasar/vite-plugin'
 import { developmentWorkerRecovery } from '../../pwa/developmentWorkerRecovery.ts'
 import { documentRuntimeLibraries } from '../../core/util/composition/vite/documentRuntimeLibraries.ts'
-import { localeCatalogs } from '../../core/util/composition/vite/localeCatalogs.ts'
+import { localeCatalogs } from '../../composition/vite/localeCatalogs.ts'
 
 const runFile = promisify(execFile)
 const drawingFixture = {

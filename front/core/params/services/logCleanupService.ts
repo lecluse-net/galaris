@@ -1,6 +1,8 @@
-interface CleanupContribution { default: { key: string; run: () => Promise<unknown> } }
-const modules = import.meta.glob<CleanupContribution>('../../../app/*/logCleanup.ts', { eager: true })
-const contributions = Object.values(modules).map(module => module.default)
+export interface CleanupContribution { key: string; run: () => Promise<unknown> }
+let contributions: CleanupContribution[] = []
+export function configureLogCleanup(items: CleanupContribution[]) {
+  contributions = items
+}
 
 export const logCleanupService = {
   async cleanup(target: string): Promise<void> {

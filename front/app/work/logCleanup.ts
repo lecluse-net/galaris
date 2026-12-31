@@ -1,3 +1,1 @@
-import { workService } from './services/workService'
-
-export default { key: 'work_items', run: () => workService.cleanup() }
+export default { key: 'work_items', run: async () => (await import('./services/workService')).workService.cleanup() }

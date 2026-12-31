@@ -45,7 +45,7 @@ pub(crate) async fn admit_observed_text(
     scope: Scope,
     source: Uuid,
 ) -> Result<Admission, IngressError> {
-    if !matches!(scope.protocol, "telegram" | "whatsapp" | "matrix" | "one_bot" | "nextcloud_talk") {
+    if crate::app::messenger::text::Channel::from_platform(scope.protocol).is_err() {
         return Ok(Admission::Unavailable);
     }
     let mut admission = db.begin().await?;
@@ -71,21 +71,17 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
     // any round. Never infer identity from provider text or accept a receipt
     // from another account, room, participant or bot.
     let input = lock_input(db, scope, source).await?;
-    if (!input.is_direct()
-        && !matches!(
-            scope.protocol,
-            "matrix" | "one_bot" | "telegram" | "nextcloud_talk"
-        ))
+    if (!input.is_direct() && !crate::app::messenger::text::Channel::from_platform(scope.protocol).is_ok_and(|c| c.groups))
         || (input.text().trim().is_empty() && !input.has_attachments())
     {
         return Ok(Admission::Unavailable);
     }
     if input.is_direct()
-        && crate::app::goal::mcp::question::external::capture(db, scope, &input).await?
+        && crate::app::messenger::referrer::capture(db, scope, &input).await?
     {
         return Ok(Admission::GoalReply);
     }
-    // Talk and OneBot can receive the reply before the send is confirmed.
+    // A channel can receive the reply before the send is confirmed.
     // Keep it available for Goal correlation until the
     // outstanding send is resolved, then let the queue revisit unrelated replies.
     if awaiting_reply_receipt(db, scope, &input).await? {
@@ -342,13 +338,7 @@ async fn language(db: &mut Tx<'_>, user: Option<i32>) -> Result<&'static str, sq
 }
 
 fn consent_question(language: &str, sender: &str, protocol: &str) -> String {
-    let label = match protocol {
-        "whatsapp" => "WhatsApp",
-        "one_bot" => "OneBot",
-        "nextcloud_talk" => "Nextcloud Talk",
-        "matrix" => "Matrix",
-        _ => "Telegram",
-    };
+    let label = crate::app::messenger::text::Channel::from_platform(protocol).map_or("Telegram", |channel| channel.label);
     match language {
         "fr" => format!("Autoriser cet agent à répondre au contact {label} {sender} ?"),
         "zh" => format!("是否允许此代理回复 {label} 联系人 {sender}？"),

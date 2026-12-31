@@ -155,7 +155,7 @@ pub(crate) async fn record_locked_files(
     message: ObservedText<'_>,
     files: &[ReceivedFile],
 ) -> Result<(Uuid, bool), IngressError> {
-    if !matches!(scope.protocol, "nextcloud_talk" | "one_bot") {
+    if scope.protocol != "one_bot" && Some(scope.protocol) != crate::modules::ROOM_PROTOCOL {
         return Err(IngressError::Invalid);
     }
     append_files(db, scope, message, files).await

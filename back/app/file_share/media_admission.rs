@@ -17,7 +17,7 @@ pub(crate) fn media_analysis_admission_sql(memory_source: &str, dependencies: &s
         .replace("/* Process attachment */", &process::agent_attachment_sql())
         .replace("/* Console account binding */", console_media_binding_sql())
         .replace("/* Mail account binding */",include_str!("mail_binding.sql"))
-        .replace("/* connected account binding */",include_str!("connected_binding.sql"))
+        .replace("/* connected account binding */",include_str!(concat!(env!("OUT_DIR"), "/connected_binding.sql")))
         .replace("/* Document source decision */", document::agent_media_source_sql())
         .replace("/* Chat attachment decision */", messenger::agent_chat_attachment_sql())
 }

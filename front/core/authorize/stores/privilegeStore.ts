@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed, onScopeDispose, watch } from 'vue'
 import { privilegeService } from '@/core/authorize/services/privilege.service'
-import { useAuthStore } from '@/core/user/facade'
+import { useAuthStore } from '../session'
 import { invalidateSessionReads, notifyPrivilegeChange, onSessionReadInvalidation } from '@/core/util/facade'
 import { useAuthorizeStore } from '@/core/authorize/stores/authorizeStore'
 

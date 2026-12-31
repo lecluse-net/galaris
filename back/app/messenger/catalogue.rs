@@ -43,8 +43,8 @@ fn param(key: &'static str, label: &'static str, description: &'static str) -> P
 }
 
 pub(super) fn bridges() -> &'static [Bridge] {
-    static BRIDGES: LazyLock<[Bridge; 7]> = LazyLock::new(|| {
-        [
+    static BRIDGES: LazyLock<Vec<Bridge>> = LazyLock::new(|| {
+        vec![
             Bridge {
                 service: "internal",
                 label: "Chat",
@@ -102,18 +102,15 @@ pub(super) fn bridges() -> &'static [Bridge] {
                     },
                 ],
             },
-            Bridge {
-                service: "nextcloud_talk",
-                label: "Nextcloud Talk",
-                settings: vec![param(
-                    "base_url",
-                    "Base Url",
-                    "Nextcloud server URL shared by the Tool",
-                )],
-                params: vec![
-                    param("login", "Login", "Nextcloud login for the agent account"),
-                    param("password", "Password", "Nextcloud password"),
-                ],
+            #[cfg(room_polling)]
+            {
+                use crate::bridge::room_polling::talk as provider;
+                Bridge {
+                    service: provider::PROTOCOL,
+                    label: provider::LABEL,
+                    settings: provider::SETTINGS.iter().map(|&(key,label,description)| param(key,label,description)).collect(),
+                    params: provider::PARAMETERS.iter().map(|&(key,label,description)| param(key,label,description)).collect(),
+                }
             },
             Bridge {
                 service: "telegram",

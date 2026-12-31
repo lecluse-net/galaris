@@ -84,7 +84,7 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
       capabilityProtocol: "{capability} · {protocol}",
       capabilityLabels: {"mcp":"MCP","api":"API","file_share":"Partage","messenger":"Messagerie","listener":"Listener","mail":"Mail","calendar":"Calendrier"},
       protocolSections: { imap: "IMAP", smtp: "SMTP" },
-      protocolLabels: {"http":"HTTP","sse":"SSE","stdio":"stdio","rest":"REST","affine":"AFFiNE","nextcloud":"Nextcloud","samba":"Samba","internal":"Galaris","matrix":"Matrix","nextcloud_talk":"Nextcloud Talk","one_bot":"OneBot","telegram":"Telegram","whatsapp":"WhatsApp","webhook":"Webhook","imap_smtp":"IMAP & SMTP","caldav":"CalDAV"},
+      protocolLabels: {"http":"HTTP","sse":"SSE","stdio":"stdio","rest":"REST","affine":"AFFiNE","samba":"Samba","internal":"Galaris","matrix":"Matrix","one_bot":"OneBot","telegram":"Telegram","whatsapp":"WhatsApp","webhook":"Webhook","imap_smtp":"IMAP & SMTP","caldav":"CalDAV"},
       protocols: "Protocoles",
       protocolsHint: "Un service représente un service, par exemple Ionos, et peut implémenter un ou plusieurs protocoles.",
       mcpProtocol: "MCP",
@@ -382,7 +382,7 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
         },
         file_sharing: {
           label: "Partage de fichiers",
-          description: "## Rôle\n\nDécouvrir et manipuler les ressources autorisées par URI canonique : fichiers, documents, mémoires, pièces jointes et données métier Galaris. Lire, rechercher, créer, modifier ou transférer un contenu selon les capacités du provider. Ce service ne donne ni accès aux ressources privées des autres agents ni système de fichiers local implicite.\n\n## Possibilités\n\n- **Découvrir** : connaître les espaces accessibles, parcourir leurs collections et rechercher des ressources par nom ou selon les modes proposés.\n- **Lire et inspecter** : obtenir les métadonnées ou lire un contenu par portions, à partir de son URI canonique.\n- **Rédiger** : créer des documents de travail ou des fichiers, remplacer leur contenu, ajouter du texte et effectuer des modifications ciblées.\n- **Transférer** : copier entre espaces, déplacer ou supprimer lorsque le service de stockage le permet ; gérer aussi les pièces jointes des documents.\n\n## Quand l’utiliser\n\nÀ utiliser comme point d’accès commun aux contenus, quel que soit leur stockage. **Exemple :** lire un document, enrichir sa version existante et copier une pièce jointe vers Nextcloud sans faire transiter tout le fichier dans la conversation.\n\n## Conditions et limites\n\nService système obligatoire. Chaque espace conserve ses droits et ses capacités : les données métier Galaris sont généralement en lecture seule, les documents utilisent du HTML et des révisions. L’accès à un stockage externe exige sa connexion ; un espace local n’existe que si une Console est disponible. Le partage des droits relève de Mémoire.",
+          description: "## Rôle\n\nDécouvrir et manipuler les ressources autorisées par URI canonique : fichiers, documents, mémoires, pièces jointes et données métier Galaris. Lire, rechercher, créer, modifier ou transférer un contenu selon les capacités du provider. Ce service ne donne ni accès aux ressources privées des autres agents ni système de fichiers local implicite.\n\n## Possibilités\n\n- **Découvrir** : connaître les espaces accessibles, parcourir leurs collections et rechercher des ressources par nom ou selon les modes proposés.\n- **Lire et inspecter** : obtenir les métadonnées ou lire un contenu par portions, à partir de son URI canonique.\n- **Rédiger** : créer des documents de travail ou des fichiers, remplacer leur contenu, ajouter du texte et effectuer des modifications ciblées.\n- **Transférer** : copier entre espaces, déplacer ou supprimer lorsque le service de stockage le permet ; gérer aussi les pièces jointes des documents.\n\n## Quand l’utiliser\n\nÀ utiliser comme point d’accès commun aux contenus, quel que soit leur stockage. **Exemple :** lire un document, enrichir sa version existante et copier une pièce jointe vers un espace partagé sans faire transiter tout le fichier dans la conversation.\n\n## Conditions et limites\n\nService système obligatoire. Chaque espace conserve ses droits et ses capacités : les données métier Galaris sont généralement en lecture seule, les documents utilisent du HTML et des révisions. L’accès à un stockage externe exige sa connexion ; un espace local n’existe que si une Console est disponible. Le partage des droits relève de Mémoire.",
         },
         goal: {
           label: "Objectifs",
@@ -443,14 +443,6 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
         one_bot: {
           label: "OneBot 11",
           description: "## Rôle\n\nRelier un adaptateur OneBot v11 à Galaris pour les messages privés, de groupe et les pièces jointes prises en charge. Le compte de l’adaptateur, la plateforme et la connexion WebSocket authentifiée déterminent les capacités disponibles.\n\n## Possibilités\n\n- **Adapter une plateforme** : raccorder un service compatible OneBot v11 au modèle de conversation Galaris.\n- **Échanger** : recevoir et envoyer les messages privés ou de groupe pris en charge par l’adaptateur.\n- **Transmettre les médias** : exploiter les pièces jointes acceptées par la plateforme et conserver leurs références pour les autres Services.\n\n## Quand l’utiliser\n\nÀ utiliser lorsque votre plateforme de messagerie dispose d’un adaptateur OneBot v11. **Exemple :** raccorder le compte de l’agent à une communauté et traiter les demandes dans ses groupes existants.\n\n## Conditions et limites\n\nNécessite un adaptateur opérationnel, un compte de plateforme et une connexion WebSocket configurée et authentifiée selon le déploiement. Les capacités varient selon l’adaptateur ; le protocole commun ne garantit pas toutes les fonctions de la plateforme. Ce Service assure la messagerie, pas l’administration générale du compte externe.",
-        },
-        nextcloud_talk: {
-          label: "Nextcloud Talk",
-          description: "## Rôle\n\nUtiliser un compte Nextcloud configuré pour les conversations Talk et les pièces jointes prises en charge. L’accès suit l’appartenance aux salons et les capacités du serveur ; les appels compatibles passent par le Service Voix.\n\n## Possibilités\n\n- **Participer aux salons** : recevoir les demandes et envoyer les réponses avec le compte Nextcloud de l’agent.\n- **Retrouver les échanges** : accéder aux conversations et historiques que le compte peut consulter.\n- **Échanger des pièces jointes** : exploiter les médias pris en charge et leurs références avec Partage de fichiers.\n- **Passer à l’oral** : utiliser le Service Voix lorsque le serveur et le provider permettent les appels.\n\n## Quand l’utiliser\n\nÀ utiliser pour intégrer un agent à un espace collaboratif déjà hébergé sur Nextcloud. **Exemple :** discuter d’un rapport dans un salon Talk, transmettre une pièce jointe et y recevoir le résultat de l’analyse.\n\n## Conditions et limites\n\nNécessite un serveur Nextcloud et un compte autorisé dans les salons concernés. Les capacités dépendent de Talk et de la configuration du serveur. La messagerie Talk et l’accès général aux fichiers WebDAV sont des capacités distinctes ; disposer de l’une n’accorde pas automatiquement tous les droits de l’autre.",
-        },
-        nextcloud: {
-          label: "Fichiers Nextcloud",
-          description: "## Rôle\n\nAccéder aux fichiers du compte Nextcloud configuré via WebDAV. Parcourir, lire, créer, modifier et transférer les ressources autorisées avec Partage de fichiers ; les droits du compte s’appliquent à chaque opération.\n\n## Possibilités\n\n- **Parcourir les fichiers** : lister les dossiers et consulter les métadonnées des ressources accessibles au compte.\n- **Lire et écrire** : récupérer un fichier, en déposer un nouveau et modifier les contenus pris en charge.\n- **Organiser** : copier, déplacer ou supprimer des ressources lorsque les droits du compte le permettent.\n- **Transférer entre services** : utiliser Partage de fichiers pour importer une pièce jointe ou exporter un livrable vers Nextcloud.\n\n## Quand l’utiliser\n\nÀ utiliser comme espace documentaire externe partagé avec les services habituels de votre équipe. **Exemple :** récupérer un jeu de données dans Nextcloud, le traiter et déposer le résultat dans le dossier convenu.\n\n## Conditions et limites\n\nNécessite l’accès WebDAV au serveur et les identifiants du compte concerné. Les droits Nextcloud restent déterminants à chaque opération. Les commandes sont celles de Partage de fichiers ; ce bridge ne donne pas accès à toutes les applications Nextcloud et ne remplace pas la connexion Talk.",
         },
         affine: {
           label: "Fichiers AFFiNE",
@@ -518,7 +510,7 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
           slot_step_minutes: 'Pas de recherche des créneaux disponibles, en minutes',
         },
         messenger: {
-          login: 'Identifiant Nextcloud du compte de l’agent',
+          login: 'Identifiant du compte de l’agent',
           user_id: 'Identifiant du bot sur la plateforme de messagerie',
           password: 'Mot de passe ou secret du compte de messagerie',
           access_token: 'Token d’accès longue durée',
@@ -533,10 +525,6 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
           allowed_phone_numbers: 'Numéros E.164 autorisés, séparés par des virgules',
           template_name: 'Template Meta approuvé pour les messages hors fenêtre de 24 h',
           template_language: 'Code de langue du template Meta approuvé',
-        },
-        nextcloud_talk: {
-          login: 'Identifiant Nextcloud du compte de l’agent',
-          password: 'Mot de passe Nextcloud utilisé par Talk et WebDAV',
         },
         matrix: {
           user_id: "Identifiant du bot Matrix, par exemple {'@'}bot:example.org",
@@ -633,7 +621,7 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
       capabilityProtocol: "{capability} · {protocol}",
       capabilityLabels: {"mcp":"MCP","api":"API","file_share":"File sharing","messenger":"Messaging","listener":"Listener","mail":"Mail","calendar":"Calendar"},
       protocolSections: { imap: "IMAP", smtp: "SMTP" },
-      protocolLabels: {"http":"HTTP","sse":"SSE","stdio":"stdio","rest":"REST","affine":"AFFiNE","nextcloud":"Nextcloud","samba":"Samba","internal":"Galaris","matrix":"Matrix","nextcloud_talk":"Nextcloud Talk","one_bot":"OneBot","telegram":"Telegram","whatsapp":"WhatsApp","webhook":"Webhook","imap_smtp":"IMAP & SMTP","caldav":"CalDAV"},
+      protocolLabels: {"http":"HTTP","sse":"SSE","stdio":"stdio","rest":"REST","affine":"AFFiNE","samba":"Samba","internal":"Galaris","matrix":"Matrix","one_bot":"OneBot","telegram":"Telegram","whatsapp":"WhatsApp","webhook":"Webhook","imap_smtp":"IMAP & SMTP","caldav":"CalDAV"},
       protocols: "Protocols",
       protocolsHint: "A Service represents a service, such as Ionos, and can implement one or more protocols.",
       mcpProtocol: "MCP",
@@ -931,7 +919,7 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
         },
         file_sharing: {
           label: "File sharing",
-          description: "## Purpose\n\nDiscover and manipulate authorized resources through canonical URIs: files, documents, memories, attachments and Galaris business records. Read, search, create, edit or transfer content where the provider supports it. This service grants neither access to other agents’ private resources nor an implicit local filesystem.\n\n## Capabilities\n\n- **Discover:** identify accessible spaces, browse collections and search by name or supported search modes.\n- **Read and inspect:** obtain metadata or read content in bounded portions from its canonical URI.\n- **Write:** create working documents or files, replace content, append text and make targeted edits.\n- **Transfer:** copy across spaces, move or delete where the storage service supports it, and manage document attachments.\n\n## When to use it\n\nUse it as the common entry point to content wherever it is stored. **Example:** read a document, enrich its existing version and copy an attachment to Nextcloud without moving the whole file through the conversation.\n\n## Requirements and limits\n\nMandatory system service. Each space retains its permissions and capabilities: Galaris business records are generally read-only, while documents use HTML and revisions. External storage requires its own connection; local space exists only with an available Console. Access sharing belongs to Memory.",
+          description: "## Purpose\n\nDiscover and manipulate authorized resources through canonical URIs: files, documents, memories, attachments and Galaris business records. Read, search, create, edit or transfer content where the provider supports it. This service grants neither access to other agents’ private resources nor an implicit local filesystem.\n\n## Capabilities\n\n- **Discover:** identify accessible spaces, browse collections and search by name or supported search modes.\n- **Read and inspect:** obtain metadata or read content in bounded portions from its canonical URI.\n- **Write:** create working documents or files, replace content, append text and make targeted edits.\n- **Transfer:** copy across spaces, move or delete where the storage service supports it, and manage document attachments.\n\n## When to use it\n\nUse it as the common entry point to content wherever it is stored. **Example:** read a document, enrich its existing version and copy an attachment to a shared folder without moving the whole file through the conversation.\n\n## Requirements and limits\n\nMandatory system service. Each space retains its permissions and capabilities: Galaris business records are generally read-only, while documents use HTML and revisions. External storage requires its own connection; local space exists only with an available Console. Access sharing belongs to Memory.",
         },
         goal: {
           label: "Goals",
@@ -992,14 +980,6 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
         one_bot: {
           label: "OneBot 11",
           description: "## Purpose\n\nConnect a OneBot v11 adapter to Galaris for private and group messages and supported attachments. The adapter’s account, platform and authenticated WebSocket connection determine the available messaging capabilities.\n\n## Capabilities\n\n- **Adapt a platform:** connect a OneBot v11-compatible service to Galaris conversations.\n- **Exchange messages:** receive and send private or group messages supported by the adapter.\n- **Transfer media:** process attachments accepted by the platform and retain references for other Services.\n\n## When to use it\n\nUse it when your messaging platform provides a OneBot v11 adapter. **Example:** connect an agent account to a community and handle requests in its existing groups.\n\n## Requirements and limits\n\nRequires a working adapter, platform account and a configured WebSocket connection authenticated according to the deployment. Capabilities vary by adapter; the shared protocol does not guarantee every platform feature. This Service provides messaging, not general administration of the external account.",
-        },
-        nextcloud_talk: {
-          label: "Nextcloud Talk",
-          description: "## Purpose\n\nUse a configured Nextcloud account for Talk conversations and supported attachments. Access follows room membership and server capabilities; compatible real-time calls use the Voice Service.\n\n## Capabilities\n\n- **Participate in rooms:** receive requests and send responses through the agent's Nextcloud account.\n- **Recover exchanges:** access conversations and history available to that account.\n- **Exchange attachments:** process supported media and their references through File sharing.\n- **Use voice:** call through Voice when supported by the server and provider.\n\n## When to use it\n\nUse it to integrate an agent into collaboration already hosted on Nextcloud. **Example:** discuss a report in a Talk room, provide an attachment and receive the analysis there.\n\n## Requirements and limits\n\nRequires a Nextcloud server and an account authorized in the relevant rooms. Capabilities depend on Talk and server configuration. Talk messaging and general WebDAV file access are separate capabilities; having one does not automatically grant all rights to the other.",
-        },
-        nextcloud: {
-          label: "Nextcloud files",
-          description: "## Purpose\n\nAccess the configured Nextcloud account’s files through WebDAV. Browse, read, create, edit and transfer authorized resources using File sharing; account permissions apply to each operation.\n\n## Capabilities\n\n- **Browse files:** list folders and inspect metadata for resources accessible to the account.\n- **Read and write:** retrieve files, upload new ones and edit supported content.\n- **Organize:** copy, move or delete resources when account permissions allow it.\n- **Transfer across services:** use File sharing to import attachments or export deliverables to Nextcloud.\n\n## When to use it\n\nUse it as an external document space shared with your team's usual tools. **Example:** retrieve a dataset from Nextcloud, process it and upload results to the agreed folder.\n\n## Requirements and limits\n\nRequires server WebDAV access and account credentials. Nextcloud permissions apply to each operation. Commands come from File sharing; this bridge does not provide access to every Nextcloud application or replace a Talk connection.",
         },
         affine: {
           label: "AFFiNE files",
@@ -1067,7 +1047,7 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
           slot_step_minutes: 'Search increment for available slots, in minutes',
         },
         messenger: {
-          login: 'Nextcloud identifier for the agent account',
+          login: 'Agent account login',
           user_id: 'Bot identifier on the messaging platform',
           password: 'Messaging account password or secret',
           access_token: 'Long-lived access token',
@@ -1082,10 +1062,6 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
           allowed_phone_numbers: 'Comma-separated authorized E.164 numbers',
           template_name: 'Approved Meta template used outside the 24-hour window',
           template_language: 'Locale code of the approved Meta template',
-        },
-        nextcloud_talk: {
-          login: 'Nextcloud identifier for the agent account',
-          password: 'Nextcloud password used by Talk and WebDAV',
         },
         matrix: {
           user_id: "Matrix bot identifier, for example {'@'}bot:example.org",
@@ -1182,7 +1158,7 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
       capabilityProtocol: "{capability} · {protocol}",
       capabilityLabels: {"mcp":"MCP","api":"API","file_share":"文件共享","messenger":"消息","listener":"监听器","mail":"邮件","calendar":"日历"},
       protocolSections: { imap: "IMAP", smtp: "SMTP" },
-      protocolLabels: {"http":"HTTP","sse":"SSE","stdio":"stdio","rest":"REST","affine":"AFFiNE","nextcloud":"Nextcloud","samba":"Samba","internal":"Galaris","matrix":"Matrix","nextcloud_talk":"Nextcloud Talk","one_bot":"OneBot","telegram":"Telegram","whatsapp":"WhatsApp","webhook":"Webhook","imap_smtp":"IMAP & SMTP","caldav":"CalDAV"},
+      protocolLabels: {"http":"HTTP","sse":"SSE","stdio":"stdio","rest":"REST","affine":"AFFiNE","samba":"Samba","internal":"Galaris","matrix":"Matrix","one_bot":"OneBot","telegram":"Telegram","whatsapp":"WhatsApp","webhook":"Webhook","imap_smtp":"IMAP & SMTP","caldav":"CalDAV"},
       protocols: "协议",
       protocolsHint: "服务代表 Ionos 等服务，可实现一个或多个协议。",
       mcpProtocol: "MCP",
@@ -1373,7 +1349,7 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
         },
         file_sharing: {
           label: "文件共享",
-          description: "## 用途\n\n通过规范 URI 发现并操作已授权的文件、文档、记忆、附件及 Galaris 业务记录。按服务商支持的能力读取、搜索、创建、编辑或传输内容。本服务不会授予其他智能体私有资源的访问权，也不提供隐式本地文件系统。\n\n## 功能\n\n- **发现：**了解可访问空间、浏览集合，按名称或服务支持的模式搜索资源。\n- **读取与检查：**使用规范 URI 获取元数据或分段读取内容。\n- **撰写：**创建工作文档或文件，替换、追加或局部编辑内容。\n- **传输：**跨空间复制资源，在服务支持时移动或删除，并管理文档附件。\n\n## 使用场景\n\n适合作为不同存储内容的统一入口。**示例：**读取并完善现有文档，再将附件复制到 Nextcloud，无需把整个文件放入对话。\n\n## 条件与限制\n\n这是必需的系统服务。各空间保留自己的权限与能力：Galaris 业务记录通常只读，文档使用 HTML 和修订版本。外部存储需要独立连接，本地空间需要可用控制台。访问权限的共享由记忆服务管理。",
+          description: "## 用途\n\n通过规范 URI 发现并操作已授权的文件、文档、记忆、附件及 Galaris 业务记录。按服务商支持的能力读取、搜索、创建、编辑或传输内容。本服务不会授予其他智能体私有资源的访问权，也不提供隐式本地文件系统。\n\n## 功能\n\n- **发现：**了解可访问空间、浏览集合，按名称或服务支持的模式搜索资源。\n- **读取与检查：**使用规范 URI 获取元数据或分段读取内容。\n- **撰写：**创建工作文档或文件，替换、追加或局部编辑内容。\n- **传输：**跨空间复制资源，在服务支持时移动或删除，并管理文档附件。\n\n## 使用场景\n\n适合作为不同存储内容的统一入口。**示例：**读取并完善现有文档，再将附件复制到共享文件夹，无需把整个文件放入对话。\n\n## 条件与限制\n\n这是必需的系统服务。各空间保留自己的权限与能力：Galaris 业务记录通常只读，文档使用 HTML 和修订版本。外部存储需要独立连接，本地空间需要可用控制台。访问权限的共享由记忆服务管理。",
         },
         goal: {
           label: "目标",
@@ -1435,14 +1411,6 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
           label: "OneBot",
           description: "## 用途\n\n将 OneBot v11 适配器连接到 Galaris，用于私聊、群聊及支持的附件。适配器账户、平台和经身份验证的 WebSocket 连接决定可用的消息能力。\n\n## 功能\n\n- **适配平台：**将兼容 OneBot v11 的服务连接到 Galaris 对话。\n- **交换消息：**收发适配器支持的私聊及群聊消息。\n- **传输媒体：**处理平台支持的附件并为其他服务保留引用。\n\n## 使用场景\n\n适合拥有 OneBot v11 适配器的消息平台。**示例：**将智能体账户接入社区并在现有群组处理请求。\n\n## 条件与限制\n\n需要可运行的适配器、平台账户及按部署配置和验证的 WebSocket 连接。能力因适配器而异，共用协议不保证所有平台功能。此服务提供消息通信，不负责外部账户的一般管理。",
         },
-        nextcloud_talk: {
-          label: "Nextcloud Talk",
-          description: "## 用途\n\n使用配置的 Nextcloud 账户参与 Talk 对话并交换支持的附件。访问取决于房间成员资格及服务器能力；兼容的实时通话使用语音服务。\n\n## 功能\n\n- **参与房间：**通过智能体的 Nextcloud 账户接收请求并发送回复。\n- **恢复交流：**访问账户可读取的对话及历史。\n- **交换附件：**通过文件共享处理受支持媒体及其引用。\n- **使用语音：**在服务器及服务商支持时通过语音服务通话。\n\n## 使用场景\n\n适合把智能体接入已有 Nextcloud 协作空间。**示例：**在 Talk 房间讨论报告、提供附件并接收分析结果。\n\n## 条件与限制\n\n需要 Nextcloud 服务器及拥有相关房间权限的账户。能力取决于 Talk 和服务器配置。Talk 通信与一般 WebDAV 文件访问属于不同能力，拥有其一不会自动获得另一方全部权限。",
-        },
-        nextcloud: {
-          label: "Nextcloud",
-          description: "## 用途\n\n通过 WebDAV 访问配置的 Nextcloud 账户文件。使用文件共享服务浏览、读取、创建、编辑和传输已授权的资源；每次操作均受账户权限约束。\n\n## 功能\n\n- **浏览文件：**列出文件夹，检查账户可访问资源的元数据。\n- **读写：**下载文件、上传新文件及编辑受支持内容。\n- **整理：**在账户权限允许时复制、移动或删除资源。\n- **跨服务传输：**使用文件共享导入附件或向 Nextcloud 导出交付文件。\n\n## 使用场景\n\n适合与团队现有服务共用外部文档空间。**示例：**从 Nextcloud 获取数据集，处理后将结果上传到约定文件夹。\n\n## 条件与限制\n\n需要服务器 WebDAV 访问及账户凭据。每次操作均受 Nextcloud 权限约束。命令由文件共享提供；该桥接不会开放全部 Nextcloud 应用，也不替代 Talk 连接。",
-        },
         affine: {
           label: "AFFiNE",
           description: "## 用途\n\n使用配置的账户访问已授权 AFFiNE 工作区中的文件数据。通过文件共享服务传输资源，并明确指定目标工作区；此连接不编辑 AFFiNE 文档块。\n\n## 功能\n\n- **上传文件：**向已授权 AFFiNE 工作区传输二进制内容。\n- **获取资源：**通过文件引用和工作区下载已知文件。\n- **跨存储交换：**使用文件共享在 AFFiNE 与其他可访问空间之间传输资源。\n\n## 使用场景\n\n适合将智能体生成或使用的文件放入现有 AFFiNE 工作区。**示例：**向目标工作区上传图片或二进制文档，并保留返回引用。\n\n## 条件与限制\n\n需要配置账户并明确指定已授权工作区。桥接处理二进制文件，不编辑 AFFiNE 文档块、数据库或布局。上传文件不代表已插入页面或向新用户共享。",
@@ -1484,13 +1452,12 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
         },
         calendar: { ...calendarProviders.zh.descriptions, sync_interval_hours: '1 至 8760 的整数小时，默认为 2。同一连接的所有日历共用此间隔。', source_kind: 'CalDAV 或 iCalendar 订阅', url: 'HTTPS CalDAV 或 iCalendar 订阅 URL，可能包含私密令牌，因此加密保存', username: '可选 HTTP 登录名', password: '可选 HTTP 密码', label: '日历标签，默认为供应商标签', owner_label: '日历的人类所有者', timezone: '用于搜索时段的 IANA 时区，例如 Europe/Paris', workday_start: '默认工作日开始时间，格式 HH:MM', workday_end: '默认工作日结束时间，格式 HH:MM', slot_step_minutes: '搜索空闲时段的步长（分钟）' },
         messenger: {
-          login: '智能体账户的 Nextcloud 标识符', user_id: '消息平台上的机器人标识符', password: '消息账户密码或密钥', access_token: '长期访问令牌',
+          login: '智能体账户的登录标识', user_id: '消息平台上的机器人标识符', password: '消息账户密码或密钥', access_token: '长期访问令牌',
           bot_token: '使用 BotFather 创建的机器人令牌', allowed_user_ids: '以逗号分隔的授权用户标识符', allowed_chat_ids: '获授权的 Telegram 私聊或群聊 ID',
           allowed_room_ids: '以逗号分隔的授权 Matrix 房间 ID', require_group_mention: '在群组中要求提及机器人或直接回复', auto_join_invites: '接受符合允许列表的未加密 Matrix 邀请',
           phone_number_id: 'Meta WhatsApp Business 电话号码 ID', business_account_id: 'WhatsApp Business 账户 ID', allowed_phone_numbers: '以逗号分隔的授权 E.164 号码',
           template_name: '24 小时窗口外使用的已批准 Meta 模板', template_language: '已批准 Meta 模板的区域代码',
         },
-        nextcloud_talk: { login: '智能体账户的 Nextcloud 标识符', password: 'Talk 和 WebDAV 使用的 Nextcloud 密码' },
         matrix: {
           user_id: "Matrix 机器人标识符，例如 {'@'}bot:example.org", access_token: '长期访问令牌', password: '未提供令牌时使用的密码', allowed_user_ids: '以逗号分隔的授权 Matrix 用户 ID',
           allowed_room_ids: '以逗号分隔的授权 Matrix 房间 ID', require_group_mention: '在群聊中要求使用机器人 Matrix ID 或提及机器人', auto_join_invites: '接受符合允许列表的未加密邀请',

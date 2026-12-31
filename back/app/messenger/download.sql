@@ -4,7 +4,7 @@ SELECT f.connection_id, f.name, coalesce(nullif(f.mime_type,''),'application/oct
            (SELECT jsonb_object_agg(p.param_name,p.param_value)
             FROM public.connection_params p WHERE p.connection_id=c.id)
        )::text,'UTF8')), 'hex') AS account_stamp,
-       listener.protocol_cursors#>>'{talk_live,account}' AS talk_account,
+       /* account cursor */ AS provider_account,
        listener.protocol_cursors->>'one_bot_archive' AS one_bot_account,
        f.external_identifier, f.remote_url, f.size_bytes,
        (SELECT value FROM public.params WHERE name='MESSENGER_CONTENT_MAX_MB') AS max_mb
@@ -13,7 +13,7 @@ JOIN public.connections c ON c.id=f.connection_id AND c.active AND c.agent_id=$1
 JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
 JOIN public.services s ON s.id=c.service_id
 LEFT JOIN public.messenger_listener_state listener ON listener.connection_id=c.id
-    AND s.messenger_config->>'service' IN ('nextcloud_talk','one_bot')
+    AND s.messenger_config->>'service' IN (/* polling protocols */'one_bot')
 WHERE ($2::integer IS NULL OR f.connection_id=$2) AND f.id=$4 AND f.deleted_at IS NULL
   -- The file UUID binds one connection, even on a multi-account Service.
   AND EXISTS (

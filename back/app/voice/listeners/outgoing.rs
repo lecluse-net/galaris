@@ -1,6 +1,8 @@
 //! An outbound session is reserved in the same commit as the tool receipt.
 //! Only the worker that changes DIALING to ACTIVE may contact the provider.
-use super::{Account, AppState, Call, Scope, matches_protocol, profile, talk};
+use super::{Account, AppState, Call, Scope, matches_protocol, profile};
+#[cfg(room_polling)]
+use super::room_voice;
 use crate::{
     app::{
         inference::contracts::InferenceError,
@@ -62,9 +64,14 @@ async fn target(
     let protocol =
         if matches_protocol(&configured, "matrix") && room.starts_with('!') {
             "matrix"
-        } else if matches_protocol(&configured, "nextcloud_talk") && talk::valid_room(&room) {
-            "nextcloud_talk"
         } else {
+            #[cfg(room_polling)]
+            if matches_protocol(&configured, room_voice::PROTOCOL) && room_voice::valid_room(&room) {
+                room_voice::PROTOCOL
+            } else {
+                return Err(DENIED);
+            }
+            #[cfg(not(room_polling))]
             return Err(DENIED);
         };
     if !authorize::lock_any(tx, user, None, &["CHAT_CALL"])
@@ -106,7 +113,7 @@ async fn target(
         .filter(|s| !s.trim().is_empty())
         .ok_or(DENIED)?;
     if account_email.is_some_and(|email| !email.eq_ignore_ascii_case(&login))
-        || protocol == "nextcloud_talk"
+        || Some(protocol) == crate::modules::ROOM_PROTOCOL
             && values
                 .value("password", Some(key))
                 .map_err(|_| DENIED)?
@@ -251,7 +258,10 @@ pub(crate) async fn reserve(
     let label = if t.scope.protocol == "matrix" {
         "Matrix"
     } else {
-        "Nextcloud Talk"
+        #[cfg(room_polling)]
+        { room_voice::LABEL }
+        #[cfg(not(room_polling))]
+        return Err(DENIED);
     };
     let (audio, copied) = create_audio_room(
         tx,
@@ -344,9 +354,9 @@ async fn claim(state: &AppState, id: Uuid) -> Result<Option<(Dial, Call)>, sqlx:
     else {
         return Ok(None);
     };
-    let source = signature
-        .strip_prefix("nextcloud_talk:call:out:")
-        .or_else(|| signature.strip_prefix("matrix:call:out:"))
+    let source = super::PROTOCOLS.iter().find_map(|protocol| {
+        signature.strip_prefix(*protocol)?.strip_prefix(":call:out:")
+    })
         .and_then(|s| s.split_once(':'))
         .and_then(|(id, _)| id.parse().ok());
     let dial = match (source, user, state.encryption.as_deref()) {
@@ -406,10 +416,13 @@ async fn run(state: AppState, id: Uuid) {
                 )
                 .await;
             }
-            talk::dial(
+            #[cfg(not(room_polling))]
+            return true;
+            #[cfg(room_polling)]
+            { room_voice::dial(
                 &state,
                 scope,
-                &account,
+                account.as_ref(),
                 &stop,
                 &dial.target.room,
                 &dial.target.local,
@@ -417,7 +430,7 @@ async fn run(state: AppState, id: Uuid) {
                 &dial,
                 &mut call,
             )
-            .await
+            .await }
         };
         tokio::pin!(transport);
         let watch = async {
@@ -472,7 +485,7 @@ pub(crate) async fn available(
         .bind(agent).bind(pinned).fetch_all(&mut **tx).await.map_err(|_|STORAGE)?;
     Ok(protocols
         .iter()
-        .any(|p| matches_protocol(p, "nextcloud_talk") || matches_protocol(p, "matrix")))
+        .any(|p| super::PROTOCOLS.iter().any(|protocol| matches_protocol(p, protocol))))
 }
 
 #[cfg(test)]

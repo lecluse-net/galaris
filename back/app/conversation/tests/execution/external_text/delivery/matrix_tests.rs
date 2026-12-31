@@ -119,7 +119,7 @@ async fn fixture(
     journal::acknowledge(
         db,
         scope,
-        &matrix::account_binding(base, "@bot:test"),
+        &crate::bridge::matrix::account_binding(base, "@bot:test"),
         None,
         "cursor",
         true,

@@ -19,7 +19,7 @@ async fn postgres_chat_external_identity_scope_and_history()
          VALUES($1,'Synthetic Talk','',$2,$3,$4) RETURNING id")
         .bind(format!("identity-{}",Uuid::new_v4().simple()))
         .bind(json!({"params":{"account":{"type":"string"}}}))
-        .bind(json!({"service":"nextcloud_talk","param_map":{"login":"account"}}))
+        .bind(json!({"service":crate::modules::ROOM_PROTOCOL.expect("polling fixture"),"param_map":{"login":"account"}}))
         .bind(json!({"account":{"value":"secondary","forced":false}}))
         .fetch_one(&pool).await?;
     let mut agents = Vec::new();
@@ -64,8 +64,8 @@ async fn postgres_chat_external_identity_scope_and_history()
     .await?;
     sqlx::query("INSERT INTO messenger_messages(id,connection_id,service_id,platform,remote_message_id,
             direction,messenger_room_id,text,user_id)
-            VALUES(gen_random_uuid(),$1,$2,'nextcloud_talk','first','inbound',$3,'Synthetic message','primary')")
-            .bind(connection).bind(service).bind(room).execute(&pool).await?;
+            VALUES(gen_random_uuid(),$1,$2,$4,'first','inbound',$3,'Synthetic message','primary')")
+            .bind(connection).bind(service).bind(room).bind(crate::modules::ROOM_PROTOCOL).execute(&pool).await?;
     // An unchanged profile link must not rewrite the identity. Neither a
     // different claimant nor an automated identity can use that fast path.
     use crate::app::messenger::native_preferences::{Link, link_identity};

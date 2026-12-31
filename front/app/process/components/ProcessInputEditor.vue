@@ -37,7 +37,7 @@
 import '../processDialogFields.css'
 import { AttachmentUpload, DialogHeader } from '@/core/util'
 import { PendingAttachmentList, type FileEntry } from '@/app/file_share/interface'
-import ResourcePicker from '@/core/util/composition/resources/resourcePicker.vue'
+import ResourcePicker from '@/composition/resources/resourcePicker.vue'
 import type { QFile } from 'quasar'
 import ProcessDialogClose from './ProcessDialogClose.vue'
 import { computed, onBeforeUnmount, ref } from 'vue'

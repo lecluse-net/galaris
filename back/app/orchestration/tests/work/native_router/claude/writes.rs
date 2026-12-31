@@ -310,7 +310,7 @@ async fn mount(pool:&sqlx::PgPool,agent:i32,key:&Encryption)->(tokio::task::Join
         INSERT INTO connections(service_id,agent_id,active) SELECT id,$2,true FROM service RETURNING id)
         INSERT INTO connection_params(connection_id,param_name,param_value)
         SELECT id,'login','fixture' FROM account UNION ALL SELECT id,'password',$3 FROM account"#)
-        .bind(json!({"service":"nextcloud","base_url":base,"param_map":{"login":"login","password":"password"}}))
+        .bind(json!({"service":option_env!("WEB_DAV_PROTOCOL").expect("WebDAV fixture"),"base_url":base,"param_map":{"login":"login","password":"password"}}))
         .bind(agent).bind(key.encrypt("synthetic")).execute(pool).await.unwrap();
     (server,versions)
 }

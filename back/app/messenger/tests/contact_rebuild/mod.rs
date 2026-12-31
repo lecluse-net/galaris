@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 #[test]
 fn failure_evidence_includes_each_row_and_protocols_match_messenger() {
-    assert_eq!(protocol(" Messenger.Talk "), Some("nextcloud_talk"));
+    assert_eq!(protocol(" Messenger.Talk "), crate::modules::ROOM_PROTOCOL);
     assert_eq!(protocol("chat"), None);
     let mut report = Report::default();
     for _ in 0..103 {

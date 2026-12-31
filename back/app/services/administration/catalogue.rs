@@ -217,6 +217,11 @@ async fn load(
             protocols,
         )?;
     }
+    if bundle == Path::new(BUNDLE) {
+        for preset in crate::modules::BRIDGE_PRESETS {
+            insert(&mut entries, yaml(preset)?, protocols)?;
+        }
+    }
     let mut sha = "bundled".to_owned();
     if let Ok((revision, saved)) = cached(cache, protocols).await {
         sha = revision;

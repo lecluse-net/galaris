@@ -507,7 +507,7 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
             "auth":{"type":"bearer","param":"obsolete"}},
         "messenger_config":{"service":"whatsapp","settings":{"verify_token":"synthetic-private-value",
             "app_secret":"synthetic-signing-value"},"param_map":{"access_token":"access_token","phone_number_id":"phone_number_id"}},
-        "file_share_config":{"service":"nextcloud","base_url":"https://synthetic.invalid/files"}
+        "file_share_config":{"service":option_env!("WEB_DAV_PROTOCOL").expect("WebDAV fixture"),"base_url":"https://synthetic.invalid/files"}
     });
     let upload = |overwrite: bool, body: String| {
         call(
@@ -528,7 +528,7 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
         created["messenger_config"]["settings"]["app_secret"],
         "********"
     );
-    assert_eq!(created["file_share_config"]["service"], "nextcloud");
+    assert_eq!(created["file_share_config"]["service"], option_env!("WEB_DAV_PROTOCOL").expect("WebDAV fixture"));
     let stored =
         || {
             sqlx::query_scalar::<_, String>(

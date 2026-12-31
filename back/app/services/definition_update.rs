@@ -19,14 +19,15 @@ pub(super) const CONFIG: &[(&str, &str, &[&str])] = &[
     (
         "file_share",
         "file_share_config",
-        &["affine", "nextcloud", "samba"],
+        crate::modules::FILE_PROTOCOLS,
     ),
     (
         "messenger",
         "messenger_config",
         &[
             "matrix",
-            "nextcloud_talk",
+            #[cfg(room_polling)]
+            env!("ROOM_PROTOCOL"),
             "one_bot",
             "telegram",
             "whatsapp",
@@ -414,7 +415,7 @@ fn messenger_binding(
 }
 
 fn bridge_description(record: &Map<String, Value>) -> Result<String, Rejection> {
-    let descriptions: Value = serde_json::from_str(include_str!("bridge_descriptions.json"))
+    let descriptions: Value = serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/bridge_descriptions.json")))
         .map_err(|_| bad("Invalid bridge descriptions"))?;
     let mut selected = Vec::new();
     for field in ["messenger_config", "file_share_config"] {

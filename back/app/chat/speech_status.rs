@@ -17,7 +17,7 @@ use super::{history_router::read_room_snapshot, recipients_router::authorize_sna
 use crate::{
     app::{
         agent::dialogue::human_dialogue_subset,
-        connection::{messenger_account::{author_values, matches_protocol}, parameters},
+        connection::{messenger_account::author_values, parameters},
         llm::setup_status::speech_agents,
         messenger::native_history,
         services::management_read::{is_sealed_connection_value, messenger_configurations},
@@ -127,11 +127,9 @@ async fn authors(db: &mut PgConnection, room: Uuid) -> Result<Vec<i32>, sqlx::Er
     let mut names = Vec::new();
     let mut globals = HashMap::new();
     for (service, (config, settings)) in configurations {
-        let role = if matches_protocol(config["service"].as_str().unwrap_or(""), "nextcloud_talk") {
-            "login"
-        } else {
-            "user_id"
-        };
+        let role = crate::app::messenger::text::author_parameter(
+            config["service"].as_str().unwrap_or(""),
+        );
         let name = config["param_map"][role]
             .as_str()
             .filter(|v| !v.is_empty())

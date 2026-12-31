@@ -42,7 +42,7 @@ async fn catalogue(
          ) INSERT INTO public.connections(service_id,agent_id,active)
            SELECT id,$4,true FROM service RETURNING id")
         .bind(&code).bind(json!({"params":{"login":{"type":"string"},"password":{"type":"password"}}}))
-        .bind(json!({"service":"nextcloud","base_url":base,"param_map":{"login":"login","password":"password"}}))
+        .bind(json!({"service":option_env!("WEB_DAV_PROTOCOL").expect("WebDAV fixture"),"base_url":base,"param_map":{"login":"login","password":"password"}}))
         .bind(agent).fetch_one(pool).await?;
     sqlx::query(
         "INSERT INTO public.connection_params(connection_id,param_name,param_value)
@@ -65,7 +65,7 @@ async fn catalogue(
     let meta = json!({"uri":uri,"name":"demo.txt","size":5,"media_type":"text/plain","is_collection":false,"etag":"v1"});
     // Version of the synthetic five-byte WebDAV resource.
     let version = "95d1436e5dde4a021646f8e0ff890d3253d46022c2677d86a138909c04899ea7";
-    sqlx::query(concat!(include_str!("../../../file_share/live_bindings.sql"),"
+    sqlx::query(concat!(include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")),"
         ,location AS (INSERT INTO public.memory_urls(id,memory_node_id,url)
             VALUES(gen_random_uuid(),$2,$3) RETURNING id,url)
          INSERT INTO public.file_catalog_entries(id,agent_id,connection_id,binding_stamp,runtime,uri,

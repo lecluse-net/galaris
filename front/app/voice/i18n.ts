@@ -61,7 +61,6 @@ export default {
         },
         transports: {
           matrix: 'Matrix',
-          nextcloud_talk: 'Nextcloud Talk',
         },
         detail: {
           title: 'Tour de conversation téléphonique',
@@ -167,7 +166,6 @@ export default {
         },
         transports: {
           matrix: 'Matrix',
-          nextcloud_talk: 'Nextcloud Talk',
         },
         detail: {
           title: 'Phone conversation round',
@@ -252,7 +250,7 @@ export default {
         },
         statuses: { ACTIVE: '进行中', COMPLETED: '已完成', CANCELLED: '已取消', ERROR: '错误' },
         turnStatuses: { RUNNING: '运行中', COMPLETED: '已完成', INTERRUPTED: '已中断', FAILED: '失败' },
-        transports: { matrix: 'Matrix', nextcloud_talk: 'Nextcloud Talk' },
+        transports: { matrix: 'Matrix' },
         detail: {
           title: '电话对话轮次',
           turnTitle: '电话对话第 {sequence} 轮',

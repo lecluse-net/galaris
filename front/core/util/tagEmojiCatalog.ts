@@ -1,3 +1,5 @@
+import { fontBrands } from './fontBrands.ts'
+
 export interface TagEmojiIcon { code: string; value: string; family: 'emoji' | 'mdi' | 'awesome'; emoji: string; group: number; tone: number }
 export interface TagEmojiMessages { documentTagEmoji: Record<string, { name: string; keywords: string }> }
 export interface TagEmojiCatalog {
@@ -8,6 +10,13 @@ export interface TagEmojiCatalog {
 export function createFontCatalog(family: 'mdi' | 'awesome', glyphs: [string, string][], terms: Record<string, string>): TagEmojiCatalog {
   const icons: TagEmojiIcon[] = []
   const messages: Record<string, TagEmojiMessages> = Object.fromEntries(['en', 'fr', 'zh'].map(locale => [locale, { documentTagEmoji: {} }]))
+  if (family === 'awesome') {
+    for (const { style, slug } of fontBrands) {
+      const index = glyphs.findIndex(([group, name]) => group === style && name >= slug)
+      if (index < 0) glyphs.push([style, slug])
+      else if (glyphs[index]?.[1] !== slug) glyphs.splice(index, 0, [style, slug])
+    }
+  }
   for (const [style, slug] of glyphs) {
     const code = `${style}-${slug}`
     const label = slug.replaceAll('-', ' ')

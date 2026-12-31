@@ -132,7 +132,8 @@ const OWN_SCOPE: &[&str] = &["calendar", "contact", "document", "goal", "process
 const CONFIGURED_MESSENGERS: &[&str] = &[
     "internal",
     "matrix",
-    "nextcloud_talk",
+    #[cfg(room_polling)]
+    env!("ROOM_PROTOCOL"),
     "one_bot",
     "telegram",
     "whatsapp",

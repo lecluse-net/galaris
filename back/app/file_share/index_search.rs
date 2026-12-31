@@ -40,7 +40,7 @@ pub(crate) struct Hit {
 
 fn sources() -> String {
     concat!(
-        include_str!("live_bindings.sql"),
+        include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")),
         include_str!("index_search/sources.sql")
     )
     .replace("/* chat attachment */", crate::app::messenger::agent_chat_attachment_sql())

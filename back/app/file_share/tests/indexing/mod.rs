@@ -95,7 +95,7 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
           VALUES($1,'Synthetic source','','{}') RETURNING id)
          INSERT INTO connections(service_id,agent_id,active) SELECT id,$2,true FROM service RETURNING id"
     ).bind(format!("source-{}", Uuid::new_v4().simple())).bind(first).fetch_one(&pool).await.unwrap();
-    sqlx::query(concat!(include_str!("../../live_bindings.sql"),
+    sqlx::query(concat!(include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")),
         "UPDATE file_index_runs SET connection_id=b.connection_id,binding_stamp=b.binding_stamp
          FROM live_bindings b WHERE b.connection_id=$2 AND id=$3"))
         .bind(first).bind(connection).bind(running).execute(&pool).await.unwrap();
@@ -237,7 +237,7 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
            SELECT $4,id,true FROM service RETURNING id"
     ).bind(&service)
         .bind(json!({"params":{"login":{"type":"string"},"password":{"type":"password"}}}))
-        .bind(json!({"service":"nextcloud","base_url":"https://synthetic.invalid","param_map":{"login":"login","password":"password"}}))
+        .bind(json!({"service":option_env!("WEB_DAV_PROTOCOL").expect("WebDAV fixture"),"base_url":"https://synthetic.invalid","param_map":{"login":"login","password":"password"}}))
         .bind(first).fetch_one(&pool).await.unwrap();
     sqlx::query("INSERT INTO public.connection_params(connection_id,param_name,param_value)
         VALUES($1,'login','synthetic'),($1,'password','synthetic'),($1,'services.fileindexing','recursive')")

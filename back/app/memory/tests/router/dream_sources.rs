@@ -457,7 +457,7 @@ async fn postgres_memory_browse_checks_archived_matrix_document_evidence() -> Te
     let other_key = Encryption::from_master_key(Some("different synthetic archive credential"), false).unwrap();
     for (protocol, room, settings, mapping) in [
         ("one_bot", "group:synthetic", json!({"platform":"qq"}), json!({"user_id":"login","token":"password"})),
-        ("nextcloud_talk", "synthetic123", json!({"base_url":"https://cloud.example.invalid"}),
+        (crate::modules::ROOM_PROTOCOL.expect("polling fixture"), "synthetic123", json!({"base_url":"https://cloud.example.invalid"}),
             json!({"login":"login","password":"password"})),
     ] {
         let archive = seed_conversation(&mut tx, agent).await?;

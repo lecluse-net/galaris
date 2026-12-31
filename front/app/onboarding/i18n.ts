@@ -114,7 +114,7 @@ export default {
           description: 'Reliez au moins un agent à un canal de messagerie actif afin qu’il puisse recevoir vos demandes et vous répondre.',
           action: 'Configurer une messagerie',
           reviewAction: 'Gérer les messageries',
-          tipChannels: 'Choisissez un canal activé : Matrix, Telegram, WhatsApp, Nextcloud Talk ou OneBot.',
+          tipChannels: 'Choisissez un canal de messagerie activé.',
           tipAgent: 'Associez la connexion à l’agent que vous souhaitez rendre joignable.',
           tipSecrets: 'Vérifiez chaque connexion après avoir enregistré ses identifiants.',
         },
@@ -225,7 +225,7 @@ export default {
           description: 'Connect at least one agent to an active messaging channel so it can receive your requests and reply.',
           action: 'Configure messaging',
           reviewAction: 'Manage messaging',
-          tipChannels: 'Choose an enabled channel: Matrix, Telegram, WhatsApp, Nextcloud Talk, or OneBot.',
+          tipChannels: 'Choose an enabled messaging channel.',
           tipAgent: 'Assign the connection to the agent you want to make reachable.',
           tipSecrets: 'Check every connection after saving its credentials.',
         },
@@ -283,7 +283,7 @@ export default {
         },
         connections: {
           title: '配置消息渠道', description: '将至少一个智能体连接到已启用的消息渠道，使其能够接收请求并回复。', action: '配置消息渠道', reviewAction: '管理消息渠道',
-          tipChannels: '选择已启用的渠道：Matrix、Telegram、WhatsApp、Nextcloud Talk 或 OneBot。', tipAgent: '将连接分配给您希望可以联系到的智能体。', tipSecrets: '保存凭据后检查每个连接。',
+          tipChannels: '选择已启用的消息渠道。', tipAgent: '将连接分配给您希望可以联系到的智能体。', tipSecrets: '保存凭据后检查每个连接。',
         },
         skills: {
           title: '选择技能', description: '技能为智能体提供适合其角色的专用流程、方法和知识。', action: '浏览技能', reviewAction: '管理技能',

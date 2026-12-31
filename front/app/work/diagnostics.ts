@@ -5,5 +5,5 @@ export interface WorkDiagnosticsContribution {
   canUse(hasPrivilege: (privilege: string) => boolean): boolean
 }
 
-const providers = import.meta.glob<{ default: WorkDiagnosticsContribution }>('../../core/util/composition/workDiagnostics.ts', { eager: true })
+const providers = import.meta.glob<{ default: WorkDiagnosticsContribution }>('../../composition/workDiagnostics.ts', { eager: true })
 export const workDiagnostics = Object.values(providers)[0]?.default

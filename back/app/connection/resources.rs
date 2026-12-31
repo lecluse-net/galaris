@@ -100,13 +100,14 @@ async fn owner<'a>(
          WHEN $3='address_book' THEN (s.code='contact' OR jsonb_typeof(s.carddav_config)='object') AND $4=c.id::text
          WHEN $3='contact' THEN (jsonb_typeof(s.carddav_config)='object' AND position('/' in $4)=0)
             OR EXISTS (SELECT FROM address_book_contacts WHERE connection_id=c.id AND id::text=$4 FOR SHARE)
-         WHEN $3 IN ('file','file_folder') THEN s.file_share_config->>'service' IN ('nextcloud','samba')
+         WHEN $3 IN ('file','file_folder') THEN s.file_share_config->>'service' =ANY($5::text[])
          WHEN $3 IN ('mail_message','mail_folder') THEN jsonb_typeof(s.mail_config)='object'
          ELSE false END FOR UPDATE OF c")
         .bind(id)
         .bind(actor.user.id)
         .bind(&target.kind)
         .bind(&target.locator)
+        .bind(crate::modules::SHARED_FILES)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(unavailable)?;

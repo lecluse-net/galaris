@@ -9,7 +9,7 @@ const excludedFile = /\.(?:d\.ts|(?:test|spec)\.[^.]+)$/
 
 function frontendFiles(front) {
   const roots = readdirSync(front, { withFileTypes: true })
-  const layers = roots.filter(entry => entry.isDirectory() && ['app', 'bridge', 'core'].includes(entry.name))
+  const layers = roots.filter(entry => entry.isDirectory() && ['app', 'bridge', 'core', 'composition'].includes(entry.name))
   const entries = [...roots, ...layers.flatMap(layer =>
     readdirSync(resolve(front, layer.name), { recursive: true, withFileTypes: true }))]
   return entries

@@ -63,7 +63,7 @@ async fn postgres_file_index_known_refresh_preserves_chat_identity_and_rejects_s
           VALUES(gen_random_uuid(),$1,$2,'internal',$3::uuid::text,'outbound',$4,$4::uuid::text,'{}') RETURNING id)
         INSERT INTO messenger_message_files(message_id,position,file_id) SELECT id,0,$3 FROM message")
         .bind(connection).bind(service).bind(file).bind(room).execute(&mut *tx).await?;
-    let scope:Scope=sqlx::query_as(concat!(include_str!("../../../live_bindings.sql"),
+    let scope:Scope=sqlx::query_as(concat!(include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")),
         "SELECT connection_id,agent_id,binding_stamp AS stamp,'internal'::text AS runtime,
          statement_timestamp() AS started_at,service_code AS scheme FROM live_bindings WHERE connection_id=$2"))
         .bind(agent).bind(connection).fetch_one(&mut *tx).await?;

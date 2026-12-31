@@ -2100,6 +2100,7 @@ name = "galaris-core-util"
 version = "0.1.0"
 dependencies = [
  "regex",
+ "url",
 ]
 
 [[package]]

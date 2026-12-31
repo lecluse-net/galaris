@@ -88,7 +88,7 @@ struct DefaultFingerprint<'a> {
 pub(super) fn catalogue() -> &'static [Parameter] {
     static PARAMETERS: OnceLock<Vec<Parameter>> = OnceLock::new();
     PARAMETERS.get_or_init(|| {
-        serde_json::from_str(include_str!("catalogue.json"))
+        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/catalogue.json")))
             .expect("the embedded parameter catalogue must match the native schema")
     })
 }
@@ -243,7 +243,7 @@ impl Rule {
         match self {
             Self::Email if value.trim().is_empty() => Ok(String::new()),
             Self::Email => {
-                crate::core::user::normalized_email(&value).ok_or("Expected a valid email address")
+                crate::core::util::normalized_email(&value).ok_or("Expected a valid email address")
             }
             Self::LogfireToken => {
                 let cleaned = value.trim();
@@ -294,12 +294,11 @@ impl Rule {
                     if !matches!(
                         channel.as_str(),
                         "internal"
-                            | "nextcloud_talk"
                             | "telegram"
                             | "matrix"
                             | "whatsapp"
                             | "one_bot"
-                    ) || !unique.insert(channel)
+                    ) && Some(channel.as_str()) != option_env!("ROOM_PROTOCOL") || !unique.insert(channel)
                     {
                         return Err("Channels must be supported and unique");
                     }

@@ -30,7 +30,6 @@ export const modules = [
     'app/incident',
     'app/process',
     'app/console',
-    'bridge/nextcloud',
     'bridge/matrix',
     'bridge/telegram',
     'bridge/whatsapp',

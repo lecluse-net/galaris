@@ -1,6 +1,6 @@
 import api from '@/core/api'
 import type { AxiosResponse } from 'axios'
-import type { TokenResponse, User } from '@/core/user/contracts'
+import type { TokenResponse } from '@/core/api'
 
 
 // ==================== Types ====================
@@ -50,7 +50,7 @@ export interface Assignment {
 
 export interface AssignmentWithRole extends Assignment {
     role: Role
-    user: User
+    user: AssignmentUserOption
 }
 
 export interface AssignmentCreate {

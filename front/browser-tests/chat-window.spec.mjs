@@ -179,7 +179,7 @@ for (const surface of ['chat', 'discussion']) for (const width of [1440, 390]) {
     }
     const open = () => surface === 'chat'
       ? mount(page, 'app/chat/pages/index.vue', { route: '/chat?room=window-room', privileges: ['CHAT_SEND'] })
-      : mount(page, 'core/util/composition/resources/resourceDetails.vue', { props: { target: { kind: 'room', id: room.id, title: room.label } } })
+      : mount(page, 'composition/resources/resourceDetails.vue', { props: { target: { kind: 'room', id: room.id, title: room.label } } })
     await open()
     const scroll = page.locator(surface === 'chat' ? '.message-scroll .q-scrollarea__container' : '.room-discussion .q-scrollarea__container')
     const last = page.locator('[data-message-id="message-199"]')

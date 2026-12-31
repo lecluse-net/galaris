@@ -1,5 +1,7 @@
 # Décisions d'architecture
 
+- [0368 — Dépendances acycliques et autonomie des modules](0368-module-dependencies.md)
+
 - [0367 — DbAdmin comme bibliothèque PostgreSQL autonome](0367-dbadmin.md)
 
 - [0366 — Chiffrement partagé et dépendances de DbAdmin](0366-core-crypto.md)

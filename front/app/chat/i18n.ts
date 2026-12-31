@@ -90,7 +90,6 @@ export default {
         conversationPages: "Pages des conversations",
       },
       sources: {
-        nextcloudTalk: "Nextcloud Talk",
         telegram: "Télégram",
         matrix: "Matrix",
         oneBot: "OneBot",
@@ -538,7 +537,6 @@ export default {
       },
       documentPanel: { title: 'Conversation', hide: 'Hide conversation', choose: 'Open a conversation', empty: 'No conversations found.', more: 'Load more', context: 'The open document accompanies your next message. Its permissions remain independent.', start: 'Choose a conversation or start one with an agent.' },
       sources: {
-        nextcloudTalk: "Nextcloud Talk",
         telegram: "Telegram",
         matrix: "Matrix",
         oneBot: "OneBot",
@@ -998,7 +996,7 @@ export default {
         storage: '聊天无法访问附件。请联系管理员检查文件存储。',
       },
       documentPanel: { title: '对话', hide: '隐藏对话', choose: '打开对话', empty: '未找到对话。', more: '加载更多', context: '当前文档将随下一条消息提供。其权限保持独立。', start: '选择对话或与智能体开始新对话。' },
-      sources: { nextcloudTalk: "Nextcloud Talk", telegram: "Telegram", matrix: "Matrix", oneBot: "OneBot", whatsApp: "WhatsApp", other: "外部" },
+      sources: {  telegram: "Telegram", matrix: "Matrix", oneBot: "OneBot", whatsApp: "WhatsApp", other: "外部" },
       responseControl: {
         pause: '暂停回复', stop: '停止回复', resume: '继续回复', restart: '重新开始回复', respond: '立即回复',
         pauseHint: '暂停以补充请求；发送后自动继续回复', stopHint: '当前工具完成后结束回复',

@@ -25,7 +25,7 @@ impl Schedule {
     /// again by the queue owner under its own locks.
     pub(super) async fn load(pool: &PgPool) -> Result<Self, sqlx::Error> {
         sqlx::query_as(concat!(
-            "WITH terminal AS (", include_str!("terminal/pending.sql"), "),
+            "WITH transport AS (SELECT $3::text[] AS keys), terminal AS (", include_str!("terminal/pending.sql"), "),
              automatic AS (", include_str!("calendar/due.sql"), "),
              reminders AS (", include_str!("mcp/question/reminders.sql"), "),
              pending AS (
@@ -61,6 +61,7 @@ impl Schedule {
         ))
         .bind(judgement::ACTIVE_OWNER)
         .bind(judgement::NO_CALL_OWNER)
+        .bind(crate::app::messenger::referrer::pending_keys())
         .fetch_one(pool)
         .await
     }

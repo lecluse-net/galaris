@@ -3,7 +3,7 @@
 /// A query using a single connection or just the indexing mode does not
 /// need to materialize every account's configuration digest.
 pub(super) fn targeted_sql() -> String {
-    include_str!("live_bindings.sql").replace("AS MATERIALIZED", "AS NOT MATERIALIZED")
+    include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")).replace("AS MATERIALIZED", "AS NOT MATERIALIZED")
 }
 
 /// Journal input and the known-URI worker start from a connection or
@@ -15,12 +15,12 @@ pub(super) fn indexed_accounts_sql() -> String {
 
 fn bindings(requested_nodes: &str) -> String {
     concat!(
-        include_str!("live_bindings.sql"),
+        include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")),
         include_str!("catalogue_binding.sql")
     )
     .replace(
         "/* connected account binding */",
-        &include_str!("connected_binding.sql").replace("/* metadata only */", ",'affine'"),
+        &include_str!(concat!(env!("OUT_DIR"), "/connected_binding.sql")).replace("/* metadata only */", ",'affine'"),
     )
     .replace(
         "/* Mail account binding */",

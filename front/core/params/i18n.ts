@@ -28,7 +28,7 @@ export default {
     },
     observabilitySettings: { token: 'Token Logfire', tokenHint: 'Facultatif. Active l’envoi des diagnostics vers votre projet Logfire. Stocké chiffré ; supprimer le token désactive cet envoi sans redémarrage. Les logs locaux restent disponibles.' },
     webPushSettings: { subject: 'Contact Web Push', subjectHint: 'Adresse mailto: ou URL HTTPS identifiant cette instance.', delay: 'Délai avant notification (secondes)', delayHint: 'Laisse au Chat visible le temps de confirmer la lecture avant l’envoi, entre 1 et 30 secondes.' },
-    systemSettings: {"title":"Système","general":"Réglages généraux","subtitle":"Inscriptions, limites d’accès à l’API et diagnostics de l’instance.","allowRegistration":"Permettre aux utilisateurs de créer leur compte","allowRegistrationHint":"Désactivé par défaut. Le premier compte peut toujours être créé et devient administrateur. Les comptes suivants ne reçoivent aucun droit automatiquement. Application immédiate.","rateLimit":"Requêtes HTTP par minute","rateLimitHint":"Par adresse IP et chemin d’API. Application immédiate. Les connexions restent limitées séparément à 10 tentatives par minute.","finalizationTimeout":"Délai de finalisation à distance (secondes)","finalizationTimeoutHint":"Temps total accordé au nettoyage distant après un appel Talk ou à l’envoi d’un résultat MCP depuis le Bureau, nouvelles tentatives comprises. Saisissez 0 pour désactiver ce délai."},
+    systemSettings: {"title":"Système","general":"Réglages généraux","subtitle":"Inscriptions, limites d’accès à l’API et diagnostics de l’instance.","allowRegistration":"Permettre aux utilisateurs de créer leur compte","allowRegistrationHint":"Désactivé par défaut. Le premier compte peut toujours être créé et devient administrateur. Les comptes suivants ne reçoivent aucun droit automatiquement. Application immédiate.","rateLimit":"Requêtes HTTP par minute","rateLimitHint":"Par adresse IP et chemin d’API. Application immédiate. Les connexions restent limitées séparément à 10 tentatives par minute.","finalizationTimeout":"Délai de finalisation à distance (secondes)","finalizationTimeoutHint":"Temps total accordé au nettoyage distant après un appel vocal externe ou à l’envoi d’un résultat MCP depuis le Bureau, nouvelles tentatives comprises. Saisissez 0 pour désactiver ce délai."},
     storageSettings: {"title":"Stockage","memoryResourceMaxBytes":"Taille maximale d’une ressource mémoire (Mo)","chatMaxBytes":"Quota total du chat interne (Mo)"},
     nav: {
       params: 'Préférences',
@@ -385,7 +385,7 @@ export default {
     },
     voiceSettings: {
       title: 'Voix', subtitle: 'Réglages généraux des appels en temps réel, indépendants du fournisseur.',
-      providerHint: 'Les appels en temps réel peuvent être reçus simultanément sur Nextcloud Talk et Matrix. Telegram et WhatsApp prennent uniquement en charge les messages vocaux.',
+      providerHint: 'Les canaux compatibles peuvent recevoir des appels en temps réel simultanément. Telegram et WhatsApp prennent uniquement en charge les messages vocaux.',
     },
     audioSettings: {
       title: 'Synthèses audio et vidéo',
@@ -502,7 +502,7 @@ export default {
     },
     observabilitySettings: { token: 'Logfire token', tokenHint: 'Optional. Enables diagnostics export to your Logfire project. Stored encrypted; clearing the token disables this export without restarting. Local logs remain available.' },
     webPushSettings: { subject: 'Web Push contact', subjectHint: 'A mailto: address or HTTPS URL identifying this instance.', delay: 'Notification delay (seconds)', delayHint: 'Allows visible Chat to acknowledge reading before sending, between 1 and 30 seconds.' },
-    systemSettings: {"title":"System","general":"General settings","subtitle":"Registration, instance API access limits and diagnostics.","allowRegistration":"Allow users to create their own accounts","allowRegistrationHint":"Disabled by default. The first account can always be created and becomes administrator. Subsequent accounts receive no permissions automatically. Applies immediately.","rateLimit":"HTTP requests per minute","rateLimitHint":"Per IP address and API path. Applies immediately. Login remains separately limited to 10 attempts per minute.","finalizationTimeout":"Remote finalization timeout (seconds)","finalizationTimeoutHint":"Total time for remote cleanup after a Talk call or for sending a Desktop MCP result, including retries. Enter 0 to disable the timeout."},
+    systemSettings: {"title":"System","general":"General settings","subtitle":"Registration, instance API access limits and diagnostics.","allowRegistration":"Allow users to create their own accounts","allowRegistrationHint":"Disabled by default. The first account can always be created and becomes administrator. Subsequent accounts receive no permissions automatically. Applies immediately.","rateLimit":"HTTP requests per minute","rateLimitHint":"Per IP address and API path. Applies immediately. Login remains separately limited to 10 attempts per minute.","finalizationTimeout":"Remote finalization timeout (seconds)","finalizationTimeoutHint":"Total time for remote cleanup after an external voice call or for sending a Desktop MCP result, including retries. Enter 0 to disable the timeout."},
     storageSettings: {"title":"Storage","memoryResourceMaxBytes":"Maximum memory resource size (MB)","chatMaxBytes":"Internal chat total quota (MB)"},
     nav: {
       params: 'Preferences',
@@ -859,7 +859,7 @@ export default {
     },
     voiceSettings: {
       title: 'Voice', subtitle: 'General real-time call settings independent from a provider.',
-      providerHint: 'Real-time calls can be received simultaneously on Nextcloud Talk and Matrix. Telegram and WhatsApp support voice messages only.',
+      providerHint: 'Compatible channels can receive real-time calls simultaneously. Telegram and WhatsApp support voice messages only.',
     },
     audioSettings: {
       title: 'Audio and video summaries',
@@ -976,7 +976,7 @@ export default {
     },
     observabilitySettings: { token: 'Logfire 令牌', tokenHint: '可选。将诊断信息发送至您的 Logfire 项目。令牌加密存储；清除令牌即可停止发送，无需重启。本地日志始终可用。' },
     webPushSettings: { subject: 'Web Push 联系方式', subjectHint: '用于标识此实例的 mailto: 地址或 HTTPS URL。', delay: '通知延迟（秒）', delayHint: '发送前等待可见聊天确认已读，范围为 1 至 30 秒。' },
-    systemSettings: {"title":"系统","general":"常规设置","subtitle":"注册、实例 API 访问限制和诊断。","allowRegistration":"允许用户自行创建账户","allowRegistrationHint":"默认关闭。始终允许创建首个账户，该账户成为管理员。后续账户不会自动获得权限。立即生效。","rateLimit":"每分钟 HTTP 请求数","rateLimitHint":"按 IP 地址和 API 路径计数，立即生效。登录仍单独限制为每分钟 10 次。","finalizationTimeout":"远程收尾超时时间（秒）","finalizationTimeoutHint":"Talk 通话结束后的远程清理或桌面端发送 MCP 结果的总时限，包含重试时间。输入 0 可禁用超时。"},
+    systemSettings: {"title":"系统","general":"常规设置","subtitle":"注册、实例 API 访问限制和诊断。","allowRegistration":"允许用户自行创建账户","allowRegistrationHint":"默认关闭。始终允许创建首个账户，该账户成为管理员。后续账户不会自动获得权限。立即生效。","rateLimit":"每分钟 HTTP 请求数","rateLimitHint":"按 IP 地址和 API 路径计数，立即生效。登录仍单独限制为每分钟 10 次。","finalizationTimeout":"远程收尾超时时间（秒）","finalizationTimeoutHint":"外部语音通话结束后的远程清理或桌面端发送 MCP 结果的总时限，包含重试时间。输入 0 可禁用超时。"},
     storageSettings: {"title":"存储","memoryResourceMaxBytes":"记忆资源最大大小（MB）","chatMaxBytes":"内部聊天总配额（MB）"},
     nav: {
       params: '偏好设置',
@@ -1159,7 +1159,7 @@ export default {
         linkReconciliationInterval: '全局扫描间隔（小时）', linkReconciliationIntervalHint: '计划扫描之间的最短时间，范围 1 至 720 小时。到期后扫描会等待下一个空闲期。',
       },
     },
-    voiceSettings: { title: '语音', subtitle: '与服务商无关的通用实时通话设置。', providerHint: 'Nextcloud Talk 和 Matrix 可同时接收实时通话。Telegram 和 WhatsApp 仅支持语音消息。' },
+    voiceSettings: { title: '语音', subtitle: '与服务商无关的通用实时通话设置。', providerHint: '支持实时通话的渠道可同时接听来电。Telegram 和 WhatsApp 仅支持语音消息。' },
     audioSettings: {
       title: '音频和视频摘要', subtitle: '自定义长转录和 YouTube 字幕的摘要提示词。', defaultHint: '转录和部分摘要属于不可信数据。每个自定义提示词都应保留此规则。清空字段可恢复显示的标准提示词。',
       meetingTitle: '会议报告', meetingHint: '这三个提示词适用于被转录为多个片段的音频或视频文件。', videoTitle: 'YouTube 视频摘要', videoHint: '这些提示词会保留时间戳，并区分视频中的说法与既定事实。',

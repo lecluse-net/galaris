@@ -63,9 +63,6 @@ const CONNECTION_PARAM_CODES: Record<string, ReadonlySet<string>> = {
     'phone_number_id', 'business_account_id', 'allowed_phone_numbers',
     'template_name', 'template_language', 'allowed_room_ids', 'auto_join_invites',
   ]),
-  nextcloud_talk: new Set([
-    'login', 'password',
-  ]),
   matrix: new Set([
     'user_id', 'access_token', 'password', 'allowed_user_ids', 'allowed_room_ids',
     'require_group_mention', 'auto_join_invites',
@@ -128,4 +125,8 @@ export function sortedConnectionParamEntries<T extends { order?: number | null }
     const rightOrder = right.order ?? Number.MAX_SAFE_INTEGER
     return leftOrder - rightOrder || leftName.localeCompare(rightName)
   })
+}
+
+export function registerConnectionParams(code: string, names: string[]) {
+  CONNECTION_PARAM_CODES[code] = new Set(names)
 }

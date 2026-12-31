@@ -96,7 +96,7 @@ impl Scope {
     pub(super) async fn lock(&self, db: &mut PgConnection) -> Result<bool, sqlx::Error> {
         self.lock_catalogue(db).await?;
         sqlx::query_scalar(concat!(
-            include_str!("../live_bindings.sql"),
+            include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")),
             "
           SELECT EXISTS(SELECT FROM live_bindings WHERE connection_id=$2 AND binding_stamp=$3
               AND service_code=$4)"

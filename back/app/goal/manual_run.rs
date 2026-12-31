@@ -461,7 +461,7 @@ pub(crate) async fn serve_manual_runs(
         shutdown: shutdown.clone(),
     };
     tokio::join!(
-        super::mcp::question::external::serve(state),
+        super::mcp::question::serve(state),
         run_scheduler(pool, encryption, shutdown)
     );
 }

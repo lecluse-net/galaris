@@ -24,7 +24,7 @@ pub(super) async fn exercise(
     )
     .bind(&code)
     .bind(json!({"params":{"login":{"type":"string"},"password":{"type":"password"}}}))
-    .bind(json!({"service":"nextcloud","base_url":base,"param_map":{"login":"login","password":"password"}}))
+    .bind(json!({"service":option_env!("WEB_DAV_PROTOCOL").expect("WebDAV fixture"),"base_url":base,"param_map":{"login":"login","password":"password"}}))
     .bind(agent)
     .fetch_one(&mut *tx)
     .await?;

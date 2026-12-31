@@ -33,7 +33,7 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DialogHeader } from '@/core/util'
-import { processCampaignService as lab } from '@/core/util/composition/processSimulationLab'
+import { processCampaignService as lab } from '@/composition/processSimulationLab'
 import ProcessDialogClose from './ProcessDialogClose.vue'
 import ProcessSimulationDifference from './ProcessSimulationDifference.vue'
 import { nativeProcessService as service, type BpmnGraph, type DefinitionRevisionContext, type ProcessSimulation } from '../services/nativeProcessService'

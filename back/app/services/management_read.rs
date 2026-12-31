@@ -253,10 +253,7 @@ impl Configuration {
     fn functions(&self, code: &str, channels: &[String]) -> bool {
         let messenger = self.messenger["service"].as_str().unwrap_or_default();
         let messaging = messenger == "mail"
-            || matches!(
-                messenger,
-                "internal" | "matrix" | "nextcloud_talk" | "one_bot" | "telegram" | "whatsapp"
-            ) && channels.iter().any(|channel| channel == messenger);
+            || crate::modules::MESSAGING.contains(&messenger) && channels.iter().any(|channel| channel == messenger);
         truthy(&self.mcp)
             || !self.rest.is_null()
             || !self.mail.is_null()
@@ -434,8 +431,8 @@ fn public_messenger(source: &Value) -> Result<Value, Error> {
         let saved = value.as_str().ok_or_else(|| invalid(""))?;
         let public = matches!(
             (kind, name.as_str()),
-            ("matrix", "homeserver") | ("nextcloud_talk", "base_url") | ("one_bot", "platform")
-        );
+            ("matrix", "homeserver") | ("one_bot", "platform")
+        ) || (Some(kind) == crate::modules::ROOM_PROTOCOL && name == "base_url");
         if !public || sealed_value(saved) {
             *value = json!(write_only(saved));
         }

@@ -43,7 +43,7 @@ async fn postgres_file_catalogue_validates_live_content_and_rejects_replaced_byt
          ) INSERT INTO public.connections(service_id,agent_id,active)
            SELECT id,$4,true FROM service RETURNING id")
         .bind(&code).bind(json!({"params":{"login":{"type":"string"},"password":{"type":"password"}}}))
-        .bind(json!({"service":"nextcloud","base_url":base,"param_map":{"login":"login","password":"password"}}))
+        .bind(json!({"service":option_env!("WEB_DAV_PROTOCOL").expect("WebDAV fixture"),"base_url":base,"param_map":{"login":"login","password":"password"}}))
         .bind(agent).fetch_one(&pool).await.unwrap();
     sqlx::query(
         "INSERT INTO public.connection_params(connection_id,param_name,param_value)
@@ -63,7 +63,7 @@ async fn postgres_file_catalogue_validates_live_content_and_rejects_replaced_byt
     .await
     .unwrap();
     let meta = json!({"uri":uri,"name":"demo.txt","size":5,"media_type":"text/plain","is_collection":false,"etag":"v1"});
-    let entry:Uuid=sqlx::query_scalar(concat!(include_str!("../../../live_bindings.sql"),"
+    let entry:Uuid=sqlx::query_scalar(concat!(include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")),"
         ,location AS (INSERT INTO public.memory_urls(id,memory_node_id,url)
             VALUES(gen_random_uuid(),$2,$3) RETURNING id,url)
          INSERT INTO public.file_catalog_entries(id,agent_id,connection_id,binding_stamp,runtime,uri,

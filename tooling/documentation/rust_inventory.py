@@ -2,11 +2,17 @@
 from collections import defaultdict
 from pathlib import Path
 import re
+import json
 
 
 def backend_modules(root: Path):
     active = (root / "back/modules.rs").read_text().split("pub const ACTIVE:", 1)[1]
     names = re.findall(r'(?:(?:core|app|bridge)::\w+::MODULE|name:\s*"(?:core|app|bridge)\.\w+")', active)
+    contributions = sorted((root / "back/bridge").glob("*/capabilities.json"))
+    names = [entry for name in names for entry in (
+        [f"bridge::{path.parent.name}::MODULE" for path in contributions]
+        if name == "bridge::room_polling::MODULE" else [name]
+    )]
     if not names:
         raise ValueError("No active Rust modules found")
     modules = []
@@ -31,6 +37,12 @@ SHARED_SOURCE = re.compile(r'#\[path\s*=\s*"\.\./(\w+)/')
 
 
 def rust_inventory(root: Path):
+    adapters = {
+        capability: path.parent.name
+        for path in sorted((root / "back/bridge").glob("*/capabilities.json"))
+        for capability in json.loads(path.read_text())
+        if capability in {"room_polling", "webdav"}
+    }
     edges = defaultdict(set)
     method_routers = {}
     mounts = []
@@ -48,6 +60,10 @@ def rust_inventory(root: Path):
             if len(parts) == 2:
                 references.extend((layer, name) for name in SHARED_SOURCE.findall(content))
             for section, domain in references:
+                if section == "bridge" and domain in {"room_polling", "webdav"}:
+                    if domain not in adapters:
+                        continue
+                    domain = adapters[domain]
                 target = section + "." + domain
                 if target != module:
                     edges[module, target].add(source)

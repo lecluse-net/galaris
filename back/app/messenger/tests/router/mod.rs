@@ -407,7 +407,7 @@ async fn remote_directory(
             "@bot:example.invalid",
             "token",
         ),
-        ("nextcloud_talk", "base_url", "login", "bot", "password"),
+        (crate::modules::ROOM_PROTOCOL.expect("polling fixture"), "base_url", "login", "bot", "password"),
     ] {
         let id:i32=sqlx::query_scalar("WITH service AS (
             INSERT INTO services(code,label,description,connection_schema,messenger_config,global_params)
@@ -424,7 +424,7 @@ async fn remote_directory(
         .await
         .unwrap();
     sqlx::query("UPDATE params SET value=$1 WHERE name='MESSENGER_ENABLED_CHANNELS'")
-        .bind(r#"["internal","matrix","nextcloud_talk"]"#)
+        .bind(serde_json::json!(["internal","matrix",crate::modules::ROOM_PROTOCOL]).to_string())
         .execute(pool)
         .await
         .unwrap();

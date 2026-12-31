@@ -221,7 +221,7 @@ for (const identity of ['tool_call_external_id', 'stream_id', 'legacy']) {
     const completed = ['image_generate', 'file_info', 'image_read'].map((tool_name, index) => ({
       type: 'tool', tool_name, content: `Résultat ${tool_name}`,
       ...(identity === 'legacy' ? {} : { [identity]: `call-${index}` }),
-      tool_arguments: { file: 'nextcloud://image.png' },
+      tool_arguments: { file: 'shared-drive://image.png' },
       tool_result: { ok: true },
       execution_time: 2, cost: 0.1, success: true,
     }))
@@ -332,7 +332,7 @@ test('the terminal trace repairs legacy HTTP/WebSocket thinking duplicates from 
     { type: 'tool', tool_name: 'image_generate', tool_call_external_id: 'call-2', content: 'Image generated' },
     { type: 'text', content: 'La génération disponible a produit une image en1200 ×896 pixels.' },
     { type: 'tool', tool_name: 'thinking', content: '**Assessing image resizing limitations**\n\n**Recognizing exact image size as unachievable**' },
-    { type: 'text', content: ' nextcloud://robot_humanoide_football_640x480.png' },
+    { type: 'text', content: ' shared-drive://robot_humanoide_football_640x480.png' },
   ]
   let live = emptyAIResult()
   for (let index = 0; index < messages.length; index++) {

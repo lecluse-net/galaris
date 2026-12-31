@@ -22,7 +22,7 @@ pub(crate) use room_scope::{
 pub(super) use room_scope::{CHAT_MEMBERSHIP, enabled_channels};
 pub(crate) mod repository;
 pub(crate) mod summary;
-pub(crate) mod talk;
+pub(crate) mod provider;
 pub(crate) mod tools;
 pub(crate) mod topics;
 
@@ -519,7 +519,7 @@ pub(crate) struct MessagePage {
 
 impl Membership {
     pub(crate) fn history_connection(&self) -> Option<i32> {
-        (self.connection_active && self.source.as_deref() == Some("nextcloud_talk"))
+        (self.connection_active && self.source.as_deref().is_some_and(|s| Some(s) == crate::modules::ROOM_PROTOCOL))
             .then_some(self.connection_id)
     }
 }
@@ -530,7 +530,7 @@ pub(crate) async fn list(
     actor: &crate::core::user::Actor,
     page: i64,
     page_size: i64,
-    provider: Option<&talk::Page>,
+    provider: Option<&provider::Page>,
     has_cursor: bool,
 ) -> Result<MessagePage, sqlx::Error> {
     let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(

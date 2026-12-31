@@ -11,7 +11,7 @@ RUN bash cargo-progress.sh fetch --locked
 
 FROM rust-dependencies AS builder
 COPY cargo-jobs.sh cargo-sources.sh ./
-COPY main.rs modules.rs installation_assistant.rs ./
+COPY build.rs main.rs modules.rs installation_assistant.rs ./
 COPY tests/backend ./tests/backend
 COPY app ./app
 COPY bridge ./bridge

@@ -174,26 +174,21 @@
 </template>
 
 <script setup lang="ts">
-import { navigationIcon } from '@/core/navigation'
 import { computed, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useAuthStore } from '@/core/user/facade'
+import { profileBindings, useAuthStore } from '../session'
 import { useAuthorizeStore } from '@/core/authorize/stores/authorizeStore'
 import { usePrivilegeStore } from '@/core/authorize/stores/privilegeStore'
 import { localizedAuthorizeLabel } from '@/core/authorize/presentation'
 import { SUPPORTED_LOCALES, getLocale, type AppLocale } from '@/core/i18n'
 import { getThemeMode, setThemeMode, type ThemeMode } from '@/core/theme'
 import { PageHeader } from '@/core/util'
-import {
-  AccountDeletionCard,
-  MfaSettings,
-  PasswordSettingsForm,
-} from '@/core/user'
 import ProfileIdentityCard from '../components/ProfileIdentityCard.vue'
 import { profileContributions } from '../profileContributions'
 
+const { navigationIcon, AccountDeletionCard, MfaSettings, PasswordSettingsForm } = profileBindings()
 const authStore = useAuthStore()
 const authorizeStore = useAuthorizeStore()
 const privilegeStore = usePrivilegeStore()

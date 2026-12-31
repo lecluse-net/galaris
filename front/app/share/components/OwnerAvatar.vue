@@ -5,7 +5,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { PersonAvatar, onReadSessionChanged, onSessionReadInvalidation, readSessionImage } from '@/core/util/facade'
-import { canRecheckAgentPortrait } from '@/core/util/composition/people/agentAvatarAccess'
+import { canRecheckAgentPortrait } from '@/composition/people/agentAvatarAccess'
 import type { OwnerOption } from '../owners'
 
 const { owner, size = '28px' } = defineProps<{ owner: OwnerOption; size?: string }>()

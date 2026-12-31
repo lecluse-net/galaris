@@ -73,7 +73,7 @@
   </section>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { workingDocumentFormats } from '@/core/util'
 import { valueTypes, type ValueType, type ProcessVariable, type JsonValue } from '../services/nativeProcessService'
@@ -84,7 +84,9 @@ const { t } = useI18n()
 const typeSearch = ref(''), mimeSearch = ref('')
 const typeOptions = computed(() => valueTypes.filter(value => !hiddenValueTypes.includes(value)).map(value => ({ value, label: t(`nativeProcesses.variables.types.${value}`) }))
   .filter(option => `${option.label} ${option.value}`.toLocaleLowerCase().includes(typeSearch.value.toLocaleLowerCase())))
-const documentOptions = computed(() => workingDocumentFormats().map(format => ({ value: format.code, label: t(format.label) })))
+const formats = shallowRef<Awaited<ReturnType<typeof workingDocumentFormats>>>([])
+onMounted(async () => { formats.value = await workingDocumentFormats() })
+const documentOptions = computed(() => formats.value.map(format => ({ value: format.code, label: t(format.label) })))
 const mimeOptions = computed(() => mimeTypes.map(([value, key]) => ({ value, label: `${t(`nativeProcesses.variables.mimes.${key}`)} (${value})` }))
   .filter(option => option.label.toLocaleLowerCase().includes(mimeSearch.value.toLocaleLowerCase())))
 function filterTypes(value: string, updateOptions: (callback: () => void) => void): void { updateOptions(() => { typeSearch.value = value }) }

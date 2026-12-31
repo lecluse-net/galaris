@@ -1,3 +1,5 @@
+import '/composition/views.ts'
+import '/composition/contributions.ts'
 import { createApp, h, nextTick, shallowRef } from 'vue'
 import { createPinia, disposePinia } from 'pinia'
 import { createMemoryHistory, createWebHistory, createRouter } from 'vue-router'

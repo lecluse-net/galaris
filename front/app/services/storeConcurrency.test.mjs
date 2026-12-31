@@ -61,7 +61,7 @@ function serviceWorkspace(t) {
   const store = useServiceStore(pinia.createPinia())
   const enabled = vue.ref(true)
   const allowed = vue.ref(true)
-  const { useWorkspaceAccounts } = loadTypescript(new URL('../../core/util/composition/workspace/workspaceAccounts.ts', import.meta.url), {
+  const { useWorkspaceAccounts } = loadTypescript(new URL('../../composition/workspace/workspaceAccounts.ts', import.meta.url), {
     ...dependencies,
     vue: { ...vue, onMounted: callback => callback(), onBeforeUnmount: vue.onScopeDispose },
     '@/core/user': { useAuthStore: () => ({ user: { id: 1 } }) },
@@ -69,7 +69,7 @@ function serviceWorkspace(t) {
       hasAnyPrivilege: () => allowed.value, hasPrivilege: () => false,
     }) },
     '@/app/services/facade': { useServiceStore: () => store },
-    '@/app/connection': { CONNECTIONS_CHANGED_EVENT: 'connections', personalConnections: {
+    './accountProvider': { connectionsChanged: 'connections', personalConnections: {
       list: async () => { reads.accounts++; return [{ id: 1, service_id: 1, user_id: 1 }] },
     } },
   }, { window })

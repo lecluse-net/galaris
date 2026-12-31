@@ -87,7 +87,7 @@ async fn postgres_file_tools_rebind_exact_account() -> Result<(), Box<dyn std::e
         "WITH service AS (INSERT INTO services(code,label,description,connection_schema,file_share_config)
             VALUES('test-dav','Archive','','{\"params\":{\"login\":{\"type\":\"string\"},\"password\":{\"type\":\"password\"}}}',$1) RETURNING id)
         INSERT INTO connections(service_id,agent_id,active) SELECT id,$2,true FROM service RETURNING service_id,id")
-        .bind(json!({"service":"nextcloud","base_url":base,"param_map":{"login":"login","password":"password"}}))
+        .bind(json!({"service":option_env!("WEB_DAV_PROTOCOL").expect("WebDAV fixture"),"base_url":base,"param_map":{"login":"login","password":"password"}}))
         .bind(agent).fetch_one(&pool).await?;
     sqlx::query(
         "INSERT INTO connection_params(connection_id,param_name,param_value) VALUES

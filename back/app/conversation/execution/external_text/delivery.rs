@@ -12,9 +12,8 @@ use uuid::Uuid;
 use crate::{
     app::{
         conversation::activity, inference::contracts::InferenceError,
-        messenger::external_ingress::Scope,
+        messenger::{external_ingress::Scope, external_reply},
     },
-    bridge::{matrix, nextcloud::talk, one_bot, telegram::live::reply_to_admitted, whatsapp},
     core::http::AppState,
 };
 
@@ -182,36 +181,9 @@ async fn one(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> 
         &draft.id,
         format!("galaris:conversation:{}:reply/v1", scope.protocol).as_bytes(),
     );
-    let dispatch = async {
-        match scope.protocol {
-            "matrix" => {
-                matrix::reply_to_admitted(state, scope, source, delivery_id, answer, expected)
-                    .await
-                    .ok()
-            }
-            "whatsapp" => {
-                whatsapp::reply_to_admitted(state, scope, source, delivery_id, answer, expected)
-                    .await
-                    .ok()
-            }
-            "nextcloud_talk" => {
-                talk::reply_to_admitted(state, scope, source, delivery_id, answer, expected)
-                    .await
-                    .ok()
-            }
-            "one_bot" => {
-                one_bot::reply_to_admitted(state, scope, source, delivery_id, answer, expected)
-                    .await
-                    .ok()
-            }
-            "telegram" => {
-                reply_to_admitted(state, scope, source, delivery_id, answer, Some(expected))
-                    .await
-                    .ok()
-            }
-            _ => None,
-        }
-    };
+    let dispatch = external_reply::send(
+        state, scope, source, delivery_id, answer, expected, external_reply::Target::Admitted,
+    );
     tokio::pin!(dispatch);
     // Keep ownership during a slow bridge call. A lost lease or uncertain
     // acknowledgement is reconciled as UNKNOWN, never sent a second time.
@@ -305,13 +277,8 @@ async fn finish(tx: &mut Tx<'_>, draft: &Draft, delivery: Delivery<'_>) -> Resul
     let (status, error) = match delivery {
         Delivery::Unconfirmed => (
             "UNKNOWN",
-            Some(match draft.platform.as_str() {
-                "matrix" => "Matrix delivery unconfirmed",
-                "telegram" => "Telegram delivery unconfirmed",
-                "whatsapp" => "WhatsApp delivery unconfirmed",
-                "nextcloud_talk" => "Talk delivery unconfirmed",
-                _ => "OneBot delivery unconfirmed",
-            }),
+            Some(super::Channel::from_platform(&draft.platform)
+                .map_or("OneBot delivery unconfirmed", |channel| channel.unconfirmed)),
         ),
         Delivery::Skipped => ("SKIPPED", None),
         Delivery::Unavailable => ("SKIPPED", Some("External conversation result unavailable")),

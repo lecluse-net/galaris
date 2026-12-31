@@ -261,10 +261,10 @@
   {
     "id": "link-resource-canonical",
     "parsed": {
-      "ok": "<blockquote class=\"galaris-link-card\" data-resource-mode=\"card\" data-resource-size=\"400x300\"><p><a href=\"galaris://processes/synthetic\" rel=\"noopener noreferrer\" target=\"_blank\">Processus</a><a href=\"nextcloud://Shared/%C3%89t%C3%A9.pdf\">Cloud</a></p></blockquote>"
+      "ok": "<blockquote class=\"galaris-link-card\" data-resource-mode=\"card\" data-resource-size=\"400x300\"><p><a href=\"galaris://processes/synthetic\" rel=\"noopener noreferrer\" target=\"_blank\">Processus</a><a href=\"shared-drive://Shared/%C3%89t%C3%A9.pdf\">Cloud</a></p></blockquote>"
     },
     "normalized": {
-      "ok": "<blockquote class=\"galaris-link-card\" data-resource-mode=\"card\" data-resource-size=\"400x300\"><p><a href=\"galaris://processes/synthetic\" rel=\"noopener noreferrer\" target=\"_blank\">Processus</a><a href=\"nextcloud://Shared/%C3%89t%C3%A9.pdf\">Cloud</a></p></blockquote>"
+      "ok": "<blockquote class=\"galaris-link-card\" data-resource-mode=\"card\" data-resource-size=\"400x300\"><p><a href=\"galaris://processes/synthetic\" rel=\"noopener noreferrer\" target=\"_blank\">Processus</a><a href=\"shared-drive://Shared/%C3%89t%C3%A9.pdf\">Cloud</a></p></blockquote>"
     },
     "image_references": []
   },

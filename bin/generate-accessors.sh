@@ -7,6 +7,13 @@ compose=(docker compose "$@")
 
 targets=(privileges-ts parameters-ts)
 files=(front/core/authorize/definitions.ts front/core/params/generatedAccess.ts)
+for manifest in back/bridge/*/parameters.json; do
+    [[ -f "$manifest" ]] || continue
+    directory=${manifest%/*}
+    provider=${directory##*/}
+    targets+=("parameters-ts:$provider")
+    files+=("front/bridge/$provider/generatedAccess.ts")
+done
 
 # Stage every output before replacing any existing accessor. Keep staged files
 # beside their destinations so the final rename is atomic for each reader.

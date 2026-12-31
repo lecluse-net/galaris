@@ -12,7 +12,7 @@ use super::facade::OutputViolation;
 const DECISION: &str = "galaris.decision.selection/v1";
 const WORK_DISPATCH: &str = "galaris.dispatcher.active/v5";
 pub(crate) const DOCUMENT_SUMMARY: &str = "galaris.document.generated-summary/v2";
-const SCHEMAS: &str = include_str!("structured_output/schemas.json");
+const SCHEMAS: &str = include_str!(concat!(env!("OUT_DIR"), "/schemas.json"));
 const SHAPE_ERROR: InferenceError =
     InferenceError::InvalidOutput("The structured result does not match its contract.");
 

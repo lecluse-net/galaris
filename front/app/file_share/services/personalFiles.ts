@@ -1,6 +1,6 @@
 import { api } from '@/core/api'
 import type { FileEntry } from './fileBrowserService'
-import type { WorkspaceAccount } from '@/core/util/composition/workspace/workspaceAccounts'
+import type { WorkspaceAccount } from '@/composition/workspace/workspaceAccounts'
 
 export type PersonalEntry = Pick<FileEntry, 'name' | 'is_collection' | 'size' | 'modified_at'> & { locator: string }
 type Listing = { items: PersonalEntry[]; total: number }

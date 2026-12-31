@@ -16,7 +16,7 @@ export interface WorkingDocumentEditorContribution {
   dialogComponent?: Component
   iconComponent?: Component
   thumbnailComponent?: Component
-  formats?: () => readonly { code: string; label: string }[]
+  formats?: () => Promise<readonly { code: string; label: string }[]>
   search: (query: string, limit: number, offset: number) => Promise<WorkingDocumentSearchPage>
   resolve: (id: string) => Promise<{ item: WorkingDocumentSnapshot; agentId: number | null }>
 }
@@ -24,43 +24,30 @@ export interface WorkingDocumentEditorContribution {
 export interface WorkingDocumentReference { id: string; title: string }
 export interface WorkingDocumentSearchPage { items: WorkingDocumentReference[]; total: number }
 
-interface WorkingDocumentEditorModule {
-  default: WorkingDocumentEditorContribution
+let provider: WorkingDocumentEditorContribution | undefined
+export let workingDocumentEditor: Component | undefined
+export let workingDocumentDialog: Component | undefined
+export let workingDocumentIcon: Component | undefined
+export let workingDocumentThumbnail: Component | undefined
+
+export function configureDocumentEditors(items: WorkingDocumentEditorContribution[]) {
+  provider = items[0]
+  workingDocumentEditor = items.find(item => item.component)?.component
+  workingDocumentDialog = items.find(item => item.dialogComponent)?.dialogComponent
+  workingDocumentIcon = items.find(item => item.iconComponent)?.iconComponent
+  workingDocumentThumbnail = items.find(item => item.thumbnailComponent)?.thumbnailComponent
 }
 
-const modules = import.meta.glob<WorkingDocumentEditorModule>(
-  '../../app/*/documentEditor.ts',
-  { eager: true },
-)
-
-export const workingDocumentEditor = Object.values(modules)
-  .map(module => module.default.component)
-  .find(Boolean)
-
-export const workingDocumentDialog = Object.values(modules)
-  .map(module => module.default.dialogComponent)
-  .find(Boolean)
-
-export const workingDocumentIcon = Object.values(modules)
-  .map(module => module.default.iconComponent)
-  .find(Boolean)
-
-export const workingDocumentThumbnail = Object.values(modules)
-  .map(module => module.default.thumbnailComponent)
-  .find(Boolean)
-
 export async function resolveWorkingDocument(id: string): Promise<{ item: WorkingDocumentSnapshot; agentId: number | null }> {
-  const provider = Object.values(modules)[0]?.default
   if (!provider) throw new Error('Document provider unavailable')
   return provider.resolve(id)
 }
 
 export async function searchWorkingDocuments(query: string, limit = 50, offset = 0): Promise<WorkingDocumentSearchPage> {
-  const provider = Object.values(modules)[0]?.default
   if (!provider) throw new Error('Document provider unavailable')
   return provider.search(query, limit, offset)
 }
 
-export function workingDocumentFormats(): readonly { code: string; label: string }[] {
-  return Object.values(modules)[0]?.default.formats?.() ?? []
+export async function workingDocumentFormats(): Promise<readonly { code: string; label: string }[]> {
+  return provider?.formats?.() ?? []
 }

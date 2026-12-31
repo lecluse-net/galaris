@@ -3,7 +3,7 @@
 //! original journal and account before opening the stream and before returning it.
 use super::{external_ingress::Scope, remote};
 use crate::{
-    bridge::{matrix, nextcloud, one_bot, telegram, whatsapp},
+    bridge::{matrix, one_bot, telegram, whatsapp},
     core::http::AppState,
 };
 use sqlx::{Postgres, Transaction};
@@ -21,7 +21,7 @@ pub(crate) struct Attachment {
     service_id: i32,
     protocol: String,
     account_stamp: String,
-    talk_account: Option<String>,
+    provider_account: Option<String>,
     one_bot_account: Option<String>,
     external_identifier: Option<String>,
     remote_url: Option<String>,
@@ -35,7 +35,8 @@ pub(crate) struct ArchiveSource<'a> {
     service: i32,
     protocol: &'a str,
     stamp: &'a str,
-    talk: Option<&'a str>,
+    #[serde(rename = "talk")] // Keep existing serialized source proofs valid.
+    provider: Option<&'a str>,
     one_bot: Option<&'a str>,
     external: Option<&'a str>,
     location: Option<&'a str>,
@@ -49,7 +50,7 @@ impl Attachment {
             service: self.service_id,
             protocol: &self.protocol,
             stamp: &self.account_stamp,
-            talk: self.talk_account.as_deref(),
+            provider: self.provider_account.as_deref(),
             one_bot: self.one_bot_account.as_deref(),
             external: self.external_identifier.as_deref(),
             location: self.remote_url.as_deref(),
@@ -57,10 +58,7 @@ impl Attachment {
     }
 
     fn limit(&self, requested: u64) -> Option<u64> {
-        if !matches!(
-            self.protocol.as_str(),
-            "telegram" | "one_bot" | "matrix" | "whatsapp" | "nextcloud_talk"
-        ) {
+        if !super::referrer::PROTOCOLS.contains(&self.protocol.as_str()) {
             return None;
         }
         let configured = self
@@ -97,7 +95,7 @@ pub(crate) async fn resolve(
     else {
         return Ok(None);
     };
-    let sql = include_str!("download.sql")
+    let sql = include_str!(concat!(env!("OUT_DIR"), "/download.sql"))
         .replace("/* evidence */", super::conversation_evidence_part_sql());
     sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(agent)
@@ -124,7 +122,8 @@ async fn open(
 ) -> Option<(Authority, reqwest::Response)> {
     let protocol = match item.protocol.as_str() {
         "matrix" => "matrix",
-        "nextcloud_talk" => "nextcloud_talk",
+        #[cfg(room_polling)]
+        env!("ROOM_PROTOCOL") => env!("ROOM_PROTOCOL"),
         "telegram" => "telegram",
         "whatsapp" => "whatsapp",
         _ => return None,
@@ -152,14 +151,19 @@ async fn open(
             let response = if protocol == "matrix" {
                 matrix::download(&account, location.or(id)?).await?
             } else {
-                if !nextcloud::talk::archive_matches(
-                    item.talk_account.as_deref(),
+                #[cfg(not(room_polling))]
+                return None;
+                #[cfg(room_polling)]
+                {
+                if !crate::bridge::room_polling::talk::archive_matches(
+                    item.provider_account.as_deref(),
                     &account.base,
                     &account.value("login")?,
                 ) {
                     return None;
                 }
-                nextcloud::download(&account, id, location).await?
+                crate::bridge::room_polling::download(&account, id, location).await?
+                }
             };
             Some((Authority::Local(account), response))
         }

@@ -1,17 +1,17 @@
+import { views } from './viewProviders'
 import type { Component } from 'vue'
 import { defineAsyncView } from './asyncView'
 
 type Assignment = { topic_id: string; lock_version: number }
-interface ResourceTopicsProvider {
+export interface ResourceTopicsProvider {
   default: Component
   reassignResourceTopic: (kind: 'document' | 'dataset', id: string, topicId: string,
     expectedTopicId: string | null, expectedLockVersion: number) => Promise<Assignment>
 }
 
 // Load the topic and resource detail providers on demand.
-const providers = import.meta.glob<ResourceTopicsProvider>('./composition/resources/resourceTopics.vue')
 async function loadProvider(): Promise<ResourceTopicsProvider> {
-  const provider = Object.values(providers)[0]
+  const provider = views.topics
   if (!provider) throw new Error('Resource topic provider unavailable')
   return await provider()
 }

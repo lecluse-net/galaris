@@ -57,7 +57,7 @@ export default {
         features: {
           agents: { title: 'Agents et équipes', text: 'Créez des agents avec leurs rôles, compétences et espaces de travail. Faites-les collaborer et déléguer des missions.' },
           work_items: { title: 'Travaux et objectifs', text: 'Confiez des missions ponctuelles ou des objectifs de long terme. Suivez les étapes, planifiez les exécutions et reprenez le travail après une interruption.' },
-          conversations: { title: 'Conversations et voix', text: 'Échangez par texte, fichiers ou voix. Reliez vos agents à Matrix, Nextcloud Talk, Telegram, WhatsApp ou OneBot.' },
+          conversations: { title: 'Conversations et voix', text: 'Échangez par texte, fichiers ou voix. Reliez vos agents aux messageries de votre choix.' },
           tools: { title: 'Services et automatisations', text: 'Connectez des outils MCP et des workflows n8n. Donnez aux agents accès au web, au navigateur, aux fichiers et à vos services.' },
           documents: { title: 'Documents et données', text: 'Conservez les résultats dans des documents partagés, avec leur historique. Organisez vos fichiers et vos jeux de données au même endroit.' },
           memory: { title: 'Mémoire et connaissances', text: 'Donnez à vos agents une mémoire durable. Retrouvez et réutilisez les connaissances utiles au fil des conversations et des missions.' },
@@ -118,7 +118,7 @@ export default {
           },
           conversations: {
             title: 'Conversations multicanales',
-            text: 'Web et application, Matrix, Nextcloud Talk, OneBot, Telegram et WhatsApp : texte, fichiers, notes vocales et voix en direct restent reliés au même contexte.',
+            text: 'Sur le Web, dans l’application et sur les messageries connectées, vos textes, fichiers et échanges vocaux restent liés à la même conversation.',
           },
           dataControl: {
             title: 'Contrôle des données',
@@ -377,7 +377,7 @@ export default {
         features: {
           agents: { title: 'Agents and teams', text: 'Create agents with their own roles, skills and workspaces. Let them collaborate and delegate missions.' },
           work_items: { title: 'Work and goals', text: 'Assign one-off missions or long-term goals. Track progress, schedule runs and resume work after an interruption.' },
-          conversations: { title: 'Conversations and voice', text: 'Exchange text, files or voice messages. Connect your agents to Matrix, Nextcloud Talk, Telegram, WhatsApp or OneBot.' },
+          conversations: { title: 'Conversations and voice', text: 'Exchange text, files or voice messages. Connect your agents to your preferred messaging channels.' },
           tools: { title: 'Services and automation', text: 'Connect MCP tools and n8n workflows. Give agents access to the web, a browser, files and your services.' },
           documents: { title: 'Documents and data', text: 'Keep results in shared documents with revision history. Organize your files and datasets in one place.' },
           memory: { title: 'Memory and knowledge', text: 'Give your agents lasting memory. Find and reuse useful knowledge across conversations and missions.' },
@@ -438,7 +438,7 @@ export default {
           },
           conversations: {
             title: 'Omnichannel conversations',
-            text: 'Web and the app, Matrix, Nextcloud Talk, OneBot, Telegram, and WhatsApp: text, files, voice notes, and live voice stay connected to the same context.',
+            text: 'Text, files, voice notes, and calls stay in the same conversation across the web, the app, and connected messaging channels.',
           },
           dataControl: {
             title: 'Data control',
@@ -697,7 +697,7 @@ export default {
         features: {
           agents: { title: '智能体与团队', text: '创建具有专属角色、技能和工作空间的智能体，让它们协作并委派工作事项。' },
           work_items: { title: '工作事项与目标', text: '分配单次工作事项或长期目标，跟踪进度、安排执行，并在中断后恢复工作。' },
-          conversations: { title: '对话与语音', text: '通过文字、文件或语音交流，将智能体连接到 Matrix、Nextcloud Talk、Telegram、WhatsApp 或 OneBot。' },
+          conversations: { title: '对话与语音', text: '通过文字、文件或语音交流，将智能体连接到 您选择的消息平台。' },
           tools: { title: '服务与自动化', text: '连接 MCP 工具和 n8n 工作流，让智能体访问网络、浏览器、文件和您的服务。' },
           documents: { title: '文档与数据', text: '将成果保存在带有修订历史的共享文档中，集中管理文件和数据集。' },
           memory: { title: '记忆与知识', text: '为智能体提供持久记忆，在对话和工作事项中查找并复用有用的知识。' },
@@ -748,7 +748,7 @@ export default {
           intro: 'Galaris 汇集运行真正 AI 劳动力所需的组件，让控制权不再分散于多个服务。',
           agents: { title: '智能体与协作', text: '稳定身份、角色、模型、技能、连接、专属权限和私有工作区。智能体可在受控边界内协作和委派。' },
           execution: { title: '持久化工作', text: '持久化工作事项、多步骤计划、尝试、检查点、故障恢复、长期目标和可追踪的业务流程。' },
-          conversations: { title: '全渠道对话', text: '网页和应用、Matrix、Nextcloud Talk、OneBot、Telegram 与 WhatsApp 中的文本、文件、语音消息和实时语音均保持在同一上下文中。' },
+          conversations: { title: '全渠道对话', text: '网页、应用和已连接的消息平台 中的文本、文件、语音消息和实时语音均保持在同一上下文中。' },
           dataControl: { title: '数据控制', text: '默认私有的数据、来源记录、ACL、保留和共享规则、受管理的记忆以及协作文档。' },
           tools: { title: '能够执行操作的服务', text: 'MCP、本地网页搜索、隔离的 Chromium 浏览器、文件、图像、音视频、受控 SSH、日历和 n8n 流程。' },
           aiFlows: { title: 'AI 流程控制', text: 'RBAC、函数级权限、模型和工具选择、调用追踪、成本、错误及实时活动。' },

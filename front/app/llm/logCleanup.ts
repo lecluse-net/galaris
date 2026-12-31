@@ -1,3 +1,1 @@
-import { llmCallService } from './services/llmCallService'
-
-export default { key: 'llm', run: () => llmCallService.cleanup() }
+export default { key: 'llm', run: async () => (await import('./services/llmCallService')).llmCallService.cleanup() }

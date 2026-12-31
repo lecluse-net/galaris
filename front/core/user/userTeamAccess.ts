@@ -1,4 +1,3 @@
-import { modules } from '@/modules'
 import type { Component } from 'vue'
 
 export interface UserTeams {
@@ -11,7 +10,7 @@ export interface UserTeams {
   assignManager(teamId: number, userId: number): Promise<void>
 }
 
-const contributions = import.meta.glob<{ default: UserTeams }>('../*/userTeams.ts', { eager: true })
-export const userTeams = Object.entries(contributions)
-  .find(([path]) => modules.includes(`core/${path.split('/')[1]}`))
-  ?.[1].default
+export let userTeams: UserTeams | undefined
+export function configureUserTeams(provider?: UserTeams) {
+  userTeams = provider
+}

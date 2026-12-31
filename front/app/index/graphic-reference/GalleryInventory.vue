@@ -38,7 +38,7 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { QTableColumn } from 'quasar'
-import { DocumentTagIcon, loadTagEmojiIcons } from '@/core/util/composition/graphicReferenceContributions'
+import { DocumentTagIcon, loadTagEmojiIcons } from '@/composition/graphicReferenceContributions'
 import { artwork, inventory, type GraphicEntry } from './inventory'
 const { t, mergeLocaleMessage, locale } = useI18n()
 type Family = 'material' | 'artwork' | 'emoji' | 'mdi' | 'awesome'

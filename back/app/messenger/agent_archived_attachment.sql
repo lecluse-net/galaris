@@ -1,4 +1,4 @@
--- Matrix, OneBot and Talk construct their clients locally. For canonical UUIDs
+-- These adapters construct their clients locally. For canonical UUIDs
 -- MessengerFacade.stored_attachment_resource reads the journal, not history
 -- or the remote byte stream. The caller has matched the agent, connection,
 -- message, room, attachment UUID and encoded URI in conversation_evidence.
@@ -28,4 +28,4 @@ LEFT JOIN public.connection_params identity_value
     ON identity_value.connection_id = live.connection_id
     AND identity_value.param_name = mapping.identity_name
 LEFT JOIN public.params channels ON channels.name = 'MESSENGER_ENABLED_CHANNELS'
-WHERE service.id = live.service_id AND kind.protocol IN ('matrix','one_bot','nextcloud_talk','telegram','whatsapp')
+WHERE service.id = live.service_id AND kind.protocol IN ('matrix','one_bot',/* polling protocols */'telegram','whatsapp')

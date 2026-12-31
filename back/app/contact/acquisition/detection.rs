@@ -17,7 +17,7 @@ pattern!(HTML,r"(?i)</?(?:p|div|span|br|a|ul|li|h[1-6]|blockquote|table|script|s
 pattern!(EMAIL,r"[\w.!#$%&'*+/=?^\x60{|}~-]+@(?:[\w-]+\.)+[\w-]+");
 pattern!(URL,r#"(?i)(?:https?://|\b(?:t\.me|telegram\.me|wa\.me|signal\.me|matrix\.to|discord\.com)/)[^\s<>"']+"#);
 pattern!(MATRIX,r"@[\w.=/\-]+:[\w.\-]+(?::\d{1,5})?");
-pattern!(LABEL,r"(?i)\b(?P<platform>telegram|signal|discord|matrix|whatsapp|one_?bot|nextcloud(?:[ \t]+talk)?)[ \t]*(?::|=|est\b|is\b)[ \t]*(?P<identity>\+?\d[\d ().\-]*\d|@?[\w.+#:/=\-]+)");
+pattern!(LABEL,concat!(r"(?i)\b(?P<platform>telegram|signal|discord|matrix|whatsapp|one_?bot",env!("ROOM_CONTACT_PATTERN"),r")[ \t]*(?::|=|est\b|is\b)[ \t]*(?P<identity>\+?\d[\d ().\-]*\d|@?[\w.+#:/=\-]+)"));
 pattern!(HANDLE,r"(?i)\b(?:pseudo|identifiant|username|handle)[ \t]*(?::|=|est\b|is\b)?[ \t]*(?P<identity>@[\w.\-]+)");
 pattern!(PHONE,r"(?i)(?:[+＋]|\()?\d[\d \t\u{202f}\u{2009}\u{a0}().\-]*\d(?:[ \t]*(?:ext\.?|x|;ext=)[ \t]*\d+)?");
 pattern!(REFERENCE,r"(?i)(?:facture|invoice|commande|order|siret|siren|iban|référence|reference|ref\.?|ticket)[ \t]*(?:n[°ºo.]?|number|numéro|numero)?[ \t]*[:#=\-]?[ \t]*");

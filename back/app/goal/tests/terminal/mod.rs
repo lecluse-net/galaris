@@ -361,6 +361,8 @@ async fn exercise_terminal(pool: PgPool) -> Result<(), Box<dyn std::error::Error
 }
 
 mod review;
+// Preserve the aggregate test name for the cross-module Messenger scenario.
+#[path = "../../../messenger/tests/referrer.rs"]
 mod referrer;
 async fn agent_fixture(
     pool: &PgPool,

@@ -26,7 +26,7 @@ for (const picker of [false, true]) for (const width of [1440, 390]) test(`syste
     const uri = new URL(route.request().url()).searchParams.get('uri')
     return route.fulfill({ json: pageOf(uri, uri === 'galaris://' ? [work, custom] : []) })
   })
-  await mount(page, picker ? 'core/util/composition/resources/resourcePicker.vue' : routeComponent, {
+  await mount(page, picker ? 'composition/resources/resourcePicker.vue' : routeComponent, {
     locale: 'fr', route: '/files?agent_id=7', browserHistory: true,
     props: picker ? { modelValue: true, agentId: 7 } : {}, privileges: ['FILE_ACCESS'],
   })

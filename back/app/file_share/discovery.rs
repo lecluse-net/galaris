@@ -28,7 +28,8 @@ pub(super) fn routes() -> Router<AppState> {
 pub(crate) fn bridge_protocols() -> Vec<(&'static str, &'static str)> {
     vec![
         ("affine", "AFFiNE (blobs)"),
-        ("nextcloud", "Nextcloud (WebDAV + sharing)"),
+        #[cfg(webdav)]
+        (env!("WEB_DAV_PROTOCOL"), env!("WEB_DAV_LABEL")),
         ("samba", "Samba / SMB 2–3"),
     ]
 }
@@ -51,10 +52,10 @@ fn protocol(service: &str, label: &str) -> Value {
         ],
     };
     let mut modes = vec!["excluded", "known_uris"];
-    if matches!(service, "samba" | "nextcloud") {
+    if crate::modules::SHARED_FILES.contains(&service) {
         modes.push("recursive");
     }
-    json!({"service":service,"label":label,"params":params,"supports_share":service=="nextcloud","indexing_modes":modes})
+    json!({"service":service,"label":label,"params":params,"supports_share":Some(service)==option_env!("WEB_DAV_PROTOCOL"),"indexing_modes":modes})
 }
 
 async fn bridges(
@@ -144,7 +145,7 @@ impl Target {
             SELECT DISTINCT ON (s.code) s.code,coalesce(nullif(s.label,''),s.code) AS label,
              CASE WHEN jsonb_typeof(s.mail_config)='object' AND coalesce(s.file_share_config->>'service','mail')='mail'
                   THEN 'mail' ELSE coalesce(s.file_share_config->>'service','') END AS protocol,
-             coalesce(s.messenger_config->>'service' IN ('internal','matrix','nextcloud_talk','telegram','one_bot','whatsapp'),false) AS messenger,
+             coalesce(s.messenger_config->>'service' =ANY($4::text[]),false) AS messenger,
              coalesce(b.indexing_mode,'excluded') AS indexing
             FROM public.connections c JOIN public.services s ON s.id=c.service_id
             LEFT JOIN live_bindings b ON b.connection_id=c.id
@@ -156,6 +157,7 @@ impl Target {
             .bind(agent)
             .bind(files)
             .bind(mail)
+            .bind(crate::modules::MESSAGING)
             .fetch_all(db)
             .await
     }
@@ -163,7 +165,7 @@ impl Target {
     fn description(&self, signed_files: bool) -> Option<Value> {
         let protocol = self.protocol.as_str();
         let mut caps = match protocol {
-            "nextcloud" | "samba" => MUTABLE.to_vec(),
+            kind if crate::modules::SHARED_FILES.contains(&kind) => MUTABLE.to_vec(),
             "affine" => vec!["copy", "create", "info", "read", "write"],
             "mail" => NAMED_FILES.to_vec(),
             _ if signed_files => NAMED_FILES.to_vec(),
@@ -187,7 +189,7 @@ impl Target {
             _ => "<room-id>/<attachment-id>",
         };
         let mode = match self.indexing.as_str() {
-            "recursive" if matches!(protocol, "nextcloud" | "samba") => "recursive",
+            "recursive" if crate::modules::SHARED_FILES.contains(&protocol) => "recursive",
             "known_uris" if files => "known_uris",
             _ => "excluded",
         };
@@ -315,8 +317,8 @@ async fn schemes(
     let plugins: Vec<String> = if targets.iter().any(|t| {
         !matches!(
             t.protocol.as_str(),
-            "" | "affine" | "nextcloud" | "samba" | "mail"
-        )
+            "" | "mail"
+        ) && !crate::modules::FILE_PROTOCOLS.contains(&t.protocol.as_str())
     }) {
         crate::app::plugin::active_file_protocols(&state.pool)
             .await?

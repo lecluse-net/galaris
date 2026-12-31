@@ -166,3 +166,77 @@ impl Drop for Call {
         }
     }
 }
+
+#[cfg(room_polling)]
+impl super::room_voice::Session for Call {
+    type Account = Account;
+    type Scope = Scope;
+    type Peer = Peer;
+    type Dial = super::outgoing::Dial;
+
+    async fn start(
+        state: &AppState, scope: Scope, account: &Account, room: &str,
+        external: &str, local: &str, remote: &str,
+    ) -> Option<Self> {
+        Self::start(state, scope, account, room, external, local, remote).await
+    }
+
+    async fn authorized(
+        state: &AppState, scope: Scope, account: &Account, dial: Option<&Self::Dial>,
+    ) -> bool {
+        match dial {
+            Some(dial) => dial.current(state, account).await,
+            None => super::current(state, scope, account).await,
+        }
+    }
+
+    async fn revoked(&mut self) { Self::revoked(self).await }
+
+    async fn run(&mut self, peer: &Peer, audio: Audio) -> bool {
+        Self::run(self, peer, audio).await
+    }
+
+    async fn finish(self, failed: bool) { Self::finish(self, failed).await }
+}
+
+#[cfg(room_polling)]
+mod media {
+    use super::{Audio, Peer};
+    use super::super::room_voice::{IceServer, MediaPeer};
+    use crate::app::chat::incoming::transport;
+
+    fn servers(items: Vec<IceServer>) -> Vec<transport::IceServer> {
+        items.into_iter().map(|s| transport::IceServer {
+            urls: s.urls, username: s.username, credential: s.credential,
+        }).collect()
+    }
+
+    impl MediaPeer for Peer {
+        type Audio = Audio;
+
+        async fn publish(items: Vec<IceServer>) -> Result<(Self,String,Audio),()> {
+            transport::publish(servers(items)).await.map_err(|_| ())
+        }
+
+        async fn subscribe(sdp: &str, items: Vec<IceServer>) -> Result<(Self,String,Audio),()> {
+            transport::subscribe(sdp,servers(items)).await.map_err(|_| ())
+        }
+
+        fn duplex(mut output: Audio, input: Audio) -> Audio {
+            output.incoming = input.incoming;
+            output
+        }
+
+        async fn apply_answer(&self, sdp: &str) -> Result<(),()> {
+            self.apply_answer(sdp).await.map_err(|_| ())
+        }
+
+        async fn candidate(&self, value: Option<&str>, mid: Option<String>, line: Option<u16>) {
+            let _ = self.candidate(value,mid,line).await;
+        }
+
+        async fn connected(&self) -> bool { self.connected().await }
+        async fn ended(&self) { self.ended().await }
+        async fn close(&self) { self.close().await }
+    }
+}

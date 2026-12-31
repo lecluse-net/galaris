@@ -54,7 +54,7 @@ import { computed, onBeforeUnmount, shallowRef, watch, type VNode } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { CodeEditor, HtmlPreview, Markdown, svgImage } from '@/core/util'
-import { renderGraphic } from '@/core/util/composition/graphicPreview'
+import { renderGraphic } from '@/composition/graphicPreview'
 import { enlargeMessageEmojis } from '../messageEmojis'
 import { chatService } from '../services/chatService'
 

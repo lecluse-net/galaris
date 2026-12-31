@@ -61,7 +61,7 @@ function startAuthorization(state) {
   const { useAuthorizeStore } = loadTypescript(new URL('../authorize/stores/authorizeStore.ts', import.meta.url), {
     vue, pinia,
     'jwt-decode': { jwtDecode: token => ({ role_id: Number(token.split('-')[1]), role_code: 'synthetic' }) },
-    '@/core/user/facade': { useAuthStore: () => state.store },
+    '../session': { useAuthStore: () => state.store },
     '@/core/api': { sessionGeneration: state.sessionGeneration, SupersededSessionError: class extends Error {} },
     '@/core/authorize/services/authorize.service': { authorizeService: {
       getUserAssignments(userId) {

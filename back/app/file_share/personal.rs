@@ -83,7 +83,8 @@ async fn download(
     encoded: &str,
 ) -> Result<Body, ApiError> {
     let body = match client {
-        Transport::Nextcloud(dav) => {
+        #[cfg(webdav)]
+        Transport::WebDav(dav) => {
             let response = dav.open(encoded).await.ok_or_else(unavailable)?;
             if response.content_length() != Some(entry.size) {
                 return Err(external(StatusCode::CONFLICT));

@@ -10,8 +10,15 @@
 import { computed, ref } from 'vue'
 import type { NavigationTree, NavigationNode, NavigationNodeWithPath, NavigationModule } from '../types'
 import { filterNavigationTree, mergeNavigationTrees } from '../tree'
-import { modules as activeModules } from '../../../modules'
 import { usePrivilegeStore } from '@/core/authorize/facade'
+
+let allModules: Record<string, NavigationModule> = {}
+let activeModules: readonly string[] = []
+
+export function configureNavigation(active: readonly string[], definitions: Record<string, NavigationModule>) {
+  activeModules = active
+  allModules = definitions
+}
 
 /** Loaded module cache. */
 const modulesCache = ref<Record<string, NavigationModule>>({})
@@ -37,8 +44,6 @@ export function useNavigation() {
     loadError.value = null
 
     try {
-      // Load navigation definitions with import.meta.glob.
-      const allModules = import.meta.glob<NavigationModule>('@/**/navigation.ts', { eager: true })
 
       for (const modulePath of activeModules) {
         const moduleKey = Object.keys(allModules).find(key =>

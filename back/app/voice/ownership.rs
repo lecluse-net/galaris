@@ -133,6 +133,8 @@ async fn live_calls(
     requester: i32,
     target: Option<&StopTarget>,
 ) -> Result<Vec<(Uuid, Uuid, String, String, bool)>, sqlx::Error> {
+    let calls = super::listeners::PROTOCOLS.map(|protocol| format!("{protocol}:call:"));
+    let outgoing = calls.each_ref().map(|prefix| format!("{prefix}out:"));
     let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
         "SELECT v.id,r.id,coalesce(source.external_id,r.external_id),
            CASE WHEN s.code='chat' THEN 'internal' ELSE split_part(r.external_id,':',1) END,v.status='DIALING'
@@ -142,10 +144,10 @@ async fn live_calls(
     );
     query.push_bind(agent).push("
          JOIN public.services s ON s.id=c.service_id
-         LEFT JOIN public.messenger_rooms source ON r.external_id ~ '^(matrix|nextcloud_talk):call:out:'
+         LEFT JOIN public.messenger_rooms source ON r.external_id ^@ ANY(").push_bind(outgoing.clone()).push("::text[])
            AND source.id::text=split_part(r.external_id,':',4) AND source.connection_id=c.id AND source.deleted_at IS NULL
          WHERE (v.status='ACTIVE' OR (v.status='DIALING' AND source.id IS NOT NULL))
-           AND (NOT r.external_id ~ '^(matrix|nextcloud_talk):call:out:' OR source.id IS NOT NULL)
+           AND (NOT r.external_id ^@ ANY(").push_bind(outgoing.clone()).push("::text[]) OR source.id IS NOT NULL)
            AND v.deleted_at IS NULL AND v.finished_at IS NULL
            AND EXISTS (SELECT FROM public.messenger_room_users m JOIN public.messenger_users u ON u.id=m.user_id
              WHERE m.room_id=r.id AND u.service_id=s.id AND u.is_ai AND u.agent_id=c.agent_id AND u.deleted_at IS NULL)
@@ -154,7 +156,7 @@ async fn live_calls(
              WHERE m.room_id=r.id AND u.service_id=s.id AND NOT u.is_ai AND u.deleted_at IS NULL
                AND (u.galaris_user_id=v.requester_user_id OR (u.galaris_user_id IS NULL AND u.external_id='user:'||v.requester_user_id::text))))
              OR (s.code<>'chat' AND r.conversation_type='audio' AND v.requester_user_id IS NULL
-                 AND r.external_id ~ '^(matrix|nextcloud_talk):call:'))
+                 AND r.external_id ^@ ANY(").push_bind(calls).push("::text[])))
         ");
     if let Some(target) = target {
         match target {

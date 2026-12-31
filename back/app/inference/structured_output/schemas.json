@@ -89,8 +89,7 @@
               "discord",
               "matrix",
               "whatsapp",
-              "one_bot",
-              "nextcloud_talk"
+              "one_bot"
             ],
             "type": "string"
           },
@@ -141,8 +140,7 @@
               "discord",
               "matrix",
               "whatsapp",
-              "one_bot",
-              "nextcloud_talk"
+              "one_bot"
             ],
             "type": "string"
           },

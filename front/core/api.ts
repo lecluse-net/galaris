@@ -10,7 +10,7 @@ const SESSION_GENERATION_KEY = 'galaris:session-generation'
 
 export const AUTH_TOKEN_CHANGED_EVENT = 'galaris:auth-token-changed'
 
-interface TokenResponse {
+export interface TokenResponse {
     access_token: string
     token_type: string
 }

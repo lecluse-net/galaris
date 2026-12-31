@@ -2,7 +2,7 @@ import { test, expect, mount, jsonRoute, editorHtml } from './fixtures.mjs'
 
 const id = '11111111-1111-4111-8111-111111111111'
 const sources = [`chat://chat:direct:7:1:synthetic/${id}`, 'console://exports/report.txt',
-  `file://${id}`, 'nextcloud://Shared/Report%20%C3%A9t%C3%A9.txt', 'custom-provider://folder/report.txt',
+  `file://${id}`, 'shared-drive://Shared/Report%20%C3%A9t%C3%A9.txt', 'custom-provider://folder/report.txt',
   `data://${id}/attachments/${id}`, 'galaris://skill/synthetic-guide/SKILL.md', `galaris://goal/${id}/cycles/`]
 
 test('Markdown readers and legacy editing retain canonical source references', async ({ page }) => {

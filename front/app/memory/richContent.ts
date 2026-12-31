@@ -1,6 +1,5 @@
-import { useAgentStore } from '@/app/agent'
+import { useAgentStore } from '@/app/agent/facade'
 import { type RichContentContribution } from '@/core/util'
-import { memoryService } from './services/memoryService'
 import type { MemorySearchPage } from './types'
 import { contactResourceId } from './contactResource'
 import { referenceId } from '@/core/util/facade'
@@ -11,6 +10,7 @@ export default {
   },
   async search(query) {
     const agents = useAgentStore()
+    const { memoryService } = await import('./services/memoryService')
     await agents.fetchAgents()
     const pages = await Promise.allSettled(agents.agents.slice(0, 50)
       .map(agent => memoryService.browse({ agentId: agent.id, query, nodeKinds: ['memory'], limit: 50 })))

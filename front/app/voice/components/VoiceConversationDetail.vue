@@ -243,7 +243,7 @@ const emit = defineEmits<{
   stopped: []
   'topic-updated': [turn: VoiceConversationTurnDetail]
 }>()
-const { t, locale } = useI18n()
+const { t, te, locale } = useI18n()
 const $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.VOICE_HISTORY_CONTROL))
@@ -381,7 +381,7 @@ async function loadDetails(): Promise<void> {
 }
 
 function transportLabel(kind: string): string {
-  if (kind === 'matrix' || kind === 'nextcloud_talk') {
+  if (/^[a-z0-9_]+$/.test(kind) && te(`voice.history.transports.${kind}`)) {
     return t(`voice.history.transports.${kind}`)
   }
   return kind.replaceAll('_', ' ')

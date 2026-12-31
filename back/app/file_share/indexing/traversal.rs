@@ -78,13 +78,13 @@ impl FileTraversal {
     ) -> Result<bool, sqlx::Error> {
         let scope = &self.scope;
         sqlx::query_scalar(concat!(
-            include_str!("../live_bindings.sql"),
+            include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")),
             "SELECT EXISTS(SELECT FROM live_bindings b JOIN agents a ON a.id=b.agent_id
              WHERE b.connection_id=$2 AND b.binding_stamp=$3 AND b.indexing_mode='recursive'
                AND a.deleted_at IS NULL)
              AND NOT EXISTS(SELECT FROM (SELECT unnest($4::text[]) AS uri,$5::text AS scheme) source
              WHERE NOT EXISTS(SELECT FROM (",
-            include_str!("../connected_binding.sql"),
+            include_str!(concat!(env!("OUT_DIR"), "/connected_binding.sql")),
             ") route WHERE route.connection_id=$2 AND route.stamp=$3))"
         ))
         .bind(scope.agent_id)

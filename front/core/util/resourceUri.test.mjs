@@ -5,8 +5,8 @@ import { canonicalResourceLink } from './resourceUri.ts'
 test('canonical provider and native references are independent of installed Services', () => {
   const id = '11111111-1111-4111-8111-111111111111'
   for (const uri of [`chat://chat:direct:7:1:synthetic/${id}`, 'console://exports/report.pdf',
-    'custom-provider://folder/report.txt', 'nextcloud://Shared/Report%20%C3%A9t%C3%A9.pdf',
-    `file://${id}`, 'file://', 'console://', 'nextcloud://Shared/',
+    'custom-provider://folder/report.txt', 'shared-drive://Shared/Report%20%C3%A9t%C3%A9.pdf',
+    `file://${id}`, 'file://', 'console://', 'shared-drive://Shared/',
     `document://${id}/attachments/`, `data://${id}/attachments/${id}`,
     'galaris://skill/synthetic-guide/SKILL.md', `galaris://code/${id}`, `galaris://goal/${id}/cycles/`]) {
     assert.equal(canonicalResourceLink(uri), true, uri)

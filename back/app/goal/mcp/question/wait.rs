@@ -37,7 +37,7 @@ async fn load(
  AND i.agent_id=w.agent_id AND i.connection_id=c.messenger_connection_id AND i.room_id=c.message_group_id
  AND i.metadata->'goal_id'=to_jsonb(w.goal_id) AND m.user_id=i.user_id
  AND ((m.platform='internal' AND m.status='accepted' AND i.user_id='user:'||w.requester_user_id::text)
-   OR (m.platform IN ('matrix','telegram','whatsapp','nextcloud_talk','one_bot') AND m.status IN ('sent','delivered','read') AND i.metadata ? (m.platform||'_source')))
+   OR (m.platform=ANY($3::text[]) AND m.status IN ('sent','delivered','read') AND i.metadata ? (m.platform||'_source')))
  AND m.messenger_room_id::text=i.room_id AND m.deleted_at IS NULL AND m.direction='outbound'
  AND m.metadata->'native_goal_question'=to_jsonb(i.id) AND m.service_id=i.service_id AND m.connection_id=i.connection_id
  AND ($2::uuid IS NULL OR m.id=$2 OR EXISTS (
@@ -55,7 +55,7 @@ async fn load(
  AND c.status='DISPATCH' AND c.paused AND c.agent_id=w.agent_id AND c.deleted_at IS NULL AND NOT c.cancel_requested
  AND c.data#>'{awaiting_reply,interaction_id}'=to_jsonb(i.id) AND c.objective=i.body AND i.metadata ? 'native_referrer'
  FOR NO KEY UPDATE OF i,c FOR SHARE OF m")
- .bind(id).bind(anchor).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+ .bind(id).bind(anchor).bind(external::PROTOCOLS).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     let q = Question::lock(tx, wait.work, wait.agent, false, 2).await?;
     if wait.signature != json!(q.signature()) {
         return Err(DENIED);
@@ -151,9 +151,10 @@ async fn resume(
 
 pub(crate) async fn advance(pool: &PgPool) -> Result<(), InferenceError> {
     let ids: Vec<Uuid> = sqlx::query_scalar(concat!(
-        "WITH reminders AS (", include_str!("reminders.sql"), ")
+        "WITH transport AS (SELECT $1::text[] AS keys), reminders AS (", include_str!("reminders.sql"), ")
          SELECT id FROM reminders WHERE due_at<=statement_timestamp() ORDER BY created_at,id",
     ))
+    .bind(external::pending_keys())
     .fetch_all(pool)
     .await
     .map_err(storage)?;

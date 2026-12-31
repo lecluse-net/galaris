@@ -5,8 +5,7 @@ use crate::{
     app::connection::messenger_account::{MessengerValues, messenger_values_in},
     core::{http::AppState, crypto::Encryption},
 };
-use reqwest::{Client, RequestBuilder, redirect::Policy};
-use serde_json::Value;
+use reqwest::{Client, redirect::Policy};
 use sqlx::{Postgres, Transaction};
 use url::Url;
 
@@ -97,7 +96,8 @@ pub(crate) async fn binding(
             }
             ("homeserver", roles)
         }
-        "nextcloud_talk" if mapped("login") && mapped("password") => {
+        #[cfg(room_polling)]
+        env!("ROOM_PROTOCOL") if mapped("login") && mapped("password") => {
             ("base_url", vec!["login", "password"])
         }
         _ => return None,
@@ -130,32 +130,21 @@ pub(crate) async fn binding(
     Some((values, base))
 }
 
-pub(crate) async fn json_response(request: RequestBuilder) -> Option<Value> {
-    // Keep an explicit protocol timeout (WhatsApp or a Matrix long poll).
-    let (client, request) = request.build_split();
-    let mut request = request.ok()?;
-    if request.timeout().is_none() {
-        *request.timeout_mut() = crate::core::settings::remote_control_timeout(20);
-    }
-    response_json(client.execute(request).await.ok()?).await
-}
-
-pub(crate) async fn response_json(mut response: reqwest::Response) -> Option<Value> {
-    if !response.status().is_success() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        bytes.try_reserve(chunk.len()).ok()?;
-        bytes.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&bytes).ok()
-}
+pub(crate) use crate::core::http::remote_json::{json_response, response_json};
 
 pub(super) async fn query(account: &Account, query: Option<&str>) -> Option<Reply> {
     match account.scope.protocol {
         "matrix" => crate::bridge::matrix::query(account, query).await,
-        "nextcloud_talk" => crate::bridge::nextcloud::query(account, query).await,
+        #[cfg(room_polling)]
+        env!("ROOM_PROTOCOL") => crate::bridge::room_polling::query(account, query).await,
         _ => None,
     }
+}
+
+#[cfg(room_polling)]
+impl crate::bridge::room_polling::Account for Account {
+    fn client(&self) -> &Client { &self.client }
+    fn base(&self) -> &str { &self.base }
+    fn value(&self, name: &str) -> Option<String> { self.value(name) }
+    fn connection_id(&self) -> i32 { self.scope.connection_id }
 }

@@ -10,7 +10,7 @@ use crate::app::{
     orchestration::work::scheduled_admission::referrer,
 };
 use serde_json::Map;
-pub(crate) mod external;
+use crate::app::messenger::referrer as external;
 mod wait;
 
 fn delivered_answer(text: &str) -> String {
@@ -71,7 +71,7 @@ impl Question {
         JOIN public.goal_cycles c ON c.goal_id=g.id AND c.work_id=w.id
         WHERE w.id=$1 AND w.agent_id=$2 AND a.deleted_at IS NULL AND g.deleted_at IS NULL
           AND NOT g.is_weekly_retrospective AND g.process_definition_id IS NULL
-          AND g.referrer_type='MESSENGER' AND g.referrer_platform IN ('internal','matrix','telegram','whatsapp','nextcloud_talk','one_bot') AND g.requester_user_id=w.requester_user_id
+          AND g.referrer_type='MESSENGER' AND (g.referrer_platform='internal' OR g.referrer_platform=ANY($6::text[])) AND g.requester_user_id=w.requester_user_id
           AND g.referrer_connection_id IS NOT NULL AND g.referrer_user_id IS NOT NULL
           AND w.deleted_at IS NULL AND NOT w.cancel_requested AND w.ai AND w.parent_id IS NULL
           AND w.source_work_id IS NULL AND w.plan IS NULL AND w.effort='standard'
@@ -82,10 +82,12 @@ impl Question {
           AND c.status='RUNNING' AND c.verdict IS NULL AND w.data->'goal_cycle_id'=to_jsonb(c.id)
           AND w.data->'native_goal_admission'=jsonb_build_object('schema_version','galaris.goal-work-admission/v1','goal_id',g.id,'cycle_id',c.id)
         FOR SHARE OF a,c FOR NO KEY UPDATE OF g,w")
-            .bind(work).bind(agent).bind(executing).bind(referrer::OWNER).bind(number).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+            .bind(work).bind(agent).bind(executing).bind(referrer::OWNER).bind(number).bind(external::PROTOCOLS).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         let grant = caps::referrer_account(tx, agent).await?;
         let recipient = if scope.platform != "internal" {
-            Destination::External(external::Route::lock(tx, agent, work, &scope).await?)
+            Destination::External(external::Route::lock(tx, agent, work, external::Recipient {
+                account: scope.account, peer: &scope.peer, platform: &scope.platform, user: scope.user,
+            }).await?)
         } else {
             if referrers::lock_requester(tx, agent, scope.account, &scope.peer)
                 .await
@@ -226,5 +228,39 @@ impl Question {
         Ok(json!(
             "The question has been sent to the Goal's human referrer. Wait for their answer."
         ))
+    }
+}
+
+pub(crate) async fn serve(state: crate::core::http::AppState) {
+    external::serve::<Question>(state).await
+}
+
+impl external::Handler for Question {
+    async fn paused(tx: &mut Tx<'_>) -> Result<bool, sqlx::Error> {
+        super::super::windows::paused(tx).await
+    }
+
+    async fn lock(tx: &mut Tx<'_>, work: Uuid, agent: i32) -> Result<external::Pending, InferenceError> {
+        let q = Question::lock(tx, work, agent, false, 2).await?;
+        let signature = q.signature();
+        let Destination::External(route) = q.recipient else {
+            return Err(DENIED);
+        };
+        Ok(external::Pending {
+            route,
+            signature,
+            platform: q.scope.platform,
+            active: q.scope.active,
+        })
+    }
+
+    async fn answer(
+        pool: &sqlx::PgPool,
+        tx: &mut Tx<'_>,
+        key: &crate::core::crypto::Encryption,
+        id: Uuid,
+        message: Uuid,
+    ) -> Result<(), InferenceError> {
+        wait::external_answer(pool, tx, key, id, message).await.map_err(|_| DENIED)
     }
 }

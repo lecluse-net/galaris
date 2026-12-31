@@ -166,7 +166,8 @@ pub(in crate::app::file_share) async fn serve(
                 .map_err(error)?
         } else {
             let upstream = match &account.client {
-                Transport::Nextcloud(client) => client.open_range(account.path, selected).await,
+                #[cfg(webdav)]
+                Transport::WebDav(client) => client.open_range(account.path, selected).await,
                 Transport::Affine(client) => client.open_range(account.path, selected).await,
                 Transport::Plugin(_) | Transport::Samba(_) => None,
             }

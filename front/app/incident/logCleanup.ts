@@ -1,3 +1,1 @@
-import { incidentService } from './services/incidentService'
-
-export default { key: 'incidents', run: incidentService.purge }
+export default { key: 'incidents', run: async () => (await import('./services/incidentService')).incidentService.purge() }

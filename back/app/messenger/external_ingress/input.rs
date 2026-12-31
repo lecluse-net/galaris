@@ -427,7 +427,7 @@ pub(crate) async fn awaiting_reply_receipt(
     scope: Scope,
     input: &ExternalInput,
 ) -> Result<bool, sqlx::Error> {
-    if !matches!(scope.protocol, "one_bot" | "nextcloud_talk")
+    if scope.protocol != "one_bot" && Some(scope.protocol) != crate::modules::ROOM_PROTOCOL
         || !input.is_direct()
         || input.status() != InputStatus::Received
     {

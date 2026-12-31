@@ -809,10 +809,6 @@
       "target": "core/util"
     },
     {
-      "source": "bridge/nextcloud",
-      "target": "core/params"
-    },
-    {
       "source": "bridge/ollama",
       "target": "app/llm"
     },
@@ -829,22 +825,6 @@
       "target": "core/params"
     },
     {
-      "source": "core/App",
-      "target": "app/index"
-    },
-    {
-      "source": "core/App",
-      "target": "core/authorize"
-    },
-    {
-      "source": "core/App",
-      "target": "core/settings"
-    },
-    {
-      "source": "core/App",
-      "target": "core/user"
-    },
-    {
       "source": "core/api",
       "target": "core/i18n"
     },
@@ -858,35 +838,11 @@
     },
     {
       "source": "core/authorize",
-      "target": "core/navigation"
-    },
-    {
-      "source": "core/authorize",
       "target": "core/theme"
     },
     {
       "source": "core/authorize",
-      "target": "core/user"
-    },
-    {
-      "source": "core/authorize",
       "target": "core/util"
-    },
-    {
-      "source": "core/main",
-      "target": "app/index"
-    },
-    {
-      "source": "core/main",
-      "target": "app/style"
-    },
-    {
-      "source": "core/main",
-      "target": "core/App"
-    },
-    {
-      "source": "core/main",
-      "target": "core/i18n"
     },
     {
       "source": "core/navigation",

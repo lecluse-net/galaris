@@ -7,7 +7,7 @@ use sqlx::{PgConnection, PgPool};
 use std::{collections::BTreeMap, sync::{Arc, LazyLock}};
 
 fn lookup_sql(with_account: bool) -> String {
-    let mut route = include_str!("connected_binding.sql")
+    let mut route = include_str!(concat!(env!("OUT_DIR"), "/connected_binding.sql"))
         .replace("/* metadata only */", ",'affine'")
         .replace("/* signed protocols */", "OR strpos(s.file_share_config->>'service', '.')>0")
         .replace("/* connection values */", ",s.file_share_config->>'service' AS protocol /* connection values */");
@@ -144,8 +144,9 @@ pub(super) fn transport(
             crate::bridge::samba::Client::new(base, user, password, encrypted)
                 .map(Transport::Samba)
         }
-        "nextcloud" => crate::bridge::nextcloud::WebDav::new(base, user, password)
-            .map(Transport::Nextcloud),
+        #[cfg(webdav)]
+        env!("WEB_DAV_PROTOCOL") => crate::bridge::webdav::WebDav::new(base, user, password)
+            .map(Transport::WebDav),
         "affine" => {
             let binding = serde_json::to_vec(&(
                 agent?,
@@ -192,7 +193,7 @@ pub(crate) async fn probe_remote_media(
         FROM (SELECT uri,split_part(uri,'://',1) AS scheme FROM unnest($2::text[]) uri) source
         CROSS JOIN LATERAL ({} UNION ALL SELECT * FROM ({}) inbox
             WHERE split_part(source.uri,'/',8)='body.txt') dav",
-        include_str!("connected_binding.sql"),
+        include_str!(concat!(env!("OUT_DIR"), "/connected_binding.sql")),
         include_str!("mail_binding.sql").replace("$5::boolean", "$3::boolean")
     ));
     let live: BTreeMap<_, _> = sqlx::query_as::<_, (String, i32, String)>(CHECKS.as_str())
@@ -278,7 +279,8 @@ pub(crate) async fn probe_remote_media(
 pub(super) enum Transport {
     Plugin(super::plugin_files::Files),
     Samba(crate::bridge::samba::Client),
-    Nextcloud(crate::bridge::nextcloud::WebDav),
+    #[cfg(webdav)]
+    WebDav(crate::bridge::webdav::WebDav),
     Affine(crate::bridge::affine::Blobs),
 }
 
@@ -292,7 +294,8 @@ impl Transport {
     ) -> Result<Vec<crate::app::file_share::locator::Entry>, axum::http::StatusCode> {
         match self {
             Self::Plugin(files) => files.browse(path, list).await,
-            Self::Nextcloud(dav) => dav.browse(path, list).await,
+            #[cfg(webdav)]
+            Self::WebDav(dav) => dav.browse(path, list).await.map(|items| items.into_iter().map(Into::into).collect()),
             Self::Samba(client) => client.browse(path, list).await,
             Self::Affine(_) => Err(axum::http::StatusCode::UNPROCESSABLE_ENTITY),
         }
@@ -301,14 +304,16 @@ impl Transport {
         match self {
             Self::Samba(client) => client.browse(path, false).await.ok().map(|_| ()),
             Self::Plugin(files) => files.browse(path, false).await.ok().map(|_| ()),
-            Self::Nextcloud(client) => client.readable(path).await,
+            #[cfg(webdav)]
+            Self::WebDav(client) => client.readable(path).await,
             Self::Affine(client) => client.readable(path).await,
         }
     }
     async fn checksum(&self, path: &str) -> Option<String> {
         match self {
             Self::Samba(client) => client.checksum(path).await,
-            Self::Nextcloud(client) => client.checksum(path).await,
+            #[cfg(webdav)]
+            Self::WebDav(client) => client.checksum(path).await,
             Self::Affine(_) | Self::Plugin(_) => None,
         }
     }
@@ -361,7 +366,8 @@ pub(crate) async fn prove_connected_in(
             );
         }
         Transport::Plugin(files) => files.open(path).await,
-        Transport::Nextcloud(dav) => dav.open(path).await,
+        #[cfg(webdav)]
+        Transport::WebDav(dav) => dav.open(path).await,
         Transport::Affine(blobs) => blobs.open(path).await,
     }
     .ok_or(Error::Unavailable)?;
@@ -397,4 +403,15 @@ pub(super) async fn active_transport(
         return Ok(super::plugin_files::Files::new(values, names, encryption).map(Transport::Plugin));
     }
     Ok(transport(values,agent,id,code,encryption))
+}
+
+#[cfg(webdav)]
+impl From<crate::bridge::webdav::Entry> for super::locator::Entry {
+    fn from(entry: crate::bridge::webdav::Entry) -> Self {
+        Self {
+            capabilities: super::locator::MUTABLE,
+            path: entry.path, directory: entry.directory, size: entry.size,
+            modified: entry.modified, mime: entry.mime, etag: entry.etag,
+        }
+    }
 }

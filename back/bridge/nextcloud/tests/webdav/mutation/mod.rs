@@ -15,7 +15,6 @@ async fn rename_requires_a_strong_version_and_refuses_to_replace_a_sibling() {
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = WebDav::new(&origin, "demo".into(), "synthetic".into()).unwrap();
     let mut item = Entry {
-        capabilities: crate::app::file_share::locator::MUTABLE,
         path: "Reports/sample.txt".into(),
         directory: false,
         size: 4,
@@ -24,14 +23,14 @@ async fn rename_requires_a_strong_version_and_refuses_to_replace_a_sibling() {
         etag: Some("\"v1\"".into()),
     };
     assert_eq!(
-        client.mutate(&item, Some("June Notes.txt")).await,
+        client.mutate(&item.path, item.directory, item.etag.as_deref(), Some("June Notes.txt")).await,
         Err(StatusCode::CONFLICT)
     );
     assert_eq!(
-        client.mutate(&item, Some("../away")).await,
+        client.mutate(&item.path, item.directory, item.etag.as_deref(), Some("../away")).await,
         Err(StatusCode::UNPROCESSABLE_ENTITY)
     );
     item.etag = Some("W/\"weak\"".into());
-    assert_eq!(client.mutate(&item, None).await, Err(StatusCode::CONFLICT));
+    assert_eq!(client.mutate(&item.path, item.directory, item.etag.as_deref(), None).await, Err(StatusCode::CONFLICT));
     server.abort();
 }

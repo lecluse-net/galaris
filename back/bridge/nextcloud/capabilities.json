@@ -1,0 +1,9 @@
+{
+  "room_polling": "nextcloud_talk",
+  "webdav": "nextcloud",
+  "file_label": "Nextcloud (WebDAV + sharing)",
+  "indexing_modes": ["excluded", "known_uris", "recursive"],
+  "contact_pattern": "nextcloud(?:[ \\t]+talk)?",
+  "contact_alias": "nextcloud",
+  "protocol_aliases": ["nextcloud", "talk"]
+}

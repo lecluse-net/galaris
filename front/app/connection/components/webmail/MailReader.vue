@@ -95,20 +95,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePrivilegeStore, privileges } from '@/core/authorize'
 import { PersonAvatar, ResourceAttachments, type ContextAction, showConfirmationDialog, type AttachmentSource } from '@/core/util'
 import { webmail, type Change, type Folder, type MailAccount, type Message, type Mode, type Summary } from '../../services/webmail'
 import type { Preferences } from '../../services/webmail'
-import { workspaceActions, lookupSender, type WorkspaceAction, type Sender } from '@/core/util/composition/workspace/mailWorkspace'
+import { MailWorkspace } from '@/composition/workspace/mailView'
+import { workspaceActions, lookupSender, type WorkspaceAction, type Sender } from '@/composition/workspace/mailWorkspace'
 import MailBody from './MailBody.vue'
 import { labelColors } from './reading'
 import MailOperations from './MailOperations.vue'
 import MailActions from './MailActions.vue'
 import MailAccountAvatar from './MailAccountAvatar.vue'
 
-const MailWorkspace = defineAsyncComponent(() => import('@/core/util/composition/workspace/MailWorkspace.vue'))
 const props = defineProps<{
   expanded: boolean; previous: boolean; next: boolean; thread: Summary[]; preferences: Preferences; snoozed: boolean
   account: MailAccount; folder?: Folder; folders: Folder[]; reference: string; flags?: Summary

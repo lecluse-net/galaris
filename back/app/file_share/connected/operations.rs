@@ -63,7 +63,8 @@ impl Transport {
         path: &str,
     ) -> Result<(String, Option<String>, Vec<u8>)> {
         let mut response = match self {
-            Self::Nextcloud(client) => client.open(path).await,
+            #[cfg(webdav)]
+            Self::WebDav(client) => client.open(path).await,
             Self::Plugin(client) => client.open(path).await,
             Self::Affine(client) => client.open(path).await,
             Self::Samba(client) => {
@@ -102,7 +103,8 @@ impl Transport {
         name: Option<&str>,
     ) -> Result<()> {
         match self {
-            Self::Nextcloud(client) => client.mutate(entry, name).await,
+            #[cfg(webdav)]
+            Self::WebDav(client) => client.mutate(&entry.path, entry.directory, entry.etag.as_deref(), name).await,
             Self::Samba(client) => client.mutate(entry, name).await,
             _ => Err(StatusCode::METHOD_NOT_ALLOWED),
         }
@@ -116,7 +118,8 @@ impl Transport {
         expected: Option<&str>,
     ) -> Result<(Option<String>, Option<String>)> {
         match self {
-            Self::Nextcloud(client) => client
+            #[cfg(webdav)]
+            Self::WebDav(client) => client
                 .put(path, content, expected)
                 .await
                 .map(|tag| (tag, None)),

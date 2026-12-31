@@ -76,7 +76,7 @@ import { ContextSubmenu } from '@/core/util/facade'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
-import { useAuthStore } from '@/core/user'
+import { useAuthStore } from '../session'
 import { SUPPORTED_LOCALES, getLocale, type AppLocale } from '@/core/i18n'
 import { getThemeMode, setThemeMode, type ThemeMode } from '@/core/theme'
 

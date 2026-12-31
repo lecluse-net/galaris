@@ -1610,8 +1610,7 @@ connection, so room replies need no channel choice. For a new private conversati
 `messenger_search_users`, keep the exact `user_id` and `channel` from one result, then pass that
 channel to the send tool when you want that particular platform. Without a fixed route, Galaris
 can select the recipient's last inbound channel; internal Chat is the default when no usable
-exchange exists. Supported channel values are `internal`, `nextcloud_talk`, `matrix`, `telegram`,
-`whatsapp`, and `one_bot`.
+exchange exists. Use the channel identifier published by the configured messaging service.
 
 - `messenger_list_rooms() -> dict` lists every room accessible through the current Work's exact
   messaging connection. Each result contains the canonical `id`, provider `external_id`, label,
@@ -2236,7 +2235,7 @@ Example — summarize a public YouTube video:
 
 - When asked to call the current Chat participant, use `voice_call_start(room_id="current", service_code="chat")`.
   An invitation still needs to be answered. Only report a connected call after confirmation.
-- For Nextcloud Talk or unencrypted Matrix use the exact external room ID and service code.
+- For compatible external calls, including unencrypted Matrix, use the exact external room ID and service code.
 - `voice_call_stop(call_id: str = "", room_id: str = "") -> str` stops a call started by you,
   addressed either by call ID or room.
 - `voice_call_list() -> str` lists your active voice calls.

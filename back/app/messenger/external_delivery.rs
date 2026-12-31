@@ -167,7 +167,7 @@ pub(crate) async fn resolve_anchor(
     resolve(db, scope, source, false).await
 }
 
-/// A Goal may contact an already linked human in an imported direct Talk room.
+/// A Goal may contact an already linked human in an imported direct room.
 /// This does not admit the historical message to the conversation worker.
 pub(crate) async fn resolve_referrer(
     db: &mut Tx<'_>,
@@ -184,7 +184,7 @@ async fn resolve(
     referrer: bool,
 ) -> Result<Anchor, DeliveryError> {
     let row = lock_input(db, scope, source).await?;
-    let historical = referrer && matches!(scope.protocol,"nextcloud_talk" | "one_bot") && row.is_direct()
+    let historical = referrer && (scope.protocol == "one_bot" || Some(scope.protocol) == crate::modules::ROOM_PROTOCOL) && row.is_direct()
         && row.status() == InputStatus::Received && row.requester_user_id().is_some();
     if (!historical && row.status() != InputStatus::Admitted)
         || !matches!(live_contact_authority(db, scope, &row).await?, ContactAuthority::Allowed)

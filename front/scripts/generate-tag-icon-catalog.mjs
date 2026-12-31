@@ -1,5 +1,5 @@
 // Run in the frontend container with an extracted emojibase-data@17.0.0 directory.
-import { readFile, mkdir, copyFile, writeFile } from 'node:fs/promises'
+import { readFile, readdir, mkdir, copyFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -69,6 +69,17 @@ const words = {
   robot: 'robot intelligence artificielle', brain: 'cerveau intelligence', puzzle: 'puzzle assemblage',
   workflow: 'flux processus automatisation', sitemap: 'arborescence organigramme', dashboard: 'tableau bord',
 }
+// Adapter-owned brand glyphs enter the picker through application composition.
+const brands = new Set()
+for (const name of await readdir(path.join(root, 'bridge'))) {
+  const definition = path.join(root, 'bridge', name, 'brand.json')
+  try {
+    const { style, slug } = JSON.parse(await readFile(definition, 'utf8'))
+    brands.add(style + ':' + slug)
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+  }
+}
 const fontValues = new Set()
 function addFont(family, style, slug) {
   const value = `font:${style}:${slug}`
@@ -93,7 +104,7 @@ const awesomeSlugs = new Set([...awesomeCss.matchAll(/\.fa-([a-z0-9-]+)(?=\s*[:,
 for (const key of awesome) {
   const style = key.slice(0, 3)
   const slug = key.slice(3).replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
-  if (awesomeSlugs.has(slug)) addFont('awesome', style, slug)
+  if (awesomeSlugs.has(slug) && !brands.has(style + ':' + slug)) addFont('awesome', style, slug)
 }
 for (const family of ['emoji', 'mdi', 'awesome']) {
   const entries = icons.filter(icon => icon.family === family)

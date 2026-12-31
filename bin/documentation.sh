@@ -24,14 +24,14 @@ safe_path() {
 selected() {
   case "/$1/" in */node_modules/*|*/__pycache__/*|*/.git/*|*/.env/*|*/artifacts/*|*/.venv/*) return 1 ;; esac
   case "$1" in
-    front/core/*|front/app/*|front/bridge/*)
+    front/core/*|front/app/*|front/bridge/*|front/composition/*|front/main.ts|front/App.vue)
       case "$1" in *.ts|*.tsx|*.mts|*.js|*.jsx|*.mjs|*.vue) return 0 ;; esac ;;
     front/*/*) ;;
     front/*.ts|front/*.tsx|front/*.mts|front/*.js|front/*.jsx|front/*.mjs|front/*.vue) return 0 ;;
   esac
   # Match the corpus loader's case-insensitive formats in every shipped root.
   case "$1" in
-    back/bridge/vscode/runtime/compose.external.yaml) return 0 ;;
+    back/bridge/*/capabilities.json|back/bridge/vscode/runtime/compose.external.yaml) return 0 ;;
     docs/*|_bmad-output/decisions/*|_bmad-output/initiative-galaris/*|_bmad-output/backlog/*)
       case "${1,,}" in *.md|*.json|*.html) return 0 ;; esac ;;
   esac

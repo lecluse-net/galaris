@@ -43,6 +43,10 @@
         "bridge/**/*.vue",
         "plugins/sample/**/*.ts",
         "plugins/sample/**/*.vue",
+        "composition/**/*.ts",
+        "composition/**/*.vue",
+        "main.ts",
+        "App.vue",
         "modules.ts"
     ],
     "exclude": [

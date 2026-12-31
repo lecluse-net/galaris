@@ -16,8 +16,8 @@ use crate::core::{crypto::Encryption, params};
 
 #[test]
 fn inbox_channel_filter_ignores_retired_bridges_and_keeps_tool_availability() {
-    let active = enabled_channels(Some(r#"["nextcloud_talk","retired",false]"#));
-    assert!(active.iter().any(|kind| kind == "nextcloud_talk"));
+    let active = enabled_channels(Some(r#"["matrix","retired",false]"#));
+    assert!(active.iter().any(|kind| kind == "matrix"));
     assert!(active.iter().any(|kind| kind == "mail"));
     assert!(!active.iter().any(|kind| kind == "internal" || kind == "retired"));
 }

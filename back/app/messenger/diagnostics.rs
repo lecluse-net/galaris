@@ -156,7 +156,7 @@ async fn probe(
             "one_bot" => crate::bridge::one_bot::directory(state, scope, None)
                 .await
                 .map(|(id, label, _)| (id, label)),
-            "matrix" | "nextcloud_talk" => {
+            protocol if protocol == "matrix" || Some(protocol) == crate::modules::ROOM_PROTOCOL => {
                 let Some(binding) = remote::Account::load(state, scope).await else {
                     return Ok(None);
                 };

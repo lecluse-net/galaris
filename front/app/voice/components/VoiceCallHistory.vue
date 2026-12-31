@@ -354,7 +354,7 @@ import { TopicSelect } from '@/app/topic'
 
 type TableRequest = Parameters<NonNullable<QTableProps['onRequest']>>[0]
 
-const { t, locale } = useI18n()
+const { t, te, locale } = useI18n()
 const privilegeStore = usePrivilegeStore()
 const canFilterTopics = computed(() => privilegeStore.hasAnyPrivilege([privileges.TOPIC_ACCESS, privileges.TOPIC_EDIT]))
 const conversations = ref<VoiceConversationDetailData[]>([])
@@ -504,7 +504,7 @@ function isTurnAwaitingResponse(turn: VoiceConversationTurn): boolean {
 }
 
 function transportLabel(kind: string): string {
-  if (kind === 'matrix' || kind === 'nextcloud_talk') return t(`voice.history.transports.${kind}`)
+  if (/^[a-z0-9_]+$/.test(kind) && te(`voice.history.transports.${kind}`)) return t(`voice.history.transports.${kind}`)
   return kind.replaceAll('_', ' ')
 }
 

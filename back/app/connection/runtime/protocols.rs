@@ -73,9 +73,10 @@ pub(crate) async fn personal_file_account(
            FROM public.connection_params WHERE connection_id=c.id
          ) params
          WHERE c.id=$1 AND c.user_id IS NOT NULL AND c.active
-           AND s.file_share_config->>'service' IN ('nextcloud','samba') FOR SHARE OF s"
+           AND s.file_share_config->>'service' =ANY($2::text[]) FOR SHARE OF s"
     )))
     .bind(id)
+    .bind(crate::modules::SHARED_FILES)
     .fetch_optional(db)
     .await?
     else {
@@ -104,9 +105,10 @@ pub(crate) async fn file_diagnostic(
                 SELECT FROM public.agents a WHERE c.agent_id=a.id AND a.deleted_at IS NULL
             )
          ) account ON true
-         WHERE c.id=$1 AND (s.file_share_config->>'service' IN ('nextcloud','samba') OR strpos(s.file_share_config->>'service', '.')>0)"
+         WHERE c.id=$1 AND (s.file_share_config->>'service' =ANY($2::text[]) OR strpos(s.file_share_config->>'service', '.')>0)"
     )))
     .bind(id)
+    .bind(crate::modules::SHARED_FILES)
     .fetch_optional(db)
     .await?
     else {
@@ -146,11 +148,12 @@ pub(crate) async fn file_share_values_many(
          JOIN public.services s ON s.id=c.service_id AND s.code=requested.code
          JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          WHERE c.active AND c.agent_id=$3
-           AND s.file_share_config->>'service' IN ('nextcloud','affine','samba')"
+           AND s.file_share_config->>'service' =ANY($4::text[])"
     )))
     .bind(ids)
     .bind(codes)
     .bind(agent)
+    .bind(crate::modules::FILE_PROTOCOLS)
     .fetch_all(db)
     .await?
     .iter()

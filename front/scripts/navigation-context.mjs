@@ -62,6 +62,11 @@ export function navigationContext(root) {
   const front = path.join(root, 'front')
   const load = dataLoader(front)
   const { modules } = load('modules.ts')
+  for (const name of fs.readdirSync(path.join(front, 'bridge')).sort()) {
+    if (fs.existsSync(path.join(front, 'bridge', name, 'generatedAccess.ts')) && !modules.includes(`bridge/${name}`)) {
+      modules.push(`bridge/${name}`)
+    }
+  }
   const { mergeNavigationTrees } = load('core/navigation/tree.ts')
   const { deepMergeMessages } = load('core/i18n/merge.ts')
   const messages = Object.fromEntries(['fr', 'en'].map(lang => [lang, load(`core/i18n/locales/${lang}.ts`).default]))

@@ -55,7 +55,7 @@ async fn postgres_mcp_service_get_redacts_definitions_and_rechecks_its_own_grant
                   "headers":{"Authorization":"PRIVATE_HEADER","X-Region":"${connection:region}"},
                   "auth":{"type":"bearer","param":"token","token_static":"PRIVATE_STATIC"}}))
      .bind(json!({"base_url":"https://fixture.example.invalid/api?secret=PRIVATE_REST"}))
-     .bind(json!({"service":"nextcloud","base_url":"https://fixture.example.invalid/files?secret=PRIVATE_FILES"}))
+     .bind(json!({"service":option_env!("WEB_DAV_PROTOCOL").expect("WebDAV fixture"),"base_url":"https://fixture.example.invalid/files?secret=PRIVATE_FILES"}))
      .bind(json!({"url":"https://fixture.example.invalid/webhook?secret=PRIVATE_LISTENER","token":"PRIVATE_LISTENER_TOKEN"}))
      .bind(json!({"token":{"value":"PRIVATE_GLOBAL","forced":true},"region":{"value":"south","forced":false}}))
      .fetch_one(&mut *tx).await?;

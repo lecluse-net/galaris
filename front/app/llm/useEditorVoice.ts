@@ -1,8 +1,6 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { EditorVoiceControls, EditorVoiceContext, EditorVoiceSession } from '@/core/util'
-import service from './services/personalLlmService'
-import { transcriptSuffix } from './dictation'
 
 export default function useEditorVoice(context: EditorVoiceContext): EditorVoiceSession {
   const { t, locale } = useI18n()
@@ -85,6 +83,9 @@ export default function useEditorVoice(context: EditorVoiceContext): EditorVoice
         if (running || current !== generation) return
         running = true; working.value = true
         try {
+          const [{ default: service }, { transcriptSuffix }] = await Promise.all([
+            import('./services/personalLlmService'), import('./dictation'),
+          ])
           while (current === generation && transcribed < revision) {
             const requestedRevision = revision
             const text = await service.transcribe(new Blob(chunks, { type: activeRecorder.mimeType }), locale.value, request.signal)
@@ -144,6 +145,7 @@ export default function useEditorVoice(context: EditorVoiceContext): EditorVoice
     controller = new AbortController()
     const signal = controller.signal
     try {
+      const { default: service } = await import('./services/personalLlmService')
       let offset = 0
       while (current === generation) {
         buffering.value = true

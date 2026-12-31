@@ -49,7 +49,7 @@ pub(super) async fn read(
             agent,
             Snapshot::Messages,
             |db, membership, actor, headers| {
-                let imported: Option<Arc<native_history::talk::Page>> = imported.clone();
+                let imported: Option<Arc<native_history::provider::Page>> = imported.clone();
                 let has_cursor = cursor.is_some();
                 Box::pin(async move {
                     if page == 1 || has_cursor {
@@ -82,7 +82,7 @@ pub(super) async fn read(
             Read::Import(connection) => {
                 attempted = Some(connection);
                 imported =
-                    native_history::talk::synchronize(&state, room, connection, size, cursor)
+                    native_history::provider::synchronize(&state, room, connection, size, cursor)
                         .await
                         .map(Arc::new);
             }

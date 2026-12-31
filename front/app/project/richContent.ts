@@ -2,13 +2,13 @@ import type { RichContentContribution } from '@/core/util'
 import { resourceBlock } from '@/core/util/facade'
 import { usePrivilegeStore } from '@/core/authorize'
 import { projectReference, projectUri } from './reference'
-import { projectService } from './service'
 
 export default {
   schemes: ['galaris'],
   canonical: projectUri,
   async search(query, formatting) {
     if (!usePrivilegeStore().hasAnyPrivilege(['PROJECT_ACCESS', 'PROJECT_EDIT'])) return []
+    const { projectService } = await import('./service')
     const [projects, { items }] = await Promise.all([
       projectService.projects(), projectService.list({ search: query, page_size: 50 }),
     ])

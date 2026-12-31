@@ -81,7 +81,7 @@ async fn list(
     .await?;
     let mail = super::access::any(&grants, &["MAIL_ACCESS", "MAIL_EDIT"]);
     let mut resources = sqlx::query_as::<_, Resource>(concat!(
-        include_str!("live_bindings.sql"),
+        include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")),
         include_str!("catalogue_resources.sql")
     ))
     .bind(filters.agent_id)

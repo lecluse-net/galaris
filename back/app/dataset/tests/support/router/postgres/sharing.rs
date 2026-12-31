@@ -195,8 +195,8 @@ async fn postgres_dataset_sharing_and_owner_reads_keep_hidden_candidates_out_of_
         "INSERT INTO public.dataset_attachments
          (id,dataset_id,uri,name,media_type,file_id,size_bytes,sha256,created_at,deleted_at)
          VALUES ($1,$2,'file://' || $3::uuid,'old.txt','text/plain',$3,3,$4,'2025-01-02',NULL),
-                ($5,$2,'nextcloud://synthetic/item','note','text/plain',NULL,NULL,NULL,'2025-01-01',NULL),
-                ($6,$2,'nextcloud://synthetic/old','removed','text/plain',NULL,NULL,NULL,'2024-01-01',now())",
+                ($5,$2,'shared-files://synthetic/item','note','text/plain',NULL,NULL,NULL,'2025-01-01',NULL),
+                ($6,$2,'shared-files://synthetic/old','removed','text/plain',NULL,NULL,NULL,'2024-01-01',now())",
     )
     .bind(attached)
     .bind(id)
@@ -231,7 +231,7 @@ async fn postgres_dataset_sharing_and_owner_reads_keep_hidden_candidates_out_of_
     assert_eq!(
         attachments,
         json!([
-            {"id":external,"uri":"nextcloud://synthetic/item","name":"note",
+            {"id":external,"uri":"shared-files://synthetic/item","name":"note",
                 "media_type":"text/plain","size_bytes":null,"sha256":null},
             {"id":attached,"uri":format!("file://{file}"),"name":"renamed.txt",
                 "media_type":"text/plain","size_bytes":3,"sha256":digest}

@@ -57,17 +57,18 @@ impl WebDav {
 
     pub(crate) async fn mutate(
         &self,
-        source: &Entry,
+        path: &str,
+        directory: bool,
+        version: Option<&str>,
         name: Option<&str>,
     ) -> Result<(), StatusCode> {
-        let url = self.member_url(&source.path)?;
-        let etag = strong(source.etag.as_deref().ok_or(StatusCode::CONFLICT)?)?;
+        let url = self.member_url(path)?;
+        let etag = strong(version.ok_or(StatusCode::CONFLICT)?)?;
         let mut request = if let Some(name) = name {
             if name.contains('/') || name.is_empty() {
                 return Err(StatusCode::UNPROCESSABLE_ENTITY);
             }
-            let path = source
-                .path
+            let path = path
                 .rsplit_once('/')
                 .map_or_else(|| name.to_owned(), |(parent, _)| format!("{parent}/{name}"));
             let destination = self.member_url(&path)?;
@@ -78,7 +79,7 @@ impl WebDav {
         } else {
             self.client.delete(url)
         };
-        if source.directory {
+        if directory {
             request = request.header("Depth", "infinity");
         }
         let response = request

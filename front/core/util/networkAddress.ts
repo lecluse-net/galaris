@@ -41,3 +41,8 @@ export function isPrivateHostname(hostname: string): boolean {
   }
   return false
 }
+
+export let networkRequirements: NetworkAccessRequirement[] = []
+export function configureNetworkRequirements(items: NetworkAccessRequirement[]) {
+  networkRequirements = items
+}

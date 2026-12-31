@@ -1,7 +1,4 @@
 const sourceKeys: Record<string, string> = {
-  nextcloud: 'nextcloudTalk',
-  nextcloud_talk: 'nextcloudTalk',
-  talk: 'nextcloudTalk',
   telegram: 'telegram',
   matrix: 'matrix',
   one_bot: 'oneBot',
@@ -12,4 +9,8 @@ const sourceKeys: Record<string, string> = {
 export function sourceTranslationKey(source: string): string {
   const normalized = source.trim().toLowerCase()
   return `chat.sources.${sourceKeys[normalized] ?? 'other'}`
+}
+
+export function registerSourceKeys(keys: Record<string, string>) {
+  Object.assign(sourceKeys, keys)
 }

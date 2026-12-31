@@ -1,3 +1,5 @@
+import type { PersonalConnection, FileGrant } from '@/composition/workspace/accountProvider'
+export type { PersonalConnection, FileGrant } from '@/composition/workspace/accountProvider'
 import api, { sessionGeneration, SupersededSessionError } from '@/core/api'
 import type { AxiosRequestConfig, AxiosResponse } from 'axios'
 import type { ServiceIcon } from '@/app/services'
@@ -41,29 +43,10 @@ export interface Connection {
     managed?: boolean
 }
 
-export interface PersonalConnection {
-    id: number
-    user_id: number
-    service_id: number
-    service_label: string
-    service_code: string
-    active: boolean
-    params: Record<string, unknown>
-    configured_params: string[]
-}
-
 export interface PersonalDraft {
     service_id: number
     active: boolean
     params: Record<string, string | null>
-}
-
-export type FileGrant = {
-    connection_id: number
-    service_code: string
-    locator: string
-    can_write: boolean
-    kind: 'file_folder' | 'file'
 }
 
 async function collect<T>(path: string, signal: AbortSignal, params: Record<string, string | boolean>) {

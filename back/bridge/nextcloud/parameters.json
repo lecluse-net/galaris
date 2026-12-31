@@ -1,0 +1,63 @@
+[
+  {
+    "name": "MESSENGER_NEXTCLOUD_TALK_BASE_URL",
+    "default": "",
+    "privileges": [
+      "MESSAGING_CONFIG_ACCESS",
+      "MESSAGING_CONFIG_EDIT"
+    ],
+    "runtime": {
+      "kind": "text"
+    }
+  },
+  {
+    "name": "MESSENGER_NEXTCLOUD_TALK_HPB_URL",
+    "default": "",
+    "privileges": [
+      "MESSAGING_CONFIG_ACCESS",
+      "MESSAGING_CONFIG_EDIT"
+    ],
+    "runtime": {
+      "kind": "text"
+    }
+  },
+  {
+    "name": "MESSENGER_NEXTCLOUD_TALK_INBOUND",
+    "default": "polling",
+    "privileges": [
+      "MESSAGING_CONFIG_ACCESS",
+      "MESSAGING_CONFIG_EDIT"
+    ],
+    "runtime": {
+      "kind": "choice",
+      "choices": [
+        "polling",
+        "signaling"
+      ]
+    }
+  },
+  {
+    "name": "MESSENGER_NEXTCLOUD_TALK_LONGPOLL_TIMEOUT",
+    "default": "30",
+    "privileges": [
+      "MESSAGING_CONFIG_ACCESS",
+      "MESSAGING_CONFIG_EDIT"
+    ],
+    "runtime": {
+      "kind": "integer",
+      "ge": 1
+    }
+  },
+  {
+    "name": "MESSENGER_NEXTCLOUD_TALK_ROOM_DISCOVERY_INTERVAL",
+    "default": "30",
+    "privileges": [
+      "MESSAGING_CONFIG_ACCESS",
+      "MESSAGING_CONFIG_EDIT"
+    ],
+    "runtime": {
+      "kind": "float",
+      "ge": 1.0
+    }
+  }
+]

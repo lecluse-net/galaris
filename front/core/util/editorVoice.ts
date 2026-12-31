@@ -1,5 +1,4 @@
 import type { ComputedRef, Ref } from 'vue'
-import { modules as activeModules } from '@/modules'
 
 /** Application-owned audio controls, independent of the HTML editing engine. */
 export interface EditorVoiceControls {
@@ -31,6 +30,7 @@ export interface EditorVoiceSession {
 export type EditorVoiceProvider = (context: EditorVoiceContext) => EditorVoiceSession
 
 // The active application module supplies personal audio; core owns only the editor port.
-const sources = import.meta.glob<{ default: EditorVoiceProvider }>('../../app/*/editorVoice.ts', { eager: true })
-export const editorVoiceProvider = Object.entries(sources)
-  .find(([path]) => activeModules.includes(`app/${path.split('/')[3]}`))?.[1].default
+export let editorVoiceProvider: EditorVoiceProvider | undefined
+export function configureEditorVoice(provider?: EditorVoiceProvider) {
+  editorVoiceProvider = provider
+}

@@ -1,7 +1,7 @@
 WITH live_bindings AS MATERIALIZED (
     SELECT c.id AS connection_id, c.agent_id, s.code::text AS service_code,
            coalesce(s.code = 'chat' OR (
-               s.messenger_config->>'service' IN ('matrix','one_bot','nextcloud_talk','telegram','whatsapp')
+               s.messenger_config->>'service' IN ('matrix','one_bot',/* polling protocols */'telegram','whatsapp')
                AND nullif(s.mail_config, 'null'::jsonb) IS NULL
                AND nullif(s.file_share_config, 'null'::jsonb) IS NULL
            ), false) AS journal,

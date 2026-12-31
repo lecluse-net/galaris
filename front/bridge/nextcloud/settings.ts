@@ -1,8 +1,8 @@
-import type { BridgeSettingsContribution } from '@/core/params/contracts'
-
 export default {
-    area: 'messaging',
+    area: 'messaging' as const,
     kind: 'nextcloud_talk',
+    sourceKeys: { nextcloud: 'nextcloudTalk', nextcloud_talk: 'nextcloudTalk', talk: 'nextcloudTalk' },
+    connectionParams: ['login', 'password'],
     label: 'Nextcloud Talk',
     icon: 'forum',
     guideKey: 'messagingProviders.nextcloudTalk.guide',
@@ -12,7 +12,7 @@ export default {
         {
             name: 'MESSENGER_NEXTCLOUD_TALK_INBOUND',
             labelKey: 'messagingProviders.nextcloudTalk.fields.inbound',
-            input: 'select',
+            input: 'select' as const,
             options: [
                 { value: 'polling', labelKey: 'messagingProviders.nextcloudTalk.options.polling' },
                 { value: 'signaling', labelKey: 'messagingProviders.nextcloudTalk.options.signaling' },
@@ -26,7 +26,7 @@ export default {
         {
             name: 'MESSENGER_NEXTCLOUD_TALK_ROOM_DISCOVERY_INTERVAL',
             labelKey: 'messagingProviders.nextcloudTalk.fields.discoveryInterval',
-            input: 'number',
+            input: 'number' as const,
             min: 1,
             step: 1,
             advanced: true,
@@ -34,9 +34,9 @@ export default {
         {
             name: 'MESSENGER_NEXTCLOUD_TALK_LONGPOLL_TIMEOUT',
             labelKey: 'messagingProviders.nextcloudTalk.fields.longpollTimeout',
-            input: 'integer',
+            input: 'integer' as const,
             min: 1,
             advanced: true,
         },
     ],
-} satisfies BridgeSettingsContribution
+}

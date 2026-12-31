@@ -362,8 +362,8 @@ async fn postgres_memory_browse_libraries_use_live_sources_and_point_calendar()
          WHERE code=$1"#).bind(&external_service).execute(&pool).await?;
     let unchecked: Value = send(only_managed.clone()).await?.error_for_status()?.json().await?;
     assert_eq!(unchecked["hits"], json!([]));
-    sqlx::query(r#"UPDATE public.services SET file_share_config='{"service":"nextcloud","settings":{},"param_map":{}}'
-         WHERE code=$1"#).bind(&external_service).execute(&pool).await?;
+    sqlx::query("UPDATE public.services SET file_share_config=$2 WHERE code=$1")
+        .bind(&external_service).bind(json!({"service":option_env!("WEB_DAV_PROTOCOL"),"settings":{},"param_map":{}})).execute(&pool).await?;
     let unavailable: Value = send(only_managed.clone()).await?.error_for_status()?.json().await?;
     assert_eq!(unavailable["hits"], json!([]));
     let mut mixed = only_managed.clone();

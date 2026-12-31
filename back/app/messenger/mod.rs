@@ -5,6 +5,8 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 mod archived_accounts;
+#[cfg(room_polling)]
+mod polling;
 mod catalogue;
 mod decisions;
 pub(crate) use catalogue::{bridge_definition, bridge_protocols};
@@ -18,6 +20,9 @@ pub(crate) use archived_accounts::{
     VerifiedArchive, archived_accounts, remote_archives, verified_archives, verify_archive, with_archive_accounts,
 };
 pub(crate) mod external_delivery;
+pub(crate) mod external_reply;
+pub(crate) mod text;
+pub(crate) mod referrer;
 pub(crate) mod external_ingress;
 pub(crate) mod file_browser;
 pub(crate) mod inbound_work;
@@ -59,13 +64,13 @@ pub(crate) use topics::{apply_live_topic, apply_round_output_topic, move_topic_i
 /// The caller supplies the JSON part as part.value and the selected Agent as $1.
 /// Results contain only hashes and an attachment check, never the message body.
 pub(crate) fn conversation_evidence_part_sql() -> &'static str {
-    include_str!("conversation_evidence.sql")
+    include_str!(concat!(env!("OUT_DIR"), "/conversation_evidence.sql"))
 }
 
 /// Check the archived Messenger descriptor for an already matched conversation
 /// part. No row means the Service needs a different provider resolver.
 pub(crate) fn agent_archived_attachment_sql() -> &'static str {
-    include_str!("agent_archived_attachment.sql")
+    include_str!(concat!(env!("OUT_DIR"), "/agent_archived_attachment.sql"))
 }
 
 /// Validate a single external attachment against the same live account evidence

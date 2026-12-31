@@ -153,6 +153,7 @@ def contains_source(path: Path, suffixes: frozenset[str]) -> bool:
 def frontend_module_names(root: Path) -> list[str]:
     content = (root / "front" / "modules.ts").read_text(encoding="utf-8")
     names = re.findall(r"['\"]((?:core|app|bridge)/[a-zA-Z0-9_]+)['\"]", content)
+    names.extend(f"bridge/{file.parent.name}" for file in sorted((root / "front/bridge").glob("*/generatedAccess.ts")))
     return list(dict.fromkeys(names))
 
 

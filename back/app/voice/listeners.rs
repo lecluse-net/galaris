@@ -2,7 +2,9 @@
 //! protocol traffic so silence and blocked remote servers cannot hide revocation.
 pub(crate) mod outgoing;
 mod session;
-mod talk;
+#[cfg(room_polling)]
+use crate::bridge::room_polling::voice as room_voice;
+pub(super) const PROTOCOLS: [&str; 1 + cfg!(room_polling) as usize] = ["matrix", #[cfg(room_polling)] room_voice::PROTOCOL];
 
 use super::browser::profile;
 use crate::{
@@ -84,7 +86,8 @@ async fn monitor(state: AppState, scope: Scope, stop: CancellationToken) {
         if scope.protocol == "matrix" {
             matrix::voice::listen(state.clone(), scope, account.clone(), token.clone()).await;
         } else {
-            talk::listen(state.clone(), scope, account.clone(), token.clone()).await;
+            #[cfg(room_polling)]
+            room_voice::listen::<Call>(state.clone(), scope, account.clone(), token.clone()).await;
         }
     };
     tokio::pin!(listener);
@@ -153,7 +156,7 @@ pub(crate) async fn serve(state: AppState) {
         };
         let mut active = HashSet::new();
         for (connection_id, service_id, agent_id, configured) in rows {
-            let Some(protocol) = ["matrix", "nextcloud_talk"]
+            let Some(protocol) = PROTOCOLS
                 .into_iter()
                 .find(|p| matches_protocol(&configured, p))
             else {

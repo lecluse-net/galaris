@@ -199,7 +199,7 @@ pub(crate) async fn search_agent_users(
             observations.push((scope, None, None, None));
             continue;
         }
-        if !matches!(kind, "one_bot" | "matrix" | "nextcloud_talk") {
+        if !matches!(kind, "one_bot" | "matrix") && Some(kind) != crate::modules::ROOM_PROTOCOL {
             continue;
         }
         // Reconfirm the manager before each network wait. Both transport
@@ -311,11 +311,7 @@ async fn persist(
     }).collect::<Vec<_>>();
     sqlx::query_as(include_str!("directory/discover.sql"))
         .bind(service)
-        .bind(if kind == "nextcloud_talk" {
-            "login"
-        } else {
-            "user_id"
-        })
+        .bind(super::text::author_parameter(kind))
         .bind(sqlx::types::Json(rows))
         .fetch_all(&mut **tx)
         .await

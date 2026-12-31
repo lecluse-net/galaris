@@ -31,7 +31,7 @@ async fn postgres_multimedia_connected_repair_requires_current_account_and_exact
     )
     .await;
     let client = provider_resources::client().unwrap();
-    for protocol in ["affine", "nextcloud"] {
+    for protocol in ["affine", option_env!("WEB_DAV_PROTOCOL").expect("WebDAV fixture")] {
         let run = insert_run(
             &pool,
             owner,

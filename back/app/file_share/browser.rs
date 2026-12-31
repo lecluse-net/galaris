@@ -407,7 +407,8 @@ pub(super) async fn content(
             return samba_content(state, actor, &account, client, preview, headers).await;
         }
         Transport::Plugin(files) => files.open(account.path).await,
-        Transport::Nextcloud(dav) => dav.open(account.path).await,
+        #[cfg(webdav)]
+        Transport::WebDav(dav) => dav.open(account.path).await,
         Transport::Affine(blobs) => blobs.open(account.path).await,
     }
     .ok_or_else(missing)?;

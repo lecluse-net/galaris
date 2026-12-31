@@ -13,18 +13,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { isPrivateHostname, type NetworkAccessRequirement } from '../networkAddress'
+import { isPrivateHostname, networkRequirements } from '../networkAddress'
 
-const modules = import.meta.glob<{ default: NetworkAccessRequirement }>(
-    '../../../bridge/*/network.ts', { eager: true },
-)
-const requirements = Object.values(modules).map(module => module.default)
 
 const props = withDefaults(defineProps<{ kind: string; origin?: string }>(), {
     origin: () => window.location.origin,
 })
 const { t } = useI18n()
-const bridge = computed(() => requirements.find(item => item.kind === props.kind))
+const bridge = computed(() => networkRequirements.find(item => item.kind === props.kind))
 const network = bridge
 const address = computed(() => {
     try { return new URL(props.origin) } catch { return null }

@@ -1,3 +1,4 @@
+import { adapters } from '../test-support/bridge-capabilities.mjs'
 import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 
 const tools = [
@@ -57,7 +58,7 @@ const calendarBindings = Object.fromEntries([
 ].map(([role, parameter, type, required]) => [role, { parameter, legacy_parameter: role,
   label: 'services.connectionParamLabels.' + role, definition: { type, required, builtin: true, label: 'services.connectionParamLabels.' + role } }]))
 const capabilityCatalogue = Object.entries({ mcp: ['http', 'sse', 'stdio'], api: ['rest'],
-  file_share: ['nextcloud', 'synthetic_share'], messenger: ['matrix', 'synthetic_messenger'],
+  file_share: [...adapters.map(item => item.files), 'synthetic_share'], messenger: ['matrix', 'synthetic_messenger'],
   listener: ['webhook'], mail: ['imap_smtp'], calendar: ['caldav'],
 }).map(([code, protocols]) => ({ code, label: 'services.capabilityLabels.' + code, builtin: true,
   protocols: protocols.map(protocol => ({ value: protocol + '.' + code, capability: code,
@@ -336,7 +337,7 @@ for (const width of [390, 1400]) {
     await dialog.locator('form').evaluate(form => form.requestSubmit())
     await expect(page.locator('.q-notification__message')).toContainText('Add at least one protocol to create the service.')
     expect(writes).toEqual([])
-    for (const [name, protocol] of [['MCP', 'HTTP'], ['API', 'REST'], ['File sharing', 'Nextcloud'], ['Messaging', 'Matrix'], ['Listener', 'Webhook'], ['Mail', 'IMAP & SMTP'], ['Calendar', 'CalDAV']]) {
+    for (const [name, protocol] of [['MCP', 'HTTP'], ['API', 'REST'], ...adapters.map(item => ['File sharing', item.fileLabel]), ['Messaging', 'Matrix'], ['Listener', 'Webhook'], ['Mail', 'IMAP & SMTP'], ['Calendar', 'CalDAV']]) {
       await addCapability(page, name + ' · ' + protocol)
       await expect(createButton).toBeEnabled()
       await removeCapability(page, protocol)

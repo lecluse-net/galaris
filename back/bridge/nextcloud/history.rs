@@ -1,5 +1,6 @@
 //! Passive Talk history. Pagination counts raw events, including hidden system events.
-use crate::app::messenger::remote::{Account, response_json};
+use super::Account;
+use crate::core::http::remote_json::response_json;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -7,13 +8,21 @@ use serde_json::Value;
 pub(crate) struct Message {
     pub id: String,
     pub sender: String,
-    pub(super) label: String,
-    pub(super) text: String,
+    pub label: String,
+    pub text: String,
     pub(super) timestamp: i64,
     pub files: Vec<File>,
 }
 
-use crate::app::messenger::external_ingress::push::ReceivedFile as File;
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct File {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub url: Option<String>,
+    pub size: Option<i64>,
+    pub kind: &'static str,
+}
 
 fn field(value: &Value) -> String {
     match value {
@@ -133,7 +142,7 @@ pub(super) fn message(raw: &Value) -> Option<Message> {
 }
 
 pub(crate) async fn fetch(
-    account: &Account,
+    account: &impl Account,
     token: &str,
     limit: i64,
     cursor: Option<&str>,
@@ -143,7 +152,7 @@ pub(crate) async fn fetch(
     }
     let mut url = url::Url::parse(&format!(
         "{}/ocs/v2.php/apps/spreed/api/v1/chat",
-        account.base
+        account.base()
     ))
     .ok()?;
     url.path_segments_mut().ok()?.push(token);
@@ -167,7 +176,7 @@ pub(crate) async fn fetch(
                 .append_pair("lastKnownMessageId", &next.to_string());
         }
         let request = account
-            .client
+            .client()
             .get(url.clone())
             .basic_auth(account.value("login")?, Some(account.value("password")?))
             .header("OCS-APIRequest", "true")
@@ -207,3 +216,5 @@ pub(crate) async fn fetch(
 
 #[cfg(test)]
 include!("tests/history/cases.rs");
+
+pub(crate) const MESSAGES: &str = include_str!("history.sql");

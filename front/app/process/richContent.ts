@@ -1,15 +1,16 @@
 import type { RichContentContribution } from '@/core/util'
 import { processResourceTarget, processReferenceHtml } from './contracts'
-import { processResourceService } from './services/processResourceService'
+
+const service = async () => (await import('./services/processResourceService')).processResourceService
 
 export default {
   schemes: ['process'],
   linkIcon: 'account_tree',
-  search: query => processResourceService.search(query),
+  search: async query => (await service()).search(query),
   target: processResourceTarget,
   embed: uri => Boolean(processResourceTarget(uri)),
   async card(uri, agentId) {
-    const preview = await processResourceService.preview(uri, agentId)
+    const preview = await (await service()).preview(uri, agentId)
     return processReferenceHtml(preview.uri, preview.title, true)
   },
   href(uri) {

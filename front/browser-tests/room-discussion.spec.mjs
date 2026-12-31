@@ -12,7 +12,7 @@ async function openDiscussion(page, width = 1440) {
   await jsonRoute(page, '**/api/chat/rooms/synthetic-room', room)
   await jsonRoute(page, '**/api/chat/rooms/synthetic-room/speech/status', { available_agent_ids: [] })
   await jsonRoute(page, '**/api/chat/rooms/synthetic-room/messages/*/previews?*', [])
-  await mount(page, 'core/util/composition/resources/resourceDetails.vue', {
+  await mount(page, 'composition/resources/resourceDetails.vue', {
     props: { target: { kind: 'room', id: room.id, title: room.label } },
   })
   await expect(page.getByRole('dialog').getByText('Synthetic message 100', { exact: false })).toBeVisible()

@@ -9,11 +9,9 @@ export interface ProfileContribution {
   privilege?: string
 }
 
-interface ProfileModule { default: ProfileContribution }
+export let profileContributions: ProfileContribution[] = []
 
-const modules = import.meta.glob<ProfileModule>('../../app/*/profile.ts', { eager: true })
-
-export const profileContributions = Object.values(modules)
-  .map(module => module.default)
-  .filter((item): item is ProfileContribution => Boolean(item?.component))
-  .sort((left, right) => (left.order ?? 100) - (right.order ?? 100))
+export function configureProfiles(items: ProfileContribution[]) {
+  profileContributions = items.filter(item => Boolean(item?.component))
+    .sort((left, right) => (left.order ?? 100) - (right.order ?? 100))
+}

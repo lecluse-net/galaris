@@ -2,7 +2,7 @@
 # Run only under BuildKit's exclusive target cache lock. An archive can
 # replace sources with older files, which Cargo's mtime check cannot see.
 set -euo pipefail
-touch main.rs
+touch main.rs build.rs
 stamps="${CARGO_TARGET_DIR:-target}/galaris-sources"
 mkdir -p "$stamps"
 for manifest in {app,core,bridge}/*/Cargo.toml; do

@@ -291,6 +291,11 @@ pub(crate) mod database {
     }
 }
 
+pub(crate) const BRIDGE_PRESETS: &[&str] = &[
+    #[cfg(room_polling)]
+    bridge::room_polling::SERVICE,
+];
+
 pub const ACTIVE: &[Module] = &[
     Module {
         name: "core.dbadmin",
@@ -400,7 +405,8 @@ pub const ACTIVE: &[Module] = &[
     bridge::calendar::MODULE,
     bridge::one_bot::MODULE,
     bridge::matrix::MODULE,
-    bridge::nextcloud::MODULE,
+    #[cfg(room_polling)]
+    bridge::room_polling::MODULE,
     bridge::samba::MODULE,
     bridge::telegram::MODULE,
     bridge::whatsapp::MODULE,
@@ -428,4 +434,35 @@ pub const ACTIVE: &[Module] = &[
     bridge::ollama::MODULE,
     bridge::rig::MODULE,
     bridge::claude_agent::MODULE,
+];
+
+/// Identifiers published by installed adapters. Consumer modules use these
+/// lists to bind the same capabilities in SQL and in their public catalogues.
+pub(crate) const SHARED_FILES: &[&str] = &[
+    #[cfg(webdav)]
+    env!("WEB_DAV_PROTOCOL"),
+    "samba",
+];
+pub(crate) const FILE_PROTOCOLS: &[&str] = &[
+    "affine",
+    #[cfg(webdav)]
+    env!("WEB_DAV_PROTOCOL"),
+    "samba",
+];
+pub(crate) const MESSAGING: &[&str] = &[
+    "internal", "matrix",
+    #[cfg(room_polling)]
+    env!("ROOM_PROTOCOL"),
+    "one_bot", "telegram", "whatsapp",
+];
+pub(crate) const ROOM_PROTOCOL: Option<&str> = option_env!("ROOM_PROTOCOL");
+pub(crate) use bridge::ROOM_ALIASES;
+
+#[cfg(all(test, room_polling))]
+pub(crate) use app::chat::incoming::transport as test_media;
+
+#[cfg(test)]
+pub(crate) const CONTACT_CASES: &[&str] = &[
+    #[cfg(room_polling)]
+    bridge::room_polling::CONTACT_CASE,
 ];

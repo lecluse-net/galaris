@@ -1,6 +1,6 @@
 import { defineAsyncView } from '@/core/util/facade'
-import TelegramServiceSetup from './components/TelegramServiceSetup.vue'
-import MatrixServiceSetup from './components/MatrixServiceSetup.vue'
+const TelegramServiceSetup = defineAsyncView(() => import('./components/TelegramServiceSetup.vue'))
+const MatrixServiceSetup = defineAsyncView(() => import('./components/MatrixServiceSetup.vue'))
 
 export const promptServiceSelect = defineAsyncView(() => import('./components/PromptServiceSelect.vue'))
 

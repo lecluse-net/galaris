@@ -152,7 +152,7 @@ async fn replay_owner(tx: &mut Tx<'_>, owner: i32, report: &mut Report) -> Resul
         let senders: Vec<_> = valid
             .iter()
             .map(|(kind, row)| {
-                let (mapped, role) = if *kind == "nextcloud_talk" {
+                let (mapped, role) = if super::text::author_parameter(kind) == "login" {
                     (row.login_key.as_deref(), "login")
                 } else {
                     (row.user_key.as_deref(), "user_id")

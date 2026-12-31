@@ -25,9 +25,9 @@ pub(in crate::app::messenger) fn routes(pool: PgPool) -> Router {
                 Some("90")=>{
                     sqlx::query("UPDATE services SET global_params=jsonb_set(global_params,
                         '{account,value}',to_jsonb('rotated'::text))
-                        WHERE messenger_config->>'service'='nextcloud_talk' AND messenger_config->'settings'->>'base_url'=$1")
+                        WHERE messenger_config->>'service'=$2 AND messenger_config->'settings'->>'base_url'=$1")
                         .bind(format!("http://{}",headers["host"].to_str().unwrap()))
-                        .execute(&pool).await.unwrap();
+                        .bind(crate::modules::ROOM_PROTOCOL).execute(&pool).await.unwrap();
                     ("80",json!([{"id":80,"actorId":"viewer","message":"Stale","timestamp":80}]))
                 }
                 Some("80")=>{

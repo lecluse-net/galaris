@@ -4,8 +4,8 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import ts from 'typescript'
-import { localeCatalogs } from '../core/util/composition/vite/localeCatalogs.ts'
-import { selectCatalogLocale } from '../core/util/composition/vite/catalogData.ts'
+import { localeCatalogs } from '../composition/vite/localeCatalogs.ts'
+import { selectCatalogLocale } from '../composition/vite/catalogData.ts'
 import { deepMergeMessages } from '../core/i18n/merge.ts'
 
 function evaluate(file, source = readFileSync(file, 'utf8')) {

@@ -1,5 +1,14 @@
 //! Exact Nextcloud WebDAV descriptors for live catalogue admission.
-use crate::app::file_share::locator::{decode, Entry};
+use crate::core::util::decode_path as decode;
+
+pub(crate) struct Entry {
+    pub path: String,
+    pub directory: bool,
+    pub size: u64,
+    pub modified: Option<String>,
+    pub mime: String,
+    pub etag: Option<String>,
+}
 use reqwest::{Client, Method, StatusCode, redirect::Policy};
 use roxmltree::{Document, Node, ParsingOptions};
 use sha2::{Digest, Sha256};
@@ -299,7 +308,6 @@ fn entries(root: &Url, url: &Url, xml: &[u8], list: bool) -> Option<Vec<Entry>> 
         }
         let field = |key| child(prop, key).and_then(|n| n.text()).map(str::to_owned);
         let entry = Entry {
-            capabilities: crate::app::file_share::locator::MUTABLE,
             path: path.to_owned(),
             directory,
             size: if directory {

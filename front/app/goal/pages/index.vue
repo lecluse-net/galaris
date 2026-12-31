@@ -1161,7 +1161,7 @@ function goalActions(goal: Goal): ContextAction[] {
   return actions
 }
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const $q = useQuasar()
 const { copy: copyReference, action: copyReferenceAction } = useResourceCopy()
 const route = useRoute()
@@ -2007,19 +2007,10 @@ function messengerOptionLabel(option: MessengerReferrerOption | string): string 
   })
 }
 
-const messengerPlatformKeys = new Set([
-  'internal',
-  'mail',
-  'matrix',
-  'nextcloud_talk',
-  'one_bot',
-  'telegram',
-  'whatsapp',
-])
 
 function messengerPlatformLabel(platform: string): string {
   const normalized = platform.trim().toLowerCase()
-  return messengerPlatformKeys.has(normalized)
+  return /^[a-z0-9_]+$/.test(normalized) && te(`goal.messengerPlatforms.${normalized}`)
     ? t(`goal.messengerPlatforms.${normalized}`)
     : platform
 }

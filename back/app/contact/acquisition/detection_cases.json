@@ -66,7 +66,6 @@
   {"id":"bare-telegram-link","country":"FR","text":"Voici t.me/synthetic_nina.","expected":[["instant_messaging","t.me/synthetic_nina"]]},
   {"id":"messaging-spaced-phone","country":"FR","text":"Signal: +33 6 12 34 56 78 ; WhatsApp: 07 06 05 04 03","expected":[["instant_messaging","+33 6 12 34 56 78"],["instant_messaging","07 06 05 04 03"]]},
   {"id":"messaging-natural-label","country":"FR","text":"Son Telegram est @synthetic_nina.","expected":[["instant_messaging","@synthetic_nina"]]},
-  {"id":"nextcloud-identifier","country":"FR","text":"Nextcloud Talk: synthetic_nina ; OneBot: 123456789","expected":[["instant_messaging","synthetic_nina"],["instant_messaging","123456789"]]},
   {"id":"vcard-email-phone","country":"FR","text":"BEGIN:VCARD\nFN:Nina Fiction\nEMAIL:nina@example.org\nTEL:+33612345678\nEND:VCARD","expected":[["email","nina@example.org"],["phone","+33612345678"]]},
   {"id":"several-people","country":"FR","text":"Nina : nina@example.org ; Sam : sam@example.net ; Jo : 07 06 05 04 03","expected":[["email","nina@example.org"],["email","sam@example.net"],["phone","07 06 05 04 03"]]},
   {"id":"repeated-coordinate","country":"FR","text":"nina@example.org ; nina@example.org","expected":[["email","nina@example.org"],["email","nina@example.org"]]},

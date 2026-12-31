@@ -3,7 +3,7 @@ import type { SharingState as DocumentSharing, SharingUpdate as DocumentSharingL
 import type { OwnerOption } from '@/app/share'
 import { createOwnerOptionsCache } from '@/app/share/facade'
 import type { SolaireColor } from '@/core/util'
-import type { SimulationEvent } from '@/core/util/composition/processSimulationLab'
+import type { SimulationEvent } from '@/composition/processSimulationLab'
 
 export type NodeKind = 'start' | 'end' | 'task' | 'human_task' | 'tool_call' | 'rest' | 'code' | 'python' | 'program' | 'call' | 'if' | 'inclusive' | 'complex' | 'parallel' | 'subprocess' | 'for' | 'while' | 'foreach' | 'timer' | 'event_wait' | 'message_throw' | 'send_task' | 'receive_task' | 'event_choice' | 'error_boundary' | 'timer_boundary' | 'message_boundary' | 'event_none' | 'link_throw' | 'link_catch' | 'signal_throw' | 'signal_catch' | 'signal_boundary' | 'escalation_throw' | 'escalation_boundary' | 'compensation_throw' | 'compensation_boundary' | 'cancel_boundary' | 'multiple_boundary' | 'multiple_throw'
 import { valueTypes as sharedValueTypes } from '@/app/dataset/contracts'

@@ -15,7 +15,6 @@ use crate::app::connection::messenger_account::matches_protocol;
 pub(crate) mod input;
 pub(crate) mod matrix;
 pub(crate) mod push;
-pub(crate) mod talk;
 pub(crate) mod whatsapp;
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -132,10 +131,7 @@ async fn lock_account(
     scope: Scope,
     channels: Option<&str>,
 ) -> Result<Value, IngressError> {
-    if !matches!(
-        scope.protocol,
-        "telegram" | "matrix" | "nextcloud_talk" | "one_bot" | "whatsapp"
-    ) {
+    if !super::referrer::PROTOCOLS.contains(&scope.protocol) {
         return Err(IngressError::Revoked);
     }
     if !super::catalogue::enabled(channels).contains(&scope.protocol) {
@@ -143,7 +139,7 @@ async fn lock_account(
     }
     let (configured, endpoint) = sqlx::query_as::<_, (Option<String>, Option<Value>)>(
         "SELECT service.messenger_config->>'service',
-            CASE WHEN $4 IN ('one_bot','matrix','nextcloud_talk') THEN
+            CASE WHEN $4::bool THEN
                 jsonb_build_object('param_map',service.messenger_config->'param_map',
                   'settings',jsonb_build_object(
                     'platform',service.messenger_config#>'{settings,platform}',
@@ -159,7 +155,7 @@ async fn lock_account(
     .bind(scope.connection_id)
     .bind(scope.service_id)
     .bind(scope.agent_id)
-    .bind(scope.protocol)
+    .bind(matches!(scope.protocol, "one_bot" | "matrix") || Some(scope.protocol) == crate::modules::ROOM_PROTOCOL)
     .fetch_optional(&mut **db)
     .await?
     .ok_or(IngressError::Revoked)?;

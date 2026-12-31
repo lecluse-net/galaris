@@ -12,32 +12,7 @@ pub(crate) async fn archived_accounts(
     verified: &[VerifiedArchive],
 ) -> Result<Vec<i32>, sqlx::Error> {
     let accounts = sqlx::query_as::<_, (i32, i32, String, Option<String>, Option<String>)>(
-        "SELECT c.id, s.id, s.messenger_config->>'service',
-            CASE WHEN s.messenger_config->>'service'='one_bot' THEN s.messenger_config#>>'{settings,platform}'
-                 ELSE s.messenger_config#>>'{settings,base_url}' END,
-            CASE WHEN s.messenger_config->>'service'='one_bot' THEN listener.protocol_cursors->>'one_bot_archive'
-                 ELSE listener.protocol_cursors#>>'{talk_live,account}' END
-         FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         LEFT JOIN public.messenger_listener_state listener ON listener.connection_id=c.id
-         JOIN public.params channels ON channels.name='MESSENGER_ENABLED_CHANNELS'
-         WHERE c.agent_id=$1 AND c.active
-           AND CASE WHEN pg_input_is_valid(channels.value, 'jsonb')
-                    THEN channels.value::jsonb @> jsonb_build_array(s.messenger_config->>'service')
-                    ELSE false END
-           AND EXISTS(SELECT FROM public.messenger_files f
-                      WHERE f.connection_id=c.id AND f.deleted_at IS NULL)
-           AND CASE s.messenger_config->>'service'
-             WHEN 'one_bot' THEN nullif(s.messenger_config #>> '{settings,platform}','') IS NOT NULL
-                  AND jsonb_typeof(s.messenger_config #> '{settings,platform}')='string'
-                  AND nullif(s.messenger_config #>> '{param_map,user_id}','') IS NOT NULL
-                  AND nullif(s.messenger_config #>> '{param_map,token}','') IS NOT NULL
-             WHEN 'nextcloud_talk' THEN rtrim(btrim(s.messenger_config #>> '{settings,base_url}'),'/') <> ''
-                  AND jsonb_typeof(s.messenger_config #> '{settings,base_url}')='string'
-                  AND nullif(s.messenger_config #>> '{param_map,login}','') IS NOT NULL
-                  AND nullif(s.messenger_config #>> '{param_map,password}','') IS NOT NULL
-                  AND s.connection_schema->'params'->(s.messenger_config #>> '{param_map,password}')
-                      ->>'type'='password'
-             ELSE false END",
+        include_str!(concat!(env!("OUT_DIR"), "/archived_accounts.sql")),
     )
     .bind(agent)
     .fetch_all(&mut *db)
@@ -45,7 +20,8 @@ pub(crate) async fn archived_accounts(
     let mut admitted = Vec::new();
     for (protocol, roles) in [
         ("one_bot", ["user_id", "token"]),
-        ("nextcloud_talk", ["login", "password"]),
+        #[cfg(room_polling)]
+        (env!("ROOM_PROTOCOL"), ["login", "password"]),
     ] {
         let bindings: Vec<_> = accounts.iter()
             .filter(|(_, _, configured, _, _)| configured == protocol)
@@ -78,8 +54,11 @@ pub(crate) async fn archived_accounts(
                         crate::bridge::one_bot::archive_identity(scope, platform, &user) == *identity
                     ))
                 }
+                #[cfg(not(room_polling))]
+                _ => false,
+                #[cfg(room_polling)]
                 _ => base.as_deref().is_some_and(|base| {
-                    crate::bridge::nextcloud::talk::archive_matches(received.as_deref(), base, &user)
+                    crate::bridge::room_polling::talk::archive_matches(received.as_deref(), base, &user)
                 }),
             };
             if bound {

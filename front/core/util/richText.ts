@@ -1,3 +1,4 @@
+import { contributions } from './richContentContributions'
 import DOMPurify from 'dompurify'
 import { editorialClasses, validEditorialStyle } from './editorialHtmlStyle'
 import { chartAttribute, chartSelector, readChartFigure } from './editorialChart'
@@ -30,9 +31,7 @@ export interface RichContentContribution {
   previewImage?: (uri: string, agentId: number | null, signal: AbortSignal) => Promise<Blob | null>
   fullImage?: (uri: string, agentId: number, signal: AbortSignal) => Promise<Blob | null>
 }
-interface ContributionModule { default: RichContentContribution }
-const contributions = Object.values(import.meta.glob<ContributionModule>('../../app/*/richContent.ts', { eager: true })).map(value => value.default)
-  .sort((left, right) => Number(left.fallback ?? false) - Number(right.fallback ?? false))
+
 export async function richLinkPreviewImage(uri: string, agentId: number | null, signal: AbortSignal): Promise<Blob | null> {
   const provider = contributions.find(value => value.previewImage && (value.canPreviewImage?.(uri) ?? true))
   return await provider?.previewImage?.(uri, agentId, signal) ?? null

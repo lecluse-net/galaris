@@ -1,6 +1,7 @@
 //! External text rounds. Keep the existing LLM owner and call budget,
 //! without exposing the internal Chat directory, tools or history.
 use super::*;
+use crate::app::messenger::text::{CHANNELS, Channel};
 use crate::{
     app::{
         conversation::{external_text_admission::admit_observed_text, text_admission},
@@ -21,49 +22,14 @@ pub(in crate::app::conversation) use queue::{candidates, observe};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 const DENIED: InferenceError = InferenceError::Forbidden;
-#[derive(Clone, Copy)]
-struct Channel {
-    protocol: &'static str,
-    worker: &'static str,
-    owner: &'static str,
-}
-const CHANNELS: [Channel; 5] = [
-    Channel {
-        protocol: "telegram",
-        worker: "rust-telegram-text",
-        owner: "rust-telegram-delivery",
-    },
-    Channel {
-        protocol: "matrix",
-        worker: "rust-matrix-text",
-        owner: "rust-matrix-delivery",
-    },
-    Channel {
-        protocol: "whatsapp",
-        worker: "rust-whatsapp-text",
-        owner: "rust-whatsapp-delivery",
-    },
-    Channel {
-        protocol: "nextcloud_talk",
-        worker: "rust-talk-text",
-        owner: "rust-talk-delivery",
-    },
-    Channel {
-        protocol: "one_bot",
-        worker: "rust-one-bot-text",
-        owner: "rust-one-bot-delivery",
-    },
-];
 pub(super) fn workers() -> [&'static str; CHANNELS.len()] {
     CHANNELS.map(|channel| channel.worker)
 }
-impl Channel {
-    fn from_platform(value: &str) -> Result<Self, InferenceError> {
-        CHANNELS
-            .into_iter()
-            .find(|c| c.protocol == value)
-            .ok_or(DENIED)
-    }
+trait RoundChannel: Sized {
+    fn from_authority(authority: &InferenceAuthority) -> Result<Self, InferenceError>;
+    fn reference(self, claim: &RoundClaim) -> String;
+}
+impl RoundChannel for Channel {
     fn from_authority(authority: &InferenceAuthority) -> Result<Self, InferenceError> {
         let (platform, _) = authority
             .source_id
@@ -92,7 +58,7 @@ pub(crate) async fn serve_external_text(state: AppState, shutdown: CancellationT
     };
     tokio::join!(
         queue::serve(state.pool.clone(), key, shutdown.clone()),
-        crate::bridge::nextcloud::talk::serve(state.clone(), shutdown.clone()),
+        crate::app::messenger::external_reply::serve_inbox(state.clone(), shutdown.clone()),
         delivery::serve(state, shutdown)
     );
 }

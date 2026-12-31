@@ -24,7 +24,7 @@ async fn postgres_file_index_history_keeps_current_root_pending_work_and_shared_
     ) INSERT INTO public.connections(agent_id,service_id,active) SELECT $2,id,true FROM service RETURNING id")
         .bind(&code).bind(agent).fetch_one(&mut *tx).await?;
     let stamp: String = sqlx::query_scalar(concat!(
-        include_str!("../../../live_bindings.sql"),
+        include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")),
         "SELECT binding_stamp FROM live_bindings WHERE connection_id=$2"
     ))
     .bind(agent)

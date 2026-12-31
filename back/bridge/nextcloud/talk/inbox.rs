@@ -2,16 +2,20 @@
 //! starts at the latest message on first use and resumes the saved cursor
 //! after a restart. Opening history never moves the live checkpoint.
 use super::*;
-use crate::app::{
-    conversation::external_text_admission::admit_observed_text,
-    messenger::external_ingress::{ObservedText, push, talk as journal},
-};
 use futures_util::{StreamExt, stream};
 use std::time::Duration;
-use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
+use sqlx::PgPool;
 
-const POLL: Duration = Duration::from_secs(5);
+pub(crate) trait Receiver: Account {
+    fn current(&self, tx: &mut Tx<'_>) -> impl Future<Output=bool> + Send;
+    fn record(&self, tx: &mut Tx<'_>, token: &str, group: bool, recipient: &str,
+        item: &history::Message, parent: Option<&str>, observed_at: chrono::DateTime<chrono::Utc>,
+    ) -> impl Future<Output=Result<(Uuid,bool),Error>> + Send;
+    fn admit(&self, tx: &mut Tx<'_>, source: Uuid) -> impl Future<Output=Result<(),Error>> + Send;
+}
+
+pub(crate) const INTERVAL: &str = "MESSENGER_NEXTCLOUD_TALK_ROOM_DISCOVERY_INTERVAL";
+pub(crate) const POLL: Duration = Duration::from_secs(5);
 
 /// Historical archives can predate the first live checkpoint. Once present,
 /// the receiving account must match even when a new login reuses a DAV id.
@@ -23,82 +27,20 @@ fn identity(base: &str, bot: &str) -> String {
     hex::encode(Sha256::digest(json!([base, bot]).to_string()))
 }
 
-pub(super) async fn bound(
+pub(crate) async fn bound(
     tx: &mut Tx<'_>,
-    scope: Scope,
+    scope: i32,
     base: &str,
     bot: &str,
 ) -> Result<bool, sqlx::Error> {
     journal::bound(tx, scope, &identity(base, bot)).await
 }
 
-pub(crate) async fn serve(state: AppState, shutdown: CancellationToken) {
-    tokio::select! {
-        biased;
-        _ = shutdown.cancelled() => {}
-        _ = supervise(&state) => {}
-    }
-}
-
-async fn supervise(state: &AppState) {
-    use crate::core::params;
-    const INTERVAL: &str = "MESSENGER_NEXTCLOUD_TALK_ROOM_DISCOVERY_INTERVAL";
-
-    let mut discovery = crate::app::signals::LISTENERS.clock(POLL);
-    let mut running = std::collections::HashSet::new();
-    let mut polls = stream::FuturesUnordered::new();
-    loop {
-        tokio::select! {
-            biased;
-            Some(done) = polls.next(), if !polls.is_empty() => {
-                running.remove(&done);
-            }
-            _ = discovery.tick() => {
-                let accounts = match journal::scopes(&state.pool, None).await {
-                    Ok(found) => found,
-                    Err(error) => {
-                        tracing::warn!(%error, "Talk account discovery failed");
-                        discovery.retry();
-                        continue;
-                    }
-                };
-                if accounts.is_empty() {
-                    discovery.scanned(false);
-                    continue;
-                }
-                let configured = params::stored_value(&state.pool, INTERVAL).await.ok().flatten();
-                let delay = params::normalized_runtime_value(INTERVAL, configured.as_deref())
-                    .and_then(|value| value.parse::<f64>().ok())
-                    .and_then(|value| Duration::try_from_secs_f64(value).ok());
-                if let Some(at) = delay.and_then(|delay| Instant::now().checked_add(delay)) {
-                    discovery.at(at);
-                } else {
-                    discovery.retry();
-                }
-                // A slow account must neither stall the other connections
-                // nor consume the same checkpoint twice on a settings wake.
-                for scope in accounts {
-                    if running.insert(scope.connection_id) {
-                        polls.push(async move {
-                            if let Some(account) = Account::load(state, scope).await
-                                && synchronize(state, &account).await.is_err()
-                            {
-                                tracing::warn!(connection_id = scope.connection_id, "Talk inbox synchronization deferred");
-                            }
-                            scope.connection_id
-                        });
-                    }
-                }
-            }
-        }
-    }
-}
-
-async fn synchronize(state: &AppState, account: &Account) -> Result<(), DeliveryError> {
+pub(crate) async fn synchronize(pool: &PgPool, account: &impl Receiver) -> Result<(), Error> {
     let bot = account.value("login").ok_or(DENIED)?;
-    let id = identity(&account.base, &bot);
-    let scope = account.scope();
-    let previous = journal::checkpoint(&state.pool, scope).await?;
+    let id = identity(account.base(), &bot);
+    let scope = account.connection_id();
+    let previous = journal::checkpoint(pool, scope).await?;
     if let Some(ref saved) = previous
         && saved["account"] != id
     {
@@ -150,12 +92,12 @@ async fn synchronize(state: &AppState, account: &Account) -> Result<(), Delivery
     }
     let snapshot = json!({"account":id,"rooms":checkpoints,"groups":true});
     if previous.as_ref() != Some(&snapshot) {
-        let mut tx = state.pool.begin().await?;
+        let mut tx = pool.begin().await?;
         if !account.current(&mut tx).await {
             return Err(DENIED);
         }
         if !journal::reconcile_rooms(&mut tx, scope, previous.as_ref(), &snapshot).await? {
-            return Err(DeliveryError::Conflict);
+            return Err(Error::Conflict);
         }
         tx.commit().await?;
     }
@@ -163,12 +105,12 @@ async fn synchronize(state: &AppState, account: &Account) -> Result<(), Delivery
     let id = id.as_str();
     stream::iter(active)
         .for_each_concurrent(None, |(token, after, is_group)| async move {
-            if receive(state, account, bot, id, token, after, is_group)
+            if receive(pool, account, bot, id, token, after, is_group)
                 .await
                 .is_err()
             {
                 tracing::warn!(
-                    connection_id = scope.connection_id,
+                    connection_id = scope,
                     "Talk room synchronization deferred"
                 );
             }
@@ -178,15 +120,15 @@ async fn synchronize(state: &AppState, account: &Account) -> Result<(), Delivery
 }
 
 async fn receive(
-    state: &AppState,
-    account: &Account,
+    pool: &PgPool,
+    account: &impl Receiver,
     bot: &str,
     identity: &str,
     token: &str,
     after: Option<u64>,
     is_group: bool,
-) -> Result<(), DeliveryError> {
-    let scope = account.scope();
+) -> Result<(), Error> {
+    let scope = account.connection_id();
     let rows = page(account, token, after).await?;
     let cursor = rows.last().and_then(|row| number(&row["id"])).unwrap_or(0);
     if after.is_some_and(|prior| prior >= cursor) {
@@ -195,13 +137,13 @@ async fn receive(
     let members = participants(account, token, bot, is_group)
         .await
         .ok_or(DENIED)?;
-    let mut tx = state.pool.begin().await?;
+    let mut tx = pool.begin().await?;
     if !account.current(&mut tx).await {
         return Err(DENIED);
     }
     let cursor = i64::try_from(cursor).map_err(|_| DENIED)?;
     if !journal::advance(&mut tx, scope, token, identity, after, cursor).await? {
-        return Err(DeliveryError::Conflict);
+        return Err(Error::Conflict);
     }
     for row in rows {
         let remote = number(&row["id"]).ok_or(DENIED)?;
@@ -224,36 +166,15 @@ async fn receive(
         let parent = number(&row["parent"]["id"])
             .filter(|&p| p != 0 && p != remote)
             .map(|p| p.to_string());
-        let (source, inserted) = push::record_locked_files(
-            &mut tx,
-            scope,
-            ObservedText {
-                remote_id: &item.id,
-                room_id: token,
-                room_label: &item.label,
-                room_kind: if is_group {
-                    RoomKind::Group
-                } else {
-                    RoomKind::Direct
-                },
-                sender_id: sender,
-                sender_label: &item.label,
-                sender_profile: &Value::Null,
-                recipient_id: bot,
-                recipient_label: "",
-                text: &item.text,
-                reply_to: parent.as_deref(),
-                observed_at,
-            },
-            &item.files,
-        )
-        .await?;
+        let (source, inserted) = account.record(
+            &mut tx, token, is_group, bot, &item, parent.as_deref(), observed_at,
+        ).await?;
         if (inserted
             || journal::observe_import(&mut tx, scope, source, parent.as_deref(), &item.text)
                 .await?)
             && !item.text.trim().is_empty()
         {
-            admit_observed_text(&mut tx, scope, source).await?;
+            account.admit(&mut tx, source).await?;
         }
     }
     tx.commit().await?;

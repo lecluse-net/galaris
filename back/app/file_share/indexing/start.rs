@@ -74,7 +74,7 @@ impl Runs<'_> {
         // Keep local parameter values confined to admission. The binding
         // digest and the effective settings use the very same snapshot.
         static ADMISSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            include_str!("../live_bindings.sql")
+            include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql"))
                 .replace("/* admission locals */", ", params.snapshot AS locals")
                 +
             "SELECT b.connection_id,b.binding_stamp,b.indexing_mode,s.file_share_config AS config,

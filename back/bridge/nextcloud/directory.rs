@@ -1,12 +1,14 @@
 //! OCS Sharees discovery and Talk room checks use the same Talk account.
-use crate::app::messenger::remote::{Account, Reply, json_response};
+use super::Account;
+use crate::core::http::remote_json::json_response;
+type Reply = (String, String, Vec<(String, String)>);
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-async fn request(account: &Account, query: Option<&str>) -> Option<(String, Value)> {
+async fn request(account: &impl Account, query: Option<&str>) -> Option<(String, Value)> {
     let login = account.value("login")?;
     let password = account.value("password")?;
-    let url = format!("{}/ocs/v2.php/apps", account.base);
+    let url = format!("{}/ocs/v2.php/apps", account.base());
     let request = if let Some(term) = query {
         let mut users = url::Url::parse(&format!("{url}/files_sharing/api/v1/sharees")).ok()?;
         users
@@ -14,9 +16,9 @@ async fn request(account: &Account, query: Option<&str>) -> Option<(String, Valu
             .append_pair("search", term)
             .append_pair("itemType", "file")
             .append_pair("format", "json");
-        account.client.get(users)
+        account.client().get(users)
     } else {
-        account.client.get(format!("{url}/spreed/api/v4/room"))
+        account.client().get(format!("{url}/spreed/api/v4/room"))
     };
     let mut response = json_response(
         request
@@ -38,7 +40,7 @@ async fn request(account: &Account, query: Option<&str>) -> Option<(String, Valu
     Some((login, data))
 }
 
-pub(crate) async fn query(account: &Account, query: Option<&str>) -> Option<Reply> {
+pub(crate) async fn query(account: &impl Account, query: Option<&str>) -> Option<Reply> {
     let (login, data) = request(account, query).await?;
     if query.is_some() {
         Some((login, String::new(), sharees(&data)))
@@ -53,7 +55,7 @@ pub(crate) async fn query(account: &Account, query: Option<&str>) -> Option<Repl
 
 /// One Talk snapshot per account. Never expose tokens of unrelated rooms.
 pub(crate) async fn unread_counts(
-    account: &Account,
+    account: &impl Account,
     requested: &HashSet<&str>,
 ) -> Option<HashMap<String, i64>> {
     let (_, data) = request(account, None).await?;
@@ -101,7 +103,7 @@ fn sharees(data: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-use crate::app::file_share::locator::decode;
+use crate::core::util::decode_path as decode;
 use url::Url;
 
 // Match the stable ID inside the receiving user's Talk folder. A DAV href is
@@ -157,14 +159,14 @@ fn talk_item(folder: &Url, xml: &[u8], id: &str) -> Option<Url> {
 }
 
 async fn resolve_talk_item(
-    account: &Account,
+    account: &impl Account,
     login: &str,
     password: &str,
     folder: &Url,
     id: &str,
 ) -> Option<Option<Url>> {
     let method = reqwest::Method::from_bytes(b"PROPFIND").ok()?;
-    let mut response=account.client.request(method,folder.clone())
+    let mut response=account.client().request(method,folder.clone())
         .basic_auth(login,Some(password)).header("Depth","1").header("Content-Type","application/xml")
         .body(r#"<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><oc:fileid/></d:prop></d:propfind>"#)
         .send().await.ok()?;
@@ -200,7 +202,7 @@ fn fallback(folder: &Url, reference: &str) -> Option<Url> {
 }
 
 pub(crate) async fn download(
-    account: &Account,
+    account: &impl Account,
     id: Option<&str>,
     reference: Option<&str>,
 ) -> Option<reqwest::Response> {
@@ -212,7 +214,7 @@ pub(crate) async fn download(
     {
         return None;
     }
-    let mut folder = Url::parse(&account.base).ok()?;
+    let mut folder = Url::parse(&account.base()).ok()?;
     folder.path_segments_mut().ok()?.pop_if_empty().extend([
         "remote.php",
         "dav",
@@ -227,7 +229,7 @@ pub(crate) async fn download(
     };
     let endpoint = found.or_else(|| fallback(&folder, reference?))?;
     account
-        .client
+        .client()
         .get(endpoint)
         .basic_auth(login, Some(password))
         .send()

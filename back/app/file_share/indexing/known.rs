@@ -139,7 +139,7 @@ async fn active(
 ) -> Result<Option<(i32, Option<String>)>, sqlx::Error> {
     scope.lock_catalogue(db).await?;
     sqlx::query_as(concat!(
-        include_str!("../live_bindings.sql"),
+        include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")),
         "SELECT s.id,s.messenger_config->>'service' FROM live_bindings b
          JOIN public.connections c ON c.id=b.connection_id
          JOIN public.services s ON s.id=c.service_id

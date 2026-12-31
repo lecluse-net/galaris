@@ -208,7 +208,7 @@ async fn postgres_browser_media_rechecks_access_on_every_range()
         .await?;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(&response.bytes().await?[..], b"0123456789");
-    nextcloud_playback(&pool, &client, &origin, &token, agent_id).await?;
+    webdav_playback(&pool, &client, &origin, &token, agent_id).await?;
     // The ticket alone must not keep granting access to a retired file.
     let id = managed::file_id(&uri).unwrap();
     sqlx::query("UPDATE files SET deleted_at=now() WHERE id=$1")
@@ -239,7 +239,7 @@ async fn postgres_browser_media_rechecks_access_on_every_range()
     Ok(())
 }
 
-async fn nextcloud_playback(
+async fn webdav_playback(
     pool: &sqlx::PgPool,
     client: &Client,
     origin: &str,
@@ -300,7 +300,7 @@ async fn nextcloud_playback(
            SELECT $4,id,true FROM service RETURNING id"
     ).bind(&service)
         .bind(json!({"params":{"login":{"type":"string"},"password":{"type":"password"}}}))
-        .bind(json!({"service":"nextcloud","base_url":base,"param_map":{"login":"login","password":"password"}}))
+        .bind(json!({"service":option_env!("WEB_DAV_PROTOCOL").expect("WebDAV fixture"),"base_url":base,"param_map":{"login":"login","password":"password"}}))
         .bind(agent_id).fetch_one(pool).await?;
     let key = Encryption::from_master_key(Some("synthetic legacy master passphrase 01"), false)?;
     sqlx::query(

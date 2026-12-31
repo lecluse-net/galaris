@@ -85,12 +85,13 @@ fn catalogue(extensions: &[(String, String)]) -> Result<Vec<Value>, ApiError> {
     for (code, standard) in [
         ("mcp", &["http", "sse", "stdio"][..]),
         ("api", &["rest"]),
-        ("file_share", &["affine", "nextcloud", "samba"]),
+        ("file_share", crate::modules::FILE_PROTOCOLS),
         (
             "messenger",
             &[
                 "matrix",
-                "nextcloud_talk",
+                #[cfg(room_polling)]
+                env!("ROOM_PROTOCOL"),
                 "one_bot",
                 "telegram",
                 "whatsapp",

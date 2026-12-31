@@ -1,7 +1,7 @@
 import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import { sessionGeneration } from '@/core/api'
 import { onReadSessionChanged, onSessionReadInvalidation } from '@/core/util/facade'
-import { canRecheckAgentPortrait } from '@/core/util/composition/people/agentAvatarAccess'
+import { canRecheckAgentPortrait } from '@/composition/people/agentAvatarAccess'
 import { chatService } from './services/chatService'
 
 interface AvatarEntry {

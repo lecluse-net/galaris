@@ -2,9 +2,10 @@ use super::*;
 
 #[test]
 fn configured_channels_preserve_aliases_and_the_independent_mail_protocol() {
-    let channels = ["nextcloud_talk", "unknown"];
+    let Some(protocol) = crate::modules::ROOM_PROTOCOL else { return };
+    let channels = [protocol, "unknown"];
     assert!(bridge_configured(
-        Some("Messenger.Nextcloud-Talk"),
+        Some(&format!("Messenger.{}", protocol.to_uppercase().replace('_', "-"))),
         false,
         &channels
     ));

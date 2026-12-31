@@ -1,3 +1,4 @@
+import { views } from './viewProviders'
 import { computed, ref, type Component } from 'vue'
 import { defineAsyncView } from './asyncView'
 
@@ -10,13 +11,12 @@ export interface ResourceDetailTarget {
 
 // Application composition stays outside core and domain dependency graphs.
 // The same entry point is available in the application and component harness.
-interface ResourceDetailProvider {
+export interface ResourceDetailProvider {
   default: Component
   preload?: (kind: string) => Promise<void>
 }
-const providers = import.meta.glob<ResourceDetailProvider>('./composition/resources/resourceDetails.vue')
 async function loadProvider(): Promise<ResourceDetailProvider> {
-  const provider = Object.values(providers)[0]
+  const provider = views.details
   if (!provider) throw new Error('Resource details provider unavailable')
   return await provider()
 }

@@ -1,5 +1,6 @@
-import ChatProfilePreferences from './components/ChatProfilePreferences.vue'
-import ChatIdentityMappings from './components/ChatIdentityMappings.vue'
+import { defineAsyncComponent } from 'vue'
+const ChatProfilePreferences = defineAsyncComponent(() => import('./components/ChatProfilePreferences.vue'))
+const ChatIdentityMappings = defineAsyncComponent(() => import('./components/ChatIdentityMappings.vue'))
 
 export default {
   component: ChatProfilePreferences,

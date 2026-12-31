@@ -194,7 +194,7 @@ impl Request<'_> {
                     "coalesce(s.file_share_config->>'service','mail')='mail'",
                     "source.mail_prefix=CASE WHEN coalesce(s.file_share_config->>'service','mail')='mail' THEN '' ELSE 'mail/' END",
                 );
-            concat!(include_str!("../live_bindings.sql"), include_str!("preview/location.sql"))
+            concat!(include_str!(concat!(env!("OUT_DIR"), "/live_bindings.sql")), include_str!("preview/location.sql"))
                 .replace("/* mail binding */", &mail)
         });
         let location = sqlx::query_as::<_, Location>(LOCATION.as_str())
