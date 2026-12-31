@@ -1,7 +1,7 @@
 use reqwest::RequestBuilder;
 use serde_json::Value;
 
-pub(crate) async fn json_response(request: RequestBuilder) -> Option<Value> {
+pub async fn json_response(request: RequestBuilder) -> Option<Value> {
     // Keep an explicit protocol timeout (WhatsApp or a Matrix long poll).
     let (client, request) = request.build_split();
     let mut request = request.ok()?;
@@ -11,7 +11,7 @@ pub(crate) async fn json_response(request: RequestBuilder) -> Option<Value> {
     response_json(client.execute(request).await.ok()?).await
 }
 
-pub(crate) async fn response_json(mut response: reqwest::Response) -> Option<Value> {
+pub async fn response_json(mut response: reqwest::Response) -> Option<Value> {
     if !response.status().is_success() {
         return None;
     }

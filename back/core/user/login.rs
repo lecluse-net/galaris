@@ -112,11 +112,12 @@ fn invalid_input() -> ApiError {
     )
 }
 
-pub(crate) use crate::core::util::normalized_email;
+pub use crate::core::util::normalized_email;
 
 async fn login_json(
     State(state): State<AppState>,
     Extension(limit): Extension<LoginLimit>,
+    Extension(claims): Extension<sessions::SessionClaims>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Result<Json<Login>, JsonRejection>,
@@ -130,12 +131,13 @@ async fn login_json(
     {
         return Err(invalid_input());
     }
-    login(state, limit, peer, headers, body).await
+    login(state, limit, claims, peer, headers, body).await
 }
 
 async fn login_form(
     State(state): State<AppState>,
     Extension(limit): Extension<LoginLimit>,
+    Extension(claims): Extension<sessions::SessionClaims>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Result<Form<FormLogin>, FormRejection>,
@@ -161,6 +163,7 @@ async fn login_form(
     login(
         state,
         limit,
+        claims,
         peer,
         headers,
         Login {
@@ -218,6 +221,7 @@ async fn failure(db: &mut PgConnection, account: &Account) -> Result<(), sqlx::E
 async fn login(
     state: AppState,
     limit: LoginLimit,
+    claims: sessions::SessionClaims,
     peer: SocketAddr,
     headers: HeaderMap,
     credentials: Login,
@@ -329,7 +333,7 @@ async fn login(
             .execute(&mut *tx)
             .await?;
     }
-    sessions::start_session(&state, &headers, &account.user, &key, tx).await
+    sessions::start_session(claims, &state, &headers, &account.user, &key, tx).await
 }
 
 #[cfg(test)]

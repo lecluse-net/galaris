@@ -5,7 +5,7 @@ use std::{
     os::fd::FromRawFd,
 };
 
-pub(crate) fn sealed_file(bytes: &[u8]) -> io::Result<File> {
+pub fn sealed_file(bytes: &[u8]) -> io::Result<File> {
     // SAFETY: the name is NUL terminated. A successful call creates a new fd.
     let fd = unsafe {
         libc::memfd_create(

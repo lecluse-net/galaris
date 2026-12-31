@@ -20,12 +20,12 @@ use tokio_util::sync::CancellationToken;
 use crate::core::{http::ApiError, params, settings::Settings};
 
 const PARAMETER: &str = "HTTP_RATE_LIMIT_PER_MINUTE";
-pub(crate) const WINDOW: Duration = Duration::from_secs(60);
+pub const WINDOW: Duration = Duration::from_secs(60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const FORWARDED_FOR: &str = "x-forwarded-for";
 
 #[derive(Clone)]
-pub(crate) struct RateLimit(Arc<Mutex<Ledger>>, Arc<[String]>);
+pub struct RateLimit(Arc<Mutex<Ledger>>, Arc<[String]>);
 
 struct Ledger {
     quota: u64,
@@ -33,7 +33,7 @@ struct Ledger {
 }
 
 #[derive(Default)]
-pub(crate) struct Endpoint {
+pub struct Endpoint {
     clients: HashMap<IpAddr, Bucket>,
     // Only keep counters for the active window. A busy client must not
     // evict another client's counter or prevent a new address from entering.
@@ -56,14 +56,14 @@ impl RateLimit {
         )
     }
 
-    pub(crate) async fn load(pool: &PgPool, settings: &Settings) -> Result<Self, Box<dyn std::error::Error>> {
+    pub async fn load(pool: &PgPool, settings: &Settings) -> Result<Self, Box<dyn std::error::Error>> {
         let quota = read_quota(pool).await?;
         let mut limiter = Self::new(quota);
         limiter.1 = allowed_hosts(settings).into();
         Ok(limiter)
     }
 
-    pub(crate) async fn refresh(self, pool: PgPool, shutdown: CancellationToken) {
+    pub async fn refresh(self, pool: PgPool, shutdown: CancellationToken) {
         let seconds = crate::core::settings::db_probe_seconds(
             std::env::var("DB_PROBE_TIMEOUT_SECONDS").ok().as_deref(),
             3,
@@ -129,7 +129,7 @@ impl RateLimit {
             .map(|retry| (quota, retry)))
     }
 
-    pub(crate) async fn enforce(
+    pub async fn enforce(
         State(limiter): State<Self>,
         ConnectInfo(peer): ConnectInfo<SocketAddr>,
         endpoint: MatchedPath,
@@ -167,7 +167,7 @@ impl RateLimit {
 }
 
 impl Endpoint {
-    pub(crate) fn admit(&mut self, ip: IpAddr, now: Instant, quota: u64) -> Option<u64> {
+    pub fn admit(&mut self, ip: IpAddr, now: Instant, quota: u64) -> Option<u64> {
         let now = self.expiry.back().map_or(now, |(last, _)| now.max(*last));
         while let Some(&(since, client)) = self.expiry.front() {
             if now.saturating_duration_since(since) < WINDOW {

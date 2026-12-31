@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{catalogue, routes};
-use crate::core::{http::AppState, store, user::UserAccessObserver, websocket::Wakeup};
+use crate::core::{http::AppState, store, user::UserAccessObserver};
 
 const CHANNEL: &str = "test_role_access_observer";
 const FAILURE: &str = "synthetic private observer diagnostic";
@@ -105,8 +105,7 @@ async fn postgres_role_access_hook_observes_committed_changes_without_reversing_
     let mut listener = PgListener::connect(&url).await.unwrap();
     listener.listen(CHANNEL).await.unwrap();
 
-    let Wakeup::Observer(_, connected) = store::wakeup() else { unreachable!() };
-    connected(&pool, true);
+    store::connected(&pool, true);
     let get = |path: &str| client.get(format!("{origin}/{path}")).bearer_auth(&token);
     let initial = catalogue::definitions(&pool).await.unwrap().unwrap();
     // The flat endpoint historically returned the unsorted catalogue. A
@@ -209,7 +208,7 @@ async fn postgres_role_access_hook_observes_committed_changes_without_reversing_
     }
     store::invalidate(&pool, &["privileges"]);
     assert!(!Arc::ptr_eq(&clean, &catalogue::definitions(&pool).await.unwrap().unwrap()));
-    connected(&pool, false);
+    store::connected(&pool, false);
     sqlx::query("DELETE FROM public.user_tokens WHERE user_id=$1")
         .bind(user)
         .execute(&pool)

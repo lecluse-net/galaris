@@ -270,7 +270,8 @@ agent_database_tests() {
             fi
             if [ "$1" = "--auth" ]; then
                 postgres_cases \
-                    core::user::session_reads::postgres_auth_session_reads_recheck_credentials \
+                    core::user::login::tests::postgres_identity_only_login_and_profile \
+                    core::authorize::session_reads::postgres_auth_session_reads_recheck_credentials \
                     core::authorize::access_observer_tests::postgres_role_access_hook_observes_committed_changes_without_reversing_them \
                     app::document::team_tests::postgres_team_management_preserves_membership_authorization_projection_and_audits \
                     app::agent_lifecycle::preparation::postgres_agent_preparation_http_limits_catalogues_and_manager_scope \
@@ -284,7 +285,7 @@ agent_database_tests() {
                     app::inference::model_admission::tests::postgres_codex_rechecks_confirmation_owner_and_credential_before_permit \
                     app::inference::model_admission::tests::postgres_capped_requester_and_provider_limits_are_enforced_before_physical_admission \
                     app::inference::call_router::tests::postgres_running_calls_http_keeps_live_scope_filters_and_private_traces \
-                    core::params::routes::tests::postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grants \
+                    parameter_routes::postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grants \
                     app::lab::routes::tests::postgres_lab_judge_repeatability_checks_live_rights_and_reads_only_historical_evidence \
                     app::lab::routes::tests::postgres_lab_work_follows_agent_ownership_without_copying_work \
                     app::lab::routes::tests::postgres_lab_datasets_isolate_mechanisms_and_retain_run_evidence
@@ -312,7 +313,8 @@ agent_database_tests() {
             else
                 # The CLI exercises above alter rust_test. Keep this ordinary
                 # PostgreSQL scenario on the same fresh schema as the main suite.
-                postgres_cases core::params::internal_secrets::tests::postgres_dbadmin_internal_secrets_preserve_identity_and_reject_bad_preferences
+                postgres_cases internal_secrets::tests::postgres_dbadmin_internal_secrets_preserve_identity_and_reject_bad_preferences \
+                    signing_key::tests::postgres_signing_identity_survives_migration_and_rejects_wrong_keys
             fi
             if [ "$1" != "--agentic" ]; then
                 dbadmin_tests required_test

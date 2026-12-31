@@ -18,7 +18,7 @@ use crate::core::{
 
 /// Bind only the durable token ID to a job. Each later check must pin that
 /// same enabled token for the same owner.
-pub(crate) async fn lock_token_by_hash(
+pub async fn lock_token_by_hash(
     db: impl PgExecutor<'_>,
     user: i32,
     hash: &str,
@@ -32,7 +32,7 @@ pub(crate) async fn lock_token_by_hash(
     .await
 }
 
-pub(crate) async fn lock_token(
+pub async fn lock_token(
     db: &mut PgConnection,
     user: i32,
     id: i32,
@@ -48,7 +48,7 @@ pub(crate) async fn lock_token(
 
 /// Deferred operations persist a fingerprint of a token hash. Recheck
 /// eligibility and pin the corresponding live token under the owner lock.
-pub(crate) async fn lock_token_fingerprint(
+pub async fn lock_token_fingerprint(
     db: &mut PgConnection,
     user: i32,
     hash: &str,

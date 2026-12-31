@@ -33,7 +33,7 @@ async fn postgres_instance_directories_load_once_and_refresh_after_commit()
             meter.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Ok(true) })
         }).connect(&url).await?;
-    let Wakeup::Observer(_, connected) = store::wakeup() else { unreachable!() };
+    let Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup() else { unreachable!() };
     connected(&pool, true);
     let peer = pool.clone();
     assert_eq!(count.load(Ordering::SeqCst), 0);

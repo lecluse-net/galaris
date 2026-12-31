@@ -1,19 +1,35 @@
+mod parameters;
+#[cfg(test)]
+#[path = "tests/session_reads.rs"]
+mod session_reads;
+mod teams;
+pub use teams::routes as team_routes;
+mod accounts;
+mod directory;
+pub use accounts::routes as account_routes;
+#[cfg(test)]
+pub use accounts::directory_routes;
 mod account_assignments;
+mod identity;
+pub use identity::identity_routes;
+mod grants;
+pub use grants::ActorGrants;
 mod audience;
-pub(crate) use audience::check_many;
-pub(crate) mod accessors;
+pub use audience::check_many;
+pub mod accessors;
 #[cfg(test)]
 #[path = "tests/access_observer_tests.rs"]
 mod access_observer_tests;
 mod catalogue;
 mod catalogue_admin;
 mod default_lists;
-pub(crate) mod migration;
+pub mod migration;
 pub mod models;
 pub mod privileges;
 
+pub use account_assignments::lock_default_role;
 pub(crate) use account_assignments::{
-    RoleClaim, assign_initial_roles, grant_bootstrap_role, lock_default_role, lock_role_claim,
+    assign_initial_roles, grant_bootstrap_role, lock_role_claim,
     role_claim, roles_for_users,
 };
 
@@ -96,7 +112,7 @@ async fn selected_codes(
 }
 
 /// Delegated operations consider all active assignments of the principal.
-pub(crate) async fn all_active_codes_in(
+pub async fn all_active_codes_in(
     db: &mut PgConnection,
     user: i32,
 ) -> Result<BTreeSet<String>, sqlx::Error> {
@@ -112,7 +128,7 @@ pub(crate) async fn all_active_codes_in(
 /// Keep each granting role separate when a second access check must be
 /// satisfied by that same role. Historical admissions prefer the first
 /// eligible assignment, so the order must follow assignment IDs.
-pub(crate) async fn lock_roles_for(
+pub async fn lock_roles_for(
     db: &mut Transaction<'_, Postgres>,
     user: i32,
     code: &str,
@@ -133,7 +149,7 @@ pub async fn check_any(pool: &PgPool, actor: &Actor, codes: &[&str]) -> Result<b
 
 /// One statement for all the requested codes. Pass the caller's connection
 /// to use the same transaction snapshot as the protected rows.
-pub(crate) async fn granted_codes_in(
+pub async fn granted_codes_in(
     db: impl PgExecutor<'_>,
     actor: &Actor,
     codes: &[&str],
@@ -149,7 +165,7 @@ pub(crate) async fn granted_codes_in(
     Ok(rows.into_iter().collect())
 }
 
-pub(crate) async fn check_any_in<'e>(
+pub async fn check_any_in<'e>(
     database: impl PgExecutor<'e>,
     actor: &Actor,
     codes: &[&str],
@@ -165,7 +181,7 @@ pub(crate) async fn check_any_in<'e>(
         .await
 }
 
-pub(crate) async fn lock_any(
+pub async fn lock_any(
     transaction: &mut Transaction<'_, Postgres>,
     user_id: i32,
     role_id: Option<i32>,
@@ -185,7 +201,7 @@ pub(crate) async fn lock_any(
 
 /// Pin all matching grants in a stable order. No result outlives the caller's
 /// operation. In particular a subsequent transaction must resolve its own set.
-pub(crate) async fn lock_granted_codes_in(
+pub async fn lock_granted_codes_in(
     db: &mut Transaction<'_, Postgres>,
     user_id: i32,
     role_id: Option<i32>,
@@ -206,7 +222,7 @@ pub(crate) async fn lock_granted_codes_in(
 /// Pin a grant and return the human's optional language. A missing outer
 /// value means denial. An account lock may wait for logout or rotation, so
 /// read a browser family's live session in a fresh statement after that lock.
-pub(crate) async fn lock_grant_language(
+pub async fn lock_grant_language(
     db: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     codes: &[&str],
@@ -231,7 +247,7 @@ pub(crate) async fn lock_grant_language(
     Ok(language)
 }
 
-pub(crate) fn require_all_codes(
+pub fn require_all_codes(
     granted: &BTreeSet<String>,
     headers: &HeaderMap,
     codes: &[&str],
@@ -242,7 +258,7 @@ pub(crate) fn require_all_codes(
     Ok(())
 }
 
-pub(crate) async fn require_all(
+pub async fn require_all(
     pool: &PgPool,
     actor: &Actor,
     headers: &HeaderMap,
@@ -252,7 +268,7 @@ pub(crate) async fn require_all(
     require_all_codes(&granted, headers, codes)
 }
 
-pub(crate) async fn lock_all(
+pub async fn lock_all(
     db: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     headers: &HeaderMap,
@@ -274,7 +290,7 @@ pub async fn require_any(
     Err(missing_privileges(headers, codes))
 }
 
-pub(crate) fn missing_privileges(headers: &HeaderMap, codes: &[&str]) -> ApiError {
+pub fn missing_privileges(headers: &HeaderMap, codes: &[&str]) -> ApiError {
     let prefix = localized(
         headers,
         ["Missing privilege: ", "Privilège manquant : ", "缺少权限："],
@@ -287,7 +303,7 @@ pub(crate) fn missing_privileges(headers: &HeaderMap, codes: &[&str]) -> ApiErro
     ApiError::new(StatusCode::FORBIDDEN, format!("{prefix}[{required}]"))
 }
 
-pub(crate) async fn lock_administration(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+pub async fn lock_administration(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     // Same lock as Python's account and assignment administrator guard.
     sqlx::query("SELECT pg_advisory_xact_lock(20042655670612::bigint)")
         .execute(db)
@@ -295,7 +311,7 @@ pub(crate) async fn lock_administration(db: &mut PgConnection) -> Result<(), sql
     Ok(())
 }
 
-pub(crate) async fn preserve_administrator(
+pub async fn preserve_administrator(
     db: &mut PgConnection,
     user: Option<i32>,
     assignment: Option<i32>,
@@ -360,7 +376,7 @@ struct Privilege {
 }
 
 #[derive(FromRow, Serialize)]
-pub(crate) struct Role {
+pub struct Role {
     id: i32,
     code: String,
     display_name: Option<String>,
@@ -375,11 +391,11 @@ struct RoleWithPrivileges {
     privileges: Vec<Privilege>,
 }
 
-pub(crate) fn session_routes() -> Router<AppState> {
+pub fn session_routes() -> Router<AppState> {
     Router::new().route("/api/authorize/my-privileges", get(my_privileges))
 }
 
-pub(crate) fn read_routes() -> Router<AppState> {
+pub fn read_routes() -> Router<AppState> {
     session_routes()
         .route("/api/authorize/privileges", get(list_privileges))
         .route("/api/authorize/role-options", get(role_options))
@@ -391,6 +407,8 @@ pub(crate) fn read_routes() -> Router<AppState> {
 
 pub fn routes() -> Router<AppState> {
     read_routes()
+        .merge(identity::role_routes())
+        .merge(parameters::routes())
         .merge(account_assignments::routes())
         .merge(catalogue_admin::routes())
 }

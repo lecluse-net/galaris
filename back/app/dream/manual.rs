@@ -1,4 +1,5 @@
 //! Authorize manual maintenance and commit receipts with their effects.
+use crate::core::authorize::ActorGrants as _;
 use super::{
     actions::{Target, inspect_authorized},
     findings::detect,

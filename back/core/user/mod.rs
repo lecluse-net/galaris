@@ -1,21 +1,19 @@
-mod accounts;
+pub mod accounts;
 mod avatars;
 mod bearer;
 mod directory;
-mod invitations;
-mod lifecycle;
+pub mod invitations;
+pub mod lifecycle;
 mod login;
 mod mfa;
 pub mod models;
-mod password;
-pub(crate) use password::random_token;
+pub mod password;
+pub use password::random_token;
 pub mod privileges;
-#[cfg(test)]
-#[path = "tests/support/session_reads.rs"]
-mod session_reads;
-mod sessions;
-mod smtp;
-pub(crate) mod team;
+pub mod sessions;
+pub use sessions::{SessionClaims, SessionRole};
+pub mod smtp;
+pub mod team;
 mod tokens;
 
 use axum::{
@@ -29,23 +27,23 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
-pub(crate) use directory::{
+pub use directory::{
     EmailOption, HUMAN_COLUMNS, Human, Manager, UserOption, get as get_by_id, active_email_options, active_ids,
     active_options, assignment_options, human_options, is_active, lock_active, lock_active_language,
     lock_active_many, lock_auth_version, lock_for_update, lock_manager_labels, lock_member_eligibility, manager_options, preferred_language,
     lock_reference, lock_requester_and_editor, profile, provider_owners,
 };
-pub(crate) use accounts::{AccountHooks, routes as account_routes};
-pub(crate) use accounts::{
+pub use accounts::AccountHooks;
+pub use accounts::{
     lock_sharing as lock_account_sharing, lock_sharing_read, try_lock_sharing as try_lock_account_sharing,
 };
-pub(crate) use lifecycle::{UserAccessObserver, notify_access_changed};
-pub(crate) use login::normalized_email;
-pub(crate) use sessions::{
+pub use lifecycle::{UserAccessObserver, notify_access_changed};
+pub use login::normalized_email;
+pub use sessions::{
     live_session_fingerprint, live_session_profile, lock_live_session, lock_session_family,
     serve_retention as serve_session_retention,
 };
-pub(crate) use tokens::{lock_token, lock_token_by_hash, lock_token_fingerprint};
+pub use tokens::{lock_token, lock_token_by_hash, lock_token_fingerprint};
 
 use crate::core::http::{ApiError, AppState, localized};
 
@@ -55,51 +53,15 @@ pub struct Actor {
     pub web_session: bool,
     pub session_family: Option<String>,
     pub auth_version: i32,
-    pub(crate) api_token_label: Option<String>,
+    pub api_token_label: Option<String>,
     // Keep the authenticated token identity when an extractor replaces request
     // headers with the localized response context. Never forward the bearer.
-    pub(crate) api_token_hash: Option<String>,
+    pub api_token_hash: Option<String>,
 }
 
 impl Actor {
-    /// Pin the current web session or API token and role for a privileged write.
-    pub(crate) async fn lock_grant(
-        &self,
-        db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        headers: &HeaderMap,
-        privileges: &[&str],
-    ) -> Result<(), ApiError> {
-        self.lock_identity(db, headers).await?;
-        if !crate::core::authorize::lock_any(db, self.user.id, self.role_id, privileges).await? {
-            return Err(Self::grant_unavailable());
-        }
-        Ok(())
-    }
-
-    fn grant_unavailable() -> ApiError {
-        ApiError::new(StatusCode::FORBIDDEN, "The required privilege is no longer available")
-    }
-
-    /// Resolve scope extensions together with the primary authorization.
-    /// Optional codes can widen scope only after a required code matched.
-    pub(crate) async fn lock_grants(
-        &self,
-        db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        headers: &HeaderMap,
-        required_any: &[&str],
-        optional: &[&str],
-    ) -> Result<std::collections::BTreeSet<String>, ApiError> {
-        self.lock_identity(db, headers).await?;
-        let codes = [required_any, optional].concat();
-        let grants = crate::core::authorize::lock_granted_codes_in(db, self.user.id, self.role_id, &codes).await?;
-        if !required_any.iter().any(|code| grants.contains(*code)) {
-            return Err(Self::grant_unavailable());
-        }
-        Ok(grants)
-    }
-
     /// Revalidate the caller of a personal operation after a queue wait.
-    pub(crate) async fn lock_identity(
+    pub async fn lock_identity(
         &self,
         db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         headers: &HeaderMap,
@@ -130,7 +92,7 @@ impl Actor {
     /// Pin a principal for an operation that never changes their account.
     /// A shared lock blocks logout, rotation and credential changes while
     /// allowing other domains to verify the same active user.
-    pub(crate) async fn lock_shared_identity(
+    pub async fn lock_shared_identity(
         &self,
         db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         headers: &HeaderMap,
@@ -142,14 +104,14 @@ impl Actor {
         }
     }
 
-    pub(crate) fn require_web_session(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+    pub fn require_web_session(&self, headers: &HeaderMap) -> Result<(), ApiError> {
         if self.web_session {
             return Ok(());
         }
         Err(Self::web_session_required(headers))
     }
 
-    pub(crate) fn require_active_web_session(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+    pub fn require_active_web_session(&self, headers: &HeaderMap) -> Result<(), ApiError> {
         self.require_web_session(headers)?;
         if self.session_family.is_none() {
             return Err(Self::web_session_required(headers));
@@ -173,7 +135,7 @@ impl Actor {
 
     /// Revalidate a browser principal under the same owner lock as refresh,
     /// logout and credential changes before making an account mutation.
-    pub(crate) async fn lock_web_session(
+    pub async fn lock_web_session(
         &self,
         database: &mut sqlx::PgConnection,
         headers: &HeaderMap,
@@ -240,7 +202,7 @@ pub struct Profile {
     pub created_at: DateTime<Utc>,
 }
 
-pub(crate) const PROFILE_COLUMNS: &str = "users.id, users.email, users.display_name, users.language, users.document_open_mode, users.document_library_mode, users.is_active, users.invitation_pending, CASE WHEN users.avatar_key IS NOT NULL AND users.avatar_mime_type IS NOT NULL THEN '/api/auth/avatars/' || users.avatar_key::text END AS avatar_url, users.created_at";
+pub const PROFILE_COLUMNS: &str = "users.id, users.email, users.display_name, users.language, users.document_open_mode, users.document_library_mode, users.is_active, users.invitation_pending, CASE WHEN users.avatar_key IS NOT NULL AND users.avatar_mime_type IS NOT NULL THEN '/api/auth/avatars/' || users.avatar_key::text END AS avatar_url, users.created_at";
 
 impl FromRequestParts<AppState> for Actor {
     type Rejection = ApiError;
@@ -251,12 +213,12 @@ impl FromRequestParts<AppState> for Actor {
 }
 
 #[derive(Serialize)]
-struct RegistrationStatus {
-    registration_open: bool,
-    initial_admin_required: bool,
+pub struct RegistrationStatus {
+    pub registration_open: bool,
+    pub initial_admin_required: bool,
 }
 
-pub fn routes() -> Router<AppState> {
+pub fn routes(claims: SessionClaims) -> Router<AppState> {
     Router::new()
         .route("/api/auth/me", get(me))
         .route("/api/auth/me/help-dismissals", get(help_dismissals))
@@ -270,11 +232,12 @@ pub fn routes() -> Router<AppState> {
         .merge(sessions::routes())
         .merge(login::routes())
         .merge(mfa::routes())
+        .layer(axum::Extension(claims))
 }
 
 // Session endpoints localize authentication failures in the instance language.
 // Once authenticated, the account preference governs authorization errors.
-pub(crate) struct AccountActor(pub(crate) Actor);
+pub struct AccountActor(pub Actor);
 
 impl FromRequestParts<AppState> for AccountActor {
     type Rejection = ApiError;
@@ -299,7 +262,7 @@ async fn account_identity(
 
 /// Only endpoints issuing another signed ticket or verifying MFA codes
 /// retain the verification key for the rest of this HTTP operation.
-struct SigningAccount(Actor, HeaderMap, String);
+pub struct SigningAccount(pub Actor, pub HeaderMap, pub String);
 
 impl FromRequestParts<AppState> for SigningAccount {
     type Rejection = ApiError;
@@ -314,9 +277,9 @@ impl FromRequestParts<AppState> for SigningAccount {
 
 // A user's API token may read the profile but cannot mutate credentials or
 // preferences. Reject it before parsing the request body or accessing records.
-pub(crate) struct WebAccount(pub(crate) Actor, pub(crate) HeaderMap);
+pub struct WebAccount(pub Actor, pub HeaderMap);
 
-pub(crate) struct LocalizedAccount(pub(crate) Actor, pub(crate) HeaderMap);
+pub struct LocalizedAccount(pub Actor, pub HeaderMap);
 
 impl FromRequestParts<AppState> for LocalizedAccount {
     type Rejection = ApiError;
@@ -339,7 +302,7 @@ impl FromRequestParts<AppState> for WebAccount {
     }
 }
 
-pub(crate) async fn account_language(
+pub async fn account_language(
     state: &AppState,
     preference: Option<&str>,
 ) -> Result<HeaderMap, ApiError> {

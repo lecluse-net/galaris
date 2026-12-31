@@ -22,7 +22,7 @@ use crate::core::{
 
 mod kerberos;
 
-pub(super) struct Transport {
+pub struct Transport {
     endpoint: Url,
     sender: String,
     security: Security,
@@ -63,7 +63,7 @@ const NAMES: &[&str] = &[
 ];
 
 impl Transport {
-    pub(super) async fn load(state: &AppState) -> Result<Option<Self>, ApiError> {
+    pub async fn load(state: &AppState) -> Result<Option<Self>, ApiError> {
         let settings = stored_values_in(&state.pool, NAMES).await?;
         let get = |name| {
             settings
@@ -143,7 +143,7 @@ impl Transport {
         }))
     }
 
-    pub(super) async fn send(self, recipient: String, subject: &str, body: String) -> bool {
+    pub async fn send(self, recipient: String, subject: &str, body: String) -> bool {
         let Some(recipient) = normalized_email(&recipient) else {
             return false;
         };

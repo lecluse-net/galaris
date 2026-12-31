@@ -47,7 +47,7 @@ impl Actor {
         Self::authenticate_one(state, headers, token).await
     }
 
-    pub(crate) async fn authenticate(
+    pub async fn authenticate(
         state: &AppState,
         headers: &HeaderMap,
         token: &str,
@@ -94,7 +94,7 @@ impl Actor {
 
     /// One slot per bearer, including rejected and duplicate credentials.
     /// Never group by user ID: families, roles and tokens can differ.
-    pub(crate) async fn authenticate_many(
+    pub async fn authenticate_many(
         state: &AppState,
         tokens: &[&str],
     ) -> Result<Vec<Option<Self>>, ApiError> {

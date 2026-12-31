@@ -1,5 +1,6 @@
 //! Management operations over canonical conversation rounds. All commands pin
 //! the grant and the complete room ownership chain until the change commits.
+use crate::core::authorize::ActorGrants as _;
 use axum::{
     Json, Router,
     extract::{

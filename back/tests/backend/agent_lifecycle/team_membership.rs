@@ -137,7 +137,7 @@ async fn postgres_agent_team_membership_http_preserves_roles_projection_and_audi
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
     crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(8)).build()?;
-    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup()
         else { unreachable!() };
     crate::app::signals::test_catalogues(&pool).await;
     let catalogue = format!("{origin}/teams/agents");

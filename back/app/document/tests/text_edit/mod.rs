@@ -59,7 +59,7 @@ async fn postgres_document_editor_publishes_canonical_rich_text_and_preserves_hi
     };
     let server = tokio::spawn(async move {
         let router = crate::app::document::routes()
-            .merge(crate::core::user::routes())
+            .merge(crate::core::authorize::identity_routes())
             .with_state(state);
         axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
             .await

@@ -24,7 +24,7 @@ async fn postgres_dbadmin_internal_secrets_preserve_identity_and_reject_bad_pref
     sqlx::query("DELETE FROM public.chat_push_subscriptions").execute(&mut *tx).await?;
     sqlx::query("DELETE FROM public.params WHERE name IN ('WEB_PUSH_VAPID_KEYS','AUTH_SECRET_KEY') OR name=ANY($1)")
         .bind(PREFERENCES).execute(&mut *tx).await?;
-    params::seed_defaults(&mut tx, &key).await?;
+    crate::signing_key::seed_defaults(&mut tx, &key).await?;
     assert!(verify_persisted(&mut tx, &key, false).await.is_err());
     assert!(params::stored_value_in(&mut *tx, "WEB_PUSH_VAPID_KEYS").await?.is_none());
     params::web_push::prepare_startup(&mut tx, &key).await?;

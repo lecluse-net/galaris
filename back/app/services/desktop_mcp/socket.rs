@@ -1,4 +1,5 @@
 //! Outbound-only Desktop connection. One grant, one socket, no input replay.
+use crate::core::authorize::ActorGrants as _;
 use super::*;
 use crate::{app::chat::desktop_screen::{Control, Observation}, core::user::Actor};
 use axum::{extract::Request, http::header};

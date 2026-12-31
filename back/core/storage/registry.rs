@@ -9,14 +9,14 @@ use super::{StagedFile, file_key};
 /// File identities have no ambient read rights. Callers must first
 /// authorize the source through its owning domain.
 #[derive(sqlx::FromRow)]
-pub(crate) struct Manifest {
+pub struct Manifest {
     pub name: String,
     pub media_type: String,
     pub size_bytes: i64,
     pub sha256: String,
 }
 
-pub(crate) enum FileLock {
+pub enum FileLock {
     Share,
     NoKeyUpdate,
     Update,
@@ -24,7 +24,7 @@ pub(crate) enum FileLock {
 
 /// The caller supplies distinct IDs. Acquire all live rows in UUID order,
 /// then read the current rights in a new statement after any lock wait.
-pub(crate) async fn lock_files(
+pub async fn lock_files(
     db: &mut PgConnection,
     ids: &[Uuid],
     mode: FileLock,
@@ -52,7 +52,7 @@ pub(crate) async fn lock_files(
     Ok(count == ids.len() as i64)
 }
 
-pub(crate) async fn lock_manifest(
+pub async fn lock_manifest(
     db: &mut PgConnection,
     file: Uuid,
 ) -> Result<Option<Manifest>, sqlx::Error> {
@@ -65,7 +65,7 @@ pub(crate) async fn lock_manifest(
     .await
 }
 
-pub(crate) async fn lock_image(
+pub async fn lock_image(
     db: &mut PgConnection,
     file: Uuid,
 ) -> Result<bool, sqlx::Error> {
@@ -81,7 +81,7 @@ pub(crate) async fn lock_image(
     }))
 }
 
-pub(crate) async fn alias_prefixes(
+pub async fn alias_prefixes(
     db: &mut PgConnection,
     prefixes: &[String],
 ) -> Result<Vec<String>, sqlx::Error> {
@@ -96,7 +96,7 @@ pub(crate) async fn alias_prefixes(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) struct FileRegistration<'a> {
+pub struct FileRegistration<'a> {
     pub id: Uuid,
     pub name: &'a str,
     pub media_type: &'a str,
@@ -109,7 +109,7 @@ pub(crate) struct FileRegistration<'a> {
 impl FileRegistration<'_> {
     /// Only for a fresh identity. A conflicting UUID or alias aborts the
     /// statement, including the manifest. Never adopt another domain's file.
-    pub(crate) async fn register(
+    pub async fn register(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         alias: Option<&str>,
@@ -117,7 +117,7 @@ impl FileRegistration<'_> {
         Self::register_chunk(tx, &[(self, alias)]).await
     }
 
-    pub(crate) async fn register_many(
+    pub async fn register_many(
         tx: &mut Transaction<'_, Postgres>,
         files: &[(Self, String)],
     ) -> Result<(), sqlx::Error> {
@@ -133,7 +133,7 @@ impl FileRegistration<'_> {
 
     /// One bounded batch of fresh identities. A source may defer its alias
     /// until domain publication in this same transaction.
-    pub(crate) async fn register_chunk(
+    pub async fn register_chunk(
         tx: &mut Transaction<'_, Postgres>,
         entries: &[(&Self, Option<&str>)],
     ) -> Result<(), sqlx::Error> {
@@ -175,7 +175,7 @@ impl FileRegistration<'_> {
 
 #[cfg(target_os = "linux")]
 impl StagedFile {
-    pub(crate) async fn register(
+    pub async fn register(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         id: Uuid,
@@ -199,7 +199,7 @@ impl StagedFile {
 
 /// Call only after the domain has authorized the exact reference and locked
 /// the manifest. An unchanged name preserves the last editor and timestamp.
-pub(crate) async fn rename_file(
+pub async fn rename_file(
     db: &mut PgConnection,
     file: Uuid,
     name: &str,
@@ -220,14 +220,14 @@ pub(crate) async fn rename_file(
 }
 
 /// A retirement must take the volume and manifest locks before an alias lock.
-pub(crate) async fn has_alias(db: &mut PgConnection, uri: &str) -> Result<bool, sqlx::Error> {
+pub async fn has_alias(db: &mut PgConnection, uri: &str) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.file_aliases WHERE uri=$1)")
         .bind(uri)
         .fetch_one(db)
         .await
 }
 
-pub(crate) async fn lock_alias(
+pub async fn lock_alias(
     db: &mut PgConnection,
     uri: &str,
 ) -> Result<Option<Uuid>, sqlx::Error> {
@@ -240,7 +240,7 @@ pub(crate) async fn lock_alias(
 /// The caller checks file access and holds its manifest lock. A stale
 /// fingerprint or oversized derivative is a miss, never a partial payload.
 #[cfg(target_os = "linux")]
-pub(crate) async fn derivative(
+pub async fn derivative(
     db: &mut PgConnection,
     file: Uuid,
     namespace: &str,
@@ -262,7 +262,7 @@ pub(crate) async fn derivative(
 /// The caller has already authorized and locked the file. The optional
 /// namespace checks a prepared derivative without transferring its payload.
 #[cfg(target_os = "linux")]
-pub(crate) async fn derivative_status(
+pub async fn derivative_status(
     db: &mut PgConnection,
     file: Uuid,
     namespace: Option<&str>,
@@ -281,13 +281,13 @@ pub(crate) async fn derivative_status(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) enum DerivativeWrite {
+pub enum DerivativeWrite {
     NewFingerprint,
     ChangedPayload,
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) async fn store_derivative(
+pub async fn store_derivative(
     db: &mut PgConnection,
     file: Uuid,
     namespace: &str,
@@ -312,7 +312,7 @@ pub(crate) async fn store_derivative(
     .await
 }
 
-pub(crate) async fn add_alias(
+pub async fn add_alias(
     tx: &mut Transaction<'_, Postgres>,
     file: Uuid,
     uri: &str,
@@ -325,7 +325,7 @@ pub(crate) async fn add_alias(
     Ok(())
 }
 
-pub(crate) async fn add_aliases(
+pub async fn add_aliases(
     tx: &mut Transaction<'_, Postgres>,
     files: &[Uuid],
     uris: &[String],

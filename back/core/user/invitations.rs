@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use axum::{
     Extension, Json, Router,
-    extract::{ConnectInfo, Path, State, rejection::JsonRejection},
+    extract::{ConnectInfo, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
@@ -13,38 +13,34 @@ use sqlx::PgConnection;
 use url::Url;
 
 use super::{
-    WebAccount,
     accounts::{self, AccountHooks, Language},
     login::LoginLimit,
-    normalized_email, password, sessions,
+    password, sessions,
     smtp::Transport,
 };
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, localized},
 };
 
-pub(super) struct Delivery {
+pub struct Delivery {
     smtp: Transport,
     page: String,
 }
 
-pub(super) struct Invitation {
+pub struct Invitation {
     email: String,
     language: Option<String>,
     token: String,
 }
 
-pub(super) fn routes() -> Router<AppState> {
+pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/auth/invitations/accept", post(accept))
         .layer(Extension(LoginLimit::default()))
-        .route("/api/auth/users/{id}/invitation", post(resend))
-        .route("/api/auth/platform-smtp/test", post(smtp_test))
 }
 
 impl Delivery {
-    pub(super) async fn load(state: &AppState) -> Result<Option<Self>, ApiError> {
+    pub async fn load(state: &AppState) -> Result<Option<Self>, ApiError> {
         let host = std::env::var("APP_HOST").unwrap_or_else(|_| "http://localhost:8484".into());
         let host = host.trim().trim_end_matches('/');
         let Ok(url) = Url::parse(host) else {
@@ -66,7 +62,7 @@ impl Delivery {
         }))
     }
 
-    pub(super) async fn send(self, invitation: Invitation, fallback: Language) -> bool {
+    pub async fn send(self, invitation: Invitation, fallback: Language) -> bool {
         let url = format!("{}#{}", self.page, invitation.token);
         let language = Language::preference(invitation.language.as_deref()).unwrap_or(fallback);
         let (subject, body) = match language {
@@ -97,7 +93,7 @@ fn digest(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-pub(super) async fn issue(db: &mut PgConnection, id: i32) -> Result<Invitation, ApiError> {
+pub async fn issue(db: &mut PgConnection, id: i32) -> Result<Invitation, ApiError> {
     let token = password::random_token::<32>()?;
     let account: Option<(String, Option<String>)> = sqlx::query_as(
         "UPDATE public.users SET invitation_digest=$2,invitation_expires_at=clock_timestamp()+interval '24 hours'
@@ -119,49 +115,6 @@ pub(super) async fn issue(db: &mut PgConnection, id: i32) -> Result<Invitation, 
         StatusCode::CONFLICT,
         "The account is not awaiting invitation acceptance",
     ))
-}
-
-async fn resend(
-    State(state): State<AppState>,
-    WebAccount(actor, headers): WebAccount,
-    Path(id): Path<i32>,
-) -> Result<StatusCode, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, &["UPDATE_USER"]).await?;
-    let delivery = Delivery::load(&state).await?.ok_or_else(|| {
-        ApiError::new(
-            StatusCode::CONFLICT,
-            localized(
-                &headers,
-                [
-                    "Platform SMTP and the public URL must be configured",
-                    "Configurez le serveur SMTP et l’URL publique",
-                    "请配置平台 SMTP 和应用公开网址",
-                ],
-            ),
-        )
-    })?;
-    let language = accounts::message_language(&state.pool, actor.user.language.as_deref()).await?;
-    let mut tx = state.pool.begin().await?;
-    accounts::lock_sharing(&mut tx).await?;
-    actor.lock_web_session(&mut tx, &headers).await?;
-    accounts::require_write(&mut tx, &actor, &headers, "UPDATE_USER").await?;
-    let invitation = issue(&mut tx, id).await?;
-    // Keep an issued link valid if the SMTP relay accepts it but the response is lost.
-    crate::core::store::Invalidation::tables(&["users"]).commit(tx).await?;
-    if !delivery.send(invitation, language).await {
-        return Err(ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            localized(
-                &headers,
-                [
-                    "The relay did not confirm delivery. Try again from the user account page.",
-                    "Le serveur SMTP n’a pas confirmé l’envoi. Réessayez depuis la fiche utilisateur.",
-                    "邮件服务器未确认发送。请从用户账户页面重试。",
-                ],
-            ),
-        ));
-    }
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -249,71 +202,4 @@ impl Acceptance {
         crate::core::store::Invalidation::tables(&["users"]).commit(tx).await?;
         Ok(id)
     }
-}
-
-#[derive(Deserialize)]
-struct TestMail {
-    recipient: String,
-}
-
-async fn smtp_test(
-    State(state): State<AppState>,
-    WebAccount(actor, headers): WebAccount,
-    body: Result<Json<TestMail>, JsonRejection>,
-) -> Result<StatusCode, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, &["PARAMS_EDIT"]).await?;
-    let body = accounts::input(body)?;
-    let recipient = normalized_email(&body.recipient).ok_or_else(|| {
-        ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid recipient email address",
-        )
-    })?;
-    let smtp = Transport::load(&state).await?.ok_or_else(|| {
-        ApiError::new(
-            StatusCode::CONFLICT,
-            localized(
-                &headers,
-                [
-                    "Save the platform SMTP settings before sending a test email",
-                    "Enregistrez les réglages SMTP avant d’envoyer un e-mail de test",
-                    "请先保存平台 SMTP 设置，再发送测试邮件",
-                ],
-            ),
-        )
-    })?;
-    let mut tx = state.pool.begin().await?;
-    actor.lock_web_session(&mut tx, &headers).await?;
-    accounts::require_write(&mut tx, &actor, &headers, "PARAMS_EDIT").await?;
-    tx.commit().await?;
-    let subject = localized(
-        &headers,
-        [
-            "Galaris SMTP test",
-            "Test SMTP de Galaris",
-            "Galaris SMTP 测试",
-        ],
-    );
-    let body = localized(
-        &headers,
-        [
-            "This is a test message sent by Galaris through the platform SMTP relay.",
-            "Voici un e-mail de test envoyé par Galaris via le serveur SMTP de la plateforme.",
-            "这是一封由 Galaris 通过平台 SMTP 服务器发送的测试邮件。",
-        ],
-    );
-    if !smtp.send(recipient, subject, body.to_owned()).await {
-        return Err(ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            localized(
-                &headers,
-                [
-                    "The SMTP relay did not confirm submission",
-                    "Le serveur SMTP n’a pas confirmé l’envoi",
-                    "SMTP 服务器未确认发送",
-                ],
-            ),
-        ));
-    }
-    Ok(StatusCode::NO_CONTENT)
 }

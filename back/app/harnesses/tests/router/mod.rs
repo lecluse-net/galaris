@@ -108,7 +108,7 @@ async fn postgres_harness_policy_http_preserves_legacy_limits_and_rejects_stale_
     sqlx::query("INSERT INTO public.harness_execution_configurations (id, provider_code, revision, policy) VALUES ($1,'claude_embedded',4,$2)")
         .bind(policy_id).bind(json!({"max_parallel_tasks": 3, "disabled_capabilities": ["execute"]}))
         .execute(&pool).await.unwrap();
-    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup()
         else { unreachable!() };
     connected(&pool, true);
 

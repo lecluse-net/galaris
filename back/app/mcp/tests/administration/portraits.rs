@@ -114,7 +114,7 @@ pub(super) async fn run(
     let completed = response(call(meta.clone()), StatusCode::OK).await;
     assert_eq!(completed["result"]["isError"], false, "{completed}");
     assert!(has_avatar().await);
-    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup()
         else { unreachable!() };
     connected(pool, false);
     let output = &completed["result"]["structuredContent"];

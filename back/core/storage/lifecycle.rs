@@ -9,7 +9,7 @@ use super::identity::lock_volume;
 use super::{DiskError, DiskIdentity, file_key};
 
 #[derive(Debug)]
-pub(crate) enum PurgeError {
+pub enum PurgeError {
     Database(sqlx::Error),
     Disk(DiskError),
     InvalidReference,
@@ -34,7 +34,7 @@ impl From<DiskError> for PurgeError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PurgeOutcome {
+pub enum PurgeOutcome {
     /// Bytes were physically unlinked and the result committed.
     Removed,
     /// The bound store held no entry, e.g. after interruption after unlink.
@@ -49,11 +49,11 @@ pub(crate) enum PurgeOutcome {
 /// dependency on that domain's journal schema. It runs under `files FOR
 /// UPDATE`. A producer must hold a lock on that file until its reservation
 /// commits; this serializes orphan detection with intent publication.
-pub(crate) type PurgeProtection =
+pub type PurgeProtection =
     for<'a> fn(&'a mut PgConnection, Uuid) -> BoxFuture<'a, Result<bool, sqlx::Error>>;
 
 /// Remove a domain's exact alias, after the caller has checked its authority.
-pub(crate) async fn retire_file_reference(
+pub async fn retire_file_reference(
     tx: &mut Transaction<'_, Postgres>,
     root: &Path,
     uri: &str,
@@ -64,7 +64,7 @@ pub(crate) async fn retire_file_reference(
 
 /// Remove a domain's aliases only below an explicit resource prefix. The
 /// returned UUIDs are provisional until the caller commits its transaction.
-pub(crate) async fn retire_file_references(
+pub async fn retire_file_references(
     tx: &mut Transaction<'_, Postgres>,
     root: &Path,
     prefix: &str,
@@ -88,7 +88,7 @@ async fn lock_root(tx: &mut Transaction<'_, Postgres>, root: &Path) -> Result<()
 
 /// Retire an authorized set of exact file/URI pairs. Verify all pairs before
 /// the first deletion. Never lock an alias ahead of the volume and manifest.
-pub(crate) async fn retire_aliases(
+pub async fn retire_aliases(
     tx: &mut Transaction<'_, Postgres>,
     root: &Path,
     entries: &[(Uuid, String)],
@@ -208,7 +208,7 @@ struct RegisteredFile {
 /// is inherited. A canceled awaiting task does not release database locks in
 /// the middle of physical I/O. If the process dies after unlink, a later pass
 /// syncs the directory again and finalizes the still-pending tombstone.
-pub(crate) async fn purge_retired_file(
+pub async fn purge_retired_file(
     pool: &PgPool,
     root: &Path,
     id: Uuid,
@@ -221,7 +221,7 @@ pub(crate) async fn purge_retired_file(
 
 /// A pending domain job owns both the effect and its acknowledgement. `None`
 /// means it is protected; filesystem I/O and registry writes were not started.
-pub(crate) async fn purge_orphaned_file(
+pub async fn purge_orphaned_file(
     pool: &PgPool,
     root: &Path,
     id: Uuid,
@@ -249,18 +249,18 @@ async fn run_purge(
 }
 
 #[cfg(test)]
-pub(crate) struct OrphanPurgePage {
-    pub(crate) next_cursor: Option<Uuid>,
-    pub(crate) removed: usize,
-    pub(crate) completed_without_bytes: usize,
-    pub(crate) protected: usize,
-    pub(crate) deferred: usize,
+pub struct OrphanPurgePage {
+    pub next_cursor: Option<Uuid>,
+    pub removed: usize,
+    pub completed_without_bytes: usize,
+    pub protected: usize,
+    pub deferred: usize,
 }
 
 /// Read committed pending tombstones in index order. A caller can stop
 /// between pages; a failure on one entry cannot starve independent repairs.
 #[cfg(test)]
-pub(crate) async fn purge_orphaned_page(
+pub async fn purge_orphaned_page(
     pool: &PgPool,
     root: &Path,
     after: Option<Uuid>,

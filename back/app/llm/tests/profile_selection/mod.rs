@@ -113,7 +113,7 @@ async fn postgres_standalone_profile_selection_freezes_only_the_exact_configured
     // A browser may have the old catalogue open during a profile change.
     // Tool calls must see the transaction's own bindings and no other
     // reader should see an uncommitted profile or model.
-    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup()
         else { unreachable!() };
     connected(&pool, true);
     let published = evaluation_models(&pool).await.unwrap();

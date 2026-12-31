@@ -7,7 +7,7 @@ use std::{
     io::{self, Write as _},
 };
 
-pub(crate) fn run(
+pub fn run(
     options: &[String],
     codes: impl Iterator<Item = &'static str>,
     policies: impl Iterator<Item = (&'static str, [&'static str; 2])>,
@@ -20,7 +20,7 @@ pub(crate) fn run(
     Ok(())
 }
 
-fn render<'a>(
+pub(crate) fn render<'a>(
     target: &str,
     codes: impl Iterator<Item = &'a str>,
     policies: impl Iterator<Item = (&'a str, [&'a str; 2])>,

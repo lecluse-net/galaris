@@ -11,21 +11,21 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use super::ApiError;
 
-pub(crate) enum Disposition {
+pub enum Disposition {
     Inline,
     Attachment,
 }
 
-pub(crate) struct Representation<'a> {
-    pub(crate) name: &'a str,
-    pub(crate) media_type: &'a str,
-    pub(crate) size: u64,
-    pub(crate) sha256: &'a str,
-    pub(crate) disposition: Disposition,
-    pub(crate) content_security_policy: Option<&'static str>,
+pub struct Representation<'a> {
+    pub name: &'a str,
+    pub media_type: &'a str,
+    pub size: u64,
+    pub sha256: &'a str,
+    pub disposition: Disposition,
+    pub content_security_policy: Option<&'static str>,
 }
 
-pub(crate) async fn serve(
+pub async fn serve(
     mut file: tokio::fs::File,
     input: Representation<'_>,
     request: &HeaderMap,
@@ -160,7 +160,7 @@ const SOURCE_MEDIA: &[&str] = &[
     "text/x-java-source",
 ];
 
-pub(crate) fn source_code(name: &str, media_type: &str) -> bool {
+pub fn source_code(name: &str, media_type: &str) -> bool {
     let name = name
         .rsplit(['/', '\\'])
         .next()

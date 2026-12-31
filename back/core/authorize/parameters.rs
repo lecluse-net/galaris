@@ -6,7 +6,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{
+use crate::core::params::{self,
     administration,
     definitions::{Parameter, find_parameter},
     reveal_managed_secret,
@@ -18,7 +18,7 @@ use crate::core::{
 };
 
 #[cfg(test)]
-#[path = "tests/routes/mod.rs"]
+#[path = "tests/parameters.rs"]
 mod tests;
 
 #[derive(Serialize)]
@@ -110,7 +110,14 @@ async fn list(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<List>, ApiError> {
-    let rows = administration::visible(&state.pool, &actor, &headers).await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+    let codes = administration::codes(false);
+    let grants = super::granted_codes_in(&mut *tx, &actor, codes).await?;
+    if grants.is_empty() {
+        return Err(super::missing_privileges(&headers, codes));
+    }
+    let rows = administration::visible_in(&mut tx, &grants).await?;
+    tx.commit().await?;
     let params = rows
         .into_iter()
         .filter_map(|(name, value, digest)| {
@@ -183,7 +190,7 @@ async fn update(
             None => update.value,
         };
         let value = parameter
-            .normalize(requested, super::is_dev())
+            .normalize(requested, params::is_dev())
             .map_err(|message| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message))?;
         let stored = match value {
             Some(value) if parameter.secret && !value.is_empty() => Some(
@@ -203,7 +210,7 @@ async fn update(
     };
     crate::core::store::Invalidation::settings().commit_if(tx, changed).await?;
     if changed {
-        super::invalidate(&state.pool);
+        params::invalidate(&state.pool);
     }
     Ok(Json(Updated {
         status: "success",

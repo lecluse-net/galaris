@@ -1,4 +1,5 @@
 //! The Lab registers a Work identity and reads the current canonical values.
+use crate::core::authorize::ActorGrants as _;
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},

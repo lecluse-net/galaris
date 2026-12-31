@@ -1,6 +1,7 @@
 //! Internal v1 admission, observation and control. The caller owns its business
 //! transaction. InferenceStore is the only queue and the only lease authority.
 
+use crate::core::authorize::ActorGrants as _;
 use crate::{
     app::inference::store::{self, InferenceAuthority, InferenceStore, StoreError},
     core::{crypto::Encryption, user::Actor},

@@ -1,5 +1,6 @@
 //! Human decisions for the shared journal. A generic approval never releases a
 //! Rust-owned parked operation, whose producer must revalidate its own proof.
+use crate::core::authorize::ActorGrants as _;
 use super::*;
 use crate::{
     app::services::{authorization_views, runtime_permissions},

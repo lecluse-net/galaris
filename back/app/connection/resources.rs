@@ -1,5 +1,6 @@
 //! Connection-scoped resource identifiers. Providers supply canonical ancestors,
 //! never a list of ancestors supplied by a caller.
+use crate::core::authorize::ActorGrants as _;
 use crate::{
     app::{
         agent::share_directory::directory,

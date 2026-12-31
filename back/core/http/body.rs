@@ -70,7 +70,7 @@ impl HttpBody for Metered {
     }
 }
 
-pub(crate) async fn meter(request: Request, next: Next) -> Response {
+pub async fn meter(request: Request, next: Next) -> Response {
     if request.body().is_end_stream() {
         return next.run(request).await;
     }

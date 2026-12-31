@@ -3,7 +3,7 @@
 use crate::core::user::Actor;
 use sqlx::PgPool;
 
-pub(crate) async fn check_many(
+pub async fn check_many(
     pool: &PgPool,
     actors: &[&Actor],
     codes: &[&str],

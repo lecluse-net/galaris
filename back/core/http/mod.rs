@@ -12,22 +12,22 @@ use tokio_util::sync::CancellationToken;
 
 use super::crypto::Encryption;
 
-pub(crate) mod rate_limit;
-pub(crate) mod body;
-pub(crate) mod performance;
-pub(crate) mod openapi;
+pub mod rate_limit;
+pub mod body;
+pub mod performance;
+pub mod openapi;
 #[cfg(target_os = "linux")]
-pub(crate) mod file_response;
+pub mod file_response;
 
 /// Include the reply body in a short HTTP exchange's deadline.
-pub(crate) fn control_request(
+pub fn control_request(
     request: reqwest::RequestBuilder,
     default: u32,
 ) -> reqwest::RequestBuilder {
     control_request_after(request, default, std::time::Duration::ZERO)
 }
 
-pub(crate) fn control_request_after(
+pub fn control_request_after(
     request: reqwest::RequestBuilder,
     default: u32,
     server_wait: std::time::Duration,
@@ -40,7 +40,7 @@ pub(crate) fn control_request_after(
 
 /// Collect a body only when the consumer needs the complete value. Grow from
 /// received chunks, without allocating from an untrusted Content-Length.
-pub(crate) async fn read_body(body: axum::body::Body) -> Result<Vec<u8>, ApiError> {
+pub async fn read_body(body: axum::body::Body) -> Result<Vec<u8>, ApiError> {
     use futures_util::StreamExt;
 
     let mut stream = body.into_data_stream();
@@ -105,14 +105,14 @@ impl ApiError {
         }
     }
 
-    pub(crate) fn with_code(mut self, code: &'static str) -> Self {
+    pub fn with_code(mut self, code: &'static str) -> Self {
         self.code = Some(code);
         self
     }
 
     /// Opt in to the legacy field-validation envelope using only static metadata.
     /// Do not pass submitted values or parser diagnostics to an error response.
-    pub(crate) fn body_validation(
+    pub fn body_validation(
         field: &'static str,
         kind: &'static str,
         msg: &'static str,
@@ -120,11 +120,11 @@ impl ApiError {
         Self::validation(vec!["body", field], kind, msg)
     }
 
-    pub(crate) fn invalid_body(kind: &'static str, msg: &'static str) -> Self {
+    pub fn invalid_body(kind: &'static str, msg: &'static str) -> Self {
         Self::validation(vec!["body"], kind, msg)
     }
 
-    pub(crate) fn path_validation(
+    pub fn path_validation(
         field: &'static str,
         kind: &'static str,
         msg: &'static str,
@@ -140,7 +140,7 @@ impl ApiError {
         }
     }
 
-    pub(crate) fn status(&self) -> StatusCode {
+    pub fn status(&self) -> StatusCode {
         self.status
     }
 
@@ -187,7 +187,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-pub(crate) fn query_flag(value: Option<&str>) -> Result<Option<bool>, ApiError> {
+pub fn query_flag(value: Option<&str>) -> Result<Option<bool>, ApiError> {
     match value.map(str::to_ascii_lowercase).as_deref() {
         None => Ok(None),
         Some("true" | "1" | "yes" | "y" | "on" | "t") => Ok(Some(true)),
@@ -214,7 +214,7 @@ pub fn localized<'a>(headers: &HeaderMap, translations: [&'a str; 3]) -> &'a str
 }
 
 // Pydantic preserves all six digits for non-zero PostgreSQL microseconds.
-pub(crate) fn timestamp<S: serde::Serializer>(
+pub fn timestamp<S: serde::Serializer>(
     value: &chrono::DateTime<chrono::Utc>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -226,7 +226,7 @@ pub(crate) fn timestamp<S: serde::Serializer>(
     serializer.serialize_str(&value.to_rfc3339_opts(precision, true))
 }
 
-pub(crate) fn optional_timestamp<S: serde::Serializer>(
+pub fn optional_timestamp<S: serde::Serializer>(
     value: &Option<chrono::DateTime<chrono::Utc>>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -236,4 +236,8 @@ pub(crate) fn optional_timestamp<S: serde::Serializer>(
     }
 }
 
-pub(crate) mod remote_json;
+pub mod remote_json;
+
+#[cfg(test)]
+#[path = "tests/orm_pool.rs"]
+mod orm_pool;

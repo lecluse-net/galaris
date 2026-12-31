@@ -213,9 +213,10 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let app = user::routes()
+    crate::subscribe_agent_events();
+    let app = crate::core::authorize::identity_routes()
         .merge(crate::account_routes())
-        .merge(crate::core::user::team::user_routes(crate::project_team_access))
+        .merge(crate::core::authorize::team_routes(crate::project_team_access))
         .with_state(state.clone());
     let server = tokio::spawn(async move {
         axum::serve(
@@ -490,7 +491,7 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
     .await;
 
     let position = format!("{path}/position");
-    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup()
         else { unreachable!() };
     connected(&pool, true);
     let before = crate::core::user::team::get(&pool, primary).await.unwrap().unwrap();
@@ -554,7 +555,7 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
         "http://{}/api/teams/{primary}",
         listener.local_addr().unwrap()
     );
-    let failing_app = crate::core::user::team::user_routes(projection_failure).with_state(state);
+    let failing_app = crate::core::authorize::team_routes(projection_failure).with_state(state);
     let failing_server =
         tokio::spawn(async move { axum::serve(listener, failing_app).await.unwrap() });
     expect(

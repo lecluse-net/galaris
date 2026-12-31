@@ -31,7 +31,7 @@ const LEGACY_BASE64: GeneralPurpose = GeneralPurpose::new(
 );
 
 #[derive(Debug)]
-pub(crate) enum Error {
+pub enum Error {
     InvalidStoredIdentity,
     Entropy,
     Signing,
@@ -68,19 +68,19 @@ impl From<sqlx::Error> for Error {
 
 /// Consumers can publish the application server key and sign an ES256 JWS
 /// input. There is deliberately no accessor for the private scalar.
-pub(crate) struct Identity {
+pub struct Identity {
     public_key: String,
     signing_key: SigningKey,
 }
 
 impl Identity {
     /// Base64url-encoded uncompressed P-256 point. Keep the historical spelling.
-    pub(crate) fn public_key(&self) -> &str {
+    pub fn public_key(&self) -> &str {
         &self.public_key
     }
 
     /// Return `r || s`, suitable for the ES256 JSON Web Signature wire format.
-    pub(crate) fn sign_es256(&self, signing_input: &[u8]) -> Result<[u8; 64], Error> {
+    pub fn sign_es256(&self, signing_input: &[u8]) -> Result<[u8; 64], Error> {
         let signature: Signature = self
             .signing_key
             .try_sign(signing_input)
@@ -218,7 +218,7 @@ async fn stored<'e>(database: impl PgExecutor<'e>) -> Result<Option<Option<Strin
 /// A durable delivery signs with the current identity and walks away instead
 /// of rotating it. The caller's transaction keeps key replacement ordered
 /// with the signed effect; contention must not hold that delivery open.
-pub(crate) async fn read_locked(
+pub async fn read_locked(
     db: &mut PgConnection,
     encryption: &Encryption,
 ) -> Result<Option<Identity>, Error> {
@@ -234,7 +234,7 @@ pub(crate) async fn read_locked(
 
 /// Call when starting the real Chat Push transport. A failed validation never
 /// overwrites or backfills an existing row, even when the value is NULL.
-pub(crate) async fn load_or_initialize(
+pub async fn load_or_initialize(
     pool: &PgPool,
     encryption: &Encryption,
 ) -> Result<Identity, Error> {
@@ -270,7 +270,7 @@ pub(crate) async fn load_or_initialize(
 
 /// Initialize the identity in the application catalogue transaction.
 /// Never mint a replacement if existing devices may still depend on it.
-pub(crate) async fn prepare_startup(
+pub async fn prepare_startup(
     connection: &mut PgConnection,
     encryption: &Encryption,
 ) -> Result<(), Error> {

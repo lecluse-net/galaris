@@ -1,0 +1,32 @@
+[package]
+name = "galaris-core-params"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+galaris-core-crypto = { path = "../crypto" }
+dbadmin = { path = "../dbadmin" }
+galaris-core-store = { path = "../store" }
+galaris-core-util = { path = "../util" }
+base64.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+p256.workspace = true
+sec1.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true

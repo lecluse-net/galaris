@@ -18,10 +18,24 @@ use url::Url;
 
 use super::{PROFILE_COLUMNS, Profile, SigningAccount, account_language, password::random_token};
 use crate::core::{
-    authorize::{self, RoleClaim},
     http::{ApiError, AppState, localized},
     params,
 };
+
+#[derive(FromRow, Serialize)]
+pub struct SessionRole {
+    role_id: i32,
+    role_code: String,
+    role_name: Option<String>,
+    assignment_id: i32,
+}
+
+/// An identity-only server can issue a session without additional claims.
+/// The full server supplies a resolver bound to the current transaction.
+#[derive(Clone, Copy)]
+pub struct SessionClaims(pub for<'a> fn(
+    &'a mut PgConnection, i32, Option<i32>,
+) -> futures_util::future::BoxFuture<'a, Result<Option<SessionRole>, sqlx::Error>>);
 
 const COOKIE_NAME: &str = "galaris_refresh";
 const SECONDS_IN_30_DAYS: u64 = 30 * 24 * 60 * 60;
@@ -51,7 +65,7 @@ pub(super) async fn session_profile(
     .await
 }
 
-pub(crate) async fn live_session_profile(
+pub async fn live_session_profile(
     db: impl PgExecutor<'_>,
     user: i32,
     auth_version: i32,
@@ -60,7 +74,7 @@ pub(crate) async fn live_session_profile(
     session_profile(db, user, auth_version, None, Some(family)).await
 }
 
-pub(crate) async fn lock_live_session(
+pub async fn lock_live_session(
     db: &mut PgConnection,
     user: i32,
     auth_version: i32,
@@ -80,7 +94,7 @@ pub(crate) async fn lock_live_session(
     .is_some())
 }
 
-pub(crate) async fn lock_session_family(
+pub async fn lock_session_family(
     db: &mut PgConnection,
     user_id: i32,
     family: &str,
@@ -98,7 +112,7 @@ pub(crate) async fn lock_session_family(
 
 /// A deferred operation stores only a fingerprint. Its grant check already
 /// holds the owner lock. Historical web credentials can omit the family.
-pub(crate) async fn live_session_fingerprint(
+pub async fn live_session_fingerprint(
     db: &mut PgConnection,
     user: i32,
     version: i32,
@@ -118,7 +132,7 @@ pub(crate) async fn live_session_fingerprint(
     .await
 }
 
-pub(crate) async fn serve_retention(pool: PgPool, shutdown: CancellationToken) {
+pub async fn serve_retention(pool: PgPool, shutdown: CancellationToken) {
     let mut ticks = tokio::time::interval(std::time::Duration::from_secs(3600));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -158,7 +172,7 @@ struct Session {
 }
 
 #[derive(FromRow)]
-pub(super) struct SessionUser {
+pub struct SessionUser {
     pub id: i32,
     pub email: String,
     pub display_name: Option<String>,
@@ -176,7 +190,7 @@ struct AccessClaims<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     session_family: Option<&'a str>,
     #[serde(flatten)]
-    role: Option<RoleClaim>,
+    role: Option<SessionRole>,
 }
 
 #[derive(Deserialize)]
@@ -191,10 +205,9 @@ pub fn routes() -> Router<AppState> {
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/refresh", post(refresh))
         .route("/api/auth/keep-alive", post(keep_alive))
-        .route("/api/authorize/switch-role", post(switch_role))
 }
 
-pub(super) fn assert_same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
+pub fn assert_same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return Ok(());
     };
@@ -332,6 +345,7 @@ fn user_agent(headers: &HeaderMap) -> Option<String> {
 }
 
 pub(super) async fn start_session(
+    claims: SessionClaims,
     state: &AppState,
     headers: &HeaderMap,
     user: &SessionUser,
@@ -361,7 +375,7 @@ pub(super) async fn start_session(
     sqlx::query("INSERT INTO user_refresh_sessions (user_id, family_id, token_hash, expires_at, user_agent) VALUES ($1, $2, $3, $4, $5)")
         .bind(user.id).bind(&family).bind(token_hash(&token)).bind(Utc::now() + Duration::days(30))
         .bind(user_agent(headers)).execute(&mut *transaction).await?;
-    let access = access_token(&mut *transaction, user, None, Some(&family), key).await?;
+    let access = access_token(claims, &mut transaction, user, None, Some(&family), key).await?;
     let mut response = token_response(access);
     set_cookie(&mut response, state, Some(&token))?;
     transaction.commit().await?;
@@ -441,19 +455,20 @@ async fn rotate(
 }
 
 async fn access_token(
-    database: impl sqlx::PgExecutor<'_>,
+    claims: SessionClaims,
+    database: &mut PgConnection,
     user: &SessionUser,
     role: Option<i32>,
     family: Option<&str>,
     key: &str,
 ) -> Result<String, ApiError> {
-    let role = authorize::role_claim(database, user.id, role).await?;
+    let role = (claims.0)(database, user.id, role).await?;
     signed_access(user, role, family, key)
 }
 
-fn signed_access(
+pub fn signed_access(
     user: &SessionUser,
-    role: Option<RoleClaim>,
+    role: Option<SessionRole>,
     family: Option<&str>,
     key: &str,
 ) -> Result<String, ApiError> {
@@ -473,7 +488,7 @@ fn signed_access(
     .map_err(|_| ApiError::internal())
 }
 
-fn token_response(access: String) -> Response {
+pub fn token_response(access: String) -> Response {
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({"access_token":access,"token_type":"bearer"})),
@@ -481,7 +496,11 @@ fn token_response(access: String) -> Response {
         .into_response()
 }
 
-async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+async fn refresh(
+    State(state): State<AppState>,
+    axum::Extension(claims): axum::Extension<SessionClaims>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     assert_same_origin(&headers)?;
     let key = signing_key(&state).await?;
     let rotation = match refresh_cookie(&headers) {
@@ -516,13 +535,14 @@ async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
         })
         .filter(|token| token.claims.iat <= Utc::now().timestamp())
         .and_then(|token| token.claims.role_id);
-    let access = access_token(&state.pool, &user, role, Some(&family), &key).await?;
+    let access = access_token(claims, &mut *state.pool.acquire().await?, &user, role, Some(&family), &key).await?;
     let mut response = token_response(access);
     set_cookie(&mut response, &state, Some(&token))?;
     Ok(response)
 }
 
 async fn keep_alive(
+    axum::Extension(claims): axum::Extension<SessionClaims>,
     State(state): State<AppState>,
     SigningAccount(actor, headers, key): SigningAccount,
 ) -> Result<Response, ApiError> {
@@ -536,7 +556,8 @@ async fn keep_alive(
         is_active: true,
     };
     let token = access_token(
-        &mut *tx,
+        claims,
+        &mut tx,
         &user,
         actor.role_id,
         actor.session_family.as_deref(),
@@ -545,32 +566,4 @@ async fn keep_alive(
     .await?;
     tx.commit().await?;
     Ok(token_response(token))
-}
-
-#[derive(Deserialize)]
-struct SwitchRole {
-    role_id: i32,
-}
-
-async fn switch_role(
-    State(state): State<AppState>,
-    SigningAccount(actor, headers, key): SigningAccount,
-    body: Result<Json<SwitchRole>, axum::extract::rejection::JsonRejection>,
-) -> Result<Response, ApiError> {
-    let SwitchRole { role_id } = super::accounts::input(body)?;
-    let mut tx = state.pool.begin().await?;
-    actor.lock_web_session(&mut tx, &headers).await?;
-    let role = authorize::lock_role_claim(&mut tx, actor.user.id, role_id).await?
-        .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, localized(&headers,
-            ["You do not have this role", "Ce rôle ne vous est pas attribué", "您没有此角色"])))?;
-    let user = SessionUser {
-        id: actor.user.id,
-        email: actor.user.email,
-        display_name: actor.user.display_name,
-        auth_version: actor.auth_version,
-        is_active: true,
-    };
-    let access = signed_access(&user, Some(role), actor.session_family.as_deref(), &key)?;
-    tx.commit().await?;
-    Ok(token_response(access))
 }

@@ -6,76 +6,13 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::*;
-use crate::core::{crypto::Encryption, params::{AUTH_SECRET_KEY, definitions::catalogue, seed_defaults, stored_value}};
+use axum::http::StatusCode;
+use crate::core::{authorize, http::AppState};
+use crate::core::{crypto::Encryption, params::{AUTH_SECRET_KEY, seed_catalogue, stored_value}};
 
 const MASTER_KEY: &str = "synthetic legacy master passphrase 01";
 const ENGLISH_PROMPT: &str = "ai.topic-continuity-system-prompt";
 const SMTP_PASSWORD: &str = "PLATFORM_SMTP_PASSWORD";
-
-#[test]
-fn embedded_parameter_contract_has_a_unique_policy_and_usable_defaults() {
-    let rows = catalogue();
-    assert!(rows.windows(2).all(|pair| pair[0].name < pair[1].name));
-    for parameter in rows {
-        assert!(
-            parameter
-                .normalize(parameter.default.clone(), false)
-                .is_ok(),
-            "invalid default for {}",
-            parameter.name
-        );
-    }
-    for key in ["ai.planner-system-prompt", "ai.work-objective-system-prompt"] {
-        let prompt = find_parameter(key).unwrap();
-        let default = prompt.prompt_default().unwrap();
-        assert!(!default.trim().is_empty());
-        assert_eq!(prompt.display_value(None).as_deref(), Some(default));
-        assert_eq!(prompt.normalize(Some(default.into()), false).unwrap(), None);
-        let custom = Some("Synthetic custom instructions".to_owned());
-        assert_eq!(prompt.normalize(custom.clone(), false).unwrap(), custom);
-    }
-    let work = find_parameter("WORK_ROOT_RESERVE_TOKENS").unwrap();
-    assert_eq!(
-        work.privileges(),
-        Some(["WORK_CONFIG_ACCESS", "WORK_CONFIG_EDIT"])
-    );
-    assert_eq!(
-        work.normalize(None, false).unwrap().as_deref(),
-        Some("30000")
-    );
-    assert!(work.normalize(Some("0".into()), false).is_err());
-    assert!(find_parameter("TASK_ROOT_RESERVE_TOKENS").is_none());
-    let private = find_parameter(AUTH_SECRET_KEY).unwrap();
-    assert!(private.secret);
-    assert!(private.privileges().is_none());
-    let default = find_parameter(ENGLISH_PROMPT)
-        .unwrap()
-        .prompt_default()
-        .unwrap();
-    assert!(default.contains("weak, revisable evidence"));
-    assert_eq!(
-        find_parameter(ENGLISH_PROMPT)
-            .unwrap()
-            .normalize(Some(default.into()), false)
-            .unwrap(),
-        None
-    );
-}
-
-#[test]
-fn managed_secret_read_preserves_plaintext_legacy_and_rejects_an_unverified_envelope() {
-    let encryption = Encryption::from_master_key(Some(MASTER_KEY), false).unwrap();
-    let other =
-        Encryption::from_master_key(Some("different synthetic master passphrase"), false).unwrap();
-    let legacy = "synthetic plaintext smtp credential";
-    assert_eq!(reveal_managed_secret(&encryption, legacy).unwrap(), legacy);
-    assert_eq!(
-        reveal_managed_secret(&encryption, &encryption.encrypt(legacy)).unwrap(),
-        legacy
-    );
-    assert!(reveal_managed_secret(&encryption, &other.encrypt(legacy)).is_err());
-}
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
@@ -136,14 +73,14 @@ async fn postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grant
     use std::time::Duration;
     let ready = Arc::new(tokio::sync::Notify::new());
     let (app, _io) = websocket::attach_with_wakeups(
-        routes().with_state(state.clone()),
+        authorize::routes().with_state(state.clone()),
         state.clone(),
         "https://example.invalid",
         &websocket::Registry {
             rooms: &[], events: &[], other_subjects: &[], notification_subjects: &[],
             private_notices: &[],
         },
-        vec![crate::core::store::wakeup(), Wakeup::Notice("test.ready", ready.clone())],
+        vec![crate::core::websocket::store_wakeup(), Wakeup::Notice("test.ready", ready.clone())],
     );
     tokio::time::timeout(Duration::from_secs(5), ready.notified()).await.unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -238,7 +175,7 @@ async fn postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grant
         sqlx::query("UPDATE public.params SET value=$1 WHERE name='DEFAULT_LANGUAGE'")
             .bind(value).execute(&mut *tx).await.unwrap();
         websocket::notify(&mut tx, crate::core::websocket::SETTINGS_WAKE, None, Value::Null).await.unwrap();
-        let own = super::super::stored_value_in(&mut *tx, "DEFAULT_LANGUAGE").await.unwrap();
+        let own = crate::core::params::stored_value_in(&mut *tx, "DEFAULT_LANGUAGE").await.unwrap();
         assert_eq!(own.as_deref(), Some(value));
         assert_ne!(language().await.unwrap().as_deref(), Some(value));
         if commit {
@@ -312,8 +249,8 @@ async fn postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grant
     // Reconciliation accepts the real stored envelope and must not rewrite a secret,
     // a user-selected language or the origin of a customized prompt.
     let mut tx = pool.begin().await.unwrap();
-    seed_defaults(&mut tx, &encryption).await.unwrap();
-    seed_defaults(&mut tx, &encryption).await.unwrap();
+    seed_catalogue(&mut tx, &encryption).await.unwrap();
+    seed_catalogue(&mut tx, &encryption).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(
         stored_value(&pool, "DEFAULT_LANGUAGE")

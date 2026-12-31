@@ -1,5 +1,6 @@
 //! Shared titles and legacy agent groups. Group membership also grants access
 //! to documents, so retirement projects the former members before detaching them.
+use crate::core::authorize::ActorGrants as _;
 use super::{ALL, EDIT, Group, Title};
 use crate::{
     app::agent::lifecycle,

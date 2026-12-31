@@ -1,12 +1,12 @@
 #[cfg(target_os="linux")]
 mod sealed;
 #[cfg(target_os="linux")]
-pub(crate) use sealed::sealed_file;
+pub use sealed::sealed_file;
 
 #[cfg(target_os = "linux")]
 mod disk;
 #[cfg(target_os = "linux")]
-pub(crate) use disk::chat;
+pub use disk::chat;
 #[cfg(target_os = "linux")]
 mod identity;
 #[cfg(target_os = "linux")]
@@ -17,38 +17,38 @@ mod registry;
 mod models;
 
 #[cfg(target_os = "linux")]
-pub(crate) use disk::{bind_writable_legacy_root, remove_thumbnail, unlink_legacy_uuid};
+pub use disk::{bind_writable_legacy_root, remove_thumbnail, unlink_legacy_uuid};
 #[cfg(target_os = "linux")]
-pub(crate) use disk::{link_anonymous, open_path, open_root};
+pub use disk::{link_anonymous, open_path, open_root};
 #[cfg(target_os = "linux")]
-pub(crate) use disk::{
+pub use disk::{
     DiskError, DiskIdentity, StagedFile, file_key, parse_resource_limit, read_immutable_file,
     read_memory_resource, verify_disk_file,
 };
 #[cfg(target_os = "linux")]
-pub(crate) use registry::{
+pub use registry::{
     DerivativeWrite, FileRegistration, derivative, derivative_status, store_derivative,
 };
-pub(crate) use registry::{
+pub use registry::{
     FileLock, Manifest, add_alias, add_aliases, alias_prefixes, has_alias, lock_alias, lock_files,
     lock_image, lock_manifest, rename_file,
 };
 #[cfg(target_os = "linux")]
-pub(crate) use image::{ImageReadError, read_immutable_image};
+pub use image::{ImageReadError, read_immutable_image};
 #[cfg(target_os = "linux")]
-pub(crate) use lifecycle::{
+pub use lifecycle::{
     PurgeError, PurgeOutcome, purge_orphaned_file,
     purge_retired_file, retire_aliases, retire_file_reference, retire_file_references,
 };
 
 /// A display name is mutable metadata, never a storage key or a relative path.
-pub(crate) fn display_name(input: &str) -> Option<String> {
+pub fn display_name(input: &str) -> Option<String> {
     // public.files.name is varchar(512).
     display_component(input).filter(|name| name.chars().count() <= 512)
 }
 
 /// A remote name is a single component. Its provider owns the size rules.
-pub(crate) fn display_component(input: &str) -> Option<String> {
+pub fn display_component(input: &str) -> Option<String> {
     use unicode_normalization::UnicodeNormalization;
     let name: String = input.trim().nfc().collect();
     if name.is_empty()
@@ -64,18 +64,18 @@ pub(crate) fn display_component(input: &str) -> Option<String> {
 #[cfg(test)]
 include!("tests/cases.rs");
 
-pub(crate) fn configured_image_root() -> Option<std::path::PathBuf> {
+pub fn configured_image_root() -> Option<std::path::PathBuf> {
     configured_file_root()
 }
 
-pub(crate) fn configured_file_root() -> Option<std::path::PathBuf> {
+pub fn configured_file_root() -> Option<std::path::PathBuf> {
     std::env::var_os("GALARIS_FILE_ROOT")
         .map(std::path::PathBuf::from)
         .filter(|root| root.is_absolute())
 }
 
-pub(crate) use models::MODELS;
-pub(crate) const RECONCILERS: &[&crate::core::dbadmin::module_actions::ModuleReconciler] = &[
+pub use models::MODELS;
+pub const RECONCILERS: &[&crate::core::dbadmin::module_actions::ModuleReconciler] = &[
     #[cfg(target_os = "linux")]
     &identity::RECONCILER,
 ];

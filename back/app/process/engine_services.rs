@@ -1,5 +1,6 @@
 //! Process engine catalogue and diagnostics. Only configured service rows appear
 //! in the picker. Health, like Python's registry.get(), uses the exact engine code.
+use crate::core::authorize::ActorGrants as _;
 use axum::{
     Json, Router,
     extract::{Path, State},

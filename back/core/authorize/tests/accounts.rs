@@ -8,7 +8,9 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::core::{crypto::Encryption, user};
+use crate::core::crypto::Encryption;
+use futures_util::future::BoxFuture;
+use sqlx::PgPool;
 
 const ADMIN: &str = "observer-admin@example.invalid";
 const MANAGED: &str = "observer-managed@example.invalid";
@@ -107,8 +109,8 @@ async fn account_lifecycle_observer_sees_only_committed_changes() {
     .unwrap();
 
     let master = std::env::var("ENCRYPTION_MASTER_KEY").unwrap();
-    let app = user::routes()
-        .merge(routes(AccountHooks {
+    let app = crate::core::authorize::identity_routes()
+        .merge(crate::core::authorize::account_routes(AccountHooks {
             project_access: project,
             notify_initial_teams: |_| Box::pin(async { panic!("no initial team requested") }),
             settings: &[],

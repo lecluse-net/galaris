@@ -4,13 +4,13 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
 use crate::core::http::ApiError;
 
-pub(crate) fn random_token<const N: usize>() -> Result<String, ApiError> {
+pub fn random_token<const N: usize>() -> Result<String, ApiError> {
     let mut random = [0; N];
     getrandom::fill(&mut random).map_err(|_| ApiError::internal())?;
     Ok(URL_SAFE_NO_PAD.encode(random))
 }
 
-pub(super) async fn verify(password: &str, hash: &str) -> Result<bool, ApiError> {
+pub async fn verify(password: &str, hash: &str) -> Result<bool, ApiError> {
     let password = password.to_owned();
     let hash = hash.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -22,14 +22,14 @@ pub(super) async fn verify(password: &str, hash: &str) -> Result<bool, ApiError>
     .map_err(|_| ApiError::internal())
 }
 
-pub(super) async fn hash(password: String) -> Result<String, ApiError> {
+pub async fn hash(password: String) -> Result<String, ApiError> {
     tokio::task::spawn_blocking(move || bcrypt::hash(password, bcrypt::DEFAULT_COST))
         .await
         .map_err(|_| ApiError::internal())?
         .map_err(|_| ApiError::internal())
 }
 
-pub(super) fn validate(value: &str) -> Result<(), ApiError> {
+pub fn validate(value: &str) -> Result<(), ApiError> {
     let invalid = |kind, msg| ApiError::body_validation("password", kind, msg);
     // Match the request schema before checking the bcrypt byte limit. These
     // are distinct errors for consumers that attach validation to the field.

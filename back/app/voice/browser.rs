@@ -1,5 +1,6 @@
 //! Browser audio belongs to one human member of an existing direct Chat room.
 //! PostgreSQL fences concurrent starts and outlives the process-local transport.
+use crate::core::authorize::ActorGrants as _;
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};

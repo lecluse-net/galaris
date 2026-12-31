@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 /// Only an absent legacy locator allows the immutable store to take over.
 /// An unsafe path, a foreign volume or corrupt bytes must remain an error.
-pub(crate) async fn read_memory_resource(
+pub async fn read_memory_resource(
     db: &mut PgConnection,
     id: Uuid,
     expected_hash: &str,

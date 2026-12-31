@@ -14,18 +14,18 @@ use std::{
 use crate::core::params::RESOURCE_LIMIT_SQL;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
-pub(crate) mod chat;
+pub mod chat;
 mod memory;
-pub(crate) use memory::read_memory_resource;
+pub use memory::read_memory_resource;
 mod staging;
-pub(crate) use staging::StagedFile;
+pub use staging::StagedFile;
 use uuid::Uuid;
 
 const BENEATH: u64 = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_XDEV;
 const LEGACY_MARKER: &[u8] = b".memory-store-uuid";
 
 #[derive(Debug)]
-pub(crate) enum DiskError {
+pub enum DiskError {
     Database(sqlx::Error),
     Unavailable,
     Mismatch,
@@ -44,14 +44,14 @@ impl From<io::Error> for DiskError {
     }
 }
 
-pub(crate) fn file_key(id: Uuid) -> String {
+pub fn file_key(id: Uuid) -> String {
     let simple = id.simple().to_string();
     format!("{}/{}/{id}", &simple[..2], &simple[2..4])
 }
 
 const DEFAULT_RESOURCE_LIMIT: i64 = 100_000_000;
 
-pub(crate) fn parse_resource_limit(limit: Option<String>) -> i64 {
+pub fn parse_resource_limit(limit: Option<String>) -> i64 {
     limit
         .and_then(|value| value.trim().parse::<i64>().ok())
         .filter(|value| *value >= 1024)
@@ -59,7 +59,7 @@ pub(crate) fn parse_resource_limit(limit: Option<String>) -> i64 {
 }
 
 /// Read a live file whose exact identity the owning domain has already authorized.
-pub(crate) async fn read_immutable_file(
+pub async fn read_immutable_file(
     db: &mut PgConnection,
     path: &Path,
     id: Uuid,
@@ -109,7 +109,7 @@ fn read_verified(file: File, size: u64, hash: &str) -> Result<Vec<u8>, DiskError
 }
 
 /// Lock both identities through the caller's mutation and compare all bytes.
-pub(crate) async fn verify_disk_file(
+pub async fn verify_disk_file(
     db: &mut PgConnection,
     path: &Path,
     file: Uuid,
@@ -133,7 +133,7 @@ pub(crate) async fn verify_disk_file(
 }
 
 #[derive(Clone)]
-pub(crate) struct DiskIdentity {
+pub struct DiskIdentity {
     path: std::path::PathBuf,
     id: Uuid,
 }
@@ -141,7 +141,7 @@ pub(crate) struct DiskIdentity {
 impl DiskIdentity {
     /// Fetch the live quota with the volume lock. The caller applies its
     /// domain's size policy and repeats admission after long transfers.
-    pub(crate) async fn select_with_limit(
+    pub async fn select_with_limit(
         db: &mut PgConnection,
         path: &Path,
     ) -> Result<(Self, Option<String>), DiskError> {
@@ -155,7 +155,7 @@ impl DiskIdentity {
         Ok((Self { path: path.to_owned(), id }, limit))
     }
 
-    pub(crate) async fn select(db: &mut PgConnection, path: &Path) -> Result<Self, DiskError> {
+    pub async fn select(db: &mut PgConnection, path: &Path) -> Result<Self, DiskError> {
         let id =
             sqlx::query_scalar("SELECT id FROM public.file_stores WHERE code='disk' FOR SHARE")
                 .fetch_optional(db)
@@ -169,7 +169,7 @@ impl DiskIdentity {
 
     /// Check the exact store and anonymous staging primitive used by `publish`.
     /// Dropping the descriptor leaves no named file or identity change.
-    pub(crate) async fn check_writable(self) -> Result<(), DiskError> {
+    pub async fn check_writable(self) -> Result<(), DiskError> {
         tokio::task::spawn_blocking(move || {
             let root = root(&self.path, self.id)?;
             drop(anonymous_stage(&root)?);
@@ -179,7 +179,7 @@ impl DiskIdentity {
         .map_err(|_| DiskError::Unavailable)?
     }
 
-    pub(crate) async fn publish(
+    pub async fn publish(
         self,
         file: Uuid,
         bytes: Vec<u8>,
@@ -193,7 +193,7 @@ impl DiskIdentity {
         .map_err(|_| DiskError::Unavailable)?
     }
 
-    pub(crate) async fn verify(
+    pub async fn verify(
         self,
         file: Uuid,
         size: usize,
@@ -241,7 +241,7 @@ impl DiskIdentity {
 
     /// The caller has authorized the exact identity, checked its storage key
     /// and applied the live resource limit. Recheck the volume on every open.
-    pub(crate) async fn read_verified(
+    pub async fn read_verified(
         &self,
         id: Uuid,
         size: u64,
@@ -256,7 +256,7 @@ impl DiskIdentity {
 
     /// Open an authorized immutable identity for bounded streaming. The caller
     /// has already locked and checked the file manifest in its transaction.
-    pub(crate) async fn open_for_stream(self, id: Uuid, size: u64) -> Result<File, DiskError> {
+    pub async fn open_for_stream(self, id: Uuid, size: u64) -> Result<File, DiskError> {
         tokio::task::spawn_blocking(move || self.open_checked(id, size))
             .await
             .map_err(|_| DiskError::Unavailable)?
@@ -275,7 +275,7 @@ pub(super) fn root(path: &Path, id: Uuid) -> Result<File, DiskError> {
     Ok(root)
 }
 
-pub(crate) fn open_root(path: &Path) -> Result<File, DiskError> {
+pub fn open_root(path: &Path) -> Result<File, DiskError> {
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
         return Err(DiskError::Unavailable);
     }
@@ -288,7 +288,7 @@ pub(crate) fn open_root(path: &Path) -> Result<File, DiskError> {
     )
 }
 
-pub(crate) fn bind_writable_legacy_root(
+pub fn bind_writable_legacy_root(
     path: &Path,
     expected: Option<Uuid>,
     evidence: &[Uuid],
@@ -467,7 +467,7 @@ fn publish(root: &File, id: Uuid, bytes: &[u8], digest: [u8; 32]) -> Result<(), 
     Ok(())
 }
 
-pub(crate) fn link_anonymous(source: &File, directory: &File, name: &std::ffi::CStr) -> io::Result<()> {
+pub fn link_anonymous(source: &File, directory: &File, name: &std::ffi::CStr) -> io::Result<()> {
     let fd_path = CString::new(format!("/proc/self/fd/{}", source.as_raw_fd()))
         .expect("descriptor path is ASCII");
     // Follow this owned kernel descriptor to publish without replacement.
@@ -493,7 +493,7 @@ pub(super) fn open_file(root: &File, name: &[u8]) -> Result<File, DiskError> {
     Ok(file)
 }
 
-pub(crate) fn open_path(
+pub fn open_path(
     directory: i32,
     path: &[u8],
     flags: i32,
@@ -524,7 +524,7 @@ pub(crate) fn open_path(
 /// Remove one UUID from an already-authorized legacy single-shard store.
 /// A missing root is an error, not proof that storage has been purged. Only
 /// the committed deletion consumer should call this with its trusted root.
-pub(crate) fn unlink_legacy_uuid(
+pub fn unlink_legacy_uuid(
     path: &Path,
     id: Uuid,
     expected: Option<Uuid>,
@@ -603,7 +603,7 @@ fn unlink_same_entry(
 
 /// Remove only generated derivatives for one opaque resource URI. A deployed
 /// cache may still contain entries predating the sharded layout.
-pub(crate) fn remove_thumbnail(root: &Path, uri: &str) -> Result<(), DiskError> {
+pub fn remove_thumbnail(root: &Path, uri: &str) -> Result<(), DiskError> {
     fn remove(dir: &File, name: String) -> Result<(), DiskError> {
         match open_file(dir, name.as_bytes()) {
             Ok(file) => unlink_same_entry(dir, &name, &file.metadata()?).map(|_| ()),

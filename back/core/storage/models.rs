@@ -1,6 +1,6 @@
 use crate::core::dbadmin::model::{Column as C, Index as I, Model};
 
-pub(crate) const MODELS: &[&Model] = &[&FILE_ALIASES, &FILE_DERIVATIVES, &FILE_STORES, &FILES];
+pub const MODELS: &[&Model] = &[&FILE_ALIASES, &FILE_DERIVATIVES, &FILE_STORES, &FILES];
 
 const FILE_ALIASES: Model = Model {
     table: "file_aliases",

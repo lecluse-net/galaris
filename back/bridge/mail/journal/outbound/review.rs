@@ -1,5 +1,6 @@
 //! Shared approvals wake the original caller. Only a historical, unbound
 //! approval owns an SMTP submission, after its durable claim has committed.
+use crate::core::authorize::ActorGrants as _;
 use super::*;
 use crate::{
     app::{

@@ -1,5 +1,6 @@
 //! Public web cards are transient editor fragments. Their HTTPS previews may
 //! share the thumbnail cache with Chat, never a document grant or attachment.
+use crate::core::authorize::ActorGrants as _;
 use super::{
     attachment_metadata::upload::{fetch_web, link_url},
     create, thumbnail,

@@ -1,5 +1,6 @@
 //! Human administration diagnostics. Resolve credentials from a single snapshot,
 //! then release the database connection before contacting the remote service.
+use crate::core::authorize::ActorGrants as _;
 use axum::{
     Json, Router,
     extract::{Path, State},

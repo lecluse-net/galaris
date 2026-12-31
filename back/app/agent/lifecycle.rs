@@ -166,3 +166,16 @@ pub(super) fn invalidations() -> Vec<Invalidation> {
     INVALIDATIONS.emit(INVALIDATING, &changes);
     changes.into_inner()
 }
+
+pub(crate) fn subscribe_to_users() {
+    use crate::core::user::lifecycle::{ACCOUNT_INVALIDATING, INVALIDATIONS, MEMBERSHIP_INVALIDATING};
+    static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBED.call_once(|| {
+        let _ = INVALIDATIONS.on(ACCOUNT_INVALIDATING, |changes| {
+            changes.borrow_mut().push(Invalidation::listeners(&["agents", "agent_teams"]));
+        });
+        let _ = INVALIDATIONS.on(MEMBERSHIP_INVALIDATING, |changes| {
+            changes.borrow_mut().push(Invalidation::tables(&["agent_teams"]));
+        });
+    });
+}

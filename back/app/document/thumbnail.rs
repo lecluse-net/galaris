@@ -1,6 +1,7 @@
 //! Private thumbnails of a specific editor snapshot or immutable attachment.
 //! Rendering never holds a database connection. Publication reacquires the
 //! original reader's rights and locks the resource against concurrent edits.
+use crate::core::authorize::ActorGrants as _;
 use super::{attachment_metadata, source};
 use crate::{
     app::{

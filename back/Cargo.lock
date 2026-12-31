@@ -1970,6 +1970,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "galaris-app-audio",
+ "galaris-core-authorize",
  "galaris-core-backup",
  "galaris-core-buffers",
  "galaris-core-crypto",
@@ -1977,10 +1978,16 @@ dependencies = [
  "galaris-core-editorial",
  "galaris-core-events",
  "galaris-core-health",
+ "galaris-core-http",
  "galaris-core-outbound-https",
+ "galaris-core-params",
  "galaris-core-settings",
+ "galaris-core-storage",
+ "galaris-core-store",
  "galaris-core-tls",
+ "galaris-core-user",
  "galaris-core-util",
+ "galaris-core-websocket",
  "getrandom 0.4.4",
  "gif",
  "hex",
@@ -2040,6 +2047,35 @@ dependencies = [
  "webrtc",
  "xml",
  "zip",
+]
+
+[[package]]
+name = "galaris-core-authorize"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "dbadmin",
+ "futures-util",
+ "galaris-core-crypto",
+ "galaris-core-database",
+ "galaris-core-http",
+ "galaris-core-params",
+ "galaris-core-settings",
+ "galaris-core-store",
+ "galaris-core-tls",
+ "galaris-core-user",
+ "hex",
+ "jsonwebtoken",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2120,6 +2156,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "galaris-core-http"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "axum",
+ "chrono",
+ "dbadmin",
+ "futures-util",
+ "galaris-core-buffers",
+ "galaris-core-crypto",
+ "galaris-core-params",
+ "galaris-core-settings",
+ "hyper",
+ "regex",
+ "reqwest",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tokio-util",
+ "tower-service",
+ "tracing",
+]
+
+[[package]]
 name = "galaris-core-outbound-https"
 version = "0.1.0"
 dependencies = [
@@ -2132,11 +2194,67 @@ dependencies = [
 ]
 
 [[package]]
+name = "galaris-core-params"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dbadmin",
+ "futures-util",
+ "galaris-core-crypto",
+ "galaris-core-store",
+ "galaris-core-util",
+ "getrandom 0.4.4",
+ "hex",
+ "p256 0.13.2",
+ "sec1 0.7.3",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "subtle",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "galaris-core-settings"
 version = "0.1.0"
 dependencies = [
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "galaris-core-storage"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dbadmin",
+ "futures-util",
+ "galaris-core-params",
+ "hex",
+ "libc",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "subtle",
+ "tokio",
+ "tracing",
+ "unicode-normalization",
+ "uuid",
+]
+
+[[package]]
+name = "galaris-core-store"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "galaris-core-database",
+ "galaris-core-health",
+ "serde_json",
+ "sqlx",
+ "tokio",
 ]
 
 [[package]]
@@ -2147,11 +2265,76 @@ dependencies = [
 ]
 
 [[package]]
+name = "galaris-core-user"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bcrypt",
+ "chrono",
+ "data-encoding",
+ "dbadmin",
+ "futures-util",
+ "galaris-core-crypto",
+ "galaris-core-events",
+ "galaris-core-http",
+ "galaris-core-params",
+ "galaris-core-store",
+ "galaris-core-tls",
+ "galaris-core-util",
+ "getrandom 0.4.4",
+ "hex",
+ "hmac 0.12.1",
+ "jsonwebtoken",
+ "libc",
+ "libgssapi",
+ "reqwest",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "sqlx",
+ "subtle",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "galaris-core-util"
 version = "0.1.0"
 dependencies = [
  "regex",
  "url",
+]
+
+[[package]]
+name = "galaris-core-websocket"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "galaris-core-authorize",
+ "galaris-core-buffers",
+ "galaris-core-database",
+ "galaris-core-http",
+ "galaris-core-store",
+ "galaris-core-user",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "socketioxide",
+ "sqlx",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

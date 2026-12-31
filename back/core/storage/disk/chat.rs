@@ -40,8 +40,8 @@ impl Root {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Candidate {
-    pub(crate) id: Option<Uuid>,
+pub struct Candidate {
+    pub id: Option<Uuid>,
     root: Root,
     directory: String,
     parent: u64,
@@ -68,7 +68,7 @@ fn entries(dir: &File) -> io::Result<fs::ReadDir> {
 
 const DIRECTORY: i32 = libc::O_RDONLY | libc::O_DIRECTORY;
 
-pub(crate) fn scan(root: &Path, now: SystemTime) -> Result<Vec<Candidate>, DiskError> {
+pub fn scan(root: &Path, now: SystemTime) -> Result<Vec<Candidate>, DiskError> {
     let dir = open_root(root)?;
     let root = Root::identify(&dir)?;
     let mut result = Vec::new();
@@ -164,7 +164,7 @@ fn capacity_lock(dir: &File) -> Result<File, DiskError> {
     Ok(file)
 }
 
-pub(crate) fn remove(root: &Path, candidates: &[Candidate]) -> Result<usize, DiskError> {
+pub fn remove(root: &Path, candidates: &[Candidate]) -> Result<usize, DiskError> {
     if candidates.is_empty() {
         return Ok(0);
     }

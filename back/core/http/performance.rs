@@ -36,7 +36,7 @@ impl Timing {
 type Routes = BTreeMap<(&'static str, String), Timing>;
 static ROUTES: LazyLock<Mutex<Routes>> = LazyLock::new(Mutex::default);
 
-pub(crate) async fn observe(request: Request, next: Next) -> Response {
+pub async fn observe(request: Request, next: Next) -> Response {
     let Some(path) = request.extensions().get::<MatchedPath>() else {
         return next.run(request).await;
     };
@@ -58,7 +58,7 @@ pub(crate) async fn observe(request: Request, next: Next) -> Response {
     response
 }
 
-pub(crate) async fn render(pool: &PgPool) -> String {
+pub async fn render(pool: &PgPool) -> String {
     let snapshot = ROUTES.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let open = pool.size();
     let idle = pool.num_idle();

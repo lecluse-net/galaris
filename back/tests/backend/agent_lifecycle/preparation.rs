@@ -354,7 +354,7 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
         .await?;
     expect(get("titles", &reader), StatusCode::FORBIDDEN).await;
     expect(get("groups", &reader), StatusCode::FORBIDDEN).await;
-    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup()
         else { unreachable!() };
     connected(&pool, false);
     server.abort();

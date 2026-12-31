@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use tower_service::Service;
 
-pub(crate) async fn attach(
+pub async fn attach(
     app: Router,
     name: &str,
     aliases: &[(&str, &str)],

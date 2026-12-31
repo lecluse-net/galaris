@@ -1,5 +1,6 @@
 //! Live Process sharing rules for ordinary and scheduled run reads.
 
+use crate::core::authorize::ActorGrants as _;
 use axum::http::{HeaderMap, StatusCode};
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::collections::BTreeSet;

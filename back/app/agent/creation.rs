@@ -1,5 +1,6 @@
 //! A new Agent and its required resources are committed together.
 
+use crate::core::authorize::ActorGrants as _;
 use axum::{
     Json, Router,
     extract::{State, rejection::JsonRejection},

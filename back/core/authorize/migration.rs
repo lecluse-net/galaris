@@ -128,7 +128,7 @@ const PRIVILEGE_CODES: Requirement = Requirement {
     column: Some("code"),
 };
 
-pub(crate) const DOMAIN_PROJECTION: ModuleAction = ModuleAction {
+pub const DOMAIN_PROJECTION: ModuleAction = ModuleAction {
     key: "core.authorize.split_domain_privileges",
     phase: Phase::AfterDataset,
     required: true,
@@ -139,7 +139,7 @@ pub(crate) const DOMAIN_PROJECTION: ModuleAction = ModuleAction {
     postcondition: |connection, _| Box::pin(DOMAIN.complete(connection)),
 };
 
-pub(crate) const FUNCTIONAL_ISOLATION: ModuleAction = ModuleAction {
+pub const FUNCTIONAL_ISOLATION: ModuleAction = ModuleAction {
     key: "core.authorize.functional_isolation",
     phase: Phase::AfterDataset,
     required: true,

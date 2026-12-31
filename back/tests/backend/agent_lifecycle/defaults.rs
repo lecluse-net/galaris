@@ -129,7 +129,7 @@ async fn postgres_galaris_proposal_is_atomic_and_never_recreated()
         .execute(&mut *db).await?;
     db.commit().await?;
 
-    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup()
         else { unreachable!() };
     connected(&pool, true);
     assert!(!already_proposed(&pool).await?);

@@ -7,7 +7,7 @@ async fn postgres_memory_idle_workers_share_limits_without_holding_a_pool_slot()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
         app::memory::projection::sources,
-        core::{params, store, websocket::Wakeup},
+        core::{params, websocket::Wakeup},
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -43,7 +43,7 @@ async fn postgres_memory_idle_workers_share_limits_without_holding_a_pool_slot()
         assert_eq!(capture?, idle);
         Ok::<_, sqlx::Error>(acquisitions.load(Ordering::SeqCst) - before)
     };
-    let Wakeup::Observer(_, connected) = store::wakeup() else { unreachable!() };
+    let Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup() else { unreachable!() };
     let direct = round().await?;
     connected(&pool, true);
     // Three independent queue checks. The preference pair goes from three

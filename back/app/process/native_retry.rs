@@ -1,5 +1,6 @@
 //! A human restart launches the current saved definition. Only the original
 //! start inputs cross the revision boundary, never the final execution data.
+use crate::core::authorize::ActorGrants as _;
 use axum::{
     Json, Router,
     body::Bytes,

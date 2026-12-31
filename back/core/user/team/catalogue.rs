@@ -8,14 +8,14 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use crate::core::store::Store;
 
 #[derive(Clone, Deserialize, Serialize, FromRow)]
-pub(crate) struct Team {
-    pub(crate) id: i32,
-    pub(crate) name: String,
-    pub(crate) order: i32,
+pub struct Team {
+    pub id: i32,
+    pub name: String,
+    pub order: i32,
 }
 
 /// Writers pin the whole selection before changing any memberships.
-pub(crate) async fn lock_active(
+pub async fn lock_active(
     db: &mut PgConnection,
     ids: &[i32],
 ) -> Result<Vec<i32>, sqlx::Error> {
@@ -31,7 +31,7 @@ pub(crate) async fn lock_active(
 }
 
 /// Immutable references still need to survive an archive racing a delivery.
-pub(crate) async fn lock_active_groups(
+pub async fn lock_active_groups(
     db: &mut PgConnection,
     ids: &[i32],
 ) -> Result<Vec<i32>, sqlx::Error> {
@@ -104,7 +104,7 @@ async fn catalogue(pool: &PgPool) -> Result<Arc<Catalogue>, sqlx::Error> {
         .await
 }
 
-pub(crate) async fn page(pool: &PgPool, skip: i64, limit: i64) -> Result<Vec<Team>, sqlx::Error> {
+pub async fn page(pool: &PgPool, skip: i64, limit: i64) -> Result<Vec<Team>, sqlx::Error> {
     match &*catalogue(pool).await? {
         Catalogue::Small(rows) => Ok(rows
             .iter()
@@ -116,7 +116,7 @@ pub(crate) async fn page(pool: &PgPool, skip: i64, limit: i64) -> Result<Vec<Tea
     }
 }
 
-pub(crate) async fn get(pool: &PgPool, id: i32) -> Result<Option<Team>, sqlx::Error> {
+pub async fn get(pool: &PgPool, id: i32) -> Result<Option<Team>, sqlx::Error> {
     match &*catalogue(pool).await? {
         Catalogue::Small(rows) => Ok(rows.iter().find(|row| row.id == id).cloned()),
         Catalogue::Paged => sqlx::query_as(

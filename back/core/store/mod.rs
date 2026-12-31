@@ -10,10 +10,11 @@ use std::{
 };
 use tokio::sync::OnceCell;
 
-use super::{
-    health::rollout,
-    websocket::{self, Wakeup},
-};
+use super::{database::notice, health::rollout};
+
+pub const REFERENCE_INVALIDATE: &str = "reference.invalidate";
+pub const LISTENERS_WAKE: &str = "listeners.wake";
+pub const SETTINGS_WAKE: &str = "settings.wake";
 
 trait Reset: Sync {
     fn reset_if_affected(&self, tables: &[&str]) -> bool;
@@ -91,7 +92,7 @@ impl<T: Send + Sync> Reset for Scope<T> {
 }
 
 /// Force the next read for these tables (or all tables for an empty slice).
-pub(crate) fn invalidate(pool: &PgPool, tables: &[&str]) {
+pub fn invalidate(pool: &PgPool, tables: &[&str]) {
     let mut runtime = RUNTIME.lock().unwrap();
     if runtime.owns(pool) {
         runtime.invalidate(tables);
@@ -99,7 +100,7 @@ pub(crate) fn invalidate(pool: &PgPool, tables: &[&str]) {
 }
 
 /// Invalidate local readers only after the database accepts the write.
-pub(crate) fn committed(tables: &[&str]) {
+pub fn committed(tables: &[&str]) {
     if !tables.is_empty() {
         RUNTIME.lock().unwrap().invalidate(tables);
     }
@@ -107,11 +108,11 @@ pub(crate) fn committed(tables: &[&str]) {
 
 /// Stage one payload containing only
 /// the affected table names. PostgreSQL publishes it on successful commit.
-pub(crate) async fn stage(db: &mut sqlx::PgConnection, tables: &[&str]) -> Result<(), sqlx::Error> {
-    websocket::notify(db, websocket::REFERENCE_INVALIDATE, None, serde_json::json!(tables)).await
+pub async fn stage(db: &mut sqlx::PgConnection, tables: &[&str]) -> Result<(), sqlx::Error> {
+    notice::notify(db, REFERENCE_INVALIDATE, None, serde_json::json!(tables)).await
 }
 
-pub(crate) async fn commit(
+pub async fn commit(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     pool: &PgPool,
     tables: &[&str],
@@ -125,40 +126,40 @@ pub(crate) async fn commit(
 /// A transaction can touch multiple catalogues. Notify peers once and
 /// invalidate the same tables locally before returning to the caller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Invalidation {
+pub struct Invalidation {
     tables: &'static [&'static str],
     channel: &'static str,
 }
 
 impl Invalidation {
-    pub(crate) const fn tables(tables: &'static [&'static str]) -> Self {
-        Self { tables, channel: websocket::REFERENCE_INVALIDATE }
+    pub const fn tables(tables: &'static [&'static str]) -> Self {
+        Self { tables, channel: REFERENCE_INVALIDATE }
     }
 
-    pub(crate) const fn listeners(tables: &'static [&'static str]) -> Self {
-        Self { tables, channel: websocket::LISTENERS_WAKE }
+    pub const fn listeners(tables: &'static [&'static str]) -> Self {
+        Self { tables, channel: LISTENERS_WAKE }
     }
 
-    pub(crate) const fn settings() -> Self {
-        Self { tables: &["params"], channel: websocket::SETTINGS_WAKE }
+    pub const fn settings() -> Self {
+        Self { tables: &["params"], channel: SETTINGS_WAKE }
     }
 
-    pub(crate) async fn commit(self, tx: sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), sqlx::Error> {
+    pub async fn commit(self, tx: sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), sqlx::Error> {
         Self::commit_all(tx, [self]).await
     }
 
-    pub(crate) async fn commit_if(self, tx: sqlx::Transaction<'_, sqlx::Postgres>, changed: bool) -> Result<(), sqlx::Error> {
+    pub async fn commit_if(self, tx: sqlx::Transaction<'_, sqlx::Postgres>, changed: bool) -> Result<(), sqlx::Error> {
         if changed { self.commit(tx).await } else { tx.commit().await }
     }
 
-    pub(crate) async fn commit_all(
+    pub async fn commit_all(
         mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
         changes: impl IntoIterator<Item = Self>,
     ) -> Result<(), sqlx::Error> {
         let mut tables = Vec::new();
-        let mut channel = websocket::REFERENCE_INVALIDATE;
+        let mut channel = REFERENCE_INVALIDATE;
         for change in changes {
-            if channel != websocket::SETTINGS_WAKE && change.channel != websocket::REFERENCE_INVALIDATE {
+            if channel != SETTINGS_WAKE && change.channel != REFERENCE_INVALIDATE {
                 channel = change.channel;
             }
             for &table in change.tables {
@@ -168,7 +169,7 @@ impl Invalidation {
             }
         }
         if !tables.is_empty() {
-            websocket::notify(&mut tx, channel, None, serde_json::json!(tables)).await?;
+            notice::notify(&mut tx, channel, None, serde_json::json!(tables)).await?;
         }
         tx.commit().await?;
         committed(&tables);
@@ -176,34 +177,33 @@ impl Invalidation {
     }
 }
 
-pub(crate) fn wakeup() -> Wakeup {
-    Wakeup::Observer(
-        |pool, event| match event {
-            Some((websocket::SETTINGS_WAKE | websocket::LISTENERS_WAKE | websocket::REFERENCE_INVALIDATE, data)) => {
-                if let Some(names) = data.as_array() {
-                    let tables: Vec<_> = names.iter().filter_map(|v| v.as_str()).collect();
-                    invalidate(pool, &tables);
-                } else if matches!(event, Some((websocket::SETTINGS_WAKE, _))) {
-                    invalidate(pool, &["params"]);
-                } else {
-                    // Older writers have no dependency list.
-                    invalidate(pool, &[]);
-                }
+pub fn observe(pool: &PgPool, event: Option<(&str, &serde_json::Value)>) {
+    match event {
+        Some((SETTINGS_WAKE | LISTENERS_WAKE | REFERENCE_INVALIDATE, data)) => {
+            if let Some(names) = data.as_array() {
+                let tables: Vec<_> = names.iter().filter_map(|v| v.as_str()).collect();
+                invalidate(pool, &tables);
+            } else if matches!(event, Some((SETTINGS_WAKE, _))) {
+                invalidate(pool, &["params"]);
+            } else {
+                // Older writers have no dependency list.
+                invalidate(pool, &[]);
             }
-            _ => {}
-        },
-        |pool, online| {
-            let mut runtime = RUNTIME.lock().unwrap();
-            if online || runtime.owns(pool) {
-                runtime.invalidate(&[]);
-                runtime.source = if online {
-                    Arc::downgrade(&pool.connect_options())
-                } else {
-                    Weak::new()
-                };
-            }
-        },
-    )
+        }
+        _ => {}
+    }
+}
+
+pub fn connected(pool: &PgPool, online: bool) {
+    let mut runtime = RUNTIME.lock().unwrap();
+    if online || runtime.owns(pool) {
+        runtime.invalidate(&[]);
+        runtime.source = if online {
+            Arc::downgrade(&pool.connect_options())
+        } else {
+            Weak::new()
+        };
+    }
 }
 
 struct Slot<V> {
@@ -226,7 +226,7 @@ struct Retention<K, V> {
     weight: fn(&K, &V) -> usize,
 }
 
-pub(crate) struct Store<K, V> {
+pub struct Store<K, V> {
     scope: Scope<Entries<K, V>>,
     retention: Option<Retention<K, V>>,
 }
@@ -236,7 +236,7 @@ where
     K: Clone + Eq + Hash + Send + Sync + 'static,
     V: Send + Sync + 'static,
 {
-    pub(crate) const fn new(
+    pub const fn new(
         tables: &'static [&'static str],
         capacity: usize,
         max_bytes: usize,
@@ -250,7 +250,7 @@ where
 
     /// Only for keys drawn from a small reference list. An edit to the
     /// underlying list must invalidate the entire generation.
-    pub(crate) const fn reference_keys(tables: &'static [&'static str]) -> Self {
+    pub const fn reference_keys(tables: &'static [&'static str]) -> Self {
         Self { scope: Scope::new(tables), retention: None }
     }
 
@@ -278,7 +278,7 @@ where
         Some(slot)
     }
 
-    pub(crate) async fn get_or_try_init<E, F>(
+    pub async fn get_or_try_init<E, F>(
         &'static self,
         pool: &PgPool,
         key: K,
@@ -325,7 +325,7 @@ where
         Ok(Arc::new(load().await?))
     }
 
-    pub(crate) async fn get_optional<E, F>(
+    pub async fn get_optional<E, F>(
         &'static self,
         pool: &PgPool,
         key: K,
@@ -353,14 +353,14 @@ mod tests;
 
 /// One complete small reference dataset per generation. The owning service
 /// selects the safe fields and builds its own index. No per-request entries.
-pub(crate) struct Snapshot<T>(Scope<OnceCell<Arc<T>>>);
+pub struct Snapshot<T>(Scope<OnceCell<Arc<T>>>);
 
 impl<T: Send + Sync + 'static> Snapshot<T> {
-    pub(crate) const fn new(tables: &'static [&'static str]) -> Self {
+    pub const fn new(tables: &'static [&'static str]) -> Self {
         Self(Scope::new(tables))
     }
 
-    pub(crate) async fn get<E, F>(
+    pub async fn get<E, F>(
         &'static self,
         pool: &PgPool,
         load: impl Fn() -> F,

@@ -1,0 +1,48 @@
+[package]
+name = "galaris-core-user"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+galaris-core-events = { path = "../events" }
+galaris-core-crypto = { path = "../crypto" }
+dbadmin = { path = "../dbadmin" }
+galaris-core-http = { path = "../http" }
+galaris-core-params = { path = "../params" }
+galaris-core-store = { path = "../store" }
+galaris-core-tls = { path = "../tls" }
+galaris-core-util = { path = "../util" }
+axum.workspace = true
+base64.workspace = true
+bcrypt.workspace = true
+chrono.workspace = true
+data-encoding.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+hmac.workspace = true
+jsonwebtoken.workspace = true
+libc.workspace = true
+libgssapi.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true

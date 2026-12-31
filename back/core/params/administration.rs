@@ -2,13 +2,11 @@
 //! in a single snapshot. Never share an administrator's response.
 use std::{collections::BTreeSet, sync::OnceLock};
 
-use axum::http::HeaderMap;
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgConnection;
 
 use super::definitions::{Parameter, catalogue};
-use crate::core::{authorize, http::ApiError, user::Actor};
 
-pub(super) fn codes(write: bool) -> &'static [&'static str] {
+pub fn codes(write: bool) -> &'static [&'static str] {
     static READ: OnceLock<Vec<&str>> = OnceLock::new();
     static EDIT: OnceLock<Vec<&str>> = OnceLock::new();
     let target = if write { &EDIT } else { &READ };
@@ -22,16 +20,10 @@ pub(super) fn codes(write: bool) -> &'static [&'static str] {
     })
 }
 
-pub(super) async fn visible(
-    pool: &PgPool,
-    actor: &Actor,
-    headers: &HeaderMap,
-) -> Result<Vec<(String, Option<String>, Option<String>)>, ApiError> {
-    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
-    let grants = authorize::granted_codes_in(&mut *tx, actor, codes(false)).await?;
-    if grants.is_empty() {
-        return Err(authorize::missing_privileges(headers, codes(false)));
-    }
+pub async fn visible_in(
+    db: &mut PgConnection,
+    grants: &BTreeSet<String>,
+) -> Result<Vec<(String, Option<String>, Option<String>)>, sqlx::Error> {
     let names: Vec<_> = catalogue().iter()
         .filter(|parameter| parameter.privileges().is_some_and(|policy| {
             policy.iter().any(|code| grants.contains(*code))
@@ -42,13 +34,12 @@ pub(super) async fn visible(
         "SELECT name, value, default_digest FROM public.params WHERE name = ANY($1) ORDER BY name",
     )
     .bind(names)
-    .fetch_all(&mut *tx)
+    .fetch_all(db)
     .await?;
-    tx.commit().await?;
     Ok(rows)
 }
 
-pub(crate) async fn lock(
+pub async fn lock(
     db: &mut PgConnection,
     name: &str,
 ) -> Result<Option<(Option<String>, Option<String>)>, sqlx::Error> {
@@ -58,7 +49,7 @@ pub(crate) async fn lock(
         .await
 }
 
-pub(crate) async fn save(
+pub async fn save(
     db: &mut PgConnection,
     name: &str,
     value: Option<&str>,

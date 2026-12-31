@@ -4,13 +4,13 @@ use sqlx::PgConnection;
 use std::{io::Read, path::Path};
 use uuid::Uuid;
 
-pub(crate) struct ImmutableImage {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) media_type: &'static str,
+pub struct ImmutableImage {
+    pub bytes: Vec<u8>,
+    pub media_type: &'static str,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ImageReadError {
+pub enum ImageReadError {
     Unavailable,
     TooLarge,
     UnsupportedMedia,
@@ -29,7 +29,7 @@ struct Manifest {
 
 /// Read a live file whose domain has already authorized the exact reference.
 /// Storage checks identity and may refuse the read. It does not grant access to a file UUID.
-pub(crate) async fn read_immutable_image(
+pub async fn read_immutable_image(
     db: &mut PgConnection,
     root: &Path,
     file_id: Uuid,

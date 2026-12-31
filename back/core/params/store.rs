@@ -12,11 +12,11 @@ static KEYS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 });
 static SETTINGS: Snapshot<Values> = Snapshot::new(&["params"]);
 
-pub(crate) fn invalidate(pool: &PgPool) {
+pub fn invalidate(pool: &PgPool) {
     store::invalidate(pool, &["params"]);
 }
 
-pub(crate) async fn stored_values(pool: &PgPool, names: &[&str]) -> Result<Values, sqlx::Error> {
+pub async fn stored_values(pool: &PgPool, names: &[&str]) -> Result<Values, sqlx::Error> {
     if !names.iter().all(|name| KEYS.contains(name)) {
         return super::stored_values_in(pool, names).await;
     }

@@ -15,9 +15,7 @@ async fn coalesce_misses_reject_late_results_and_release_on_disconnect() {
     // connection and commit boundaries without running a PostgreSQL server.
     let pool = PgPool::connect_lazy("postgres://unused@localhost/synthetic").unwrap();
     let other = PgPool::connect_lazy("postgres://unused@localhost/synthetic").unwrap();
-    let Wakeup::Observer(observe, connected) = wakeup() else {
-        unreachable!()
-    };
+
     let loads = AtomicUsize::new(0);
     let load = || async {
         let n = loads.fetch_add(1, Ordering::SeqCst);
@@ -37,7 +35,7 @@ async fn coalesce_misses_reject_late_results_and_release_on_disconnect() {
     assert_eq!(loads.load(Ordering::SeqCst), 1);
     observe(
         &pool,
-        Some((crate::core::websocket::REFERENCE_INVALIDATE, &serde_json::json!(["unrelated"]))),
+        Some((REFERENCE_INVALIDATE, &serde_json::json!(["unrelated"]))),
     );
     invalidate(&other, &[]);
     connected(&other, false);
@@ -110,7 +108,7 @@ async fn coalesce_misses_reject_late_results_and_release_on_disconnect() {
     assert_eq!(*read(1).await.unwrap(), "9");
     observe(
         &pool,
-        Some((crate::core::websocket::REFERENCE_INVALIDATE, &serde_json::json!(["labels"]))),
+        Some((REFERENCE_INVALIDATE, &serde_json::json!(["labels"]))),
     );
     assert_eq!(*read(1).await.unwrap(), "10");
 

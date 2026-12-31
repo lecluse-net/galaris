@@ -296,7 +296,7 @@ async fn postgres_agent_tool_and_skill_catalogues_follow_configuration()
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");
     let pool = crate::core::database::pool(&settings.database);
-    let crate::core::websocket::Wakeup::Observer(_, connected) = store::wakeup()
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup()
         else { unreachable!() };
     connected(&pool, true);
     let mut tx = pool.begin().await?;

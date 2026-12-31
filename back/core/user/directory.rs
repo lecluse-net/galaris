@@ -6,14 +6,14 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, PgExecutor, types::Json as SqlJson};
 
 use super::{PROFILE_COLUMNS, Profile};
-use crate::core::{authorize, http::ApiError, user::team};
+use crate::core::http::ApiError;
 
 static USERS: crate::core::store::Snapshot<HashMap<i32, Arc<Profile>>> =
     crate::core::store::Snapshot::new(&["users"]);
 
 /// Directory metadata only. The caller authorizes the read before loading it.
 /// Credentials, active grants and session state use their own live readers.
-pub(crate) async fn get(pool: &sqlx::PgPool, id: i32) -> Result<Option<Arc<Profile>>, sqlx::Error> {
+pub async fn get(pool: &sqlx::PgPool, id: i32) -> Result<Option<Arc<Profile>>, sqlx::Error> {
     let users = USERS.get(pool, || async {
         let rows = sqlx::query_as::<_, Profile>(sqlx::AssertSqlSafe(format!(
             "SELECT {PROFILE_COLUMNS} FROM public.users"
@@ -23,7 +23,7 @@ pub(crate) async fn get(pool: &sqlx::PgPool, id: i32) -> Result<Option<Arc<Profi
     Ok(users.get(&id).cloned())
 }
 
-pub(crate) async fn profile(db: impl PgExecutor<'_>, id: i32) -> Result<Profile, ApiError> {
+pub async fn profile(db: impl PgExecutor<'_>, id: i32) -> Result<Profile, ApiError> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {PROFILE_COLUMNS} FROM public.users WHERE id=$1"
     )))
@@ -33,7 +33,7 @@ pub(crate) async fn profile(db: impl PgExecutor<'_>, id: i32) -> Result<Profile,
     .ok_or_else(super::accounts::missing)
 }
 
-pub(crate) async fn is_active(db: &mut PgConnection, id: i32) -> Result<bool, sqlx::Error> {
+pub async fn is_active(db: &mut PgConnection, id: i32) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.users WHERE id=$1 AND is_active)")
         .bind(id)
         .fetch_one(db)
@@ -41,7 +41,7 @@ pub(crate) async fn is_active(db: &mut PgConnection, id: i32) -> Result<bool, sq
 }
 
 /// Team managers can also be invited before their first sign-in.
-pub(crate) async fn lock_member_eligibility(
+pub async fn lock_member_eligibility(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<bool>, sqlx::Error> {
@@ -53,7 +53,7 @@ pub(crate) async fn lock_member_eligibility(
     .await
 }
 
-pub(crate) async fn active_ids(
+pub async fn active_ids(
     db: &mut PgConnection,
     ids: &[i32],
 ) -> Result<HashSet<i32>, sqlx::Error> {
@@ -69,7 +69,7 @@ pub(crate) async fn active_ids(
 
 /// Protect an existing foreign key, including for a disabled account. No
 /// activity or authorization is implied by the existence of that account.
-pub(crate) async fn lock_reference(
+pub async fn lock_reference(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<i32>, sqlx::Error> {
@@ -80,7 +80,7 @@ pub(crate) async fn lock_reference(
 }
 
 /// Pin an active resource owner for the caller's transaction.
-pub(crate) async fn lock_active(
+pub async fn lock_active(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<i32>, sqlx::Error> {
@@ -91,7 +91,7 @@ pub(crate) async fn lock_active(
 }
 
 /// Lock owners in the same order irrespective of the incoming resource order.
-pub(crate) async fn lock_active_many(
+pub async fn lock_active_many(
     db: &mut PgConnection,
     ids: &[i32],
 ) -> Result<Vec<i32>, sqlx::Error> {
@@ -107,7 +107,7 @@ pub(crate) async fn lock_active_many(
 }
 
 /// Unlike an owner lookup, a credential check excludes pending invitations.
-pub(crate) async fn lock_auth_version(
+pub async fn lock_auth_version(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<i32>, sqlx::Error> {
@@ -122,7 +122,7 @@ pub(crate) async fn lock_auth_version(
 
 /// An existing editor can still be attributed after deactivation. The
 /// requester must be active, even when both identities are the same.
-pub(crate) async fn lock_requester_and_editor(
+pub async fn lock_requester_and_editor(
     db: &mut PgConnection,
     requester: i32,
     editor: i32,
@@ -140,7 +140,7 @@ pub(crate) async fn lock_requester_and_editor(
 
 /// Assignment and policy changes can target inactive accounts. Lock all rows
 /// in a stable order and return eligibility from that same locked version.
-pub(crate) async fn lock_for_update(
+pub async fn lock_for_update(
     db: &mut PgConnection,
     ids: &[i32],
 ) -> Result<Vec<(i32, bool)>, sqlx::Error> {
@@ -153,7 +153,7 @@ pub(crate) async fn lock_for_update(
         .await
 }
 
-pub(crate) async fn lock_active_language(
+pub async fn lock_active_language(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<String>, sqlx::Error> {
@@ -166,7 +166,7 @@ pub(crate) async fn lock_active_language(
 }
 
 /// Keep the account preference and configured fallback in the caller's snapshot.
-pub(crate) async fn preferred_language(
+pub async fn preferred_language(
     db: &mut PgConnection,
     user: Option<i32>,
 ) -> Result<Option<String>, sqlx::Error> {
@@ -180,16 +180,16 @@ pub(crate) async fn preferred_language(
 }
 
 #[derive(Deserialize)]
-pub(crate) struct ProviderOwner {
-    pub(crate) id: i32,
-    pub(crate) display_name: Option<String>,
-    pub(crate) email: String,
-    pub(crate) is_active: bool,
+pub struct ProviderOwner {
+    pub id: i32,
+    pub display_name: Option<String>,
+    pub email: String,
+    pub is_active: bool,
 }
 
 /// Return total capacity alongside only the visible owners. A left join keeps
 /// the count even for an empty selection. Existing assignments can be inactive.
-pub(crate) async fn provider_owners(
+pub async fn provider_owners(
     db: &mut PgConnection,
     requester: i32,
     manage: bool,
@@ -217,7 +217,7 @@ pub(crate) async fn provider_owners(
 }
 
 #[derive(Serialize, FromRow)]
-pub(crate) struct Manager {
+pub struct Manager {
     id: i32,
     email: String,
     display_name: Option<String>,
@@ -227,14 +227,14 @@ pub(crate) struct Manager {
 }
 
 #[derive(FromRow)]
-pub(crate) struct OwnerOption {
-    pub(crate) id: i32,
-    pub(crate) email: String,
-    pub(crate) display_name: Option<String>,
-    pub(crate) avatar_url: Option<String>,
+pub struct OwnerOption {
+    pub id: i32,
+    pub email: String,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
 }
 
-pub(crate) async fn active_options(
+pub async fn active_options(
     db: &mut PgConnection,
     user: i32,
     global: bool,
@@ -252,13 +252,13 @@ pub(crate) async fn active_options(
 }
 
 #[derive(Serialize, FromRow)]
-pub(crate) struct EmailOption {
-    pub(crate) id: i32,
-    pub(crate) email: String,
-    pub(crate) label: String,
+pub struct EmailOption {
+    pub id: i32,
+    pub email: String,
+    pub label: String,
 }
 
-pub(crate) async fn active_email_options(
+pub async fn active_email_options(
     db: &mut PgConnection,
 ) -> Result<Vec<EmailOption>, sqlx::Error> {
     sqlx::query_as(
@@ -271,7 +271,7 @@ pub(crate) async fn active_email_options(
 
 /// The global selector has a bounded public window. A personal selector
 /// never enumerates other accounts, including when its owner is past that window.
-pub(crate) async fn manager_options(
+pub async fn manager_options(
     db: &mut PgConnection,
     user: i32,
     global: bool,
@@ -289,7 +289,7 @@ pub(crate) async fn manager_options(
 }
 
 /// Protect the displayed page for a delegated manager selection.
-pub(crate) async fn lock_manager_labels(
+pub async fn lock_manager_labels(
     db: &mut PgConnection,
     user: i32,
     global: bool,
@@ -310,7 +310,7 @@ pub(crate) async fn lock_manager_labels(
 }
 
 #[derive(Serialize, FromRow)]
-pub(crate) struct UserOption {
+pub struct UserOption {
     id: i32,
     email: String,
     display_name: Option<String>,
@@ -318,7 +318,7 @@ pub(crate) struct UserOption {
 
 /// Assignment searches include invited and inactive humans. Match the literal
 /// substring even if an email contains a SQL wildcard.
-pub(crate) async fn assignment_options(
+pub async fn assignment_options(
     db: impl PgExecutor<'_>,
     query: &str,
 ) -> Result<Vec<UserOption>, sqlx::Error> {
@@ -332,19 +332,19 @@ pub(crate) async fn assignment_options(
 }
 
 #[derive(Deserialize, Serialize, FromRow)]
-pub(crate) struct Human {
+pub struct Human {
     id: i32,
     label: String,
     active: bool,
     avatar_url: Option<String>,
 }
 
-pub(crate) const HUMAN_COLUMNS: &str =
+pub const HUMAN_COLUMNS: &str =
     "u.id,coalesce(nullif(u.display_name,''),u.email) AS label,u.is_active AS active,
      CASE WHEN u.avatar_key IS NOT NULL AND u.avatar_mime_type IS NOT NULL
           THEN '/api/auth/avatars/'||u.avatar_key::text END AS avatar_url";
 
-pub(crate) async fn human_options(
+pub async fn human_options(
     db: impl PgExecutor<'_>,
     search: &str,
     active_only: bool,
@@ -360,105 +360,4 @@ pub(crate) async fn human_options(
     .bind(limit)
     .fetch_all(db)
     .await
-}
-
-#[derive(Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Sort {
-    #[default]
-    Id,
-    Email,
-    DisplayName,
-    IsActive,
-    CreatedAt,
-}
-
-#[derive(Deserialize)]
-pub(super) struct List {
-    #[serde(default)]
-    pub(super) skip: i64,
-    #[serde(default = "page_size")]
-    pub(super) limit: i64,
-    pub(super) search: Option<String>,
-    #[serde(default)]
-    sort_by: Sort,
-    pub(super) descending: Option<String>,
-    pub(super) include_access: Option<String>,
-    pub(super) role_id: Option<i32>,
-    pub(super) team_id: Option<i32>,
-    pub(super) is_active: Option<String>,
-}
-
-fn page_size() -> i64 {
-    50
-}
-
-#[derive(Serialize)]
-pub(super) struct ListEntry {
-    #[serde(flatten)]
-    user: Profile,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    assignments: Option<Vec<authorize::Role>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    teams: Option<Vec<team::UserTeam>>,
-}
-
-/// Directory scope is evaluated once in the same repeatable-read snapshot
-/// as the count, page and its optional access details.
-pub(super) async fn page(
-    db: &mut PgConnection,
-    query: List,
-    descending: bool,
-    is_active: Option<bool>,
-    show_roles: bool,
-    show_teams: bool,
-) -> Result<(i64, Vec<ListEntry>), sqlx::Error> {
-    let search = query
-        .search
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("%{s}%"));
-    let filter = "FROM users WHERE ($1::text IS NULL OR email ILIKE $1 OR display_name ILIKE $1)
-        AND ($2::integer IS NULL OR EXISTS (SELECT FROM assignments a WHERE a.user_id=users.id AND a.role_id=$2 AND a.deleted_at IS NULL))
-        AND ($3::integer IS NULL OR EXISTS (SELECT FROM team_users m JOIN agent_groups t ON t.id=m.team_id WHERE m.user_id=users.id AND t.id=$3 AND t.deleted_at IS NULL))
-        AND ($4::boolean IS NULL OR is_active=$4)";
-    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {filter}")))
-        .bind(&search)
-        .bind(query.role_id)
-        .bind(query.team_id)
-        .bind(is_active)
-        .fetch_one(&mut *db)
-        .await?;
-    if query.skip >= total {
-        return Ok((total, Vec::new()));
-    }
-    let sort = match query.sort_by {
-        Sort::Id => "id",
-        Sort::Email => "email",
-        Sort::DisplayName => "display_name",
-        Sort::IsActive => "is_active",
-        Sort::CreatedAt => "created_at",
-    };
-    let order = if descending { "DESC" } else { "ASC" };
-    let users: Vec<Profile> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {PROFILE_COLUMNS} {filter} ORDER BY users.{sort} {order},users.id LIMIT $5 OFFSET $6")))
-        .bind(&search).bind(query.role_id).bind(query.team_id).bind(is_active).bind(query.limit).bind(query.skip).fetch_all(&mut *db).await?;
-    let ids: Vec<_> = users.iter().map(|user| user.id).collect();
-    let mut roles = if show_roles && !ids.is_empty() {
-        authorize::roles_for_users(db, &ids).await?
-    } else {
-        Default::default()
-    };
-    let mut teams = if show_teams && !ids.is_empty() {
-        team::teams_for_users(db, &ids).await?
-    } else {
-        Default::default()
-    };
-    let result: Vec<_> = users
-        .into_iter()
-        .map(|user| ListEntry {
-            assignments: show_roles.then(|| roles.remove(&user.id).unwrap_or_default()),
-            teams: show_teams.then(|| teams.remove(&user.id).unwrap_or_default()),
-            user,
-        })
-        .collect();
-    Ok((total, result))
 }

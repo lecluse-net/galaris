@@ -52,7 +52,7 @@ async fn postgres_catalogues_observe_local_facts_and_transactional_peer_changes(
     });
 
     // Exercise the post-commit hook without relying on listener timing.
-    let Wakeup::Observer(_, connected) = store::wakeup() else { unreachable!() };
+    let Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup() else { unreachable!() };
     connected(&pool, true);
     let first = read().await?;
     assert!(Arc::ptr_eq(&first, &read().await?));
@@ -72,7 +72,7 @@ async fn postgres_catalogues_observe_local_facts_and_transactional_peer_changes(
         axum::Router::new(),
         AppState { pool: pool.clone(), encryption: None, secure_cookies: false, shutdown: shutdown.clone() },
         "https://example.invalid", &POLICIES,
-        vec![store::wakeup(), Wakeup::Notice("test.marker", marker.clone())],
+        vec![crate::core::websocket::store_wakeup(), Wakeup::Notice("test.marker", marker.clone())],
     );
     timeout(Duration::from_secs(5), marker.notified()).await?;
     let local = read().await?;

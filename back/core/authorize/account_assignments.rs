@@ -31,13 +31,7 @@ struct Assignment {
     is_default: bool,
 }
 
-#[derive(FromRow, Serialize)]
-pub(crate) struct RoleClaim {
-    role_id: i32,
-    role_code: String,
-    role_name: Option<String>,
-    assignment_id: i32,
-}
+use crate::core::user::SessionRole as RoleClaim;
 
 const CLAIM_SQL: &str =
     "SELECT r.id AS role_id,r.code AS role_code,r.display_name AS role_name,a.id AS assignment_id
@@ -72,7 +66,7 @@ pub(crate) async fn lock_role_claim(
         .await
 }
 
-pub(crate) async fn lock_default_role(
+pub async fn lock_default_role(
     db: &mut PgConnection,
     user: i32,
 ) -> Result<Option<i32>, sqlx::Error> {

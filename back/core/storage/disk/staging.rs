@@ -4,7 +4,7 @@
 use super::*;
 use tokio::io::AsyncWriteExt;
 
-pub(crate) struct StagedFile {
+pub struct StagedFile {
     source: tokio::fs::File,
     store: Uuid,
     limit: u64,
@@ -14,7 +14,7 @@ pub(crate) struct StagedFile {
 }
 
 impl DiskIdentity {
-    pub(crate) async fn stage(&self, max_bytes: u64) -> Result<StagedFile, DiskError> {
+    pub async fn stage(&self, max_bytes: u64) -> Result<StagedFile, DiskError> {
         let store = self.id;
         let path = self.path.clone();
         let file = tokio::task::spawn_blocking(move || anonymous_stage(&root(&path, store)?))
@@ -32,15 +32,15 @@ impl DiskIdentity {
 }
 
 impl StagedFile {
-    pub(crate) fn size(&self) -> u64 {
+    pub fn size(&self) -> u64 {
         self.size
     }
 
-    pub(crate) fn sha256(&self) -> String {
+    pub fn sha256(&self) -> String {
         hex::encode(self.digest.clone().finalize())
     }
 
-    pub(crate) async fn write(&mut self, chunk: &[u8]) -> Result<(), DiskError> {
+    pub async fn write(&mut self, chunk: &[u8]) -> Result<(), DiskError> {
         if !self.complete {
             return Err(DiskError::Mismatch);
         }
@@ -58,7 +58,7 @@ impl StagedFile {
 
     /// Reopen the private inode read-only with a separate offset so a decoder
     /// cannot change the pending bytes, digest, or position of the writer.
-    pub(crate) async fn reader(&mut self) -> Result<File, DiskError> {
+    pub async fn reader(&mut self) -> Result<File, DiskError> {
         if !self.complete {
             return Err(DiskError::Mismatch);
         }
@@ -73,14 +73,14 @@ impl StagedFile {
 
     /// The caller reselects the store inside the registration transaction.
     /// Use a fresh server-generated UUID. This operation never replaces a file.
-    pub(crate) async fn publish(self, disk: DiskIdentity, id: Uuid) -> Result<(), DiskError> {
+    pub async fn publish(self, disk: DiskIdentity, id: Uuid) -> Result<(), DiskError> {
         self.link(disk, id).await?.retain();
         Ok(())
     }
 
     /// Only for fresh UUIDs registered by this outer transaction. No existing
     /// object (including a matching, previously published file) can be adopted.
-    pub(crate) async fn commit_uploads<E: From<sqlx::Error>>(
+    pub async fn commit_uploads<E: From<sqlx::Error>>(
         tx: sqlx::Transaction<'_, sqlx::Postgres>,
         uploads: impl IntoIterator<Item = (Self, DiskIdentity, Uuid)>,
         storage_error: impl FnOnce(DiskError) -> E,

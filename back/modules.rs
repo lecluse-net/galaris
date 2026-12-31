@@ -180,13 +180,13 @@ pub(crate) mod database {
         let mut config = dbadmin::Config::<Input> {
             extensions: &["vector", "pg_trgm"],
             reference: Some(reference),
-            before_changes: Some(|ctx| Box::pin(params::verify_existing_key(ctx.connection, &ctx.input.encryption))),
             writes: WRITES,
             ..Default::default()
         };
         if full {
             config.prepare = Some(|db, apply| Box::pin(cleanup(db, apply)));
             config.after_convergence = Some(|ctx| Box::pin(async move {
+                crate::signing_key::verify_signing_key(ctx.connection, &ctx.input.encryption).await?;
                 params::web_push::prepare_startup(ctx.connection, &ctx.input.encryption)
                     .await
                     .map_err(|error| DbAdminError::Plan(format!("Web Push startup: {error}")))
@@ -311,7 +311,7 @@ pub const ACTIVE: &[Module] = &[
         models: &[&params::models::PARAM],
         privileges: params::privileges::DEFINITIONS,
         dataset: Some(|context| {
-            Box::pin(params::seed_defaults(
+            Box::pin(crate::signing_key::seed_defaults(
                 context.connection,
                 &context.input.encryption,
             ))

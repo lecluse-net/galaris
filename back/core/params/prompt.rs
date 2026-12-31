@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 /// Only standalone tags in configured text are evaluated. Never parse caller data.
-pub(crate) fn render<'a>(
+pub fn render<'a>(
     source: &'a str,
     stage: &str,
     services: &[String],

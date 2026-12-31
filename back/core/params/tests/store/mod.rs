@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::{store::wakeup, websocket::Wakeup};
+use crate::core::store::connected;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -50,9 +50,6 @@ async fn postgres_params_coalesce_reads_and_bypass_disconnected_or_unrelated_poo
             .execute(&writer)
     };
     set(Some("42".into())).await?;
-    let Wakeup::Observer(_, connected) = wakeup() else {
-        unreachable!()
-    };
     connected(&pool, true);
     assert_eq!(reads.load(Ordering::SeqCst), 0);
     let results =

@@ -1,31 +1,27 @@
-use axum::{
-    Extension, Json,
-    extract::{Path, State, rejection::JsonRejection},
-    http::StatusCode,
-};
+use axum::http::StatusCode;
 use serde::{Deserialize, Deserializer};
 use serde_json::json;
 use sqlx::PgConnection;
 
 use crate::core::{
-    http::{ApiError, AppState},
-    user::{LocalizedAccount, lock_member_eligibility},
+    http::ApiError,
+    user::lock_member_eligibility,
 };
 
 use super::user_memberships::{
-    EDIT, Projection, Summary, TeamFields, audit, begin, invalid, record_membership, summaries,
+    Projection, Summary, TeamFields, audit, invalid, record_membership, summaries,
     validate_manager,
 };
 
 #[derive(Deserialize)]
-pub(super) struct TeamWrite {
+pub struct TeamWrite {
     name: String,
     #[serde(default)]
     description: String,
     #[serde(default, deserialize_with = "provided")]
     order: Option<i32>,
     #[serde(default, deserialize_with = "provided")]
-    manager_user_id: Option<Option<i32>>,
+    pub manager_user_id: Option<Option<i32>>,
 }
 
 // Set fields keep their distinction from an omitted field even when null is
@@ -37,7 +33,7 @@ fn provided<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 impl TeamWrite {
-    fn name(&self) -> Result<&str, ApiError> {
+    pub fn name(&self) -> Result<&str, ApiError> {
         let name = self.name.trim();
         if name.is_empty() || name.contains('\0') {
             return Err(invalid(
@@ -50,7 +46,7 @@ impl TeamWrite {
         Ok(name)
     }
 
-    fn manager(&self) -> Result<i32, ApiError> {
+    pub fn manager(&self) -> Result<i32, ApiError> {
         self.manager_user_id
             .flatten()
             .filter(|&id| id > 0)
@@ -80,78 +76,15 @@ async fn summary(db: &mut PgConnection, team: i32) -> Result<Summary, ApiError> 
         .ok_or_else(not_found)
 }
 
-pub(super) async fn create_team(
-    State(state): State<AppState>,
-    Extension(project): Extension<Projection>,
-    LocalizedAccount(actor, headers): LocalizedAccount,
-    body: Result<Json<TeamWrite>, JsonRejection>,
-) -> Result<(StatusCode, Json<Summary>), ApiError> {
-    let Json(body) = body.map_err(|_| invalid("Invalid team request"))?;
-    let name = body.name()?;
-    let manager = body.manager()?;
-    let mut tx = begin(&state.pool, &actor, &headers, EDIT, true).await?;
-    let after = body.create(&mut tx, actor.user.id, name, manager, project).await?;
-    use crate::core::store::Invalidation;
-    Invalidation::tables(&["agent_groups", "agent_teams"]).commit(tx).await?;
-    Ok((StatusCode::CREATED, Json(after)))
-}
-
-pub(super) async fn update_team(
-    State(state): State<AppState>,
-    LocalizedAccount(actor, headers): LocalizedAccount,
-    Path(team): Path<i32>,
-    body: Result<Json<TeamWrite>, JsonRejection>,
-) -> Result<Json<Summary>, ApiError> {
-    let Json(body) = body.map_err(|_| invalid("Invalid team request"))?;
-    let name = body.name()?;
-    let changes_manager = body.manager_user_id.is_some();
-    let mut tx = begin(&state.pool, &actor, &headers, EDIT, changes_manager).await?;
-    let (after, changed) = body.update(&mut tx, actor.user.id, name, team).await?;
-    crate::core::store::Invalidation::tables(&["agent_groups", "agent_teams"]).commit_if(tx, changed).await?;
-    Ok(Json(after))
-}
-
-pub(super) async fn archive_team(
-    State(state): State<AppState>,
-    Extension(project): Extension<Projection>,
-    LocalizedAccount(actor, headers): LocalizedAccount,
-    Path(team): Path<i32>,
-) -> Result<StatusCode, ApiError> {
-    let mut tx = begin(&state.pool, &actor, &headers, EDIT, false).await?;
-    TeamFields::archive(&mut tx, team, actor.user.id).await?;
-    (project.0)(&mut tx, team, None).await?;
-    crate::core::store::Invalidation::tables(&["agent_groups", "agent_teams"]).commit(tx).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
 #[derive(Deserialize)]
-pub(super) struct TeamMove {
-    target_team_id: i32,
+pub struct TeamMove {
+    pub target_team_id: i32,
     #[serde(default)]
     after: bool,
 }
 
-pub(super) async fn move_team(
-    State(state): State<AppState>,
-    LocalizedAccount(actor, headers): LocalizedAccount,
-    Path(team): Path<i32>,
-    body: Result<Json<TeamMove>, JsonRejection>,
-) -> Result<StatusCode, ApiError> {
-    let Json(body) = body.map_err(|_| invalid("Invalid team position request"))?;
-    if body.target_team_id < 1 {
-        return Err(invalid("Invalid target team identifier"));
-    }
-    let mut tx = begin(&state.pool, &actor, &headers, EDIT, false).await?;
-    if body.reorder(&mut tx, actor.user.id, team).await? {
-        crate::core::store::commit(tx, &state.pool, &["agent_groups"]).await?;
-    } else {
-        tx.commit().await?;
-    }
-    Ok(StatusCode::NO_CONTENT)
-}
-
 impl TeamWrite {
-    async fn create(
+    pub async fn create(
         &self,
         db: &mut PgConnection,
         actor: i32,
@@ -199,7 +132,7 @@ impl TeamWrite {
         Ok(after)
     }
 
-    async fn update(
+    pub async fn update(
         &self,
         db: &mut PgConnection,
         actor: i32,
@@ -243,7 +176,7 @@ impl TeamWrite {
 impl TeamFields {
     /// Archival changes only the deletion metadata. The returning projection
     /// is the same plain record that belongs in the audit before-image.
-    async fn archive(db: &mut PgConnection, team: i32, actor: i32) -> Result<(), ApiError> {
+    pub async fn archive(db: &mut PgConnection, team: i32, actor: i32) -> Result<(), ApiError> {
         let archived: Self = sqlx::query_as(
             r#"UPDATE public.agent_groups SET deleted_at=now(),deleted_by=$2
                WHERE id=$1 AND deleted_at IS NULL RETURNING id,name,description,"order",manager_user_id"#,
@@ -263,7 +196,7 @@ impl TeamFields {
 }
 
 impl TeamMove {
-    async fn reorder(&self, db: &mut PgConnection, actor: i32, team: i32) -> Result<bool, ApiError> {
+    pub async fn reorder(&self, db: &mut PgConnection, actor: i32, team: i32) -> Result<bool, ApiError> {
         // Acquire every row in ID order, then use the locked display order.
         let before = sqlx::query_scalar::<_, i32>(
             r#"WITH locked AS MATERIALIZED (

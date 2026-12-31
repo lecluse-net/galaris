@@ -1,29 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
-
-use axum::{
-    Extension, Json, Router,
-    extract::{Path, Query, State, rejection::{JsonRejection, QueryRejection}},
-    http::{HeaderMap, StatusCode},
-    routing::{get, put},
-};
+use axum::http::StatusCode;
 use futures_util::future::BoxFuture;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgConnection, PgExecutor, Postgres, Transaction, types::Json as SqlJson};
-
+use sqlx::{FromRow, PgConnection, PgExecutor, types::Json as SqlJson};
 use crate::core::{
-    authorize,
-    store::Invalidation,
-    http::{ApiError, AppState, query_flag},
-    user::{
-        AccountActor, Actor, HUMAN_COLUMNS, Human, LocalizedAccount, Profile, human_options,
-        lock_account_sharing, lock_member_eligibility,
-    },
+    store::Invalidation, http::ApiError,
+    user::{HUMAN_COLUMNS, Human, Profile},
 };
 
-use super::administration;
-
-pub(crate) async fn has_active_manager(
+pub async fn has_active_manager(
     db: &mut PgConnection,
     user: i32,
     manager: Option<i32>,
@@ -40,7 +26,7 @@ pub(crate) async fn has_active_manager(
 }
 
 #[derive(Serialize, FromRow)]
-pub(crate) struct UserTeam {
+pub struct UserTeam {
     #[serde(skip)]
     user_id: i32,
     id: i32,
@@ -49,7 +35,7 @@ pub(crate) struct UserTeam {
 
 /// The caller has pinned the active group. Pin the requested human members
 /// and their current account eligibility for the same transaction.
-pub(crate) async fn lock_member_users(
+pub async fn lock_member_users(
     db: &mut PgConnection,
     team: i32,
     users: &[i32],
@@ -68,7 +54,7 @@ pub(crate) async fn lock_member_users(
 }
 
 /// Membership and display order must come from the same directory snapshot.
-pub(crate) async fn teams_for_users(
+pub async fn teams_for_users(
     db: &mut PgConnection,
     users: &[i32],
 ) -> Result<BTreeMap<i32, Vec<UserTeam>>, sqlx::Error> {
@@ -87,68 +73,31 @@ pub(crate) async fn teams_for_users(
     Ok(teams)
 }
 
-const ACCESS: &str = "TEAM_ACCESS";
-pub(super) const EDIT: &str = "TEAM_EDIT";
-const MEMBERS: &str = "TEAM_MEMBERS_EDIT";
 // Some(user) means a human membership changed; None means the team was archived.
-type Project = fn(&mut PgConnection, i32, Option<i32>) -> BoxFuture<'_, Result<(), sqlx::Error>>;
+pub type Project = fn(&mut PgConnection, i32, Option<i32>) -> BoxFuture<'_, Result<(), sqlx::Error>>;
 #[derive(Clone, Copy)]
-pub(super) struct Projection(pub(super) Project);
-
-pub(crate) fn routes(project: Project) -> Router<AppState> {
-    Router::new()
-        .route("/api/teams", get(teams).post(administration::create_team))
-        .route(
-            "/api/teams/{team}",
-            put(administration::update_team).delete(administration::archive_team),
-        )
-        .route("/api/teams/{team}/position", put(administration::move_team))
-        .route("/api/teams/humans", get(human_search))
-        .route("/api/teams/human-selection", get(human_selection))
-        .route("/api/teams/{team}/humans", get(team_humans))
-        .route("/api/teams/{team}/humans/{user}", put(change_membership))
-        .route("/api/teams/{team}/manager", put(change_manager))
-        .layer(Extension(Projection(project)))
-}
+pub struct Projection(pub Project);
 
 #[derive(Serialize, FromRow)]
-pub(super) struct Summary {
+pub struct Summary {
     #[serde(flatten)]
     #[sqlx(flatten)]
-    pub(super) fields: TeamFields,
+    pub fields: TeamFields,
     human_count: i64,
     human_members: SqlJson<Vec<Human>>,
     manager: Option<SqlJson<Human>>,
 }
 
 #[derive(Serialize, FromRow)]
-pub(super) struct TeamFields {
+pub struct TeamFields {
     id: i32,
     name: String,
     description: String,
     order: i32,
-    pub(super) manager_user_id: Option<i32>,
+    pub manager_user_id: Option<i32>,
 }
 
-#[derive(Deserialize)]
-struct TeamQuery {
-    user_id: Option<i32>,
-}
-
-async fn teams(
-    State(state): State<AppState>,
-    LocalizedAccount(actor, headers): LocalizedAccount,
-    query: Result<Query<TeamQuery>, QueryRejection>,
-) -> Result<Json<Vec<Summary>>, ApiError> {
-    let Query(query) = query.map_err(|_| invalid("Invalid team filter"))?;
-    authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
-    if query.user_id.is_some_and(|id| id < 1) {
-        return Err(invalid("Invalid user identifier"));
-    }
-    Ok(Json(summaries(&state.pool, query.user_id, None).await?))
-}
-
-pub(super) async fn summaries(
+pub async fn summaries(
     db: impl PgExecutor<'_>,
     user: Option<i32>,
     team: Option<i32>,
@@ -165,90 +114,17 @@ pub(super) async fn summaries(
         .bind(user).bind(team).fetch_all(db).await
 }
 
-#[derive(Deserialize)]
-struct HumanQuery {
-    #[serde(default)]
-    search: String,
-    #[serde(default = "page_size")]
-    limit: i64,
-    #[serde(default)]
-    active_only: Option<String>,
-}
-fn page_size() -> i64 {
-    500
-}
-
-async fn human_search(
-    State(state): State<AppState>,
-    LocalizedAccount(actor, headers): LocalizedAccount,
-    query: Result<Query<HumanQuery>, QueryRejection>,
-) -> Result<Json<Vec<Human>>, ApiError> {
-    let Query(query) = query.map_err(|_| invalid("Invalid team filter"))?;
-    authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
-    if query.search.contains('\0')
-        || query.limit < 1
-    {
-        return Err(invalid("Invalid human directory filter"));
-    }
-    let rows = human_options(
-        &state.pool,
-        &query.search,
-        query_flag(query.active_only.as_deref())?.unwrap_or_default(),
-        query.limit,
-    )
-    .await?;
-    Ok(Json(rows))
-}
-
-#[derive(Deserialize)]
-struct SelectionQuery {
-    #[serde(default)]
-    self_only: Option<String>,
-}
 #[derive(Serialize, FromRow)]
-struct Selection {
+pub struct Selection {
     id: i32,
     teams: SqlJson<Vec<super::Team>>,
 }
 
-async fn human_selection(
-    State(state): State<AppState>,
-    AccountActor(actor): AccountActor,
-    query: Result<Query<SelectionQuery>, QueryRejection>,
-) -> Result<Json<Vec<Selection>>, ApiError> {
-    let Query(query) = query.map_err(|_| invalid("Invalid team filter"))?;
-    let self_only = query_flag(query.self_only.as_deref())?.unwrap_or_default();
-    Ok(Json(selection(&state.pool, &actor, self_only).await?))
-}
-
-async fn team_humans(
-    State(state): State<AppState>,
-    LocalizedAccount(actor, headers): LocalizedAccount,
-    Path(team): Path<i32>,
-) -> Result<Json<Vec<Human>>, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
-    members(&state.pool, team).await?.map(Json)
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Team not found"))
-}
-
-async fn selection(
+pub async fn selection(
     pool: &sqlx::PgPool,
-    actor: &Actor,
-    self_only: bool,
+    user_id: i32,
+    directory: bool,
 ) -> Result<Vec<Selection>, sqlx::Error> {
-    let directory = !self_only
-        && authorize::check_any(
-            pool,
-            actor,
-            &[
-                ACCESS,
-                "READ_USER",
-                "CREATE_USER",
-                "UPDATE_USER",
-                "DELETE_USER",
-            ],
-        )
-        .await?;
     sqlx::query_as(
         "SELECT u.id, coalesce((SELECT json_agg(t ORDER BY t.\"order\",t.id) FROM
         (SELECT g.id,g.name,g.\"order\" FROM agent_groups g JOIN team_users m ON m.team_id=g.id
@@ -256,12 +132,12 @@ async fn selection(
         FROM users u WHERE u.is_active AND ($1 OR u.id=$2) ORDER BY u.id",
     )
     .bind(directory)
-    .bind(actor.user.id)
+    .bind(user_id)
     .fetch_all(pool)
     .await
 }
 
-async fn members(pool: &sqlx::PgPool, team: i32) -> Result<Option<Vec<Human>>, sqlx::Error> {
+pub async fn members(pool: &sqlx::PgPool, team: i32) -> Result<Option<Vec<Human>>, sqlx::Error> {
     // One snapshot distinguishes a missing team from a team with no humans.
     let rows = sqlx::query_scalar::<_, Option<SqlJson<Human>>>(sqlx::AssertSqlSafe(format!(
         "SELECT CASE WHEN h.id IS NOT NULL THEN row_to_json(h) END
@@ -280,11 +156,11 @@ async fn members(pool: &sqlx::PgPool, team: i32) -> Result<Option<Vec<Human>>, s
     Ok(Some(rows.into_iter().flatten().map(|human| human.0).collect()))
 }
 
-pub(super) fn invalid(message: &'static str) -> ApiError {
+pub fn invalid(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
-async fn lock_team_manager(
+pub async fn lock_team_manager(
     db: &mut PgConnection,
     team: i32,
 ) -> Result<Option<i32>, ApiError> {
@@ -295,7 +171,7 @@ async fn lock_team_manager(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Team not found"))
 }
 
-pub(crate) async fn audit(
+pub async fn audit(
     db: &mut PgConnection,
     actor: i32,
     action: &str,
@@ -310,7 +186,7 @@ pub(crate) async fn audit(
     Ok(())
 }
 
-pub(crate) async fn audit_agent_membership(
+pub async fn audit_agent_membership(
     db: &mut PgConnection,
     actor: i32,
     team: i32,
@@ -328,7 +204,7 @@ pub(crate) async fn audit_agent_membership(
 }
 
 /// Caller has applied the actual additions and removals in a single transaction.
-pub(crate) async fn audit_agent_memberships(
+pub async fn audit_agent_memberships(
     db: &mut PgConnection,
     actor: i32,
     agent: i32,
@@ -343,7 +219,7 @@ pub(crate) async fn audit_agent_memberships(
 }
 
 /// The caller owns the group and has checked the member under the sharing lock.
-pub(super) async fn record_membership(
+pub async fn record_membership(
     db: &mut PgConnection,
     actor: i32,
     team: i32,
@@ -369,7 +245,7 @@ pub(super) async fn record_membership(
 /// Initial memberships are always new. Lock and validate all teams before
 /// issuing a single membership insert so the durable access projection also
 /// runs once for the complete set. Keep one ordered audit per change.
-pub(crate) async fn assign_initial_teams(
+pub async fn assign_initial_teams(
     db: &mut PgConnection,
     actor: i32,
     account: &Profile,
@@ -415,17 +291,16 @@ pub(crate) async fn assign_initial_teams(
         .execute(&mut *db)
         .await?;
     }
+    invalidations.extend(crate::core::user::lifecycle::membership_invalidations(!managed.is_empty()));
     let mut changes = Vec::with_capacity(teams.len() + managed.len());
     for (team, previous) in locked {
         changes.push(json!({"action":"team.human","details":{
             "team":team,"user":account.id,"before":false,"after":true
         }}));
-        invalidations.push(Invalidation::tables(&["agent_teams"]));
         if managed.contains(&team) {
             changes.push(json!({"action":"team.manager","details":{
                 "team":team,"before":previous,"after":account.id
             }}));
-            invalidations.push(Invalidation::tables(&["agent_groups", "agent_teams"]));
         }
     }
     audit_changes(db, actor, changes).await?;
@@ -453,7 +328,7 @@ async fn audit_changes(
     Ok(())
 }
 
-async fn assign_manager(
+pub async fn assign_manager(
     db: &mut PgConnection,
     actor: i32,
     team: i32,
@@ -481,7 +356,7 @@ async fn assign_manager(
     Ok(previous != Some(user))
 }
 
-pub(super) async fn validate_manager(
+pub async fn validate_manager(
     db: &mut PgConnection,
     team: i32,
     user: i32,
@@ -500,76 +375,4 @@ pub(super) async fn validate_manager(
         ));
     }
     Ok(())
-}
-
-pub(super) async fn begin<'a>(
-    pool: &'a sqlx::PgPool,
-    actor: &Actor,
-    headers: &HeaderMap,
-    privilege: &'static str,
-    require_web: bool,
-) -> Result<Transaction<'a, Postgres>, ApiError> {
-    if require_web {
-        actor.require_active_web_session(headers)?;
-    }
-    let required = [ACCESS, privilege];
-    authorize::require_all(pool, actor, headers, &required).await?;
-    let mut tx = pool.begin().await?;
-    lock_account_sharing(&mut tx).await?;
-    actor.lock_identity(&mut tx, headers).await?;
-    authorize::lock_all(&mut tx, actor, headers, &required).await?;
-    Ok(tx)
-}
-
-#[derive(Deserialize)]
-struct Membership {
-    present: bool,
-}
-#[derive(Deserialize)]
-struct Manager {
-    user_id: i32,
-}
-
-async fn change_membership(
-    State(state): State<AppState>,
-    Extension(projection): Extension<Projection>,
-    LocalizedAccount(actor, headers): LocalizedAccount,
-    Path((team, user)): Path<(i32, i32)>,
-    body: Result<Json<Membership>, JsonRejection>,
-) -> Result<StatusCode, ApiError> {
-    let mut tx = begin(&state.pool, &actor, &headers, MEMBERS, true).await?;
-    let Json(body) = body.map_err(|_| invalid("Invalid membership request"))?;
-    let manager = lock_team_manager(&mut tx, team).await?;
-    if !body.present && manager == Some(user) {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "Choose another team manager before removing this member",
-        ));
-    }
-    lock_member_eligibility(&mut tx, user)
-        .await?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "User not found"))?;
-    let changed = record_membership(&mut tx, actor.user.id, team, user, body.present).await?;
-    if changed {
-        (projection.0)(&mut tx, team, Some(user)).await?;
-    }
-    let invalidation = Invalidation::tables(&["agent_teams"]);
-    invalidation.commit_if(tx, changed).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn change_manager(
-    State(state): State<AppState>,
-    LocalizedAccount(actor, headers): LocalizedAccount,
-    Path(team): Path<i32>,
-    body: Result<Json<Manager>, JsonRejection>,
-) -> Result<StatusCode, ApiError> {
-    let mut tx = begin(&state.pool, &actor, &headers, EDIT, true).await?;
-    let Json(body) = body.map_err(|_| invalid("Invalid team manager request"))?;
-    if body.user_id < 1 {
-        return Err(invalid("Invalid user identifier"));
-    }
-    let changed = assign_manager(&mut tx, actor.user.id, team, body.user_id).await?;
-    Invalidation::tables(&["agent_groups", "agent_teams"]).commit_if(tx, changed).await?;
-    Ok(StatusCode::NO_CONTENT)
 }

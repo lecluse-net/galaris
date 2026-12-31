@@ -1,5 +1,6 @@
 //! Reading a managed agent mailbox requires the live agent management grant.
 //! Connection administration for other humans never confers mailbox access.
+use crate::core::authorize::ActorGrants as _;
 use super::*;
 use crate::app::connection::{
     resources::{Reader, has_mail_share, require},

@@ -1,5 +1,6 @@
 //! Team administration reads and writes membership without changing Agent settings.
 
+use crate::core::authorize::ActorGrants as _;
 use axum::{
     Extension, Json, Router,
     extract::{Path, State, rejection::JsonRejection},

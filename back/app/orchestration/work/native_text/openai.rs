@@ -1,5 +1,6 @@
 //! Translate an authorized Agent API request into a single scheduler-owned Work.
 //! HTTP clients only observe this Work. A dropped stream cannot resubmit a call.
+use crate::core::authorize::ActorGrants as _;
 use super::*;
 use crate::app::process::{AgentCorrelation, ExecutionLookup};
 use crate::{

@@ -1,3 +1,4 @@
+use crate::core::authorize::ActorGrants as _;
 use std::sync::Arc;
 
 use jsonwebtoken::{EncodingKey, Header, encode};
@@ -7,7 +8,8 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::*;
+use crate::core::{http::AppState, user::Actor};
+use axum::http::{HeaderMap, StatusCode, header};
 use crate::core::{authorize, database, crypto::Encryption, params, settings::Settings};
 
 #[tokio::test]
@@ -69,8 +71,8 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
         secure_cookies: false,
         shutdown: CancellationToken::new(),
     };
-    let app = routes()
-        .merge(accounts::directory_routes())
+    let app = authorize::identity_routes()
+        .merge(authorize::directory_routes())
         .merge(crate::core::authorize::read_routes())
         .with_state(state.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -91,7 +93,7 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
         })
     );
 
-    let now = Utc::now().timestamp();
+    let now = chrono::Utc::now().timestamp();
     let sign = |extra: Value| {
         let mut claims = json!({"sub":email,"user_id":id,"exp":now+120});
         claims

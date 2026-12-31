@@ -3,6 +3,10 @@ mod installation_assistant;
 mod bridge;
 mod core;
 mod modules;
+#[path = "migrations/signing_key.rs"]
+mod signing_key;
+#[path = "migrations/internal_secrets.rs"]
+mod internal_secrets;
 
 use std::{env, error::Error, io::Read, net::Ipv4Addr, path::Path, process::ExitCode, sync::Arc};
 
@@ -18,6 +22,11 @@ use crate::core::{
     user, websocket,
 };
 
+#[cfg(composed_parameters)]
+const PARAMETER_CATALOGUE: &str = include_str!(concat!(env!("OUT_DIR"), "/catalogue.json"));
+#[cfg(all(not(composed_parameters), any(test, galaris_coverage)))]
+const PARAMETER_CATALOGUE: &str = include_str!("core/params/catalogue.json");
+
 fn configure_runtime(log_level: tracing::Level) {
     // Any worker can be the first to construct a rustls-no-provider client.
     crate::core::tls::install_default();
@@ -30,11 +39,16 @@ fn configure_runtime(log_level: tracing::Level) {
 #[cfg(test)]
 include!("tests/backend/startup.rs");
 #[cfg(test)]
+#[path = "tests/backend/parameter_routes.rs"]
+mod parameter_routes;
+#[cfg(test)]
 #[path = "tests/backend/provider_fixtures.rs"]
 mod provider_fixtures;
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn Error>> {
+    #[cfg(composed_parameters)]
+    params::definitions::install_catalogue(PARAMETER_CATALOGUE);
     let arguments: Vec<String> = env::args().skip(1).collect();
     if arguments == ["build-dbadmin-reference"] {
         modules::database::build_reference().await?;
@@ -69,7 +83,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     if let Some(result) = database::preflight::command(
         &arguments,
         || read_json("-"),
-        params::internal_secrets::verify_identity,
+        signing_key::verify_identity,
     ).await {
         result?;
         return Ok(ExitCode::SUCCESS);
@@ -362,7 +376,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let local = tokio::task::LocalSet::new();
     use app::lab::scheduler::{self, Schedule};
     let mut wakeups = vec![
-        core::store::wakeup(),
+        crate::core::websocket::store_wakeup(),
         app::inference::worker::capacity_wakeup(), app::inference::store::result_wakeup(),
         app::work::control_wakeup(), app::process::scheduled_worker::wakeup(),
         app::memory::document_wakeup(),
@@ -414,13 +428,12 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         runtime.watch("calendar_sync", false, task);
     }
     let app = health::routes(pool.clone(), runtime.clone()).merge(
-        user::routes()
+        crate::core::authorize::identity_routes()
             .merge(account_routes())
             .merge(authorize::routes())
-            .merge(core::user::team::user_routes(project_team_access))
+            .merge(core::authorize::team_routes(project_team_access))
             .merge(app::inference::budget_router::routes())
             .merge(app::llm::provider_router::chatgpt_routes())
-            .merge(params::routes())
             .merge(app::agent::management_read::routes())
             .merge(app::agent::openai::routes())
             .merge(app::orchestration::work::native_text::openai::routes()
@@ -655,7 +668,8 @@ fn subscribe_agent_events() {
     app::document::subscribe_to_agents();
     app::memory::subscribe_to_agents();
     app::services::subscribe_to_agents();
-    app::connection::subscribe_to_agents();
+    app::connection::subscribe_to_accounts_and_agents();
+    app::agent::lifecycle::subscribe_to_users();
     app::console::subscribe_to_agents();
 }
 
@@ -666,7 +680,7 @@ fn agent_write_routes() -> axum::Router<AppState> {
 }
 
 fn account_routes() -> axum::Router<AppState> {
-    user::account_routes(user::AccountHooks {
+    authorize::account_routes(user::AccountHooks {
         project_access: app::document::project_account_access,
         notify_initial_teams: |db| Box::pin(async move {
             app::document::invalidate_team_access(db).await?;
@@ -833,7 +847,7 @@ async fn command(
         }
         ["code-editor", "update"] => Ok(app::code_server::update_editors(pool, settings).await),
         ["dbadmin", "verify-internal-secrets"] => {
-            params::internal_secrets::verify(
+            internal_secrets::verify(
                 pool,
                 settings.encryption_master_key.as_deref(),
                 settings.is_dev(),

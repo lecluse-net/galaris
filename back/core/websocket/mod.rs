@@ -1,9 +1,9 @@
 //! Socket.IO transport. The application supplies resource policies and emits
 //! committed notices. A client subscription or room name never grants access.
 
-pub(crate) const REFERENCE_INVALIDATE: &str = "reference.invalidate";
-pub(crate) const LISTENERS_WAKE: &str = "listeners.wake";
-pub(crate) const SETTINGS_WAKE: &str = "settings.wake";
+use super::database::notice;
+pub use super::database::notice::{Wakeup, CHANNEL, MAX_NOTICE_BYTES, encode_notice, notify};
+pub use super::store::{LISTENERS_WAKE, REFERENCE_INVALIDATE, SETTINGS_WAKE};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -29,28 +29,25 @@ use socketioxide::{
     extract::{AckSender, SocketRef, State, TryData},
     handler::ConnectHandler,
 };
-use sqlx::{PgConnection, PgPool, postgres::PgListener};
-use tokio::sync::{Notify, Semaphore};
+use sqlx::{PgConnection, PgPool};
+use tokio::sync::Semaphore;
 
 use super::{authorize, http::AppState, user::Actor};
 
 #[cfg(test)]
-pub(crate) mod tests;
+pub mod tests;
 
-pub(crate) const CHANNEL: &str = "galaris_realtime";
 // This channel carries authentication, room and subscription controls.
 // Enforce the same wire envelope before Engine.IO assembles polling packets,
 // fragmented messages or a frame allocation from an untrusted header.
 const CONTROL_BYTES: usize = 32 * 1024;
-// pg_notify on the bundled PostgreSQL server requires fewer than 8000 bytes.
-const MAX_NOTICE_BYTES: usize = 7999;
 const MAX_PENDING_NOTICES: usize = 64;
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_CONCURRENT_CHECKS: usize = 8;
 
-pub(crate) type RoomAccess =
+pub type RoomAccess =
     for<'a> fn(&'a PgPool, &'a Actor, &'a str) -> BoxFuture<'a, Result<bool, sqlx::Error>>;
-pub(crate) type EventAccess = for<'a> fn(
+pub type EventAccess = for<'a> fn(
     &'a PgPool,
     &'a Actor,
     &'a str,
@@ -58,7 +55,7 @@ pub(crate) type EventAccess = for<'a> fn(
     &'a Value,
 ) -> BoxFuture<'a, Result<Option<Value>, sqlx::Error>>;
 
-pub(crate) struct RoomPolicy {
+pub struct RoomPolicy {
     pub kind: &'static str,
     pub subject: &'static str,
     pub privileges: &'static [&'static str],
@@ -68,14 +65,14 @@ pub(crate) struct RoomPolicy {
     pub joined_actions: &'static [&'static str],
 }
 
-pub(crate) struct EventPolicy {
+pub struct EventPolicy {
     pub subject: &'static str,
     pub privileges: &'static [&'static str],
     pub allow: EventAccess,
     pub explicit_subscription: &'static [&'static str],
 }
 
-pub(crate) struct Registry {
+pub struct Registry {
     pub rooms: &'static [RoomPolicy],
     pub events: &'static [EventPolicy],
     pub other_subjects: &'static [&'static str],
@@ -104,7 +101,7 @@ impl Registry {
         self.events.iter().find(|event| event.subject == subject)
     }
 
-    pub(crate) fn subscriptions(&self, raw: &Value) -> Option<BTreeSet<String>> {
+    pub fn subscriptions(&self, raw: &Value) -> Option<BTreeSet<String>> {
         let names = raw.as_array()?;
         names
             .iter()
@@ -137,15 +134,8 @@ struct Context {
     wakeups: Vec<Wakeup>,
 }
 
-/// Internal change signals share the listener connection. Dedicated channels
-/// and reserved realtime notices both bypass client delivery.
-#[derive(Clone)]
-pub(crate) enum Wakeup {
-    // None marks the start or end of an uninterrupted LISTEN interval.
-    Channel(&'static str, Arc<dyn Fn(Option<&str>) + Send + Sync>),
-    Notice(&'static str, Arc<Notify>),
-    // An observer cannot consume a client invalidation. None means resync.
-    Observer(fn(&PgPool, Option<(&str, &Value)>), fn(&PgPool, bool)),
+pub fn store_wakeup() -> Wakeup {
+    Wakeup::Observer(super::store::observe, super::store::connected)
 }
 
 struct Session {
@@ -190,45 +180,10 @@ struct Notice<'a> {
     data: Value,
 }
 
-/// PostgreSQL queues the notice until commit. Rollbacks and retried reads
-/// cannot advertise an uncommitted resource. Keep sensitive data out of this
-/// channel, which carries only internal journal invalidations.
-/// A long projection belongs in the event policy, loaded from its authorized
-/// resource reference after commit. Oversized notices are rejected, not lost.
-pub(crate) async fn notify(
-    db: &mut PgConnection,
-    name: &str,
-    room: Option<&str>,
-    data: Value,
-) -> Result<(), sqlx::Error> {
-    let payload = encode_notice(name, room, data)?;
-    sqlx::query("SELECT pg_catalog.pg_notify($1,$2)")
-        .bind(CHANNEL)
-        .bind(payload)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
-pub(crate) fn encode_notice(name: &str, room: Option<&str>, data: Value) -> Result<String, sqlx::Error> {
-    let payload = serde_json::to_string(&Notice {
-        name: name.into(),
-        room: room.map(Into::into),
-        data,
-    })
-    .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
-    if payload.len() > MAX_NOTICE_BYTES {
-        return Err(sqlx::Error::Encode(Box::new(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "Realtime notice exceeds the relay limit. Publish a resource reference instead.",
-        ))));
-    }
-    Ok(payload)
-}
 
 /// Batch one mutation's notices in the same transaction. The per-notice
 /// size and ordering contracts are identical to the single-resource path.
-pub(crate) async fn notify_many(
+pub async fn notify_many(
     db: &mut PgConnection,
     name: &str,
     room: Option<&str>,
@@ -238,7 +193,7 @@ pub(crate) async fn notify_many(
     notify_batch(db, notices).await
 }
 
-pub(crate) async fn notify_batch(
+pub async fn notify_batch(
     db: &mut PgConnection,
     notices: Vec<(&str, Option<String>, Value)>,
 ) -> Result<(), sqlx::Error> {
@@ -261,7 +216,7 @@ pub(crate) async fn notify_batch(
 }
 
 #[cfg(test)]
-pub(crate) fn attach(
+pub fn attach(
     app: Router,
     state: AppState,
     app_host: &str,
@@ -270,7 +225,7 @@ pub(crate) fn attach(
     attach_with_wakeups(app, state, app_host, registry, vec![])
 }
 
-pub(crate) fn attach_with_wakeups(
+pub fn attach_with_wakeups(
     app: Router,
     state: AppState,
     app_host: &str,
@@ -412,13 +367,13 @@ fn get_session(socket: &SocketRef) -> Option<Arc<Session>> {
 
 /// A subscription or room join is not presence. Only the authenticated
 /// socket's existing, explicitly displayed room can suppress an alert.
-pub(crate) fn is_displayed_by_user(io: &SocketIo, user_id: i32, room: &str) -> bool {
+pub fn is_displayed_by_user(io: &SocketIo, user_id: i32, room: &str) -> bool {
     io.sockets()
         .into_iter()
         .any(|socket| active_room_viewer(&socket, room) == Some(user_id))
 }
 
-pub(crate) fn displaying_users(io: &SocketIo, room: &str) -> Vec<i32> {
+pub fn displaying_users(io: &SocketIo, room: &str) -> Vec<i32> {
     io.sockets()
         .into_iter()
         .filter_map(|socket| active_room_viewer(&socket, room))
@@ -622,18 +577,7 @@ async fn listen(io: SocketIo, context: Context) {
             tracing::warn!("Realtime notification connection interrupted");
         }
         if context.ready.swap(false, Ordering::AcqRel) {
-            for wakeup in &context.wakeups {
-                if let Wakeup::Observer(_, connected) = wakeup {
-                    connected(&context.app.pool, false);
-                }
-            }
-            // Stream readers and result waiters must stop trusting their
-            // in-memory cursors even if PostgreSQL stays unreachable.
-            for wakeup in &context.wakeups {
-                if let Wakeup::Channel(_, wake) = wakeup {
-                    wake(None);
-                }
-            }
+            notice::disconnected(&context.app.pool, &context.wakeups);
         }
         tokio::select! {
             _ = context.app.shutdown.cancelled() => return,
@@ -643,28 +587,7 @@ async fn listen(io: SocketIo, context: Context) {
 }
 
 async fn consume(io: &SocketIo, context: &Context) -> Result<(), sqlx::Error> {
-    let mut listener = PgListener::connect_with(&context.app.pool).await?;
-    listener.listen(CHANNEL).await?;
-    // Establish every subscription before switching any consumer online.
-    // A failure part-way through must leave all caches disabled.
-    for wakeup in &context.wakeups {
-        if let Wakeup::Channel(channel, _) = wakeup {
-            listener.listen(channel).await?;
-        }
-    }
-    for wakeup in &context.wakeups {
-        if let Wakeup::Observer(_, connected) = wakeup {
-            connected(&context.app.pool, true);
-        }
-    }
-    for wakeup in &context.wakeups {
-        // Catch commits between the initial read (or disconnection) and LISTEN.
-        match wakeup {
-            Wakeup::Channel(_, wake) => wake(None),
-            Wakeup::Notice(_, signal) => signal.notify_one(),
-            Wakeup::Observer(observe, _) => observe(&context.app.pool, None),
-        }
-    }
+    let mut listener = notice::listen(&context.app.pool, &context.wakeups).await?;
     // Clients on the previous listener may have missed invalidations. Only
     // disconnect them once LISTEN is restored: the browser reconnects as soon
     // as /auth/me returns, and a rejected handshake stops Socket.IO's retries.

@@ -3,6 +3,7 @@ use sqlx::{PgPool, postgres::{PgConnectOptions, PgPoolOptions}};
 use dbadmin::driver::postgresql::session_is_idle;
 use galaris_core_settings::{self as settings, DatabaseSettings};
 
+pub mod notice;
 pub mod preflight;
 
 pub fn pool(settings: &DatabaseSettings) -> PgPool {

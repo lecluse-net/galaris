@@ -261,7 +261,7 @@ pub(crate) async fn test_work_listener(state: crate::core::http::AppState) {
 /// Enable catalogue caching for the isolated test pool.
 #[cfg(test)]
 pub(crate) async fn test_catalogues(pool: &sqlx::PgPool) {
-    let Wakeup::Observer(_, connected) = crate::core::store::wakeup() else {
+    let Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup() else {
         unreachable!()
     };
     connected(pool, true);

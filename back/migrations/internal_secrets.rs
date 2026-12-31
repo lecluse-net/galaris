@@ -1,6 +1,5 @@
 //! Last read-only installation check before the host removes obsolete .env
 //! entries. This command never creates a key or repairs a missing preference.
-use std::env;
 
 use crate::core::{crypto::Encryption, dbadmin::DbAdminError, params};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -13,26 +12,7 @@ const PREFERENCES: &[&str] = &[
     "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES",
 ];
 
-// A redirected host, empty database or lost key must never be treated as a
-// new installation. A retry may already have renamed tasks to work.
-pub(crate) async fn verify_identity(mut db: sqlx::PgConnection) -> Result<(), String> {
-    let stored = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM public.params WHERE name='AUTH_SECRET_KEY'
-         AND to_regclass('public.users') IS NOT NULL AND to_regclass('public.documents') IS NOT NULL
-         AND COALESCE(to_regclass('public.tasks'),to_regclass('public.work')) IS NOT NULL",
-    )
-    .fetch_one(&mut db)
-    .await
-    .map_err(|_| "Cannot verify the existing Galaris database and signing identity")?;
-    let key = env::var("ENCRYPTION_MASTER_KEY").map_err(|_| "Missing encryption master key")?;
-    let encryption =
-        Encryption::from_master_key(Some(&key), env::var("APP_ENV").as_deref() == Ok("dev"))?;
-    params::reveal_auth_key(Some(&stored), &encryption)
-        .map_err(|_| "Cannot authenticate the installed Galaris signing identity")?;
-    Ok(())
-}
-
-pub(crate) async fn verify(
+pub async fn verify(
     pool: &PgPool,
     master_key: Option<&str>,
     development: bool,
@@ -81,12 +61,28 @@ async fn verify_persisted(
         let value = values.get(name).ok_or_else(|| {
             DbAdminError::Plan(format!("The {name} preference has not been initialized"))
         })?;
-        params::validate_stored_preference(name, value.as_deref(), encryption, development)
+        validate_stored_preference(name, value.as_deref(), encryption, development)
             .map_err(|problem| DbAdminError::Plan(format!("Invalid {name} preference ({problem})")))?;
     }
     Ok(())
 }
 
+/// Installation must reject invalid persisted values before cleaning the
+/// environment. Runtime reads can instead fall back to catalogue defaults.
+fn validate_stored_preference(
+    name: &str,
+    value: Option<&str>,
+    encryption: &Encryption,
+    development: bool,
+) -> Result<(), &'static str> {
+    let parameter = params::definitions::find_parameter(name).ok_or("Unknown preference")?;
+    let value = match value {
+        Some(stored) if parameter.secret => Some(params::reveal_managed_secret(encryption, stored)?.into_owned()),
+        other => other.map(str::to_owned),
+    };
+    parameter.normalize(value, development).map(|_| ())
+}
+
 #[cfg(test)]
-#[path = "tests/internal_secrets/mod.rs"]
+#[path = "../tests/backend/internal_secrets.rs"]
 mod tests;

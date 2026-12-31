@@ -1,5 +1,6 @@
 //! Admission and atomic persistence of a new native Document.
 
+use crate::core::authorize::ActorGrants as _;
 use axum::{
     Json, Router,
     extract::{State, rejection::JsonRejection},

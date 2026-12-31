@@ -23,8 +23,38 @@ fn cold_start_builds_the_first_worker_http_client() {
 }
 
 fn portrait_test_routes() -> axum::Router<AppState> {
-    app::agent::avatar::routes()
+    agent_avatar_routes()
         .merge(app::agent::management_read::routes())
         .merge(app::inference::call_router::routes())
-        .merge(core::user::routes())
+        .merge(crate::core::authorize::identity_routes())
+}
+
+#[test]
+fn user_events_collect_account_and_team_invalidations_once() {
+    use crate::core::{store::Invalidation, user::lifecycle};
+    subscribe_agent_events();
+    subscribe_agent_events();
+    let account = lifecycle::account_invalidations();
+    assert_eq!(account.len(), 3);
+    for expected in [
+        Invalidation::tables(&["users", "agent_groups"]),
+        Invalidation::listeners(&["agents", "agent_teams"]),
+        Invalidation::listeners(&["connections", "connection_params"]),
+    ] {
+        assert!(account.contains(&expected));
+    }
+    assert_eq!(lifecycle::membership_invalidations(false), [Invalidation::tables(&["agent_teams"])]);
+    assert_eq!(lifecycle::membership_invalidations(true), [
+        Invalidation::tables(&["agent_groups"]),
+        Invalidation::tables(&["agent_teams"]),
+    ]);
+}
+
+#[test]
+fn active_catalogue_is_usable_without_querying_or_exporting_private_settings() {
+    let codes = crate::modules::ACTIVE
+        .iter()
+        .flat_map(|module| module.privileges.iter().copied());
+    let access = authorize::accessors::render("parameters-ts", codes, params::access_policies()).unwrap();
+    assert!(!access.contains(params::AUTH_SECRET_KEY));
 }

@@ -13,7 +13,7 @@ pub(crate) async fn check_title_cache(title: i32) -> Result<(), Box<dyn std::err
             Box::pin(async { Ok(true) })
         })
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
-    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::websocket::store_wakeup()
         else { unreachable!() };
     connected(&meter, true);
     for result in futures_util::future::join_all((0..32).map(|_| titles::get(&meter, title))).await {

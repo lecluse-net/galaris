@@ -1,16 +1,14 @@
-mod administration;
-mod definitions;
-pub(crate) mod internal_secrets;
+pub mod administration;
+pub mod definitions;
 pub mod models;
 pub mod privileges;
-pub(crate) mod prompt;
-mod routes;
+pub mod prompt;
 mod store;
-pub(crate) use administration::{lock as lock_for_update, save as save_locked};
-pub(crate) use store::{invalidate, stored_values};
+pub use administration::{lock as lock_for_update, save as save_locked};
+pub use store::{invalidate, stored_values};
 // The Chat Web Push transport does not yet invoke the identity port.
 #[allow(dead_code)]
-pub(crate) mod web_push;
+pub mod web_push;
 
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -18,27 +16,26 @@ use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use crate::core::dbadmin::DbAdminError;
 use crate::core::crypto::{self, Encryption};
-pub(crate) use definitions::{
+pub use definitions::{
     WORK_BUDGET_NAMES, WORK_BUDGET_SHARE_GOAL, WORK_ROOT_MAX_COST, WORK_ROOT_MAX_SECONDS,
     WORK_ROOT_MAX_TOKENS, WORK_ROOT_RESERVE_COST, WORK_ROOT_RESERVE_TOKENS,
 };
-pub use routes::routes;
 
-pub(crate) const RESOURCE_LIMIT_SQL: &str =
+pub const RESOURCE_LIMIT_SQL: &str =
     "SELECT value FROM public.params WHERE name='MEMORY_RESOURCE_MAX_BYTES'";
 
 pub const AUTH_SECRET_KEY: &str = "AUTH_SECRET_KEY";
 pub const ALLOW_USER_REGISTRATION: &str = "ALLOW_USER_REGISTRATION";
 
 /// Expose only the public policy pairs used by the settings UI.
-pub(crate) fn access_policies() -> impl Iterator<Item = (&'static str, [&'static str; 2])> {
+pub fn access_policies() -> impl Iterator<Item = (&'static str, [&'static str; 2])> {
     definitions::catalogue()
         .iter()
         .filter_map(|parameter| Some((parameter.name.as_str(), parameter.privileges()?)))
 }
 
 /// Resolve editable instructions in one transaction snapshot, in composition order.
-pub(crate) async fn prompts_in(db: &mut PgConnection, names: &[&str]) -> Result<String, sqlx::Error> {
+pub async fn prompts_in(db: &mut PgConnection, names: &[&str]) -> Result<String, sqlx::Error> {
     let mut stored = lock_stored_values(db, names).await?;
     let mut parts = Vec::new();
     for &name in names {
@@ -54,14 +51,14 @@ pub(crate) async fn prompts_in(db: &mut PgConnection, names: &[&str]) -> Result<
     Ok(parts.join("\n\n"))
 }
 
-fn is_dev() -> bool {
+pub fn is_dev() -> bool {
     std::env::var("APP_ENV").as_deref() == Ok("dev")
 }
 
 pub use store::stored_value;
 
 /// Applies only to remote cleanup and result delivery. Zero disables the deadline.
-pub(crate) async fn remote_finalization_timeout(pool: &PgPool) -> std::time::Duration {
+pub async fn remote_finalization_timeout(pool: &PgPool) -> std::time::Duration {
     const KEY: &str = "REMOTE_FINALIZATION_TIMEOUT_SECONDS";
     let stored = stored_value(pool, KEY).await.unwrap_or_else(|error| {
         tracing::warn!(%error, "Using default remote finalization timeout");
@@ -74,7 +71,7 @@ pub(crate) async fn remote_finalization_timeout(pool: &PgPool) -> std::time::Dur
 }
 
 /// Bypass the runtime store for transaction-local or authoritative reads.
-pub(crate) async fn stored_value_in<'e>(
+pub async fn stored_value_in<'e>(
     database: impl PgExecutor<'e>,
     name: &str,
 ) -> Result<Option<String>, sqlx::Error> {
@@ -87,7 +84,7 @@ pub(crate) async fn stored_value_in<'e>(
     )
 }
 
-pub(crate) async fn stored_values_in<'e>(
+pub async fn stored_values_in<'e>(
     database: impl PgExecutor<'e>,
     names: &[&str],
 ) -> Result<BTreeMap<String, Option<String>>, sqlx::Error> {
@@ -102,7 +99,7 @@ pub(crate) async fn stored_values_in<'e>(
 }
 
 /// Read and protect a single setting through the caller's commit.
-pub(crate) async fn lock_stored_value(
+pub async fn lock_stored_value(
     db: &mut PgConnection,
     name: &str,
 ) -> Result<Option<String>, sqlx::Error> {
@@ -116,7 +113,7 @@ pub(crate) async fn lock_stored_value(
 }
 
 /// Hold shared locks when a business mutation is derived from these settings.
-pub(crate) async fn lock_stored_values(
+pub async fn lock_stored_values(
     transaction: &mut PgConnection,
     names: &[&str],
 ) -> Result<BTreeMap<String, Option<String>>, sqlx::Error> {
@@ -132,7 +129,7 @@ pub(crate) async fn lock_stored_values(
 
 /// Write an internal scalar that has no prompt digest. Public settings use
 /// the administration path and its transactional notification.
-pub(crate) async fn set_value_if_changed(
+pub async fn set_value_if_changed(
     db: &mut PgConnection,
     name: &str,
     value: &str,
@@ -150,7 +147,7 @@ pub(crate) async fn set_value_if_changed(
 }
 
 /// Read a persisted public runtime value with the same normalization as Params.
-pub(crate) fn normalized_runtime_value(name: &str, stored: Option<&str>) -> Option<String> {
+pub fn normalized_runtime_value(name: &str, stored: Option<&str>) -> Option<String> {
     let parameter = definitions::find_parameter(name).filter(|parameter| !parameter.secret)?;
     let development = is_dev();
     parameter
@@ -163,7 +160,7 @@ pub(crate) fn normalized_runtime_value(name: &str, stored: Option<&str>) -> Opti
 /// Old administrable values could be stored as plaintext. Authenticated
 /// envelopes are decoded, and unverified envelopes must never become credentials.
 /// Internal secrets deliberately do not use this fallback.
-pub(crate) fn reveal_managed_secret<'a>(
+pub fn reveal_managed_secret<'a>(
     encryption: &Encryption,
     stored: &'a str,
 ) -> Result<Cow<'a, str>, &'static str> {
@@ -179,28 +176,7 @@ pub async fn auth_key(pool: &PgPool, encryption: &Encryption) -> Result<String, 
     reveal_auth_key(value.as_deref(), encryption)
 }
 
-pub async fn verify_existing_key(
-    connection: &mut PgConnection,
-    encryption: &Encryption,
-) -> Result<(), DbAdminError> {
-    if sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.params') IS NOT NULL")
-        .fetch_one(&mut *connection)
-        .await?
-    {
-        let value = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT value FROM public.params WHERE name = $1",
-        )
-        .bind(AUTH_SECRET_KEY)
-        .fetch_optional(connection)
-        .await?;
-        if let Some(value) = value {
-            reveal_auth_key(value.as_deref(), encryption)?;
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn reveal_auth_key(
+pub fn reveal_auth_key(
     ciphertext: Option<&str>,
     encryption: &Encryption,
 ) -> Result<String, DbAdminError> {
@@ -218,61 +194,7 @@ pub(crate) fn reveal_auth_key(
     Ok(key)
 }
 
-/// Installation must reject invalid persisted values before cleaning the
-/// environment. Runtime reads can instead fall back to catalogue defaults.
-pub(crate) fn validate_stored_preference(
-    name: &str,
-    value: Option<&str>,
-    encryption: &Encryption,
-    development: bool,
-) -> Result<(), &'static str> {
-    let parameter = definitions::find_parameter(name).ok_or("Unknown preference")?;
-    let value = match value {
-        Some(stored) if parameter.secret => Some(reveal_managed_secret(encryption, stored)?.into_owned()),
-        other => other.map(str::to_owned),
-    };
-    parameter.normalize(value, development).map(|_| ())
-}
-
-pub async fn seed_defaults(
-    connection: &mut PgConnection,
-    encryption: &Encryption,
-) -> Result<(), DbAdminError> {
-    let stored = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM params WHERE name = $1 FOR UPDATE",
-    )
-    .bind(AUTH_SECRET_KEY)
-    .fetch_optional(&mut *connection)
-    .await?;
-    match stored {
-        Some(value) => {
-            reveal_auth_key(value.as_deref(), encryption)?;
-        }
-        None => {
-            let mut secret = [0; 32];
-            getrandom::fill(&mut secret).map_err(|_| {
-                DbAdminError::Message("Could not generate the persistent signing key")
-            })?;
-            sqlx::query(
-                "INSERT INTO params(name, value) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
-            )
-            .bind(AUTH_SECRET_KEY)
-            .bind(encryption.encrypt(&hex::encode(secret)))
-            .execute(&mut *connection)
-            .await?;
-            let current =
-                sqlx::query_scalar::<_, Option<String>>("SELECT value FROM params WHERE name = $1")
-                    .bind(AUTH_SECRET_KEY)
-                    .fetch_one(&mut *connection)
-                    .await?;
-            reveal_auth_key(current.as_deref(), encryption)?;
-        }
-    }
-    merge_catalogue(connection, encryption).await?;
-    Ok(())
-}
-
-async fn merge_catalogue(
+pub async fn seed_catalogue(
     connection: &mut PgConnection,
     encryption: &Encryption,
 ) -> Result<(), DbAdminError> {
@@ -336,6 +258,6 @@ async fn merge_catalogue(
 }
 
 /// Resolve a configured prompt without exposing unrelated settings.
-pub(crate) fn prompt_default(name: &str) -> Option<&'static str> {
+pub fn prompt_default(name: &str) -> Option<&'static str> {
     definitions::find_parameter(name)?.prompt_default()
 }

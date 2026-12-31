@@ -4,13 +4,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-pub(crate) const WORK_ROOT_MAX_TOKENS: &str = "WORK_ROOT_MAX_TOKENS";
-pub(crate) const WORK_ROOT_MAX_COST: &str = "WORK_ROOT_MAX_COST";
-pub(crate) const WORK_ROOT_MAX_SECONDS: &str = "WORK_ROOT_MAX_SECONDS";
-pub(crate) const WORK_ROOT_RESERVE_TOKENS: &str = "WORK_ROOT_RESERVE_TOKENS";
-pub(crate) const WORK_ROOT_RESERVE_COST: &str = "WORK_ROOT_RESERVE_COST";
-pub(crate) const WORK_BUDGET_SHARE_GOAL: &str = "WORK_BUDGET_SHARE_GOAL";
-pub(crate) const WORK_BUDGET_NAMES: &[&str] = &[
+pub const WORK_ROOT_MAX_TOKENS: &str = "WORK_ROOT_MAX_TOKENS";
+pub const WORK_ROOT_MAX_COST: &str = "WORK_ROOT_MAX_COST";
+pub const WORK_ROOT_MAX_SECONDS: &str = "WORK_ROOT_MAX_SECONDS";
+pub const WORK_ROOT_RESERVE_TOKENS: &str = "WORK_ROOT_RESERVE_TOKENS";
+pub const WORK_ROOT_RESERVE_COST: &str = "WORK_ROOT_RESERVE_COST";
+pub const WORK_BUDGET_SHARE_GOAL: &str = "WORK_BUDGET_SHARE_GOAL";
+pub const WORK_BUDGET_NAMES: &[&str] = &[
     WORK_ROOT_MAX_TOKENS,
     WORK_ROOT_MAX_COST,
     WORK_ROOT_MAX_SECONDS,
@@ -21,7 +21,7 @@ pub(crate) const WORK_BUDGET_NAMES: &[&str] = &[
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Parameter {
+pub struct Parameter {
     pub name: String,
     pub default: Option<String>,
     #[serde(default)]
@@ -85,19 +85,23 @@ struct DefaultFingerprint<'a> {
     name: &'a str,
 }
 
-pub(super) fn catalogue() -> &'static [Parameter] {
-    static PARAMETERS: OnceLock<Vec<Parameter>> = OnceLock::new();
-    PARAMETERS.get_or_init(|| {
-        #[cfg(not(composed_parameters))]
-        let source = include_str!("catalogue.json");
-        #[cfg(composed_parameters)]
-        let source = include_str!(concat!(env!("OUT_DIR"), "/catalogue.json"));
-        serde_json::from_str(source)
-            .expect("the embedded parameter catalogue must match the native schema")
-    })
+static PARAMETERS: OnceLock<Vec<Parameter>> = OnceLock::new();
+
+fn parse_catalogue(source: &str) -> Vec<Parameter> {
+    serde_json::from_str(source)
+        .expect("the embedded parameter catalogue must match the native schema")
 }
 
-pub(super) fn find_parameter(name: &str) -> Option<&'static Parameter> {
+/// The server supplies the compiled contributions before any parameter read.
+pub fn install_catalogue(source: &'static str) {
+    assert!(PARAMETERS.set(parse_catalogue(source)).is_ok(), "parameter catalogue already in use");
+}
+
+pub fn catalogue() -> &'static [Parameter] {
+    PARAMETERS.get_or_init(|| parse_catalogue(crate::PARAMETER_CATALOGUE))
+}
+
+pub fn find_parameter(name: &str) -> Option<&'static Parameter> {
     let parameters = catalogue();
     parameters
         .binary_search_by(|parameter| parameter.name.as_str().cmp(name))

@@ -275,7 +275,7 @@ async fn exercise_decision(
     let web = format!("http://{}", listener.local_addr().unwrap());
     let gateway = embedded_anthropic::routes()
         .merge(authorization_read_router::routes())
-        .merge(crate::core::user::routes())
+        .merge(crate::core::authorize::identity_routes())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,

@@ -1,4 +1,5 @@
 //! File browser bound to one explicitly selected personal connection.
+use crate::core::authorize::ActorGrants as _;
 use super::{
     browser::connected_descriptor,
     connected::{Transport, transport},
