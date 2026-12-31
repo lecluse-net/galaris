@@ -109,6 +109,29 @@ async fn postgres_work_amends_shared_documents_only_under_both_current_grants()
         .await
         .is_err()
     );
+    sqlx::query("UPDATE public.documents SET deletion_protected=false WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let unchanged = json!({"uri":uri,"expected_lock_version":2,"name":"Managed title"});
+    let first = Uuid::new_v4();
+    let receipt = apply(&mut tx, actor, human, Some(work), Op::Rename, &unchanged, first)
+        .await.unwrap();
+    assert_eq!(receipt["lock_version"], 2);
+    let mut sealed = snapshot(&mut tx, actor, human, Some(work), Op::Rename, &unchanged, first)
+        .await.unwrap();
+    let content = receipt.to_string();
+    receipt_scope(&mut sealed, Op::Rename, &unchanged, &content).unwrap();
+    assert_eq!(sealed["eligible"], true);
+    let changed = json!({"uri":uri,"expected_lock_version":2,"name":"New title"});
+    let result = apply(&mut tx, actor, human, Some(work), Op::Rename, &changed, Uuid::new_v4())
+        .await.unwrap();
+    assert_eq!(result["lock_version"], 3);
+    let mut replay = snapshot(&mut tx, actor, human, Some(work), Op::Rename, &unchanged, first)
+        .await.unwrap();
+    assert_eq!(replay["eligible"], false);
+    receipt_scope(&mut replay, Op::Rename, &unchanged, &content).unwrap();
+    assert_eq!(sealed, replay);
     sqlx::query("UPDATE public.share_grants SET can_write=false WHERE id=$1")
         .bind(grant)
         .execute(&mut *tx)

@@ -418,7 +418,7 @@ impl Request {
     /// Called only after a completed mutation. Pending approvals still use
     /// the full precondition. Tombstones and provider accounts stay exact.
     pub(super) async fn receipt_scope(
-        &self, tx: &mut Tx<'_>, state: &mut Value,
+        &self, tx: &mut Tx<'_>, state: &mut Value, content: &str,
     ) -> Result<(), InferenceError> {
         if let Op::Goal(change) = self.op
             && change != caps::GoalChange::Delete
@@ -427,8 +427,10 @@ impl Request {
         }
         if self.work.is_some() {
             match self.op {
-                Op::File(_) if !crate::app::file_share::tools::connected_change(&self.args) => {
-                    crate::app::document::file_change::receipt_scope(&mut state["reference_before"])?;
+                Op::File(change) if !crate::app::file_share::tools::connected_change(&self.args) => {
+                    crate::app::document::file_change::receipt_scope(
+                        &mut state["reference_before"], change, &self.args, content,
+                    )?;
                 }
                 Op::Calendar(_) => {
                     crate::app::calendar::mcp::change::receipt_scope(&mut state["reference_before"])?;

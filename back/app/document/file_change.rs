@@ -357,8 +357,20 @@ pub(crate) async fn snapshot(
 /// A later authorized edit can advance the document again. Preserve the
 /// original file, owner, share and Work identities on the sealed effect.
 /// The full version and hash are still required before every new write.
-pub(crate) fn receipt_scope(snapshot: &mut Value) -> Result<(), InferenceError> {
+pub(crate) fn receipt_scope(
+    snapshot: &mut Value,
+    op: Op,
+    args: &Value,
+    content: &str,
+) -> Result<(), InferenceError> {
     let fields = snapshot.as_object_mut().ok_or(DENIED)?;
+    // A rename to the existing title leaves the lock unchanged. Reconstruct
+    // the original post-write eligibility from the sealed result, even after
+    // another rename has advanced the live lock.
+    if op == Op::Rename {
+        let result: Value = serde_json::from_str(content).map_err(|_| DENIED)?;
+        fields.insert("eligible".into(), json!(args["expected_lock_version"] == result["lock_version"]));
+    }
     for key in ["revision", "lock", "hash", "title"] {
         fields.remove(key);
     }

@@ -1413,7 +1413,7 @@ async fn complete_locked(
             // those only under their original exact fingerprint.
             if fingerprint(encryption, &current)? != expected {
                 let mut scope = current;
-                change.receipt_scope(db, &mut scope).await?;
+                change.receipt_scope(db, &mut scope, &receipt.content).await?;
                 if fingerprint(encryption, &scope)? != expected {
                     return Err(InferenceError::Forbidden);
                 }
@@ -1557,7 +1557,7 @@ async fn complete_locked(
         let mut current = change
             .snapshot(db, proposal.agent_id, proposal.scope, encryption)
             .await?;
-        change.receipt_scope(db, &mut current).await?;
+        change.receipt_scope(db, &mut current, outcome.content()).await?;
         Some(fingerprint(encryption, &current)?)
     } else if let DirectoryApprovalInput::AgentAdmin(change) = &proposal.arguments
         && matches!(change.action,Action::Change(op) if op.account())
