@@ -1452,7 +1452,7 @@ async fn postgres_personal_workspace_team_revocation_and_private_appointments() 
 #[tokio::test]
 #[ignore = "requires an isolated disposable rust_test PostgreSQL database"]
 async fn postgres_personal_workspace_upgrade_preserves_agent_accounts() {
-    use crate::core::{dbadmin, settings::Settings};
+    use crate::core::{settings::Settings};
     let settings = Settings::from_env().unwrap();
     assert_eq!(settings.database.name, "rust_test");
     assert_eq!(settings.database.host, "postgres");
@@ -1500,7 +1500,7 @@ async fn postgres_personal_workspace_upgrade_preserves_agent_accounts() {
     .await
     .unwrap();
     for pass in 0..2 {
-        let result = Box::pin(dbadmin::synchronize(&f.pool, &settings, "test", false))
+        let result = Box::pin(crate::modules::database::synchronize(&f.pool, &settings, "test", false))
             .await
             .unwrap();
         assert_eq!(result.verdict, "converged", "{:?}", result.issues);

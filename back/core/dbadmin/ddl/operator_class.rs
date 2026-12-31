@@ -8,7 +8,7 @@ use super::{
     event::{Action, Structural, Subject},
     ident, literal, operator, qualified, valid_schema,
 };
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 pub(super) const CLASS_ORDER: u8 = 65;
 

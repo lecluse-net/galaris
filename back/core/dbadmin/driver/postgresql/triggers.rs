@@ -2,17 +2,17 @@ use serde::Serialize;
 use sqlx::PgConnection;
 
 use super::{ident, qualified};
-use crate::core::dbadmin::DbAdminError;
+use super::super::super::DbAdminError;
 
 mod replacement;
 mod clones;
-pub(in crate::core::dbadmin) use clones::{CloneMetadata, TriggerIdentity, inspect_clones};
-pub(in crate::core::dbadmin) use replacement::{
+pub(in super::super::super) use clones::{CloneMetadata, TriggerIdentity, inspect_clones};
+pub(in super::super::super) use replacement::{
     Replacement, ReplacementOptions, ReplacementTarget, Transition,
 };
 
 /// Protect a caller's rollback-only transaction or savepoint before running DDL.
-pub(in crate::core::dbadmin) async fn protect_simulated_ddl(
+pub(in super::super::super) async fn protect_simulated_ddl(
     connection: &mut PgConnection,
 ) -> Result<(), DbAdminError> {
     let setting: Option<String> =
@@ -70,7 +70,7 @@ pub enum TriggerMode {
 }
 
 impl TriggerMode {
-    pub(in crate::core::dbadmin) fn from_code(code: &str) -> Result<Self, DbAdminError> {
+    pub(in super::super::super) fn from_code(code: &str) -> Result<Self, DbAdminError> {
         match code {
             "O" => Ok(Self::Enabled),
             "D" => Ok(Self::Disabled),
@@ -89,7 +89,7 @@ impl TriggerMode {
         }
     }
 
-    pub(in crate::core::dbadmin) fn action(self) -> &'static str {
+    pub(in super::super::super) fn action(self) -> &'static str {
         match self {
             Self::Enabled => "ENABLE",
             Self::Disabled => "DISABLE",
@@ -100,7 +100,7 @@ impl TriggerMode {
 }
 
 #[derive(sqlx::FromRow)]
-pub(in crate::core::dbadmin) struct Trigger {
+pub(in super::super::super) struct Trigger {
     pub schema: String,
     pub table: String,
     pub name: String,
@@ -110,7 +110,7 @@ pub(in crate::core::dbadmin) struct Trigger {
 }
 
 impl Trigger {
-    pub(in crate::core::dbadmin) fn identity(&self) -> String {
+    pub(in super::super::super) fn identity(&self) -> String {
         format!(
             "{}.{}",
             qualified(&self.schema, &self.table),
@@ -118,11 +118,11 @@ impl Trigger {
         )
     }
 
-    pub(in crate::core::dbadmin) fn mode(&self) -> Result<TriggerMode, DbAdminError> {
+    pub(in super::super::super) fn mode(&self) -> Result<TriggerMode, DbAdminError> {
         TriggerMode::from_code(&self.mode)
     }
 
-    pub(in crate::core::dbadmin) fn validate_change(&self) -> Result<(), DbAdminError> {
+    pub(in super::super::super) fn validate_change(&self) -> Result<(), DbAdminError> {
         if matches!(self.relation_kind.as_str(), "r" | "p" | "f") {
             Ok(())
         } else {
@@ -133,7 +133,7 @@ impl Trigger {
         }
     }
 
-    pub(in crate::core::dbadmin) async fn set_mode(
+    pub(in super::super::super) async fn set_mode(
         &self,
         connection: &mut PgConnection,
         target: TriggerMode,
@@ -180,7 +180,7 @@ impl Trigger {
     }
 }
 
-pub(in crate::core::dbadmin) async fn first_missing_schema(
+pub(in super::super::super) async fn first_missing_schema(
     connection: &mut PgConnection,
     schemas: &[String],
 ) -> Result<Option<String>, DbAdminError> {
@@ -194,7 +194,7 @@ pub(in crate::core::dbadmin) async fn first_missing_schema(
     .await?)
 }
 
-pub(in crate::core::dbadmin) async fn user_triggers(
+pub(in super::super::super) async fn user_triggers(
     connection: &mut PgConnection,
     schemas: &[String],
 ) -> Result<Vec<Trigger>, DbAdminError> {
@@ -214,7 +214,7 @@ pub(in crate::core::dbadmin) async fn user_triggers(
 use std::collections::BTreeMap;
 
 
-pub(in crate::core::dbadmin) async fn root_comments(
+pub(in super::super::super) async fn root_comments(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<BTreeMap<(String, String), String>, DbAdminError> {

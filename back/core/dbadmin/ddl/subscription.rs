@@ -9,7 +9,7 @@ use super::{
     ident, literal,
     plan::Plan,
 };
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 const DISCONNECTED: &str = "host=/dev/null";
 
@@ -65,7 +65,7 @@ fn valid_service(service: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-pub(in crate::core::dbadmin) fn valid_slot(slot: &str) -> bool {
+pub(in super::super) fn valid_slot(slot: &str) -> bool {
     !slot.is_empty()
         && slot.len() <= 63
         && slot

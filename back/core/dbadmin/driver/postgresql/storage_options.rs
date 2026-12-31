@@ -4,18 +4,18 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, types::Json};
 
 use super::{ident, literal};
-use crate::core::dbadmin::DbAdminError;
+use super::super::super::DbAdminError;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(transparent)]
-pub(in crate::core::dbadmin) struct Options(BTreeMap<String, String>);
+pub(in super::super::super) struct Options(BTreeMap<String, String>);
 
 impl Options {
-    pub(in crate::core::dbadmin) fn is_empty(&self) -> bool {
+    pub(in super::super::super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    pub(in crate::core::dbadmin) fn valid(&self) -> bool {
+    pub(in super::super::super) fn valid(&self) -> bool {
         self.0.iter().all(|(name, value)| {
             let name = name.strip_prefix("toast.").unwrap_or(name);
             !name.is_empty()
@@ -25,18 +25,18 @@ impl Options {
         })
     }
 
-    pub(in crate::core::dbadmin) fn with_clause(&self) -> String {
+    pub(in super::super::super) fn with_clause(&self) -> String {
         if self.is_empty() {
             return String::new();
         }
         format!(" WITH ({})", assignments(self.0.iter()))
     }
 
-    pub(in crate::core::dbadmin) fn requires_toast(&self) -> bool {
+    pub(in super::super::super) fn requires_toast(&self) -> bool {
         self.0.keys().any(|name| name.starts_with("toast."))
     }
 
-    pub(in crate::core::dbadmin) fn alterations(&self, before: Option<&Self>) -> Vec<String> {
+    pub(in super::super::super) fn alterations(&self, before: Option<&Self>) -> Vec<String> {
         let reset = before
             .into_iter()
             .flat_map(|options| options.0.keys())
@@ -72,7 +72,7 @@ fn assignments<'a>(options: impl Iterator<Item = (&'a String, &'a String)>) -> S
         .join(", ")
 }
 
-pub(in crate::core::dbadmin) async fn inspect(
+pub(in super::super::super) async fn inspect(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<BTreeMap<String, Options>, DbAdminError> {

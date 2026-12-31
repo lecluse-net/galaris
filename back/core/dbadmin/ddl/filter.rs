@@ -557,7 +557,7 @@ impl Filters {
         )
     }
 
-    pub(in crate::core::dbadmin) fn matches_materialized_view(&self, schema: &str, name: &str) -> bool {
+    pub(in super::super) fn matches_materialized_view(&self, schema: &str, name: &str) -> bool {
         self.accepts_schema(schema)
             && self
                 .objects
@@ -565,7 +565,7 @@ impl Filters {
                 .map_or(!self.explicit, |filter| self.accepts_relation(filter, schema, name))
     }
 
-    pub(in crate::core::dbadmin) fn matches_sequence_binding(
+    pub(in super::super) fn matches_sequence_binding(
         &self,
         (table_schema, table): (&str, &str),
         (sequence_schema, sequence): (&str, &str),
@@ -597,7 +597,7 @@ impl Filters {
             && selection.map_or(!self.explicit, |filter| self.accepts_relation(filter, schema, name))
     }
 
-    pub(in crate::core::dbadmin) fn matches_trigger(
+    pub(in super::super) fn matches_trigger(
         &self,
         schema: &str,
         table: &str,

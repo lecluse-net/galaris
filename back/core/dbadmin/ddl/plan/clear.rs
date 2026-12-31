@@ -6,11 +6,11 @@ use super::{
     Action, DbAdminError, Ddl, Kind, LOCK_KEY, Plan, Schema, compare, inspect, qualified,
     valid_schema,
 };
-use crate::core::dbadmin::{ddl::Filters, driver::postgresql::triggers};
+use super::super::super::{ddl::Filters, driver::postgresql::triggers};
 
 type Relations = BTreeSet<(String, String)>;
 
-pub(in crate::core::dbadmin::ddl) fn supports_kind(kind: Kind) -> bool {
+pub(in super::super) fn supports_kind(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Aggregate

@@ -1,7 +1,7 @@
 use sqlx::PgConnection;
 
 use super::{Kind, Object};
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 #[derive(sqlx::FromRow)]
 struct Definition {

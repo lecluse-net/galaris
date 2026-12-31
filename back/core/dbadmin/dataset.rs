@@ -931,6 +931,7 @@ impl Dataset {
         &self,
         connection: &mut PgConnection,
         apply: bool,
+        writes: super::Writes,
     ) -> Result<Summary, DbAdminError> {
         let mut transaction = connection.begin().await?;
         if !apply {
@@ -938,7 +939,7 @@ impl Dataset {
                 .execute(&mut *transaction)
                 .await?;
         }
-        let summary = self.merge_in_transaction(&mut transaction, apply).await?;
+        let summary = self.merge_in_transaction(&mut transaction, apply, writes).await?;
         transaction.commit().await?;
         Ok(summary)
     }
@@ -947,6 +948,7 @@ impl Dataset {
         &self,
         transaction: &mut PgConnection,
         apply: bool,
+        writes: super::Writes,
     ) -> Result<Summary, DbAdminError> {
         if self.key.is_empty()
             || self.key.iter().collect::<BTreeSet<_>>().len() != self.key.len()
@@ -1334,7 +1336,7 @@ impl Dataset {
                 .into_iter().any(|count| count > 0)
         {
             // PostgreSQL folds identical notifications within an outer merge.
-            crate::core::store::stage(transaction, &[]).await?;
+            writes.stage(transaction).await?;
         }
         Ok(summary)
     }

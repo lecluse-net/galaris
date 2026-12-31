@@ -4,7 +4,7 @@ use super::{
     DbAdminError, LOCK_KEY, Plan, Sender, SnapshotComparison, Step, Structural, ident, literal,
     qualified,
 };
-use crate::core::dbadmin::ddl::sql_tokens::top_level;
+use super::super::super::ddl::sql_tokens::top_level;
 
 impl SnapshotComparison {
     /// Render a fixed-order PostgreSQL script for the supplied source snapshot.

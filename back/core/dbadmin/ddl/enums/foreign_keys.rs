@@ -4,7 +4,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{DbAdminError, Ddl, Replacement, ident, literal, qualified};
-use crate::core::dbadmin::ddl::Kind;
+use super::super::super::ddl::Kind;
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Dependency {

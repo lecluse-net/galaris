@@ -674,7 +674,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl Object {
-    pub(in crate::core::dbadmin) fn owning_table(&self) -> Option<&str> {
+    pub(super) fn owning_table(&self) -> Option<&str> {
         self.parent.as_deref().or_else(|| {
             self.sequence_owner
                 .as_ref()

@@ -8,7 +8,7 @@ use super::{
     event::{Action, Structural},
     ident, literal, qualified, valid_schema,
 };
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 pub type Options = BTreeMap<String, Option<String>>;
 

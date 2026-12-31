@@ -1,12 +1,12 @@
 use sqlx::{Connection, PgConnection};
 
 use super::{Kind, Schema, ident, missing_object, routine, search_path, sql_tokens::top_level};
-use crate::core::dbadmin::{
+use super::super::{
     DbAdminError,
     model::{MaterializedPopulation, ModuleObject},
 };
 
-pub(in crate::core::dbadmin) async fn compile<'a>(
+pub(in super::super) async fn compile<'a>(
     connection: &mut PgConnection,
     schema: &str,
     objects: impl IntoIterator<Item = &'a ModuleObject>,
@@ -178,7 +178,7 @@ async fn finish_compilation(
     Ok(())
 }
 
-pub(in crate::core::dbadmin) async fn deparse_path(
+pub(in super::super) async fn deparse_path(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<(), DbAdminError> {
@@ -199,7 +199,7 @@ fn missing_definition(object: &ModuleObject) -> DbAdminError {
     ))
 }
 
-pub(in crate::core::dbadmin) fn canonicalize(
+pub(in super::super) fn canonicalize(
     target: &mut Schema,
     schema: &str,
     objects: &[ModuleObject],

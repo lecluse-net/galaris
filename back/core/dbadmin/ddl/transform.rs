@@ -8,7 +8,7 @@ use super::{
     event::{Action, Structural, Subject},
     ident, literal, qualified, valid_schema,
 };
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 pub(super) const FUNCTION_ORDER: u8 = 48;
 pub(super) const INSTALL_ORDER: u8 = 49;

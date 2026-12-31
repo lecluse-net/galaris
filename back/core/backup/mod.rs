@@ -13,7 +13,7 @@ use std::{
 use uuid::Uuid;
 
 mod archive;
-use crate::core::dbadmin::backup as postgres;
+mod postgres;
 mod restore;
 #[cfg(test)]
 #[path = "tests/mod.rs"]
@@ -163,7 +163,7 @@ impl Context {
         } else {
             env::var(KEYS[0]).unwrap_or_else(|_| secrets[KEYS[0]].clone())
         };
-        let postgres = postgres::Postgres::new(&current)?;
+        let postgres = postgres::configured(&current)?;
         Ok(Self {
             data,
             configuration,

@@ -1,0 +1,24 @@
+[package]
+name = "dbadmin"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+autotests = false
+
+[lib]
+path = "mod.rs"
+
+[dependencies]
+http = "1.6.0"
+base64 = "0.23.1"
+futures-util = "0.3.34"
+hex = "0.4.3"
+libc = "0.2.192"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["arbitrary_precision", "raw_value"] }
+sha2 = "0.10.9"
+sqlx = { version = "0.9.1", default-features = false, features = ["chrono", "derive", "json", "postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "uuid"] }
+tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1.45"
+uuid = { version = "1.29.3", features = ["serde", "v4", "v5"] }

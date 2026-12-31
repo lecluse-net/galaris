@@ -4,7 +4,7 @@ use super::{
     acl::{self, Access},
     ident, literal,
 };
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 pub(super) fn statement(access: &Access, schema: &str) -> Option<String> {
     acl::replace(

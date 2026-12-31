@@ -7,7 +7,7 @@ use super::{
     acl::{self, Access, Privilege},
     ident, literal, search_path,
 };
-use crate::core::dbadmin::{
+use super::super::{
     DbAdminError,
     driver::postgresql::large_objects::{self as driver, Content},
 };

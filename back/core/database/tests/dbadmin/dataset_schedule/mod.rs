@@ -17,7 +17,7 @@ use tracing_subscriber::{
     layer::{Context, SubscriberExt},
 };
 
-use super::ModuleDataset;
+use crate::modules::ModuleDataset;
 use crate::{
     core::{
         database,

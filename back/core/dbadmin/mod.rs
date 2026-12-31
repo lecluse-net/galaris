@@ -1,27 +1,16 @@
-pub(crate) mod backup;
-pub(crate) mod preflight;
+pub mod backup;
 mod contraction;
-#[cfg(test)]
-#[path = "tests/contraction_tests.rs"]
-mod contraction_tests;
 pub mod dataset;
 mod dataset_schedule;
 pub mod ddl;
 mod diagnostics;
 mod directory;
-pub(crate) mod internal_secrets;
-pub(crate) mod driver;
+pub mod driver;
 pub mod maintenance;
 pub mod model;
-#[cfg(test)]
-#[path = "tests/model_objects_tests.rs"]
-mod model_objects_tests;
-#[cfg(test)]
-#[path = "tests/row_security_tests.rs"]
-mod row_security_tests;
 pub mod module_actions;
 mod reference;
-pub(crate) use reference::build_reference;
+pub use reference::Reference;
 use reference::model_target;
 pub mod replication;
 pub mod roles;
@@ -42,14 +31,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::{
-    core::{
-        crypto::Encryption, params,
-        settings::Settings,
-    },
-    modules::{ACTIVE, Module},
-};
 use model::{Enum, Model, ModuleObject, RowSecurity, StagedColumns};
+pub use model::Model as Table;
 use contraction::Contractions;
 pub use dataset_schedule::ModuleDataset;
 use dataset_schedule::DatasetSchedule;
@@ -61,9 +44,9 @@ use schema_projection::SchemaProjection;
 
 const LOCK_KEY: i64 = 6_749_151_842_021_806_167;
 
-/// A post-commit account observer consumes the same catalogue as DbAdmin.
+/// Serialize a catalogue reader with synchronization.
 /// Take this transaction lock before acquiring domain locks.
-pub(crate) async fn lock_catalogue_for_account_observer(
+pub async fn lock_catalogue(
     db: &mut PgConnection,
 ) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
@@ -72,18 +55,89 @@ pub(crate) async fn lock_catalogue_for_account_observer(
         .await?;
     Ok(())
 }
-const REQUIRED_EXTENSIONS: &[&str] = &["vector", "pg_trgm"];
 
-pub struct DatasetContext<'a> {
-    pub connection: &'a mut PgConnection,
-    pub encryption: &'a Encryption,
-    pub privileges: &'a BTreeSet<&'static str>,
+/// A group of PostgreSQL declarations. No application registry is required.
+pub struct Definition<C: 'static = ()> {
+    pub name: &'static str,
+    pub tables: &'static [&'static Table],
+    pub enums: &'static [&'static Enum],
+    pub objects: &'static [&'static model::Object],
+    pub row_security: &'static [model::TableRowSecurity],
+    pub dataset: Option<Dataset<C>>,
+    pub datasets: &'static [ModuleDataset<C>],
+    pub actions: &'static [&'static ModuleAction],
+    pub schema_projections: &'static [(&'static str, SchemaProjection)],
+    pub reconcilers: &'static [&'static ModuleReconciler],
 }
 
-pub type Dataset =
-    for<'a> fn(
-        DatasetContext<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), DbAdminError>> + Send + 'a>>;
+impl<C> Definition<C> {
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name, tables: &[], enums: &[], objects: &[], row_security: &[],
+            dataset: None, datasets: &[], actions: &[], schema_projections: &[],
+            reconcilers: &[],
+        }
+    }
+}
+
+pub struct DatasetContext<'a, C = ()> {
+    pub connection: &'a mut PgConnection,
+    pub input: &'a C,
+}
+
+pub type Step<'a, T = ()> = Pin<Box<dyn Future<Output = Result<T, DbAdminError>> + Send + 'a>>;
+pub type Dataset<C = ()> = for<'a> fn(DatasetContext<'a, C>) -> Step<'a>;
+
+/// The host can observe writes inside the same transaction. An aborted
+/// transaction also rolls back the observer's database effects.
+#[derive(Clone, Copy, Default)]
+pub struct Writes {
+    pub before_commit: Option<for<'a> fn(&'a mut PgConnection) -> Step<'a>>,
+    pub after_commit: Option<fn(&PgPool)>,
+}
+
+impl Writes {
+    async fn stage(self, db: &mut PgConnection) -> Result<(), DbAdminError> {
+        if let Some(notify) = self.before_commit {
+            notify(db).await?;
+        }
+        Ok(())
+    }
+
+    async fn commit(self, mut tx: sqlx::Transaction<'_, sqlx::Postgres>, pool: &PgPool) -> Result<(), DbAdminError> {
+        self.stage(&mut tx).await?;
+        tx.commit().await?;
+        if let Some(notify) = self.after_commit {
+            notify(pool);
+        }
+        Ok(())
+    }
+}
+
+/// All application-specific inputs belong to one instance, in memory.
+pub struct Config<C = ()> {
+    pub extensions: &'static [&'static str],
+    pub reference: Option<fn() -> Result<&'static Reference, DbAdminError>>,
+    pub before_changes: Option<Dataset<C>>,
+    pub after_convergence: Option<Dataset<C>>,
+    pub prepare: Option<for<'a> fn(&'a mut PgConnection, bool) -> Step<'a, Preparation>>,
+    pub writes: Writes,
+}
+
+#[derive(Default)]
+pub struct Preparation {
+    pub changed: bool,
+    pub warning: Option<String>,
+}
+
+impl<C> Default for Config<C> {
+    fn default() -> Self {
+        Self {
+            extensions: &[], reference: None, before_changes: None,
+            after_convergence: None, prepare: None, writes: Writes::default(),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum DbAdminError {
@@ -163,23 +217,45 @@ impl ResultSummary {
     }
 }
 
-struct Catalogue {
-    full_sync: bool,
+pub struct DbAdmin<C = ()> {
+    config: Config<C>,
     models: Vec<&'static Model>,
     enums: Vec<&'static Enum>,
     objects: Vec<ModuleObject>,
     row_security: BTreeMap<&'static str, RowSecurity>,
-    privileges: BTreeSet<&'static str>,
     actions: Vec<&'static ModuleAction>,
     schema_projections: BTreeMap<&'static str, SchemaProjection>,
-    datasets: DatasetSchedule,
+    datasets: DatasetSchedule<C>,
     reconcilers: Vec<&'static ModuleReconciler>,
 }
 
-fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catalogue, DbAdminError> {
+impl<C: Sync + 'static> DbAdmin<C> {
+    pub fn new(config: Config<C>, definitions: impl IntoIterator<Item = Definition<C>>) -> Result<Self, DbAdminError> {
+        assemble(config, definitions)
+    }
+
+    pub async fn model_ddl(&self, connection: &mut PgConnection) -> Result<ddl::Ddl, DbAdminError> {
+        model_ddl_from(connection, self).await
+    }
+
+    pub async fn verify_online(&self, pool: &PgPool) -> Result<(), DbAdminError> {
+        verify_online(pool, self).await
+    }
+
+    /// Passing no input previews the changes and rolls the transaction back.
+    pub async fn synchronize(
+        &self, pool: &PgPool, input: Option<&C>, mode: &'static str,
+        timeout: std::time::Duration, password: &str,
+    ) -> Result<ResultSummary, DbAdminError> {
+        // Keep the large convergence future off the caller's stack, including
+        // when synchronization is nested inside another async operation.
+        Box::pin(run_sync(pool, input, mode, timeout, password, self)).await
+    }
+}
+
+fn assemble<C: 'static>(config: Config<C>, modules: impl IntoIterator<Item = Definition<C>>) -> Result<DbAdmin<C>, DbAdminError> {
     let mut names = BTreeSet::new();
     let mut models = Vec::new();
-    let mut privileges = BTreeSet::new();
     let mut enums = Vec::new();
     let mut enum_names = BTreeSet::new();
     let mut objects = Vec::new();
@@ -190,7 +266,7 @@ fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catal
     let mut reconcilers = BTreeMap::new();
     let mut datasets = Vec::new();
     for module in modules {
-        for &model in module.models {
+        for &model in module.tables {
             if !names.insert(model.table) {
                 tracing::error!(
                     module = module.name,
@@ -205,7 +281,7 @@ fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catal
         }
         for declaration in module.row_security {
             if !module
-                .models
+                .tables
                 .iter()
                 .any(|model| model.table == declaration.table)
             {
@@ -244,7 +320,7 @@ fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catal
                 )));
             }
             if let Some(table) = definition.policy_table()
-                && !module.models.iter().any(|model| model.table == table)
+                && !module.tables.iter().any(|model| model.table == table)
             {
                 return Err(DbAdminError::Plan(format!(
                     "Module {} does not own the policy table for {identity}",
@@ -261,18 +337,6 @@ fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catal
                 module: module.name,
                 definition,
             });
-        }
-        for &code in module.privileges {
-            if !privileges.insert(code) {
-                tracing::error!(
-                    module = module.name,
-                    code,
-                    "Duplicate privilege in DbAdmin catalogue"
-                );
-                return Err(DbAdminError::Message(
-                    "Duplicate privilege in DbAdmin catalogue",
-                ));
-            }
         }
         for &action in module.actions {
             if action.key.is_empty()
@@ -317,13 +381,12 @@ fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catal
     }
     let datasets = DatasetSchedule::prepare(datasets, &models)?;
     let reconcilers = module_actions::ordered_reconcilers(reconcilers, datasets.keys())?;
-    Ok(Catalogue {
-        full_sync: false,
+    Ok(DbAdmin {
+        config,
         models,
         enums,
         objects,
         row_security,
-        privileges,
         actions: actions.into_values().collect(),
         schema_projections,
         datasets,
@@ -331,18 +394,13 @@ fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catal
     })
 }
 
-pub async fn model_ddl(connection: &mut PgConnection) -> Result<ddl::Ddl, DbAdminError> {
-    let catalogue = catalogue(ACTIVE)?;
-    model_ddl_from(connection, &catalogue).await
-}
-
 async fn model_ddl_from(
     connection: &mut PgConnection,
-    catalogue: &Catalogue,
+    catalogue: &DbAdmin<impl Sync>,
 ) -> Result<ddl::Ddl, DbAdminError> {
     let mut transaction = connection.begin().await?;
     driver::postgresql::triggers::protect_simulated_ddl(&mut transaction).await?;
-    prepare_extensions(&mut transaction).await?;
+    prepare_extensions(&mut transaction, catalogue.config.extensions).await?;
     let mut target = model_target(&mut transaction, catalogue, &StagedColumns::new()).await?;
     target.objects.extend(
         public_schema(&mut transaction)
@@ -351,7 +409,7 @@ async fn model_ddl_from(
             .into_iter()
             .filter(|(_, object)| {
                 object.kind == ddl::Kind::Extension
-                    && REQUIRED_EXTENSIONS.contains(&object.name.as_str())
+                    && catalogue.config.extensions.contains(&object.name.as_str())
             }),
     );
     transaction.rollback().await?;
@@ -360,49 +418,39 @@ async fn model_ddl_from(
 
 /// A live promotion never runs migration hooks or prepares a projected schema.
 /// Compare the live PostgreSQL catalogue with the candidate database model.
-pub(crate) async fn verify_online(pool: &PgPool) -> Result<(), DbAdminError> {
-    let catalogue = catalogue(ACTIVE)?;
+async fn verify_online(pool: &PgPool, catalogue: &DbAdmin<impl Sync>) -> Result<(), DbAdminError> {
     let owned = catalogue.models.iter().map(|model| model.table).collect();
     // Acquire the session lock before taking the snapshot, so a writer
     // we waited for is visible throughout the read-only verification.
     let mut db = pool.acquire().await?.detach();
     lock_session(&mut db, 0).await?;
+    // A standalone caller may have no precompiled reference. Compile in a
+    // rolled-back schema before opening the read-only verification snapshot.
+    let compiled = if catalogue.config.reference.is_none() {
+        Some(compile_models(
+            &format!("dbadmin_rust_{}", Uuid::new_v4().simple()),
+            &mut db, &catalogue.models, &catalogue.enums, &catalogue.objects,
+            &catalogue.row_security, &StagedColumns::new(),
+        ).await?)
+    } else {
+        None
+    };
     let mut tx = db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx).await?;
     let live = public_schema(&mut tx).await?;
     let staged = staged_columns(&catalogue.models, &live);
-    let target = model_target(&mut tx, &catalogue, &staged).await?;
+    let target = match compiled {
+        Some(schema) => reference::stage(schema, &staged)?,
+        None => model_target(&mut tx, catalogue, &staged).await?,
+    };
     ddl::Plan::module(&mut tx, live, &target, &owned, &catalogue.enums, None)
         .await?.check_model_convergence()?;
     tx.rollback().await?;
     Ok(())
 }
 
-pub async fn synchronize(
-    pool: &PgPool,
-    settings: &Settings,
-    mode: &'static str,
-    dry_run: bool,
-) -> Result<ResultSummary, DbAdminError> {
-    let mut catalogue = catalogue(ACTIVE)?;
-    catalogue.full_sync = true;
-    synchronize_catalogue(pool, settings, mode, dry_run, &catalogue).await
-}
-
-#[cfg(test)]
-async fn synchronize_modules(
-    pool: &PgPool,
-    settings: &Settings,
-    mode: &'static str,
-    dry_run: bool,
-    modules: impl IntoIterator<Item = &'static Module>,
-) -> Result<ResultSummary, DbAdminError> {
-    let catalogue = catalogue(modules)?;
-    synchronize_catalogue(pool, settings, mode, dry_run, &catalogue).await
-}
-
-fn model_source(catalogue: &Catalogue) -> String {
+fn model_source(catalogue: &DbAdmin<impl Sync>) -> String {
     let mut canonical = model::render(&catalogue.models, &catalogue.enums, &StagedColumns::new());
     for object in &catalogue.objects {
         canonical.push_str(&object.definition.statement());
@@ -430,29 +478,20 @@ async fn lock_session(connection: &mut PgConnection, timeout_ms: u128) -> Result
     Ok(())
 }
 
-async fn synchronize_catalogue(
+async fn run_sync<C: Sync + 'static>(
     pool: &PgPool,
-    settings: &Settings,
+    input: Option<&C>,
     mode: &'static str,
-    dry_run: bool,
-    catalogue: &Catalogue,
+    timeout: std::time::Duration,
+    password: &str,
+    catalogue: &DbAdmin<C>,
 ) -> Result<ResultSummary, DbAdminError> {
-    let diagnostics = DiagnosticPolicy::new(&settings.database.password);
-    let encryption = if dry_run {
-        None
-    } else {
-        Some(
-            Encryption::from_master_key(
-                settings.encryption_master_key.as_deref(),
-                settings.is_dev(),
-            )
-            .map_err(DbAdminError::Message)?,
-        )
-    };
+    let diagnostics = DiagnosticPolicy::new(password);
+    let dry_run = input.is_none();
     // Both implementations take the same PostgreSQL session lock. Detaching makes
     // dropping the connection release this lock even when a run is cancelled.
     let mut connection = pool.acquire().await?.detach();
-    lock_session(&mut connection, settings.dbadmin_timeout.as_millis()).await?;
+    lock_session(&mut connection, timeout.as_millis()).await?;
     let run_id = Uuid::new_v4();
     let mut result = ResultSummary {
         run_id: run_id.to_string(),
@@ -469,9 +508,9 @@ async fn synchronize_catalogue(
     let outcome = converge(
         pool,
         &mut connection,
-        settings,
+        diagnostics,
         catalogue,
-        encryption.as_ref(),
+        input,
         &mut result,
     )
     .await;
@@ -489,60 +528,32 @@ async fn synchronize_catalogue(
     Ok(result)
 }
 
-async fn converge(
+async fn converge<C: Sync + 'static>(
     pool: &PgPool,
     connection: &mut PgConnection,
-    settings: &Settings,
-    catalogue: &Catalogue,
-    encryption: Option<&Encryption>,
+    diagnostics: DiagnosticPolicy<'_>,
+    catalogue: &DbAdmin<C>,
+    input: Option<&C>,
     result: &mut ResultSummary,
 ) -> Result<(), DbAdminError> {
-    let diagnostics = DiagnosticPolicy::new(&settings.database.password);
     let models = &catalogue.models;
     let registry_tables = models.iter().map(|model| model.table).collect::<Vec<_>>();
     let mut transaction = connection.begin().await?;
     let connection = &mut *transaction;
     ddl::use_standard_array_literals(connection).await?;
-    if let Some(encryption) = encryption {
-        params::verify_existing_key(connection, encryption).await?;
+    if let Some(input) = input {
+        if let Some(check) = catalogue.config.before_changes {
+            check(DatasetContext { connection, input }).await?;
+        }
     } else {
         driver::postgresql::triggers::protect_simulated_ddl(connection).await?;
     }
-    prepare_extensions(connection).await?;
-    if catalogue.full_sync {
-        // Only a full synchronization owns the legacy infrastructure.
-        // List the archive tables together so internal foreign keys are fine.
-        // RESTRICT prevents cascading into unrelated user objects.
-        let obsolete: Vec<String> = sqlx::query_scalar(
-            "SELECT format('%I.%I', n.nspname, c.relname)
-             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-             WHERE c.relkind IN ('r','p','f') AND (n.nspname='galaris_migration'
-                OR (n.nspname='public' AND c.relname IN
-                    ('dbadmin_runs','dbadmin_issues','dbadmin_actions','dbadmin_action_revisions')))
-             ORDER BY 1",
-        ).fetch_all(&mut *connection).await?;
-        let archive: bool = sqlx::query_scalar("SELECT to_regnamespace('galaris_migration') IS NOT NULL")
-            .fetch_one(&mut *connection).await?;
-        result.schema_changed |= archive || !obsolete.is_empty();
-        if encryption.is_some() && result.schema_changed {
-            let mut cleanup = connection.begin().await?;
-            let dropped: Result<(), sqlx::Error> = async {
-                if !obsolete.is_empty() {
-                    sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {} RESTRICT", obsolete.join(", "))))
-                        .execute(&mut *cleanup).await?;
-                }
-                if archive {
-                    sqlx::query("DROP SCHEMA galaris_migration RESTRICT").execute(&mut *cleanup).await?;
-                }
-                Ok(())
-            }.await;
-            if let Err(error) = dropped {
-                cleanup.rollback().await?;
-                result.schema_changed = false;
-                result.warn(&format!("Legacy cleanup deferred: {}", DbAdminError::from(error)), diagnostics);
-            } else {
-                cleanup.commit().await?;
-            }
+    prepare_extensions(connection, catalogue.config.extensions).await?;
+    if let Some(prepare) = catalogue.config.prepare {
+        let changes = prepare(connection, input.is_some()).await?;
+        result.schema_changed |= changes.changed;
+        if let Some(warning) = changes.warning {
+            result.warn(&warning, diagnostics);
         }
     }
     let live = public_schema(connection).await?;
@@ -552,7 +563,7 @@ async fn converge(
     let target = model_target(connection, catalogue, &staged).await?;
     let delta = TransitionSet::new(&live, &target, &staged);
     let schedule = Schedule::prepare(&catalogue.actions, &delta, result, diagnostics)?;
-    if encryption.is_none()
+    if input.is_none()
         && schedule
             .before_expand_keys()
             .any(|key| catalogue.schema_projections.contains_key(key))
@@ -564,7 +575,7 @@ async fn converge(
 
     let contractions = schedule.contractions();
     owned.extend(contractions.retired_tables());
-    let Some(encryption) = encryption else {
+    let Some(input) = input else {
         let live = reconcile_serial_sequence_names(connection, live, &target, contractions, result).await?;
         let plan = ddl::Plan::module(connection, live, &target, &owned, &catalogue.enums, Some(contractions)).await?;
         finish_preview(plan, &staged, result)?;
@@ -580,7 +591,7 @@ async fn converge(
         // A deferred preparation may commit progress, but the live objects
         // it refers to must survive until the postcondition is satisfied.
         result.schema_changed |= public_schema(connection).await? != live;
-        crate::core::store::commit(transaction, pool, &[]).await?;
+        catalogue.config.writes.commit(transaction, pool).await?;
         result.verdict = if result.actions.iter().any(|a| a.status == "deferred") {
             "staged"
         } else {
@@ -604,7 +615,7 @@ async fn converge(
         .await?;
     check_action_failures(result)?;
 
-    let datasets = catalogue.datasets.run(connection, encryption, &catalogue.privileges, result, diagnostics).await?;
+    let datasets = catalogue.datasets.run(connection, input, result, diagnostics).await?;
     module_actions::run_reconcilers(connection, &catalogue.reconcilers, datasets.failed, result, diagnostics).await?;
     check_action_failures(result)?;
     schedule
@@ -688,14 +699,12 @@ async fn converge(
         }
     }
     let verdict = verdict(result);
-    if catalogue.full_sync && verdict == "converged" {
-        params::web_push::prepare_startup(connection, encryption)
-            .await
-            .map_err(|error| DbAdminError::Plan(format!("Web Push startup: {error}")))?;
+    if verdict == "converged" && let Some(finish) = catalogue.config.after_convergence {
+        finish(DatasetContext { connection, input }).await?;
     }
     // An explicit synchronization can change several reference datasets.
     // Invalidate only on commit, including for running development peers.
-    crate::core::store::commit(transaction, pool, &[]).await?;
+    catalogue.config.writes.commit(transaction, pool).await?;
     result.verdict = verdict;
     Ok(())
 }
@@ -715,7 +724,7 @@ fn verdict(result: &ResultSummary) -> &'static str {
 
 async fn preview(
     connection: &mut PgConnection,
-    catalogue: &Catalogue,
+    catalogue: &DbAdmin<impl Sync>,
     schedule: &Schedule<'_>,
     mut owned: BTreeSet<&'static str>,
     result: &mut ResultSummary,
@@ -1023,7 +1032,7 @@ async fn compile_models(
 
 /// PostgreSQL checks database CREATE even for CREATE SCHEMA IF NOT EXISTS.
 /// Reuse provisioned namespaces on upgrades with restricted database privileges.
-pub(crate) async fn ensure_schema(
+pub async fn ensure_schema(
     connection: &mut PgConnection,
     name: &'static str,
 ) -> Result<(), sqlx::Error> {
@@ -1041,14 +1050,14 @@ pub(crate) async fn ensure_schema(
     Ok(())
 }
 
-async fn prepare_extensions(connection: &mut PgConnection) -> Result<(), DbAdminError> {
+async fn prepare_extensions(connection: &mut PgConnection, extensions: &[&str]) -> Result<(), DbAdminError> {
     let installed: Vec<String> = sqlx::query_scalar(
         "SELECT extname::text FROM pg_catalog.pg_extension WHERE extname::text = ANY($1)",
     )
-    .bind(REQUIRED_EXTENSIONS)
+    .bind(extensions)
     .fetch_all(&mut *connection)
     .await?;
-    for &extension in REQUIRED_EXTENSIONS {
+    for &extension in extensions {
         if installed.iter().any(|name| name.as_str() == extension) {
             continue;
         }

@@ -38,7 +38,7 @@ pub struct TransitionSet<'a> {
     target: &'a Schema,
     required: &'a StagedColumns,
     // Transaction-local handoff between phases. Never shared across runs.
-    pub(crate) context: std::sync::Mutex<axum::http::Extensions>,
+    pub context: std::sync::Mutex<http::Extensions>,
     definitions: OnceLock<Vec<DefinitionChange<'a>>>,
 }
 

@@ -312,7 +312,7 @@ agent_database_tests() {
             else
                 # The CLI exercises above alter rust_test. Keep this ordinary
                 # PostgreSQL scenario on the same fresh schema as the main suite.
-                postgres_cases core::dbadmin::internal_secrets::tests::postgres_dbadmin_internal_secrets_preserve_identity_and_reject_bad_preferences
+                postgres_cases core::params::internal_secrets::tests::postgres_dbadmin_internal_secrets_preserve_identity_and_reject_bad_preferences
             fi
             if [ "$1" != "--agentic" ]; then
                 dbadmin_tests required_test

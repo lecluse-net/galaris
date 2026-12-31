@@ -2,32 +2,34 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sqlx::{Connection, PgConnection};
 
-use crate::modules::Module;
-
 use super::{
-    Dataset, DatasetContext, DbAdminError, DiagnosticPolicy, Encryption, ResultSummary,
+    Dataset, DatasetContext, DbAdminError, DiagnosticPolicy, Definition, ResultSummary,
     model::Model,
 };
 
 /// A permanent dataset contributed by a module. Keys are global to DbAdmin,
 /// and may be named by other datasets and by derived-state reconcilers.
-#[derive(Clone, Copy)]
-pub struct ModuleDataset {
+pub struct ModuleDataset<C = ()> {
     pub key: &'static str,
     pub depends_on: &'static [&'static str],
     pub required: bool,
     /// Columns this dataset owns the backfill for. Only a successful dataset
     /// may authorize their independent NOT NULL tightening during a degraded run.
     pub backfills: &'static [(&'static str, &'static str)],
-    pub apply: Dataset,
+    pub apply: Dataset<C>,
 }
 
-struct RegisteredDataset {
+impl<C> Copy for ModuleDataset<C> {}
+impl<C> Clone for ModuleDataset<C> {
+    fn clone(&self) -> Self { *self }
+}
+
+struct RegisteredDataset<C> {
     module: &'static str,
-    declaration: ModuleDataset,
+    declaration: ModuleDataset<C>,
 }
 
-impl RegisteredDataset {
+impl<C> RegisteredDataset<C> {
     fn issue(
         &self,
         summary: &mut ResultSummary,
@@ -42,8 +44,8 @@ impl RegisteredDataset {
     }
 }
 
-pub(super) struct DatasetSchedule {
-    ordered: Vec<RegisteredDataset>,
+pub(super) struct DatasetSchedule<C> {
+    ordered: Vec<RegisteredDataset<C>>,
 }
 
 #[derive(Default)]
@@ -52,9 +54,9 @@ pub(super) struct DatasetOutcome {
     pub(super) backfilled: BTreeSet<(&'static str, &'static str)>,
 }
 
-impl DatasetSchedule {
+impl<C: 'static> DatasetSchedule<C> {
     pub(super) fn prepare(
-        modules: Vec<&'static Module>,
+        modules: Vec<Definition<C>>,
         models: &[&Model],
     ) -> Result<Self, DbAdminError> {
         let mut keys = BTreeMap::new();
@@ -158,8 +160,7 @@ impl DatasetSchedule {
     pub(super) async fn run(
         &self,
         connection: &mut PgConnection,
-        encryption: &Encryption,
-        privileges: &BTreeSet<&'static str>,
+        input: &C,
         summary: &mut ResultSummary,
         diagnostics: DiagnosticPolicy<'_>,
     ) -> Result<DatasetOutcome, DbAdminError> {
@@ -173,7 +174,7 @@ impl DatasetSchedule {
             {
                 DbAdminError::Plan(format!("Dependency {dependency} did not complete"))
             } else {
-                match apply(context(connection, encryption, privileges), dataset).await {
+                match apply(connection, input, dataset).await {
                     Ok(None) => {
                         outcome.backfilled.extend(dataset.backfills.iter().copied());
                         continue;
@@ -195,25 +196,14 @@ impl DatasetSchedule {
     }
 }
 
-fn context<'a>(
-    connection: &'a mut PgConnection,
-    encryption: &'a Encryption,
-    privileges: &'a BTreeSet<&'static str>,
-) -> DatasetContext<'a> {
-    DatasetContext {
-        connection,
-        encryption,
-        privileges,
-    }
-}
-
 // Only a callback error with a successful rollback can safely be optional.
-async fn apply(
-    ctx: DatasetContext<'_>,
-    dataset: ModuleDataset,
+async fn apply<C>(
+    connection: &mut PgConnection,
+    input: &C,
+    dataset: ModuleDataset<C>,
 ) -> Result<Option<DbAdminError>, DbAdminError> {
-    let mut isolated = ctx.connection.begin().await?;
-    match (dataset.apply)(context(&mut isolated, ctx.encryption, ctx.privileges)).await {
+    let mut isolated = connection.begin().await?;
+    match (dataset.apply)(DatasetContext { connection: &mut isolated, input }).await {
         Ok(()) => {
             isolated.commit().await?;
             Ok(None)
@@ -230,10 +220,3 @@ async fn apply(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "tests/dataset_schedule/recovery_tests.rs"]
-mod recovery_tests;
-#[cfg(test)]
-#[path = "tests/dataset_schedule/mod.rs"]
-mod tests;

@@ -1,6 +1,6 @@
 use sqlx::PgPool;
 
-use super::ModuleDataset;
+use crate::modules::ModuleDataset;
 use crate::{
     core::{
         database,

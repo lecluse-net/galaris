@@ -49,7 +49,7 @@ async fn after_account_commit(pool: &PgPool) -> Result<(), DbAdminError> {
     // Acquire the catalogue fence first. DbAdmin itself already holds it,
     // so neither entry point can hold agent locks while waiting for the other.
     let mut tx = pool.begin().await?;
-    dbadmin::lock_catalogue_for_account_observer(&mut tx).await?;
+    dbadmin::lock_catalogue(&mut tx).await?;
     if propose(&mut tx).await? {
         crate::core::store::commit(tx, pool, &["params", "agents", "connections", "connection_params", "skills"]).await?;
     } else {

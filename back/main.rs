@@ -34,7 +34,7 @@ include!("tests/backend/startup.rs");
 async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let arguments: Vec<String> = env::args().skip(1).collect();
     if arguments == ["build-dbadmin-reference"] {
-        dbadmin::build_reference().await?;
+        modules::database::build_reference().await?;
         return Ok(ExitCode::SUCCESS);
     }
     if let [command, options @ ..] = arguments.as_slice()
@@ -49,7 +49,10 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         core::backup::run(backup)?;
         return Ok(ExitCode::SUCCESS);
     }
-    if let Some(result) = dbadmin::preflight::command(&arguments).await {
+    if let Some(result) = database::preflight::command(
+        &arguments,
+        params::internal_secrets::verify_identity,
+    ).await {
         result?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -801,7 +804,13 @@ async fn command(
         }
         ["code-editor", "update"] => Ok(app::code_server::update_editors(pool, settings).await),
         ["dbadmin", "verify-internal-secrets"] => {
-            dbadmin::internal_secrets::verify(pool, settings).await.map_err(|error| error.to_string())?;
+            params::internal_secrets::verify(
+                pool,
+                settings.encryption_master_key.as_deref(),
+                settings.is_dev(),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
             Ok(ExitCode::SUCCESS)
         }
         ["documentation", ..] => {
@@ -980,7 +989,7 @@ async fn command(
         }
         ["dbadmin", "table", operation, schema, name, args @ ..] => {
             use dbadmin::table::{Command, RowTransform, Table, WriteMetadata};
-            let table = Table { schema, name };
+            let table = Table { schema, name, writes: modules::database::WRITES };
             if matches!(*operation, "load" | "copy-from" | "copy-to") {
                 let usage = if *operation == "load" {
                     "Usage: galaris-backend dbadmin table load SCHEMA TABLE FILE|- [--row-transform FILE|-] [--metadata FILE|-]"
@@ -1138,7 +1147,7 @@ async fn command(
         ["dbadmin", "dataset", operation @ ("diff" | "apply"), filename] => {
             let dataset: dbadmin::dataset::Dataset = read_json(filename)?;
             let mut connection = pool.acquire().await.map_err(dbadmin::DbAdminError::from).map_err(|error| error.to_string())?;
-            let summary = dataset.merge(&mut connection, *operation == "apply").await.map_err(|error| error.to_string())?;
+            let summary = dataset.merge(&mut connection, *operation == "apply", modules::database::WRITES).await.map_err(|error| error.to_string())?;
             println!("{}", serde_json::to_string(&summary).map_err(|error| error.to_string())?);
             Ok(ExitCode::SUCCESS)
         }
@@ -1166,7 +1175,7 @@ async fn command(
                 _ => None,
             };
             let mut connection = pool.acquire().await.map_err(dbadmin::DbAdminError::from).map_err(|error| error.to_string())?;
-            let reports = manifest.run(&mut connection, directory, action, target, *operation == "run")
+            let reports = manifest.run(&mut connection, directory, action, target, *operation == "run", modules::database::WRITES)
                 .await.map_err(|error| error.to_string())?;
             println!("{}", serde_json::to_string(&reports).map_err(|error| error.to_string())?);
             Ok(ExitCode::SUCCESS)
@@ -1200,7 +1209,7 @@ async fn command(
         }
         ["dbadmin", "ddl", "models"] => {
             let mut connection = pool.acquire().await.map_err(dbadmin::DbAdminError::from).map_err(|error| error.to_string())?;
-            let ddl = dbadmin::model_ddl(&mut connection).await.map_err(|error| error.to_string())?;
+            let ddl = modules::database::active().map_err(|error| error.to_string())?.engine.model_ddl(&mut connection).await.map_err(|error| error.to_string())?;
             println!("{}", serde_json::to_string_pretty(&ddl).map_err(|error| error.to_string())?);
             Ok(ExitCode::SUCCESS)
         }
@@ -1276,6 +1285,7 @@ async fn command(
                 *operation == "apply",
                 options.prune,
                 datasets,
+                modules::database::WRITES,
             ).await.map_err(|error| error.to_string())?;
             println!("{}", serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?);
             Ok(if plan.blockers.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
@@ -1292,6 +1302,7 @@ async fn command(
                 name,
                 *operation == "rehearse",
                 datasets,
+                modules::database::WRITES,
             ).await.map_err(|error| error.to_string())?;
             println!("{}", serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?);
             Ok(if plan.blockers.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
@@ -1306,7 +1317,7 @@ async fn command(
             Ok(ExitCode::SUCCESS)
         }
         ["dbadmin", "verify-online"] => {
-            dbadmin::verify_online(pool).await.map_err(|error| error.to_string())?;
+            modules::database::active().map_err(|error| error.to_string())?.engine.verify_online(pool).await.map_err(|error| error.to_string())?;
             println!("Installed schema converged (read only)");
             Ok(ExitCode::SUCCESS)
         }
@@ -1324,7 +1335,7 @@ async fn command(
                     _ => return Err("Unknown DbAdmin option".into()),
                 }
             }
-            let result = dbadmin::synchronize(pool, settings, mode, dry_run)
+            let result = modules::database::synchronize(pool, settings, mode, dry_run)
                 .await
                 .map_err(|error| error.to_string())?;
             println!("{}", serde_json::to_string(&result).map_err(|error| error.to_string())?);

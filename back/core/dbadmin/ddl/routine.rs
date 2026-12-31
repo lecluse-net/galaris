@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use sqlx::{PgConnection, types::Json};
 
 use super::{Kind, acl, literal};
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 pub(super) fn keyword(kind: Kind) -> Option<&'static str> {
     match kind {

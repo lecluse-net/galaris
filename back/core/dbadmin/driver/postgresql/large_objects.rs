@@ -5,13 +5,13 @@ use futures_util::TryStreamExt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sqlx::PgConnection;
 
-use crate::core::dbadmin::DbAdminError;
+use super::super::super::DbAdminError;
 
 const INV_WRITE: i32 = 0x0002_0000;
 
 #[derive(Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::core::dbadmin) struct Content {
+pub(in super::super::super) struct Content {
     size: i64,
     chunks: Vec<Chunk>,
 }
@@ -71,7 +71,7 @@ impl Chunk {
     }
 }
 
-pub(in crate::core::dbadmin) async fn read(
+pub(in super::super::super) async fn read(
     connection: &mut PgConnection,
     selected: Option<&[i64]>,
 ) -> Result<BTreeMap<i64, Content>, DbAdminError> {
@@ -104,7 +104,7 @@ pub(in crate::core::dbadmin) async fn read(
     Ok(objects)
 }
 
-pub(in crate::core::dbadmin) async fn create(
+pub(in super::super::super) async fn create(
     connection: &mut PgConnection,
     oid: u32,
     content: &Content,

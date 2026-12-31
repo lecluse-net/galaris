@@ -6,7 +6,7 @@ use super::{
     Column, ColumnPositions, Ddl, Filters, IdentitySequence, Kind, Object, Partition,
     ReplicaIdentity, RowSecurity, Schema, Table, check_definition, search_path,
 };
-use crate::core::dbadmin::{
+use super::super::{
     DbAdminError,
     driver::postgresql::{catalog as postgres, storage_options, tablespace, triggers, user_schemas, view_metadata},
 };
@@ -71,7 +71,7 @@ pub async fn inspect(
     Ok(ddl)
 }
 
-pub(in crate::core::dbadmin) async fn inspect_schema(
+pub(in super::super) async fn inspect_schema(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<Schema, DbAdminError> {

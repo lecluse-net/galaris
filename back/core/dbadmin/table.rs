@@ -20,6 +20,7 @@ pub use audit::WriteMetadata;
 use query::{Condition, custom_source, filter_query};
 
 pub struct Table<'a> {
+    pub writes: super::Writes,
     pub schema: &'a str,
     pub name: &'a str,
 }
@@ -340,7 +341,7 @@ impl Table<'_> {
         settings.restore(&mut transaction).await?;
         if self.schema == "public" && writes && (truncates || !rows.is_empty()) {
             // CLI mutations can cascade beyond the selected relation.
-            crate::core::store::stage(&mut transaction, &[]).await?;
+            self.writes.stage(&mut transaction).await?;
         }
         transaction.commit().await?;
         // Publish rows produced by writes only after the transaction commits.

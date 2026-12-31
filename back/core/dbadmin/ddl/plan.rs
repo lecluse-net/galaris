@@ -11,11 +11,11 @@ use super::{
 use super::super::driver::postgresql::{
     catalog, triggers::{ReplacementOptions, Transition, TriggerMode},
 };
-use crate::core::dbadmin::dataset::{
+use super::super::dataset::{
     Dataset,
     sources::{Selection, TableReport},
 };
-use crate::core::dbadmin::{DbAdminError, LOCK_KEY};
+use super::super::{DbAdminError, LOCK_KEY};
 
 use super::event::{Action, Event, Listener, Sender, Structural, Subject};
 
@@ -254,7 +254,7 @@ impl Step {
 struct Policy<'a> {
     prune: bool,
     module_scope: bool,
-    contractions: Option<&'a crate::core::dbadmin::contraction::Contractions>,
+    contractions: Option<&'a super::super::contraction::Contractions>,
     language_handlers: BTreeSet<(&'a str, &'a str, &'static str)>,
     access_method_handlers: BTreeSet<(&'a str, &'a str)>,
     transform_prerequisites: super::transform::Prerequisites<'a>,
@@ -412,7 +412,7 @@ impl Plan {
         self.steps.is_empty() && self.blockers.is_empty()
     }
 
-    pub(in crate::core::dbadmin) fn check_model_convergence(&self) -> Result<(), DbAdminError> {
+    pub(in super::super) fn check_model_convergence(&self) -> Result<(), DbAdminError> {
         if self.is_empty() {
             return Ok(());
         }
@@ -443,13 +443,13 @@ impl Plan {
         )))
     }
 
-    pub(in crate::core::dbadmin) async fn module(
+    pub(in super::super) async fn module(
         connection: &mut PgConnection,
         mut before: Schema,
         after: &Schema,
         tables: &BTreeSet<&str>,
         definitions: &[&super::super::model::Enum],
-        contractions: Option<&crate::core::dbadmin::contraction::Contractions>,
+        contractions: Option<&super::super::contraction::Contractions>,
     ) -> Result<Self, DbAdminError> {
         if contractions.is_some_and(|targets| before.objects.values().any(|object| {
             before.incomplete_partition_indexes.get(&object.name)
@@ -539,11 +539,11 @@ impl Plan {
         Ok(plan)
     }
 
-    pub(in crate::core::dbadmin) async fn serial_sequence_renames(
+    pub(in super::super) async fn serial_sequence_renames(
         connection: &mut PgConnection,
         before: &Schema,
         after: &Schema,
-        contractions: &crate::core::dbadmin::contraction::Contractions,
+        contractions: &super::super::contraction::Contractions,
     ) -> Result<Self, DbAdminError> {
         let mut plan = Self::default();
         for (key, desired) in &after.objects {
@@ -579,7 +579,7 @@ impl Plan {
         Ok(plan)
     }
 
-    pub(in crate::core::dbadmin) fn include_serial_sequence_renames(&mut self, mut renames: Self) {
+    pub(in super::super) fn include_serial_sequence_renames(&mut self, mut renames: Self) {
         self.steps.append(&mut renames.steps);
         self.sort();
     }
@@ -2801,7 +2801,7 @@ impl Plan {
     }
 
     pub async fn apply(&self, connection: &mut PgConnection) -> Result<(), DbAdminError> {
-        self.apply_with_datasets(connection, &[], None, None, &[])
+        self.apply_with_datasets(connection, &[], None, None, &[], Default::default())
             .await?;
         Ok(())
     }
@@ -2813,6 +2813,7 @@ impl Plan {
         manifest: Option<&Selection<'_>>,
         sequence_scope: Option<(&BTreeSet<(&str, &str)>, &super::Filters)>,
         listeners: &[Listener],
+        writes: super::super::Writes,
     ) -> Result<DataReports, DbAdminError> {
         if !self.blockers.is_empty() {
             return Err(DbAdminError::Plan(self.blockers.join("\n")));
@@ -2892,10 +2893,10 @@ impl Plan {
             None => None,
         };
         for dataset in datasets {
-            dataset.merge(connection, true).await?;
+            dataset.merge(connection, true, writes).await?;
         }
         let reports = match manifest {
-            Some(manifest) => manifest.merge(connection, true).await?,
+            Some(manifest) => manifest.merge(connection, true, writes).await?,
             None => Vec::new(),
         };
         self.apply_steps(connection, &self.steps[contract..after_access], true)
@@ -3272,13 +3273,14 @@ pub async fn reconcile_json(
     apply: bool,
     prune: bool,
     manifest: Option<Selection<'_>>,
+    writes: super::super::Writes,
 ) -> Result<Plan, DbAdminError> {
     let mode = if apply {
         Reconciliation::Apply
     } else {
         Reconciliation::Preview
     };
-    reconcile(connection, target, prune, mode, manifest.as_ref()).await
+    Box::pin(reconcile(connection, target, prune, mode, manifest.as_ref(), writes)).await
 }
 
 pub async fn reconcile_migration(
@@ -3288,6 +3290,7 @@ pub async fn reconcile_migration(
     name: &str,
     rehearse: bool,
     manifest: Option<Selection<'_>>,
+    writes: super::super::Writes,
 ) -> Result<Plan, DbAdminError> {
     reconcile(
         connection,
@@ -3295,6 +3298,7 @@ pub async fn reconcile_migration(
         prune,
         Reconciliation::Migration { name, rehearse },
         manifest.as_ref(),
+        writes,
     )
     .await
 }
@@ -3329,6 +3333,7 @@ async fn reconcile(
     prune: bool,
     mode: Reconciliation<'_>,
     manifest: Option<&Selection<'_>>,
+    writes: super::super::Writes,
 ) -> Result<Plan, DbAdminError> {
     let mut names = BTreeSet::new();
     for migration in &target.migrations {
@@ -3343,7 +3348,7 @@ async fn reconcile(
         return Err(DbAdminError::Plan(format!("Unknown DDL migration {name}")));
     }
     let mut transaction = connection.begin().await?;
-    let result = reconcile_transaction(&mut transaction, target, prune, mode, manifest).await;
+    let result = reconcile_transaction(&mut transaction, target, prune, mode, manifest, writes).await;
     if matches!(mode, Reconciliation::Apply)
         && result.as_ref().is_ok_and(|plan| plan.blockers.is_empty())
     {
@@ -3371,6 +3376,7 @@ async fn reconcile_transaction(
     prune: bool,
     mode: Reconciliation<'_>,
     manifest: Option<&Selection<'_>>,
+    writes: super::super::Writes,
 ) -> Result<Plan, DbAdminError> {
     super::use_standard_array_literals(connection).await?;
     if mode.executes() || !target.renames.is_empty() {
@@ -3593,7 +3599,7 @@ async fn reconcile_transaction(
             return Err(DbAdminError::Plan(plan.blockers.join("\n")));
         }
         if mode.rehearses() {
-            crate::core::dbadmin::driver::postgresql::triggers::protect_simulated_ddl(connection)
+            super::super::driver::postgresql::triggers::protect_simulated_ddl(connection)
                 .await?;
         }
         before_hooks.apply(connection).await?;
@@ -3643,6 +3649,7 @@ async fn reconcile_transaction(
                 manifest,
                 sequence_tables.as_ref().map(|tables| (tables, &filters)),
                 &target.listeners,
+                writes,
             )
             .await?;
         plan.dataset_reports = reports.datasets;
@@ -3695,7 +3702,7 @@ async fn plan_structure(
                 return Ok((renames, 0, enums::Changes::default()));
             }
             if renames.steps.len() == 1 {
-                crate::core::dbadmin::driver::postgresql::triggers::protect_simulated_ddl(
+                super::super::driver::postgresql::triggers::protect_simulated_ddl(
                     &mut simulated,
                 )
                 .await?;

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Connection, PgConnection};
 
 use super::{Ddl, Kind, Object, Schema, literal, qualified, search_path, valid_schema};
-use crate::core::dbadmin::{DbAdminError, driver::postgresql::catalog};
+use super::super::{DbAdminError, driver::postgresql::catalog};
 
 pub(super) const SHELL_ORDER: u8 = 27;
 pub(super) const ROUTINE_ORDER: u8 = 28;

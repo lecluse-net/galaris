@@ -5,11 +5,11 @@ use serde_json::{Map, Value};
 use sqlx::PgConnection;
 
 use super::sql::{ident, literal, qualified, valid_schema};
-use crate::core::dbadmin::DbAdminError;
+use super::super::super::DbAdminError;
 
 pub type Row = Map<String, Value>;
 
-pub(in crate::core::dbadmin) async fn table_format(
+pub(in super::super::super) async fn table_format(
     connection: &mut PgConnection,
     schema: &str,
     name: &str,
@@ -37,7 +37,7 @@ pub(in crate::core::dbadmin) async fn table_format(
     Ok((relation, format))
 }
 
-pub(in crate::core::dbadmin) async fn read_rows(
+pub(in super::super::super) async fn read_rows(
     connection: &mut PgConnection,
     statement: &str,
     params: &[&Row],
@@ -51,7 +51,7 @@ pub(in crate::core::dbadmin) async fn read_rows(
     Ok(rows)
 }
 
-pub(in crate::core::dbadmin) async fn visit_rows(
+pub(in super::super::super) async fn visit_rows(
     connection: &mut PgConnection,
     statement: &str,
     params: &[&Row],
@@ -74,7 +74,7 @@ pub(in crate::core::dbadmin) async fn visit_rows(
     Ok(())
 }
 
-pub(in crate::core::dbadmin) async fn execute_row(
+pub(in super::super::super) async fn execute_row(
     connection: &mut PgConnection,
     statement: &str,
     row: Option<&Row>,
@@ -91,12 +91,12 @@ fn encode_row(row: &Row) -> Result<String, DbAdminError> {
         .map_err(|_| DbAdminError::Message("Could not encode PostgreSQL row parameters"))
 }
 
-pub(in crate::core::dbadmin) struct RowFormat {
+pub(in super::super::super) struct RowFormat {
     pub columns: Vec<Column>,
 }
 
 #[derive(sqlx::FromRow)]
-pub(in crate::core::dbadmin) struct Column {
+pub(in super::super::super) struct Column {
     pub name: String,
     pub generated: bool,
     pub has_default: bool,
@@ -228,7 +228,7 @@ impl RowFormat {
     }
 }
 
-pub(in crate::core::dbadmin) fn scalar_transform(query: &str, bddadmin_projection: bool) -> String {
+pub(in super::super::super) fn scalar_transform(query: &str, bddadmin_projection: bool) -> String {
     // A transform can return a different type from its destination column.
     // Resolve the actual result type, including domains, and evaluate it once.
     let empty = if bddadmin_projection {
@@ -261,14 +261,14 @@ pub(in crate::core::dbadmin) fn scalar_transform(query: &str, bddadmin_projectio
     )
 }
 
-pub(in crate::core::dbadmin) fn is_scalar_select(query: &str) -> bool {
+pub(in super::super::super) fn is_scalar_select(query: &str) -> bool {
     query
         .split_whitespace()
         .next()
         .is_some_and(|word| word.eq_ignore_ascii_case("SELECT"))
 }
 
-pub(in crate::core::dbadmin) fn row_transform_expression(
+pub(in super::super::super) fn row_transform_expression(
     query: &str,
 ) -> Result<String, DbAdminError> {
     if !is_scalar_select(query) {
@@ -279,7 +279,7 @@ pub(in crate::core::dbadmin) fn row_transform_expression(
     Ok(format!("NULLIF(({query}\n)::jsonb, 'null'::jsonb)"))
 }
 
-pub(in crate::core::dbadmin) async fn transform_row(
+pub(in super::super::super) async fn transform_row(
     connection: &mut PgConnection,
     row: &Row,
     expression: &str,
@@ -293,7 +293,7 @@ pub(in crate::core::dbadmin) async fn transform_row(
     Ok(transformed.map(|sqlx::types::Json(row)| row))
 }
 
-pub(in crate::core::dbadmin) async fn transform_rows(
+pub(in super::super::super) async fn transform_rows(
     connection: &mut PgConnection,
     rows: &[Row],
     query: &str,
@@ -317,7 +317,7 @@ pub(in crate::core::dbadmin) async fn transform_rows(
 }
 
 #[derive(sqlx::FromRow)]
-pub(in crate::core::dbadmin) struct ValueFormat {
+pub(in super::super::super) struct ValueFormat {
     date_style: String,
     interval_style: String,
     extra_float_digits: String,

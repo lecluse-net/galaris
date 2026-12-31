@@ -42,7 +42,7 @@ struct CloneTrigger {
     mode: String,
 }
 
-pub(in crate::core::dbadmin) struct Replacement<'a> {
+pub(in super::super::super::super) struct Replacement<'a> {
     schema: &'a str,
     table: &'a str,
     name: &'a str,
@@ -55,21 +55,21 @@ pub(in crate::core::dbadmin) struct Replacement<'a> {
 }
 
 #[derive(Debug)]
-pub(in crate::core::dbadmin) struct ReplacementTarget {
+pub(in super::super::super::super) struct ReplacementTarget {
     pub name: String,
     pub relation: String,
     pub row: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::core::dbadmin) enum Transition {
+pub(in super::super::super::super) enum Transition {
     Keep,
     CreateClones,
     RemoveClones,
 }
 
 impl Transition {
-    pub(in crate::core::dbadmin) fn between(previous_row: bool, target_row: bool) -> Self {
+    pub(in super::super::super::super) fn between(previous_row: bool, target_row: bool) -> Self {
         match (previous_row, target_row) {
             (false, true) => Self::CreateClones,
             (true, false) => Self::RemoveClones,
@@ -79,7 +79,7 @@ impl Transition {
 }
 
 #[derive(Debug)]
-pub(in crate::core::dbadmin) struct ReplacementOptions {
+pub(in super::super::super::super) struct ReplacementOptions {
     pub target: ReplacementTarget,
     pub mode: TriggerMode,
     pub transition: Transition,
@@ -87,7 +87,7 @@ pub(in crate::core::dbadmin) struct ReplacementOptions {
 }
 
 impl<'a> Replacement<'a> {
-    pub(in crate::core::dbadmin) async fn prepare(
+    pub(in super::super::super::super) async fn prepare(
         connection: &mut PgConnection,
         schema: &'a str,
         table: &'a str,
@@ -201,7 +201,7 @@ impl<'a> Replacement<'a> {
         Ok(replacement)
     }
 
-    pub(in crate::core::dbadmin) async fn finish(
+    pub(in super::super::super::super) async fn finish(
         &self,
         connection: &mut PgConnection,
     ) -> Result<(), DbAdminError> {

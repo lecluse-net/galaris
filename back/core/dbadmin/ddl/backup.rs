@@ -7,7 +7,7 @@ use sqlx::{Connection, PgConnection};
 use super::{
     Ddl, Filters, Kind, Table, ident, inspect, large_objects, qualified, search_path, valid_schema,
 };
-use crate::core::dbadmin::{
+use super::super::{
     DbAdminError, LOCK_KEY,
     driver::postgresql::{self, RowFormat, ValueFormat},
 };

@@ -1,5 +1,6 @@
 mod administration;
 mod definitions;
+pub(crate) mod internal_secrets;
 pub mod models;
 pub mod privileges;
 pub(crate) mod prompt;

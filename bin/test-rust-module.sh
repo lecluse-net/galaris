@@ -3,7 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 packages=(--workspace --exclude galaris-backend)
-if [[ -n ${MODULE:-} ]]; then
+if [[ ${MODULE:-} == core/dbadmin ]]; then
+    packages=(-p dbadmin)
+elif [[ -n ${MODULE:-} ]]; then
     name=${MODULE//\//-}
     packages=(-p "galaris-${name//_/-}")
 fi

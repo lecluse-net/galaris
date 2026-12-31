@@ -1267,6 +1267,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "dbadmin"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "futures-util",
+ "hex",
+ "http",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "der"
 version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1937,6 +1955,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "data-encoding",
+ "dbadmin",
  "ed25519-dalek",
  "fernet",
  "flate2",
@@ -1953,6 +1972,7 @@ dependencies = [
  "gif",
  "hex",
  "hmac 0.12.1",
+ "http",
  "hyper",
  "hyper-util",
  "idna",

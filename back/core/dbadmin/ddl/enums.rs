@@ -5,7 +5,7 @@ use sqlx::{PgConnection, types::Json};
 use uuid::Uuid;
 
 use super::{Ddl, acl, ident, literal, qualified, search_path};
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 mod foreign_keys;
 mod partitions;

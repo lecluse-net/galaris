@@ -1,10 +1,8 @@
 use sqlx::Connection;
 
-use crate::core::database;
-
 use super::{DefinitionChange, DefinitionKind};
-use crate::core::dbadmin::{
-    DiagnosticPolicy, ResultSummary, Settings, ddl, model,
+use super::super::super::{
+    DiagnosticPolicy, ResultSummary, ddl, model,
     module_actions::{ModuleAction, Phase, Schedule, TransitionSet},
 };
 
@@ -55,11 +53,17 @@ const REPAIR: ModuleAction = ModuleAction {
 #[tokio::test]
 #[ignore = "requires an empty disposable PostgreSQL database named dbadmin_definition_test"]
 async fn named_definitions_schedule_before_expand() {
-    let settings = Settings::from_env().unwrap();
-    let diagnostics = DiagnosticPolicy::new(&settings.database.password);
-    assert_eq!(settings.database.name, "dbadmin_definition_test");
-    let pool = database::pool(&settings.database);
-    let mut connection = pool.acquire().await.unwrap();
+    let password = std::env::var("POSTGRES_PASSWORD").unwrap();
+    let diagnostics = DiagnosticPolicy::new(&password);
+    let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
+        .host(&std::env::var("POSTGRES_HOST").unwrap())
+        .port(std::env::var("POSTGRES_PORT").map_or(5432, |value| value.parse().unwrap()))
+        .username(&std::env::var("POSTGRES_USER").unwrap())
+        .password(&password)
+        .database(&std::env::var("POSTGRES_DB").unwrap());
+    let mut connection = sqlx::PgConnection::connect_with(&options).await.unwrap();
+    let name: String = sqlx::query_scalar("SELECT current_database()").fetch_one(&mut connection).await.unwrap();
+    assert_eq!(name, "dbadmin_definition_test");
     let mut transaction = connection.begin().await.unwrap();
     let required = model::StagedColumns::new();
     sqlx::raw_sql(

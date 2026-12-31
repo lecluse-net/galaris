@@ -8,7 +8,7 @@ use super::{
     acl::{self, Grant, Privilege},
     ident, literal, qualified,
 };
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]

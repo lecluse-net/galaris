@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use sqlx::PgConnection;
 
-use crate::core::dbadmin::{
+use super::super::{
     DbAdminError,
     contraction::{Contraction, Contractions},
     ddl::{ident, qualified},

@@ -1,7 +1,7 @@
 //! PostgreSQL dumps and staged database replacement for instance backups.
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, env, io::{self, Result}, path::Path};
+use std::{collections::BTreeMap, io::{self, Result}, path::Path};
 
 type Environment = BTreeMap<String, String>;
 
@@ -25,22 +25,20 @@ fn literal(name: &str) -> String {
 
 use std::process::{Command, Stdio};
 
-pub(crate) struct Postgres {
-    pub(crate) database: String,
+pub struct Postgres {
+    pub database: String,
     variables: Environment,
     private: Vec<String>,
+    clients: Option<std::path::PathBuf>,
 }
 
 impl Postgres {
-    pub(crate) fn new(installed: &Environment) -> Result<Self> {
-        let setting = |name: &str, default: &str| {
-            installed
-                .get(name)
-                .cloned()
-                .or_else(|| env::var(name).ok())
-                .unwrap_or_else(|| default.into())
-        };
-        let database = setting("POSTGRES_DB", "galaris");
+    pub fn new(
+        database: String,
+        variables: BTreeMap<String, String>,
+        mut private: Vec<String>,
+        clients: Option<std::path::PathBuf>,
+    ) -> Result<Self> {
         // libpq also accepts connection strings in --dbname. Only a single,
         // exact PostgreSQL database name may be used for a replacement.
         check(
@@ -51,51 +49,20 @@ impl Postgres {
                 && !database.contains('\0'),
             "Invalid PostgreSQL database name",
         )?;
-        let mut variables = Environment::new();
-        for (suffix, default) in [
-            ("HOST", "postgres"),
-            ("PORT", "5432"),
-            ("USER", "galaris"),
-            ("PASSWORD", ""),
-        ] {
-            variables.insert(
-                format!("PG{suffix}"),
-                setting(&format!("POSTGRES_{suffix}"), default),
-            );
-        }
-        let seconds = crate::core::settings::db_probe_seconds(
-            Some(&setting("DB_PROBE_TIMEOUT_SECONDS", "")), 10,
-        );
-        variables.insert("PGCONNECT_TIMEOUT".into(), seconds.to_string());
-        let mut private = Vec::new();
-        for name in ["ENCRYPTION_MASTER_KEY", "AUTH_SECRET_KEY", "POSTGRES_PASSWORD"] {
-            for secret in [installed.get(name).cloned(), env::var(name).ok()]
-                .into_iter()
-                .flatten()
-            {
-                if !secret.is_empty() {
-                    private.push(secret);
-                }
-            }
-        }
         private.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        Ok(Self {
-            database,
-            variables,
-            private,
-        })
+        Ok(Self { database, variables, private, clients })
     }
 
-    pub(crate) fn endpoint(&self) -> String {
+    pub fn endpoint(&self) -> String {
         let address = (
-            &self.variables["PGHOST"],
-            &self.variables["PGPORT"],
-            &self.variables["PGUSER"],
+            self.variables.get("PGHOST"),
+            self.variables.get("PGPORT"),
+            self.variables.get("PGUSER"),
         );
         hex::encode(Sha256::digest(json!(address).to_string()))
     }
 
-    pub(crate) fn redact(&self, message: &str) -> String {
+    pub fn redact(&self, message: &str) -> String {
         let mut redacted = message.to_owned();
         for value in &self.private {
             redacted = redacted.replace(value, "***");
@@ -110,7 +77,7 @@ impl Postgres {
         args: &[&str],
         path: Option<&Path>,
     ) -> Result<String> {
-        let clients = Path::new("/opt/backup-clients");
+        let clients = self.clients.as_deref().unwrap_or_else(|| Path::new(""));
         let bundled = matches!(program, "pg_dump" | "pg_restore") && clients.is_dir();
         let mut command = if bundled {
             Command::new(clients.join(program))
@@ -120,7 +87,6 @@ impl Postgres {
         command
             .env_clear()
             .envs(&self.variables)
-            .env("PATH", env::var_os("PATH").unwrap_or_default())
             .stdin(Stdio::null())
             .arg("--no-password");
         if bundled {
@@ -164,10 +130,10 @@ impl Postgres {
             None,
         )
     }
-    pub(crate) fn version(&self) -> Result<String> {
+    pub fn version(&self) -> Result<String> {
         self.sql("SHOW server_version_num")
     }
-    pub(crate) fn dump(&self, path: &Path) -> Result<()> {
+    pub fn dump(&self, path: &Path) -> Result<()> {
         self.execute(
             "pg_dump",
             Some(&self.database),
@@ -176,11 +142,11 @@ impl Postgres {
         )?;
         self.inspect(path)
     }
-    pub(crate) fn inspect(&self, path: &Path) -> Result<()> {
+    pub fn inspect(&self, path: &Path) -> Result<()> {
         self.execute("pg_restore", None, &["--list", "--"], Some(path))
             .map(drop)
     }
-    pub(crate) fn import(&self, staged: &str, path: &Path) -> Result<()> {
+    pub fn import(&self, staged: &str, path: &Path) -> Result<()> {
         // Use the installed schema without its rows. Delay indexes, triggers
         // and foreign keys until COPY has populated even cyclic references.
         let has_tables = self.execute(
@@ -227,7 +193,7 @@ impl Postgres {
 }
 
 impl Postgres {
-    pub(crate) fn check_restore_access(&self) -> Result<()> {
+    pub fn check_restore_access(&self) -> Result<()> {
         check(
             !matches!(
                 self.database.as_str(),
@@ -248,7 +214,7 @@ impl Postgres {
     }
 
 
-    pub(crate) fn database_ids(&self, staged: &str, previous: &str) -> Result<Value> {
+    pub fn database_ids(&self, staged: &str, previous: &str) -> Result<Value> {
         let query = format!(
             "SELECT json_build_array((SELECT oid::bigint FROM pg_database WHERE datname={}),
                 (SELECT oid::bigint FROM pg_database WHERE datname={}),
@@ -261,15 +227,15 @@ impl Postgres {
     }
 
 
-    pub(crate) fn create_staging(&self, name: &str) -> Result<()> {
+    pub fn create_staging(&self, name: &str) -> Result<()> {
         self.sql(&format!("CREATE DATABASE {} TEMPLATE template0", identifier(name))).map(drop)
     }
 
-    pub(crate) fn discard(&self, name: &str) -> Result<()> {
+    pub fn discard(&self, name: &str) -> Result<()> {
         self.sql(&format!("DROP DATABASE IF EXISTS {}", identifier(name))).map(drop)
     }
 
-    pub(crate) fn exists(&self, name: &str) -> Result<bool> {
+    pub fn exists(&self, name: &str) -> Result<bool> {
         match self.sql(&format!("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname={})", literal(name)))?.as_str() {
             "t" => Ok(true),
             "f" => Ok(false),
@@ -277,16 +243,16 @@ impl Postgres {
         }
     }
 
-    pub(crate) fn fence(&self) -> Result<()> {
+    pub fn fence(&self) -> Result<()> {
         self.sql(&format!("ALTER DATABASE {} ALLOW_CONNECTIONS false", identifier(&self.database)))?;
         self.sql(&format!("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname={} AND pid<>pg_backend_pid()", literal(&self.database))).map(drop)
     }
 
-    pub(crate) fn reopen(&self) -> Result<()> {
+    pub fn reopen(&self) -> Result<()> {
         self.sql(&format!("ALTER DATABASE {} ALLOW_CONNECTIONS true", identifier(&self.database))).map(drop)
     }
 
-    pub(crate) fn exchange(&self, aside: &str, incoming: &str) -> Result<()> {
+    pub fn exchange(&self, aside: &str, incoming: &str) -> Result<()> {
         let original = identifier(&self.database);
         self.sql(&format!(
             "BEGIN; ALTER DATABASE {original} RENAME TO {}; ALTER DATABASE {} RENAME TO {original}; COMMIT",

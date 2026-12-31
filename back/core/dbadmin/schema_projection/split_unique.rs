@@ -35,7 +35,7 @@ impl SplitUniqueIndex {
             .transpose()
     }
 
-    pub(crate) fn matches_definition(self, actual: &str, name: &str, suffix: &str) -> bool {
+    pub fn matches_definition(self, actual: &str, name: &str, suffix: &str) -> bool {
         let Some(rest) = actual.strip_prefix(&format!("CREATE UNIQUE INDEX {name} ON ")) else {
             return false;
         };

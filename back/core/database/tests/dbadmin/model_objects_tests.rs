@@ -412,7 +412,7 @@ async fn declared_objects_converge_on_postgresql() {
             .await
             .unwrap();
     assert!(empty, "use an empty disposable database");
-    super::reference::compare_compilers(&mut connection).await;
+    super::reference_tests::compare_compilers(&mut connection).await;
 
     sqlx::raw_sql(
         r#"
@@ -458,7 +458,7 @@ async fn declared_objects_converge_on_postgresql() {
     );
     assert!(!exported.contains("dbadmin_external_collation"));
     assert!(exported.contains(r#""materialized_unpopulated":true"#));
-    let initial_diff = ddl::reconcile_json(&mut connection, &target, false, false, None)
+    let initial_diff = ddl::reconcile_json(&mut connection, &target, false, false, None, crate::modules::database::WRITES)
         .await
         .unwrap();
     assert!(initial_diff.blockers.is_empty() && !initial_diff.is_empty());
@@ -572,7 +572,7 @@ async fn declared_objects_converge_on_postgresql() {
     .await
     .unwrap();
     let target: ddl::Ddl = serde_json::from_slice(&serde_json::to_vec(&target).unwrap()).unwrap();
-    let replayed = ddl::reconcile_json(&mut connection, &target, true, false, None)
+    let replayed = ddl::reconcile_json(&mut connection, &target, true, false, None, crate::modules::database::WRITES)
         .await
         .unwrap();
     assert!(replayed.blockers.is_empty() && !replayed.is_empty());
@@ -624,10 +624,10 @@ async fn declared_objects_converge_on_postgresql() {
     .unwrap();
     assert!(absent);
     recheck_definitions(&mut connection, &target).await;
-    check_declared_sequences(&pool, &settings, &mut connection).await;
-    check_declared_triggers(&pool, &settings, &mut connection).await;
-    super::row_security_tests::check(&pool, &settings, &mut connection).await;
-    check_declared_column_options(&pool, &settings, &mut connection).await;
+    Box::pin(check_declared_sequences(&pool, &settings, &mut connection)).await;
+    Box::pin(check_declared_triggers(&pool, &settings, &mut connection)).await;
+    Box::pin(super::row_security_tests::check(&pool, &settings, &mut connection)).await;
+    Box::pin(check_declared_column_options(&pool, &settings, &mut connection)).await;
 }
 
 async fn check_declared_column_options(
@@ -726,7 +726,7 @@ async fn check_declared_sequences(
     assert!(!encoded.contains("dbadmin_rust_") && !encoded.contains("dbadmin_external_sequence"));
     let mut rehearsal = connection.begin().await.unwrap();
     let target: ddl::Ddl = serde_json::from_str(&encoded).unwrap();
-    let applied = ddl::reconcile_json(&mut rehearsal, &target, true, false, None)
+    let applied = ddl::reconcile_json(&mut rehearsal, &target, true, false, None, crate::modules::database::WRITES)
         .await
         .unwrap();
     assert!(applied.blockers.is_empty() && !applied.is_empty());
@@ -746,7 +746,7 @@ async fn check_declared_sequences(
     .unwrap();
     assert_eq!(countdown, -1);
     assert!(
-        ddl::reconcile_json(&mut rehearsal, &target, true, false, None)
+        ddl::reconcile_json(&mut rehearsal, &target, true, false, None, crate::modules::database::WRITES)
             .await
             .unwrap()
             .is_empty()
@@ -875,7 +875,7 @@ async fn check_declared_triggers(
     assert!(json.contains(r#""table_dependencies":true"#));
     let without_triggers: ddl::Ddl = serde_json::from_str(&json).unwrap();
     assert!(
-        ddl::reconcile_json(connection, &without_triggers, true, true, None)
+        ddl::reconcile_json(connection, &without_triggers, true, true, None, crate::modules::database::WRITES)
             .await
             .unwrap()
             .is_empty()
@@ -910,7 +910,7 @@ async fn check_declared_triggers(
             'public.dbadmin_fixture_other_triggered_rows'::regclass
         )";
     let mut rehearsal = connection.begin().await.unwrap();
-    let applied = ddl::reconcile_json(&mut rehearsal, &target, true, true, None)
+    let applied = ddl::reconcile_json(&mut rehearsal, &target, true, true, None, crate::modules::database::WRITES)
         .await
         .unwrap();
     assert!(applied.blockers.is_empty() && !applied.is_empty(), "{applied:?}");
@@ -927,7 +927,7 @@ async fn check_declared_triggers(
     assert_eq!(installed.verdict, "converged", "{:?}", installed.issues);
     assert!(installed.schema_changed);
     assert!(
-        ddl::reconcile_json(connection, &target, true, true, None)
+        ddl::reconcile_json(connection, &target, true, true, None, crate::modules::database::WRITES)
             .await
             .unwrap()
             .is_empty()
@@ -1004,7 +1004,7 @@ async fn assert_no_simulated_ddl(connection: &mut sqlx::PgConnection) {
 async fn rehearse_typed_objects(connection: &mut sqlx::PgConnection, exported: &str) {
     let target: ddl::Ddl = serde_json::from_str(exported).unwrap();
     let mut rehearsal = connection.begin().await.unwrap();
-    let plan = ddl::reconcile_json(&mut rehearsal, &target, true, false, None)
+    let plan = ddl::reconcile_json(&mut rehearsal, &target, true, false, None, crate::modules::database::WRITES)
         .await
         .unwrap();
     assert!(plan.blockers.is_empty() && !plan.is_empty());
@@ -1020,7 +1020,7 @@ async fn rehearse_typed_objects(connection: &mut sqlx::PgConnection, exported: &
     .await
     .unwrap();
     assert!(typed && populated && cold);
-    let second = ddl::reconcile_json(&mut rehearsal, &target, true, false, None)
+    let second = ddl::reconcile_json(&mut rehearsal, &target, true, false, None, crate::modules::database::WRITES)
         .await
         .unwrap();
     assert!(second.is_empty(), "{second:?}");
@@ -1126,7 +1126,7 @@ async fn check_collation_compatibility(connection: &mut sqlx::PgConnection, targ
         .replace("DETERMINISTIC = false", "DETERMINISTIC = true");
     assert_ne!(collation.definition, changed);
     collation.definition = changed;
-    let refused = ddl::reconcile_json(connection, &incompatible, false, false, None)
+    let refused = ddl::reconcile_json(connection, &incompatible, false, false, None, crate::modules::database::WRITES)
         .await
         .unwrap();
     assert!(refused.blockers.iter().any(|message| {
@@ -1152,7 +1152,7 @@ async fn check_collation_compatibility(connection: &mut sqlx::PgConnection, targ
     legacy_collation["comment"] = serde_json::Value::Null;
     let legacy: ddl::Ddl = serde_json::from_value(legacy).unwrap();
     let mut rehearsal = connection.begin().await.unwrap();
-    let applied = ddl::reconcile_json(&mut rehearsal, &legacy, true, false, None)
+    let applied = ddl::reconcile_json(&mut rehearsal, &legacy, true, false, None, crate::modules::database::WRITES)
         .await
         .unwrap();
     assert!(applied.blockers.is_empty() && !applied.is_empty());
@@ -1232,7 +1232,7 @@ async fn recheck_definitions(connection: &mut sqlx::PgConnection, target: &ddl::
         "after": ["SELECT 1 / 0"]
     }]);
     let desired = serde_json::from_value(desired).unwrap();
-    let pending = ddl::reconcile_json(connection, &desired, false, false, None)
+    let pending = ddl::reconcile_json(connection, &desired, false, false, None, crate::modules::database::WRITES)
         .await
         .unwrap();
     assert!(pending.is_empty(), "{pending:?}");

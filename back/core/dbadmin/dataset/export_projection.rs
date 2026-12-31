@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use super::{ExportOptions, Row};
-use crate::core::dbadmin::{DbAdminError, driver::postgresql::RowFormat};
+use super::super::{DbAdminError, driver::postgresql::RowFormat};
 
 const ARCHIVED_AT: &str = "histo_destruction";
 const HISTORY_COLUMNS: [&str; 6] = [

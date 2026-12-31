@@ -6,7 +6,7 @@ use super::{
     DbAdminError, LOCK_KEY, Row, RowFormat, RowTransform, Selection, Table, ValueFormat,
     WriteMetadata, insert_statement, search_path, table_format,
 };
-use crate::core::dbadmin::driver::postgresql::{
+use super::super::driver::postgresql::{
     execute_row, row_transform_expression, transform_row,
 };
 
@@ -66,7 +66,7 @@ impl Table<'_> {
             settings.restore(&mut transaction).await?;
             transaction.commit().await?;
         }
-        destination.commit(self.schema == "public" && inserted > 0).await?;
+        destination.commit(self.writes, self.schema == "public" && inserted > 0).await?;
         Ok(inserted)
     }
 
@@ -90,7 +90,7 @@ impl Table<'_> {
             Ok(())
         })
         .await?;
-        destination.commit(self.schema == "public" && inserted > 0).await?;
+        destination.commit(self.writes, self.schema == "public" && inserted > 0).await?;
         Ok(inserted)
     }
 }
@@ -155,10 +155,10 @@ impl<'a> Destination<'a> {
         .await
     }
 
-    async fn commit(mut self, invalidate: bool) -> Result<(), DbAdminError> {
+    async fn commit(mut self, writes: super::super::Writes, invalidate: bool) -> Result<(), DbAdminError> {
         self.settings.restore(&mut self.transaction).await?;
         if invalidate {
-            crate::core::store::stage(&mut self.transaction, &[]).await?;
+            writes.stage(&mut self.transaction).await?;
         }
         self.transaction.commit().await?;
         Ok(())

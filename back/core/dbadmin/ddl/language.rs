@@ -10,7 +10,7 @@ use super::{
     plan::Plan,
     qualified, valid_schema,
 };
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 pub(super) const HANDLER_ORDER: u8 = 36;
 pub(super) const INSTALL_ORDER: u8 = 37;

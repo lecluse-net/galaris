@@ -10,7 +10,7 @@ pub struct Enum {
     pub replacements: Option<&'static [(&'static str, &'static str)]>,
 }
 
-/// PostgreSQL metadata owned by the module that owns the corresponding model.
+/// Definition of one PostgreSQL table, including its columns and indexes.
 pub struct Model {
     pub table: &'static str,
     pub columns: &'static [Column],
@@ -35,7 +35,6 @@ pub struct Object {
 
 // Module declarations use a subset of the PostgreSQL grammar. Keep unused
 // options available to production modules and exercise them in model tests.
-#[cfg_attr(not(test), expect(dead_code, reason = "The model fixtures cover additional PostgreSQL object kinds"))]
 enum ObjectDefinition {
     View(&'static str),
     Routine(&'static str),
@@ -52,7 +51,6 @@ enum ObjectDefinition {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(test), expect(dead_code, reason = "Row security modes are part of the module declaration API"))]
 pub enum RowSecurity {
     Disabled,
     Enabled,
@@ -64,14 +62,12 @@ pub struct TableRowSecurity {
     pub mode: RowSecurity,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Declaration options exercised by the DbAdmin model fixtures"))]
 impl TableRowSecurity {
     pub const fn new(table: &'static str, mode: RowSecurity) -> Self {
         Self { table, mode }
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "PostgreSQL policy commands are exercised by model fixtures"))]
 pub enum PolicyCommand {
     All,
     Select,
@@ -89,7 +85,6 @@ pub struct Policy {
     check: Option<&'static str>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Declaration options exercised by the DbAdmin model fixtures"))]
 impl Policy {
     pub const fn new(table: &'static str, command: PolicyCommand) -> Self {
         Self {
@@ -159,7 +154,6 @@ impl Policy {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "The trigger grammar also covers views and before triggers"))]
 pub enum TriggerTiming {
     Before,
     After,
@@ -175,7 +169,6 @@ pub struct Trigger {
     mode: TriggerMode,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Declaration options exercised by the DbAdmin model fixtures"))]
 impl Trigger {
     /// The PostgreSQL events follow the timing, and the remaining trigger
     /// clauses start after the declared table name.
@@ -215,13 +208,11 @@ impl Trigger {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(not(test), expect(dead_code, reason = "Builtin locales are exercised by model fixtures"))]
 pub enum BuiltinLocale {
     C,
     CUtf8,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Collation providers are exercised by model fixtures"))]
 pub enum Collation {
     Builtin(BuiltinLocale),
     Libc {
@@ -279,7 +270,6 @@ pub enum MaterializedPopulation {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(not(test), expect(dead_code, reason = "Sequence types are exercised by model fixtures"))]
 pub enum SequenceType {
     SmallInt,
     Integer,
@@ -297,7 +287,6 @@ pub struct Sequence {
     owner: Option<(&'static str, &'static str)>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Declaration options exercised by the DbAdmin model fixtures"))]
 impl Sequence {
     pub const fn new(data_type: SequenceType) -> Self {
         Self {
@@ -375,7 +364,6 @@ pub struct CompositeAttribute {
     collation: Option<&'static str>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Declaration options exercised by the DbAdmin model fixtures"))]
 impl CompositeAttribute {
     pub const fn new(name: &'static str, data_type: &'static str) -> Self {
         Self {
@@ -407,7 +395,6 @@ pub struct Domain {
     checks: &'static [(&'static str, &'static str)],
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Declaration options exercised by the DbAdmin model fixtures"))]
 impl Domain {
     pub const fn new(data_type: &'static str) -> Self {
         Self {
@@ -458,7 +445,6 @@ impl Domain {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Declaration options exercised by the DbAdmin model fixtures"))]
 impl Object {
     pub const fn view(name: &'static str, query: &'static str) -> Self {
         Self {
@@ -698,7 +684,6 @@ pub struct Column {
     planner_options: &'static [(&'static str, Option<&'static str>)],
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Declaration options exercised by the DbAdmin model fixtures"))]
 impl Column {
     pub const fn required(name: &'static str, data_type: &'static str) -> Self {
         Self {

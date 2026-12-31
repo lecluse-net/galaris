@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 use super::{Ddl, Schema};
-use crate::core::dbadmin::{
+use super::super::{
     DbAdminError,
     directory::{self, ManagedEntries, ManagedEntry},
 };

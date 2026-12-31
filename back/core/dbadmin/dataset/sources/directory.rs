@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::JsonTables;
-use crate::core::dbadmin::{DbAdminError, directory};
+use super::super::super::{DbAdminError, directory};
 
 fn validate_path_component(name: &str) -> Result<(), DbAdminError> {
     if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', '\0']) {

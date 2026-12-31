@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 
 use super::{Ddl, Kind, Object, cast, foreign, qualified, search_path, transform};
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 mod manual;
 pub use manual::{TestPhase, test_phase};
@@ -12,7 +12,7 @@ pub use manual::{TestPhase, test_phase};
 pub(super) const AFTER_ACCESS_ORDER: u8 = 103;
 pub(super) const AFTER_DATASET_ORDER: u8 = AFTER_ACCESS_ORDER + 1;
 pub(super) const CLEANUP_ORDER: u8 = AFTER_DATASET_ORDER + 1;
-pub(super) const SNAPSHOT_SETTING: &str = "galaris.dbadmin_migration_snapshots";
+pub(super) const SNAPSHOT_SETTING: &str = "dbadmin.migration_snapshots";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

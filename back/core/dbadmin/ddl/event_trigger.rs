@@ -8,7 +8,7 @@ use super::{
     event::{Action, Structural, Subject},
     ident, literal, migrate, qualified,
 };
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 const DROP_ORDER: u8 = 7;
 const METADATA_ORDER: u8 = migrate::CLEANUP_ORDER + 1;

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::{ident, literal};
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -114,14 +114,14 @@ impl ColumnOptions {
         })
     }
 
-    pub(in crate::core::dbadmin) fn is_empty(&self) -> bool {
+    pub(in super::super) fn is_empty(&self) -> bool {
         self.storage.is_none()
             && self.compression.is_none()
             && self.statistics_target.is_none()
             && self.planner_options.is_empty()
     }
 
-    pub(in crate::core::dbadmin) fn valid(&self, foreign: bool) -> bool {
+    pub(in super::super) fn valid(&self, foreign: bool) -> bool {
         (!foreign
             || self
                 .compression
@@ -166,7 +166,7 @@ impl ColumnOptions {
         }
     }
 
-    pub(in crate::core::dbadmin) fn alterations(
+    pub(in super::super) fn alterations(
         &self,
         previous: Option<&Self>,
         type_changed: bool,

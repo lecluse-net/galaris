@@ -130,7 +130,7 @@ pub(super) async fn check(pool: &PgPool, settings: &Settings, connection: &mut P
     );
     assert!(!ddl.to_string().contains("external_selection"));
     let ddl: ddl::Ddl = serde_json::from_value(ddl).unwrap();
-    let preview = ddl::reconcile_json(connection, &ddl, false, false, None)
+    let preview = ddl::reconcile_json(connection, &ddl, false, false, None, crate::modules::database::WRITES)
         .await
         .unwrap();
     assert!(
@@ -147,7 +147,7 @@ pub(super) async fn check(pool: &PgPool, settings: &Settings, connection: &mut P
     assert_eq!(flags(connection, DECLARED.table).await, (true, true));
     assert_eq!(visible(connection, DECLARED.table).await, [1]);
     assert!(
-        ddl::reconcile_json(connection, &ddl, true, true, None)
+        ddl::reconcile_json(connection, &ddl, true, true, None, crate::modules::database::WRITES)
             .await
             .unwrap()
             .is_empty()

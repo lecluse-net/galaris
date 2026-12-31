@@ -6,7 +6,7 @@ account_test=core::user::accounts::tests::account_lifecycle_observer_sees_only_c
 console_test=app::console::bound::command::tests::embedded_ssh_console_preserves_command_identity
 benchmark_test=app::agent::execution::benchmark::compare_run_journals
 live_image_test=app::chat::message_router::tests::image_http::live::live_three_images
-recovery_test=core::dbadmin::dataset_schedule::recovery_tests::degraded_dataset_resumes_without_rewriting_independent_rows
+recovery_test=core::dbadmin::recovery_tests::degraded_dataset_resumes_without_rewriting_independent_rows
 
 rust_tests() {
     /build/rust-tests "$@"
@@ -292,7 +292,7 @@ dbadmin_tests() {
         dbadmin_contraction_test core::dbadmin::contraction_tests::requires_backfill_and_exact_contraction_scope \
         dbadmin_video_test app::llm::video_output_migration::preserves_analysis_and_retires_output_on_upgrade \
         dbadmin_definition_test core::dbadmin::ddl::definition_changes::tests::named_definitions_schedule_before_expand \
-        dbadmin_dataset_order_test core::dbadmin::dataset_schedule::tests::named_datasets_order_and_isolate_failures \
+        dbadmin_dataset_order_test core::dbadmin::dataset_tests::named_datasets_order_and_isolate_failures \
         dbadmin_dataset_recovery_test "$recovery_test"
     while (( $# )); do
         db=$1 selector=$2

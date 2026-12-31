@@ -3,10 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use sqlx::PgConnection;
 
 use super::qualified;
-use crate::core::dbadmin::DbAdminError;
+use super::super::super::DbAdminError;
 
 #[derive(sqlx::FromRow)]
-pub(in crate::core::dbadmin) struct Relation {
+pub(in super::super::super) struct Relation {
     pub name: String,
     pub persistence: String,
     pub comment: Option<String>,
@@ -23,7 +23,7 @@ pub(in crate::core::dbadmin) struct Relation {
 }
 
 #[derive(sqlx::FromRow)]
-pub(in crate::core::dbadmin) struct Attribute {
+pub(in super::super::super) struct Attribute {
     pub table_name: String,
     pub name: String,
     pub data_type: String,
@@ -44,7 +44,7 @@ pub(in crate::core::dbadmin) struct Attribute {
 }
 
 #[derive(sqlx::FromRow)]
-pub(in crate::core::dbadmin) struct CatalogObject {
+pub(in super::super::super) struct CatalogObject {
     pub name: String,
     pub kind: String,
     pub parent: Option<String>,
@@ -56,7 +56,7 @@ pub(in crate::core::dbadmin) struct CatalogObject {
 }
 
 #[derive(sqlx::FromRow)]
-pub(in crate::core::dbadmin) struct IncompletePartitionIndex {
+pub(in super::super::super) struct IncompletePartitionIndex {
     pub name: String,
     pub table_name: String,
     pub definition: String,
@@ -67,7 +67,7 @@ pub(in crate::core::dbadmin) struct IncompletePartitionIndex {
     pub backing_constraint: Option<String>,
 }
 
-pub(in crate::core::dbadmin) async fn incomplete_partition_indexes(
+pub(in super::super::super) async fn incomplete_partition_indexes(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<Vec<IncompletePartitionIndex>, DbAdminError> {
@@ -87,7 +87,7 @@ pub async fn user_schemas(connection: &mut PgConnection) -> Result<Vec<String>, 
     .await?)
 }
 
-pub(in crate::core::dbadmin) async fn schema_exists(
+pub(in super::super::super) async fn schema_exists(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<bool, DbAdminError> {
@@ -99,7 +99,7 @@ pub(in crate::core::dbadmin) async fn schema_exists(
     )
 }
 
-pub(in crate::core::dbadmin) async fn contraction_blockers(
+pub(in super::super::super) async fn contraction_blockers(
     connection: &mut PgConnection,
     identities: &[serde_json::Value],
 ) -> Result<Vec<String>, DbAdminError> {
@@ -109,7 +109,7 @@ pub(in crate::core::dbadmin) async fn contraction_blockers(
         .await?)
 }
 
-pub(in crate::core::dbadmin) async fn relations(
+pub(in super::super::super) async fn relations(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<Vec<Relation>, DbAdminError> {
@@ -142,7 +142,7 @@ pub(in crate::core::dbadmin) async fn relations(
     .await?)
 }
 
-pub(in crate::core::dbadmin) async fn attributes(
+pub(in super::super::super) async fn attributes(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<Vec<Attribute>, DbAdminError> {
@@ -185,7 +185,7 @@ pub(in crate::core::dbadmin) async fn attributes(
     .await?)
 }
 
-pub(in crate::core::dbadmin) async fn objects(
+pub(in super::super::super) async fn objects(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<Vec<CatalogObject>, DbAdminError> {
@@ -201,7 +201,7 @@ pub(in crate::core::dbadmin) async fn objects(
     Ok(objects)
 }
 
-pub(in crate::core::dbadmin) async fn policy_comments(
+pub(in super::super::super) async fn policy_comments(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<BTreeMap<(String, String), String>, DbAdminError> {
@@ -220,7 +220,7 @@ pub(in crate::core::dbadmin) async fn policy_comments(
     Ok(rows.into_iter().map(|(table, policy, comment)| ((table, policy), comment)).collect())
 }
 
-pub(in crate::core::dbadmin) async fn base_types(
+pub(in super::super::super) async fn base_types(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<Vec<(String, serde_json::Value)>, DbAdminError> {
@@ -230,7 +230,7 @@ pub(in crate::core::dbadmin) async fn base_types(
         .await?)
 }
 
-pub(in crate::core::dbadmin) async fn shell_types(
+pub(in super::super::super) async fn shell_types(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<Vec<(String, String, Option<String>)>, DbAdminError> {
@@ -251,7 +251,7 @@ pub(in crate::core::dbadmin) async fn shell_types(
 }
 
 #[derive(sqlx::FromRow)]
-pub(in crate::core::dbadmin) struct RangeDependency {
+pub(in super::super::super) struct RangeDependency {
     pub range_name: String,
     pub role: String,
     pub routine_schema: String,
@@ -259,7 +259,7 @@ pub(in crate::core::dbadmin) struct RangeDependency {
     pub routine_oid: i64,
 }
 
-pub(in crate::core::dbadmin) async fn range_dependencies(
+pub(in super::super::super) async fn range_dependencies(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<Vec<RangeDependency>, DbAdminError> {
@@ -269,7 +269,7 @@ pub(in crate::core::dbadmin) async fn range_dependencies(
         .await?)
 }
 
-pub(in crate::core::dbadmin) async fn routine_arguments(
+pub(in super::super::super) async fn routine_arguments(
     connection: &mut PgConnection,
     routines: &[i64],
 ) -> Result<Vec<(i64, String)>, DbAdminError> {
@@ -282,7 +282,7 @@ pub(in crate::core::dbadmin) async fn routine_arguments(
     .await?)
 }
 
-pub(in crate::core::dbadmin) fn type_removal_blockers(
+pub(in super::super::super) fn type_removal_blockers(
     name: &str,
     type_kind: &str,
     callback_oids: &str,
@@ -295,7 +295,7 @@ pub(in crate::core::dbadmin) fn type_removal_blockers(
     )
 }
 
-pub(in crate::core::dbadmin) async fn serial_rename_defaults(
+pub(in super::super::super) async fn serial_rename_defaults(
     connection: &mut PgConnection,
     old: &str,
     new: &str,
@@ -335,7 +335,7 @@ pub(in crate::core::dbadmin) async fn serial_rename_defaults(
     }))
 }
 
-pub(in crate::core::dbadmin) async fn unpopulated_materialized_views(
+pub(in super::super::super) async fn unpopulated_materialized_views(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<BTreeSet<String>, DbAdminError> {

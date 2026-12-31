@@ -7,7 +7,7 @@ use super::{
     acl::{self, Access, Grant, Privilege},
     ident, literal,
 };
-use crate::core::dbadmin::{DbAdminError, LOCK_KEY};
+use super::super::{DbAdminError, LOCK_KEY};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

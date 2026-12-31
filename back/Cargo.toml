@@ -56,6 +56,8 @@ codegen-units = 256
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_coverage)'] }
 
 [dependencies]
+dbadmin = { path = "core/dbadmin" }
+http = "1.6.0"
 galaris-core-buffers = { path = "core/buffers" }
 galaris-core-crypto = { path = "core/crypto" }
 galaris-core-editorial = { path = "core/editorial" }

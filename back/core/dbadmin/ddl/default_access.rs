@@ -9,7 +9,7 @@ use super::{
     ident,
     plan::Plan,
 };
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]

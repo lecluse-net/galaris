@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, types::Json};
 
 use super::{Ddl, Schema, ident, literal, qualified, valid_schema};
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]

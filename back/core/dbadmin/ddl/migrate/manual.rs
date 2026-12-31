@@ -4,7 +4,7 @@ use serde::Serialize;
 use sqlx::{Connection, PgConnection};
 
 use super::{Migration, SNAPSHOT_SETTING, validate_hook, validate_snapshot_lengths};
-use crate::core::dbadmin::{DbAdminError, LOCK_KEY, ddl, driver::postgresql::triggers};
+use super::super::super::{DbAdminError, LOCK_KEY, ddl, driver::postgresql::triggers};
 use ddl::event::{Action, Event, Structural, Subject};
 
 #[derive(Clone, Copy, Serialize)]

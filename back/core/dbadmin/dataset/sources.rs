@@ -11,7 +11,7 @@ use serde_json::Value;
 use sqlx::{Connection, Either, Executor, SqlSafeStr, Statement, PgConnection};
 
 use super::{Dataset, ExportOptions, Row, Summary, returned_keys};
-use crate::core::dbadmin::{
+use super::super::{
     DbAdminError, LOCK_KEY,
     ddl::{ident, qualified, search_path, valid_schema},
 };
@@ -115,7 +115,7 @@ pub struct TableReport {
     summary: Summary,
 }
 
-pub(crate) struct Selection<'a> {
+pub struct Selection<'a> {
     sources: &'a [Source],
     jobs: Vec<&'a Job>,
     base: &'a Path,
@@ -148,6 +148,7 @@ impl Manifest {
         action: &str,
         target: Option<(&str, &str)>,
         apply: bool,
+        writes: super::super::Writes,
     ) -> Result<Vec<TableReport>, DbAdminError> {
         let selection = self.select(base, action, target)?;
         let mut transaction = connection.begin().await?;
@@ -161,12 +162,12 @@ impl Manifest {
                 .execute(&mut *transaction)
                 .await?;
         }
-        let reports = selection.merge(&mut transaction, apply).await?;
+        let reports = selection.merge(&mut transaction, apply, writes).await?;
         transaction.commit().await?;
         Ok(reports)
     }
 
-    pub(crate) fn select<'a>(
+    pub fn select<'a>(
         &'a self,
         base: &'a Path,
         action: &'a str,
@@ -225,14 +226,15 @@ impl Manifest {
 }
 
 impl Selection<'_> {
-    pub(crate) fn scopes(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub fn scopes(&self) -> impl Iterator<Item = (&str, &str)> {
         self.jobs.iter().map(|job| job.dataset.scope())
     }
 
-    pub(crate) async fn merge(
+    pub async fn merge(
         &self,
         connection: &mut PgConnection,
         apply: bool,
+        writes: super::super::Writes,
     ) -> Result<Vec<TableReport>, DbAdminError> {
         let mut reports = Vec::new();
         let mut files = BTreeMap::new();
@@ -277,7 +279,7 @@ impl Selection<'_> {
                 }
             }
             let summary = dataset
-                .merge_in_transaction(connection, apply)
+                .merge_in_transaction(connection, apply, writes)
                 .await
                 .map_err(|error| {
                     DbAdminError::Plan(format!("Dataset merge for {schema}.{table}: {error}"))

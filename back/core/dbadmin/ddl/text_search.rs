@@ -5,7 +5,7 @@ use serde_json::Number;
 use sqlx::{PgConnection, types::Json};
 
 use super::{Kind, Object, ident, literal, qualified};
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 type Mappings = BTreeMap<String, Vec<(String, String)>>;
 

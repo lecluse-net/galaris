@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::{PgConnection, types::Json};
 
 use super::{ident, literal};
-use crate::core::dbadmin::DbAdminError;
+use super::super::super::DbAdminError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -15,7 +15,7 @@ enum CheckOption {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
-pub(in crate::core::dbadmin) struct Metadata {
+pub(in super::super::super) struct Metadata {
     #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     security_barrier: Option<Option<bool>>,
     #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -42,7 +42,7 @@ impl Metadata {
         self == &Self::default()
     }
 
-    pub(in crate::core::dbadmin) fn valid(&self) -> bool {
+    pub(in super::super::super) fn valid(&self) -> bool {
         let valid_comment =
             |comment: Option<&String>| comment.is_none_or(|value| !value.contains('\0'));
         valid_comment(self.comment.as_ref().and_then(Option::as_ref))
@@ -77,7 +77,7 @@ impl Metadata {
         ]
     }
 
-    pub(in crate::core::dbadmin) fn creation_clause(
+    pub(in super::super::super) fn creation_clause(
         desired: Option<&Self>,
         before: Option<&Self>,
     ) -> String {
@@ -103,7 +103,7 @@ impl Metadata {
         }
     }
 
-    pub(in crate::core::dbadmin) fn alterations(
+    pub(in super::super::super) fn alterations(
         &self,
         before: Option<&Self>,
         view: &str,
@@ -135,7 +135,7 @@ impl Metadata {
         statements
     }
 
-    pub(in crate::core::dbadmin) fn comments(
+    pub(in super::super::super) fn comments(
         &self,
         before: Option<&Self>,
         view: &str,
@@ -173,7 +173,7 @@ fn comment_sql(value: Option<&str>) -> String {
     value.map_or_else(|| "NULL".into(), literal)
 }
 
-pub(in crate::core::dbadmin) async fn inspect(
+pub(in super::super::super) async fn inspect(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<BTreeMap<String, Metadata>, DbAdminError> {

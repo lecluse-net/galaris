@@ -1,12 +1,12 @@
 use sqlx::PgConnection;
 
 use super::sql::{qualified, valid_schema};
-use crate::core::dbadmin::DbAdminError;
+use super::super::super::DbAdminError;
 
 const BINDINGS: &str = include_str!("sequence_bindings.sql");
 
 #[derive(sqlx::FromRow)]
-pub(in crate::core::dbadmin) struct SequenceBinding {
+pub(in super::super::super) struct SequenceBinding {
     pub schema: String,
     pub name: String,
     pub table_schema: String,
@@ -33,7 +33,7 @@ pub async fn next_sequence_value(
     )
 }
 
-pub(in crate::core::dbadmin) async fn sequence_bindings(
+pub(in super::super::super) async fn sequence_bindings(
     connection: &mut PgConnection,
     schemas: &[String],
     sequences: &[String],
@@ -48,7 +48,7 @@ pub(in crate::core::dbadmin) async fn sequence_bindings(
         .await?)
 }
 
-pub(in crate::core::dbadmin) async fn next_legacy_sequence_value(
+pub(in super::super::super) async fn next_legacy_sequence_value(
     connection: &mut PgConnection,
     schema: &str,
     table: &str,

@@ -5,14 +5,14 @@ use super::{DbAdminError, ident, qualified};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::core::dbadmin) struct TriggerIdentity {
+pub(in super::super::super::super) struct TriggerIdentity {
     pub schema: String,
     pub table: String,
     pub name: String,
 }
 
 impl TriggerIdentity {
-    pub(in crate::core::dbadmin) fn key(&self) -> String {
+    pub(in super::super::super::super) fn key(&self) -> String {
         format!(
             "{}.{}",
             qualified(&self.schema, &self.table),
@@ -23,14 +23,14 @@ impl TriggerIdentity {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::core::dbadmin) struct CloneMetadata {
+pub(in super::super::super::super) struct CloneMetadata {
     pub root: TriggerIdentity,
     pub trigger: TriggerIdentity,
     pub mode: String,
     pub comment: Option<String>,
 }
 
-pub(in crate::core::dbadmin) async fn inspect_clones(
+pub(in super::super::super::super) async fn inspect_clones(
     connection: &mut PgConnection,
     schemas: &[String],
 ) -> Result<Vec<CloneMetadata>, DbAdminError> {

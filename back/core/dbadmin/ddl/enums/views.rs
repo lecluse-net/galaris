@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sqlx::{Connection, PgConnection};
 
 use super::{DbAdminError, Replacement, array_literal, array_mapping, ident, literal, qualified};
-use crate::core::dbadmin::ddl::relation_access::{self, Relation};
+use super::super::super::ddl::relation_access::{self, Relation};
 
 const VIEW_FINGERPRINT: &str = include_str!("view_fingerprint.sql");
 

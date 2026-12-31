@@ -1,7 +1,9 @@
 //! Last read-only installation check before the host removes obsolete .env
 //! entries. This command never creates a key or repairs a missing preference.
-use super::{DbAdminError, Encryption, PgPool, Settings, params};
-use sqlx::{Postgres, Transaction};
+use std::env;
+
+use crate::core::{crypto::Encryption, dbadmin::DbAdminError, params};
+use sqlx::{PgPool, Postgres, Transaction};
 
 const PREFERENCES: &[&str] = &[
     "LOGFIRE_TOKEN",
@@ -11,12 +13,32 @@ const PREFERENCES: &[&str] = &[
     "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES",
 ];
 
-pub(crate) async fn verify(pool: &PgPool, settings: &Settings) -> Result<(), DbAdminError> {
-    let encryption = Encryption::from_master_key(
-        settings.encryption_master_key.as_deref(),
-        settings.is_dev(),
+// A redirected host, empty database or lost key must never be treated as a
+// new installation. A retry may already have renamed tasks to work.
+pub(crate) async fn verify_identity(mut db: sqlx::PgConnection) -> Result<(), String> {
+    let stored = sqlx::query_scalar::<_, String>(
+        "SELECT value FROM public.params WHERE name='AUTH_SECRET_KEY'
+         AND to_regclass('public.users') IS NOT NULL AND to_regclass('public.documents') IS NOT NULL
+         AND COALESCE(to_regclass('public.tasks'),to_regclass('public.work')) IS NOT NULL",
     )
-    .map_err(DbAdminError::Message)?;
+    .fetch_one(&mut db)
+    .await
+    .map_err(|_| "Cannot verify the existing Galaris database and signing identity")?;
+    let key = env::var("ENCRYPTION_MASTER_KEY").map_err(|_| "Missing encryption master key")?;
+    let encryption =
+        Encryption::from_master_key(Some(&key), env::var("APP_ENV").as_deref() == Ok("dev"))?;
+    params::reveal_auth_key(Some(&stored), &encryption)
+        .map_err(|_| "Cannot authenticate the installed Galaris signing identity")?;
+    Ok(())
+}
+
+pub(crate) async fn verify(
+    pool: &PgPool,
+    master_key: Option<&str>,
+    development: bool,
+) -> Result<(), DbAdminError> {
+    let encryption = Encryption::from_master_key(master_key, development)
+        .map_err(DbAdminError::Message)?;
     let token = tokio::fs::read_to_string("/run/galaris-browser/token")
         .await
         .map_err(|error| {
@@ -24,7 +46,7 @@ pub(crate) async fn verify(pool: &PgPool, settings: &Settings) -> Result<(), DbA
         })?;
     check_browser_token(&token)?;
     let mut tx = pool.begin().await?;
-    verify_persisted(&mut tx, &encryption, settings.is_dev()).await?;
+    verify_persisted(&mut tx, &encryption, development).await?;
     tx.commit().await?;
     Ok(())
 }

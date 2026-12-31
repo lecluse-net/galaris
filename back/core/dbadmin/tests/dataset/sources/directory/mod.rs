@@ -4,7 +4,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
-use crate::core::dbadmin::dataset::sources::read_optional;
+use super::super::super::super::dataset::sources::read_optional;
 
 struct Scratch(PathBuf);
 

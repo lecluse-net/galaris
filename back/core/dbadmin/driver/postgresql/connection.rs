@@ -1,41 +1,11 @@
-use sqlx::{
-    Connection, PgConnection, PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-
-use crate::core::settings::DatabaseSettings;
-
-pub fn pool(settings: &DatabaseSettings) -> PgPool {
-    let options = PgConnectOptions::new_without_pgpass()
-        .host(&settings.host)
-        .port(settings.port)
-        .database(&settings.name)
-        .username(&settings.user)
-        .password(&settings.password)
-        .application_name("galaris-backend-rust")
-        .options([
-            (
-                "statement_timeout",
-                settings.statement_timeout_ms.to_string(),
-            ),
-            ("lock_timeout", settings.lock_timeout_ms.to_string()),
-        ]);
-
-    PgPoolOptions::new()
-        .max_connections(settings.max_connections)
-        .acquire_timeout(settings.acquire_timeout)
-        .max_lifetime(settings.recycle)
-        .test_before_acquire(settings.pre_ping)
-        .after_release(|connection, _| Box::pin(session_is_idle(connection)))
-        .connect_lazy_with(options)
-}
+use sqlx::{Connection, PgConnection};
 
 // A cancelled BEGIN can reach PostgreSQL before SQLx records the transaction
 // depth. Its normal ping also accepts ReadyForQuery in a failed transaction.
 // Use a query that never starts an explicit transaction and let begin_with
 // check the server's final status. Only a successful query ending outside a
 // transaction produces BeginFailed. Never commit or reuse an ambiguous session.
-async fn session_is_idle(connection: &mut PgConnection) -> Result<bool, sqlx::Error> {
+pub async fn session_is_idle(connection: &mut PgConnection) -> Result<bool, sqlx::Error> {
     match connection.begin_with("SELECT 1").await {
         Err(sqlx::Error::BeginFailed) => Ok(true),
         Ok(_) | Err(sqlx::Error::InvalidSavePointStatement) => {
@@ -46,7 +16,7 @@ async fn session_is_idle(connection: &mut PgConnection) -> Result<bool, sqlx::Er
     }
 }
 
-pub(in crate::core::dbadmin) async fn with_local_role<T>(
+pub(in super::super::super) async fn with_local_role<T>(
     connection: &mut PgConnection,
     role: Option<&str>,
     operation: impl AsyncFnOnce(&mut PgConnection) -> Result<T, sqlx::Error>,
@@ -65,7 +35,3 @@ pub(in crate::core::dbadmin) async fn with_local_role<T>(
     sqlx::query(set_role).bind(original).execute(connection).await?;
     Ok(value)
 }
-
-#[cfg(test)]
-#[path = "../../tests/driver/postgresql/connection/mod.rs"]
-mod tests;

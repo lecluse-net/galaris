@@ -3,7 +3,7 @@ use sqlx::PgConnection;
 
 use super::event::{Sender, Structural, Subject};
 use super::{Ddl, Kind, ident, inspect, qualified, valid_schema};
-use crate::core::dbadmin::DbAdminError;
+use super::super::DbAdminError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]

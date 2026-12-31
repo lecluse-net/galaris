@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::{
     DbAdminError, Ddl, Replacement, array_mapping, ident, literal, qualified, select_schema,
 };
-use crate::core::dbadmin::{
+use super::super::super::{
     ddl::{Kind, Schema, Table, catalog, plan, search_path},
     driver::postgresql::triggers::inspect_clones,
 };

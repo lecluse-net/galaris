@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 
 use super::{ident, literal, qualified, valid_schema};
-use crate::core::dbadmin::DbAdminError;
+use super::super::super::DbAdminError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub(in crate::core::dbadmin) enum Selection {
+pub(in super::super::super) enum Selection {
     Default,
     Name(String),
 }
@@ -18,21 +18,21 @@ const DATABASE_DEFAULT: &str = "SELECT ts.spcname FROM pg_catalog.pg_database db
     WHERE db.datname = pg_catalog.current_database()";
 
 impl Selection {
-    pub(in crate::core::dbadmin) fn valid(&self) -> bool {
+    pub(in super::super::super) fn valid(&self) -> bool {
         match self {
             Self::Default => true,
             Self::Name(name) => valid_name(name),
         }
     }
 
-    pub(in crate::core::dbadmin) fn clause(&self) -> String {
+    pub(in super::super::super) fn clause(&self) -> String {
         match self {
             Self::Default => String::new(),
             Self::Name(name) => format!(" TABLESPACE {}", ident(name)),
         }
     }
 
-    pub(in crate::core::dbadmin) fn create(&self, sql: &str, partition: Option<&str>) -> String {
+    pub(in super::super::super) fn create(&self, sql: &str, partition: Option<&str>) -> String {
         let (space, guard) = match self {
             Self::Default => ("''".to_owned(), String::new()),
             Self::Name(name) => {
@@ -68,7 +68,7 @@ impl Selection {
         format!("DO {}", literal(&block))
     }
 
-    pub(in crate::core::dbadmin) fn alter(&self, command: &str) -> String {
+    pub(in super::super::super) fn alter(&self, command: &str) -> String {
         match self {
             Self::Name(name) => format!("{command} SET TABLESPACE {}", ident(name)),
             Self::Default => {
@@ -91,25 +91,25 @@ impl Selection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::core::dbadmin) struct PartitionIndex {
+pub(in super::super::super) struct PartitionIndex {
     pub root_schema: String,
     pub root_index: String,
     pub tablespace: Selection,
 }
 
 impl PartitionIndex {
-    pub(in crate::core::dbadmin) fn key(&self) -> (&str, &str) {
+    pub(in super::super::super) fn key(&self) -> (&str, &str) {
         (&self.root_schema, &self.root_index)
     }
 
-    pub(in crate::core::dbadmin) fn valid(&self) -> bool {
+    pub(in super::super::super) fn valid(&self) -> bool {
         valid_schema(&self.root_schema)
             && valid_name(&self.root_schema)
             && valid_name(&self.root_index)
             && self.tablespace.valid()
     }
 
-    pub(in crate::core::dbadmin) fn alter(&self, table: &str) -> String {
+    pub(in super::super::super) fn alter(&self, table: &str) -> String {
         let root = literal(&qualified(&self.root_schema, &self.root_index));
         let table = literal(table);
         let space = self.tablespace.sql_value();
@@ -133,7 +133,7 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 63 && !name.contains('\0')
 }
 
-pub(in crate::core::dbadmin) async fn inspect(
+pub(in super::super::super) async fn inspect(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<BTreeMap<String, Selection>, DbAdminError> {
@@ -153,7 +153,7 @@ pub(in crate::core::dbadmin) async fn inspect(
         .collect())
 }
 
-pub(in crate::core::dbadmin) async fn partition_indexes(
+pub(in super::super::super) async fn partition_indexes(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<BTreeMap<String, Vec<PartitionIndex>>, DbAdminError> {

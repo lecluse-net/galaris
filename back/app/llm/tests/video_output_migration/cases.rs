@@ -1,12 +1,12 @@
 #[tokio::test]
 #[ignore = "requires an empty disposable PostgreSQL database named dbadmin_video_test"]
 async fn preserves_analysis_and_retires_output_on_upgrade() -> Result<(), Box<dyn std::error::Error>> {
-    use crate::core::{database, dbadmin, settings::Settings};
+    use crate::core::{database, settings::Settings};
 
     let settings = Settings::from_env()?;
     assert_eq!(settings.database.name, "dbadmin_video_test");
     let pool = database::pool(&settings.database);
-    let sync = || Box::pin(dbadmin::synchronize(&pool, &settings, "test", false));
+    let sync = || Box::pin(crate::modules::database::synchronize(&pool, &settings, "test", false));
     let fresh = sync().await?;
     assert_eq!(fresh.verdict, "converged", "{:?}", fresh.issues);
     assert!(sqlx::query_scalar::<_, bool>(

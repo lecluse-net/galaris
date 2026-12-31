@@ -9,7 +9,10 @@ use std::env;
 #[path = "tests/preflight.rs"]
 mod tests;
 
-pub(crate) async fn command(arguments: &[String]) -> Option<Result<(), String>> {
+pub(crate) async fn command(
+    arguments: &[String],
+    verify_identity: impl AsyncFnOnce(PgConnection) -> Result<(), String>,
+) -> Option<Result<(), String>> {
     let [group, task, args @ ..] = arguments else {
         return None;
     };
@@ -22,7 +25,9 @@ pub(crate) async fn command(arguments: &[String]) -> Option<Result<(), String>> 
             Err(error) => Err(error),
         },
         ("empty-database", []) => empty_database(None).await,
-        ("verify-python-database", []) => python_database().await,
+        ("verify-python-database", []) => {
+            preflight(None, async { verify_identity(read_only_database(None).await?).await }).await
+        }
         _ => return None,
     })
 }
@@ -66,31 +71,6 @@ async fn preflight(
     crate::core::settings::db_probe(seconds, operation)
         .await
         .map_err(|_| "PostgreSQL preflight timed out".to_string())?
-}
-
-// A redirected host, empty database or lost key must never be treated as a
-// new installation. A retry may already have renamed tasks to work.
-async fn python_database() -> Result<(), String> {
-    preflight(None, verify_identity()).await
-}
-
-async fn verify_identity() -> Result<(), String> {
-    use crate::core::{crypto::Encryption, params::reveal_auth_key};
-    let mut db = read_only_database(None).await?;
-    let stored = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM public.params WHERE name='AUTH_SECRET_KEY'
-         AND to_regclass('public.users') IS NOT NULL AND to_regclass('public.documents') IS NOT NULL
-         AND COALESCE(to_regclass('public.tasks'),to_regclass('public.work')) IS NOT NULL",
-    )
-    .fetch_one(&mut db)
-    .await
-    .map_err(|_| "Cannot verify the existing Galaris database and signing identity")?;
-    let key = env::var("ENCRYPTION_MASTER_KEY").map_err(|_| "Missing encryption master key")?;
-    let encryption =
-        Encryption::from_master_key(Some(&key), env::var("APP_ENV").as_deref() == Ok("dev"))?;
-    reveal_auth_key(Some(&stored), &encryption)
-        .map_err(|_| "Cannot authenticate the installed Galaris signing identity")?;
-    Ok(())
 }
 
 async fn empty_database(config: Option<&Value>) -> Result<(), String> {

@@ -11,7 +11,11 @@ pub mod crypto;
 #[cfg(not(any(test, galaris_coverage)))]
 pub use galaris_core_crypto as crypto;
 pub mod database;
+#[cfg(any(test, galaris_coverage))]
+#[path = "database/tests/dbadmin.rs"]
 pub mod dbadmin;
+#[cfg(not(any(test, galaris_coverage)))]
+pub use ::dbadmin;
 #[cfg(any(test, galaris_coverage))]
 pub(crate) mod editorial;
 #[cfg(not(any(test, galaris_coverage)))]

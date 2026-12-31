@@ -5,7 +5,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 
 use super::{Row, encode_rows, insert_rows, insert_rowset};
-use crate::core::dbadmin::{
+use super::super::super::{
     DbAdminError,
     ddl::{Ddl, Filters, Kind, Schema, qualified, search_path, valid_schema},
     driver::postgresql::{RowFormat, read_rows},

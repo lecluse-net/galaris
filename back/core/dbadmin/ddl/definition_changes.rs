@@ -56,7 +56,7 @@ fn ordinary_default(column: &Column) -> Option<&str> {
     }
 }
 
-pub(in crate::core::dbadmin) fn between<'a>(
+pub(in super::super) fn between<'a>(
     live: &'a Schema,
     target: &'a Schema,
 ) -> Vec<DefinitionChange<'a>> {

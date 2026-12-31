@@ -6,7 +6,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{DbAdminError, Row, RowFormat, Table, validate_column};
-use crate::core::dbadmin::driver::postgresql::next_legacy_sequence_value;
+use super::super::driver::postgresql::next_legacy_sequence_value;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]

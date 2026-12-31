@@ -3,11 +3,13 @@ use crate::{
     core::{self, authorize, dbadmin, params, user},
 };
 use dbadmin::{
-    Dataset, ModuleDataset,
     model::{Enum, Model, Object, TableRowSecurity},
     module_actions::{ModuleAction, ModuleReconciler},
     schema_projection::SchemaProjection,
 };
+
+type Dataset = dbadmin::Dataset<database::Input>;
+pub(crate) type ModuleDataset = dbadmin::ModuleDataset<database::Input>;
 
 pub struct Module {
     pub name: &'static str,
@@ -45,6 +47,180 @@ impl Module {
 pub(crate) const CONSOLE_PAYLOAD: &dyn app::console::ReleasePayload = &app::code_server::Payload;
 pub(crate) const CONSOLE_SESSIONS: &dyn app::console::ReleaseSessions = &app::code::EditorSessions;
 
+/// Galaris supplies the schema, dataset inputs and transaction observers.
+pub(crate) mod database {
+    use super::{ACTIVE, Module, dbadmin, params};
+    use crate::core::{crypto::Encryption, settings::Settings, store};
+    use dbadmin::{DbAdmin, DbAdminError, Preparation, Reference, ResultSummary};
+    use sqlx::{Connection, PgConnection, PgPool};
+    use std::{collections::BTreeSet, sync::OnceLock};
+
+    pub struct Input {
+        pub(super) encryption: Encryption,
+        pub(super) privileges: BTreeSet<&'static str>,
+    }
+
+    pub(crate) const WRITES: dbadmin::Writes = dbadmin::Writes {
+        before_commit: Some(|db| Box::pin(async move {
+            store::stage(db, &[]).await?;
+            Ok(())
+        })),
+        after_commit: Some(|pool| store::invalidate(pool, &[])),
+    };
+
+    pub(crate) struct Catalogue {
+        pub engine: DbAdmin<Input>,
+        privileges: BTreeSet<&'static str>,
+    }
+
+    #[cfg(test)]
+    impl std::ops::Deref for Catalogue {
+        type Target = DbAdmin<Input>;
+        fn deref(&self) -> &Self::Target { &self.engine }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn catalogue(modules: impl IntoIterator<Item = &'static Module>) -> Result<Catalogue, DbAdminError> {
+        build(modules, false)
+    }
+
+    fn build(modules: impl IntoIterator<Item = &'static Module>, full: bool) -> Result<Catalogue, DbAdminError> {
+        let mut privileges = BTreeSet::new();
+        let mut definitions = Vec::new();
+        for module in modules {
+            for &code in module.privileges {
+                if !privileges.insert(code) {
+                    tracing::error!(module = module.name, code, "Duplicate privilege in DbAdmin catalogue");
+                    return Err(DbAdminError::Message("Duplicate privilege in DbAdmin catalogue"));
+                }
+            }
+            definitions.push(dbadmin::Definition {
+                name: module.name,
+                tables: module.models,
+                enums: module.enums,
+                objects: module.objects,
+                row_security: module.row_security,
+                dataset: module.dataset,
+                datasets: module.datasets,
+                actions: module.actions,
+                schema_projections: module.schema_projections,
+                reconcilers: module.reconcilers,
+            });
+        }
+        let mut config = dbadmin::Config::<Input> {
+            extensions: &["vector", "pg_trgm"],
+            reference: Some(reference),
+            before_changes: Some(|ctx| Box::pin(params::verify_existing_key(ctx.connection, &ctx.input.encryption))),
+            writes: WRITES,
+            ..Default::default()
+        };
+        if full {
+            config.prepare = Some(|db, apply| Box::pin(cleanup(db, apply)));
+            config.after_convergence = Some(|ctx| Box::pin(async move {
+                params::web_push::prepare_startup(ctx.connection, &ctx.input.encryption)
+                    .await
+                    .map_err(|error| DbAdminError::Plan(format!("Web Push startup: {error}")))
+            }));
+        }
+        Ok(Catalogue { engine: DbAdmin::new(config, definitions)?, privileges })
+    }
+
+    pub(crate) fn active() -> Result<Catalogue, DbAdminError> {
+        build(ACTIVE, true)
+    }
+
+    pub(crate) async fn synchronize(pool: &PgPool, settings: &Settings, mode: &'static str, dry_run: bool) -> Result<ResultSummary, DbAdminError> {
+        synchronize_catalogue(pool, settings, mode, dry_run, &active()?).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn synchronize_modules(
+        pool: &PgPool, settings: &Settings, mode: &'static str, dry_run: bool,
+        modules: impl IntoIterator<Item = &'static Module>,
+    ) -> Result<ResultSummary, DbAdminError> {
+        synchronize_catalogue(pool, settings, mode, dry_run, &catalogue(modules)?).await
+    }
+
+    pub(crate) async fn synchronize_catalogue(
+        pool: &PgPool, settings: &Settings, mode: &'static str, dry_run: bool, catalogue: &Catalogue,
+    ) -> Result<ResultSummary, DbAdminError> {
+        let input = if dry_run { None } else {
+            Some(Input {
+                encryption: Encryption::from_master_key(settings.encryption_master_key.as_deref(), settings.is_dev())
+                    .map_err(DbAdminError::Message)?,
+                privileges: catalogue.privileges.clone(),
+            })
+        };
+        catalogue.engine.synchronize(pool, input.as_ref(), mode, settings.dbadmin_timeout, &settings.database.password).await
+    }
+
+    async fn cleanup(connection: &mut PgConnection, apply: bool) -> Result<Preparation, DbAdminError> {
+        let mut changes = Preparation::default();
+        // Only a full synchronization owns the legacy infrastructure.
+        // List the archive tables together so internal foreign keys are fine.
+        // RESTRICT prevents cascading into unrelated user objects.
+        let obsolete: Vec<String> = sqlx::query_scalar(
+            "SELECT format('%I.%I', n.nspname, c.relname)
+             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+             WHERE c.relkind IN ('r','p','f') AND (n.nspname='galaris_migration'
+                OR (n.nspname='public' AND c.relname IN
+                    ('dbadmin_runs','dbadmin_issues','dbadmin_actions','dbadmin_action_revisions')))
+             ORDER BY 1",
+        ).fetch_all(&mut *connection).await?;
+        let archive: bool = sqlx::query_scalar("SELECT to_regnamespace('galaris_migration') IS NOT NULL")
+            .fetch_one(&mut *connection).await?;
+        changes.changed |= archive || !obsolete.is_empty();
+        if apply && changes.changed {
+            let mut cleanup = connection.begin().await?;
+            let dropped: Result<(), sqlx::Error> = async {
+                if !obsolete.is_empty() {
+                    sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {} RESTRICT", obsolete.join(", "))))
+                        .execute(&mut *cleanup).await?;
+                }
+                if archive {
+                    sqlx::query("DROP SCHEMA galaris_migration RESTRICT").execute(&mut *cleanup).await?;
+                }
+                Ok(())
+            }.await;
+            if let Err(error) = dropped {
+                cleanup.rollback().await?;
+                changes.changed = false;
+                changes.warning = Some(format!("Legacy cleanup deferred: {}", DbAdminError::from(error)));
+            } else {
+                cleanup.commit().await?;
+            }
+        }
+        Ok(changes)
+    }
+
+    pub(crate) const PATH: &str = "/opt/galaris-dbadmin.json";
+    pub(crate) const CHECKSUM: &str = "/opt/galaris-dbadmin.sha256";
+
+    pub(crate) fn reference() -> Result<&'static Reference, DbAdminError> {
+        static DATA: OnceLock<Reference> = OnceLock::new();
+        if let Some(data) = DATA.get() {
+            return Ok(data);
+        }
+        let bytes = std::fs::read(PATH).map_err(|error| {
+            DbAdminError::Plan(format!("Cannot read DbAdmin reference {PATH}: {error}"))
+        })?;
+        let checksum = std::fs::read_to_string(CHECKSUM).map_err(|error| {
+            DbAdminError::Plan(format!("Cannot read DbAdmin checksum {CHECKSUM}: {error}"))
+        })?;
+        let data = Reference::decode(&bytes, checksum.trim())?;
+        Ok(DATA.get_or_init(|| data))
+    }
+
+    pub(crate) async fn build_reference() -> Result<(), Box<dyn std::error::Error>> {
+        let options = sqlx::postgres::PgConnectOptions::new()
+            .socket("/build-dbadmin").username("postgres").database("postgres");
+        let mut db = PgConnection::connect_with(&options).await?;
+        let reference = active()?.engine.compile_reference(&mut db).await?;
+        println!("{}", serde_json::to_string(&reference)?);
+        Ok(())
+    }
+}
+
 pub const ACTIVE: &[Module] = &[
     Module {
         name: "core.dbadmin",
@@ -62,7 +238,7 @@ pub const ACTIVE: &[Module] = &[
         dataset: Some(|context| {
             Box::pin(params::seed_defaults(
                 context.connection,
-                context.encryption,
+                &context.input.encryption,
             ))
         }),
         ..Module::new("core.params")
@@ -99,7 +275,7 @@ pub const ACTIVE: &[Module] = &[
         dataset: Some(|context| {
             Box::pin(authorize::seed_privileges(
                 context.connection,
-                context.privileges,
+                &context.input.privileges,
             ))
         }),
         ..Module::new("core.authorize")

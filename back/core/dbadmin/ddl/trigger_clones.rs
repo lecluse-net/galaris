@@ -5,7 +5,7 @@ use super::{
     event::{Action, Subject},
     literal, object_key, qualified,
 };
-use crate::core::dbadmin::{
+use super::super::{
     DbAdminError,
     driver::postgresql::triggers::{CloneMetadata, TriggerIdentity, TriggerMode},
 };

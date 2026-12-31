@@ -1,21 +1,21 @@
 use sqlx::{Connection, PgConnection};
 
 use super::qualified;
-use crate::core::dbadmin::DbAdminError;
+use super::super::super::DbAdminError;
 
 #[derive(sqlx::FromRow)]
-pub(in crate::core::dbadmin) struct MaterializedView {
+pub(in super::super::super) struct MaterializedView {
     pub oid: i64,
     pub schema: String,
     pub name: String,
 }
 
-pub(in crate::core::dbadmin) enum Refresh {
+pub(in super::super::super) enum Refresh {
     Complete(String),
     AwaitingData(DbAdminError),
 }
 
-pub(in crate::core::dbadmin) async fn list(
+pub(in super::super::super) async fn list(
     connection: &mut PgConnection,
     schemas: &[String],
 ) -> Result<Vec<MaterializedView>, DbAdminError> {
@@ -29,7 +29,7 @@ pub(in crate::core::dbadmin) async fn list(
     .await?)
 }
 
-pub(in crate::core::dbadmin) async fn dependencies(
+pub(in super::super::super) async fn dependencies(
     connection: &mut PgConnection,
     views: &[i64],
 ) -> Result<Vec<(i64, i64)>, DbAdminError> {
@@ -54,7 +54,7 @@ pub(in crate::core::dbadmin) async fn dependencies(
 }
 
 impl MaterializedView {
-    pub(in crate::core::dbadmin) async fn refresh(
+    pub(in super::super::super) async fn refresh(
         &self,
         connection: &mut PgConnection,
     ) -> Result<String, DbAdminError> {
@@ -67,7 +67,7 @@ impl MaterializedView {
         Ok(name)
     }
 
-    pub(in crate::core::dbadmin) async fn restore_data(
+    pub(in super::super::super) async fn restore_data(
         &self,
         connection: &mut PgConnection,
     ) -> Result<Refresh, DbAdminError> {
