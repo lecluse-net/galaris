@@ -17,7 +17,7 @@ use super::{
     manager_transfer::{Manager, transfer_locked},
     team_membership,
 };
-use crate::app::dispatch::DriverPolicy;
+use super::configuration::catalogue;
 use crate::core::{
     authorize,
     store::Invalidation,
@@ -262,7 +262,7 @@ fn validate_identity(
             .unwrap_or("internal")
             .trim()
             .to_ascii_lowercase();
-        if driver != current.agent_driver || DriverPolicy::for_driver(Some(&driver)).is_err() {
+        if driver != current.agent_driver || (catalogue().driver_settings)(&driver).is_none() {
             return Err(bad(
                 headers,
                 [

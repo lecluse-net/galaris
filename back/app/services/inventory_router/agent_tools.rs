@@ -197,7 +197,7 @@ async fn authorize_agent(
             ),
         )
     })?;
-    crate::app::dispatch::DriverPolicy::for_driver(Some(&scope.0))
+    crate::app::harnesses::DriverPolicy::for_driver(Some(&scope.0))
         .map_err(|_| ApiError::internal())?;
     Ok(scope)
 }

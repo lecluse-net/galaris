@@ -7,7 +7,8 @@ use uuid::Uuid;
 
 use crate::app::{
     orchestration::execution::{self, Profile},
-    dispatch::{DispatchChoice, DispatchSelection, DriverPolicy, WorkConstraints, work_dispatch},
+    harnesses::DriverPolicy,
+    dispatch::{DispatchChoice, DispatchSelection, WorkConstraints, work_dispatch},
     inference::{
         contracts::{AIResult, InferenceError, InferenceRequest},
         facade::InferenceFacade,

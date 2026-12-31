@@ -167,7 +167,7 @@ async fn create(
     )
     .await?;
     if let Some(harness_id) = endpoint {
-        invalidations.extend(crate::app::harnesses::assign_endpoint(
+        invalidations.extend((super::configuration::catalogue().assign_endpoint)(
             &mut db, &state, actor.user.id, global, id, harness_id, &headers,
         ).await?);
     }

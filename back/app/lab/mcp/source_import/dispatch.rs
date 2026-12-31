@@ -1,6 +1,6 @@
 //! Only fields exposed by the dispatcher capture contract leave the Work domain.
 use super::*;
-use crate::app::dispatch::DriverPolicy;
+use crate::app::harnesses::DriverPolicy;
 
 fn scalar(value: &Value) -> String {
     match value {

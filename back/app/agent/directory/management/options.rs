@@ -41,10 +41,10 @@ impl Scope {
             }
             return Ok(page);
         }
-        use crate::app::{harnesses::external, agent::configuration::catalogue};
+        use crate::app::agent::configuration::catalogue;
         let (items, total) = match category.as_str() {
             "profiles" => (catalogue().profile_options)(tx, skip, limit).await,
-            "harnesses" => external::options(tx, skip, limit).await,
+            "harnesses" => (catalogue().endpoint_options)(tx, skip, limit).await,
             "voices" => (catalogue().speech_options)(tx, skip, limit).await,
             _ => return Err(INVALID),
         }.map_err(|_| DirectoryError::Storage)?;

@@ -7,8 +7,9 @@ use uuid::Uuid;
 
 use crate::{
     app::{
+        harnesses::DriverPolicy,
         dispatch::{
-            DispatchChoice, DispatchChoices, DispatchDecision, DispatchSelection, DriverPolicy,
+            DispatchChoice, DispatchChoices, DispatchDecision, DispatchSelection,
             Effort, Language, Organization, Route, WorkConstraints, work_dispatch,
         },
         inference::{

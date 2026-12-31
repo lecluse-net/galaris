@@ -1,5 +1,5 @@
 //! Critical deterministic checks are evaluated independently of the judge.
-use crate::app::{dispatch::DriverPolicy, lab::datasets::case_edit};
+use crate::app::{harnesses::DriverPolicy, lab::datasets::case_edit};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 

@@ -6,7 +6,8 @@ use super::super::{
     plain_objective,
 };
 use super::*;
-use crate::app::dispatch::{DispatchSelection, DriverPolicy, WorkConstraints, work_dispatch};
+use crate::app::harnesses::DriverPolicy;
+use crate::app::dispatch::{DispatchSelection, WorkConstraints, work_dispatch};
 
 /// Rebuild the old deterministic CREATE receipt and its paired, queued
 /// execution. Only a fresh synthetic draft can be converted into a fixture.

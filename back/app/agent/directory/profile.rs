@@ -2,7 +2,7 @@
 //! separate from management views, credentials and binary photo contents.
 
 use super::{FromRow, DirectoryError, Postgres, Transaction, Value, json};
-use crate::app::{dispatch::DriverPolicy, harnesses::configuration, agent::configuration::catalogue};
+use crate::app::agent::configuration::catalogue;
 
 #[derive(FromRow)]
 struct Profile {
@@ -37,11 +37,8 @@ pub(crate) async fn read(
     let model = (catalogue().executor_label)(tx, p.profile_id)
         .await
         .map_err(|_| DirectoryError::Storage)?;
-    let policy =
-        DriverPolicy::for_driver(Some(&p.driver)).map_err(|_| DirectoryError::Forbidden)?;
-    let capabilities = configuration::native_capabilities(tx, &p.driver)
-        .await
-        .map_err(|_| DirectoryError::Storage)?;
+    let settings = (catalogue().driver_settings)(&p.driver).ok_or(DirectoryError::Forbidden)?;
+    let capabilities = (catalogue().driver_capabilities)(tx, &p.driver).await?;
     let label = |fr: &'static str, en: &'static str| if french { fr } else { en };
     let flag = |enabled| {
         if enabled {
@@ -102,7 +99,7 @@ pub(crate) async fn read(
     field(
         "Planner activé",
         "Planner enabled",
-        flag(policy.use_planner),
+        flag(settings.use_planner),
     );
     field(
         "Appels vocaux",

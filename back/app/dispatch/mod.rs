@@ -154,40 +154,23 @@ impl DispatchDecision {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DriverPolicy {
+/// Inputs for routing a request, independent of the installed driver catalogue.
+#[derive(Clone, Copy)]
+pub(crate) struct RoutingCapabilities {
     pub use_planner: bool,
     pub supports_high_effort: bool,
     pub uses_llm_calls: bool,
 }
 
-impl DriverPolicy {
-    /// Only an absent historical code selects the internal driver by default.
-    /// These are policy declarations. Driver availability is a separate check.
-    pub fn for_driver(code: Option<&str>) -> Result<Self, DispatchError> {
-        let code = code.unwrap_or("internal").trim().to_ascii_lowercase();
-        let (use_planner, supports_high_effort, uses_llm_calls) = match code.as_str() {
-            "internal" | "claude_embedded" => (true, true, true),
-            "openai_messages" => (false, false, false),
-            _ => return Err(DispatchError::UnknownDriver),
-        };
-        Ok(Self {
-            use_planner,
-            supports_high_effort,
-            uses_llm_calls,
-        })
+fn driver_choices(policy: RoutingCapabilities) -> Vec<DispatchChoice> {
+    let mut choices = vec![DispatchChoice::EXEC_STANDARD];
+    if policy.uses_llm_calls && policy.supports_high_effort {
+        choices.push(DispatchChoice::EXEC_HIGH);
     }
-
-    fn choices(self) -> Vec<DispatchChoice> {
-        let mut choices = vec![DispatchChoice::EXEC_STANDARD];
-        if self.uses_llm_calls && self.supports_high_effort {
-            choices.push(DispatchChoice::EXEC_HIGH);
-        }
-        if self.use_planner {
-            choices.push(DispatchChoice::PLAN_HIGH);
-        }
-        choices
+    if policy.use_planner {
+        choices.push(DispatchChoice::PLAN_HIGH);
     }
+    choices
 }
 
 #[derive(Default)]
@@ -235,7 +218,6 @@ pub(crate) enum DispatchSelection {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DispatchError {
-    UnknownDriver,
     InvalidForcedRoute,
     InvalidForcedEffort,
     IncompatibleConstraints,
@@ -245,7 +227,6 @@ pub(crate) enum DispatchError {
 impl std::fmt::Display for DispatchError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         out.write_str(match self {
-            Self::UnknownDriver => "Unknown agent driver",
             Self::InvalidForcedRoute => "Invalid forced Work route",
             Self::InvalidForcedEffort => "Invalid forced Work effort",
             Self::IncompatibleConstraints => "No Work execution choice satisfies the driver policy",
@@ -257,10 +238,11 @@ impl std::fmt::Display for DispatchError {
 impl std::error::Error for DispatchError {}
 
 pub(crate) fn work_dispatch(
-    driver: DriverPolicy,
+    driver: impl Into<RoutingCapabilities>,
     constraints: WorkConstraints<'_>,
 ) -> Result<DispatchSelection, DispatchError> {
-    let mut choices = driver.choices();
+    let driver = driver.into();
+    let mut choices = driver_choices(driver);
     let (route, effort) = if constraints.sender_is_ai {
         (constraints.forced_route, constraints.forced_effort)
     } else {
@@ -554,11 +536,12 @@ impl HumanDirectives {
 /// precedence independently per field. Save these choices only at launch so
 /// editing the text of an unstarted draft cannot leave stale constraints.
 pub(crate) fn human_work_controls<'a>(
-    policy: DriverPolicy,
+    policy: impl Into<RoutingCapabilities>,
     text: &str,
     route: Option<&'a str>,
     effort: Option<&'a str>,
 ) -> (Option<&'a str>, Option<&'a str>) {
+    let policy = policy.into();
     let tags = tags(text);
     let route = route.or_else(|| match tags.route() {
         Some(Route::Exec) => Some("EXEC"),

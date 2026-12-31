@@ -6,7 +6,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::dispatch::{DriverPolicy, human_work_controls},
+    app::{dispatch::human_work_controls, harnesses::DriverPolicy},
     core::crypto::Encryption,
 };
 

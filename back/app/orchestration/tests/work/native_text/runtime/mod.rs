@@ -6,8 +6,9 @@ use crate::{
         inference::{
             contracts::{AIMessage, ModelParameters, Output},
         },
+        harnesses::DriverPolicy,
         dispatch::{
-            DispatchSelection, DriverPolicy, Language, WorkConstraints, work_dispatch,
+            DispatchSelection, Language, WorkConstraints, work_dispatch,
         },
         orchestration::work::{
             inference::WorkClaim,

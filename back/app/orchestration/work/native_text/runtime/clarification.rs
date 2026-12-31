@@ -5,7 +5,8 @@ use super::*;
 use crate::app::orchestration::work::inference::valid_chat_work_source_in;
 use crate::app::{
     agent::dialogue::lock_human_dialogue_for_role,
-    dispatch::{DispatchSelection, DriverPolicy, WorkConstraints, work_dispatch},
+    harnesses::DriverPolicy,
+    dispatch::{DispatchSelection, WorkConstraints, work_dispatch},
     messenger::{
         clarification::{self, Question},
         native_input::{self, Target},

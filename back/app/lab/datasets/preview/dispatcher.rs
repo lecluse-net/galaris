@@ -1,6 +1,7 @@
 //! Mirror the Lab dispatcher gates while sharing native Work choice resolution.
 use super::*;
-use crate::app::dispatch::{self, DispatchSelection, DriverPolicy, Effort, Route, WorkConstraints};
+use crate::app::harnesses::DriverPolicy;
+use crate::app::dispatch::{self, DispatchSelection, Effort, Route, WorkConstraints};
 
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or("").trim()

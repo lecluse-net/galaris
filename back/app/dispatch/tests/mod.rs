@@ -15,8 +15,12 @@ use crate::app::inference::{
     facade::InferenceFacade,
 };
 
-fn internal() -> DriverPolicy {
-    DriverPolicy::for_driver(None).unwrap()
+fn internal() -> RoutingCapabilities {
+    RoutingCapabilities { use_planner: true, supports_high_effort: true, uses_llm_calls: true }
+}
+
+fn external() -> RoutingCapabilities {
+    RoutingCapabilities { use_planner: false, supports_high_effort: false, uses_llm_calls: false }
 }
 
 fn inferred(selection: DispatchSelection) -> DispatchChoices {
@@ -42,44 +46,17 @@ fn deterministic(
 
 #[test]
 fn driver_declarations_set_the_route_and_effort_matrix() {
-    for (driver, expected) in [
-        (
-            "internal",
-            vec![
-                DispatchChoice::EXEC_STANDARD,
-                DispatchChoice::EXEC_HIGH,
-                DispatchChoice::PLAN_HIGH,
-            ],
-        ),
-        (
-            "claude_embedded",
-            vec![
-                DispatchChoice::EXEC_STANDARD,
-                DispatchChoice::EXEC_HIGH,
-                DispatchChoice::PLAN_HIGH,
-            ],
-        ),
-        ("openai_messages", vec![DispatchChoice::EXEC_STANDARD]),
-    ] {
-        assert_eq!(
-            DriverPolicy::for_driver(Some(driver)).unwrap().choices(),
-            expected
-        );
-    }
-    let non_galaris = DriverPolicy {
+    assert_eq!(
+        driver_choices(internal()),
+        [DispatchChoice::EXEC_STANDARD, DispatchChoice::EXEC_HIGH, DispatchChoice::PLAN_HIGH]
+    );
+    assert_eq!(driver_choices(external()), [DispatchChoice::EXEC_STANDARD]);
+    let non_galaris = RoutingCapabilities {
         use_planner: false,
         supports_high_effort: true,
         uses_llm_calls: false,
     };
-    assert_eq!(non_galaris.choices(), [DispatchChoice::EXEC_STANDARD]);
-    assert_eq!(
-        DriverPolicy::for_driver(Some(" ")),
-        Err(DispatchError::UnknownDriver)
-    );
-    assert_eq!(
-        DriverPolicy::for_driver(Some("retired-runtime")),
-        Err(DispatchError::UnknownDriver)
-    );
+    assert_eq!(driver_choices(non_galaris), [DispatchChoice::EXEC_STANDARD]);
 }
 
 #[test]
@@ -135,35 +112,35 @@ fn work_forcing_and_assigned_child_effort_are_resolved_without_a_model() {
 
     for (driver, route, effort, child, expected) in [
         (
-            "internal",
+            internal(),
             Some("PLAN"),
             Some("standard"),
             None,
             DispatchError::IncompatibleConstraints,
         ),
         (
-            "openai_messages",
+            external(),
             Some("PLAN"),
             None,
             None,
             DispatchError::IncompatibleConstraints,
         ),
         (
-            "internal",
+            internal(),
             Some("PLAN"),
             None,
             Some(Effort::High),
             DispatchError::IncompatibleConstraints,
         ),
         (
-            "internal",
+            internal(),
             Some("END"),
             None,
             None,
             DispatchError::InvalidForcedRoute,
         ),
         (
-            "internal",
+            internal(),
             None,
             Some("maximum"),
             None,
@@ -171,7 +148,7 @@ fn work_forcing_and_assigned_child_effort_are_resolved_without_a_model() {
         ),
     ] {
         let result = work_dispatch(
-            DriverPolicy::for_driver(Some(driver)).unwrap(),
+            driver,
             WorkConstraints {
                 forced_route: route,
                 forced_effort: effort,
@@ -212,11 +189,11 @@ fn work_message_tags_are_bounded_by_human_authority_and_driver_capabilities() {
             )
             .unwrap(),
         );
-        assert_eq!(choices.choices(), internal().choices());
+        assert_eq!(choices.choices(), driver_choices(internal()));
     }
     let scoped = deterministic(
         work_dispatch(
-            DriverPolicy::for_driver(Some("openai_messages")).unwrap(),
+            external(),
             WorkConstraints {
                 current_message: "@plan @approve",
                 ..Default::default()

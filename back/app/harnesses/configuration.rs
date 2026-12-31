@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::{
     app::{
         agent::{DEFAULT_CREATION_DRIVER, preparation::DriverInfo},
-        dispatch::{DriverPolicy, Effort},
+        dispatch::{Effort, RoutingCapabilities},
         orchestration::claude_execution::runtime_unavailability,
     },
     core::{http::AppState, store::Store},
@@ -235,7 +235,46 @@ pub(super) struct Update {
     policy: ExecutionPolicy,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DriverPolicy {
+    pub use_planner: bool,
+    pub supports_high_effort: bool,
+    pub uses_llm_calls: bool,
+}
+
+impl From<DriverPolicy> for RoutingCapabilities {
+    fn from(policy: DriverPolicy) -> Self {
+        Self {
+            use_planner: policy.use_planner,
+            supports_high_effort: policy.supports_high_effort,
+            uses_llm_calls: policy.uses_llm_calls,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UnknownDriver;
+
+impl DriverPolicy {
+    const EMBEDDED: Self = Self {
+        use_planner: true,
+        supports_high_effort: true,
+        uses_llm_calls: true,
+    };
+
+    /// Only a missing historical code defaults to the internal driver.
+    /// Recognition is independent of runtime availability.
+    pub(crate) fn for_driver(code: Option<&str>) -> Result<Self, UnknownDriver> {
+        let code = code.unwrap_or("internal").trim();
+        PROVIDERS.iter()
+            .find(|provider| provider.driver.eq_ignore_ascii_case(code))
+            .map(|provider| provider.policy)
+            .ok_or(UnknownDriver)
+    }
+}
+
 pub(super) struct Provider {
+    policy: DriverPolicy,
     pub(super) code: &'static str,
     pub(super) label: &'static str,
     pub(super) driver: &'static str,
@@ -273,6 +312,7 @@ pub(super) const PROVIDERS: &[Provider] = &[
         code: "internal",
         label: "agent.harnessInternal",
         driver: "internal",
+        policy: DriverPolicy::EMBEDDED,
         capabilities: &[
             "execute",
             "streaming",
@@ -293,6 +333,7 @@ pub(super) const PROVIDERS: &[Provider] = &[
         code: "claude_embedded",
         label: "agent.harnessClaudeEmbedded",
         driver: "claude_embedded",
+        policy: DriverPolicy::EMBEDDED,
         capabilities: &[
             "execute",
             "streaming",
@@ -314,6 +355,11 @@ pub(super) const PROVIDERS: &[Provider] = &[
         code: "openai_messages",
         label: "OpenAI Messages",
         driver: "openai_messages",
+        policy: DriverPolicy {
+            use_planner: false,
+            supports_high_effort: false,
+            uses_llm_calls: false,
+        },
         capabilities: &["execute","streaming"],
         stored_controls: NETWORK_CONTROLS,
         max_parallel_tasks: Some(1),
@@ -342,8 +388,7 @@ impl Provider {
     }
 
     fn pipeline(&self) -> PipelinePolicy {
-        let policy =
-            DriverPolicy::for_driver(Some(self.driver)).expect("declared Harness driver policy");
+        let policy = self.policy;
         let mut execution_efforts = vec![Effort::Standard];
         if policy.supports_high_effort {
             execution_efforts.push(Effort::High);

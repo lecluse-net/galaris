@@ -8,8 +8,9 @@ pub(super) use crate::app::inference::model_admission::work::DispatchTargets;
 use crate::app::{agent::ConversationProfile, inference::model_admission::work::{self, Model}};
 use crate::{
     app::{
+        harnesses::DriverPolicy,
         dispatch::{
-            DispatchSelection, DriverPolicy, Effort, WorkConstraints, plan::PlanLimits,
+            DispatchSelection, Effort, WorkConstraints, plan::PlanLimits,
             work_dispatch,
         },
         inference::contracts::{InferenceError, ModelSetting, Output},

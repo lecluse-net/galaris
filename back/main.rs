@@ -630,6 +630,23 @@ fn subscribe_agent_events() {
         executor_label: |db, id| Box::pin(profiles::executor_label(db, id)),
         profile_options: |db, skip, limit| Box::pin(profiles::profile_options(db, skip, limit)),
         speech_options: |db, skip, limit| Box::pin(profiles::speech_options(db, skip, limit)),
+        endpoint_options: |db, skip, limit| Box::pin(app::harnesses::external::options(db, skip, limit)),
+        driver_settings: |driver| {
+            app::harnesses::DriverPolicy::for_driver(Some(driver)).ok()
+                .map(|policy| app::agent::configuration::DriverSettings {
+                    use_planner: policy.use_planner,
+                })
+        },
+        driver_capabilities: |tx, driver| Box::pin(async move {
+            app::harnesses::configuration::native_capabilities(tx, driver)
+                .await
+                .map_err(|_| app::agent::directory::DirectoryError::Storage)
+        }),
+        assign_endpoint: |tx, state, actor, global, agent, endpoint, headers| {
+            Box::pin(app::harnesses::assign_endpoint(
+                tx, state, actor, global, agent, endpoint, headers,
+            ))
+        },
         profile_labels: profiles::PROFILE_LABELS,
         portrait: app::file_share::portrait::resolve,
     });

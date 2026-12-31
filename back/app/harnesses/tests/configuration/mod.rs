@@ -2,6 +2,26 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn driver_policy_recognizes_declared_drivers_without_checking_readiness() {
+    let internal = DriverPolicy::for_driver(None).unwrap();
+    assert!(internal.use_planner && internal.supports_high_effort && internal.uses_llm_calls);
+    assert_eq!(DriverPolicy::for_driver(Some(" internal ")), Ok(internal));
+    assert_eq!(DriverPolicy::for_driver(Some("CLAUDE_EMBEDDED")), Ok(internal));
+    let external = DriverPolicy::for_driver(Some("openai_messages")).unwrap();
+    assert!(!external.use_planner && !external.supports_high_effort && !external.uses_llm_calls);
+    for provider in PROVIDERS {
+        let policy = DriverPolicy::for_driver(Some(provider.driver)).unwrap();
+        let routing = RoutingCapabilities::from(policy);
+        assert_eq!(routing.use_planner, policy.use_planner);
+        assert_eq!(routing.supports_high_effort, policy.supports_high_effort);
+        assert_eq!(routing.uses_llm_calls, policy.uses_llm_calls);
+    }
+    for driver in [" ", "retired-runtime"] {
+        assert_eq!(DriverPolicy::for_driver(Some(driver)), Err(UnknownDriver));
+    }
+}
+
+#[test]
 fn storage_reconciles_legacy_limits_without_relaxing_the_api() {
     for (stored, expected) in [
         (json!({"max_parallel_tasks": 3}), Some(3)),
