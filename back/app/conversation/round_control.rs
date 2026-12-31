@@ -40,6 +40,8 @@ pub(crate) enum Control {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
+    /// Internal only. A new message starts a fresh inference, never a manual resume.
+    FollowUp,
     Pause,
     Stop,
     Resume,
@@ -51,7 +53,7 @@ impl Action {
     const fn code(self) -> &'static str {
         match self {
             Self::Pause => "pause",
-            Self::Stop => "stop",
+            Self::FollowUp | Self::Stop => "stop",
             Self::Resume => "resume",
             Self::Restart => "restart",
             Self::Respond => "respond",
@@ -60,6 +62,7 @@ impl Action {
 
     const fn acknowledged_status(self) -> &'static str {
         match self {
+            Self::FollowUp => "SUCCEEDED",
             Self::Pause | Self::Respond => "PAUSED",
             Self::Stop => "CANCELLED",
             Self::Resume | Self::Restart => "CLAIMED",
@@ -85,6 +88,7 @@ struct NativeAttempt {
     input_ids: Vec<Uuid>,
     image_input: bool,
     work_preparation: bool,
+    committed_effect: bool,
 }
 
 // The activity view can advertise this control only for the same kind of
@@ -166,14 +170,16 @@ async fn attempt(
     db: &mut Tx<'_>,
     room: Uuid,
     round: Uuid,
-    restarting: bool,
+    include_effects: bool,
 ) -> Result<Option<NativeAttempt>, InferenceError> {
     sqlx::query_as::<_, NativeAttempt>(sqlx::AssertSqlSafe(format!(
-        "SELECT attempt.id,attempt.lease_token,attempt.origin_claim,attempt.input_ids,attempt.image_input,attempt.work_preparation
+        "SELECT attempt.id,attempt.lease_token,attempt.origin_claim,attempt.input_ids,attempt.image_input,
+                attempt.work_preparation,attempt.committed_effect
          FROM public.conversation_rounds r JOIN LATERAL (
              SELECT a.id,a.lease_token,i.authority->'origin_claim' AS origin_claim,inputs.ids AS input_ids,
                     i.authority ? 'conversation_image' AS image_input,
-                    (i.request->>'purpose'='conversation.work_objective') AS work_preparation
+                    (i.request->>'purpose'='conversation.work_objective') AS work_preparation,
+                    a.inference_admission ? 'native_effect' AS committed_effect
              {NATIVE_ATTEMPT_FROM} {NATIVE_INPUT_LINKS} WHERE {NATIVE_ATTEMPT_WHERE} AND ($5 OR NOT (a.inference_admission ? 'native_effect'))
          ) attempt ON true WHERE r.id=$1 AND r.room_id=$2",
     )))
@@ -181,7 +187,7 @@ async fn attempt(
     .bind(room)
     .bind(NATIVE_TEXT_WORKER)
     .bind(PREPARATION_WORKER)
-    .bind(restarting)
+    .bind(include_effects)
     .fetch_optional(&mut **db)
     .await
     .map_err(storage)
@@ -211,7 +217,8 @@ pub(crate) async fn request(
     } else {
         action
     };
-    let previous = attempt(db, room_id, round_id, action == Action::Restart).await?;
+    let follow_up = action == Action::FollowUp;
+    let previous = attempt(db, room_id, round_id, follow_up || action == Action::Restart).await?;
     if action == Action::Restart && round.lease_token.is_none()
         && (round.status == "WAITING_APPROVAL" || (round.status == "FROZEN" && previous.is_none()))
     {
@@ -222,6 +229,18 @@ pub(crate) async fn request(
             return reissue::from_inputs(db, store, room_id, round_id, requester, role_id).await;
         }
         return Ok(Control::Unavailable);
+    };
+    // Unanswered inputs can be merged. After a committed action they belong
+    // in history only: resubmitting them as instructions could repeat the action.
+    let action = if follow_up {
+        if attempt.work_preparation || round.control_action.is_some()
+            || !matches!(round.status.as_str(), "CLAIMED" | "RUNNING")
+        {
+            return Ok(Control::Unavailable);
+        }
+        if attempt.committed_effect { Action::FollowUp } else { Action::Pause }
+    } else {
+        action
     };
     if action == Action::Restart && attempt.work_preparation {
         let pending = sqlx::query_scalar::<_, Uuid>(
@@ -291,7 +310,7 @@ pub(crate) async fn request(
     {
         return Ok(Control::Unavailable);
     }
-    if matches!(action, Action::Pause | Action::Respond) && round.control_action.is_none() {
+    if !follow_up && matches!(action, Action::Pause | Action::Respond) && round.control_action.is_none() {
         let claim = if attempt.work_preparation {
             serde_json::from_value(attempt.origin_claim["round"].clone())
                 .map_err(|_| InferenceError::Storage)?
@@ -413,7 +432,8 @@ pub(super) async fn finish_requested_control(
     {
         return Ok(false);
     }
-    let Some(attempt) = attempt(db, room, claim.round_id, false).await? else {
+    let stopping = round.control_action.as_deref() == Some("stop");
+    let Some(attempt) = attempt(db, room, claim.round_id, stopping).await? else {
         return Ok(false);
     };
     if attempt.id != claim.attempt_id || !matches_authority(&attempt, authority) {
@@ -422,6 +442,7 @@ pub(super) async fn finish_requested_control(
     let action = match round.control_action.as_deref() {
         Some("pause") => Action::Pause,
         Some("respond") if !attempt.work_preparation => Action::Respond,
+        Some("stop") if attempt.committed_effect && !attempt.work_preparation => Action::FollowUp,
         _ => Action::Stop,
     };
     finish(
@@ -469,7 +490,7 @@ pub(super) async fn draining_source_attempt(
     {
         return Ok(None);
     }
-    let native = attempt(db, room, id, false).await?;
+    let native = attempt(db, room, id, round.control_action.as_deref() == Some("stop")).await?;
     Ok(native
         .filter(|attempt| {
             !attempt.work_preparation
@@ -491,7 +512,8 @@ pub(super) async fn paused_source(
     if round.requester_user_id != Some(requester) || !round.stoppable {
         return Ok(None);
     }
-    let Some(attempt) = attempt(db, room, id, false).await? else {
+    let stopping = round.control_action.as_deref() == Some("stop");
+    let Some(attempt) = attempt(db, room, id, stopping).await? else {
         return Ok(None);
     };
     if attempt.work_preparation {
@@ -508,7 +530,8 @@ pub(super) async fn paused_source(
             };
             (request, None)
         }
-        ("CLAIMED" | "RUNNING", Some("pause"), Some(lease)) if lease == attempt.lease_token => {
+        ("CLAIMED" | "RUNNING", Some("pause" | "stop"), Some(lease))
+            if lease == attempt.lease_token && (!stopping || attempt.committed_effect) => {
             let stored = store
                 .read_in(db, attempt.id)
                 .await
@@ -863,26 +886,27 @@ async fn finish(
     if !attempt.work_preparation {
         execution::account_retry(db, round, attempt.id, &mut outcome).await?;
     }
+    let consumed = matches!(action, Action::Stop | Action::FollowUp);
     sqlx::query(
         "UPDATE public.conversation_rounds SET status=$3, delivery_state=CASE WHEN $4 THEN 'SKIPPED' ELSE 'PENDING' END,
              control_action=NULL, last_error=NULL, execution_result=$2,
              finished_at=CASE WHEN $4 THEN clock_timestamp() ELSE NULL END,
              lease_token=NULL, lease_owner=NULL, lease_expires_at=NULL
          WHERE id=$1",
-    ).bind(round).bind(outcome).bind(action.acknowledged_status()).bind(action == Action::Stop)
+    ).bind(round).bind(outcome).bind(action.acknowledged_status()).bind(consumed)
      .execute(&mut **db).await.map_err(storage)?;
     if let Some(lease) = lease {
         let closed = sqlx::query(
             "UPDATE public.conversation_round_attempts SET status=$4, error=NULL, finished_at=clock_timestamp()
              WHERE id=$1 AND round_id=$2 AND lease_token=$3 AND status='CLAIMED'",
         ).bind(attempt.id).bind(round).bind(lease)
-         .bind(if action == Action::Stop { "USER_STOPPED" } else { "USER_PAUSED" })
+         .bind(if consumed { "USER_STOPPED" } else { "USER_PAUSED" })
          .execute(&mut **db).await.map_err(storage)?;
         if closed.rows_affected() != 1 {
             return Err(InferenceError::Forbidden);
         }
     }
-    if action == Action::Stop {
+    if consumed {
         sqlx::query(
             "UPDATE public.conversation_round_messages SET consumed_at=clock_timestamp()
              WHERE round_id=$1 AND role='input' AND consumed_at IS NULL",

@@ -897,6 +897,47 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     assert_ne!(again, fresh);
     assert_eq!(stop(client, &endpoint, &owner_token, again, 1).await.0, StatusCode::OK);
 
+    // A committed tool must not turn a normal follow-up into a 409 or a replay.
+    let (acted, acted_attempt) =
+        send(&pool, client, &endpoint, &owner_token, room, "Create the synthetic item").await;
+    provider.hold_next.store(true, Ordering::SeqCst);
+    let follow_up = async {
+        loop {
+            let (_, page) = get(client, &activity, &owner_token).await;
+            if page["runtime"]["result"]["result"] == "Unfinished synthetic draft" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        sqlx::query("UPDATE conversation_round_attempts SET inference_admission=inference_admission ||
+            jsonb_build_object('native_effect',true,'native_directory','synthetic-sealed-receipt')
+            WHERE id=$1")
+            .bind(acted_attempt).execute(&pool).await.unwrap();
+        let body = json!({"client_message_id":Uuid::new_v4(),"text":"Describe the item",
+            "text_format":"composer","expected_deep":false});
+        let receipt = post_json(client, &messages_path, &owner_token, body.clone()).await;
+        assert_eq!(receipt.0, StatusCode::CREATED, "{:?}", receipt.1);
+        assert_eq!(post_json(client, &messages_path, &owner_token, body).await, receipt);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(execute(acted_attempt), follow_up)
+    }).await.expect("a new message interrupts the stream after a committed action");
+    result.unwrap();
+    let replacement: Uuid = sqlx::query_scalar(
+        "SELECT a.id FROM conversation_rounds r JOIN conversation_rounds s ON s.source_round_id=r.id
+         JOIN conversation_round_attempts a ON a.round_id=s.id AND a.attempt_number=s.attempt_count
+         WHERE r.id=$1 AND r.status='SUCCEEDED' AND r.delivery_state='SKIPPED' AND s.status='CLAIMED'
+           AND NOT EXISTS (SELECT FROM conversation_round_messages WHERE round_id=r.id
+                AND (role='output' OR consumed_at IS NULL))",
+    ).bind(acted).fetch_one(&pool).await.unwrap();
+    let request = store.read(replacement).await.unwrap().request;
+    assert_eq!(request["purpose"], "conversation.text");
+    assert_eq!(request["prompt"], "Describe the item");
+    assert!(request["history"].to_string().contains("Create the synthetic item"));
+    execute(replacement).await.unwrap();
+    let (_, page) = get(client, &activity, &owner_token).await;
+    assert_eq!(page["runtime"]["result"]["result"], "Only the new reply is delivered");
+
     // Python-owned attempts retain their authority and are never cancelled here.
     let legacy = Uuid::new_v4();
     let lease = Uuid::new_v4();

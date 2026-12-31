@@ -57,7 +57,7 @@ struct NewRound {
 }
 
 /// Interrupt only this sender's native reply in the same medium and session.
-/// Admission and the pause commit together, including when the worker is still streaming.
+/// Admission and interruption commit together, including when the worker is still streaming.
 pub(crate) async fn pause_for_input(
     db: &mut Tx<'_>,
     store: &InferenceStore,
@@ -82,7 +82,7 @@ pub(crate) async fn pause_for_input(
     .await?;
     if let Some((id, attempt)) = previous {
         round_control::request(db, store, target.room_id, id, target.requester, None, attempt,
-            round_control::Action::Pause).await.map_err(TextRejection::Inference)?;
+            round_control::Action::FollowUp).await.map_err(TextRejection::Inference)?;
     }
     Ok(())
 }
