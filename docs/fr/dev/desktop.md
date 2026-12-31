@@ -11,7 +11,8 @@ Voir la décision [0292](../../../_bmad-output/decisions/0292-desktop-client.md)
 ## Construire et vérifier
 
 ```bash
-make start-desktop    # compiler le checkout et lancer Desktop sous Linux avec le profil Galaris habituel
+make build-desktop    # préparer la version Linux locale pendant le développement
+make start-desktop    # lancer la dernière version locale sans compiler ni installer de .deb
 bash bin/desktop.sh install     # créer/actualiser package-lock.json dans Docker
 bash bin/desktop.sh build    # types stricts et builds du lanceur/main/preload
 make tests-desktop    # build, règles unitaires, parcours Electron sous Xvfb
@@ -246,9 +247,12 @@ Le workflow `Desktop client` vérifie et construit des aperçus sur les runners 
 et Windows. `Publish release` continue de publier les sources du serveur à partir des
 tags `X.Y.Z`, avec le changelog du serveur. Il ne construit pas les installateurs Desktop.
 
-Pour publier Desktop, choisir une version indépendante, supérieure à la plus haute version
-Desktop publiée. Garder `desktop/package.json` et les deux champs de version racine de
-`desktop/package-lock.json` synchronisés. Exécuter `make release-check RELEASE_REF=<commit>`
+Pour préparer une nouvelle version Desktop, exécuter une seule fois
+`bash bin/desktop.sh prepare-release patch` pour un correctif (0.4.0 → 0.4.1)
+ou `bash bin/desktop.sh prepare-release minor` pour une nouveauté (0.4.0 → 0.5.0).
+La commande incrémente la version Desktop dans les deux manifestes sans créer de commit
+ni de tag. Les compilations Linux et Windows réutilisent cette version indépendamment du serveur.
+Vérifier qu’elle dépasse la dernière version Desktop publiée. Exécuter `make release-check RELEASE_REF=<commit>`
 sur le commit final avant de créer ou de pousser le tag `desktop-X.Y.Z` correspondant.
 Le tag déclenche le workflow gardé `Publish desktop`, qui peut aussi être lancé manuellement
 pour un tag existant. Il qualifie à nouveau le commit exact, construit NSIS Windows, AppImage

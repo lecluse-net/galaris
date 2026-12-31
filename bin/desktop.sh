@@ -3,7 +3,29 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 operation=${1:-test}
-case "$operation" in install|test|build|run|package|package-deb|package-windows) ;; *) echo 'Usage: desktop.sh install|test|build|run|package|package-deb|package-windows' >&2; exit 2 ;; esac
+case "$operation" in
+  run)
+    client="$PWD/artifacts/desktop/local/linux-unpacked/galaris-desktop"
+    if [[ ! -x "$client" ]]; then
+      echo "Local Desktop executable missing or not executable: $client. Run make build-desktop first." >&2
+      exit 1
+    fi
+    exec "$client"
+    ;;
+  prepare-release)
+    case "${2:-}" in
+      patch|minor|major) ;;
+      *) echo 'Usage: desktop.sh prepare-release patch|minor|major' >&2; exit 2 ;;
+    esac
+    # Bump once per release, before qualification and the per-platform builds.
+    exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/home/node \
+      -e TMPDIR=/home/node/.codex/tmp/assistant -v "$PWD/desktop:/workspace" -w /workspace \
+      node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 \
+      sh -ec 'mkdir -p "$TMPDIR"; npm --offline --no-git-tag-version --ignore-scripts version "$1"' sh "$2"
+    ;;
+  install|test|build|build-local|package|package-deb|package-windows) ;;
+  *) echo 'Usage: desktop.sh install|test|build|build-local|run|prepare-release|package|package-deb|package-windows' >&2; exit 2 ;;
+esac
 mkdir -p artifacts/desktop
 image=galaris-desktop-tooling:local
 if [[ "$operation" == install ]]; then
@@ -26,13 +48,13 @@ docker run --rm --user root -v "$dependencies:/dependencies" "$image" \
 case "$operation" in
   test) "${run[@]}" "$image" sh -c 'npm run build && npm test && xvfb-run -a npm run test:desktop' ;;
   build) "${run[@]}" "$image" npm run build ;;
-  run)
+  build-local)
     "${run[@]}" -e HOME=/home/node -e TMPDIR=/home/node/.codex/tmp/assistant "$image" sh -ec '
       mkdir -p "$TMPDIR"
+      node node_modules/electron/install.js
       npm run pack -- --linux --config.directories.output=/workspace/artifacts/desktop/local \
         --config.electronDist=/workspace/desktop/node_modules/electron/dist
     '
-    exec "$PWD/artifacts/desktop/local/linux-unpacked/galaris-desktop"
     ;;
   package)
     "${run[@]}" "$image" npm run package -- --linux --x64
@@ -44,6 +66,7 @@ case "$operation" in
       -e ELECTRON_BUILDER_CACHE=/home/node/.cache/electron-builder "$image" sh -ec '
         mkdir -p "$TMPDIR"
         out=/workspace/artifacts/desktop/deb
+        node node_modules/electron/install.js
         npm run package -- --linux deb --x64 --config.directories.output="$out" \
           --config.electronDist=/workspace/desktop/node_modules/electron/dist
         xvfb-run -a node tests/package-smoke.mjs "$out/linux-unpacked/galaris-desktop"

@@ -11,7 +11,8 @@ See decision [0292](../../../_bmad-output/decisions/0292-desktop-client.md) and 
 ## Build and verify
 
 ```bash
-make start-desktop    # build the checkout and launch Desktop on Linux with the usual Galaris profile
+make build-desktop    # prepare the local Linux executable during development
+make start-desktop    # launch the last local build without compiling or installing a .deb
 bash bin/desktop.sh install     # create/update package-lock.json in Docker
 bash bin/desktop.sh build    # strict types and launcher/main/preload builds
 make tests-desktop    # build, unit rules, Electron journeys under Xvfb
@@ -226,9 +227,12 @@ The `Desktop client` workflow tests and builds previews on native Linux and Wind
 runners. `Publish release` continues to publish server source from `X.Y.Z` tags, using
 the server changelog. It does not build Desktop installers.
 
-For a Desktop release, choose an independent version greater than the highest published
-Desktop version. Keep `desktop/package.json` and both root version fields in
-`desktop/package-lock.json` in sync. On the final committed source, run
+To prepare a Desktop release, run `bash bin/desktop.sh prepare-release patch` once
+for a fix (0.4.0 → 0.4.1) or `bash bin/desktop.sh prepare-release minor` once
+for a feature (0.4.0 → 0.5.0). The command increments the Desktop version in both
+manifests without creating a commit or tag. Linux and Windows builds reuse this
+version independently of the server. Check that it exceeds the latest published
+Desktop version. On the final committed source, run
 `make release-check RELEASE_REF=<commit>` before creating or pushing the matching
 `desktop-X.Y.Z` tag. The tag starts the guarded `Publish desktop` workflow. You can
 also dispatch it for an existing tag. The workflow qualifies the exact commit again,

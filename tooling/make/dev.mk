@@ -230,7 +230,11 @@ tests-providers: ## Exercise Rust agent inference with synthetic providers
 
 ##@ Browser, desktop and executor tests
 
-start-desktop: ## Build the current Desktop checkout in Docker and launch it on Linux
+build-desktop: ## Build the local Linux Desktop executable in Docker
+	@bash bin/desktop.sh build-local
+.PHONY: build-desktop
+
+start-desktop: ## Launch the last local Linux Desktop build without compiling
 	@bash bin/desktop.sh run
 .PHONY: start-desktop
 
