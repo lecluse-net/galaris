@@ -4,7 +4,7 @@ use super::*;
 use crate::app::{
     chat::deep_router,
     conversation::inference::{DeepClaim, authorize_deep},
-    llm::store::{InferenceState, InferenceStore},
+    inference::store::{InferenceState, InferenceStore},
 };
 
 #[derive(sqlx::FromRow)]

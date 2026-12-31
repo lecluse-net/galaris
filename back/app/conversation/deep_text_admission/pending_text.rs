@@ -14,10 +14,10 @@ use super::{
 use crate::{
     app::{
         file_share::resolve_chat_image,
-        harness::contracts::{
+        inference::contracts::{
             InferenceError, InferenceOrigin, InferenceRequest, ModelParameters, Output,
         },
-        llm::store::InferenceStore,
+        inference::store::InferenceStore,
         messenger::{
             native_input::{context, ConversationImage, channel_enabled, target_enabled, text_target},
             native_reply::lock_text_room,
@@ -193,7 +193,7 @@ pub(super) async fn stage(
     ).bind(id).bind(session_id).bind(message_id).bind(json!({"rust_text_queue": pending})).bind(redirects_submission_id)
      .execute(&mut **db).await?;
     if let Some(run) = redirect_lease {
-        crate::app::llm::store::notify_changed(db, run)
+        crate::app::inference::store::notify_changed(db, run)
             .await
             .map_err(|error| TextRejection::Inference(execution::store_error(error)))?;
     }

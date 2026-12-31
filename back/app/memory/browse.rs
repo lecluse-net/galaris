@@ -410,7 +410,7 @@ struct Reader<'a> {
 }
 
 async fn catalogue_access(db: &mut Snapshot, agent: i32) -> Result<bool, ApiError> {
-    use crate::app::{harness::contracts::InferenceError, services::native_capabilities};
+    use crate::app::{inference::contracts::InferenceError, services::native_capabilities};
     match native_capabilities::documentation_source_access(db, agent).await {
         Ok(()) => Ok(true),
         Err(InferenceError::Forbidden) => Ok(false),

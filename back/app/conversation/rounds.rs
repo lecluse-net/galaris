@@ -15,7 +15,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::{harness::contracts::InferenceError, topic, work},
+    app::{inference::contracts::InferenceError, topic, orchestration::work},
     core::{
         authorize,
         http::{ApiError, AppState, localized},
@@ -192,7 +192,7 @@ async fn detail(
         ));
     }
     super::activity::receipts::attach(&mut tx, id, &mut body["execution_result"]).await?;
-    let calls = crate::app::llm::store::conversation_calls(&mut tx, id, agent).await?;
+    let calls = crate::app::inference::store::conversation_calls(&mut tx, id, agent).await?;
     let (timing, startup) = work::round_timings(&mut tx, id, agent, &calls).await?;
     body["execution_timing"] = timing;
     body["work_startup_timings"] = Value::Array(startup);
@@ -338,7 +338,7 @@ async fn remove(
 /// Caller holds the round lock. Deleting its durable lease stops further
 /// publication by workers, including workers in the coexisting Python service.
 pub(crate) async fn delete_round_in(db: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
-    crate::app::llm::store::retire_conversation_calls(db, id).await?;
+    crate::app::inference::store::retire_conversation_calls(db, id).await?;
     sqlx::query("DELETE FROM public.conversation_rounds WHERE id=$1")
         .bind(id)
         .execute(db)

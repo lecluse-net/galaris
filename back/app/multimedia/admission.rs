@@ -11,7 +11,7 @@ use uuid::Uuid;
 #[cfg(test)]
 use crate::app::{connection::capabilities, services::native_capabilities::MULTIMEDIA_GET_RUN};
 use crate::{
-    app::llm::{model_admission::specialist, store::InferenceAuthority},
+    app::inference::{model_admission::specialist, store::InferenceAuthority},
     core::crypto::Encryption,
 };
 
@@ -354,8 +354,8 @@ pub(crate) async fn inspect_generation(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
     id: Uuid,
-) -> Result<String, crate::app::harness::contracts::InferenceError> {
-    use crate::app::harness::contracts::InferenceError as Error;
+) -> Result<String, crate::app::inference::contracts::InferenceError> {
+    use crate::app::inference::contracts::InferenceError as Error;
     let view = read_in(tx, agent, id).await.map_err(|e| match e {
         RunError::Unauthorized => Error::Forbidden,
         _ => Error::Storage,

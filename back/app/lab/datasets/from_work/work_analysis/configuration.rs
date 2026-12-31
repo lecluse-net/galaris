@@ -35,7 +35,7 @@ pub(super) async fn read(
     let Some(id) = agent["id"].as_i64().and_then(|v| i32::try_from(v).ok()) else {
         return Ok(payload);
     };
-    let default = llm::profile_selection::current_profile_id(tx).await?;
+    let default = crate::app::llm::profile_selection::current_profile_id(tx).await?;
     let mut config = crate::app::agent::lock_analysis_profile(tx, id, default).await?;
     for field in ["id", "code", "name", "driver"] {
         config[field] = agent[field].clone();

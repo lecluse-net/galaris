@@ -11,8 +11,8 @@ use super::{
     work_command::{PREPARATION_PURPOSE, PREPARATION_WORKER, worker as work_preparation},
 };
 use crate::app::{
-    harness::contracts::{AIResult, InferenceError, InferenceRequest},
-    llm::{
+    inference::contracts::{AIResult, InferenceError, InferenceRequest},
+    inference::{
         embedded_limit::{self, LimitError},
         store::{InferenceAuthority, InferenceStore},
     },
@@ -323,7 +323,7 @@ pub(crate) async fn request(
         .await
         .map_err(|_| InferenceError::Storage)?;
     if !settled && round.control_action.as_deref() != Some(action.code()) {
-        crate::app::llm::store::profile_controls::round_changed(db, attempt.id).await?;
+        crate::app::inference::store::profile_controls::round_changed(db, attempt.id).await?;
     }
     if let Some((_, authority, _, result)) = store
         .terminal_in(db, attempt.id)

@@ -1,7 +1,7 @@
 //! Native Chat directory discovery. A Messenger identity is not a contact
 //! permission, room invitation or delivery grant.
 use super::Tx;
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use caseless::Caseless;
 use serde_json::Value;
 use uuid::Uuid;

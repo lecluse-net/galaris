@@ -6,25 +6,25 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use crate::app::plugin::provider::{self, ProviderPolicy};
-pub(super) use crate::app::plugin::provider::{EndpointMatch, ProviderDeclaration};
+pub(crate) use crate::app::plugin::provider::{EndpointMatch, ProviderDeclaration};
 use crate::core::{http::ApiError, user::Actor};
 
 pub(in crate::app::llm) mod public;
 
-pub(super) const PROVIDER_TYPE: &str = "openai_compatible";
-pub(super) const CAPABILITIES: &[&str] = &["chat"];
+pub(crate) const PROVIDER_TYPE: &str = "openai_compatible";
+pub(crate) const CAPABILITIES: &[&str] = &["chat"];
 
-pub(super) fn is_signed_code(code: &str) -> bool {
+pub(crate) fn is_signed_code(code: &str) -> bool {
     // Signed contributions use the publisher namespace. Built-ins are not
     // namespaced, and an explicitly configured custom connection has no code.
     code.contains('.')
 }
 
-pub(super) async fn list(db: &mut PgConnection) -> Result<Vec<ProviderDeclaration>, sqlx::Error> {
+pub(crate) async fn list(db: &mut PgConnection) -> Result<Vec<ProviderDeclaration>, sqlx::Error> {
     provider::list(db, policy()?).await
 }
 
-pub(super) async fn resolve(
+pub(crate) async fn resolve(
     db: &mut PgConnection,
     code: &str,
 ) -> Result<Option<ProviderDeclaration>, sqlx::Error> {
@@ -35,14 +35,14 @@ pub(super) async fn resolve(
 }
 
 /// A legacy URL can supply readiness metadata, not transport authority.
-pub(super) async fn match_readiness_endpoint(
+pub(crate) async fn match_readiness_endpoint(
     db: &mut PgConnection,
     base_url: &str,
 ) -> Result<EndpointMatch, sqlx::Error> {
     provider::match_endpoint(db, policy()?, base_url).await
 }
 
-pub(super) async fn fence(db: &mut PgConnection, code: &str) -> Result<(), sqlx::Error> {
+pub(crate) async fn fence(db: &mut PgConnection, code: &str) -> Result<(), sqlx::Error> {
     if is_signed_code(code) {
         provider::fence(db).await?;
     }
@@ -51,7 +51,7 @@ pub(super) async fn fence(db: &mut PgConnection, code: &str) -> Result<(), sqlx:
 
 /// Refresh the authenticated principal and its grant after waiting for the
 /// registry fence. Keep both pinned until the dependent write commits.
-pub(super) async fn lock_writer(
+pub(crate) async fn lock_writer(
     db: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     headers: &HeaderMap,
@@ -61,7 +61,7 @@ pub(super) async fn lock_writer(
     actor.lock_grant(db, headers, privileges).await
 }
 
-pub(super) fn unavailable() -> ApiError {
+pub(crate) fn unavailable() -> ApiError {
     super::provider_admin::invalid("The signed provider configuration is no longer available")
 }
 
@@ -69,7 +69,7 @@ fn policy() -> Result<&'static ProviderPolicy, sqlx::Error> {
     ProviderPolicy::from_env().map_err(|detail| sqlx::Error::Protocol(detail.into()))
 }
 
-pub(super) fn matches_connection(
+pub(crate) fn matches_connection(
     declaration: &ProviderDeclaration,
     provider_type: &str,
     base_url: &str,
@@ -80,7 +80,7 @@ pub(super) fn matches_connection(
         && declaration.base_url.trim_end_matches('/') == base_url.trim_end_matches('/')
 }
 
-pub(super) fn catalogue_item(profile: &ProviderDeclaration, connection: Option<Value>) -> Value {
+pub(crate) fn catalogue_item(profile: &ProviderDeclaration, connection: Option<Value>) -> Value {
     json!({
         "key": format!("catalog:{}", profile.code), "code": profile.code,
         "display_name": profile.display_name, "provider_type": PROVIDER_TYPE,

@@ -341,8 +341,8 @@ pub(super) async fn agent_assessment(
     key: &str,
     data: &Value,
     submission: Option<Option<Uuid>>,
-) -> Result<Value, crate::app::harness::contracts::InferenceError> {
-    use crate::app::harness::contracts::InferenceError;
+) -> Result<Value, crate::app::inference::contracts::InferenceError> {
+    use crate::app::inference::contracts::InferenceError;
     use sha2::{Digest, Sha256};
     let invalid = InferenceError::InvalidRequest("Invalid Lab assessment.");
     let input: Submission = serde_json::from_value(data.clone()).map_err(|_| invalid)?;

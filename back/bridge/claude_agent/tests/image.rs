@@ -1,7 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 use super::*;
-use crate::app::llm::embedded_anthropic::ClaudeInputImage;
+use crate::app::inference::embedded_anthropic::ClaudeInputImage;
 
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAen63NgAAAAASUVORK5CYII=";

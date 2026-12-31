@@ -14,7 +14,7 @@ pub(super) enum Source {
 }
 
 impl Source {
-    pub(super) fn parse(args: &Value) -> Result<Self, InferenceError> {
+    pub(super) fn parse(args: &Value) -> Result<Self, DirectoryError> {
         let uri = args["uri"].as_str().ok_or(INVALID)?;
         if let Some(file) = managed::file_id(uri) {
             return Ok(Self::File(file));
@@ -36,7 +36,7 @@ impl Source {
         tx: &mut Tx<'_>,
         caller: i32,
         manager: i32,
-    ) -> Result<String, InferenceError> {
+    ) -> Result<String, DirectoryError> {
         match self {
             Self::Portrait(id) => {
                 profile::avatar_digest(tx, caller, *id).await
@@ -46,21 +46,21 @@ impl Source {
                     tx, *doc, *id, caller, manager, None,
                 )
                 .await
-                .map_err(|_| InferenceError::Storage)?
-                .ok_or(InferenceError::Forbidden)?;
+                .map_err(|_| DirectoryError::Storage)?
+                .ok_or(DirectoryError::Forbidden)?;
                 Ok(Some(digest))
             }
             Self::File(id) => managed::owned_digest(tx, caller, *id).await,
         }
-        .map_err(|_| InferenceError::Storage)?
-        .ok_or(InferenceError::Forbidden)
+        .map_err(|_| DirectoryError::Storage)?
+        .ok_or(DirectoryError::Forbidden)
     }
 
     pub(super) async fn normalized(
         &self,
         tx: &mut Tx<'_>,
         expected: &Value,
-    ) -> Result<Vec<u8>, InferenceError> {
+    ) -> Result<Vec<u8>, DirectoryError> {
         // The referenced rows are locked by reference_state in this transaction.
         let bytes: Vec<u8> = match self {
             Self::Portrait(id) => {
@@ -68,15 +68,15 @@ impl Source {
                     .bind(id)
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(|_| InferenceError::Storage)?
+                    .map_err(|_| DirectoryError::Storage)?
             }
             Self::File(id) | Self::Attachment(_, id) => read_immutable_file(
                 tx,
-                &configured_file_root().ok_or(InferenceError::Storage)?,
+                &configured_file_root().ok_or(DirectoryError::Storage)?,
                 *id,
             )
             .await
-            .map_err(|_| InferenceError::Forbidden)?,
+            .map_err(|_| DirectoryError::Forbidden)?,
         };
         tokio::task::spawn_blocking(move || {
             (
@@ -85,12 +85,12 @@ impl Source {
             )
         })
         .await
-        .map_err(|_| InferenceError::Storage)
+        .map_err(|_| DirectoryError::Storage)
         .and_then(|(digest, image)| {
             if expected == &digest {
                 image.ok_or(INVALID)
             } else {
-                Err(InferenceError::Forbidden)
+                Err(DirectoryError::Forbidden)
             }
         })
     }

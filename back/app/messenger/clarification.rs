@@ -4,7 +4,7 @@ use super::{
     native_input::{self, PendingInteraction, Target},
     native_reply::{self, Reply, ReplySource},
 };
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use serde_json::json;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

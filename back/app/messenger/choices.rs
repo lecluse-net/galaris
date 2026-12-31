@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     app::{
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         services::{
             authorization_read::{self, Scope},
             native_capabilities,

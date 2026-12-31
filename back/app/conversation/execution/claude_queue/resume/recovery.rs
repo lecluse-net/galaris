@@ -1,6 +1,6 @@
 use crate::app::{
     conversation::approval_wait::open_resume,
-    llm::store::{InferenceAuthority, REQUEST_VERSION, hydrate_input},
+    inference::store::{InferenceAuthority, REQUEST_VERSION, hydrate_input},
 };
 use serde_json::Value;
 use sqlx::{Acquire, FromRow};

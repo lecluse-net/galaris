@@ -31,12 +31,12 @@ use url::{Host, Url};
 use uuid::Uuid;
 
 use crate::app::{
-    harness::contracts::{
+    inference::contracts::{
         DriverEvent, DriverStream, InferenceDriver, InferenceError, InferenceOrigin,
         InferenceRequest, Output,
     },
     conversation::deep_tools::DeepTeamDirectory,
-    llm::embedded_anthropic::ClaudeInputImage,
+    inference::embedded_anthropic::ClaudeInputImage,
     services::team_directory::DirectoryReads,
 };
 
@@ -720,3 +720,5 @@ async fn drain_stderr(mut stderr: ChildStderr) -> usize {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) const MODULE: crate::modules::Module = crate::modules::Module::new("bridge.claude_agent");

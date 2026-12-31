@@ -183,7 +183,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
         .await?;
         assert_eq!(requests.len(), 1);
         let (run, input) = requests.into_iter().next().unwrap();
-        let request = crate::app::llm::store::hydrate_input(run, input)
+        let request = crate::app::inference::store::hydrate_input(run, input)
             .await
             .unwrap();
         assert_eq!(request["prompt"], "Synthetic deep request");
@@ -255,7 +255,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     assert_eq!(rounds.len(), 1);
     let (language, run, stored) = rounds.into_iter().next().unwrap();
     assert_eq!(language, "fr");
-    let request = crate::app::llm::store::hydrate_input(run, stored)
+    let request = crate::app::inference::store::hydrate_input(run, stored)
         .await
         .unwrap();
     assert_eq!(request["prompt"], input.text);

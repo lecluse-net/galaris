@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::llm::rig::codex_test_endpoint::Fixture;
+use crate::app::inference::rig::codex_test_endpoint::Fixture;
 
 pub(super) const BACKUP: &str = "synthetic-standard-secondary";
 const DIRECTORY: &str = "Find the lighthouse team in the directory.";
@@ -935,7 +935,7 @@ pub(super) async fn retry_interrupted(
                 FROM work_attempts WHERE work_id=$1 AND attempt_number=2)")
             .bind(work).execute(pool).await.unwrap();
         assert_eq!(expired.rows_affected(), 1);
-        crate::app::llm::store::InferenceStore::new(pool.clone()).recover_expired().await.unwrap();
+        crate::app::inference::store::InferenceStore::new(pool.clone()).recover_expired().await.unwrap();
         fixture.release.add_permits(2);
         let revision = loop {
             if let Some(rev) = sqlx::query_scalar::<_, i32>(

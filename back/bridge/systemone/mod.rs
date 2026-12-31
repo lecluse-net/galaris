@@ -7,7 +7,7 @@ use rig_reqwest::ReqwestClient;
 use serde::Serialize;
 use url::Url;
 
-use crate::app::harness::decision::{
+use crate::app::inference::decision::{
     DecisionQuestions, DecisionRequest, DecisionUsage, DecisionValidationError,
     ProviderDecisionResponse,
 };
@@ -245,3 +245,5 @@ pub(crate) fn decision_endpoint(protocol: Protocol, base_url: &str) -> Result<Ur
 #[cfg(test)]
 #[path = "tests/decision_tests.rs"]
 mod decision_tests;
+
+pub(crate) mod llm;

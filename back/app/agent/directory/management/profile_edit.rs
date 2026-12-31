@@ -6,14 +6,14 @@ impl Permit {
         &self,
         tx: &mut Tx<'_>,
         input: &Value,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<Value, DirectoryError> {
         crate::app::skill::lock_agent_assignment_catalogue(tx)
             .await
-            .map_err(|_| InferenceError::Storage)?;
+            .map_err(|_| DirectoryError::Storage)?;
         let manager: i32 = serde_json::from_value(input["user_id"].clone()).map_err(|_| INVALID)?;
         let title: i32 = serde_json::from_value(input["title_id"].clone()).map_err(|_| INVALID)?;
         if manager != self.manager && !(self.global_manager && self.global_delegation) {
-            return Err(InferenceError::Forbidden);
+            return Err(DirectoryError::Forbidden);
         }
         let teams: Vec<i32> = input
             .get("team_ids")
@@ -26,11 +26,11 @@ impl Permit {
             || (!teams.is_empty()
                 && !has_all(tx, self.manager, &["TEAM_ACCESS", "TEAM_MEMBERS_EDIT"]).await?)
         {
-            return Err(InferenceError::Forbidden);
+            return Err(DirectoryError::Forbidden);
         }
         let active:Value=sqlx::query_scalar("SELECT jsonb_build_object('manager',u.id,'title',t.label,'gender',t.gender)
             FROM public.users u CROSS JOIN public.titles t WHERE u.id=$1 AND u.is_active AND t.id=$2 FOR SHARE")
-            .bind(manager).bind(title).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
+            .bind(manager).bind(title).fetch_optional(&mut **tx).await.map_err(|_|DirectoryError::Storage)?.ok_or(DirectoryError::Forbidden)?;
         if teams.is_empty() {
             return Ok(json!({"references":active,"teams":[]}));
         }
@@ -45,9 +45,9 @@ impl Permit {
         .bind(self.caller)
         .fetch_all(&mut **tx)
         .await
-        .map_err(|_| InferenceError::Storage)?;
+        .map_err(|_| DirectoryError::Storage)?;
         if authorized.len() != teams.len() {
-            return Err(InferenceError::Forbidden);
+            return Err(DirectoryError::Forbidden);
         }
         Ok(json!({"references":active,"teams":authorized}))
     }
@@ -57,10 +57,10 @@ impl Permit {
         tx: &mut Tx<'_>,
         agent: i32,
         changes: &Value,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<Value, DirectoryError> {
         crate::app::skill::lock_agent_assignment_catalogue(tx)
             .await
-            .map_err(|_| InferenceError::Storage)?;
+            .map_err(|_| DirectoryError::Storage)?;
         self.target(tx, agent).await?;
         let revision: Value = sqlx::query_scalar(
             "SELECT jsonb_build_object('manager',user_id,'revision',updated_at,
@@ -70,17 +70,17 @@ impl Permit {
         .bind(agent)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|_| InferenceError::Storage)?
-        .ok_or(InferenceError::Forbidden)?;
+        .map_err(|_| DirectoryError::Storage)?
+        .ok_or(DirectoryError::Forbidden)?;
         if let Some(manager) = changes.get("user_id") {
             if !self.global_manager || !self.global_delegation {
-                return Err(InferenceError::Forbidden);
+                return Err(DirectoryError::Forbidden);
             }
             let id: i32 = serde_json::from_value(manager.clone()).map_err(|_| INVALID)?;
             crate::core::user::lock_active(tx, id)
                 .await
-                .map_err(|_| InferenceError::Storage)?
-                .ok_or(InferenceError::Forbidden)?;
+                .map_err(|_| DirectoryError::Storage)?
+                .ok_or(DirectoryError::Forbidden)?;
         }
         let previous: Vec<i32> = sqlx::query_scalar(
             "SELECT team_id FROM public.agent_teams WHERE agent_id=$1 ORDER BY team_id FOR SHARE",
@@ -88,10 +88,10 @@ impl Permit {
         .bind(agent)
         .fetch_all(&mut **tx)
         .await
-        .map_err(|_| InferenceError::Storage)?;
+        .map_err(|_| DirectoryError::Storage)?;
         if let Some(input) = changes.get("team_ids") {
             if !has_all(tx, self.manager, &["TEAM_ACCESS", "TEAM_MEMBERS_EDIT"]).await? {
-                return Err(InferenceError::Forbidden);
+                return Err(DirectoryError::Forbidden);
             }
             let requested: Vec<i32> = serde_json::from_value(input.clone()).map_err(|_| INVALID)?;
             if !self.global_delegation {
@@ -103,9 +103,9 @@ impl Permit {
                      SELECT FROM public.agent_teams mine JOIN public.agent_groups g ON g.id=mine.team_id
                      WHERE g.id=t.id AND g.deleted_at IS NULL AND mine.agent_id=$3))")
                     .bind(&requested).bind(&previous).bind(self.caller)
-                    .fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+                    .fetch_one(&mut **tx).await.map_err(|_|DirectoryError::Storage)?;
                 if !allowed {
-                    return Err(InferenceError::Forbidden);
+                    return Err(DirectoryError::Forbidden);
                 }
             }
         }

@@ -12,7 +12,7 @@ use crate::app::{
     connection::runtime,
     connection::capabilities::{self, Capability, Kind, State},
     document::agent_topic_resources,
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     harnesses::configuration::{ReadError, load_for_execution},
 };
 

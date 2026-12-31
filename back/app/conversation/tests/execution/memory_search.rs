@@ -1,5 +1,5 @@
 use super::*;
-use crate::{app::llm::worker::tests::recall, core::crypto::Encryption};
+use crate::{app::inference::worker::tests::recall, core::crypto::Encryption};
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]

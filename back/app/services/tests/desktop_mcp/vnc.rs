@@ -1,8 +1,8 @@
 use super::*;
 use crate::app::{
     documentation::Snapshots,
-    harness::contracts::{DriverEvent, InferenceDriver, InferenceRequest},
-    llm::rig::{
+    inference::contracts::{DriverEvent, InferenceDriver, InferenceRequest},
+    inference::rig::{
         RigDriver, RigProtocol, RigProviderSettings, ToolTurn,
         scripted::{Exchange, Reply, ScriptedRig},
     },
@@ -219,7 +219,7 @@ async fn chat_turn(
     state: &AppState, client: &Client, login: &str, agent: i32, room: Uuid,
     socket: Peer, bound: &Value, fail_after_control: bool,
 ) -> Result<Peer, Box<dyn std::error::Error>> {
-    use crate::app::llm::{store::InferenceStore, worker};
+    use crate::app::inference::{store::InferenceStore, worker};
     let pool = &state.pool;
     let session = Uuid::new_v4();
     let args = json!({"session_id":session});

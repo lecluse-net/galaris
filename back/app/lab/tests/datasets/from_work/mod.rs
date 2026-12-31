@@ -51,7 +51,7 @@ async fn postgres_lab_dispatcher_from_work_checks_live_scope_and_freezes_confirm
     .execute(&pool)
     .await?;
     let (endpoint, shutdown, task) = serve(&pool).await;
-    let transport = crate::app::llm::rig::provider_transport().unwrap();
+    let transport = crate::app::inference::transport::provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let post = |user: &str, id: Uuid, body: &Value| {
         client

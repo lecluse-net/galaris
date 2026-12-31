@@ -1,11 +1,7 @@
 use super::*;
 use crate::app::{
-    harness::contracts::Output,
-    llm::{
-        fixture_catalog,
-        store::{InferenceState, InferenceStore},
-        worker,
-    },
+    inference::contracts::Output,
+    llm::fixture_catalog, inference::{store::{InferenceState, InferenceStore},worker},
 };
 use axum::{Json, Router, routing::post};
 use sqlx::PgPool;

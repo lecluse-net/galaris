@@ -349,11 +349,11 @@ pub(super) async fn prepare(
     stored["correlation_ref"] = json!(proof.correlation_ref);
     if decision {
         let route =
-            llm::model_admission::decision::resolve_lab_in(db, requester, model.id, run.run_id)
+            inference::model_admission::decision::resolve_lab_in(db, requester, model.id, run.run_id)
                 .await
                 .map_err(|_| STORAGE)?
                 .ok_or("Lab decision model is unavailable")?;
-        stored[llm::PROFILE_BINDING] = json!(route);
+        stored[inference::PROFILE_BINDING] = json!(route);
     }
     let authority = InferenceAuthority {
         requester_user_id: Some(requester),

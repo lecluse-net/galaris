@@ -15,7 +15,7 @@ use super::{
     Actor, ApiError, AppState, MessageCreate, Rejection, SEND, Tx, authorize, journal,
     lock_human_dialogue_for_role,
 };
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 
 #[cfg(target_os = "linux")]
 mod files;

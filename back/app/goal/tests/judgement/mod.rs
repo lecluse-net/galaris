@@ -32,8 +32,8 @@ use crate::{
                 tests::{OBSERVED, executor, model},
             },
         },
-        llm::{fixture_catalog::with_catalog_slot, worker},
-        work::native_text,
+        llm::fixture_catalog::with_catalog_slot, inference::worker,
+        orchestration::work::native_text,
     },
     core::http::AppState,
 };
@@ -256,8 +256,8 @@ async fn exercise(pool: &PgPool, outcome: Final) -> Result<(), Box<dyn std::erro
     let api = format!("http://{}/api", server.local_addr()?);
     let uri = format!("{api}/goals");
     let app = routes()
-        .merge(crate::app::llm::inference_router::routes())
-        .merge(crate::app::llm::embedded_anthropic::routes())
+        .merge(crate::app::inference::inference_router::routes())
+        .merge(crate::app::inference::embedded_anthropic::routes())
         .with_state(AppState {
             pool: pool.clone(),
             encryption: Some(encryption.clone()),
@@ -526,7 +526,7 @@ async fn exercise(pool: &PgPool, outcome: Final) -> Result<(), Box<dyn std::erro
     }
     if outcome == Final::LostReceipt {
         // Simulate losing the private run directory, keeping SQL receipts intact.
-        crate::app::llm::store::files::cleanup_test_run(final_receipt);
+        crate::app::inference::store::files::cleanup_test_run(final_receipt);
         // A transient storage outage is retried before acknowledging the loss.
         advance(pool, Some(&encryption), &mut None).await?;
         assert_eq!(lease(pool, cycle).await, final_receipt);

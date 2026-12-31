@@ -15,7 +15,7 @@ use crate::core::{
     user::Actor,
 };
 
-pub(super) mod catalogue;
+pub(crate) mod catalogue;
 mod changes;
 pub(super) use changes::{next_code, seed};
 const READ: &[&str] = &["LLM_PROFILE_ACCESS", "LLM_PROFILE_EDIT"];
@@ -34,10 +34,6 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/profile/models", get(selectors))
         .route("/api/profile/openai/models", get(openai_selectors))
         .route("/api/llm/openai/models", get(openai_models))
-        .route(
-            "/api/profile/anthropic/v1/models",
-            get(super::chat_proxy::anthropic::profile_models),
-        )
         .route("/api/llm-profiles", get(list).post(create))
         .route("/api/llm-profiles/default-fallback", put(set_fallback))
         .route(
@@ -215,7 +211,7 @@ async fn openai_selectors(
     Ok(openai_payload(rows))
 }
 
-pub(super) async fn anthropic_selectors(scope: catalogue::Scope<'_>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn anthropic_selectors(scope: catalogue::Scope<'_>) -> Result<Json<Value>, ApiError> {
     let rows = scope.selectors(&["chat"]).await?;
     let first = rows.first().map(|(id, _)| id);
     let last = rows.last().map(|(id, _)| id);

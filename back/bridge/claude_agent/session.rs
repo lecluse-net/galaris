@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::app::{harness::contracts::InferenceError, services::team_directory::DirectoryRead};
+use crate::app::{inference::contracts::InferenceError, services::team_directory::DirectoryRead};
 
 #[cfg(test)]
 use crate::app::services::team_directory::WIRE_NAME;

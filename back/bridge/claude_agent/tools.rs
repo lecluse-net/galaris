@@ -22,7 +22,7 @@ use crate::{
             deep_tools::{DeepTeamDirectory, valid_call_id},
             inference::DeepClaim,
         },
-        harness::contracts::{
+        inference::contracts::{
             AIMessage, InferenceError, InferenceOrigin, InferenceRequest, MessageType, StreamMode,
         },
         mcp::native::console::work::{WorkTool, WorkTools},

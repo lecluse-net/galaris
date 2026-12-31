@@ -3,8 +3,8 @@
 use super::{ApiError, AppState, BTreeSet, Definition, Postgres, Service, Transaction};
 use crate::app::{
     connection::parameters::MANAGEMENT_SCOPE,
-    harness::contracts::InferenceError,
-    llm::model_admission::{
+    inference::contracts::InferenceError,
+    inference::model_admission::{
         AdmissionError,
         specialist::{self, Specialty},
     },

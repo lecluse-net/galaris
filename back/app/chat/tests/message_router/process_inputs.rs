@@ -22,7 +22,7 @@ async fn requester_before_room(
     round_id: Uuid,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::app::{
-        conversation::inference::lock_directory_room, harness::contracts::InferenceOrigin,
+        conversation::inference::lock_directory_room, inference::contracts::InferenceOrigin,
     };
 
     let mut thumbnail = pool.begin().await?;
@@ -194,7 +194,7 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
         assert!(request.get("prompt").is_none() && answer.get("structured_output").is_none());
         assert_eq!(proof["parent"], json!(id));
         assert!(!proof.to_string().contains(&code));
-        let store = crate::app::llm::store::InferenceStore::new(pool.clone());
+        let store = crate::app::inference::store::InferenceStore::new(pool.clone());
         assert!(!store.can_access(assessment, Some(user), None).await?);
         let launches=sqlx::query_as::<_,(String,Value,bool)>("SELECT r.status,r.input,EXISTS(SELECT FROM public.process_start_jobs j WHERE j.run_id=r.id)
      FROM public.process_runs r JOIN public.conversation_process_links l ON l.process_run_id=r.id WHERE l.round_id=$1").bind(round).fetch_all(&pool).await?;
@@ -286,7 +286,7 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
                     json!({"workflow_id":code}),
                 ))
                 .await,
-                Err(crate::app::harness::contracts::InferenceError::Forbidden)
+                Err(crate::app::inference::contracts::InferenceError::Forbidden)
             ));
             chat.rollback().await?;
         } else if policy == "disabled" {
@@ -336,7 +336,7 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
             let late = json!({"action":"collect","launch_requested":true,"single_launch":true,"values":{"amount":17}});
             assert!(matches!(
                 Box::pin(old.apply(&mut next, &late, &Default::default())).await,
-                Err(crate::app::harness::contracts::InferenceError::Forbidden)
+                Err(crate::app::inference::contracts::InferenceError::Forbidden)
             ));
             let persisted: (Value, i32, bool) = sqlx::query_as("SELECT input,data_revision,
                 EXISTS(SELECT FROM process_start_jobs WHERE run_id=$1) FROM process_runs WHERE id=$1")

@@ -1,6 +1,6 @@
 use crate::app::{
-    harness::claude::{ToolContinuation, ToolDecision},
-    harness::contracts::AIResult,
+    orchestration::claude::{ToolContinuation, ToolDecision},
+    inference::contracts::AIResult,
     services::team_directory::approval::{ApprovalOutcome, ApprovalStatus},
 };
 

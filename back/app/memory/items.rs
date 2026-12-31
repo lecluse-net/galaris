@@ -10,10 +10,7 @@ use uuid::Uuid;
 
 use super::projection::{digest, fingerprint, snapshot_revision, stage_index};
 use crate::{
-    app::llm::{
-        configured_embeddings::{self, ConfiguredEmbedding},
-        profile_selection,
-    },
+    app::{inference::configured_embeddings::{self, ConfiguredEmbedding}, llm::profile_selection},
     core::params,
 };
 

@@ -4,8 +4,8 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::execution::media::{Generation, MediaOutcome, SpecialistError},
-        llm::{
+        inference::media::{Generation, MediaOutcome, SpecialistError},
+        inference::{
             model_admission::specialist::{self, Binding, Specialty},
             store::InferenceAuthority,
         },

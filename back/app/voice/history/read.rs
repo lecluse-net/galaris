@@ -6,7 +6,7 @@ use serde_json::Value;
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
-use crate::app::llm::voice_turn_call_counts;
+use crate::app::inference::voice_turn_call_counts;
 
 #[derive(Default)]
 pub(super) struct Filters {

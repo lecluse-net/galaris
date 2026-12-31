@@ -12,7 +12,7 @@ async fn private_control(
     claim: &crate::app::conversation::inference::RoundClaim,
 ) {
     use crate::app::{mcp::native::{Context, desktop}, services::external_mcp};
-    use crate::app::agent::execution::catalogue::append_vnc;
+    use crate::app::orchestration::execution::catalogue::append_vnc;
     use sha2::{Digest, Sha256};
     let mut tx = pool.begin().await.unwrap();
     let user = sqlx::query_scalar::<_, i32>("SELECT user_id FROM chat_desktop_screen_sessions WHERE id=$1")
@@ -310,7 +310,7 @@ impl<'a> Tab<'a> {
             } else {
                 assert!(matches!(
                     result,
-                    Err(crate::app::harness::contracts::InferenceError::Unavailable(
+                    Err(crate::app::inference::contracts::InferenceError::Unavailable(
                         "The desktop did not authorize a screenshot."
                     ))
                 ));

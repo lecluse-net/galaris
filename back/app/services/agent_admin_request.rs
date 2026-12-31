@@ -1,7 +1,7 @@
 //! A single delegated decision binds its actor, account, target and arguments.
 //! Work and bearer-token callers must both prove their authority on replay.
 use super::team_directory::{PolicyScope, approval::Action};
-use crate::app::{agent::directory::management::Permit, harness::contracts::InferenceError};
+use crate::app::{agent::directory::management::Permit, inference::contracts::InferenceError};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

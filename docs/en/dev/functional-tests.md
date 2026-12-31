@@ -1029,8 +1029,8 @@ authorization checks and, for stateful journeys, disposable PostgreSQL.
 
 | Command | Guarantee |
 |---|---|
-| `make tests ARGS=app::llm::rig::scripted` | An unexpected, extra or missing generation fails the scenario. |
-| `make tests ARGS=app::agent::execution::` | A client can reconnect without a second charge. A stale command fails after two consecutive waits. The streaming test counts SQL statements for 10 and 10,000 fragments. |
+| `make tests ARGS=bridge::rig::scripted` | An unexpected, extra or missing generation fails the scenario. |
+| `make tests ARGS=app::orchestration::execution::` | A client can reconnect without a second charge. A stale command fails after two consecutive waits. The streaming test counts SQL statements for 10 and 10,000 fragments. |
 | `make tests ARGS=postgres_chat_approval_survives_worker_loss_without_repeating_the_effect` | After interruption, Chat returns the result of the same tool call to the model and the project contains exactly one task. |
 | `make tests ARGS=official_cli_` | The bundled Claude executable uses a local Messages server, including decision recovery and stream interruption. |
 

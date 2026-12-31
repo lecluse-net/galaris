@@ -1,7 +1,7 @@
 use super::{native_capabilities as caps, service_detail::HUMAN_ONLY, service_reads::version};
 use crate::app::connection::parameters::{self, GlobalParams, GlobalUpdate};
 use crate::{
-    app::{connection::capabilities, harness::contracts::InferenceError},
+    app::{connection::capabilities, inference::contracts::InferenceError},
     core::crypto::Encryption,
 };
 use serde_json::{Value, json};

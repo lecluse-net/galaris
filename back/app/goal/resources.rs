@@ -2,7 +2,7 @@
 //! the caller's transaction, including during receipt revalidation.
 use super::read;
 use crate::app::{
-    harness::contracts::InferenceError, services::native_capabilities::resource_owners,
+    inference::contracts::InferenceError, services::native_capabilities::resource_owners,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

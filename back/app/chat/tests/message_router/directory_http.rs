@@ -178,11 +178,11 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
         shutdown: shutdown.clone(),
     };
     let router = routes()
-        .merge(crate::app::llm::embedded_anthropic::routes())
+        .merge(crate::app::inference::embedded_anthropic::routes())
         .merge(crate::app::chat::history_router::panel_routes())
         .merge(crate::app::chat::activity_router::routes())
-        .merge(crate::app::llm::call_router::routes())
-        .merge(crate::app::llm::run_usage::routes())
+        .merge(crate::app::inference::call_router::routes())
+        .merge(crate::app::inference::run_usage::routes())
         .with_state(state.clone());
     let server = tokio::spawn(async move {
         axum::serve(
@@ -499,7 +499,7 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
                 .unwrap();
             } else {
                 let model = seed_deep_model(&pool, agent, &origin, &key).await;
-                crate::app::llm::embedded_anthropic::fixture::configure(
+                crate::app::inference::embedded_anthropic::fixture::configure(
                     &pool, model, None, &origin, &key,
                 )
                 .await;

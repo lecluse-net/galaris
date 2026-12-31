@@ -58,7 +58,7 @@ impl Control {
     }
 
     /// Preserve the short offline cadence and leave ample time for renewal.
-    pub(super) async fn wait(&mut self) {
+    pub(crate) async fn wait(&mut self) {
         let fallback = crate::app::signals::fallback(Duration::from_secs(1));
         let _ = tokio::time::timeout(fallback.min(Duration::from_secs(5)), self.changed()).await;
     }
@@ -86,16 +86,16 @@ pub(crate) fn control_wakeup() -> Wakeup {
 
 /// PostgreSQL releases this invalidation only when the transition commits.
 /// Workers consume the ID directly. Browser projections recheck visibility.
-pub(super) async fn publish(db: &mut sqlx::PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
+pub(crate) async fn publish(db: &mut sqlx::PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
     crate::core::websocket::notify(db, "task.update", None, serde_json::json!({"id":id})).await
 }
 
 /// Chat owns the first admission of an accepted conversation submission.
-pub(super) async fn wake_chat(db: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
+pub(crate) async fn wake_chat(db: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
     crate::core::websocket::notify(db, "chat_work.wake", None, Value::Null).await
 }
 
-pub(super) async fn publish_with_wake(
+pub(crate) async fn publish_with_wake(
     db: &mut sqlx::PgConnection,
     id: Uuid,
     event: &str,
@@ -113,7 +113,7 @@ pub(super) async fn publish_with_wake(
 
 /// Interrupt an owner even if the public projection is unchanged or its
 /// follow-up needs a separate transaction.
-pub(super) async fn wake_owner(db: &mut sqlx::PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
+pub(crate) async fn wake_owner(db: &mut sqlx::PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
     crate::core::websocket::notify(db, "work_control.wake", None, serde_json::json!({"id":id}))
         .await
 }

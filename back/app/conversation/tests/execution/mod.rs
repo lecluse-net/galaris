@@ -29,11 +29,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::app::{
-    harness::claude_execution::ClaudeExecution,
-    harness::contracts::{
+    orchestration::claude_execution::ClaudeExecution,
+    inference::contracts::{
         Completion, DriverEvent, DriverStream, InferenceDriver, ModelParameters, Usage,
     },
-    llm::{
+    inference::{
         embedded_anthropic,
         store::{CallAccounting, CallAdmission},
         worker,

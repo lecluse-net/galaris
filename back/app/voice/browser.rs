@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     app::{
-        llm::store::StoreError,
+        inference::store::StoreError,
         messenger::{native_history::direct_room_agent, native_input},
     },
     core::{
@@ -116,8 +116,8 @@ pub(crate) async fn can_ring(
 pub(crate) async fn ring(
     db: &mut Transaction<'_, Postgres>, room: Uuid, user: i32, agent: i32, connection: i32,
     operation: Uuid, encryption: Option<&crate::core::crypto::Encryption>,
-) -> Result<bool, crate::app::harness::contracts::InferenceError> {
-    use crate::app::harness::contracts::InferenceError::{Forbidden,Storage};
+) -> Result<bool, crate::app::inference::contracts::InferenceError> {
+    use crate::app::inference::contracts::InferenceError::{Forbidden,Storage};
     if !can_ring(db, room, user, agent, connection).await.map_err(|_|Storage)?
         || !authorize::lock_any(db, user, None, CALL).await.map_err(|_|Storage)?
         || !profile::browser_available(db, agent, user, encryption).await.map_err(|_|Storage)? {

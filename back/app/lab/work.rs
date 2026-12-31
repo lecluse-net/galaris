@@ -387,8 +387,8 @@ pub(super) async fn change_reference(
     manager: i32,
     id: Uuid,
     add: bool,
-) -> Result<serde_json::Value, crate::app::harness::contracts::InferenceError> {
-    use crate::app::harness::contracts::InferenceError;
+) -> Result<serde_json::Value, crate::app::inference::contracts::InferenceError> {
+    use crate::app::inference::contracts::InferenceError;
     use serde_json::json;
     let storage = |_: sqlx::Error| InferenceError::Storage;
     let global = authorize::lock_any(tx, manager, None, &["AGENT_MANAGE_ALL"])
@@ -414,8 +414,8 @@ pub(super) async fn agent_source(
     manager: i32,
     id: Uuid,
     page: Option<&serde_json::Value>,
-) -> Result<serde_json::Value, crate::app::harness::contracts::InferenceError> {
-    use crate::app::harness::contracts::InferenceError;
+) -> Result<serde_json::Value, crate::app::inference::contracts::InferenceError> {
+    use crate::app::inference::contracts::InferenceError;
     use serde_json::json;
     let storage = |_: sqlx::Error| InferenceError::Storage;
     let global = authorize::lock_any(tx, manager, None, &["AGENT_MANAGE_ALL"])

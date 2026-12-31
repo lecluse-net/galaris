@@ -11,7 +11,7 @@ use crate::{
         agent::directory::management as agent_management,
         contact::mcp as contact,
         file_share::documentation_navigation::{self, Error as NavigationError},
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         project::mcp as project,
         services::native_capabilities::{self as caps, PROJECT, enabled_project_tools},
         services::{
@@ -89,13 +89,13 @@ enum Authorized {
     Mail,
     Upcoming(Option<uuid::Uuid>),
     AdminRead(service_reads::Permit),
-    WorkEffect(crate::app::work::progress::external::Permit),
+    WorkEffect(crate::app::orchestration::work::progress::external::Permit),
     WorkGet((uuid::Uuid, i32)),
     Inspect(caps::Inspection, inspection::Grant),
     AgentReference(agent_management::Permit),
     Skill(skill::Permit),
     DocumentRead(crate::app::document::mcp_reads::Permit),
-    Analysis(crate::app::llm::analysis_read::Permit),
+    Analysis(crate::app::orchestration::analysis_read::Permit),
     #[cfg(target_os="linux")]
     Pdf,
     AgentGet,
@@ -127,7 +127,7 @@ pub(super) fn describe(name: &str) -> Option<Value> {
     }
     if name == caps::WORK_LIST.name {
         return Some(json!({
-            "name":name,"inputSchema":crate::app::work::progress::conversation::schema(true),
+            "name":name,"inputSchema":crate::app::orchestration::work::progress::conversation::schema(true),
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true}
         }));
     }
@@ -369,12 +369,12 @@ impl Tool {
     fn build_schema(self) -> Value {
         match self {
             Self::WorkControl(op) => op.schema(),
-            Self::WorkUpdate => crate::app::work::progress::schema(),
+            Self::WorkUpdate => crate::app::orchestration::work::progress::schema(),
             Self::WorkGet => {
                 json!({"type":"object","properties":{"work_id":{"type":"string"}},"required":["work_id"],"additionalProperties":false})
             }
             Self::DocumentRead(op) => crate::app::document::mcp_reads::schema(op),
-            Self::Analysis => crate::app::llm::analysis_read::schema(),
+            Self::Analysis => crate::app::orchestration::analysis_read::schema(),
             #[cfg(target_os="linux")]
             Self::Pdf=>crate::app::file_share::pdf::schema(),
             Self::AgentGet => {
@@ -440,7 +440,7 @@ impl Tool {
                 let (true, Some(task)) = (principal.managed, principal.task) else {
                     return Ok(None);
                 };
-                crate::app::work::progress::external::authorize(
+                crate::app::orchestration::work::progress::external::authorize(
                     tx,
                     principal.agent_id,
                     task,
@@ -475,6 +475,7 @@ impl Tool {
                 agent_management::Permit::authorize(tx, principal.agent_id, query)
                     .await
                     .map(|(_, _, p)| Authorized::AgentReference(p))
+                    .map_err(InferenceError::from)
             }
             Self::Documentation(Operation::ReadSource) => {
                 caps::documentation_accounts(tx, principal.agent_id, "file_read")
@@ -493,7 +494,7 @@ impl Tool {
                 principal.internal_driver && !principal.managed && principal.task.is_none(),
             ))),
             Self::Analysis => {
-                crate::app::llm::analysis_read::authorize(tx, principal.agent_id, principal.task)
+                crate::app::orchestration::analysis_read::authorize(tx, principal.agent_id, principal.task)
                     .await
                     .map(Authorized::Analysis)
             }
@@ -633,7 +634,7 @@ async fn list_authorized(
         );
     }
     if principal.managed && principal.task.is_some() && encryption.is_some() {
-        match crate::app::work::native_text::delegation::account(tx, principal.agent_id).await {
+        match crate::app::orchestration::work::native_text::delegation::account(tx, principal.agent_id).await {
             Ok(_) => tools.push(delegation::definition()),
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {}
             Err(_) => return Err(ApiError::internal()),
@@ -709,7 +710,7 @@ pub(super) enum Dispatch {
     Deferred(Box<crate::app::services::team_directory::approval::dispatch::Job>),
     Voices(Box<VoicePlan>),
     #[cfg(target_os = "linux")]
-    FileSearch(Box<file_search::Pending>,Box<crate::app::llm::embedding_router::Accepted>),
+    FileSearch(Box<file_search::Pending>,Box<crate::app::inference::embedding_router::Accepted>),
     Mail(Box<mail::Pending>),
     Complete(Value),
     Search {
@@ -1017,7 +1018,7 @@ async fn call_ordinary(
             let Some(uri) = arguments.get("work_id").and_then(Value::as_str) else {
                 return Ok(invalid_call(schema, params));
             };
-            match crate::app::work::progress::read_external(tx, principal.agent_id, task, uri).await
+            match crate::app::orchestration::work::progress::read_external(tx, principal.agent_id, task, uri).await
             {
                 Ok(value) => (value, false),
                 Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_call(schema, params)),
@@ -1059,7 +1060,7 @@ async fn call_ordinary(
             Err(_) => return Err(ApiError::internal()),
         },
         Authorized::AgentReference(permit) => {
-            match permit.read(tx, arguments, encryption.is_some()).await {
+            match permit.read(tx, arguments, encryption.is_some()).await.map_err(InferenceError::from) {
                 Ok(data) => (data, false),
                 Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_call(schema, params)),
                 Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {
@@ -1099,7 +1100,7 @@ async fn call_ordinary(
             else {
                 return Ok(invalid_call(schema, params));
             };
-            match crate::app::agent::directory::profile::read(tx, id, principal.french).await {
+            match crate::app::agent::directory::profile::read(tx, id, principal.french).await.map_err(InferenceError::from) {
                 Ok(Some(profile)) => (Value::String(profile.to_string()), false),
                 Ok(None) => (
                     Value::String(if principal.french {

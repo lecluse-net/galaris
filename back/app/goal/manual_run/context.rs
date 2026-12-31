@@ -34,8 +34,8 @@ pub(super) async fn objective(
 ) -> Result<Option<String>, sqlx::Error> {
     let goal = draft.goal;
     let stage = if goal.review_mode() { "goal-review" } else { "goal-cycle" };
-    let instructions = crate::app::agent::prompts::render(
-        tx, goal.agent_id, stage, &[crate::app::agent::prompts::WORK],
+    let instructions = crate::app::orchestration::prompts::render(
+        tx, goal.agent_id, stage, &[crate::app::orchestration::prompts::WORK],
     ).await?;
     let instructions = instructions.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     if goal.review_mode() {

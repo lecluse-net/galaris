@@ -16,7 +16,7 @@ use crate::{
     app::{
         console::{BoundConsole, ConsoleError},
         file_share,
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
     },
     core::{
         authorize,

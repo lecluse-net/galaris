@@ -15,8 +15,8 @@ use crate::app::{
     conversation::inference::{
         DeepClaim, RoundClaim, authorize_round, deep_directory,
     },
-    harness::checkpoint::effects::{EffectCall, EffectPolicy},
-    harness::contracts::InferenceError,
+    orchestration::checkpoint::effects::{EffectCall, EffectPolicy},
+    inference::contracts::InferenceError,
     project::mcp as project,
     services::native_capabilities as caps,
     services::tools::Tools,
@@ -27,7 +27,7 @@ use crate::app::{
         team_directory::{self, DirectoryRead},
     },
     skill::mcp as packages,
-    work::inference::{LeafTools, WorkAuthority, WorkClaim, WorkDriver, authorize_work},
+    orchestration::work::inference::{LeafTools, WorkAuthority, WorkClaim, WorkDriver, authorize_work},
 };
 
 mod approval;
@@ -167,7 +167,7 @@ impl Access {
     async fn check_lease(&self, tx: &mut Tx<'_>) -> Result<(), InferenceError> {
         match self.origin {
             LockedOrigin::Work(ref active) => {
-                crate::app::work::inference::check_lease(tx, active.lease_until).await
+                crate::app::orchestration::work::inference::check_lease(tx, active.lease_until).await
             }
             LockedOrigin::Conversation { until, terminal_at, .. } => {
                 crate::app::conversation::inference::check_lease(tx, until, terminal_at).await
@@ -210,7 +210,7 @@ impl Context {
 
     async fn french(&self, tx: &mut Tx<'_>) -> Result<bool, InferenceError> {
         match self {
-            Self::Work { claim, .. } => crate::app::work::inference::tool_effects::french(tx, claim).await,
+            Self::Work { claim, .. } => crate::app::orchestration::work::inference::tool_effects::french(tx, claim).await,
             Self::Conversation { claim, .. } => {
                 crate::app::conversation::inference::round_french(tx, claim.round_id)
                     .await
@@ -281,7 +281,7 @@ impl Context {
                 })
             }
             Self::Work { claim, lease_token } => {
-                use crate::app::work::inference::process_operation;
+                use crate::app::orchestration::work::inference::process_operation;
                 let active = if process_operation::scoped(claim) {
                     process_operation::authorize(tx,claim).await?
                 } else {
@@ -292,7 +292,7 @@ impl Context {
                 }
                 Ok(Access {
                     context_tools: Default::default(),
-                    service_skill: crate::app::work::skill_admission::authorized(
+                    service_skill: crate::app::orchestration::work::skill_admission::authorized(
                         tx, claim.agent_id, claim.work_id,
                     ).await?,
                     identity: (claim.agent_id, claim.run_id),
@@ -523,7 +523,7 @@ enum Permit {
     Topic(crate::app::topic::tools::Operation),
     Lab(caps::LabRead),
     AdminRead(service_reads::Permit),
-    ConversationControl(crate::app::work::progress::control::ConversationControl),
+    ConversationControl(crate::app::orchestration::work::progress::control::ConversationControl),
     WorkControl(caps::WorkControl, [u8; 32]),
     Inspect(caps::Inspection, inspection::Grant),
     AgentReference(agent_management::Permit),
@@ -535,7 +535,7 @@ enum Permit {
     Services(service_catalogue::Permit),
     Connections(delegated_connections::Permit),
     DocumentRead(crate::app::document::mcp_reads::Permit),
-    Analysis(crate::app::llm::analysis_read::Permit),
+    Analysis(crate::app::orchestration::analysis_read::Permit),
     AgentGet,
     CreateFile,
     CreateServiceSkill(String),
@@ -566,7 +566,7 @@ pub(crate) async fn create_file(
     let (value, title) = creation::create(tx, agent, requester, origin, operation, args).await?;
     if let Origin::Work(work) = origin {
         let uri = value["uri"].as_str().ok_or(InferenceError::Storage)?;
-        crate::app::work::inference::tool_effects::record_file(
+        crate::app::orchestration::work::inference::tool_effects::record_file(
             tx, work, operation, uri, &title, "file_create", 1,
         ).await?;
     }
@@ -1050,7 +1050,7 @@ impl Tool {
                 let (claim,_)=context.work()?;
                 let requester = access.work_owner()?;
                 let (service,connection)=caps::room_account(tx,agent,Some(&caps::CHAT_DIRECTORY)).await?;
-                crate::app::work::inference::tool_effects::room_reader(tx,claim,requester,connection).await?;
+                crate::app::orchestration::work::inference::tool_effects::room_reader(tx,claim,requester,connection).await?;
                 (service,connection,caps::CHAT_DIRECTORY.description,
                  serde_json::json!({"type":"object","additionalProperties":false,"properties":{"query":{"type":"string","default":""}}}),
                  None,Permit::ChatDirectory)
@@ -1134,7 +1134,7 @@ impl Tool {
                 let send=matches!(self,Self::RoomMessage);
                 let tool=if history{&caps::HISTORY}else if send{&caps::ROOM_MESSAGE}else{&caps::ROOMS};
                 let (service,connection)=caps::room_account(tx,agent,Some(tool)).await?;
-                crate::app::work::inference::tool_effects::room_reader(tx,claim,requester,connection).await?;
+                crate::app::orchestration::work::inference::tool_effects::room_reader(tx,claim,requester,connection).await?;
                 if (history||send) && !crate::app::messenger::native_history::summary::available(tx,agent,requester).await?{
                     return Err(InferenceError::Forbidden)
                 }
@@ -1189,7 +1189,7 @@ impl Tool {
                     None,
                     if summary {
                         let (_,chat)=caps::room_account(tx,agent,None).await?;
-                        let contact=crate::app::work::inference::tool_effects::room_access(
+                        let contact=crate::app::orchestration::work::inference::tool_effects::room_access(
                             tx,claim.work_id,agent,requester,chat,true).await?;
                         Permit::Summarize(requester,chat,contact)
                     } else {
@@ -1446,12 +1446,12 @@ impl Tool {
                     Context::Deep { key: Some(_), .. } => None,
                     Context::Deep { .. } => return Err(InferenceError::Forbidden),
                 };
-                let permit = crate::app::llm::analysis_read::offer(tx, agent, task, &mut approval).await?;
+                let permit = crate::app::orchestration::analysis_read::offer(tx, agent, task, &mut approval).await?;
                 (
                     permit.service,
                     permit.connection,
                     caps::ANALYSIS_GET.description,
-                    crate::app::llm::analysis_read::schema(),
+                    crate::app::orchestration::analysis_read::schema(),
                     None,
                     Permit::Analysis(permit),
                 )
@@ -1494,7 +1494,7 @@ impl Tool {
                     service,
                     connection,
                     tool.description,
-                    crate::app::work::progress::conversation::schema(list),
+                    crate::app::orchestration::work::progress::conversation::schema(list),
                     None,
                     Permit::ConversationWork {
                         room,
@@ -1589,7 +1589,7 @@ impl Tool {
                 if caps::work_progress_access(tx, agent, true).await? != (service, connection) {
                     return Err(InferenceError::Forbidden);
                 }
-                let permission = crate::app::work::progress::control::ConversationControl {
+                let permission = crate::app::orchestration::work::progress::control::ConversationControl {
                     room,
                     agent,
                     requester: *requester,
@@ -1612,9 +1612,9 @@ impl Tool {
                 if caps::work_progress_access(tx, agent, true).await? != (service, connection) {
                     return Err(InferenceError::Forbidden);
                 }
-                let actor = crate::app::work::progress::control::locked_actor(tx, access.work()?, *lease).await?;
+                let actor = crate::app::orchestration::work::progress::control::locked_actor(tx, access.work()?, *lease).await?;
                 let scope =
-                    crate::app::work::progress::conversation::scope(tx, agent, connection).await?;
+                    crate::app::orchestration::work::progress::conversation::scope(tx, agent, connection).await?;
                 let digest = Sha256::digest(format!("{actor}:{scope}").as_bytes()).into();
                 (
                     service,
@@ -1657,7 +1657,7 @@ impl Tool {
                         service,
                         connection,
                         caps::WORK_UPDATE.description,
-                        crate::app::work::progress::schema(),
+                        crate::app::orchestration::work::progress::schema(),
                         None,
                         Permit::WorkUpdate,
                     )
@@ -2028,8 +2028,8 @@ async fn admit(
 ) -> Result<(Definition, Permit), InferenceError> {
     let access = context.lock(tx).await?;
     if let Context::Work{claim,..}=context
-        && crate::app::work::inference::process_operation::scoped(claim) {
-        crate::app::work::inference::process_operation::check_call(tx,claim,call).await?;
+        && crate::app::orchestration::work::inference::process_operation::scoped(claim) {
+        crate::app::orchestration::work::inference::process_operation::check_call(tx,claim,call).await?;
     }
     if (access.activity || access.review || access.leaf().is_some() || access.service_skill.is_some()) && binding.skill.is_some() {
         return Err(InferenceError::Forbidden);
@@ -2209,7 +2209,7 @@ async fn invoke_admitted(
     let mut savepoint = tx.begin().await.map_err(|_| InferenceError::Storage)?;
     verify(&mut savepoint, context, binding, call).await?;
     let (claim, lease_token) = context.work()?;
-    crate::app::work::inference::tool_effects::reserve(
+    crate::app::orchestration::work::inference::tool_effects::reserve(
         &mut savepoint,
         claim,
         *lease_token,
@@ -2229,7 +2229,7 @@ async fn invoke_admitted(
         Outcome::Completed(value) | Outcome::Rejected(value) => value,
         Outcome::Observed(..) | Outcome::ApprovalRequired(_) => return Err(InferenceError::Forbidden),
     };
-    crate::app::work::inference::tool_effects::finish(&mut savepoint, claim, call, binding, result)
+    crate::app::orchestration::work::inference::tool_effects::finish(&mut savepoint, claim, call, binding, result)
         .await?;
     savepoint
         .commit()
@@ -2349,7 +2349,7 @@ pub(crate) async fn verify_receipt_with_key(
                 else {
                     return Err(InferenceError::Forbidden);
                 };
-                return crate::app::work::progress::conversation::verify(
+                return crate::app::orchestration::work::progress::conversation::verify(
                     tx,
                     binding.agent,
                     connection,
@@ -2375,7 +2375,7 @@ pub(crate) async fn verify_receipt_with_key(
         let uri = work_read_uri(claim, call).ok_or(InferenceError::Forbidden)?;
         // Work progress can legitimately advance between the read and
         // publication, including through work_update in this very turn.
-        return crate::app::work::progress::verify_read(tx, claim, *lease_token, &uri, result).await;
+        return crate::app::orchestration::work::progress::verify_read(tx, claim, *lease_token, &uri, result).await;
     }
     if call.policy == EffectPolicy::Read {
         if result == READ_UNAVAILABLE {
@@ -2525,7 +2525,7 @@ pub(crate) async fn verify_receipt_with_key(
         };
     }
     let (claim, _) = context.work()?;
-    crate::app::work::inference::tool_effects::verify(tx, claim, call, binding, result).await?;
+    crate::app::orchestration::work::inference::tool_effects::verify(tx, claim, call, binding, result).await?;
     // A schema rejection is a recorded Work result, with no resource to
     // prove. Recheck the live grant and the exact journal entry above before
     // passing the rejection back to the model for a corrected call.
@@ -2560,7 +2560,7 @@ pub(crate) async fn verify_receipt_with_key(
     #[cfg(target_os="linux")]
     if let Permit::Media(op,_)=&permit{
         let key=encryption.ok_or(InferenceError::Forbidden)?;
-        let proof=crate::app::work::inference::tool_effects::read_media(tx,claim,call,key).await?;
+        let proof=crate::app::orchestration::work::inference::tool_effects::read_media(tx,claim,call,key).await?;
         return Box::pin(op.verify(tx,binding.agent,&call.arguments,result,&proof,Some(key))).await;
     }
     #[cfg(target_os = "linux")]
@@ -2601,7 +2601,7 @@ pub(crate) async fn verify_receipt_with_key(
         .await;
     }
     if let Permit::CreateServiceSkill(path) = &permit {
-        use crate::app::work::inference::tool_effects::service_skill;
+        use crate::app::orchestration::work::inference::tool_effects::service_skill;
         if result.as_str() == Some(service_skill::EXISTS) {
             return Ok(());
         }
@@ -2642,7 +2642,7 @@ pub(crate) async fn verify_receipt_with_key(
             .and_then(Value::as_str)
             .ok_or(InferenceError::Forbidden)?;
         let (_, lease) = context.work()?;
-        return crate::app::work::progress::verify_read(tx, claim, *lease, uri, result).await;
+        return crate::app::orchestration::work::progress::verify_read(tx, claim, *lease, uri, result).await;
     }
     if let Permit::Review(review) = &permit {
         let current=Box::pin(review.call(tx,&call.arguments,Some(result))).await?;
@@ -2673,7 +2673,7 @@ pub(crate) async fn verify_receipt_with_key(
         if is_reference_change(&binding.name) {
             return admin
                 .verify_reference(tx, &Value::Object(call.arguments.clone()), result)
-                .await;
+                .await.map_err(Into::into);
         }
         let id = call
             .arguments
@@ -2683,7 +2683,7 @@ pub(crate) async fn verify_receipt_with_key(
             .ok_or(InferenceError::Forbidden)?;
         return admin
             .verify_change(tx, id, result, encryption.is_some())
-            .await;
+            .await.map_err(Into::into);
     }
     if binding.name.starts_with("project_") {
         return project::verify_result(tx, binding.agent, &binding.name, result, binding.connection.filter(|_| binding.ask)).await;
@@ -2742,7 +2742,7 @@ pub(crate) async fn reject_preparation(
     let content = Value::String(reason.into());
     if call.policy != EffectPolicy::Read {
         let (claim, lease) = context.work()?;
-        use crate::app::work::inference::tool_effects;
+        use crate::app::orchestration::work::inference::tool_effects;
         tool_effects::reserve(tx, claim, *lease, call, binding).await?;
         tool_effects::finish(tx, claim, call, binding, &content).await?;
     }
@@ -3293,7 +3293,7 @@ async fn dispatch_admitted(
             Err(delegated_connections::ReadError::Storage) => return Err(InferenceError::Storage),
         },
         Permit::AgentReference(permit) => {
-            match permit.call(tx, call.arguments.clone(), encryption).await {
+            match permit.call(tx, call.arguments.clone(), encryption).await.map_err(InferenceError::from) {
                 Ok(page) => Outcome::Completed(page),
                 Err(InferenceError::InvalidRequest(_)) => invalid(),
                 Err(InferenceError::Unavailable(message)) => {
@@ -3345,7 +3345,7 @@ async fn dispatch_admitted(
             list,
             connection,
         } => {
-            match crate::app::work::progress::conversation::read(
+            match crate::app::orchestration::work::progress::conversation::read(
                 tx,
                 binding.agent,
                 connection,
@@ -3363,7 +3363,7 @@ async fn dispatch_admitted(
         Permit::WorkGet => {
             let (claim, lease_token) = context.work()?;
             if let Some(uri) = work_read_uri(claim, call) {
-                match crate::app::work::progress::read(tx, claim, *lease_token, &uri).await {
+                match crate::app::orchestration::work::progress::read(tx, claim, *lease_token, &uri).await {
                     Ok(value) => Outcome::Completed(value),
                     Err(InferenceError::InvalidRequest(_)) => invalid(),
                     Err(error) => return Err(error),
@@ -3383,7 +3383,7 @@ async fn dispatch_admitted(
         }
         Permit::WorkControl(op, _) => {
             let (claim, lease) = context.work()?;
-            match crate::app::work::progress::control::apply(
+            match crate::app::orchestration::work::progress::control::apply(
                 tx,
                 claim,
                 *lease,
@@ -3423,7 +3423,7 @@ async fn dispatch_admitted(
             if args.get("merge") == Some(&Value::Bool(false)) {
                 args.remove("merge");
             }
-            match crate::app::work::progress::update(tx, claim, *lease_token, args).await {
+            match crate::app::orchestration::work::progress::update(tx, claim, *lease_token, args).await {
                 Ok(value) => Outcome::Completed(value),
                 Err(InferenceError::InvalidRequest(_)) => invalid(),
                 Err(error) => return Err(error),

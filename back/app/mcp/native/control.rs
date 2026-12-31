@@ -1,7 +1,7 @@
 //! Only the Chat effect journal invokes non-idempotent Work controls.
 //! Reconstituting arguments from a provider response alone is insufficient.
 use super::*;
-use crate::app::work::progress::{control::ConversationControl, conversation::observed_revision};
+use crate::app::orchestration::work::progress::{control::ConversationControl, conversation::observed_revision};
 
 fn target(call: &EffectCall) -> Result<Uuid, InferenceError> {
     let work = call

@@ -1,8 +1,8 @@
 use super::*;
-use crate::app::llm::{embedded_anthropic::fixture, fixture_catalog::with_catalog_slot};
+use crate::app::{inference::embedded_anthropic::fixture, llm::fixture_catalog::with_catalog_slot};
 use crate::app::{
-    llm::worker, process::mcp::change, services::native_capabilities::ProcessChange,
-    work::native_text,
+    inference::worker, process::mcp::change, services::native_capabilities::ProcessChange,
+    orchestration::work::native_text,
 };
 use axum::{Json, routing::post};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -257,7 +257,7 @@ async fn activity(
             .await?;
         assert!(matches!(
             change::snapshot(&mut tx, agent, "usage", op, &args, operation, Some(&key)).await,
-            Err(crate::app::harness::contracts::InferenceError::Forbidden)
+            Err(crate::app::inference::contracts::InferenceError::Forbidden)
         ));
         sqlx::query("UPDATE public.agents SET user_id=$2 WHERE id=$1")
             .bind(executor)

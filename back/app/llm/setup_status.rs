@@ -2,7 +2,6 @@
 //! separately. The voice probe checks credentials only in the calling scope.
 
 use sqlx::PgConnection;
-pub(crate) use super::model_admission::personal_audio::pipeline_ready;
 
 use super::provider_catalog::{by_code, by_endpoint};
 use super::provider_signed;
@@ -23,11 +22,11 @@ pub(crate) async fn speech_agents(
            AND m.deleted_at IS NULL AND m.service_capabilities ? 'speech'
            AND p.deleted_at IS NULL AND p.is_active
            AND (p.provider_type='openai_compatible' OR
-                coalesce(nullif(p.catalog_code,''),p.provider_type) IN
-                ('azure-speech','elevenlabs','gemini','google-cloud-tts','huggingface'))
+                coalesce(nullif(p.catalog_code,''),p.provider_type) = ANY($2))
          ORDER BY a.id",
     )
     .bind(authors)
+    .bind(crate::modules::SPEECH_PROFILES.as_slice())
     .fetch_all(db)
     .await
 }
@@ -37,7 +36,7 @@ pub(crate) async fn has_configured_chat_model(db: &mut PgConnection) -> Result<b
 }
 
 #[cfg(test)]
-pub(in crate::app::llm) async fn has_configured_chat_model_for_provider(
+pub(crate) async fn has_configured_chat_model_for_provider(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<bool, sqlx::Error> {

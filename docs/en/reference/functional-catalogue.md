@@ -1505,7 +1505,7 @@ are not guaranteed provider billing caps: an already running phase can exceed it
 
 
 Additional references: [Work schemas](../../../back/app/work/mod.rs),
-[Work commands](../../../back/app/work/mod.rs),
+[Work commands](../../../back/app/orchestration/work/native_router.rs),
 [Agent contracts](../../../back/app/agent/mod.rs),
 [Agent execution flow](../architecture/flows/agent-execution.md),
 [State machines](../architecture/state-machines.md),
@@ -4022,7 +4022,7 @@ as successful recovery.
 See the recovery guarantees.
 
 Sources: [dashboard](../../../back/app/dashboard/mod.rs), [calls](../../../back/app/llm/mod.rs),
-[inspection](../../../back/app/llm/call_router.rs), [incidents](../../../back/app/incident/mod.rs),
+[inspection](../../../back/app/inference/call_router.rs), [incidents](../../../back/app/incident/mod.rs),
 [incident API](../../../back/app/incident/router.rs).
 
 <a id="exploitation"></a>

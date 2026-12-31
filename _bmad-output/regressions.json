@@ -3,7 +3,7 @@
     "id": "2026-09-12-unknown-tool-outcome",
     "guarantee": "An MCP timeout after an external effect never becomes proof of rejection or permission to replay it.",
     "evidence": "_bmad-output/decisions/0093-tool-outcome-evidence-and-console-recovery.md",
-    "test": "app::harness::checkpoint::tests::crash_after_dispatch_blocks_mutation_until_original_receipt_is_reconciled",
+    "test": "app::orchestration::checkpoint::tests::crash_after_dispatch_blocks_mutation_until_original_receipt_is_reconciled",
     "additional_tests": [
       "app::mcp::tests::external::timeout::postgres_mcp_timeout_after_dispatch_preserves_unknown_outcome_without_replay"
     ],
@@ -14,11 +14,11 @@
     "id": "2026-09-12-provider-sdk-work-admission",
     "guarantee": "SDK-generated structured requests preserve reasoning and output validation while respecting the final provider's tool-choice restrictions.",
     "evidence": "_bmad-output/audits/2026-09-12-provider-inference-composition.md",
-    "test": "app::llm::rig::tests::deepseek::deepseek_v4_forced_output_and_thinking_follow_the_selected_endpoint",
+    "test": "bridge::rig::tests::deepseek::deepseek_v4_forced_output_and_thinking_follow_the_selected_endpoint",
     "additional_tests": [
-      "app::llm::rig::tests::deepseek::deepseek_wire_conforms_to_the_model_policy_in_both_protocols",
-      "app::llm::rig::tests::deepseek::deepseek_responses_replays_tool_corrections_without_private_reasoning_ids",
-      "app::llm::rig::tests::responses_apply_schema_and_disable_storage"
+      "bridge::rig::tests::deepseek::deepseek_wire_conforms_to_the_model_policy_in_both_protocols",
+      "bridge::rig::tests::deepseek::deepseek_responses_replays_tool_corrections_without_private_reasoning_ids",
+      "bridge::rig::tests::responses_apply_schema_and_disable_storage"
     ],
     "rust_scope": "The inference facade applies DeepSeek v4 tool-choice restrictions per endpoint, preserves reasoning for prompted JSON and validates the typed result. This test does not exercise work creation or scheduling.",
     "historical_mutation": "provider-sdk-ignores-thinking-tool-restriction"
@@ -27,7 +27,7 @@
     "id": "2026-09-11-token-reservation-test-gap",
     "guarantee": "A leased descendant consumes the root token reservation even when the monetary budget is disabled.",
     "evidence": "_bmad-output/audits/2026-09-11-regression-hardening.md",
-    "test": "app::work::native_budget::tests::postgres_work_budget_counts_archived_usage_and_only_unexpired_phase_reservations",
+    "test": "app::orchestration::work::native_budget::tests::postgres_work_budget_counts_archived_usage_and_only_unexpired_phase_reservations",
     "historical_mutation": "work-reservation-ignored"
   },
   {
@@ -77,10 +77,10 @@
       "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_codex_explicit_work_prepares_and_executes",
       "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_codex_explicit_quota_uses_the_preparation_profile",
       "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_quota_then_codex_retains_tools",
-      "app::llm::model_admission::tests::postgres_codex_rechecks_confirmation_owner_and_credential_before_permit",
-      "app::llm::call_router::tests::postgres_running_calls_http_keeps_live_scope_filters_and_private_traces",
-      "app::llm::inference_router::tests::token_parameter_aliases_have_one_meaning_and_keep_the_public_request",
-      "app::work::native_router::tests::management_reads::postgres_work_management_reads_legacy_attempts_with_current_agent_scope"
+      "app::inference::model_admission::tests::postgres_codex_rechecks_confirmation_owner_and_credential_before_permit",
+      "app::inference::call_router::tests::postgres_running_calls_http_keeps_live_scope_filters_and_private_traces",
+      "app::inference::inference_router::tests::token_parameter_aliases_have_one_meaning_and_keep_the_public_request",
+      "app::orchestration::work::native_router::tests::management_reads::postgres_work_management_reads_legacy_attempts_with_current_agent_scope"
     ],
     "rust_scope": "Loopback providers exercise the same authorized profile through work_run and @exec, SystemOne, a duplicated clarification reply, a tool result, recovery from quota errors in either profile order, and separate charges and valuations. The HTTP projections must retain settled tools in live and historical Chat activity, expose authorized receipts only while access remains, and retain dispatch history. Closed choices cannot request a clarification they cannot write. Reusing an answered question cannot start a second wait. A plain draft can answer the latest unique follow-up after a reminder. Stale and ambiguous answers preserve the current question and draft, and an unrelated exchange leaves the Work paused. Historical fallback diagnostics expose the profile outcome without identifying a billing mode."
   },
@@ -88,9 +88,9 @@
     "id": "2026-12-22-work-dispatch",
     "guarantee": "Work only offers clarification when someone can answer. A truncated decision uses the configured text fallback under the same Work authority.",
     "evidence": "docs/en/dev/functional-tests.md",
-    "test": "app::work::native_router::tests::goal_admission::postgres_work_goal_decision_dispatch_uses_live_authority_and_low_fallback",
+    "test": "app::orchestration::work::native_router::tests::goal_admission::postgres_work_goal_decision_dispatch_uses_live_authority_and_low_fallback",
     "additional_tests": [
-      "app::work::native_router::tests::goal_admission::postgres_work_scheduled_goal_admission_is_atomic_and_executes_once",
+      "app::orchestration::work::native_router::tests::goal_admission::postgres_work_scheduled_goal_admission_is_atomic_and_executes_once",
       "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_recovers_from_truncated_decision"
     ],
     "rust_scope": "Check unattended choices in the specialized and text routes, live account selection, predecessor journaling and execution after fallback."
@@ -99,12 +99,12 @@
     "id": "2026-12-22-work-event-recovery",
     "guarantee": "A live Work resumes after a pause and recovers committed results after scheduler loss without duplicate attempts or model calls.",
     "evidence": "docs/en/dev/functional-tests.md",
-    "test": "app::work::native_router::tests::explicit_exec::postgres_work_http_live_pause_resume_and_restart_from_committed_receipt",
+    "test": "app::orchestration::work::native_router::tests::explicit_exec::postgres_work_http_live_pause_resume_and_restart_from_committed_receipt",
     "additional_tests": [
-      "app::work::execution::tests::postgres_agent_work_inference_stays_with_its_lease",
-      "app::work::native_router::tests::explicit_exec::postgres_work_http_explicit_exec_reopens_historical_rig_turns",
+      "app::orchestration::work::execution::tests::postgres_agent_work_inference_stays_with_its_lease",
+      "app::orchestration::work::native_router::tests::explicit_exec::postgres_work_http_explicit_exec_reopens_historical_rig_turns",
       "app::conversation::work_command::tests::http::resume::postgres_chat_http_work_resume_survives_restart_without_duplicate_attempts",
-      "app::work::native_text::runtime::tests::postgres_work_native_recovers_durable_results_and_preserves_cancellation",
+      "app::orchestration::work::native_text::runtime::tests::postgres_work_native_recovers_durable_results_and_preserves_cancellation",
       "app::signals::tests::postgres_queue_commits_wake_all_consumers_and_rollback_stays_idle"
     ],
     "rust_scope": "Exercise the PostgreSQL listener, HTTP controls, scheduler restart, duplicated signals, cancellation, and committed and rolled-back events."
@@ -113,11 +113,11 @@
     "id": "2026-12-22-work-tool-approval",
     "guarantee": "A Work asks in its original private Chat, waits for one of four choices, and can correct incompatible tool batches without repeating an approved effect.",
     "evidence": "docs/en/dev/functional-tests.md",
-    "test": "app::work::execution::tests::native_tools::image_approval::postgres_work_image_approval_returns_to_origin_and_remembers_the_exact_function",
+    "test": "app::orchestration::work::execution::tests::native_tools::image_approval::postgres_work_image_approval_returns_to_origin_and_remembers_the_exact_function",
     "additional_tests": [
       "app::messenger::interaction_answer::authorization::tests::postgres_chat_authorization_requires_the_linked_live_action_and_settles_once",
-      "app::work::native_router::tests::explicit_exec::mixed_media::postgres_work_http_mixed_media_batch_preserves_the_approved_image_and_recovers",
-      "app::work::execution::tests::native_tools::postgres_work_approval_binds_parked_operation_and_current_permissions"
+      "app::orchestration::work::native_router::tests::explicit_exec::mixed_media::postgres_work_http_mixed_media_batch_preserves_the_approved_image_and_recovers",
+      "app::orchestration::work::execution::tests::native_tools::postgres_work_approval_binds_parked_operation_and_current_permissions"
     ],
     "rust_scope": "Exercise the persisted decision, concurrent notifications, room privacy, approval wait and resumption, tool feedback and exact image dispatch count. Check that the Work and attempt locks belong only to the matching reviewer's Chat prompt."
   },
@@ -149,7 +149,7 @@
     "additional_tests": [
       "app::conversation::work_command::tests::http::plain::delegation::postgres_chat_http_plain_work_run_skips_revoked_peer",
       "app::conversation::work_command::tests::http::plain::delegation::postgres_chat_http_plain_work_peer_message_rechecks_both_accounts",
-      "app::work::native_router::tests::explicit_exec::external::postgres_work_http_external_text_keeps_one_call_and_discards_revoked_answers"
+      "app::orchestration::work::native_router::tests::explicit_exec::external::postgres_work_http_external_text_keeps_one_call_and_discards_revoked_answers"
     ],
     "rust_scope": "Verify the child, parent synthesis and durable delivery together, including revocation during delegation and before publication."
   },

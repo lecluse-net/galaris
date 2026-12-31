@@ -43,7 +43,7 @@ impl Summary {
         row
     }
 }
-use crate::app::{harness::contracts::InferenceError, services::native_capabilities as caps};
+use crate::app::{inference::contracts::InferenceError, services::native_capabilities as caps};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

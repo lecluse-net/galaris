@@ -5,7 +5,7 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 
 use super::catalogue::{self, SelectionError};
-use crate::app::{harness::contracts::InferenceError, work};
+use crate::app::{agent::directory::DirectoryError, work};
 
 pub(crate) async fn get_admin_harness(
     tx: &mut Transaction<'_, Postgres>,
@@ -13,7 +13,7 @@ pub(crate) async fn get_admin_harness(
     manager: i32,
     global: bool,
     encryption_configured: bool,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, DirectoryError> {
     let scope = catalogue::Scope {
         user_id: manager,
         global,
@@ -27,10 +27,10 @@ pub(crate) async fn get_admin_harness(
     .await
     .map(|s| s.administration())
     .map_err(|error| match error {
-        SelectionError::Database(_) => InferenceError::Storage,
-        SelectionError::NotVisible => InferenceError::Forbidden,
+        SelectionError::Database(_) => DirectoryError::Storage,
+        SelectionError::NotVisible => DirectoryError::Forbidden,
         SelectionError::Inconsistent | SelectionError::MissingHarness => {
-            InferenceError::Unavailable("Harness assignment is unavailable.")
+            DirectoryError::Unavailable("Harness assignment is unavailable.")
         }
     })
 }
@@ -39,14 +39,14 @@ pub(crate) async fn authorize_agent_work_blockers(
     tx: &mut Transaction<'_, Postgres>,
     agent_id: i32,
     result: &Value,
-) -> Result<(), InferenceError> {
+) -> Result<(), DirectoryError> {
     if work::HarnessBlockers::receipt_visible(tx, agent_id, result)
         .await
-        .map_err(|_| InferenceError::Storage)?
+        .map_err(|_| DirectoryError::Storage)?
     {
         Ok(())
     } else {
-        Err(InferenceError::Forbidden)
+        Err(DirectoryError::Forbidden)
     }
 }
 
@@ -56,8 +56,8 @@ pub(crate) async fn authorize_harness_receipt(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
     result: &Value,
-) -> Result<(), InferenceError> {
-    let denied = InferenceError::Forbidden;
+) -> Result<(), DirectoryError> {
+    let denied = DirectoryError::Forbidden;
     if result["agent_id"] != agent {
         return Err(denied);
     }
@@ -97,7 +97,7 @@ pub(crate) async fn authorize_harness_receipt(
         .await
     };
     current
-        .map_err(|_| InferenceError::Storage)?
+        .map_err(|_| DirectoryError::Storage)?
         .map(drop)
         .ok_or(denied)
 }
@@ -105,11 +105,11 @@ pub(crate) async fn authorize_harness_receipt(
 pub(crate) async fn get_agent_work_blockers(
     tx: &mut Transaction<'_, Postgres>,
     agent_id: i32,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, DirectoryError> {
     work::harness_blockers(tx, agent_id)
         .await
         .map(|blockers| blockers.for_agent_admin(agent_id))
-        .map_err(|_| InferenceError::Storage)
+        .map_err(|_| DirectoryError::Storage)
 }
 
 pub(crate) enum DriverChoice {
@@ -127,10 +127,10 @@ pub(crate) async fn change_admin_harness(
     global: bool,
     choice: DriverChoice,
     encryption: &crate::core::crypto::Encryption,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, DirectoryError> {
     use super::changes::{self, Choice, Error};
     use sqlx::Acquire;
-    let mut savepoint = tx.begin().await.map_err(|_| InferenceError::Storage)?;
+    let mut savepoint = tx.begin().await.map_err(|_| DirectoryError::Storage)?;
     let choice = match choice {
         DriverChoice::Endpoint(harness_id) => Choice::Endpoint { harness_id },
         DriverChoice::Embedded(driver_code) => Choice::Embedded { driver_code },
@@ -143,22 +143,22 @@ pub(crate) async fn change_admin_harness(
     changes::select(&mut savepoint, scope, manager, agent, choice)
         .await
         .map_err(|err| match err {
-            Error::Database(_) => InferenceError::Storage,
-            Error::Forbidden | Error::AgentMissing => InferenceError::Forbidden,
+            Error::Database(_) => DirectoryError::Storage,
+            Error::Forbidden | Error::AgentMissing => DirectoryError::Forbidden,
             Error::Blocked => {
-                InferenceError::Unavailable("Open Work prevents changing this Harness.")
+                DirectoryError::Unavailable("Open Work prevents changing this Harness.")
             }
             Error::Conflict | Error::InvalidDriver | Error::Disabled | Error::HarnessMissing => {
-                InferenceError::Unavailable("This Harness selection is unavailable.")
+                DirectoryError::Unavailable("This Harness selection is unavailable.")
             }
         })?;
     if external
         && super::external::resolve(&mut savepoint, agent, Some(encryption))
             .await
-            .map_err(|_| InferenceError::Storage)?
+            .map_err(|_| DirectoryError::Storage)?
             .is_none()
     {
-        return Err(InferenceError::Unavailable(
+        return Err(DirectoryError::Unavailable(
             "The selected Harness is unavailable.",
         ));
     }
@@ -167,6 +167,6 @@ pub(crate) async fn change_admin_harness(
     savepoint
         .commit()
         .await
-        .map_err(|_| InferenceError::Storage)?;
+        .map_err(|_| DirectoryError::Storage)?;
     Ok(result)
 }

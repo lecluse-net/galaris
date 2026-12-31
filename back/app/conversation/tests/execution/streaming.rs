@@ -1,11 +1,11 @@
 use super::*;
-use crate::app::{conversation::deep_control, harness::contracts::AIMessage};
+use crate::app::{conversation::deep_control, inference::contracts::AIMessage};
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_agent_deep_preview_keeps_one_anchor_for_ten_or_ten_thousand_deltas() {
-    use crate::app::harness::contracts::{MessageType, StreamMode};
-    use crate::app::llm::store::files::cleanup_test_run;
+    use crate::app::inference::contracts::{MessageType, StreamMode};
+    use crate::app::inference::store::files::cleanup_test_run;
 
     let pool = test_pool().await;
     let store = InferenceStore::new(pool.clone());
@@ -288,8 +288,8 @@ async fn postgres_agent_deep_preview_keeps_the_cursor_and_the_canonical_reply_in
             .await
             .unwrap();
     assert_eq!(settled, ("interrupted".into(), None));
-    crate::app::llm::store::files::cleanup_test_run(deep.lease_token);
-    crate::app::llm::store::files::cleanup_test_run(stopped.lease_token);
+    crate::app::inference::store::files::cleanup_test_run(deep.lease_token);
+    crate::app::inference::store::files::cleanup_test_run(stopped.lease_token);
 }
 
 async fn publish(

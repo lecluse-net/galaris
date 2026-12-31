@@ -1910,7 +1910,7 @@ l’équité du scheduler.
 Ces limites contrôlent l’admission de nouvelles phases. Elles ne sont pas un plafond contractuel
 sur la facture fournisseur : une phase en cours peut dépasser sa réservation.
 
-Sources : [contrat travail](../../../back/app/work/mod.rs), [commandes](../../../back/app/work/mod.rs),
+Sources : [contrat travail](../../../back/app/work/mod.rs), [commandes](../../../back/app/orchestration/work/native_router.rs),
 [contrats agentiques](../../../back/app/agent/mod.rs), [flux](../architecture/flows/agent-execution.md),
 [machines d’état](../architecture/state-machines.md), tests métier.
 
@@ -5092,7 +5092,7 @@ annulation, échec ou livraison incertaine ne constituent pas une récupération
 Voir les garanties de récupération.
 
 Sources : [dashboard](../../../back/app/dashboard/mod.rs), [appels LLM](../../../back/app/llm/mod.rs),
-[API d’inspection](../../../back/app/llm/call_router.rs),
+[API d’inspection](../../../back/app/inference/call_router.rs),
 [incidents](../../../back/app/incident/mod.rs), [API Incidents](../../../back/app/incident/router.rs).
 
 <a id="exploitation"></a>

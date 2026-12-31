@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::{
-    harness::checkpoint::effects::EffectCall,
+    orchestration::checkpoint::effects::EffectCall,
     mcp::native::{self, Context, Outcome},
 };
 use sqlx::{Acquire, Postgres, Transaction};
@@ -72,7 +72,7 @@ pub(super) async fn check(
     // Generic authorization does not establish a fresh human reply.
     assert!(matches!(
         native::respond_to_process(&mut probe, ctx, &writer.binding, &reply).await,
-        Err(crate::app::harness::contracts::InferenceError::Forbidden)
+        Err(crate::app::inference::contracts::InferenceError::Forbidden)
     ));
     let admitted=sqlx::query("UPDATE public.messenger_messages SET status='admitted',sender_messenger_user_id=messenger_user_id,created_by=$2
       WHERE messenger_room_id=$1 AND requester_user_id=$2").bind(room).bind(requester).execute(&mut *probe).await?.rows_affected();

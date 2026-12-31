@@ -7,7 +7,7 @@ use crate::app::{
         deep_text_admission as deep,
         text_admission::{self, TextRejection, Turn},
     },
-    llm::store::InferenceStore,
+    inference::store::InferenceStore,
 };
 use crate::core::crypto::Encryption;
 use sqlx::{Acquire, PgPool};

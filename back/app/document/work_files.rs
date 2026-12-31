@@ -5,7 +5,7 @@ pub(super) use content::Revision;
 pub(crate) use observation::authorize_observation;
 pub(crate) mod data;
 use crate::{
-    app::harness::contracts::InferenceError,
+    app::inference::contracts::InferenceError,
     core::{
         authorize,
         editorial::fragment::{Profile, parse_fragment},

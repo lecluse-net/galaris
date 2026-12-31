@@ -1,36 +1,80 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeSet, time::Duration};
 
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
-use super::{
-    provider_admin::{self, CHATGPT, Provider},
-    provider_resources::{
-        self, add_capability, catalog_json, client, number, read_json, request_json, resource,
-        upstream,
-    },
-};
-use crate::{
-    bridge,
-    core::http::{ApiError, AppState},
-};
 
-pub(super) fn has_quota(code: &str) -> bool {
-    matches!(
-        code,
-        CHATGPT | "openrouter" | "mammouth" | "deepseek" | "elevenlabs" | "sunoapi"
-    )
+use super::{
+    provider_admin::{self, Provider},
+    provider_resources::{client, number, request_json, resource, upstream},
+};
+use crate::core::http::{ApiError, AppState};
+
+pub(crate) type AccountCall =
+    for<'a> fn(&'a AppState, i32, Option<i32>) -> BoxFuture<'a, Result<Value, ApiError>>;
+pub(crate) struct Account {
+    pub models:
+        for<'a> fn(&'a AppState, i32, Option<i32>) -> BoxFuture<'a, Result<Vec<Value>, ApiError>>,
+    pub quota: AccountCall,
+    pub missing: &'static str,
 }
 
-fn array(value: &Value) -> &[Value] {
+pub(crate) type Quota =
+    for<'a> fn(&'a str, Option<&'a str>, Option<&'a str>) -> BoxFuture<'a, Result<Value, ApiError>>;
+
+pub(crate) struct CatalogRequest<'a> {
+    pub base: &'a str,
+    pub configuration: &'a Value,
+    pub key: Option<&'a str>,
+    pub capability: &'a str,
+    pub refresh: bool,
+    pub probe: bool,
+}
+
+#[async_trait::async_trait]
+pub(crate) trait Catalog: Sync + Send {
+    fn query(&self, _: &str) -> (&'static str, Option<(&'static str, &'static str)>, bool) {
+        ("models", None, false)
+    }
+
+    fn authenticate(
+        &self,
+        request: reqwest::RequestBuilder,
+        key: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        super::provider_resources::bearer(request, key)
+    }
+
+    fn accepts(&self, _: &Value, _: &str) -> Option<bool> {
+        None
+    }
+
+    fn supplement(&self, _: &mut Vec<Value>, _: &str) {}
+
+    async fn discover(&self, _: CatalogRequest<'_>) -> Result<Option<Vec<Value>>, ApiError> {
+        Ok(None)
+    }
+
+    async fn metadata(&self, _: &str, _: Option<&str>, _: &str) -> Result<Option<Value>, ApiError> {
+        Ok(None)
+    }
+}
+
+pub(crate) struct Standard;
+impl Catalog for Standard {}
+
+pub(super) fn has_quota(code: &str) -> bool {
+    let adapter = super::provider_catalog::management(Some(code));
+    adapter.quota.is_some() || adapter.account.is_some()
+}
+
+pub(crate) fn array(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
-fn texts(value: &Value) -> String {
+pub(crate) fn texts(value: &Value) -> String {
     array(value)
         .iter()
         .filter_map(Value::as_str)
@@ -38,14 +82,14 @@ fn texts(value: &Value) -> String {
         .join(", ")
 }
 
-fn present(value: &Value) -> Option<&str> {
+pub(crate) fn present(value: &Value) -> Option<&str> {
     value
         .as_str()
         .map(str::trim)
         .filter(|text| !text.is_empty())
 }
 
-fn voice(id: &str, name: &str, description: String, source: &str) -> Value {
+pub(crate) fn voice(id: &str, name: &str, description: String, source: &str) -> Value {
     let mut model = resource(&format!("voice:{id}"), name, "voice", source);
     if !description.is_empty() {
         model["description"] = json!(description);
@@ -53,236 +97,19 @@ fn voice(id: &str, name: &str, description: String, source: &str) -> Value {
     model
 }
 
-pub(super) async fn resources(
-    p: &Provider,
-    key: Option<&str>,
-    capability: &str,
-    refresh: bool,
-) -> Result<Vec<Value>, ApiError> {
-    match (p.legacy_profile().map(|p| p.code), capability) {
-        (Some("sunoapi"), "music_generation" | "sound_generation") => {
-            let sound = capability == "sound_generation";
-            let ids: &[&str] = if sound {
-                &["sound:V5"]
-            } else {
-                &["V4", "V4_5", "V4_5PLUS", "V4_5ALL", "V5", "V5_5"]
-            };
-            Ok(ids
-                .iter()
-                .map(|id| {
-                    resource(
-                        id,
-                        &format!("SunoAPI.org {id}"),
-                        if sound { "service" } else { "model" },
-                        "provider-catalog",
-                    )
-                })
-                .collect())
-        }
-        (Some("elevenlabs"), "music_generation") => {
-            Ok(static_models(&["music_v1", "music_v2", "music_v2_5"]))
-        }
-        (Some("elevenlabs"), "sound_generation") => Ok(static_models(&["eleven_text_to_sound_v2"])),
-        (Some("elevenlabs"), "transcription") => Ok([
-            (
-                "scribe_v2",
-                "Scribe v2",
-                "Transcription multilingue avec diarisation.",
-            ),
-            (
-                "scribe_v2_realtime",
-                "Scribe v2 Realtime",
-                "Transcription temps réel à faible latence.",
-            ),
-        ]
-        .into_iter()
-        .map(|(id, name, description)| {
-            let mut item = resource(id, name, "model", "provider-catalog");
-            item["description"] = json!(description);
-            item
-        })
-        .collect()),
-        (Some("elevenlabs"), "speech") => elevenlabs(p, key).await,
-        (Some("azure-speech"), "speech") => {
-            let Some(key) = key else {
-                static PUBLIC: PublicVoices = PublicVoices::new();
-                return azure_public_voices(&PUBLIC, bridge::azure_speech::PUBLIC_VOICES, refresh).await;
-            };
-            let endpoint = bridge::azure_speech::endpoint(
-                bridge::azure_speech::PROVIDER_PROFILE.base_url,
-                &p.configuration,
-            )
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    "A valid Azure Speech region is required",
-                )
-            })?;
-            azure_voices(&endpoint, key).await
-        }
-        (Some("google-cloud-tts"), "speech") => {
-            let Some(key) = key else {
-                return google_public_voices(refresh).await;
-            };
-            let mut url = provider_resources::safe_endpoint(&format!(
-                "{}/voices",
-                p.base_url.trim_end_matches('/')
-            ))?;
-            url.query_pairs_mut().append_pair("key", key);
-            let response = catalog_json(client()?.get(url)).await?;
-            Ok(array(&response["voices"])
-                .iter()
-                .filter_map(|row| {
-                    let id = present(&row["name"])?;
-                    Some(voice(id, id, texts(&row["languageCodes"]), "provider"))
-                })
-                .collect())
-        }
-        _ => Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "No catalog for this provider capability",
-        )),
-    }
-}
-
-fn static_models(ids: &[&str]) -> Vec<Value> {
-    ids.iter()
-        .map(|id| resource(id, id, "model", "provider-catalog"))
-        .collect()
-}
-
-async fn elevenlabs(p: &Provider, key: Option<&str>) -> Result<Vec<Value>, ApiError> {
-    let client = client()?;
-    let base = p.base_url.trim_end_matches('/');
-    let req = |url: reqwest::Url| {
-        let request = client
-            .get(url)
-            .header("Content-Type", "application/json");
-        if let Some(key) = key {
-            request.header("xi-api-key", key)
-        } else {
-            request
-        }
-    };
-    let models = catalog_json(req(provider_resources::safe_endpoint(&format!(
-        "{base}/models"
-    ))?))
-    .await?;
-    let mut data = array(&models).iter().filter_map(|row| {
-        let id = present(&row["model_id"]).filter(|_| row["can_do_text_to_speech"] == true)?;
-        let mut model = resource(id, present(&row["name"]).unwrap_or(id), "model", "provider");
-        model["description"] = row["description"].clone();
-        model["pricing"] = json!({
-            "unit":"character","character_multiplier":row["model_rates"]["character_cost_multiplier"],
-            "discount_multiplier":row["model_rates"]["cost_discount_multiplier"],
-        });
-        Some(model)
-    }).collect::<Vec<_>>();
-    let voices_url = provider_resources::safe_endpoint(&format!(
-        "{}/v2/voices",
-        base.strip_suffix("/v1").unwrap_or(base)
-    ))?;
-    let mut next = None::<String>;
-    let mut tokens = BTreeSet::new();
-    let mut ids = BTreeSet::new();
-    loop {
-        let mut url = voices_url.clone();
-        url.query_pairs_mut()
-            .extend_pairs([("page_size", "100"), ("include_total_count", "false")]);
-        if let Some(token) = next.as_deref() {
-            url.query_pairs_mut().append_pair("next_page_token", token);
-        }
-        let page = catalog_json(req(url)).await?;
-        for row in array(&page["voices"]) {
-            let Some(id) = present(&row["voice_id"]).filter(|id| ids.insert((*id).to_owned()))
-            else {
-                continue;
-            };
-            let labels = row["labels"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .filter_map(|(name, value)| {
-                    let value = match value {
-                        Value::String(text) => text.clone(),
-                        Value::Bool(v) => {
-                            if *v {
-                                "True".into()
-                            } else {
-                                "False".into()
-                            }
-                        }
-                        Value::Number(number) => number.to_string(),
-                        _ => return None,
-                    };
-                    Some(format!("{name}: {value}"))
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let description = [
-                present(&row["description"]),
-                present(&row["category"]),
-                (!labels.is_empty()).then_some(labels.as_str()),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-            data.push(voice(
-                id,
-                present(&row["name"]).unwrap_or(id),
-                description,
-                "provider",
-            ));
-        }
-        next = present(&page["next_page_token"]).map(str::to_owned);
-        if page["has_more"] != true
-            || next
-                .as_ref()
-                .is_none_or(|token| !tokens.insert(token.clone()))
-        {
-            return Ok(data);
-        }
-    }
-}
-
-async fn azure_voices(base: &str, key: &str) -> Result<Vec<Value>, ApiError> {
-    let response = catalog_json(
-        client()?
-            .get(format!("{base}/voices/list"))
-            .header("Ocp-Apim-Subscription-Key", key),
-    )
-    .await?;
-    Ok(array(&response)
-        .iter()
-        .filter_map(|row| {
-            let id = present(&row["ShortName"]).or_else(|| present(&row["Name"]))?;
-            let name = present(&row["DisplayName"]).unwrap_or(id);
-            let locale = present(&row["LocaleName"])
-                .or_else(|| present(&row["Locale"]))
-                .unwrap_or("");
-            let styles = texts(&row["StyleList"]);
-            let description = [locale, styles.as_str()]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            Some(voice(id, name, description, "provider"))
-        })
-        .collect())
-}
-
 // One cache per fixed public endpoint. Region-specific and authenticated
 // responses never enter these slots. A refresh also invalidates a prior hit
 // if downloading the new catalogue fails or it exceeds the retention limit.
-struct PublicVoices(tokio::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<[String]>)>>);
+pub(crate) struct PublicVoices(
+    tokio::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<[String]>)>>,
+);
 
 impl PublicVoices {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self(tokio::sync::Mutex::const_new(None))
     }
 
-    async fn names(
+    pub(crate) async fn names(
         &self,
         url: &str,
         refresh: bool,
@@ -300,26 +127,16 @@ impl PublicVoices {
         let html = public_voice_page(url).await?;
         let names = parse(&html);
         let names: std::sync::Arc<[String]> = names.into_iter().map(str::to_owned).collect();
-        let bytes = names.iter().fold(std::mem::size_of_val(names.as_ref()), |sum, name| {
-            sum.saturating_add(name.capacity())
-        });
+        let bytes = names
+            .iter()
+            .fold(std::mem::size_of_val(names.as_ref()), |sum, name| {
+                sum.saturating_add(name.capacity())
+            });
         if !names.is_empty() && names.len() <= 8_192 && bytes <= 512 * 1024 {
             *cache = Some((std::time::Instant::now(), names.clone()));
         }
         Ok(names)
     }
-}
-
-async fn azure_public_voices(
-    cache: &PublicVoices,
-    url: &str,
-    refresh: bool,
-) -> Result<Vec<Value>, ApiError> {
-    let names = cache.names(url, refresh, bridge::azure_speech::public_voices).await?;
-    Ok(names.iter().map(|name| {
-        let locale = name.splitn(3, '-').take(2).collect::<Vec<_>>().join("-");
-        voice(name, name, format!("Catalogue public · {locale}"), "public-catalog")
-    }).collect())
 }
 
 async fn public_voice_page(url: &str) -> Result<String, ApiError> {
@@ -344,356 +161,6 @@ async fn public_voice_page(url: &str) -> Result<String, ApiError> {
     String::from_utf8(body).map_err(|_| upstream("Invalid public voice catalog"))
 }
 
-async fn google_public_voices(refresh: bool) -> Result<Vec<Value>, ApiError> {
-    static PUBLIC: PublicVoices = PublicVoices::new();
-    let voices = PUBLIC.names(
-        "https://docs.cloud.google.com/text-to-speech/docs/list-voices-and-types?hl=en",
-        refresh,
-        |text| text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | ':'))
-            .filter(|id| google_voice_name(id))
-            .collect(),
-    ).await?;
-    if voices.is_empty() {
-        return Err(upstream(
-            "The public voice catalog contains no recognized voice",
-        ));
-    }
-    Ok(voices
-        .iter()
-        .map(|id| voice(id, id, String::new(), "provider-catalog"))
-        .collect())
-}
-
-fn google_voice_name(id: &str) -> bool {
-    let mut parts = id.splitn(3, '-');
-    let (Some(lang), Some(country), Some(tail)) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    if !(2..=3).contains(&lang.len())
-        || !lang.bytes().all(|c| c.is_ascii_lowercase())
-        || country.len() != 2
-        || !country.bytes().all(|c| c.is_ascii_uppercase())
-    {
-        return false;
-    }
-    {
-        [
-            "Chirp3-HD-",
-            "Chirp-HD-",
-            "Neural2-",
-            "Standard-",
-            "Studio-",
-            "Wavenet-",
-            "Polyglot-",
-            "Journey-",
-            "Casual-",
-            "News-",
-        ]
-        .into_iter()
-        .any(|prefix| {
-            tail.strip_prefix(prefix).is_some_and(|suffix| {
-                !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
-            })
-        })
-    }
-}
-
-pub(super) async fn huggingface(
-    key: Option<&str>,
-    capability: &str,
-) -> Result<Vec<Value>, ApiError> {
-    const HUB: &str = "https://huggingface.co/api/models";
-    let key = key.ok_or_else(|| {
-        ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "A Hugging Face inference token is required",
-        )
-    })?;
-    let tasks: &[&str] = match capability {
-        "embedding" => &["feature-extraction", "sentence-similarity"],
-        "transcription" => &["automatic-speech-recognition"],
-        "speech" => &["text-to-speech"],
-        "image_generation" => &["text-to-image"],
-        _ => return Ok(Vec::new()),
-    };
-    let backends = match capability {
-        "image_generation" => "hf-inference",
-        "speech" => "deepinfra",
-        _ => "hf-inference,deepinfra",
-    };
-    let client = client()?;
-    let mut result = BTreeMap::new();
-    for &task in tasks {
-        let mut url = reqwest::Url::parse(HUB).expect("constant URL");
-        url.query_pairs_mut().extend_pairs([
-            ("inference_provider", backends),
-            ("pipeline_tag", task),
-            ("limit", "100"),
-            ("expand", "inferenceProviderMapping"),
-            ("expand", "tags"),
-        ]);
-        let mut visited = BTreeSet::new();
-        loop {
-            if !visited.insert(url.to_string()) {
-                return Err(upstream(
-                    "The Hugging Face catalog did not finish paginating",
-                ));
-            }
-            let request = client.get(url.clone()).bearer_auth(key);
-            let response = crate::core::http::control_request(request, 30)
-                .send()
-                .await
-                .map_err(|_| upstream("Hugging Face model discovery failed"))?;
-            if !response.status().is_success() {
-                return Err(upstream("Hugging Face rejected model discovery"));
-            }
-            let next = response
-                .headers()
-                .get(reqwest::header::LINK)
-                .and_then(|v| v.to_str().ok())
-                .and_then(hf_next)
-                .map(str::to_owned);
-            let page = read_json(response).await?;
-            for row in page
-                .as_array()
-                .ok_or_else(|| upstream("Invalid Hugging Face catalog"))?
-            {
-                let Some(id) =
-                    present(&row["id"]).filter(|id| bridge::huggingface::hub_model(id).is_some())
-                else {
-                    continue;
-                };
-                let mapping = &row["inferenceProviderMapping"];
-                let accepts = |name: &str, route: &Value| {
-                    let Some(route_task) = route["task"].as_str() else {
-                        return false;
-                    };
-                    if !backends.split(',').any(|allowed| name == allowed)
-                        || route["status"] != "live"
-                        || !tasks.contains(&route_task)
-                        || present(&route["providerId"]).is_none()
-                    {
-                        return false;
-                    }
-                    route_task != "sentence-similarity"
-                        || (name == "hf-inference"
-                            && array(&row["tags"])
-                                .iter()
-                                .any(|tag| tag == "feature-extraction"))
-                };
-                if !mapping
-                    .as_object()
-                    .is_some_and(|items| items.iter().any(|(name, route)| accepts(name, route)))
-                    && !array(mapping).iter().any(|route| {
-                        route["provider"]
-                            .as_str()
-                            .is_some_and(|name| accepts(name, route))
-                    })
-                {
-                    continue;
-                }
-                let mut model = resource(id, id, "model", "huggingface");
-                model["status"] = json!("live");
-                result.insert(id.to_owned(), model);
-            }
-            let Some(next) = next else {
-                break;
-            };
-            let parsed = reqwest::Url::parse(&next)
-                .map_err(|_| upstream("Invalid Hugging Face catalog continuation"))?;
-            if parsed.scheme() != "https"
-                || parsed.host_str() != Some("huggingface.co")
-                || parsed.port().is_some()
-                || parsed.path() != "/api/models"
-                || !parsed.username().is_empty()
-                || parsed.password().is_some()
-                || parsed.fragment().is_some()
-            {
-                return Err(upstream("Invalid Hugging Face catalog continuation"));
-            }
-            url = parsed;
-        }
-    }
-    Ok(result.into_values().collect())
-}
-
-fn hf_next(header: &str) -> Option<&str> {
-    header.split(',').find_map(|part| {
-        let (url, parameters) = part.trim().split_once('>')?;
-        parameters
-            .split(';')
-            .map(str::trim)
-            .any(|p| p == "rel=\"next\"" || p == "rel=next")
-            .then(|| url.strip_prefix('<'))
-            .flatten()
-    })
-}
-
-pub(super) async fn mammouth(base: &str, capability: &str) -> Result<Vec<Value>, ApiError> {
-    let base = base.trim_end_matches('/');
-    let root = base.strip_suffix("/v1").unwrap_or(base);
-    let client = client()?;
-    let (models, details) = tokio::try_join!(
-        catalog_json(
-            client
-                .get(format!("{root}/public/models"))
-        ),
-        catalog_json(
-            client
-                .get(format!("{root}/public/model/info"))
-        ),
-    )?;
-    let detail: BTreeMap<_, _> = array(&details["data"])
-        .iter()
-        .filter_map(|row| Some((row["model_name"].as_str()?, &row["model_info"])))
-        .collect();
-    let mut ids = BTreeSet::new();
-    let mut result = Vec::new();
-    for row in array(&models["data"]) {
-        let Some(id) = present(&row["id"]).filter(|id| ids.insert(*id)) else {
-            continue;
-        };
-        let empty = Value::Null;
-        let info = detail.get(id).copied().unwrap_or(&empty);
-        let mode = info["mode"].as_str();
-        if !matches!(
-            mode,
-            None | Some("chat" | "completion" | "embedding" | "image_generation")
-        ) {
-            continue;
-        }
-        let lower = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
-        let kind = if mode == Some("embedding") || lower.starts_with("text-embedding-") {
-            "embedding"
-        } else if mode == Some("image_generation")
-            || lower.starts_with("gpt-image-")
-            || (lower.starts_with("gemini-") && lower.contains("-image"))
-        {
-            "image_generation"
-        } else {
-            "chat"
-        };
-        let mut model = resource(
-            id,
-            id,
-            if id == "mammouth-recommended" {
-                "preset"
-            } else {
-                "model"
-            },
-            "mammouth",
-        );
-        let modality = json!({
-            "input_text":true,"output_text":kind=="chat","output_image":kind=="image_generation",
-            "input_image":kind!="embedding" && info["supports_vision"]==true,
-            "input_file":kind!="embedding" && info["supports_pdf_input"]==true,
-            "input_audio":kind=="chat" && info["supports_audio_input"]==true,
-            "input_video":kind=="chat" && info["supports_video_input"]==true,
-            "output_file":false,"output_audio":false,
-        });
-        add_capability(&mut model, kind);
-        if kind == "chat" {
-            for (field, cap) in [
-                ("input_image", "vision"),
-                ("input_audio", "audio_understanding"),
-                ("input_video", "video_understanding"),
-            ] {
-                if modality[field] == true {
-                    add_capability(&mut model, cap);
-                }
-            }
-        }
-        if !capability.is_empty()
-            && !array(&model["service_capabilities"])
-                .iter()
-                .any(|v| v == capability)
-        {
-            continue;
-        }
-        model["known_modalities"] = json!(
-            modality
-                .as_object()
-                .into_iter()
-                .flat_map(serde_json::Map::keys)
-                .collect::<Vec<_>>()
-        );
-        model["modalities"] = modality;
-        model["context_length"] = json!(
-            row["model_info"]["max_input_tokens"]
-                .as_i64()
-                .or_else(|| info["max_input_tokens"].as_i64())
-                .filter(|n| *n > 0)
-        );
-        let mut prices = serde_json::Map::new();
-        for (src, dst, units) in [
-            ("input_cost_per_token", "input", 1_000_000.0),
-            ("output_cost_per_token", "output", 1_000_000.0),
-            ("cache_read_input_token_cost", "cached_input", 1_000_000.0),
-            (
-                "cache_creation_input_token_cost",
-                "cache_write",
-                1_000_000.0,
-            ),
-            ("input_cost_per_image", "input_cost_per_image", 1.0),
-            ("output_cost_per_image", "output_cost_per_image", 1.0),
-        ] {
-            if let Some(rate) = number(&row["model_info"][src])
-                .or_else(|| number(&info[src]))
-                .filter(|n| *n >= 0.0 && (*n * units).is_finite())
-            {
-                prices.insert(dst.into(), json!(rate * units));
-            }
-        }
-        model["pricing"] = Value::Object(prices);
-        result.push(model);
-    }
-    Ok(result)
-}
-
-pub(super) async fn verify_mammouth(
-    base: &str,
-    key: Option<&str>,
-    models: &[Value],
-) -> Result<(), ApiError> {
-    let key = key.ok_or_else(|| {
-        ApiError::new(StatusCode::BAD_REQUEST, "A Mammouth credential is required")
-    })?;
-    let id = models
-        .first()
-        .and_then(|row| row["id"].as_str())
-        .ok_or_else(|| upstream("Mammouth returned no matching model"))?;
-    let mut url = provider_resources::safe_endpoint(base)?;
-    let add_prefix = !url.path().trim_end_matches('/').ends_with("/v1");
-    {
-        let mut segments = url
-            .path_segments_mut()
-            .map_err(|_| upstream("Invalid Mammouth endpoint"))?;
-        segments.pop_if_empty();
-        if add_prefix {
-            segments.push("v1");
-        }
-        segments.extend(["models", id]);
-    }
-    catalog_json(
-        client()?
-            .get(url)
-            .bearer_auth(key),
-    )
-    .await?;
-    Ok(())
-}
-
-pub(super) async fn verify_openrouter(base: &str, key: Option<&str>) -> Result<(), ApiError> {
-    let data = quota_payload(base, "key", key, false).await?;
-    if data["data"]["is_management_key"] != false {
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "OpenRouter requires an inference API key",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) async fn quota(state: &AppState, p: &Provider) -> Result<Value, ApiError> {
     let profile = p
         .legacy_profile()
@@ -704,132 +171,25 @@ pub(super) async fn quota(state: &AppState, p: &Provider) -> Result<Value, ApiEr
                 "This provider does not publish quota information",
             )
         })?;
-    if profile.code == CHATGPT {
-        return bridge::openai::codex::catalog::quota(state, p.id, p.user_id).await;
+    let adapter = profile.adapter;
+    if let Some(account) = &adapter.account {
+        return (account.quota)(state, p.id, p.user_id).await;
     }
     let key = provider_admin::credential(state, p.api_key.as_deref())?;
-    let management =
-        if profile.code == "openrouter" && p.catalog_code.as_deref() == Some("openrouter") {
-            provider_admin::credential(state, p.management_api_key.as_deref())?
-        } else {
-            None
-        };
-    let base = profile.base_url;
-    let root = base.strip_suffix("/v1").unwrap_or(base);
-    let mut windows = Vec::new();
-    let mut scope = "account";
-    match profile.code {
-        "openrouter" => {
-            let use_management;
-            let info;
-            if management.is_some() {
-                use_management = true;
-                info = Value::Null;
-            } else {
-                info = quota_payload(base, "key", key.as_deref(), false).await?;
-                use_management = info["data"]["is_management_key"] == true;
-            }
-            if use_management {
-                let data = quota_payload(
-                    base,
-                    "credits",
-                    management.as_deref().or(key.as_deref()),
-                    false,
-                )
-                .await?;
-                let balance = unsigned(&data["data"]["total_credits"])
-                    .zip(unsigned(&data["data"]["total_usage"]))
-                    .map(|(total, used)| total - used);
-                windows.extend(amount("balance", "USD", None, None, balance, None));
-            } else {
-                windows.extend(amount(
-                    "budget",
-                    "USD",
-                    None,
-                    None,
-                    number(&info["data"]["limit_remaining"]),
-                    None,
-                ));
-                scope = "api_key";
-            }
-        }
-        "mammouth" => {
-            let data = quota_payload(root, "key/info", key.as_deref(), false).await?;
-            let info = &data["info"];
-            windows.extend(amount(
-                "budget",
-                "USD",
-                unsigned(&info["spend"]),
-                unsigned(&info["max_budget"]),
-                None,
-                reset(&info["budget_reset_at"]),
-            ));
-            scope = "api_key";
-        }
-        "deepseek" => {
-            let base = p.base_url.trim_end_matches('/');
-            let root = base.strip_suffix("/v1").unwrap_or(base);
-            let data = quota_payload(root, "user/balance", key.as_deref(), false).await?;
-            for row in array(&data["balance_infos"]) {
-                if let Some(currency @ ("USD" | "CNY")) = row["currency"].as_str() {
-                    windows.extend(amount(
-                        "balance",
-                        currency,
-                        None,
-                        None,
-                        number(&row["total_balance"]),
-                        None,
-                    ));
-                }
-            }
-        }
-        "elevenlabs" => {
-            let data = quota_payload(
-                p.base_url.trim_end_matches('/'),
-                "user/subscription",
-                key.as_deref(),
-                true,
-            )
-            .await?;
-            windows.extend(amount(
-                "credits",
-                "credits",
-                unsigned(&data["character_count"]),
-                unsigned(&data["character_limit"]),
-                None,
-                reset(&data["next_character_count_reset_unix"]),
-            ));
-        }
-        "sunoapi" => {
-            let data = quota_payload(
-                p.base_url.trim_end_matches('/'),
-                "generate/credit",
-                key.as_deref(),
-                false,
-            )
-            .await?;
-            if data["code"] != 200 {
-                return Err(upstream("SunoAPI quota is unavailable"));
-            }
-            windows.extend(amount(
-                "credits",
-                "credits",
-                None,
-                None,
-                unsigned(&data["data"]),
-                None,
-            ));
-        }
-        _ => unreachable!("checked quota support"),
-    }
-    Ok(json!({"windows":windows,"scope":scope,"checked_at":Utc::now()}))
+    let management = if adapter.management_key && p.catalog_code.as_deref() == Some(profile.code) {
+        provider_admin::credential(state, p.management_api_key.as_deref())?
+    } else {
+        None
+    };
+    let quota = adapter.quota.expect("quota support checked");
+    (quota)(&p.base_url, key.as_deref(), management.as_deref()).await
 }
 
-async fn quota_payload(
+pub(crate) async fn quota_payload(
     base: &str,
     path: &str,
     key: Option<&str>,
-    xi: bool,
+    header: Option<&str>,
 ) -> Result<Value, ApiError> {
     let key = key.ok_or_else(|| {
         ApiError::new(
@@ -838,19 +198,19 @@ async fn quota_payload(
         )
     })?;
     let request = crate::core::http::control_request(client()?.get(format!("{base}/{path}")), 20);
-    request_json(if xi {
-        request.header("xi-api-key", key)
+    request_json(if let Some(header) = header {
+        request.header(header, key)
     } else {
         request.bearer_auth(key)
     })
     .await
 }
 
-fn unsigned(value: &Value) -> Option<f64> {
+pub(crate) fn unsigned(value: &Value) -> Option<f64> {
     number(value).filter(|n| *n >= 0.0)
 }
 
-fn reset(value: &Value) -> Option<DateTime<Utc>> {
+pub(crate) fn reset(value: &Value) -> Option<DateTime<Utc>> {
     if let Some(stamp) = value.as_str() {
         return DateTime::parse_from_rfc3339(stamp).ok().map(|t| t.to_utc());
     }
@@ -860,7 +220,7 @@ fn reset(value: &Value) -> Option<DateTime<Utc>> {
         .and_then(|stamp| DateTime::from_timestamp(stamp, 0))
 }
 
-fn amount(
+pub(crate) fn amount(
     name: &str,
     unit: &str,
     used: Option<f64>,
@@ -883,6 +243,10 @@ fn amount(
     )
 }
 
+#[cfg(test)]
+use super::provider_resources;
+#[cfg(test)]
+use crate::bridge;
 #[cfg(test)]
 #[path = "tests/provider_specialized/mod.rs"]
 mod tests;

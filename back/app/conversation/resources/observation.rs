@@ -1,7 +1,7 @@
 //! A sealed round may include protected rows from other domains. Check their
 //! original links without exporting messages, traces or live timings again.
 use super::*;
-use crate::app::llm;
+use crate::app::inference;
 use serde::{Deserialize, Serialize};
 
 const DENIED: InferenceError = InferenceError::Forbidden;
@@ -178,7 +178,7 @@ impl Observation {
                 return Err(DENIED);
             }
         }
-        llm::inspection::authorize_round_calls(
+        inference::inspection::authorize_round_calls(
             tx,
             owner,
             self.agent,

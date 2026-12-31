@@ -2,7 +2,7 @@
 use super::{commands, manual_run, read, referrers};
 use crate::{
     app::{
-        harness::contracts::InferenceError, services::native_capabilities::GoalChange as Change,
+        inference::contracts::InferenceError, services::native_capabilities::GoalChange as Change,
     },
     core::authorize,
 };

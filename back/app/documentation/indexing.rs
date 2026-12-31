@@ -7,7 +7,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    app::{llm::configured_embeddings, services::native_capabilities::documentation_index_needed},
+    app::{inference::configured_embeddings, services::native_capabilities::documentation_index_needed},
     core::crypto::Encryption,
 };
 

@@ -7,7 +7,7 @@ use sqlx::{Postgres, Transaction};
 use crate::app::{
     agent::directory::active_team_agent_ids,
     connection::delegated_catalogue::{self as catalogue, DEFAULT_LIMIT, Filters},
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
 };
 
 use super::{

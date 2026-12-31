@@ -14,15 +14,12 @@ use super::{
 use crate::{
     app::services::runtime_grants,
     app::{
-        agent::{dialogue::lock_human_dialogue_for_role, execution::managed},
+        agent::dialogue::lock_human_dialogue_for_role, orchestration::execution::managed,
         conversation::{
             deep_text_admission as deep,
             text_admission::{self, TextRejection, Turn},
         },
-        harness::{
-            contracts::{AIResult, InferenceError, PromptMessage},
-            events::redacted_failure,
-        },
+        inference::contracts::{AIResult, InferenceError, PromptMessage}, orchestration::events::redacted_failure,
         harnesses::external::{self, DRIVER, Endpoint},
         messenger::{
             native_input::{self, Target, context::{self, Audience}},
@@ -454,7 +451,7 @@ async fn transition(
             .bind(job.lease)
             .fetch_one(&mut *tx)
             .await?;
-            let frozen = crate::app::llm::store::hydrate_input(job.lease, input)
+            let frozen = crate::app::inference::store::hydrate_input(job.lease, input)
                 .await
                 .map_err(|error| TextRejection::Inference(store_error(error)))?;
             let prompt = frozen["prompt"]
@@ -608,9 +605,9 @@ async fn run(
     key: Option<Arc<Encryption>>,
     shutdown: CancellationToken,
 ) -> Result<(), TextRejection> {
-    let mut changes = crate::app::llm::store::Changes::new(job.lease);
+    let mut changes = crate::app::inference::store::Changes::new(job.lease);
     if let Some(request) = transition(&pool, job, key.as_deref(), Phase::Start).await? {
-        let answer = crate::app::harness::events::AgentAttempt {
+        let answer = crate::app::orchestration::events::AgentAttempt {
             call_id: request.call_id,
             attempt_id: job.id,
         }

@@ -2,6 +2,20 @@
 
 # Flux d’exécution agentique
 
+La [décision 0365](../../../../_bmad-output/decisions/0365-orchestration-inference.md) sépare la gestion (`app.agent`, `app.llm`, `app.work`) de l’exécution. Un tour entre par `app.orchestration`. Une demande simple entre directement par `app.inference`. Ce dernier module possède le journal `llm_calls` commun aux deux parcours.
+
+La préparation des prompts appartient à [l’orchestration](../../../../back/app/orchestration/prompts.rs).
+Elle ajoute notamment le schéma JSON demandé ou l’historique d’une correction.
+Un appel simple peut réutiliser cette préparation sans ouvrir de tour. Le serveur
+relie les contrats de préparation et de reprise à leurs implémentations dans
+[modules.rs](../../../../back/modules.rs).
+
+Le [coordinateur](../../../../back/app/orchestration/scheduler.rs) suit les admissions
+Chat et Work, les analyses documentaires et la récupération des résultats.
+La [file d’inférence](../../../../back/app/inference/worker.rs) réserve la capacité
+et journalise chaque appel physique. En cas de demande d’outil, [l’orchestration](../../../../back/app/orchestration/turns.rs)
+vérifie la réponse, fait exécuter l’action autorisée et décide de la suite.
+
 Le contrôleur texte restitue un seul tour de réponse. Il coupe les faux échanges
 horodatés générés hors des citations, les retire du contexte réutilisé et refuse avant
 exécution les outils qui les suivent. Le SDK fournit son retry borné habituel, sans
@@ -303,7 +317,7 @@ relit les lots enregistrés sur disque, puis attend les nouveaux fragments en m�
 La reprise de lecture ne relance aucun appel payant. Une pause, un arrêt ou un résultat
 validé en base réveille également les lecteurs.
 
-La façade Rust `app.agent.execution` expose cinq opérations
+La façade Rust `app.orchestration.execution` expose cinq opérations
 internes. Le domaine demande une exécution avec `submit` et garde son
 `execution_id`. Un appel direct utilise le modèle demandé. Pour un profil
 d’agent, Work ou Conversation vérifie l’origine et les droits dans la transaction
@@ -393,7 +407,7 @@ couvre aussi les modèles déjà configurés ; son absence ne bloque pas l'appel
 explicites des appels courts et le refus des résultats incomplets restent inchangés.
 Voir [0139](../../../../_bmad-output/decisions/0139-provider-output-capacity.md).
 
-Les modèles internes Chat/Responses traversent la façade d’inférence durable de `app.llm`.
+Les modèles internes Chat/Responses traversent la façade d’inférence durable de `app.inference`.
 Le Dispatcher utilise aussi l’adaptateur structuré, avec son schéma et contexte
 de validation figés. L’admission est committée avant le départ du worker ; ses leases,
 événements et résultats ne remplacent ni les tentatives travail ni les checkpoints d’outils.
@@ -401,7 +415,7 @@ de validation figés. L’admission est committée avant le départ du worker ; 
 utilise le même journal tout en gardant ses retries métier.
 
 Pour les réponses texte de Claude Agent, de Rig et des appels LLM simples,
-`InferenceFacade` applique les règles de `back/app/harness/inference/sanitization.rs`
+`InferenceFacade` applique les règles de `back/app/inference/facade/sanitization.rs`
 avant de publier chaque bloc et traite séparément la réponse finale. La première règle
 remplace les liens de ressources reconnus sur l’origine `APP_HOST` par leur URI native.
 Elle décode une seule fois la valeur de `/files?uri=…`. Chaque bloc conserve la fin
@@ -620,7 +634,7 @@ temps réel conservent leur chemin spécifique sans travail.
 ```text
 Work PostgreSQL ── app.work scheduler/agent_adapter ──► AgentWorkPort
        │                                                │
-       └──────────────► app.agent facade ◄──────────────┘
+       └──────────────► app.orchestration ◄──────────────┘
                               │
                dispatcher + politique du driver
                               │
@@ -636,8 +650,8 @@ Work PostgreSQL ── app.work scheduler/agent_adapter ──► AgentWorkPort
                   └─ enveloppe V1 validée
                       ┌───────┴────────┐
                       ▼                ▼
-       app.harness           app.harnesses
- Rig / Claude Agent         OpenAI Messages externe
+       bridge.rig / bridge.claude_agent    app.harnesses
+       app.inference                      OpenAI Messages externe
                       └───────┬────────┘
                               ▼
               messages* + ExecutionResult unique
@@ -665,18 +679,18 @@ Deep. Voir la [décision 0332](../../../../_bmad-output/decisions/0332-embedded-
 | Décision | Propriétaire |
 |---|---|
 | Phase, lease, tentative, pause, reprise | `app.work` |
-| Driver disponible et descripteur | registre `app.agent` |
-| Route EXEC/PLAN et effort | dispatcher `app.agent` borné par la politique du harnais sélectionné |
+| Driver disponible et descripteur | registre `app.orchestration` |
+| Route EXEC/PLAN et effort | dispatcher `app.orchestration` borné par la politique du harnais sélectionné |
 | Activation du planner | `DriverPipelinePolicy` |
 | Tous les usages LLM | niveau texte ou colonne spécialisée du profil effectif, sauf surcharge durable de raisonnement portée par le travail |
-| Modèle standard/high | resolver `app.agent`, une fois par run |
+| Modèle standard/high | resolver `app.orchestration`, une fois par run |
 | Session conversationnelle | projection du journal `app.messenger` |
 | Rappel de mémoire durable | `app.memory`, ACL et budget avant le driver |
 | Ressources actives du travail | Working Set racine possédé par `app.work` |
-| Adaptation au runtime Rig Core | `app.harness` |
+| Adaptation au runtime Rig Core | `bridge.rig` |
 | Adaptation aux Harness réseau | client commun `app.harnesses` |
-| Claude Agent | SDK embarqué dans `app.harness` |
-| Validation du stream et application du résultat | façade `app.agent` |
+| Claude Agent | SDK embarqué dans `bridge.claude_agent` |
+| Validation du stream et application du résultat | façade `app.orchestration` |
 | Projection d'un résultat terminal dans une conversation | `app.conversation` |
 
 `app.work` ne choisit ni le driver, ni le modèle, ni l’activation des aides. Un driver ne
@@ -1363,7 +1377,7 @@ Le champ de présentation `prompt` d'un appel `agent.exec` projette l'objectif d
 les messages exacts envoyés au fournisseur restent séparément dans `request_messages`, y compris
 les rappels techniques ajoutés par un Harness. Le coût rapporté par le fournisseur est prioritaire
 sur l'estimation issue des tarifs configurés ; un
-adaptateur enregistré dans `app.llm.provider_facade` peut normaliser une forme propre au
+adaptateur enregistré dans `app.inference.adapters` peut normaliser une forme propre au
 fournisseur. `inference_cost` conserve ce montant comparable et `cost` représente le montant
 facturé. Pour un modèle marqué `is_subscription`, chaque trace fige ce choix et conserve
 `inference_cost`, mais son `cost` facturé vaut zéro. Le dashboard agrège le `cost` historique
@@ -1386,10 +1400,10 @@ Process affecté via `process_start_conversation`, ou un travail autosuffisante 
 Le pipeline vocal utilise Rig Core à chaque nouveau round. Les appels sont journalisés
 en `conversation.audio` avec leur round et le demandeur.
 
-Le mode vocal `realtime` ne découpe pas l’audio en exécutions textuelles. `app.agent` compose une
+Le mode vocal `realtime` ne découpe pas l’audio en exécutions textuelles. `app.orchestration` compose une
 fois l’identité, le prompt commun et les providers de contexte dans un
 `RealtimeAgentContext`. `app.voice` ouvre ensuite une session via le contrat fournisseur de
-`app.llm.provider_facade`; le bridge concret traduit uniquement le protocole distant.
+`app.inference.adapters`; le bridge concret traduit uniquement le protocole distant.
 
 Les outils vocaux natifs sont exécutés dans l'ordre par un worker propre à l'appel,
 avec une file bornée et le round d'autorité figé à la réception. La lecture des événements
@@ -1551,10 +1565,11 @@ déjà enregistrées conservent leur moteur.
 
 ## Points d’entrée à lire
 
-- Contrats et exécution — `back/app/agent/mod.rs`, `back/app/harness/mod.rs`.
+- Contrats et exécution — `back/app/orchestration/mod.rs`, `back/app/inference/mod.rs`.
 - Sélection du moteur — `back/app/harnesses/configuration.rs`.
 - Découverte des outils — `back/app/services/inventory_router.rs`.
-- Persistance et commandes — `back/app/work/mod.rs`.
+- Persistance des travaux — `back/app/work/mod.rs`.
+- Commandes et exécution — `back/app/orchestration/work/native_router.rs`.
 - Contexte — [flux mémoire](memory.md).
 - Conversations — `back/app/voice/mod.rs`, `back/app/chat/mod.rs`, [Messenger](messaging.md).
 

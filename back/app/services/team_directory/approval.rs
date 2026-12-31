@@ -10,7 +10,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::harness::contracts::InferenceError,
+    app::inference::contracts::InferenceError,
     app::services::authorization_read::notifications,
     core::{authorize, crypto::Encryption},
 };
@@ -32,7 +32,7 @@ pub(crate) use generation::generation;
 pub(crate) mod inspection;
 use crate::app::services::native_capabilities::Inspection;
 use crate::app::services::native_capabilities::search;
-use crate::app::work::inference::tool_effects::service_skill;
+use crate::app::orchestration::work::inference::tool_effects::service_skill;
 mod history;
 mod inactive;
 pub(crate) mod native;
@@ -221,6 +221,7 @@ impl DirectoryApprovalInput {
                 .map(DirectoryReadOutcome::Page),
             Self::Agents(arguments) => crate::app::agent::directory::list(db, arguments.clone())
                 .await
+                .map_err(InferenceError::from)
                 .map(DirectoryReadOutcome::Page),
             Self::Members(arguments) => members::list(db, arguments.clone()).await,
         }
@@ -715,7 +716,7 @@ async fn snapshot_for(
     } else if let DirectoryApprovalInput::Console(op, args, expected) = &proposal.arguments {
         match proposal.context {
             ApprovalContext::Work { work_id, requester_user_id, .. } if requester_user_id == owner.user_id => {
-                if crate::app::work::skill_admission::authorized(db, proposal.agent_id, work_id).await?.is_some() {
+                if crate::app::orchestration::work::skill_admission::authorized(db, proposal.agent_id, work_id).await?.is_some() {
                     return Err(InferenceError::Forbidden);
                 }
             }
@@ -741,7 +742,7 @@ async fn snapshot_for(
             return Err(InferenceError::Forbidden);
         };
         if requester_user_id != owner.user_id
-            || crate::app::work::skill_admission::authorized(db, proposal.agent_id, work_id).await?.is_some()
+            || crate::app::orchestration::work::skill_admission::authorized(db, proposal.agent_id, work_id).await?.is_some()
         {
             return Err(InferenceError::Forbidden);
         }
@@ -770,7 +771,7 @@ async fn snapshot_for(
         let mut tool = json!({"code":"browser", "search":plan.snapshot()});
         // A Service generation Work may lose its original role while waiting
         // for approval or between the committed claim and the network call.
-        if let Some(work_id) = work && let Some(target) = crate::app::work::skill_admission::authorized(
+        if let Some(work_id) = work && let Some(target) = crate::app::orchestration::work::skill_admission::authorized(
             db, proposal.agent_id, work_id,
         ).await? {
             tool["service_skill"] = Value::String(target);
@@ -1182,7 +1183,7 @@ async fn reserve_snapshot(
         && matches!(proposal.arguments,DirectoryApprovalInput::List(_)|DirectoryApprovalInput::Members(_)|DirectoryApprovalInput::Agents(_))
         && snapshot.arguments.bytes().all(|c| c.is_ascii_alphanumeric() || b"{}[]\":,_ -".contains(&c)) {
         let detail=format!("Work {work_id}\n{name} {}",snapshot.arguments);
-        let room = crate::app::work::execution::approval_room(
+        let room = crate::app::orchestration::work::execution::approval_room(
             db,
             work_id,
             proposal.agent_id,
@@ -1503,7 +1504,7 @@ async fn complete_locked(
                 crate::app::document::file_change::artifact(db, proposal.agent_id, work_id, uri)
                     .await?
             {
-                crate::app::work::inference::tool_effects::record_file(
+                crate::app::orchestration::work::inference::tool_effects::record_file(
                     db,
                     work_id,
                     proposal.operation_id,

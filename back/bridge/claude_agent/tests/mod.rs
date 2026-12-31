@@ -5,7 +5,7 @@ use futures_util::StreamExt;
 
 use super::*;
 use super::execution::WIRE_MODEL;
-use crate::app::harness::contracts::{
+use crate::app::inference::contracts::{
     AIMessage, MessageType, ModelParameters, PromptMessage, PromptRole,
 };
 

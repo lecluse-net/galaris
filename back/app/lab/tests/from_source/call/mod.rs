@@ -83,7 +83,7 @@ async fn postgres_lab_from_source_scopes_calls_and_invalidates_changed_prompt_co
     // The same scope must hold when only the frozen request and result
     // references remain in SQL. Roll back this variant before legacy replay.
     {
-        use crate::app::llm::store::files;
+        use crate::app::inference::store::files;
         let mut tx = pool.begin().await?;
         let owner: i32 = sqlx::query_scalar("SELECT user_id FROM agents WHERE id=$1")
             .bind(agent)

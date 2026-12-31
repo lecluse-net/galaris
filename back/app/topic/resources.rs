@@ -1,7 +1,7 @@
 //! Topic metadata exposed to an agent through File Sharing.
 //! A Topic account does not grant access to the records attached to it.
 use super::read::Topic;
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

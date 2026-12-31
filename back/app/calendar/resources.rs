@@ -1,7 +1,7 @@
 //! Credential-free metadata for galaris://calendar/<feed>. The console and
 //! agent directory supply their own current delegation, never a cached ACL.
 use crate::app::{
-    harness::contracts::InferenceError, services::native_capabilities::resource_owners,
+    inference::contracts::InferenceError, services::native_capabilities::resource_owners,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;

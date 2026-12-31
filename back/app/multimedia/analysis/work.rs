@@ -2,7 +2,7 @@
 //! selected model, private memory and (for STT) published output.
 use super::*;
 use crate::{
-    app::{agent::execution::media::WorkSource, memory::media_analysis},
+    app::{inference::media::WorkSource, memory::media_analysis},
     core::authorize,
 };
 

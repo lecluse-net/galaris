@@ -4,7 +4,7 @@ use super::{
     archives::Files, change::files::Pending, lock_agent_assignment_catalogue, metadata, runtime,
     storage,
 };
-use crate::app::{harness::contracts::InferenceError, services::native_capabilities as caps};
+use crate::app::{inference::contracts::InferenceError, services::native_capabilities as caps};
 use crate::core::util::{redact_secrets, safe_text};
 use serde::Deserialize;
 use serde_json::{Value, json};

@@ -341,7 +341,7 @@ pub(super) async fn fallback(
     url: &str,
     fixture: &draft_http::Fixture<'_>,
     provider: &Provider,
-    ctx: &crate::app::agent::execution::Context<'_>,
+    ctx: &crate::app::orchestration::execution::Context<'_>,
 ) {
     let before = provider.seen.lock().unwrap().len();
     let owner = draft_http::browser(pool, fixture).await;
@@ -530,7 +530,7 @@ pub(super) async fn fallback(
     }
     let (round, attempt) = delivery_ids(pool, &mixed).await;
     let snapshot =
-        Box::pin(crate::app::llm::store::approvals::tests::snapshot(ctx, attempt)).await;
+        Box::pin(crate::app::inference::store::approvals::tests::snapshot(ctx, attempt)).await;
     assert!(!serde_json::to_string(&snapshot).unwrap().contains(FRAGMENT));
     assert!(snapshot.get("latest").is_none());
     let activity = format!("{}/activity", url.strip_suffix("/draft").unwrap());

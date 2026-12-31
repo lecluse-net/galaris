@@ -102,7 +102,7 @@ pub(super) async fn exercise(
                 Some(&forged),
             )
             .await,
-            Err(crate::app::harness::contracts::InferenceError::Forbidden)
+            Err(crate::app::inference::contracts::InferenceError::Forbidden)
         ));
         tx.rollback().await?;
     }
@@ -300,7 +300,7 @@ async fn check_private_files(
         for (reader, user) in [(other, Some(manager)), (agent, None)] {
             assert!(matches!(
                 managed::read(&mut tx, reader, user, tool, arguments(uri)).await,
-                Err(crate::app::harness::contracts::InferenceError::Forbidden)
+                Err(crate::app::inference::contracts::InferenceError::Forbidden)
             ));
         }
     }
@@ -331,15 +331,15 @@ async fn check_private_files(
         .await?;
     assert!(matches!(
         managed::authorize_observation(&mut tx, agent, manager, uri, &observed).await,
-        Err(crate::app::harness::contracts::InferenceError::Forbidden)
+        Err(crate::app::inference::contracts::InferenceError::Forbidden)
     ));
     assert!(matches!(
         managed::authorize_listing(&mut tx, agent, manager, "file_list", &arguments("file://"), &listing).await,
-        Err(crate::app::harness::contracts::InferenceError::Forbidden)
+        Err(crate::app::inference::contracts::InferenceError::Forbidden)
     ));
     assert!(matches!(
         managed::authorize_listing(&mut tx, agent, manager, "file_search", query.as_object().unwrap(), &hits).await,
-        Err(crate::app::harness::contracts::InferenceError::Forbidden)
+        Err(crate::app::inference::contracts::InferenceError::Forbidden)
     ));
     tx.rollback().await?;
     Ok(())

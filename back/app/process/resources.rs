@@ -3,7 +3,7 @@
 use super::run_access::{LOCKED_NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::{
     app::{
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         services::native_capabilities::{ResourceScope, resource_scope},
     },
     core::util::redact_secrets,

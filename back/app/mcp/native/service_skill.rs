@@ -1,7 +1,7 @@
 //! Package writes from a Service generation or weekly review Work use the
 //! same commit guard and the same live admission as ordinary Work calls.
 use super::*;
-use crate::app::{skill::change::files::Pending, work::inference::tool_effects};
+use crate::app::{skill::change::files::Pending, orchestration::work::inference::tool_effects};
 
 pub(crate) fn direct(binding: &Binding, call: &EffectCall) -> bool {
     !binding.ask

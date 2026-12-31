@@ -4,6 +4,7 @@ use crate::app::llm::provider_catalog::ProviderProfile;
 use crate::modules::Module;
 
 pub(crate) const API_PROFILE: ProviderProfile = ProviderProfile {
+    adapter: &llm::API_MANAGEMENT,
     code: "openai-api",
     display_name: "OpenAI API",
     provider_type: "openai_compatible",
@@ -30,6 +31,7 @@ pub(crate) const API_PROFILE: ProviderProfile = ProviderProfile {
 };
 
 pub(crate) const CHATGPT_PROFILE: ProviderProfile = ProviderProfile {
+    adapter: &llm::CHATGPT_MANAGEMENT,
     code: "openai-chatgpt",
     display_name: "OpenAI — ChatGPT",
     provider_type: "openai_chatgpt",
@@ -52,3 +54,9 @@ pub(crate) const MODULE: Module = Module::new("bridge.openai");
 pub(crate) mod realtime;
 
 pub(crate) mod native_image;
+
+pub(crate) mod llm;
+
+pub(crate) mod catalog;
+
+pub(crate) mod llm_audio;

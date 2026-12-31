@@ -222,7 +222,7 @@ pub(super) async fn authorize_read(
         Permit::DocumentRead(permit) => permit.authorize_observation(tx, args, result).await,
         Permit::Analysis(permit) => permit.authorize_observation(tx, args, result).await,
         Permit::AgentReference(_) if result == "Agent unavailable in the delegated management scope." => Ok(()),
-        Permit::AgentReference(permit) => permit.authorize_observation(tx, args, result).await,
+        Permit::AgentReference(permit) => permit.authorize_observation(tx, args, result).await.map_err(Into::into),
         Permit::AgentGet => {
             let id = args.get("agent_id").and_then(Value::as_i64)
                 .and_then(|v| i32::try_from(v).ok()).ok_or(denied)?;
@@ -231,7 +231,7 @@ pub(super) async fn authorize_read(
             {
                 return Ok(());
             }
-            crate::app::agent::directory::profile::authorize_observation(tx, binding.agent, &[id], false).await
+            crate::app::agent::directory::profile::authorize_observation(tx, binding.agent, &[id], false).await.map_err(Into::into)
         }
         Permit::AdminRead(permit) => permit.authorize_observation(tx, &Value::Object(args.clone())).await,
         Permit::Detail(_) if result == "Service not found." => Ok(()),

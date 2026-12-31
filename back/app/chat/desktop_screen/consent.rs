@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     app::{
         conversation::inference::{RoundClaim, authorize_native_round_source},
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
     },
     core::crypto::Encryption,
 };

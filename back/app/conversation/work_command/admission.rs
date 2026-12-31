@@ -17,13 +17,13 @@ use crate::{
             text_admission::{self, ModelIssue, TextRejection, TextTier},
         },
         dispatch::Effort,
-        harness::{
+        inference::{
             contracts::{InferenceError, InferenceRequest, ModelParameters, Output, PromptRole},
-            inference::InferenceFacade,
+            facade::InferenceFacade,
         },
-        llm::store::{InferenceAuthority, InferenceStore},
+        inference::store::{InferenceAuthority, InferenceStore},
         messenger::native_input::{self, Target},
-        work::{LaunchError, chat_admission::validate_auto_models_in},
+        orchestration::work::{LaunchError, chat_admission::validate_auto_models_in},
     },
     core::crypto::Encryption,
 };
@@ -83,7 +83,7 @@ pub(crate) async fn admit(
     let route = crate::app::dispatch::requested_route(command.raw);
     let plan = route == Some("PLAN");
     if plan || (route.is_none() && command.effort == Some(Effort::High)) {
-        crate::app::work::chat_admission::validate_high_in(
+        crate::app::orchestration::work::chat_admission::validate_high_in(
             db,
             plan,
             target.agent_id,
@@ -106,7 +106,7 @@ pub(crate) async fn admit(
     )
     .await?;
     const PROMPT: &str = "ai.work-objective-system-prompt";
-    let system_prompt = crate::app::agent::prompts::render(db, target.agent_id, "work-objective", &[PROMPT]).await?;
+    let system_prompt = crate::app::orchestration::prompts::render(db, target.agent_id, "work-objective", &[PROMPT]).await?;
     let history = native_input::history(db, target, command.message_id).await?;
     let chronology = history
         .into_iter()
@@ -132,7 +132,7 @@ pub(crate) async fn admit(
             .reasoning_effort_override
             .map(str::to_owned)
             .or(model.reasoning_effort),
-        request_limit: Some(crate::app::llm::embedded_limit::limits(db, false).await?.0),
+        request_limit: Some(crate::app::inference::embedded_limit::limits(db, false).await?.0),
     };
     let request = InferenceRequest {
         run_id: claim.round_id,

@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
-    llm::store::InferenceStore,
-    work::{LaunchError, native_text::delegation},
+    inference::store::InferenceStore,
+    orchestration::work::{LaunchError, native_text::delegation},
 };
 use sqlx::Acquire;
 use uuid::Uuid;

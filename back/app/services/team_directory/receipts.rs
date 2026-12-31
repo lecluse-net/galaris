@@ -17,7 +17,7 @@ impl DirectoryRead {
             Self::Members if content == TEAM_NOT_FOUND_MESSAGE => Ok(true),
             Self::Members => member_receipt_visible(db, args, content).await,
             Self::Agents => {
-                agent_directory::receipt_visible(db, &self.normalized(args.clone()), content).await
+                agent_directory::receipt_visible(db, &self.normalized(args.clone()), content).await.map_err(Into::into)
             }
         }
     }

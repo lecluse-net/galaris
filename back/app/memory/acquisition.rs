@@ -1,7 +1,7 @@
 //! Private atomic Work memories. Keep journal, source, revision and outbox
 //! in the transaction that also commits the tool receipt.
 use super::projection::{digest, fingerprint, snapshot_revision, stage_index};
-use crate::app::{contact, harness::contracts::InferenceError};
+use crate::app::{contact, inference::contracts::InferenceError};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;

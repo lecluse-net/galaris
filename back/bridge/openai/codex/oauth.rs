@@ -10,7 +10,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use url::form_urlencoded::Serializer;
 
 use crate::{
-    app::{harness::contracts::InferenceError, llm::codex_accounts},
+    app::{inference::contracts::InferenceError, llm::codex_accounts},
     core::crypto::Encryption,
 };
 

@@ -1,7 +1,7 @@
 //! Agent-facing read projections of authenticated personal Chat rooms.
 //! A cursor belongs to one exact connection and external room identifier.
 use super::{DateTime, Tx, Utc, Uuid, Value, encode_locator};
-use crate::app::{harness::contracts::InferenceError, messenger::native_input};
+use crate::app::{inference::contracts::InferenceError, messenger::native_input};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::json;

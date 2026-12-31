@@ -11,7 +11,7 @@ use crate::{
     app::{
         agent::{DEFAULT_CREATION_DRIVER, preparation::DriverInfo},
         dispatch::{DriverPolicy, Effort},
-        harness::claude_execution::runtime_unavailability,
+        orchestration::claude_execution::runtime_unavailability,
     },
     core::{http::AppState, store::Store},
 };

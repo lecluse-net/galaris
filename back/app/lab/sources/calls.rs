@@ -1,8 +1,8 @@
 use super::*;
 use crate::app::{
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     lab::{datasets::case_edit, from_source::call::markers, mcp::source_import::trace},
-    llm::store::trace_references,
+    inference::store::trace_references,
 };
 use futures_util::TryStreamExt;
 use regex::Regex;

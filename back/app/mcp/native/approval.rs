@@ -443,7 +443,7 @@ async fn add_approvals(
             continue;
         }
         let (service, connection, permit) =
-            match agent_management::Permit::authorize_with_mode(tx, agent, query, true).await {
+            match agent_management::Permit::authorize_with_mode(tx, agent, query, true).await.map_err(InferenceError::from) {
                 Ok(grant) => grant,
                 Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => continue,
                 Err(error) => return Err(error),
@@ -622,8 +622,8 @@ pub(super) async fn proposal(
     if active.leaf.is_some() {
         return Err(InferenceError::Forbidden);
     }
-    if crate::app::work::inference::process_operation::scoped(claim) {
-        crate::app::work::inference::process_operation::check_call(tx, claim, call).await?;
+    if crate::app::orchestration::work::inference::process_operation::scoped(claim) {
+        crate::app::orchestration::work::inference::process_operation::check_call(tx, claim, call).await?;
     }
     if access.service_skill.is_some()
         && binding.name != search::SEARCH_WEB.name
@@ -689,7 +689,7 @@ pub(super) async fn proposal(
             return Err(InferenceError::Forbidden);
         }
         if let Some(target) = &access.service_skill {
-            let connection = crate::app::work::inference::tool_effects::service_skill::validate(
+            let connection = crate::app::orchestration::work::inference::tool_effects::service_skill::validate(
                 tx, claim.agent_id, claim.work_id, input,
             ).await?;
             if binding.context_hash != Some(service_skill::signature(target, connection)) {
@@ -856,7 +856,7 @@ async fn still_requires_approval(
     if let Some(query) =
         approval::Action::from_name(name).and_then(approval::Action::administration)
     {
-        return match agent_management::Permit::authorize_with_mode(tx, agent, query, true).await {
+        return match agent_management::Permit::authorize_with_mode(tx, agent, query, true).await.map_err(InferenceError::from) {
             Ok((s, c, _)) if (s, c) == (service, connection) => {
                 Ok(caps::policy(tx, s, c, query.tool().capability())
                     .await?
@@ -926,7 +926,7 @@ pub(crate) async fn resume(
         return Ok(Outcome::Rejected(Value::String(refused(binding).into())));
     };
     if call.policy != EffectPolicy::Read || proposal.read() == approval::Action::SearchWeb {
-        use crate::app::work::inference::tool_effects;
+        use crate::app::orchestration::work::inference::tool_effects;
         let (claim, lease) = context.work()?;
         let mut effect = tx.begin().await.map_err(|_| InferenceError::Storage)?;
         let status = approval::inspect(&mut effect, encryption, &proposal, request_id)
@@ -1001,7 +1001,7 @@ pub(crate) async fn verify_approved_receipt(
     }
     if call.policy != EffectPolicy::Read || proposal.read() == approval::Action::SearchWeb {
         let (claim, _) = context.work()?;
-        crate::app::work::inference::tool_effects::verify(tx, claim, call, binding, result).await?;
+        crate::app::orchestration::work::inference::tool_effects::verify(tx, claim, call, binding, result).await?;
     }
     approval::verify_completed(tx, encryption, &proposal, request_id, result).await
 }
@@ -1010,7 +1010,7 @@ pub(crate) async fn verify_approved_receipt(
 /// trail of decisions made on other Work items are left untouched.
 pub(crate) async fn invalidate_work(tx: &mut Tx<'_>, work_id: Uuid) -> Result<(), InferenceError> {
     let Some(agent) =
-        crate::app::work::inference::tool_effects::lock_work_agent(tx, work_id).await?
+        crate::app::orchestration::work::inference::tool_effects::lock_work_agent(tx, work_id).await?
     else {
         return Ok(());
     };
@@ -1040,7 +1040,7 @@ pub(crate) async fn prepare_dispatch(
         return Ok(None);
     }
     let (claim, lease) = context.work()?;
-    let held = crate::app::work::execution::waiting_tool(tx, key, claim.work_id, id, true)
+    let held = crate::app::orchestration::work::execution::waiting_tool(tx, key, claim.work_id, id, true)
         .await?
         .ok_or(InferenceError::Forbidden)?;
     if held.lease_token != *lease
@@ -1050,7 +1050,7 @@ pub(crate) async fn prepare_dispatch(
     {
         return Err(InferenceError::Forbidden);
     }
-    crate::app::work::inference::tool_effects::reserve(tx, claim, *lease, call, binding).await?;
+    crate::app::orchestration::work::inference::tool_effects::reserve(tx, claim, *lease, call, binding).await?;
     approval::dispatch::start(tx, key, proposal, id)
         .await
         .map(Some)

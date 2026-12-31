@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::{
     conversation::approval_wait::{closed_waiting_evidence, fail_waiting_approval, prepare_resume},
-    llm::{
+    inference::{
         embedded_limit::{self, LimitError},
         store::InferenceState,
     },

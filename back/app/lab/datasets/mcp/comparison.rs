@@ -1,6 +1,6 @@
 //! Pair on immutable inputs, references and repetition. Never use a mutable case ID.
 use super::{INVALID, Page, Run};
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use crate::core::{
     http::{ApiError, AppState},
     user::Actor,

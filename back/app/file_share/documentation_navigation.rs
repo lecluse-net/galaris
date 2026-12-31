@@ -6,7 +6,7 @@ use sqlx::{Postgres, Transaction};
 
 use crate::app::{
     documentation::{self, Corpus, PageInfo, SourceError},
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     services::native_capabilities::documentation_file_navigation_access,
 };
 

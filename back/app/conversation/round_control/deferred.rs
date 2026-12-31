@@ -10,8 +10,8 @@ use crate::app::{
         inference::RoundClaim,
         text_admission::continuation_prompt,
     },
-    harness::contracts::{InferenceError, InferenceRequest},
-    llm::store::InferenceStore,
+    inference::contracts::{InferenceError, InferenceRequest},
+    inference::store::InferenceStore,
 };
 use crate::core::authorize;
 use uuid::Uuid;

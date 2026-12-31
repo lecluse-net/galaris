@@ -10,7 +10,7 @@ async fn postgres_chat_http_plain_work_retries_failed_claude_turn() {
 // Reject the SDK request before the gateway opens a provider call or tool.
 // Fail again on the first manual retry to exercise a second recovery.
 pub(super) fn gateway(fixture: &Arc<DispatcherFixture>) -> Router<AppState> {
-    let routes = crate::app::llm::embedded_anthropic::routes();
+    let routes = crate::app::inference::embedded_anthropic::routes();
     if !fixture.retry {
         return routes;
     }

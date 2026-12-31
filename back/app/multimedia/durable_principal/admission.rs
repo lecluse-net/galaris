@@ -4,7 +4,7 @@ use super::{Origin, live_in};
 use crate::{
     app::{
         connection::capabilities::{self, Capability, Kind, State},
-        llm::{model_admission::specialist, store::InferenceAuthority},
+        inference::{model_admission::specialist, store::InferenceAuthority},
         multimedia::{
             admission::{
                 self, AdmissionRuntime, Caller, Intent,

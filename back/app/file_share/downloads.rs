@@ -404,8 +404,8 @@ pub(crate) async fn open_export(
     agent: i32,
     requester: i32,
     uri: &str,
-) -> Result<ManagedDownload, crate::app::harness::contracts::InferenceError> {
-    use crate::app::harness::contracts::InferenceError::{Forbidden, Storage};
+) -> Result<ManagedDownload, crate::app::inference::contracts::InferenceError> {
+    use crate::app::inference::contracts::InferenceError::{Forbidden, Storage};
     use sha2::{Digest, Sha256};
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     if !managed::allowed(db, agent, requester, false).await? {

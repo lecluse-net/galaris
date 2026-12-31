@@ -26,6 +26,7 @@ pub(crate) mod one_bot;
 pub(crate) mod openai;
 pub(crate) mod openrouter;
 pub(crate) mod perplexity;
+pub(crate) mod rig;
 pub(crate) mod samba;
 pub(crate) mod sunoapi;
 pub(crate) mod systemone;

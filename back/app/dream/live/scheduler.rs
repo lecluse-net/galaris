@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::llm::model_admission::AdmissionError;
+use crate::app::inference::model_admission::AdmissionError;
 use chrono::{DateTime, Utc};
 
 type Advance = (bool, Option<DateTime<Utc>>);
@@ -156,10 +156,10 @@ async fn enqueue(
     let mut stored = json!(request);
     stored["agent_id"] = json!(s.agent);
     stored["api_request"] = json!({"request_limit":if binding.has_text_fallback(){2}else{1},"allow_profile_fallback":false});
-    stored[llm::PROFILE_BINDING] = json!(binding);
-    stored[llm::document_summary::PRIVATE_REQUEST_FIELD] = json!(true);
+    stored[inference::PROFILE_BINDING] = json!(binding);
+    stored[inference::document_summary::PRIVATE_REQUEST_FIELD] = json!(true);
     stored["correlation_ref"] = json!(format!("dream:{}", s.receipt));
-    crate::app::agent::execution::submit_owned_in(store, tx, s.id(), &stored, &s.authority(), false)
+    crate::app::inference::submission::submit_owned_in(store, tx, s.id(), &stored, &s.authority(), false)
         .await?;
     Ok(())
 }
@@ -176,7 +176,7 @@ async fn project(
             AND i.status IN ('completed','failed','interrupted','stopped')
           ORDER BY d.created_at LIMIT 1 FOR UPDATE OF d SKIP LOCKED")
         .fetch_optional(&mut **tx).await? else{return Ok(false)};
-    let (_, cost) = llm::store::inference_cost(tx, id).await?;
+    let (_, cost) = inference::store::inference_cost(tx, id).await?;
     // The operation has settled. A lost or corrupt private transcript can
     // neither authorize a topic assignment nor hold the live queue forever.
     let (saved, auth, status, result) = match store.terminal_in(tx, id).await {
@@ -197,7 +197,7 @@ async fn project(
     let mut applied = None;
     if valid
         && let Ok(binding) = resolve_topic_in(tx, key, source.agent, source.requester).await
-        && saved[llm::PROFILE_BINDING] == json!(binding)
+        && saved[inference::PROFILE_BINDING] == json!(binding)
         && let Ok(request) = serde_json::from_value::<InferenceRequest>(saved)
         && authorize(tx, id, &request, &auth, &binding).await.is_ok()
     {

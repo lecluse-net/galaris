@@ -1,7 +1,7 @@
 //! A Process-backed Goal cycle never falls back to Work or to the LLM judge.
 use super::{calendar, commands::LockedGoal, cycles};
 use crate::app::{
-    llm::model_admission::contact_budget_blocked,
+    inference::model_admission::contact_budget_blocked,
     memory,
     process::scheduled_admission::{Error, admit_goal},
 };

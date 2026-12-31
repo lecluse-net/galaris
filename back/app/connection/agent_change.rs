@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     app::{
-        harness::contracts::InferenceError,
+        agent::directory::DirectoryError,
         services::{
             agent_connections,
             management_read::connection_configuration,
@@ -22,13 +22,13 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
 type Tx<'a> = Transaction<'a, Postgres>;
-const DENIED: InferenceError = InferenceError::Forbidden;
-const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid account change.");
-fn storage(_: sqlx::Error) -> InferenceError {
-    InferenceError::Storage
+const DENIED: DirectoryError = DirectoryError::Forbidden;
+const INVALID: DirectoryError = DirectoryError::InvalidRequest("Invalid account change.");
+fn storage(_: sqlx::Error) -> DirectoryError {
+    DirectoryError::Storage
 }
 
-pub(crate) fn validate(op: Reference, args: &Value) -> Result<(), InferenceError> {
+pub(crate) fn validate(op: Reference, args: &Value) -> Result<(), DirectoryError> {
     let code = args["service_code"].as_str().ok_or(INVALID)?;
     if code.is_empty() || code.contains('\0') || HUMAN_ONLY.contains(&code) {
         return Err(DENIED);
@@ -60,7 +60,7 @@ pub(crate) async fn snapshot(
     agent: i32,
     op: Reference,
     args: &Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, DirectoryError> {
     validate(op, args)?;
     let code = args["service_code"].as_str().ok_or(INVALID)?;
     let service = sqlx::query_scalar::<_, i32>(
@@ -141,7 +141,7 @@ pub(crate) async fn apply(
     args: &Value,
     before: &Value,
     encryption: &Encryption,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, DirectoryError> {
     if before["eligible"] != true {
         return Err(DENIED);
     }
@@ -187,7 +187,7 @@ pub(crate) async fn apply(
                     if err.status().is_client_error() {
                         INVALID
                     } else {
-                        InferenceError::Storage
+                        DirectoryError::Storage
                     }
                 })?;
             if saved.written {
@@ -227,7 +227,7 @@ pub(crate) async fn apply(
             )
             .await
             .map_err(|_| DENIED)?;
-            let mut value = serde_json::to_value(policy).map_err(|_| InferenceError::Storage)?;
+            let mut value = serde_json::to_value(policy).map_err(|_| DirectoryError::Storage)?;
             value["agent_id"] = json!(agent);
             return Ok(value);
         }

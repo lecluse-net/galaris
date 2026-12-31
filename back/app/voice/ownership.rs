@@ -265,7 +265,7 @@ pub(crate) async fn stop_calls(
     requester: i32,
     target: StopTarget,
     french: bool,
-) -> Result<String, crate::app::llm::store::StoreError> {
+) -> Result<String, crate::app::inference::store::StoreError> {
     let calls = live_calls(tx, agent, requester, Some(&target)).await?;
     let count = calls.len();
     let pending: Vec<_> = calls

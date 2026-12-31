@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     app::{
-        chat::message_router, llm::rig::provider_transport,
+        chat::message_router, inference::transport::provider_transport,
         messenger::native_resources::image_fixture::{PNG, publish_image},
     },
     core::{params, storage::configured_image_root},

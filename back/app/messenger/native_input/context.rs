@@ -49,7 +49,7 @@ struct Sender {
 impl Sender {
     fn render(&self, message: &mut PromptMessage, zone: Tz, chars: Option<usize>) {
         if message.role == PromptRole::Assistant {
-            crate::app::harness::inference::strip_history_headers(&mut message.content);
+            crate::app::inference::facade::strip_history_headers(&mut message.content);
         }
         let mut body = message.content.trim().to_owned();
         if let (Some(room), Some(Value::Array(files))) = (&self.locator, &self.attachments) {

@@ -25,7 +25,7 @@ fn mixed_protocols_publish_only_supported_capabilities() {
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_file_discovery_separates_service_configuration_from_scoped_browser_access() {
     use crate::app::file_share::test_support::{agent, user};
-    use crate::app::llm::rig::provider_transport;
+    use crate::app::inference::transport::provider_transport;
     let pool =
         sqlx::PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
             .await

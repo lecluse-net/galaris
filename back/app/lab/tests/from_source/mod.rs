@@ -68,7 +68,7 @@ async fn postgres_lab_from_source_freezes_scoped_journal_window() -> Result<(), 
         .bind(agent).bind(connection).execute(&mut *tx).await?;
     tx.commit().await?;
     let (endpoint, shutdown, task) = serve(&pool).await;
-    let transport = crate::app::llm::rig::provider_transport().unwrap();
+    let transport = crate::app::inference::transport::provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let url = format!("{endpoint}/topic_classification/datasets/{dataset}/cases/from-source");
     let send = |token: &str, input: Value| client.post(&url).bearer_auth(token).json(&input).send();
@@ -142,7 +142,7 @@ async fn postgres_lab_from_source_memory_work_requires_parameter_confirmation() 
         .bind(source).bind(agent).execute(&pool).await?;
     let (endpoint, shutdown, task) = serve(&pool).await;
     let url = format!("{endpoint}/memory_extraction/datasets/{dataset}/cases/from-source");
-    let transport = crate::app::llm::rig::provider_transport().unwrap();
+    let transport = crate::app::inference::transport::provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let send = |value: Value| client.post(&url).bearer_auth(&token).json(&value).send();
     let mut body = json!({"source_id":source});

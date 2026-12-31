@@ -1,7 +1,7 @@
 //! Agent reads of exact external Messenger attachment URIs. The caller
 //! rechecks the tool grant and the journal snapshot after remote I/O.
 use crate::{
-    app::{harness::contracts::InferenceError, messenger},
+    app::{inference::contracts::InferenceError, messenger},
     core::http::AppState,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};

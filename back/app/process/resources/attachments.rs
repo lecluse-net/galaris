@@ -1,7 +1,7 @@
 //! An attachment is a resource of its native run. Neither a known file UUID
 //! nor the source URI stored on an import grants access to the underlying file.
 
-use crate::{app::harness::contracts::InferenceError, core::storage};
+use crate::{app::inference::contracts::InferenceError, core::storage};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

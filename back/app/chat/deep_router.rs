@@ -16,7 +16,7 @@ use crate::{
     app::{
         agent::dialogue::lock_human_dialogue_for_role,
         conversation::deep_control::{self, DeepEvent, DeepRoom, Stop},
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         messenger::native_input::{Target, channel_enabled, lock_target, target_enabled},
     },
     core::{

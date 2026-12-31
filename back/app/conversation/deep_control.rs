@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        harness::contracts::InferenceError, llm::embedded_receipts::deep_schema_rejections,
+        inference::contracts::InferenceError, inference::embedded_receipts::deep_schema_rejections,
         services::authorization_read::deep_pending_for_viewer,
     },
     core::crypto::Encryption,
@@ -215,7 +215,7 @@ pub(crate) async fn room(
     let mut usage = if owned.is_empty() {
         HashMap::new()
     } else {
-        crate::app::llm::run_usage::deep_usage(db, requester, &owned).await.map_err(storage)?
+        crate::app::inference::run_usage::deep_usage(db, requester, &owned).await.map_err(storage)?
     };
     let submissions = rows
         .into_iter()
@@ -503,7 +503,7 @@ pub(crate) async fn stop(
             Ok(true) => {
                 crate::core::websocket::notify(db, "conversation.wake", None, Value::Null).await.map_err(storage)?;
                 if let Some(run) = target.run {
-                    crate::app::llm::store::profile_controls::round_changed(db, run).await?;
+                    crate::app::inference::store::profile_controls::round_changed(db, run).await?;
                 }
                 Ok(Stop::Accepted)
             }
@@ -549,15 +549,15 @@ pub(crate) async fn stop(
     // A queued or expired sender has no worker left to publish that decision.
     if let Some(run) = target.run {
         if target.managed && state != "running" {
-            crate::app::agent::execution::managed::cancel(db, run)
+            crate::app::orchestration::execution::managed::cancel(db, run)
                 .await
                 .map_err(super::execution::store_error)?;
         } else {
-            crate::app::llm::store::profile_controls::round_changed(db, run).await?;
+            crate::app::inference::store::profile_controls::round_changed(db, run).await?;
         }
     } else if state == "running" && let Some(run) = target.lease_token {
         // Older admissions have no file-backed execution state to publish.
-        crate::app::llm::store::notify_changed(db, run)
+        crate::app::inference::store::notify_changed(db, run)
             .await
             .map_err(super::execution::store_error)?;
     }

@@ -2,9 +2,9 @@
 //! No tool name, account, permission, or operation ID comes from the SDK.
 use super::*;
 use crate::app::{
-    harness::contracts::{AIMessage, InferenceRequest},
-    llm::embedded_limit::tool_call_limit,
-    work::execution::{self, WaitingTool, checkpoint},
+    inference::contracts::{AIMessage, InferenceRequest},
+    inference::embedded_limit::tool_call_limit,
+    orchestration::work::execution::{self, WaitingTool, checkpoint},
 };
 use serde_json::Map;
 use sqlx::PgPool;
@@ -132,7 +132,7 @@ impl Grant {
             Context::Deep { key: Some(_), .. } => true,
             _ => return Err(DENIED),
         };
-        let tools = pool.map(|pool| crate::app::agent::execution::catalogue::service(pool, context));
+        let tools = pool.map(|pool| crate::app::orchestration::execution::catalogue::service(pool, context));
         let mut entries = Box::pin(execution_catalogue(tools, tx, context, Some(key))).await?;
         if deep {
             entries.retain(|d| d.name == caps::FILE_CREATE.name || command(&d.name)
@@ -384,7 +384,7 @@ async fn verified(
         return crate::app::conversation::deep_tools::native::receipts(tx, key, claim, context).await;
     }
     let (claim, lease) = context.work()?;
-    let proof = crate::app::work::inference::tool_effects::locked_tool_proof(tx, claim, *lease)
+    let proof = crate::app::orchestration::work::inference::tool_effects::locked_tool_proof(tx, claim, *lease)
         .await?;
     match proof {
         None => Ok(Vec::new()),
@@ -406,7 +406,7 @@ pub(crate) struct WorkTools {
     pub(crate) restored: Option<usize>,
     entries: Vec<Definition>,
     cancellation: CancellationToken,
-    parent: Arc<crate::app::llm::store::Claim>,
+    parent: Arc<crate::app::inference::store::Claim>,
     request: InferenceRequest,
 }
 
@@ -418,7 +418,7 @@ impl WorkTools {
         lease: Uuid,
         attempt: Uuid,
         cancellation: CancellationToken,
-        parent: Arc<crate::app::llm::store::Claim>,
+        parent: Arc<crate::app::inference::store::Claim>,
         request: InferenceRequest,
     ) -> Result<Option<Self>, InferenceError> {
         let context = Context::Work {

@@ -1,7 +1,7 @@
 //! Use the Incident journal's own read projections. Titles, counters and
 //! remediation in a pattern aggregate incidents across unrelated agents.
 use super::read;
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;

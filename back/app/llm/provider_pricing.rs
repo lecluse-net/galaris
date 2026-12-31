@@ -99,7 +99,7 @@ const BOUNDS: &str = "WITH wall AS (
 const PENDING: &str = "FROM public.llms l JOIN public.llm_providers p ON p.id=l.llm_provider_id
     CROSS JOIN bounds b WHERE l.deleted_at IS NULL AND p.deleted_at IS NULL
     AND l.pricing_auto_update AND l.resource_type='model' AND p.is_active
-    AND p.provider_type <> 'ollama'
+    AND p.provider_type <> ALL($3)
     AND (l.pricing_updated_at IS NULL OR l.pricing_updated_at<b.night)";
 
 async fn next_delay(
@@ -119,6 +119,7 @@ async fn next_delay(
     )))
     .bind(zone)
     .bind(reference)
+    .bind(super::provider_catalog::MANAGED_TYPES.as_slice())
     .fetch_one(&state.pool)
     .await?;
     Ok(Duration::from_millis(ms.max(0) as u64))
@@ -143,7 +144,8 @@ async fn claim_at(
         ) UPDATE public.llms l SET pricing_last_attempt_at=s.at FROM selected s WHERE l.id=s.id
           RETURNING l.id,l.llm_provider_id,l.llm_name,l.primary_capability,l.updated_at,
                     l.pricing_last_attempt_at AS attempted_at,s.provider_revision",
-    ))).bind(zone).bind(reference).fetch_all(&state.pool).await
+    ))).bind(zone).bind(reference)
+        .bind(super::provider_catalog::MANAGED_TYPES.as_slice()).fetch_all(&state.pool).await
 }
 
 async fn refresh(state: &AppState, zone: &str) -> Result<(), sqlx::Error> {

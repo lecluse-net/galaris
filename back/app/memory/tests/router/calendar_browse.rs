@@ -300,7 +300,7 @@ async fn postgres_memory_upcoming_filters_before_paging_and_rechecks_distinct_co
         .await?;
     assert!(matches!(
         authorize_observation(&mut tx, &key, agent, None, &receipt).await,
-        Err(crate::app::harness::contracts::InferenceError::Forbidden)
+        Err(crate::app::inference::contracts::InferenceError::Forbidden)
     ));
     let replay = call(&mut tx, &key, agent, None, args.clone(), Some(&receipt))
         .await

@@ -4,7 +4,7 @@ use super::{Tx, attachments, runs, storage};
 use crate::app::{
     document::canonical_data,
     file_share,
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     services::native_capabilities::{FILE_INFO, file_delivery_access, require_enabled},
 };
 use serde_json::{Value, json};

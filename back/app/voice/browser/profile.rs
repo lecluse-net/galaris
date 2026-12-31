@@ -1,7 +1,7 @@
 //! Native browser calls use the exact realtime voice selected on the agent.
 //! Chat owns admission to the room. No database connection survives the handshake.
 use crate::{
-    app::agent::{execution::media::Realtime as Profile, voice_selection},
+    app::{inference::media::Realtime as Profile, agent::voice_selection},
     bridge::openai::realtime::Session,
     core::{
         http::{ApiError, AppState},
@@ -108,11 +108,11 @@ async fn resolve(
     .fetch_optional(&mut *db)
     .await?;
     let Some(selection) = row else { return Ok(None) };
-    let instructions = crate::app::agent::prompts::render(db, agent, "voice", &[
+    let instructions = crate::app::orchestration::prompts::render(db, agent, "voice", &[
         "ai.galaris-operating-prompt", "ai.voice-executor-system-prompt",
         "ai.conversation-action-policy",
     ]).await?;
-    let greeting = crate::app::agent::prompts::render(db, agent, "voice-greeting", &[crate::app::agent::prompts::VOICE]).await?;
+    let greeting = crate::app::orchestration::prompts::render(db, agent, "voice-greeting", &[crate::app::orchestration::prompts::VOICE]).await?;
     let language = language.unwrap_or("en");
     let opening = format!("{greeting}\nSay only: {}", self::greeting(language));
     Ok(selection.resolve(encryption, language, &instructions, opening))
@@ -168,7 +168,7 @@ pub(crate) async fn browser_available(
 ) -> Result<bool, sqlx::Error> {
     let (voice, profile) = crate::app::agent::voice_profile(&mut *db, agent).await?;
     match voice.as_deref().and_then(|v| voice_selection(v.trim())) {
-        Some((_, "speech", _)) => crate::app::llm::setup_status::pipeline_ready(
+        Some((_, "speech", _)) => crate::app::inference::model_admission::personal_audio::pipeline_ready(
             db, requester, agent, profile, encryption,
         ).await,
         Some((_, "realtime_conversation", _)) => available(db, agent, encryption).await,

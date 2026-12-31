@@ -21,8 +21,8 @@ use crate::{
             },
             inference::{DeepClaim, DeepDriver},
         },
-        harness::claude::PendingToolSession,
-        llm::rig::provider_transport,
+        orchestration::claude::PendingToolSession,
+        inference::transport::provider_transport,
         services::{
             authorization_read::deep_pending_for_viewer,
             team_directory::{PolicyScope, WIRE_NAME},

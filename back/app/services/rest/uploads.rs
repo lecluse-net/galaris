@@ -4,7 +4,7 @@
 use super::{Error, Prepared};
 use crate::app::{
     file_share::{self, ManagedDownload},
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     services::native_capabilities as native,
 };
 use reqwest::{

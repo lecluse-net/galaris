@@ -4,7 +4,7 @@ use super::Tx;
 #[cfg(target_os = "linux")]
 pub(crate) mod files;
 use crate::app::{
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     messenger::{
         native_input,
         native_reply::{self, Reply, ReplySource},

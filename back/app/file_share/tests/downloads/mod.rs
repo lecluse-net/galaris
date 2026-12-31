@@ -7,7 +7,7 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::app::llm::rig::provider_transport;
+use crate::app::inference::transport::provider_transport;
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and a disposable file store"]

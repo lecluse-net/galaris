@@ -5,16 +5,16 @@ use super::{
     native_capabilities::{self as caps, AccountRead},
     service_detail::HUMAN_ONLY,
 };
-use crate::app::{connection::delegated_catalogue as accounts, harness::contracts::InferenceError};
+use crate::app::{connection::delegated_catalogue as accounts, agent::directory::DirectoryError};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use std::sync::LazyLock;
 
 type Tx<'a> = Transaction<'a, Postgres>;
-const INVALID: InferenceError =
-    InferenceError::InvalidRequest("Invalid AgentAdmin connection request.");
-fn storage(_: sqlx::Error) -> InferenceError {
-    InferenceError::Storage
+const INVALID: DirectoryError =
+    DirectoryError::InvalidRequest("Invalid AgentAdmin connection request.");
+fn storage(_: sqlx::Error) -> DirectoryError {
+    DirectoryError::Storage
 }
 
 pub(crate) fn schema(read: AccountRead) -> Value {
@@ -27,8 +27,8 @@ pub(crate) fn schema(read: AccountRead) -> Value {
 
 pub(crate) async fn authorize_observation(
     tx: &mut Tx<'_>, kind: AccountRead, agent: i32, args: &Value, result: &Value,
-) -> Result<(), InferenceError> {
-    let denied = InferenceError::Forbidden;
+) -> Result<(), DirectoryError> {
+    let denied = DirectoryError::Forbidden;
     match kind {
         AccountRead::Services => Ok(()),
         AccountRead::List => accounts::visible_accounts(tx, Some(&[agent]), &result["items"])
@@ -48,9 +48,9 @@ pub(crate) async fn read(
     kind: AccountRead,
     agent: i32,
     args: Value,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, DirectoryError> {
     if !jsonschema::validator_for(&schema(kind))
-        .map_err(|_| InferenceError::Storage)?
+        .map_err(|_| DirectoryError::Storage)?
         .is_valid(&args)
     {
         return Err(INVALID);
@@ -132,10 +132,10 @@ pub(crate) async fn read(
             return Err(INVALID);
         }
         let page: Vec<_> = tools.into_iter().skip(skip as usize).take(limit as usize).collect();
-        let policies = caps::tool_policies(tx, locked.id, Some(account), &page).await?;
+        let policies = caps::tool_policies(tx, locked.id, Some(account), &page).await.map_err(caps::directory_access_error)?;
         let mut functions = Vec::with_capacity(page.len());
         for (tool, policy) in page.into_iter().zip(policies) {
-            let mut item = serde_json::to_value(policy).map_err(|_| InferenceError::Storage)?;
+            let mut item = serde_json::to_value(policy).map_err(|_| DirectoryError::Storage)?;
             item["description"] = json!(tool.description);
             if !active {
                 item["effective"] = Value::Bool(false)
@@ -154,7 +154,7 @@ pub(crate) async fn details_by_id(
     agent: i32,
     code: &str,
     id: i32,
-) -> Result<Value, InferenceError> {
+) -> Result<Value, DirectoryError> {
     let locked = management::lock_configuration(tx, code)
         .await
         .map_err(storage)?
@@ -168,7 +168,7 @@ pub(crate) async fn details_by_id(
     .fetch_optional(&mut **tx)
     .await
     .map_err(storage)?
-    .ok_or(InferenceError::Forbidden)?;
+    .ok_or(DirectoryError::Forbidden)?;
     let address = accounts::mail_addresses(tx, &[id])
         .await
         .map_err(storage)?
@@ -181,7 +181,7 @@ pub(super) async fn account_details(
     agent: i32,
     locked: management::LockedConfiguration,
     (account, active, address): (i32, bool, Option<String>),
-) -> Result<Value, InferenceError> {
+) -> Result<Value, DirectoryError> {
     let management::LockedConfiguration { id: service, executable, config, .. } = locked;
     let code = &config.code;
     let (mut local, configured) = accounts::masked_locals(tx, agent, service, account, active)

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use super::super::command_argument;
 use super::{DeepClaim, DeepDriver, InferenceError, Tx, Uuid, storage};
 use crate::{
-    app::llm::store::{hydrate_input, hydrate_result},
+    app::inference::store::{hydrate_input, hydrate_result},
     core::authorize,
 };
 

@@ -4,7 +4,7 @@ use crate::app::{
         privileges::read_privileges,
         routes::tests::{reader, serve},
     },
-    llm::rig::provider_transport,
+    inference::transport::provider_transport,
 };
 use axum::http::StatusCode;
 use serde_json::{Value, json};

@@ -123,7 +123,7 @@ pub(crate) async fn call(
     result
 }
 
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 
 /// Rebuilt on each admitted inference, including after a lease change.
 /// Only return data for the acting agent, never the human manager's view.

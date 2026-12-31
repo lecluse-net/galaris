@@ -1,10 +1,8 @@
 use super::*;
 use crate::app::{
     file_share::managed,
-    llm::{
-        analysis_read::{self, analyze},
-        store::InferenceStore,
-    },
+    orchestration::analysis_read::{self, analyze},
+    inference::store::InferenceStore,
     messenger::native_resources::image_fixture::publish_attachment,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -272,7 +272,7 @@ async fn postgres_capture_uses_rig_and_rechecks_permission_before_decision() {
 }
 
 async fn exercise_rig(pool: &sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::app::llm::{contact, store::InferenceStore, worker};
+    use crate::app::inference::{contact, store::InferenceStore, worker};
     let owner = account(&mut *pool.acquire().await?, "CONTACT_EDIT").await?;
     let nonce = Uuid::new_v4().simple().to_string();
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

@@ -1,7 +1,7 @@
 use super::{Settings, account, database, edits};
 use crate::app::{
     contact::directory_resources::{fetch, matching},
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
 };
 use serde_json::json;
 

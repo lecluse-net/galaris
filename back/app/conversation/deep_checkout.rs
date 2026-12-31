@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::{
     app::{
         code::checkout::{self, CheckoutError, CheckoutFence, CheckoutScope},
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
     },
     core::crypto::Encryption,
 };

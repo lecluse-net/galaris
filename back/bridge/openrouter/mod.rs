@@ -2,6 +2,7 @@ use crate::app::llm::provider_catalog::ProviderProfile;
 use crate::modules::Module;
 
 pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+    adapter: &llm::PROVIDER_MANAGEMENT,
     code: "openrouter",
     display_name: "OpenRouter",
     provider_type: "openai_compatible",
@@ -35,3 +36,11 @@ pub(crate) mod generation;
 pub(crate) const MODULE: Module = Module::new("bridge.openrouter");
 
 pub(crate) mod native_image;
+
+pub(crate) mod llm;
+
+pub(crate) mod catalog;
+
+pub(crate) mod llm_audio;
+
+pub(crate) mod llm_defaults;

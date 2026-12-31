@@ -2,10 +2,10 @@ use super::*;
 use crate::{
     app::{
         connection::runtime::MANAGEMENT_SCOPE,
-        harness::{checkpoint::effects::EffectCall, contracts::InferenceError},
+        orchestration::checkpoint::effects::EffectCall, inference::contracts::InferenceError,
         mcp::native::{Context, Outcome, catalogue_with_key, service_skill, verify_receipt},
         skill::runtime::with_fixture,
-        work::{inference::WorkClaim, skill_admission},
+        orchestration::work::{inference::WorkClaim, skill_admission},
     },
     core::crypto::Encryption,
 };
@@ -118,7 +118,7 @@ pub(super) async fn exercise(
             json!([{"target":target,"capability":"file_create",
             "requirement_key":"demand","source_reference":format!("galaris://work/{work}")}])
         );
-        let request = crate::app::llm::store::hydrate_input(inference, request).await.unwrap();
+        let request = crate::app::inference::store::hydrate_input(inference, request).await.unwrap();
         assert!(request["prompt"].as_str().unwrap().contains(&target));
         for secret in ["synthetic-secret", "private-path"] {
             assert!(!request.to_string().contains(secret));

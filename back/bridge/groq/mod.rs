@@ -8,6 +8,7 @@ use crate::app::llm::provider_catalog::ProviderProfile;
 use crate::modules::Module;
 
 pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+    adapter: &crate::app::llm::provider_catalog::Management::DEFAULT,
     code: "groq",
     display_name: "Groq",
     provider_type: "openai_compatible",
@@ -147,3 +148,5 @@ fn omit_response_items(request: &mut CompletionRequest) {
         !assistant.content.is_empty()
     });
 }
+
+pub(crate) mod llm;

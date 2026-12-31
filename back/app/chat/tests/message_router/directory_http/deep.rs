@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{llm::embedded_anthropic::fixture, services::team_directory::WIRE_NAME};
+use crate::app::{inference::embedded_anthropic::fixture, services::team_directory::WIRE_NAME};
 
 pub(super) const CALL: &str = "toolu_synthetic_chat_directory";
 

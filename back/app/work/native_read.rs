@@ -7,17 +7,14 @@ use sqlx::{PgConnection, QueryBuilder};
 use std::sync::LazyLock;
 use uuid::Uuid;
 
-mod activity;
 mod memory;
 mod origins;
-pub(super) use activity::activity;
-pub(crate) use activity::inspect_workflow_work_items;
 pub(crate) use memory::{
-    MemoryCapture, file_memory_allowed, file_memory_scope, memory_capture, memory_scope,
+    file_memory_allowed, file_memory_scope, memory_scope,
 };
 pub(crate) use origins::{
     active_browser_owners, agent_result_language, analysis_attempts, lineage_parents, lock_agent_source,
-    lock_execution_evidence, lock_mail_work_owner, lock_managed_revision, lock_plan, mail_operations, requested_mail_operations,
+    lock_mail_work_owner, lock_managed_revision, lock_plan, mail_operations, requested_mail_operations,
     review_sources, source_requester,
 };
 
@@ -105,7 +102,7 @@ impl HarnessBlockers {
         self.active_work_items.is_empty() && self.paused_work_items.is_empty()
     }
 
-    pub(super) fn paused_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+    pub(crate) fn paused_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
         self.paused_work_items.iter().map(|item| item.id)
     }
 }
@@ -141,7 +138,7 @@ pub(crate) async fn harness_blockers(
 const VISIBLE: &str = " FROM public.work w
     JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
     WHERE w.deleted_at IS NULL AND (";
-pub(super) const PROJECTION: &str = "w.id, w.revision, w.label, w.objective, w.objective_media_type,
+pub(crate) const PROJECTION: &str = "w.id, w.revision, w.label, w.objective, w.objective_media_type,
     'rich-text' AS content_profile, 1 AS content_profile_version,
     w.status, w.paused, w.ai, w.feedback, w.cost, w.effort, w.forced_route,
     w.forced_effort, w.reasoning_effort_override, w.auto_approve, w.agent_id, w.goal_id,
@@ -193,7 +190,7 @@ pub(crate) async fn room_page(
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Scope {
+pub(crate) struct Scope {
     pub user: i32,
     pub global: bool,
 }
@@ -201,7 +198,7 @@ pub(super) struct Scope {
 impl Scope {
     /// Management is additive. A global manager still needs one of the
     /// operation's specific rights under the same selected role.
-    pub(super) async fn lock(
+    pub(crate) async fn lock(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         user: i32,
         role: Option<i32>,
@@ -217,7 +214,7 @@ impl Scope {
         }))
     }
 
-    pub(super) async fn may_edit(
+    pub(crate) async fn may_edit(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         user: i32,
         role: Option<i32>,
@@ -227,7 +224,7 @@ impl Scope {
             .is_some_and(|scope| scope.global || scope.user == manager))
     }
 
-    pub(super) async fn contains(
+    pub(crate) async fn contains(
         self,
         db: &mut PgConnection,
         id: Uuid,
@@ -246,7 +243,7 @@ impl Scope {
         .await
     }
 
-    fn visible(self, query: &mut QueryBuilder<sqlx::Postgres>) {
+    pub(crate) fn visible(self, query: &mut QueryBuilder<sqlx::Postgres>) {
         query
             .push(VISIBLE)
             .push_bind(self.global)
@@ -257,7 +254,7 @@ impl Scope {
 }
 
 // FastAPI also accepts numeric and short boolean spellings in query strings.
-pub(super) fn query_bool<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+pub(crate) fn query_bool<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
     match String::deserialize(input)?.to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" | "on" | "t" | "y" => Ok(true),
         "false" | "0" | "no" | "off" | "f" | "n" => Ok(false),
@@ -270,7 +267,7 @@ fn optional_bool<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bo
 }
 
 #[derive(Default, Deserialize)]
-pub(super) struct Filters {
+pub(crate) struct Filters {
     #[serde(default)]
     pub skip: i64,
     #[serde(default = "default_limit")]
@@ -351,7 +348,7 @@ impl Filters {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Listing {
+pub(crate) enum Listing {
     All,
     Recent,
     Active,
@@ -372,7 +369,7 @@ struct Summary {
     errors: i64,
 }
 
-pub(super) async fn list(
+pub(crate) async fn list(
     db: &mut PgConnection,
     scope: Scope,
     filters: &Filters,
@@ -436,7 +433,7 @@ pub(super) async fn list(
     Ok(json!(items.into_iter().map(public).collect::<Vec<_>>()))
 }
 
-pub(super) async fn active_agents(
+pub(crate) async fn active_agents(
     db: &mut PgConnection,
     scope: Scope,
 ) -> Result<Vec<i32>, sqlx::Error> {
@@ -469,37 +466,7 @@ pub(crate) async fn message_work_label(
     query.build_query_scalar().fetch_optional(&mut **tx).await
 }
 
-pub(super) async fn by_id(
-    db: &mut PgConnection,
-    scope: Scope,
-    id: Uuid,
-) -> Result<Option<Value>, sqlx::Error> {
-    let mut query = QueryBuilder::new("SELECT to_jsonb(visible) FROM (SELECT ");
-    query.push(PROJECTION);
-    query.push(", (SELECT t.data#>'{native_tools,effects}' FROM public.work_attempts t
-        WHERE t.work_id=w.id AND t.attempt_number=w.attempt_count AND t.worker_id=")
-        .push_bind(super::native_text::WORKER)
-        .push(" AND w.status IN ('SUCCESS','ERROR') AND t.status=w.status::text
-          AND t.finished_at IS NOT NULL AND t.data#>>'{agent_run,driver_code}' IN ('internal','claude_embedded')
-          AND t.data#>'{agent_run,attempt_id}'=to_jsonb(t.id)) AS _effects");
-    scope.visible(&mut query);
-    query.push(" AND w.id=").push_bind(id).push(") visible");
-    let Some(mut work) = query.build_query_scalar::<Value>().fetch_optional(&mut *db).await? else {
-        return Ok(None);
-    };
-    super::result_content::hydrate_work(db, id, &mut work).await?;
-    let effects = work.as_object_mut().and_then(|row| row.remove("_effects"));
-    if let Some(effects) = effects.as_ref().and_then(Value::as_array)
-        && let Some(messages) = work.get_mut("execution_result")
-            .and_then(|result| result.get_mut("messages")).and_then(Value::as_array_mut)
-        && !messages.iter().any(|message| message["type"] == "tool")
-    {
-        messages.splice(..0, activity::native_tool_messages(effects));
-    }
-    Ok(Some(public(work)))
-}
-
-pub(super) async fn children(
+pub(crate) async fn children(
     db: &mut PgConnection,
     scope: Scope,
     parent: Uuid,
@@ -532,7 +499,7 @@ pub(super) async fn children(
     }))
 }
 
-pub(super) fn outcome(work: &Value) -> &str {
+pub(crate) fn outcome(work: &Value) -> &str {
     let status = work["status"].as_str().unwrap_or_default();
     if work["data"]["plan_skipped"] == true {
         "SKIPPED"
@@ -547,7 +514,7 @@ pub(super) fn outcome(work: &Value) -> &str {
     }
 }
 
-pub(super) fn public(mut work: Value) -> Value {
+pub(crate) fn public(mut work: Value) -> Value {
     for key in ["execution_result", "dispatch_result"] {
         if let Some(fields) = work.get_mut(key).and_then(Value::as_object_mut) {
             fields.remove("native_result");
@@ -600,7 +567,7 @@ fn redact_messages(messages: &mut [Value]) {
     }
 }
 
-pub(super) fn redact(value: &mut Value) {
+pub(crate) fn redact(value: &mut Value) {
     match value {
         Value::Object(object) => {
             for (key, value) in object {

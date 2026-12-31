@@ -2,8 +2,8 @@
 //! lease, eligible source, owner and model must still agree at physical send.
 use super::{Draft, InferenceError, Tx, Uuid, Value, capture, enqueue, json, summary, worker};
 use crate::{
-    app::agent::execution::submit_owned_in,
-    app::llm::{
+    app::inference::submission::submit_owned_in,
+    app::inference::{
         store::{Claim, InferenceAuthority, InferenceState, InferenceStore},
         worker as inference,
     },
@@ -98,7 +98,7 @@ impl Origin {
             .ok_or(DENIED)?;
         let (prompt, language) = transcript(&payload)?;
         let subjects = summary::subjects(tx, self.agent, &prompt).await?;
-        let request = inference::memory_summary_request(
+        let request = crate::app::orchestration::memory_summary_request(
             tx,
             self.agent,
             self.id(),
@@ -135,7 +135,7 @@ pub(crate) async fn authorize(
     }
     let input = origin.input(tx, None).await?;
     if claim.authority != input.authority
-        || !inference::matches_memory_summary_input(&claim.request, &input.request)
+        || !crate::app::orchestration::matches_memory_summary_input(&claim.request, &input.request)
     {
         return Err(DENIED);
     }
@@ -213,7 +213,7 @@ pub(super) async fn summarize(
         return Err(InferenceError::Unavailable("Conversation summary failed."));
     }
     let live = origin.input(&mut tx, Some(payload)).await?;
-    if live.authority != owner || !inference::matches_memory_summary_input(&stored, &live.request) {
+    if live.authority != owner || !crate::app::orchestration::matches_memory_summary_input(&stored, &live.request) {
         return Err(DENIED);
     }
     let parsed = facts(

@@ -132,7 +132,7 @@ async fn postgres_memory_work_capture_uses_one_private_inference_and_checks_its_
     assert_eq!(outcomes, (2, 1, 1));
     assert!(request["run_file"].is_string());
     assert!(request.get("prompt").is_none());
-    let frozen = crate::app::llm::store::hydrate_input(id, request).await?;
+    let frozen = crate::app::inference::store::hydrate_input(id, request).await?;
     assert!(frozen["prompt"].as_str().unwrap().contains("password=[redacted]"));
     assert!(!frozen.to_string().contains("fixture-password"));
     let store = InferenceStore::new(pool.clone());

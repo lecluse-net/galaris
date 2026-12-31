@@ -171,7 +171,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
         crate::core::user::Actor::authenticate(&state, &axum::http::HeaderMap::new(), &bearer)
             .await
             .unwrap();
-    let ctx = crate::app::agent::execution::Context {
+    let ctx = crate::app::orchestration::execution::Context {
         pool: &pool,
         actor: &operator,
         key: None,
@@ -345,7 +345,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
         cancel_first.clone(),
     ));
     wait_fragment(&pool, active).await;
-    use crate::app::llm::store::approvals::tests::snapshot as execution_snapshot;
+    use crate::app::inference::store::approvals::tests::snapshot as execution_snapshot;
     let draft = Box::pin(execution_snapshot(&ctx, active)).await;
     assert_eq!(draft["blocks"], json!([]));
     assert!(draft.get("latest").is_none());
@@ -402,7 +402,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     .unwrap();
     assert_eq!(durable.3, 1);
     assert!(durable.0.get("prompt").is_none());
-    let full = crate::app::llm::store::hydrate_input(active, durable.0.clone())
+    let full = crate::app::inference::store::hydrate_input(active, durable.0.clone())
         .await
         .unwrap();
     assert!(!full.to_string().contains(PNG));
@@ -486,7 +486,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     assert!(!delivered);
     assert_eq!(result["success"], false);
     assert!(!result.to_string().contains(FRAGMENT));
-    use crate::app::agent::execution::{get, wire};
+    use crate::app::orchestration::execution::{get, wire};
     let read = wire::Get::try_from(json!({"version":1,"type":"get","request_id":Uuid::new_v4(),
         "execution_id":revoked_attempt}))
     .unwrap();
@@ -694,7 +694,7 @@ async fn wait_fragment(pool: &PgPool, inference: Uuid) {
     .unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let frames = crate::app::llm::store::stream::read(inference, attempt, 0)
+            let frames = crate::app::inference::store::stream::read(inference, attempt, 0)
                 .await
                 .unwrap();
             if frames.iter().any(|frame| frame.message.content == FRAGMENT) {

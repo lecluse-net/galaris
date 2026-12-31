@@ -7,6 +7,7 @@ pub(crate) mod speech;
 use crate::modules::Module;
 
 pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+    adapter: &llm::PROVIDER_MANAGEMENT,
     code: "elevenlabs",
     display_name: "ElevenLabs",
     provider_type: "elevenlabs",
@@ -30,3 +31,9 @@ pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
 };
 
 pub(crate) const MODULE: Module = Module::new("bridge.elevenlabs");
+
+pub(crate) mod llm;
+
+pub(crate) mod catalog;
+
+pub(crate) mod llm_audio;

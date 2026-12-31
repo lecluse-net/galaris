@@ -6,7 +6,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 
 use crate::app::{
     agent::directory as agent_directory, connection::capabilities::State,
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
 };
 
 pub(crate) use super::native_capabilities::lock_internal_execute;

@@ -2,7 +2,7 @@
 //! never join an agent-wide list of known tool names to an arbitrary account.
 use super::native_capabilities as caps;
 use crate::app::{
-    connection::delegated_catalogue::mail_addresses, harness::contracts::InferenceError,
+    connection::delegated_catalogue::mail_addresses, inference::contracts::InferenceError,
 };
 use sqlx::{Postgres, Transaction};
 use std::collections::{BTreeMap, BTreeSet};

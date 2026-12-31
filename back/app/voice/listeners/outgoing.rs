@@ -3,7 +3,7 @@
 use super::{Account, AppState, Call, Scope, matches_protocol, profile, talk};
 use crate::{
     app::{
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         messenger::{external_ingress::create_audio_room, remote},
         services::native_capabilities as caps,
         voice::{history_notice, ownership::Ownership},

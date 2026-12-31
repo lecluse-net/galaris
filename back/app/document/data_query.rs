@@ -1,7 +1,7 @@
 //! Data reads. Only the identity and the callers enter SQL.
 //! Paths always apply to the authorized JSON snapshot in memory.
 use super::mcp_reads::{DENIED, Permit, Tx, storage};
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use caseless::Caseless;
 use serde_json::{Map, Value, json};
 use std::cmp::Ordering;

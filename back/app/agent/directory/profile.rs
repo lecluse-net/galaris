@@ -1,7 +1,7 @@
 //! Public professional details for an active directory entry. Deliberately
 //! separate from management views, credentials and binary photo contents.
 
-use super::{FromRow, InferenceError, Postgres, Transaction, Value, json};
+use super::{FromRow, DirectoryError, Postgres, Transaction, Value, json};
 use crate::app::{dispatch::DriverPolicy, harnesses::configuration, llm::profile_selection};
 
 #[derive(FromRow)]
@@ -22,7 +22,7 @@ pub(crate) async fn read(
     tx: &mut Transaction<'_, Postgres>,
     id: i32,
     french: bool,
-) -> Result<Option<Value>, InferenceError> {
+) -> Result<Option<Value>, DirectoryError> {
     let Some(p) = sqlx::query_as::<_, Profile>(
         "SELECT a.code, a.first_name || ' ' || a.last_name AS name,
                 t.label AS title, t.gender='M' AS male, a.avatar IS NOT NULL AS has_avatar,
@@ -33,15 +33,15 @@ pub(crate) async fn read(
     .bind(id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|_| InferenceError::Storage)? else {return Ok(None)};
+    .map_err(|_| DirectoryError::Storage)? else {return Ok(None)};
     let model = profile_selection::executor_label(tx, p.profile_id)
         .await
-        .map_err(|_| InferenceError::Storage)?;
+        .map_err(|_| DirectoryError::Storage)?;
     let policy =
-        DriverPolicy::for_driver(Some(&p.driver)).map_err(|_| InferenceError::Forbidden)?;
+        DriverPolicy::for_driver(Some(&p.driver)).map_err(|_| DirectoryError::Forbidden)?;
     let capabilities = configuration::native_capabilities(tx, &p.driver)
         .await
-        .map_err(|_| InferenceError::Storage)?;
+        .map_err(|_| DirectoryError::Storage)?;
     let label = |fr: &'static str, en: &'static str| if french { fr } else { en };
     let flag = |enabled| {
         if enabled {
@@ -142,7 +142,7 @@ pub(crate) async fn resource(
     tx: &mut Transaction<'_, Postgres>,
     actor: i32,
     id: i32,
-) -> Result<Resource, InferenceError> {
+) -> Result<Resource, DirectoryError> {
     sqlx::query_as(concat!(
         "SELECT a.id, a.first_name || ' ' || a.last_name AS title, a.job_title, a.job_description,
             a.personality, 'text/html' AS media_type, 'rich-text' AS content_profile, 1 AS content_profile_version,
@@ -152,8 +152,8 @@ pub(crate) async fn resource(
         " FOR SHARE OF a,actor",
     ))
     .bind(id).bind(actor)
-    .fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?
-    .ok_or(InferenceError::Forbidden)
+    .fetch_optional(&mut **tx).await.map_err(|_|DirectoryError::Storage)?
+    .ok_or(DirectoryError::Forbidden)
 }
 
 /// Pin the source of a delegated portrait without reading its professional
@@ -179,7 +179,7 @@ pub(crate) async fn avatar(
     tx: &mut Transaction<'_, Postgres>,
     actor: i32,
     id: i32,
-) -> Result<(&'static str, &'static str, Vec<u8>), InferenceError> {
+) -> Result<(&'static str, &'static str, Vec<u8>), DirectoryError> {
     let bytes = sqlx::query_scalar::<_, Vec<u8>>(concat!(
         "SELECT a.avatar ",
         include_str!("resource_scope.sql"),
@@ -189,22 +189,22 @@ pub(crate) async fn avatar(
     .bind(actor)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|_| InferenceError::Storage)?
-    .ok_or(InferenceError::Forbidden)?;
+    .map_err(|_| DirectoryError::Storage)?
+    .ok_or(DirectoryError::Forbidden)?;
     let media = crate::app::agent::management_read::avatar_mime(&bytes);
     let extension = match media {
         "image/jpeg" => "jpg",
         "image/png" => "png",
         "image/gif" => "gif",
         "image/webp" => "webp",
-        _ => return Err(InferenceError::Storage),
+        _ => return Err(DirectoryError::Storage),
     };
     Ok((media, extension, bytes))
 }
 
 pub(crate) async fn authorize_observation(
     tx: &mut Transaction<'_, Postgres>, actor: i32, ids: &[i32], avatar: bool,
-) -> Result<(), InferenceError> {
+) -> Result<(), DirectoryError> {
     let rows = sqlx::query_scalar::<_, i32>(
         "SELECT a.id FROM public.agents a
          JOIN public.agents actor ON actor.id=$1 AND actor.deleted_at IS NULL
@@ -212,8 +212,8 @@ pub(crate) async fn authorize_observation(
          ORDER BY a.id FOR SHARE OF a,actor"
     )
     .bind(actor).bind(ids).bind(avatar)
-    .fetch_all(&mut **tx).await.map_err(|_| InferenceError::Storage)?;
-    (rows.len() == ids.len()).then_some(()).ok_or(InferenceError::Forbidden)
+    .fetch_all(&mut **tx).await.map_err(|_| DirectoryError::Storage)?;
+    (rows.len() == ids.len()).then_some(()).ok_or(DirectoryError::Forbidden)
 }
 
 pub(crate) async fn resources(
@@ -222,7 +222,7 @@ pub(crate) async fn resources(
     query: &str,
     offset: i64,
     limit: i64,
-) -> Result<Vec<(i32, String, Option<String>)>, InferenceError> {
+) -> Result<Vec<(i32, String, Option<String>)>, DirectoryError> {
     // Search only the professional display name. strpos keeps '%' and '_'
     // literal and applies the same live directory scope before pagination.
     sqlx::query_as(
@@ -239,7 +239,7 @@ pub(crate) async fn resources(
     .bind(query)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|_| InferenceError::Storage)
+    .map_err(|_| DirectoryError::Storage)
 }
 
 /// The console browser runs in a read snapshot and selects just the title.

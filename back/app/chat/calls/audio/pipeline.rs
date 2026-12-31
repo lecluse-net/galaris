@@ -4,7 +4,7 @@ use super::{Audio, Error, FRAME, SAMPLE_RATE};
 use crate::app::{
     chat::{message_router, speech_status::playback::spoken_text},
     conversation::text_admission,
-    llm::{chat_dictation, chat_speech},
+    inference::{chat_dictation, chat_speech},
     voice::browser::{Pipeline, profile},
 };
 use std::{collections::VecDeque, process::Stdio, time::Duration};

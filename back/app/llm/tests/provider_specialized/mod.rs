@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+use crate::bridge::azure_speech::catalog::{azure_public_voices, azure_voices};
 use super::*;
 use axum::{Json, Router, http::HeaderMap, routing::get};
 
@@ -132,7 +134,10 @@ async fn azure_public_and_regional_voice_descriptors_have_distinct_sources() {
     assert_eq!(profile.capabilities, ["speech"]);
     let provider = provider_admin::preview(profile).unwrap();
     assert!(
-        resources(&provider, Some("fixture"), "speech", false)
+        profile.adapter.catalog.discover(CatalogRequest {
+            base: &provider.base_url, configuration: &provider.configuration,
+            key: Some("fixture"), capability: "speech", refresh: false, probe: false,
+        })
             .await
             .is_err()
     );

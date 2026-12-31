@@ -7,9 +7,9 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::execution::media::cancel_voice_calls_in,
+        inference::media::cancel_voice_calls_in,
         conversation,
-        llm::store::StoreError,
+        inference::store::StoreError,
         services::revoke_contexts_in,
     },
     core::websocket,

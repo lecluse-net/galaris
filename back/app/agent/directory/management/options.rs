@@ -17,7 +17,7 @@ impl Permit {
         &self,
         tx: &mut Tx<'_>,
         args: Map<String, Value>,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<Value, DirectoryError> {
         let Selection {
             category,
             skip,
@@ -30,7 +30,7 @@ impl Permit {
         if category == "managers" {
             let labels = crate::core::user::lock_manager_labels(tx, self.manager, global, skip, limit)
                 .await
-                .map_err(|_| InferenceError::Storage)?;
+                .map_err(|_| DirectoryError::Storage)?;
             let items: Vec<_> = labels.into_iter()
                 .map(|(id, label)| json!({"id":id,"agent_id":null,"label":label}))
                 .collect();
@@ -47,7 +47,7 @@ impl Permit {
             "harnesses" => external::options(tx, skip, limit).await,
             "voices" => profile_selection::speech_options(tx, skip, limit).await,
             _ => return Err(INVALID),
-        }.map_err(|_| InferenceError::Storage)?;
+        }.map_err(|_| DirectoryError::Storage)?;
         Ok(json!({"agent_id":null,"items":items,"total":total,"skip":skip,"limit":limit}))
     }
 }
@@ -59,9 +59,9 @@ impl Permit {
         &self,
         page: &mut Value,
         voices: Vec<(i32, String, String)>,
-    ) -> Result<(), InferenceError> {
+    ) -> Result<(), DirectoryError> {
         if self.query != AgentReference::Options {
-            return Err(InferenceError::Forbidden);
+            return Err(DirectoryError::Forbidden);
         }
         let total = page["total"].as_u64().ok_or(INVALID)?;
         let offset = page["skip"].as_u64().ok_or(INVALID)?.saturating_sub(total);

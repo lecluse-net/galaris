@@ -1,7 +1,7 @@
 //! Semantic recall for Work and direct conversations. The query vector stays in the encrypted tool
 //! receipt. Reuse verifies the request binding and live source permissions.
 use super::*;
-use crate::app::{document::mcp_reads, llm::embedding_router, memory};
+use crate::app::{document::mcp_reads, inference::embedding_router, memory};
 
 const DENIED: InferenceError = InferenceError::Forbidden;
 const STORAGE: InferenceError = InferenceError::Storage;

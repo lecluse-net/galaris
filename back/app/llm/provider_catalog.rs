@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::bridge;
+use crate::modules::MANAGED_LLM_PROVIDERS;
 
 #[derive(Serialize)]
 pub(crate) struct ConfigurationField {
@@ -12,7 +12,37 @@ pub(crate) struct ConfigurationField {
     pub placeholder: Option<&'static str>,
 }
 
+pub(crate) struct Management {
+    pub metadata_key: bool,
+    pub catalog: &'static dyn crate::app::llm::provider_specialized::Catalog,
+    pub quota: Option<crate::app::llm::provider_specialized::Quota>,
+    pub management_key: bool,
+    pub account: Option<crate::app::llm::provider_specialized::Account>,
+    pub alias: fn(&mut serde_json::Value, &str, &str),
+    pub lookup: fn(&str) -> &str,
+    pub catalog_base: fn(&str) -> std::borrow::Cow<'_, str>,
+}
+
+impl Management {
+    pub const DEFAULT: Self = Self {
+        metadata_key: false,
+        catalog: &crate::app::llm::provider_specialized::Standard,
+        quota: None,
+        management_key: false,
+        account: None,
+        alias: |_, _, _| {},
+        lookup: |id| id,
+        catalog_base: |base| std::borrow::Cow::Borrowed(base),
+    };
+}
+
+pub(crate) fn management(code: Option<&str>) -> &'static Management {
+    code.and_then(by_code)
+        .map_or(&Management::DEFAULT, |profile| profile.adapter)
+}
+
 pub(crate) struct ProviderProfile {
+    pub adapter: &'static Management,
     pub code: &'static str,
     pub display_name: &'static str,
     pub provider_type: &'static str,
@@ -30,29 +60,7 @@ pub(crate) struct ProviderProfile {
     pub management_key_url: Option<&'static str>,
 }
 
-pub(super) const PROFILES: &[&ProviderProfile] = &[
-    &bridge::openrouter::PROVIDER_PROFILE,
-    &bridge::mammouth::PROVIDER_PROFILE,
-    &bridge::openai::API_PROFILE,
-    &bridge::openai::CHATGPT_PROFILE,
-    &bridge::anthropic::PROVIDER_PROFILE,
-    &bridge::deepseek::PROVIDER_PROFILE,
-    &bridge::fireworks::PROVIDER_PROFILE,
-    &bridge::groq::PROVIDER_PROFILE,
-    &bridge::mistral::PROVIDER_PROFILE,
-    &bridge::together::PROVIDER_PROFILE,
-    &bridge::cerebras::PROVIDER_PROFILE,
-    &bridge::google::GEMINI_PROFILE,
-    &bridge::google::TTS_PROFILE,
-    &bridge::xai::PROVIDER_PROFILE,
-    &bridge::nvidia::PROVIDER_PROFILE,
-    &bridge::huggingface::PROVIDER_PROFILE,
-    &bridge::cohere::PROVIDER_PROFILE,
-    &bridge::perplexity::PROVIDER_PROFILE,
-    &bridge::elevenlabs::PROVIDER_PROFILE,
-    &bridge::sunoapi::PROVIDER_PROFILE,
-    &bridge::azure_speech::PROVIDER_PROFILE,
-];
+pub(crate) use crate::modules::LLM_PROFILES as PROFILES;
 
 pub(crate) fn by_code(code: &str) -> Option<&'static ProviderProfile> {
     PROFILES
@@ -72,4 +80,57 @@ pub(crate) fn by_endpoint(endpoint: &str) -> Option<&'static ProviderProfile> {
                     .eq_ignore_ascii_case(endpoint)
             })
     })
+}
+
+/// User-configured servers that expose model management and a Chat transport.
+/// These connections have no fixed catalog URL or mandatory API key.
+#[derive(Debug)]
+pub(crate) struct ManagedProvider {
+    pub code: &'static str,
+    pub capabilities: &'static [&'static str],
+    pub catalog_url: fn(&str) -> String,
+    pub catalog_request: fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    pub models: fn(serde_json::Value, &str) -> Option<Vec<serde_json::Value>>,
+    pub manage: fn(&reqwest::Client, &str, &str, bool) -> reqwest::RequestBuilder,
+    pub management_failure: &'static str,
+    pub management_rejection: &'static str,
+}
+
+impl PartialEq for ManagedProvider {
+    fn eq(&self, other: &Self) -> bool {
+        self.code == other.code
+    }
+}
+
+impl Eq for ManagedProvider {}
+
+pub(crate) fn managed(kind: &str) -> Option<&'static ManagedProvider> {
+    MANAGED_LLM_PROVIDERS
+        .iter()
+        .copied()
+        .find(|provider| provider.code == kind)
+}
+
+pub(crate) fn managed_connection(
+    kind: &str,
+    code: Option<&str>,
+) -> Option<&'static ManagedProvider> {
+    managed(kind).or_else(|| code.and_then(managed))
+}
+
+pub(crate) static MANAGED_TYPES: std::sync::LazyLock<Vec<&str>> = std::sync::LazyLock::new(|| {
+    MANAGED_LLM_PROVIDERS
+        .iter()
+        .map(|provider| provider.code)
+        .collect()
+});
+
+pub(crate) struct InitialModel {
+    pub code: &'static str,
+    pub name: &'static str,
+    pub label: &'static str,
+    pub capabilities: &'static [&'static str],
+    pub context: Option<i32>,
+    pub input: &'static [&'static str],
+    pub output: &'static [&'static str],
 }

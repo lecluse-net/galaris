@@ -64,7 +64,7 @@ async fn validate_files(
         )
         .await
         .map_err(|e| match e {
-            crate::app::harness::contracts::InferenceError::Storage => ApiError::internal(),
+            crate::app::inference::contracts::InferenceError::Storage => ApiError::internal(),
             _ => unavailable(),
         })?
     } else {

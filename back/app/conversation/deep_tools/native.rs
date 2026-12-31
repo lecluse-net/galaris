@@ -2,7 +2,7 @@
 //! catalogue, never the binding, agent, account, operation ID or lease.
 use super::*;
 use crate::app::conversation::inference::lock_directory_room;
-use crate::app::harness::contracts::{InferenceOrigin, InferenceRequest};
+use crate::app::inference::contracts::{InferenceOrigin, InferenceRequest};
 use crate::app::mcp::native::{
     self as native, Context, Definition, Outcome, ToolReceipt, console,
     console::work::{Grant, text},

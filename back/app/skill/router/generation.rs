@@ -4,7 +4,7 @@
 use super::*;
 use crate::app::services::management_read::{SkillSource as Service, lock_skill_source};
 use crate::{
-    app::work::{
+    app::orchestration::work::{
         LaunchError,
         skill_admission::{self, Draft},
     },
@@ -145,7 +145,7 @@ pub(super) async fn request(
     .map_err(|error| match error {
         LaunchError::Storage(error) => ApiError::from(error),
         LaunchError::InvalidInput => invalid("Invalid skill generation scope"),
-        other => crate::app::work::native_router::map_error(other, &headers),
+        other => crate::app::orchestration::work::native_router::map_error(other, &headers),
     })?;
     db.commit().await?;
     Ok((StatusCode::ACCEPTED, Json(json!({"work_id":work}))))

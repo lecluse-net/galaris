@@ -3,11 +3,11 @@
 use super::items;
 use crate::{
     app::{
-        harness::{
+        inference::{
             contracts::{InferenceError, InferenceRequest, Output},
             decision::{DecisionQuestions, DecisionResult},
         },
-        llm::{decision_router, store::InferenceAuthority},
+        inference::{decision_router, store::InferenceAuthority},
     },
     core::{
         authorize,
@@ -32,7 +32,7 @@ pub(super) async fn preview(
     // Keep authorization locks if model resolution fails. Exact file matches
     // do not require a vector model or any external provider request.
     let mut lookup = db.begin().await?;
-    let (key, reason) = match crate::app::llm::configured_embeddings::current_key(&mut lookup).await {
+    let (key, reason) = match crate::app::inference::configured_embeddings::current_key(&mut lookup).await {
         Ok(model) => {
             lookup.commit().await?;
             match model {
@@ -227,7 +227,7 @@ pub(crate) async fn authorize_call(
         .as_str()
         .ok_or(InferenceError::Forbidden)?;
     if candidates.is_empty()
-        || request.system_prompt != crate::app::agent::prompts::render(tx, agent, "memory-deduplication", &[crate::app::agent::prompts::CHAT]).await.map_err(|_| InferenceError::Storage)?
+        || request.system_prompt != crate::app::orchestration::prompts::render(tx, agent, "memory-deduplication", &[crate::app::orchestration::prompts::CHAT]).await.map_err(|_| InferenceError::Storage)?
         || !request.history.is_empty()
         || data != prompt(proposed, &candidates)
         || &questions(&candidates).map_err(|_| InferenceError::Forbidden)? != bound
@@ -269,8 +269,8 @@ impl Decision {
                 .join(" ");
         }
         let choices = questions(&candidates).map_err(|_| ApiError::internal())?;
-        let instructions = crate::app::agent::prompts::render(
-            &mut *state.pool.acquire().await?, agent, "memory-deduplication", &[crate::app::agent::prompts::CHAT],
+        let instructions = crate::app::orchestration::prompts::render(
+            &mut *state.pool.acquire().await?, agent, "memory-deduplication", &[crate::app::orchestration::prompts::CHAT],
         ).await?;
         let result = decision_router::memory_duplicate(
             state,

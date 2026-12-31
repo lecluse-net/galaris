@@ -237,7 +237,7 @@ async fn postgres_mcp_contact_lists_and_reads_only_with_live_service_and_address
     assert_eq!(updated["structuredContent"]["display_name"], "Updated Ada");
     {
         use crate::app::contact::mcp::{Tool, authorize};
-        use crate::app::harness::contracts::InferenceError;
+        use crate::app::inference::contracts::InferenceError;
         let mut tx = pool.begin().await?;
         let permit = authorize(&mut tx, caller, Tool::List).await.unwrap();
         let args = search.as_object().unwrap();

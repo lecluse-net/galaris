@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::Suggestion;
-use crate::app::llm::configured_embeddings;
+use crate::app::inference::configured_embeddings;
 
 type Chunk = (Uuid, Option<i32>, Vec<u8>);
 type Memberships = BTreeMap<Uuid, BTreeSet<Uuid>>;

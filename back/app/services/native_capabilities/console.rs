@@ -1,6 +1,6 @@
 //! Admission for the internal SSH Console account.
 use super::*;
-use crate::app::harness::checkpoint::effects::EffectPolicy;
+use crate::app::orchestration::checkpoint::effects::EffectPolicy;
 use serde_json::Value;
 
 pub(crate) const STATUS: Tool = Tool {

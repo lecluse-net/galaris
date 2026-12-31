@@ -22,8 +22,8 @@ use crate::{
             text_admission::{self, ModelIssue, TextRejection, Turn},
             work_command::{self, admission as work_admission},
         },
-        harness::contracts::{InferenceError, ModelSetting},
-        llm::store::InferenceStore,
+        inference::contracts::{InferenceError, ModelSetting},
+        inference::store::InferenceStore,
         messenger::native_input::{self as journal, PendingInteraction, Receipt, TextInput, WorkInput},
     },
     core::{
@@ -688,7 +688,7 @@ async fn submit(
     // Unrecognized or conflicting markers in a user message remain text.
     let direct_work = if matches!(mode, Mode::Standard)
         && (work.requested() || contains_directive(input.text))
-        && crate::app::work::chat_admission::valid_source_text(input.text)
+        && crate::app::orchestration::work::chat_admission::valid_source_text(input.text)
     {
         work_command::parse_directive(input.text, work.requested())
     } else {
@@ -782,7 +782,7 @@ async fn submit(
     };
     let store = InferenceStore::new(pool.clone());
     let answer_error = |error| {
-        use crate::app::work::LaunchError;
+        use crate::app::orchestration::work::LaunchError;
         match error {
             LaunchError::Storage(error) => Rejection::Storage(error),
             LaunchError::Inference(error) => Rejection::Inference(error),
@@ -807,7 +807,7 @@ async fn submit(
             .map_err(answer_error)?;
         }
         (Mode::Standard, Some(PendingInteraction::Clarification(question))) => {
-            crate::app::work::native_text::answer_clarification(
+            crate::app::orchestration::work::native_text::answer_clarification(
                 &mut db, &store, &target, message_id, question, input.text, encryption,
             )
             .await

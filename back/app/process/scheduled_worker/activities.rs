@@ -1,6 +1,6 @@
 //! A Work, its Process assignment and its first inference are one admission.
 use super::*;
-use crate::app::work::{
+use crate::app::orchestration::work::{
     LaunchError,
     scheduled_admission::{self, ProcessDraft},
 };
@@ -63,7 +63,7 @@ pub(super) async fn advance(
                     return poll(tx, run).await;
                 };
                 let mut admission = tx.begin().await?;
-                match Box::pin(crate::app::work::native_text::input::resume(
+                match Box::pin(crate::app::orchestration::work::native_text::input::resume(
                     pool,
                     &mut admission,
                     key,

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     app::{
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         messenger::{
             external_delivery::{self, Anchor, Claim, DeliveryBatch, DeliveryError, Sent},
             external_ingress::{RoomKind, Scope},

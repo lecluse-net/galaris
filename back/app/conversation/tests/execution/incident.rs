@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after DbAdmin"]
 async fn postgres_incident_deep_tool_failure_survives_replay_and_skips_stops() {
-    use crate::app::llm::store::{DeepToolOutcome, settle_deep_tools};
+    use crate::app::inference::store::{DeepToolOutcome, settle_deep_tools};
     let pool = test_pool().await;
     let room = Room::create(&pool, "http://127.0.0.1:1/v1").await;
     let (deep, _) = room.deep(&pool, DeepDriver::ClaudeEmbedded).await;
@@ -278,7 +278,7 @@ async fn postgres_deep_journals_one_redacted_agent_failure_without_changing_the_
 async fn postgres_deep_native_sources_recheck_agent_and_requester()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::app::{
-        harness::checkpoint::effects::{EffectCall, EffectPolicy},
+        orchestration::checkpoint::effects::{EffectCall, EffectPolicy},
         mcp::native::{self, Context},
     };
     let pool = test_pool().await;

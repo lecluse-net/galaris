@@ -8,8 +8,8 @@ use super::{RoundClaim, authorize_round, check_lease};
 use crate::{
     app::{
         conversation::execution::{NATIVE_TEXT_WORKER, OriginClaim},
-        harness::contracts::{InferenceError, InferenceRequest, Output},
-        llm::{profile_selection::FallbackModel, store::InferenceAuthority},
+        inference::contracts::{InferenceError, InferenceRequest, Output},
+        llm::profile_selection::FallbackModel, inference::store::InferenceAuthority,
     },
     core::authorize,
 };

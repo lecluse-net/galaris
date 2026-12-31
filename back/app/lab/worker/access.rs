@@ -2,7 +2,7 @@
 //! requester independently of the agent's current manager or dataset owner.
 use crate::app::{
     connection::capabilities::{self, Capability, Kind, State},
-    llm::model_admission::contact_budget_blocked,
+    inference::model_admission::contact_budget_blocked,
 };
 use sqlx::PgConnection;
 use uuid::Uuid;

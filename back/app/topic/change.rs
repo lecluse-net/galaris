@@ -1,6 +1,6 @@
 use super::edit;
 use crate::app::{
-    harness::contracts::InferenceError, services::native_capabilities::TopicChange as Op,
+    inference::contracts::InferenceError, services::native_capabilities::TopicChange as Op,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

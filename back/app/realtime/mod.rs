@@ -9,7 +9,7 @@ pub(crate) static POLICIES: Registry = Registry {
         super::chat::realtime::ROOM,
         super::document::realtime::ROOM,
         super::dream::ROOM,
-        super::work::realtime::ROOM,
+        super::orchestration::work::realtime::ROOM,
     ],
     events: &[
         super::connection::resources::MAIL_EVENTS,
@@ -21,7 +21,7 @@ pub(crate) static POLICIES: Registry = Registry {
         super::memory::realtime::EVENTS,
         super::process::realtime::EVENTS,
         super::voice::history_notice::EVENTS,
-        super::work::realtime::EVENTS,
+        super::orchestration::work::realtime::EVENTS,
         llm_call::EVENTS,
     ],
     // Accept the existing client's full subscription vocabulary. No subject

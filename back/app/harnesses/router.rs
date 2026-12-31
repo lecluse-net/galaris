@@ -196,7 +196,7 @@ async fn terminate_paused(
 ) -> Result<Json<work::HarnessBlockers>, ApiError> {
     let headers = account_language(&state, actor.user.language.as_deref()).await?;
     let observed = read_blockers(&state, &actor, id, &headers).await?;
-    work::native_router::terminate_paused(&state, &actor, id, &observed, &headers).await?;
+    crate::app::orchestration::work::native_router::terminate_paused(&state, &actor, id, &observed, &headers).await?;
     read_blockers(&state, &actor, id, &headers).await.map(Json)
 }
 

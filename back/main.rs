@@ -29,6 +29,9 @@ fn configure_runtime(log_level: tracing::Level) {
 
 #[cfg(test)]
 include!("tests/backend/startup.rs");
+#[cfg(test)]
+#[path = "tests/backend/provider_fixtures.rs"]
+mod provider_fixtures;
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn Error>> {
@@ -162,7 +165,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         }
         // Snapshot the old attempts before any replacement worker can claim a job.
         if replacing_owner {
-            let _ = handover.send(app::llm::worker::interrupted_attempts(&admissions_pool).await?);
+            let _ = handover.send(app::inference::worker::interrupted_attempts(&admissions_pool).await?);
         }
         Ok::<(), sqlx::Error>(())
     };
@@ -207,7 +210,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let contact_pool = pool.clone();
     let contact_key = encryption.clone();
     let contact_capture = runtime.supervise("contact_discovery", false, move |shutdown| {
-        app::llm::contact::serve(contact_pool.clone(), contact_key.clone(), shutdown)
+        app::inference::contact::serve(contact_pool.clone(), contact_key.clone(), shutdown)
     });
     let index_encryption = encryption.clone();
     let documentation_snapshots = app::documentation::Snapshots::new(settings.is_dev());
@@ -226,9 +229,9 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let inference_shutdown = shutdown.clone();
     let worker = tokio::spawn(health::rollout::worker(shutdown.clone(), async move {
         if let Ok(attempts) = interrupted.await {
-            app::llm::worker::resume_after_update(&inference_pool, attempts).await;
+            app::inference::worker::resume_after_update(&inference_pool, attempts).await;
         }
-        app::llm::worker::serve(inference_pool, inference_key, inference_shutdown).await;
+        app::orchestration::scheduler::serve(inference_pool, inference_key, inference_shutdown).await;
     }));
     let claude_worker = encryption.clone().map(|encryption| {
         tokio::spawn(health::rollout::worker(shutdown.clone(), app::conversation::execution::serve_claude_deep(
@@ -245,7 +248,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let admission_pool = pool.clone();
     let admission_key = encryption.clone();
     let admissions = runtime.supervise("work_admissions", true, move |shutdown| {
-        app::work::native_text::serve_initial(
+        app::orchestration::work::native_text::serve_initial(
             admission_pool.clone(),
             admission_key.clone(),
             shutdown,
@@ -254,14 +257,14 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let recovery_pool = pool.clone();
     let recovery_key = encryption.clone();
     let recovery = runtime.supervise("work_legacy_recovery", true, move |shutdown| {
-        app::work::legacy_recovery::serve(recovery_pool.clone(), recovery_key.clone(), shutdown)
+        app::orchestration::work::legacy_recovery::serve(recovery_pool.clone(), recovery_key.clone(), shutdown)
     });
     let dispatch_pool = pool.clone();
     let dispatch_key = encryption.clone();
     let dispatch = runtime.supervise("work_legacy_dispatch", true, move |shutdown| {
-        app::work::legacy_dispatch::serve(dispatch_pool.clone(), dispatch_key.clone(), shutdown)
+        app::orchestration::work::legacy_dispatch::serve(dispatch_pool.clone(), dispatch_key.clone(), shutdown)
     });
-    let work_worker = tokio::spawn(health::rollout::worker(shutdown.clone(), app::work::native_text::serve(
+    let work_worker = tokio::spawn(health::rollout::worker(shutdown.clone(), app::orchestration::work::native_text::serve(
         pool.clone(),
         encryption.clone(),
         shutdown.clone(),
@@ -344,7 +347,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     use app::lab::scheduler::{self, Schedule};
     let mut wakeups = vec![
         core::store::wakeup(),
-        app::llm::worker::capacity_wakeup(), app::llm::store::result_wakeup(),
+        app::inference::worker::capacity_wakeup(), app::inference::store::result_wakeup(),
         app::work::control_wakeup(), app::process::scheduled_worker::wakeup(),
         app::memory::document_wakeup(),
         app::signals::wakeup(),
@@ -399,12 +402,12 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(account_routes())
             .merge(authorize::routes())
             .merge(core::team::user_routes(project_team_access))
-            .merge(app::llm::budget_router::routes())
+            .merge(app::inference::budget_router::routes())
             .merge(app::llm::provider_router::chatgpt_routes())
             .merge(params::routes())
             .merge(app::agent::management_read::routes())
             .merge(app::agent::openai::routes())
-            .merge(app::work::native_text::openai::routes()
+            .merge(app::orchestration::work::native_text::openai::routes()
                 .layer(axum::Extension(app::process::execution_lookup())))
             .merge(app::agent::avatar::routes())
             .merge(app::agent::preparation::routes(
@@ -459,19 +462,19 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::topic::routes(!memory_cleanup.is_empty()))
             .merge(app::project::routes())
             .merge(app::voice::history_routes())
-            .merge(app::work::native_router::routes())
-            .merge(app::llm::call_router::routes())
-            .merge(app::llm::run_usage::routes())
-            .merge(app::llm::call_router::control_routes())
-            .merge(app::llm::inference_router::routes())
-            .merge(app::llm::decision_router::routes())
-            .merge(app::llm::embedding_router::routes())
-            .merge(app::llm::provider_router::routes())
+            .merge(app::orchestration::work::native_router::routes())
+            .merge(app::inference::call_router::routes())
+            .merge(app::inference::run_usage::routes())
+            .merge(app::inference::call_router::control_routes())
+            .merge(app::inference::inference_router::routes())
+            .merge(app::inference::decision_router::routes())
+            .merge(app::inference::embedding_router::routes())
+            .merge(app::llm::provider_router::routes(crate::modules::CONNECTION_PROBE))
             .merge(app::llm::profile_admin::routes())
             .merge(app::llm::personal_preferences::routes())
-            .merge(app::llm::personal_audio::routes())
+            .merge(app::inference::personal_audio::routes())
             .merge(app::multimedia::router::routes())
-            .merge(app::llm::embedded_anthropic::routes())
+            .merge(app::inference::embedded_anthropic::routes())
             .merge(app::messenger::mail::routes())
             .merge(app::process::engine_settings(settings.app_host.clone()))
             // Extractors otherwise reject valid JSON and forms at Axum's
@@ -664,8 +667,8 @@ fn standalone_maintenance(
         runtime.supervise(name, false, move |shutdown| serve(pool.clone(), shutdown))
     }
     vec![
-        supervise(runtime, pool, "llm_trace_retention", app::llm::trace_retention::serve),
-        supervise(runtime, pool, "llm_running_call_reconciliation", app::llm::call_reconciliation::serve),
+        supervise(runtime, pool, "llm_trace_retention", app::inference::trace_retention::serve),
+        supervise(runtime, pool, "llm_running_call_reconciliation", app::inference::call_reconciliation::serve),
         supervise(runtime, pool, "process_human_requests", app::process::human_requests::serve),
         supervise(
             runtime,
@@ -697,7 +700,7 @@ fn standalone_maintenance(
             runtime,
             pool,
             "llm_event_retention",
-            app::llm::event_retention::serve,
+            app::inference::event_retention::serve,
         ),
         supervise(
             runtime,

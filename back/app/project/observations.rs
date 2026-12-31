@@ -1,7 +1,7 @@
 //! An authenticated page is historical. Check live access to its identities,
 //! including references from other projects, without replaying the query.
 use super::{Caller, Tx};
-use crate::app::{harness::contracts::InferenceError, work};
+use crate::app::{inference::contracts::InferenceError, orchestration::work};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;

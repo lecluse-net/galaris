@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::{catalogue::Scope, read};
 use crate::app::{
     document::{TopicResource, agent_topic_resources},
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     memory::topic_projection::{MemoriesError, linked_memories},
 };
 

@@ -8,11 +8,11 @@ use super::{
 };
 use crate::{
     app::{
-        agent::execution::media::Analysis,
+        inference::media::Analysis,
         document::projection,
         file_share::{self, CatalogueMedia},
         image,
-        llm::model_admission::specialist::{self, Specialty},
+        inference::model_admission::specialist::{self, Specialty},
         memory,
         multimedia::{self, DescriptionInput},
     },

@@ -12,8 +12,8 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::app::{
-    harness::contracts::{AIMessage, MessageType, StreamMode},
-    llm::store::{files, stream},
+    inference::contracts::{AIMessage, MessageType, StreamMode},
+    inference::store::{files, stream},
     mcp::native::console::work::WorkTool,
 };
 

@@ -5,7 +5,7 @@ use super::{
     repositories,
 };
 use crate::app::{
-    harness::contracts::InferenceError, messenger::native_input,
+    inference::contracts::InferenceError, messenger::native_input,
     services::native_capabilities as caps,
 };
 use crate::core::{authorize, crypto::Encryption, websocket};

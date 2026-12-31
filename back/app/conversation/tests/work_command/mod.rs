@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-use crate::{app::llm::embedded_anthropic, core::crypto::Encryption};
+use crate::{app::inference::embedded_anthropic, core::crypto::Encryption};
 
 use super::{
     WorkReceipt,
@@ -21,19 +21,19 @@ use super::{
     settle_prepared_in,
 };
 use crate::app::{
-    harness::{
+    inference::{
         contracts::{AIResult, InferenceError, InferenceRequest, ModelParameters, Output, Usage},
     },
     dispatch::Effort,
     conversation::{inference::RoundClaim, work_notifications::publish_terminal_work_in},
-    llm::{
+    inference::{
         store::{
             CallAccounting, CallAdmission, InferenceAuthority, InferenceState, InferenceStore,
         },
-        worker,
     },
+    orchestration::scheduler as worker,
     messenger::native_input::{self as journal, TextInput},
-    work::native_text,
+    orchestration::work::native_text,
 };
 
 mod http;

@@ -7,7 +7,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::{
-    app::llm::{call_access, call_router::{ACCESS, archived_notice, visible_notice}},
+    app::inference::{call_access, call_router::{ACCESS, archived_notice, visible_notice}},
     core::{
         user::Actor,
         websocket::{self, EventPolicy},

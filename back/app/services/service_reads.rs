@@ -9,7 +9,7 @@ use crate::{
     app::{
         agent::directory::active_team_agent_ids,
         connection::delegated_catalogue as accounts,
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
     },
     core::crypto::Encryption,
 };

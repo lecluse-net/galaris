@@ -2,9 +2,9 @@
 //! The network request never holds the service, user or target locks.
 use super::*;
 use crate::app::{
-    harness::checkpoint::effects::EffectCall,
+    orchestration::checkpoint::effects::EffectCall,
     mcp::native::Binding as ToolBinding,
-    work::{
+    orchestration::work::{
         execution::waiting_tool,
         inference::{authorize_work, tool_effects},
     },
@@ -83,7 +83,7 @@ pub(crate) async fn check_available(
     key: &Encryption,
     agent: i32,
 ) -> Result<(), InferenceError> {
-    let code = crate::app::llm::model_admission::specialist::avatar::catalogue_provider(
+    let code = crate::app::inference::model_admission::specialist::avatar::catalogue_provider(
         db, key, agent,
     )
     .await

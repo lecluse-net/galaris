@@ -1,7 +1,7 @@
 //! Exact participant binding for Process choices in internal direct rooms.
 pub(crate) mod reminders;
 pub(crate) use reminders::serve_reminders;
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

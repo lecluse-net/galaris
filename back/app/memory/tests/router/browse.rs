@@ -9,7 +9,7 @@ async fn postgres_memory_browse_libraries_use_live_sources_and_point_calendar()
     assert_eq!(settings.database.name, "rust_test");
     let pool = database::pool(&settings.database);
     let mut tx = pool.begin().await?;
-    let expected_degradation = if crate::app::llm::configured_embeddings::current(&mut tx).await?.is_some() {
+    let expected_degradation = if crate::app::inference::configured_embeddings::current(&mut tx).await?.is_some() {
         "embedding_index_empty"
     } else {
         "embedding_not_configured"

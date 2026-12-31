@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 use crate::app::{
     chat::{deep_router, message_router},
     console::BoundConsole,
-    llm::rig::provider_transport,
+    inference::transport::provider_transport,
 };
 
 pub(super) const FIRST_NOTE: &str = "Authorized synthetic checkout note";

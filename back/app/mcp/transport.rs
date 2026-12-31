@@ -371,7 +371,7 @@ async fn handle(
                     let outcome = match result {
                         Ok(data) if matches!(params["name"].as_str(),Some("file_move"|"file_delete")) => tools::approval_result(Value::String(data.to_string())),
                         Ok(data) => tools::approval_result(data),
-                        Err(crate::app::harness::contracts::InferenceError::Storage) => {
+                        Err(crate::app::inference::contracts::InferenceError::Storage) => {
                             return Err(ApiError::internal());
                         }
                         Err(_) => tools::tool_error(
@@ -392,7 +392,7 @@ async fn handle(
                         .is_some_and(|(current, item)| current == accounts && item.signature() == plan.signature());
                     let result = match result {
                         Ok(data) if same => tools::wrap_result(Value::String(data.to_string()), false, warning),
-                        Err(crate::app::harness::contracts::InferenceError::Storage) => return Err(ApiError::internal()),
+                        Err(crate::app::inference::contracts::InferenceError::Storage) => return Err(ApiError::internal()),
                         _ => tools::tool_error("Attachment unavailable."),
                     };
                     read.commit().await?;
@@ -515,7 +515,7 @@ async fn handle(
                         if !same(&fresh){return Err(ApiError::unauthenticated(headers))}
                         match Box::pin(plan.transcribe_next(segment,state.pool.clone(),state.encryption.as_deref(),state.shutdown.clone())).await{
                             Ok(())=>(),
-                            Err(crate::app::harness::contracts::InferenceError::Storage)=>return Err(ApiError::internal()),
+                            Err(crate::app::inference::contracts::InferenceError::Storage)=>return Err(ApiError::internal()),
                             Err(_)=>return Ok(success(id,unavailable(),modern.then_some(server), as_json)),
                         }
                     }
@@ -530,7 +530,7 @@ async fn handle(
                     };
                     let payload=match result{
                         Ok(value)=>tools::wrap_result(value,false,None),
-                        Err(crate::app::harness::contracts::InferenceError::Storage)=>return Err(ApiError::internal()),
+                        Err(crate::app::inference::contracts::InferenceError::Storage)=>return Err(ApiError::internal()),
                         Err(_)=>return Ok(success(id,unavailable(),modern.then_some(server), as_json)),
                     };
                     read.commit().await?;

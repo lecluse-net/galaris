@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::harness::contracts::{InferenceOrigin, ModelParameters, Output};
+use crate::app::inference::contracts::{InferenceOrigin, ModelParameters, Output};
 use serde_json::json;
 
 fn work() -> WorkClaim {

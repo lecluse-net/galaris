@@ -1069,7 +1069,7 @@ async fn assert_hybrid_documentation(
     url: &str,
     token: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::app::{documentation, llm::configured_embeddings};
+    use crate::app::{documentation, inference::configured_embeddings};
     use axum::{Json, Router, routing::post};
     use std::sync::Arc;
     use tokio::{sync::Notify, time::timeout};

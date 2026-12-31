@@ -2,6 +2,19 @@
 
 # Agentic Execution Flow
 
+[Decision 0365](../../../../_bmad-output/decisions/0365-orchestration-inference.md) separates management (`app.agent`, `app.llm`, `app.work`) from execution. Agent turns enter through `app.orchestration`. Simple requests go directly to `app.inference`, which owns the shared physical call journal `llm_calls`.
+
+[Orchestration](../../../../back/app/orchestration/prompts.rs) builds prompts,
+including requested JSON schemas and correction history. A standalone call
+can reuse this preparation without opening a turn. The server binds the prompt
+and turn contracts in [modules.rs](../../../../back/modules.rs).
+
+The [coordinator](../../../../back/app/orchestration/scheduler.rs) handles Chat and
+Work admissions, document analysis and result recovery. The [inference queue](../../../../back/app/inference/worker.rs)
+reserves capacity and journals each physical call. When the model proposes a tool,
+[orchestration](../../../../back/app/orchestration/turns.rs) checks the reply, runs the
+authorized action and decides how to continue.
+
 The text controller delivers one reply turn. It cuts generated timestamped dialogue
 outside quotations, removes those invented turns from reused context, and rejects
 following tools before execution. The SDK supplies its existing bounded retry, without
@@ -284,7 +297,7 @@ persisted batches from disk and waits for new fragments in memory.
 Resuming observation never reissues a paid call. A committed pause, stop
 or result also wakes readers.
 
-The Rust facade `app.agent.execution` exposes five
+The Rust facade `app.orchestration.execution` exposes five
 internal operations. The owning domain calls `submit` and keeps the returned
 `execution_id`. Direct calls use the requested model. For an agent profile,
 Work or Conversation checks origin and permissions within its admission
@@ -370,14 +383,14 @@ configured models; missing metadata does not block the call. Explicit short-call
 and rejection of incomplete results remain unchanged.
 See [0139](../../../../_bmad-output/decisions/0139-provider-output-capacity.md).
 
-Internal Chat/Responses models use the durable inference facade in `app.llm`. Dispatcher
+Internal Chat/Responses models use the durable inference facade in `app.inference`. Dispatcher
 also uses the structured adapter with a frozen schema and validation context.
 Admission is committed before the worker starts; its leases, events and results replace
 neither Work attempts nor tool checkpoints. `LLMCall` remains the cost authority for physical
 calls. The Lab Memory extraction pilot uses the same journal while preserving business retries.
 
 For text responses from Claude Agent, Rig and standalone LLM calls,
-`InferenceFacade` applies the rules in `back/app/harness/inference/sanitization.rs`
+`InferenceFacade` applies the rules in `back/app/inference/facade/sanitization.rs`
 before publishing each block and processes the final answer independently. The first
 rule replaces recognized resource links on the `APP_HOST` origin with native URIs.
 It decodes the value of `/files?uri=…` once. Each block holds an unfinished link
@@ -583,7 +596,7 @@ conversations retain their specific path without a work item.
 ```text
 Work PostgreSQL ── app.work scheduler/agent_adapter ──► AgentWorkPort
        │                                                │
-       └──────────────► app.agent facade ◄──────────────┘
+       └──────────────► app.orchestration ◄──────────────┘
                               │
                  dispatcher + driver policy
                               │
@@ -599,8 +612,8 @@ Work PostgreSQL ── app.work scheduler/agent_adapter ──► AgentWorkPort
                   └─ validated V1 envelope
                       ┌───────┴────────┐
                       ▼                ▼
-       app.harness           app.harnesses
- Rig / Claude Agent         External OpenAI Messages
+       bridge.rig / bridge.claude_agent    app.harnesses
+       app.inference                      External OpenAI Messages
                       └───────┬────────┘
                               ▼
               messages* + unique ExecutionResult
@@ -628,18 +641,18 @@ encrypted transcript. See [decision 0332](../../../../_bmad-output/decisions/033
 | Decision | Owner |
 |---|---|
 | Phase, lease, attempt, pause, resumption | `app.work` |
-| Available driver and descriptor | `app.agent` registry |
-| EXEC/PLAN route and effort | `app.agent` dispatcher bounded by the selected harness policy |
+| Available driver and descriptor | `app.orchestration` registry |
+| EXEC/PLAN route and effort | `app.orchestration` dispatcher bounded by the selected harness policy |
 | Planner activation | `DriverPipelinePolicy` |
 | All LLM usage | Text level or specialized column of the effective profile, except for the durable reasoning override carried by the work item |
-| Standard/high model | `app.agent` resolver, once per run |
+| Standard/high model | `app.orchestration` resolver, once per run |
 | Conversational session | `app.messenger` journal projection |
 | Durable memory recall | `app.memory`, ACL, and budget before the driver |
 | Active work resources | Root Working Set owned by `app.work` |
-| Adaptation to the Rig Core runtime | `app.harness` |
+| Adaptation to the Rig Core runtime | `bridge.rig` |
 | Adaptation to network Harnesses | Shared `app.harnesses` client |
-| Claude Agent | Embedded SDK in `app.harness` |
-| Stream validation and result application | `app.agent` facade |
+| Claude Agent | Embedded SDK in `bridge.claude_agent` |
+| Stream validation and result application | `app.orchestration` facade |
 | Projection of a terminal result into a conversation | `app.conversation` |
 
 `app.work` chooses neither the driver, the model, nor the activation of assistance features. A
@@ -1297,7 +1310,7 @@ token counters, cost, or partial output.
 The presentation `prompt` field of an `agent.exec` call projects the Work's durable objective;
 the exact messages sent to the provider remain separately in `request_messages`, including
 technical reminders added by a Harness. Provider-reported cost takes priority over estimation
-from configured pricing; a registered adapter in `app.llm.provider_facade` may normalize a
+from configured pricing; a registered adapter in `app.inference.adapters` may normalize a
 provider-specific format. `inference_cost` retains this comparable amount and `cost` represents
 the billed amount. For a model marked `is_subscription`, each trace freezes this choice and
 retains `inference_cost`, but its billed `cost` is zero. The dashboard sums the historical
@@ -1320,9 +1333,9 @@ Process asynchronously through `process_start_conversation`, or a self-contained
 The voice pipeline uses Rig Core for each new round. Calls are logged as `conversation.audio`
 with their round and requester.
 
-The `realtime` voice mode does not split audio into text executions. `app.agent` composes the
+The `realtime` voice mode does not split audio into text executions. `app.orchestration` composes the
 identity, shared prompt, and context providers once in a `RealtimeAgentContext`. `app.voice` then
-opens a session through the provider contract of `app.llm.provider_facade`; the concrete bridge
+opens a session through the provider contract of `app.inference.adapters`; the concrete bridge
 translates only the remote protocol.
 
 Native voice tools execute in order in a call-owned worker, with a bounded queue and
@@ -1481,10 +1494,11 @@ and subsequent turns. Recorded attempts retain their original driver.
 
 ## Entry Points to Read
 
-- Contracts and execution — `back/app/agent/mod.rs`, `back/app/harness/mod.rs`.
+- Contracts and execution — `back/app/orchestration/mod.rs`, `back/app/inference/mod.rs`.
 - Driver selection — `back/app/harnesses/configuration.rs`.
 - Tool discovery — `back/app/services/inventory_router.rs`.
-- Persistence and commands — `back/app/work/mod.rs`.
+- Work persistence — `back/app/work/mod.rs`.
+- Commands and execution — `back/app/orchestration/work/native_router.rs`.
 - Context — [memory flow](memory.md).
 - Conversations — `back/app/voice/mod.rs`, `back/app/chat/mod.rs`, [Messenger](messaging.md).
 

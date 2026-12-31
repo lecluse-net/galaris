@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 
-use crate::app::harness::contracts::InferenceRequest;
 use crate::core::params;
 
 mod locked;
@@ -13,11 +12,11 @@ pub(crate) use locked::{
     lock_model_accepts_image, model_accepts_image, lock_external_executor,
 };
 
-pub(super) const CURRENT_PROFILE_PARAM: &str = "llm_profile_id";
+pub(crate) const CURRENT_PROFILE_PARAM: &str = "llm_profile_id";
 
 /// A standalone request attributed to an agent requires current management,
 /// even if the request was prepared before a transfer or an archive.
-pub(super) async fn lock_direct_agent(
+pub(crate) async fn lock_direct_agent(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     requester: i32,
     role: Option<i32>,
@@ -41,30 +40,6 @@ pub(crate) struct FallbackModel {
     pub profile_id: i32,
     pub llm_id: i32,
     pub reasoning_effort: Option<String>,
-}
-
-impl FallbackModel {
-    pub(crate) fn apply_to(&self, request: &mut InferenceRequest) {
-        request.llm_id = self.llm_id;
-        self.apply_parameters(&mut request.parameters.additional);
-    }
-
-    pub(crate) fn apply_parameters(&self, settings: &mut Map<String, Value>) {
-        for key in [
-            "reasoning_effort",
-            "openai_reasoning_effort",
-            "openai_store",
-            "openai_reasoning_context",
-            "openai_send_reasoning_ids",
-            "openai_reasoning_summary",
-            "openai_previous_response_id",
-        ] {
-            settings.remove(key);
-        }
-        if let Some(effort) = &self.reasoning_effort {
-            settings.insert("reasoning_effort".into(), Value::String(effort.clone()));
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -109,7 +84,7 @@ const MODEL_FIELDS: [ModelField; 14] = [
     ModelField::new("vector_llm_id", None),
 ];
 
-pub(super) fn model_columns() -> impl Iterator<Item = &'static str> {
+pub(crate) fn model_columns() -> impl Iterator<Item = &'static str> {
     MODEL_FIELDS.into_iter().map(|field| field.model)
 }
 
@@ -136,7 +111,7 @@ fn chat_proxy_tier(selector: &str) -> Option<ModelField> {
     alias(&normalized).or_else(|| normalized.split('-').find_map(alias))
 }
 
-pub(super) struct ChatProxySelection {
+pub(crate) struct ChatProxySelection {
     pub id: i32,
     pub provider_active: Option<bool>,
     pub reasoning_effort: Option<String>,
@@ -144,13 +119,13 @@ pub(super) struct ChatProxySelection {
 
 /// A selector from the public profile catalogue. No concrete model-code,
 /// current-profile or alternate-tier fallback is valid on this surface.
-pub(super) struct ProfileChatSelector<'a> {
+pub(crate) struct ProfileChatSelector<'a> {
     code: &'a str,
     field: ModelField,
 }
 
 impl<'a> ProfileChatSelector<'a> {
-    pub(super) fn parse(value: &'a str) -> Option<Self> {
+    pub(crate) fn parse(value: &'a str) -> Option<Self> {
         if value.contains('\0') || value.chars().count() > 300 {
             return None;
         }
@@ -165,7 +140,7 @@ impl<'a> ProfileChatSelector<'a> {
         Some(Self { code, field })
     }
 
-    pub(super) async fn resolve(
+    pub(crate) async fn resolve(
         self,
         pool: &PgPool,
     ) -> Result<Option<ChatProxySelection>, sqlx::Error> {
@@ -174,11 +149,12 @@ impl<'a> ProfileChatSelector<'a> {
             "SELECT m.id, p.{} FROM public.llm_profiles p
              JOIN public.llms m ON m.id=p.{} AND m.deleted_at IS NULL
              JOIN public.llm_providers c ON c.id=m.llm_provider_id AND c.deleted_at IS NULL
-                AND (c.is_active OR c.catalog_code='openai-chatgpt')
+                AND (c.is_active OR c.catalog_code=$2)
              WHERE p.code=$1 AND (m.primary_capability='chat' OR m.service_capabilities ? 'chat')",
             self.field.effort.expect("text tier"), self.field.model,
         )))
         .bind(self.code)
+        .bind(crate::modules::SUBSCRIPTION.code)
         .fetch_optional(pool)
         .await?;
         Ok(row.map(|(id, effort)| ChatProxySelection {
@@ -191,7 +167,7 @@ impl<'a> ProfileChatSelector<'a> {
 
 /// A saved code has priority over text aliases and the legacy numeric form.
 /// Only the currently selected profile supplies a human request's alias.
-pub(super) async fn resolve_chat_proxy_model(
+pub(crate) async fn resolve_chat_proxy_model(
     pool: &PgPool,
     selector: &str,
     exact_id: bool,
@@ -203,14 +179,15 @@ pub(super) async fn resolve_chat_proxy_model(
     }
     let code = (!exact_id).then_some(selector);
     let query = sqlx::query_as::<_, (i32, Option<bool>)>(
-        "SELECT m.id, (p.is_active OR p.catalog_code IS NOT DISTINCT FROM 'openai-chatgpt')
+        "SELECT m.id, (p.is_active OR p.catalog_code IS NOT DISTINCT FROM $3)
          FROM public.llms m
          LEFT JOIN public.llm_providers p ON p.id=m.llm_provider_id AND p.deleted_at IS NULL
          WHERE m.deleted_at IS NULL AND (m.code=$1 OR m.id=$2)
          ORDER BY (m.code=$1) DESC LIMIT 1",
     )
     .bind(code)
-    .bind(numeric);
+    .bind(numeric)
+    .bind(crate::modules::SUBSCRIPTION.code);
     let direct = |(id, provider_active)| ChatProxySelection {
         id,
         provider_active,
@@ -228,13 +205,14 @@ pub(super) async fn resolve_chat_proxy_model(
         Some(direct(row))
     } else if let Some(profile) = current_profile_id(&mut tx).await? {
         sqlx::query_as::<_, (i32, Option<bool>, Option<String>)>(sqlx::AssertSqlSafe(format!(
-            "SELECT m.id,(p.is_active OR p.catalog_code IS NOT DISTINCT FROM 'openai-chatgpt'),f.{}
+            "SELECT m.id,(p.is_active OR p.catalog_code IS NOT DISTINCT FROM $2),f.{}
              FROM public.llm_profiles f JOIN public.llms m ON m.id=f.{} AND m.deleted_at IS NULL
              LEFT JOIN public.llm_providers p ON p.id=m.llm_provider_id AND p.deleted_at IS NULL
              WHERE f.id=$1",
             field.effort.expect("text tier"), field.model,
         )))
         .bind(profile)
+        .bind(crate::modules::SUBSCRIPTION.code)
         .fetch_optional(&mut *tx)
         .await?
         .map(|(id, provider_active, effort)| ChatProxySelection {
@@ -302,7 +280,7 @@ pub(crate) fn normalized_profile_effort(value: Option<&str>) -> Option<String> {
     }
 }
 
-pub(super) async fn process_tier(
+pub(crate) async fn process_tier(
     db: &mut PgConnection,
     profile: Option<i32>,
     tier: &str,
@@ -331,7 +309,7 @@ pub(super) async fn process_tier(
 }
 
 /// Read the Dream slot and its alternate from the same profile snapshot.
-pub(super) async fn resolve_summary_model(
+pub(crate) async fn resolve_summary_model(
     pool: &PgPool,
     agent_id: Option<i32>,
     purpose: &str,
@@ -377,7 +355,7 @@ pub(crate) async fn goal_decision_declared(
     Ok(goal_decision_model_id(db, agent_id).await?.is_some())
 }
 
-pub(super) async fn effective_goal_profile_id(
+pub(crate) async fn effective_goal_profile_id(
     db: &mut PgConnection,
     agent_id: i32,
     lock: bool,

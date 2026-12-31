@@ -14,6 +14,7 @@ use crate::modules::Module;
 pub(crate) mod native_image;
 
 pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+    adapter: &crate::app::llm::provider_catalog::Management::DEFAULT,
     code: "fireworks",
     display_name: "Fireworks AI",
     provider_type: "openai_compatible",
@@ -179,3 +180,5 @@ fn set_control(request: &mut CompletionRequest, field: &str, value: Value) {
         fields.insert(field.into(), value);
     }
 }
+
+pub(crate) mod llm;

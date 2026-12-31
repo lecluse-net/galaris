@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::llm::rig::provider_transport;
+use crate::app::inference::transport::provider_transport;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -110,7 +110,7 @@ async fn postgres_messenger_discovery_and_permission_scope() {
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
     let encryption = std::sync::Arc::new(
-        crypto::Encryption::from_master_key(Some(&master), false).unwrap(),
+        crate::core::crypto::Encryption::from_master_key(Some(&master), false).unwrap(),
     );
     let key = params::auth_key(&pool, &encryption).await.unwrap();
     let (email, role): (String, i32) = sqlx::query_as(
@@ -378,7 +378,7 @@ async fn remote_directory(
     token: &str,
     url: &str,
     client: &reqwest::Client,
-    key: &crypto::Encryption,
+    key: &crate::core::crypto::Encryption,
 ) {
     use axum::routing::post;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

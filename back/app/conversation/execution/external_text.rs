@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     app::{
         conversation::{external_text_admission::admit_observed_text, text_admission},
-        harness::contracts::ModelParameters,
+        inference::contracts::ModelParameters,
         messenger::external_ingress::{self, IngressError, Scope},
     },
     core::http::AppState,
@@ -182,7 +182,7 @@ pub(in crate::app::conversation) async fn dispatch(
         model_code: model.code.clone(),
         reasoning_effort: model.reasoning_effort.clone(),
         request_limit: Some(
-            crate::app::llm::embedded_limit::limits(tx, false)
+            crate::app::inference::embedded_limit::limits(tx, false)
                 .await
                 .map_err(storage)?
                 .0,

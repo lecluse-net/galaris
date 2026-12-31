@@ -24,12 +24,12 @@ pub(super) fn schema(change: Reference) -> Value {
 pub(crate) fn reference_target(
     change: Reference,
     arguments: &Value,
-) -> Result<Option<i32>, InferenceError> {
-    let definition = input(change).ok_or(InferenceError::Storage)?;
+) -> Result<Option<i32>, DirectoryError> {
+    let definition = input(change).ok_or(DirectoryError::Storage)?;
     if !definition.validator
         .get_or_init(|| jsonschema::validator_for(&definition.schema).ok())
         .as_ref()
-        .ok_or(InferenceError::Storage)?
+        .ok_or(DirectoryError::Storage)?
         .is_valid(arguments)
     {
         return Err(INVALID);
@@ -98,7 +98,7 @@ pub(crate) fn reference_target(
     }
     positive_id(arguments, change.key()).map(Some)
 }
-fn positive_id(arguments: &Value, key: &str) -> Result<i32, InferenceError> {
+fn positive_id(arguments: &Value, key: &str) -> Result<i32, DirectoryError> {
     arguments[key]
         .as_i64()
         .and_then(|v| i32::try_from(v).ok())
@@ -114,9 +114,9 @@ impl Permit {
         tx: &mut Tx<'_>,
         id: Option<i32>,
         arguments: &Value,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<Value, DirectoryError> {
         let AgentReference::Change(op) = self.query else {
-            return Err(InferenceError::Forbidden);
+            return Err(DirectoryError::Forbidden);
         };
         if op.account() {
             let agent = id.ok_or(INVALID)?;
@@ -128,7 +128,7 @@ impl Permit {
                     &["PERMISSION_DECIDE"]
                 };
                 if !has_all(tx, self.manager, required).await? {
-                    return Err(InferenceError::Forbidden);
+                    return Err(DirectoryError::Forbidden);
                 }
             }
             return crate::app::connection::agent_change::snapshot(tx, agent, op, arguments).await;
@@ -143,9 +143,9 @@ impl Permit {
             ))
             && !crate::core::user::try_lock_account_sharing(tx)
                 .await
-                .map_err(|_| InferenceError::Storage)?
+                .map_err(|_| DirectoryError::Storage)?
         {
-            return Err(InferenceError::Forbidden);
+            return Err(DirectoryError::Forbidden);
         }
         if op == Reference::AgentCreate {
             return self.creation_state(tx, &arguments["configuration"]).await;
@@ -154,14 +154,14 @@ impl Permit {
         if op == Reference::Archive {
             crate::app::skill::lock_agent_assignment_catalogue(tx)
                 .await
-                .map_err(|_| InferenceError::Storage)?;
+                .map_err(|_| DirectoryError::Storage)?;
             self.target_status(tx, id, true).await?;
             // Only a completed receipt can refer to an archived row. Both a new
             // request and a pending approval require a live pre-image.
             return sqlx::query_scalar("SELECT CASE WHEN deleted_at IS NULL THEN jsonb_build_object(
                 'manager',user_id,'revision',updated_at,'code',code,'authorization_version',authorization_version)
                 ELSE 'null'::jsonb END FROM public.agents WHERE id=$1 FOR UPDATE")
-                .bind(id).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden);
+                .bind(id).fetch_optional(&mut **tx).await.map_err(|_|DirectoryError::Storage)?.ok_or(DirectoryError::Forbidden);
         }
         if op == Reference::ProfileUpdate {
             return self.profile_state(tx, id, &arguments["changes"]).await;
@@ -175,15 +175,15 @@ impl Permit {
             self.target(tx, id).await?;
             return crate::app::agent::avatar::generation::delegated_snapshot(tx, id)
                 .await
-                .map_err(|_| InferenceError::Storage)?
-                .ok_or(InferenceError::Forbidden);
+                .map_err(|_| DirectoryError::Storage)?
+                .ok_or(DirectoryError::Forbidden);
         }
         if matches!(op, Reference::AvatarDelete | Reference::AvatarSet) {
             self.target(tx, id).await?;
             let mut row:Value = sqlx::query_scalar(
                 "SELECT jsonb_build_object('manager',user_id,'revision',updated_at,'digest',encode(sha256(avatar),'hex'))
                  FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE")
-                .bind(id).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
+                .bind(id).fetch_optional(&mut **tx).await.map_err(|_|DirectoryError::Storage)?.ok_or(DirectoryError::Forbidden)?;
             if op == Reference::AvatarSet {
                 row["source"] = json!(
                     portrait::Source::parse(arguments)?
@@ -208,7 +208,7 @@ impl Permit {
             .bind(id)
             .fetch_optional(&mut **tx)
             .await
-            .map_err(|_| InferenceError::Storage)?;
+            .map_err(|_| DirectoryError::Storage)?;
         let mut query = sqlx::query_scalar::<_, bool>(check)
             .bind(id)
             .bind(self.caller);
@@ -218,13 +218,13 @@ impl Permit {
         if query
             .fetch_one(&mut **tx)
             .await
-            .map_err(|_| InferenceError::Storage)?
+            .map_err(|_| DirectoryError::Storage)?
         {
-            return Err(InferenceError::Forbidden);
+            return Err(DirectoryError::Forbidden);
         }
         if row.is_none() {
             if !op.deletion() {
-                return Err(InferenceError::Forbidden);
+                return Err(DirectoryError::Forbidden);
             }
             // A locked row is not a tombstone.
             let exists = if op.group() {
@@ -236,9 +236,9 @@ impl Permit {
                 .bind(id)
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(|_| InferenceError::Storage)?
+                .map_err(|_| DirectoryError::Storage)?
             {
-                return Err(InferenceError::Forbidden);
+                return Err(DirectoryError::Forbidden);
             }
         }
         Ok(row.unwrap_or(Value::Null))
@@ -248,7 +248,7 @@ impl Permit {
         tx: &mut Tx<'_>,
         agent: i32,
         team: i32,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<Value, DirectoryError> {
         self.target(tx, agent).await?;
         sqlx::query_scalar(
             r#"SELECT jsonb_build_object('id',t.id,'name',t.name,'order',t."order",
@@ -265,14 +265,14 @@ impl Permit {
         .bind(self.caller)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|_| InferenceError::Storage)?
-        .ok_or(InferenceError::Forbidden)
+        .map_err(|_| DirectoryError::Storage)?
+        .ok_or(DirectoryError::Forbidden)
     }
-    async fn profile(&self, tx: &mut Tx<'_>, agent: i32) -> Result<Value, InferenceError> {
+    async fn profile(&self, tx: &mut Tx<'_>, agent: i32) -> Result<Value, DirectoryError> {
         crate::app::agent::management_read::profile_in(tx, self.manager, self.global_manager, agent)
             .await
-            .map_err(|_| InferenceError::Storage)?
-            .ok_or(InferenceError::Forbidden)
+            .map_err(|_| DirectoryError::Storage)?
+            .ok_or(DirectoryError::Forbidden)
     }
     pub(super) async fn persist_reference(
         &self,
@@ -280,11 +280,11 @@ impl Permit {
         op: Reference,
         arguments: Value,
         encryption: Option<&crate::core::crypto::Encryption>,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<Value, DirectoryError> {
         let id = reference_target(op, &arguments)?;
         let previous = self.reference_state(tx, id, &arguments).await?;
         if op == Reference::AvatarGenerate {
-            return Err(InferenceError::Forbidden);
+            return Err(DirectoryError::Forbidden);
         }
         if op.account() {
             return crate::app::connection::agent_change::apply(
@@ -293,12 +293,12 @@ impl Permit {
                 op,
                 &arguments,
                 &previous,
-                encryption.ok_or(InferenceError::Forbidden)?,
+                encryption.ok_or(DirectoryError::Forbidden)?,
             )
             .await;
         }
         if id.is_some() && previous.is_null() {
-            return Err(InferenceError::Forbidden);
+            return Err(DirectoryError::Forbidden);
         }
         if op == Reference::TeamSet {
             let agent = id.ok_or(INVALID)?;
@@ -311,7 +311,7 @@ impl Permit {
                 arguments["present"].as_bool().ok_or(INVALID)?,
             )
             .await
-            .map_err(|_| InferenceError::Storage)?;
+            .map_err(|_| DirectoryError::Storage)?;
             // Removing the final shared team must not disclose a profile
             // outside the delegation. Roll the mutation back in that case.
             self.target(tx, agent).await?;
@@ -330,7 +330,7 @@ impl Permit {
             };
             crate::app::agent::avatar::replace_avatar_in(tx, agent, self.manager, image)
                 .await
-                .map_err(|_| InferenceError::Storage)?;
+                .map_err(|_| DirectoryError::Storage)?;
             return self.profile(tx, agent).await;
         }
         if op == Reference::ProfileUpdate {
@@ -347,7 +347,7 @@ impl Permit {
                 if err.status().is_client_error() {
                     INVALID
                 } else {
-                    InferenceError::Storage
+                    DirectoryError::Storage
                 }
             })?;
             self.target(tx, agent).await?;
@@ -371,7 +371,7 @@ impl Permit {
                 agent,
             )
             .await
-            .map_err(|_| InferenceError::Storage)?;
+            .map_err(|_| DirectoryError::Storage)?;
             return Ok(
                 json!({"agent_id":agent,"resource_uri":format!("galaris://agent/{agent}"),"deleted":true}),
             );
@@ -388,7 +388,7 @@ impl Permit {
                 if err.status().is_client_error() {
                     INVALID
                 } else {
-                    InferenceError::Storage
+                    DirectoryError::Storage
                 }
             })?;
             self.target(tx, positive_id(&created, "id")?).await?;
@@ -406,7 +406,7 @@ impl Permit {
             if err.status().is_client_error() {
                 INVALID
             } else {
-                InferenceError::Storage
+                DirectoryError::Storage
             }
         })
     }
@@ -415,19 +415,19 @@ impl Permit {
         tx: &mut Tx<'_>,
         arguments: &Value,
         result: &Value,
-    ) -> Result<(), InferenceError> {
+    ) -> Result<(), DirectoryError> {
         let AgentReference::Change(op) = self.query else {
-            return Err(InferenceError::Forbidden);
+            return Err(DirectoryError::Forbidden);
         };
         let id = result[if op.deletion() { op.key() } else { "id" }]
             .as_i64()
             .and_then(|v| i32::try_from(v).ok())
-            .ok_or(InferenceError::Forbidden)?;
+            .ok_or(DirectoryError::Forbidden)?;
         let row = self.reference_state(tx, Some(id), arguments).await?;
         if op == Reference::AgentCreate {
             self.target(tx, id).await?;
             if self.profile(tx, id).await? != *result {
-                return Err(InferenceError::Forbidden);
+                return Err(DirectoryError::Forbidden);
             }
             return Ok(());
         }
@@ -440,7 +440,7 @@ impl Permit {
                 || row["digest"] != hex::encode(Sha256::digest(&image))
                 || self.profile(tx, id).await? != *result
             {
-                return Err(InferenceError::Forbidden);
+                return Err(DirectoryError::Forbidden);
             }
             return Ok(());
         }
@@ -449,7 +449,7 @@ impl Permit {
                 || !row["digest"].is_null()
                 || self.profile(tx, id).await? != *result
             {
-                return Err(InferenceError::Forbidden);
+                return Err(DirectoryError::Forbidden);
             }
             return Ok(());
         }
@@ -458,7 +458,7 @@ impl Permit {
                 || arguments["present"] != row["present"]
                 || self.profile(tx, id).await? != *result
             {
-                return Err(InferenceError::Forbidden);
+                return Err(DirectoryError::Forbidden);
             }
             return Ok(());
         }
@@ -469,7 +469,7 @@ impl Permit {
         } {
             Ok(())
         } else {
-            Err(InferenceError::Forbidden)
+            Err(DirectoryError::Forbidden)
         }
     }
 }

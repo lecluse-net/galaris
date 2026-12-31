@@ -5,6 +5,7 @@ use crate::app::llm::provider_catalog::ProviderProfile;
 use crate::modules::Module;
 
 pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+    adapter: &crate::app::llm::provider_catalog::Management::DEFAULT,
     code: "mistral",
     display_name: "Mistral AI",
     provider_type: "openai_compatible",
@@ -65,3 +66,5 @@ fn set_control(request: &mut CompletionRequest, field: &str, value: Value) {
         fields.insert(field.into(), value);
     }
 }
+
+pub(crate) mod llm;

@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::changes;
 use crate::{
-    app::llm::rig::provider_transport,
+    app::inference::transport::provider_transport,
     core::{http::{ApiError, AppState}, params::reveal_managed_secret},
 };
 

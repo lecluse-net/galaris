@@ -7,12 +7,12 @@ use super::plan::{
     Recovery,
 };
 use super::*;
-use crate::app::harness::{
+use crate::app::inference::{
     contracts::{
         Completion, DriverEvent, DriverStream, InferenceDriver, InferenceOrigin, InferenceRequest,
         ModelParameters,
     },
-    inference::InferenceFacade,
+    facade::InferenceFacade,
 };
 
 fn internal() -> DriverPolicy {

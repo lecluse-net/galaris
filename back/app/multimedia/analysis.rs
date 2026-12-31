@@ -6,10 +6,10 @@ use super::{
 };
 use crate::{
     app::{
-        agent::execution::media,
+        inference::media,
         file_share::{analysis::Analysis, managed},
-        harness::contracts::InferenceError,
-        llm::model_admission::specialist::{self, Specialty},
+        inference::contracts::InferenceError,
+        inference::model_admission::specialist::{self, Specialty},
         services::native_capabilities as caps,
     },
     core::{crypto::Encryption, storage},

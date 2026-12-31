@@ -1,8 +1,8 @@
 //! Text and voice resources use the current execution supervision scope.
 //! Recheck it even when a caller already has a URI or a prior receipt.
 use crate::app::{
-    harness::contracts::InferenceError, services::native_capabilities::resource_owners,
-    work::resources::sanitize,
+    inference::contracts::InferenceError, services::native_capabilities::resource_owners,
+    orchestration::work::resources::sanitize,
 };
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};

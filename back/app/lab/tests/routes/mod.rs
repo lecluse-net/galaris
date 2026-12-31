@@ -4,7 +4,7 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::app::llm::rig::provider_transport;
+use crate::app::inference::transport::provider_transport;
 
 mod standalone_cancel;
 mod standalone_start;
@@ -32,7 +32,7 @@ pub(in crate::app::lab) async fn compact_call(
     prompt: &str,
     answer: Value,
 ) -> Result<Uuid, Box<dyn std::error::Error>> {
-    use crate::app::llm::store::{compact_request, files};
+    use crate::app::inference::store::{compact_request, files};
     let run = Uuid::new_v4();
     let mut request = json!({
         "purpose":purpose,"prompt":prompt,"system_prompt":system,

@@ -5,6 +5,7 @@ use crate::app::llm::provider_catalog::ProviderProfile;
 use crate::modules::Module;
 
 pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+    adapter: &crate::app::llm::provider_catalog::Management::DEFAULT,
     code: "xai",
     display_name: "xAI",
     provider_type: "openai_compatible",
@@ -154,3 +155,5 @@ pub(crate) fn prepare_compact(body: &mut Map<String, Value>) {
     }
     body.insert("input".into(), Value::Array(items));
 }
+
+pub(crate) mod llm;

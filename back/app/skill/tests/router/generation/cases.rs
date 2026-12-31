@@ -15,7 +15,7 @@ fn legacy_service_prompt_keeps_one_authorized_target_in_every_language() {
         assert!(objective.contains("docs.example.test/guide"));
         assert!(objective.contains("api.example.test"));
         assert!(!objective.contains("hidden") && !objective.contains("private-path"));
-        let scope = crate::app::work::admitted_scope(Uuid::new_v4(), &objective, 1).unwrap();
+        let scope = crate::app::orchestration::work::admitted_scope(Uuid::new_v4(), &objective, 1).unwrap();
         assert_eq!(scope["grants"].as_array().unwrap().len(), 1);
         assert_eq!(scope["grants"][0]["target"], target);
     }

@@ -15,8 +15,8 @@ use crate::{
     app::{
         documentation::{self, Corpus, EmbeddingQuery, SearchFilters, Snapshots},
         file_share::documentation_read,
-        harness::contracts::InferenceError,
-        llm::configured_embeddings::{self, ConfiguredEmbedding},
+        inference::contracts::InferenceError,
+        inference::configured_embeddings::{self, ConfiguredEmbedding},
         services::native_capabilities::{DocumentationTool, FILE_READ, documentation_access},
     },
     core::crypto::Encryption,

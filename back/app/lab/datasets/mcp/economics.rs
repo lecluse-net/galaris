@@ -1,6 +1,6 @@
 //! Both sides use one set of reads. Stream checks and retain only accounting
 //! receipts for reconciliation with the LLM ledger.
-use crate::app::llm::cost::correlated_batch;
+use crate::app::inference::cost::correlated_batch;
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use sqlx::PgConnection;

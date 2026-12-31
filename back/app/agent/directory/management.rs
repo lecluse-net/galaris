@@ -1,13 +1,13 @@
 //! Reference reads under explicit Agent administration delegation. The Service
 //! limits the set of peers, and a manager's own privileges limit it again.
-use super::{Deserialize, InferenceError, Map, Postgres, Transaction, Value, json};
+use super::{Deserialize, DirectoryError, Map, Postgres, Transaction, Value, json};
 use crate::{
     app::services::native_capabilities::{AgentReference, Reference},
     core::{authorize, store},
 };
 
-const INVALID: InferenceError =
-    InferenceError::InvalidRequest("Invalid agent administration arguments.");
+const INVALID: DirectoryError =
+    DirectoryError::InvalidRequest("Invalid agent administration arguments.");
 type Tx<'a> = Transaction<'a, Postgres>;
 
 pub(crate) struct Permit {
@@ -31,13 +31,13 @@ impl Permit {
         tx: &mut Tx<'_>,
         caller: i32,
         query: AgentReference,
-    ) -> Result<(i32, i32, Self), InferenceError> {
+    ) -> Result<(i32, i32, Self), DirectoryError> {
         Self::authorize_with_mode(tx, caller, query, false).await
     }
-    pub(crate) fn scope_hash(&self) -> Result<[u8; 32], InferenceError> {
+    pub(crate) fn scope_hash(&self) -> Result<[u8; 32], DirectoryError> {
         use sha2::{Digest, Sha256};
         Ok(
-            Sha256::digest(serde_json::to_vec(&self.scope()).map_err(|_| InferenceError::Storage)?)
+            Sha256::digest(serde_json::to_vec(&self.scope()).map_err(|_| DirectoryError::Storage)?)
                 .into(),
         )
     }
@@ -46,17 +46,17 @@ impl Permit {
         caller: i32,
         query: AgentReference,
         asking: bool,
-    ) -> Result<(i32, i32, Self), InferenceError> {
+    ) -> Result<(i32, i32, Self), DirectoryError> {
         let (service, connection, global_delegation) = query.account(tx, caller, asking).await?;
         let manager = crate::app::agent::lock_manager(tx, caller)
             .await
-            .map_err(|_| InferenceError::Storage)?
-            .ok_or(InferenceError::Forbidden)?;
+            .map_err(|_| DirectoryError::Storage)?
+            .ok_or(DirectoryError::Forbidden)?;
         let extra: &[&str] = match query {
             AgentReference::Account(_) => &["CONNECTION_EDIT"],
             AgentReference::Change(op) if op.account() => {
                 if !asking {
-                    return Err(InferenceError::Forbidden);
+                    return Err(DirectoryError::Forbidden);
                 }
                 &["CONNECTION_EDIT"]
             }
@@ -67,7 +67,7 @@ impl Permit {
             ) => &[],
             AgentReference::Change(op) => {
                 if !global_delegation {
-                    return Err(InferenceError::Forbidden);
+                    return Err(DirectoryError::Forbidden);
                 }
                 if op.group() {
                     &["AGENT_MANAGE_ALL", "TEAM_ACCESS", "TEAM_EDIT"]
@@ -84,9 +84,9 @@ impl Permit {
         codes.extend_from_slice(extra);
         let grants = authorize::lock_granted_codes_in(tx, manager, None, &codes)
             .await
-            .map_err(|_| InferenceError::Storage)?;
+            .map_err(|_| DirectoryError::Storage)?;
         if !grants.contains("AGENT_EDIT") || !extra.iter().all(|&code| grants.contains(code)) {
-            return Err(InferenceError::Forbidden);
+            return Err(DirectoryError::Forbidden);
         }
         let global_manager = grants.contains("AGENT_MANAGE_ALL");
         Ok((
@@ -102,7 +102,7 @@ impl Permit {
         ))
     }
 
-    pub(crate) async fn target(&self, tx: &mut Tx<'_>, id: i32) -> Result<(), InferenceError> {
+    pub(crate) async fn target(&self, tx: &mut Tx<'_>, id: i32) -> Result<(), DirectoryError> {
         self.target_status(tx, id, false).await
     }
     async fn target_status(
@@ -110,9 +110,9 @@ impl Permit {
         tx: &mut Tx<'_>,
         id: i32,
         archived: bool,
-    ) -> Result<(), InferenceError> {
+    ) -> Result<(), DirectoryError> {
         if id == self.caller {
-            return Err(InferenceError::Forbidden);
+            return Err(DirectoryError::Forbidden);
         }
         sqlx::query_scalar::<_, i32>(
             "SELECT id FROM public.agents WHERE id=$1
@@ -124,8 +124,8 @@ impl Permit {
         .bind(archived)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|_| InferenceError::Storage)?
-        .ok_or(InferenceError::Forbidden)?;
+        .map_err(|_| DirectoryError::Storage)?
+        .ok_or(DirectoryError::Forbidden)?;
         if !self.global_delegation {
             lock_shared_team(tx, self.caller, id).await?;
         }
@@ -136,7 +136,7 @@ impl Permit {
         &self, tx: &mut Tx<'_>,
         args: &Map<String, Value>,
         result: &Value,
-    ) -> Result<(), InferenceError> {
+    ) -> Result<(), DirectoryError> {
         if matches!(
             self.query,
             AgentReference::Titles | AgentReference::Groups | AgentReference::Options
@@ -147,7 +147,7 @@ impl Permit {
             .get("agent_id")
             .and_then(Value::as_i64)
             .and_then(|v| i32::try_from(v).ok())
-            .ok_or(InferenceError::Forbidden)?;
+            .ok_or(DirectoryError::Forbidden)?;
         self.target(tx, target).await?;
         if self.query == AgentReference::Harness {
             return crate::app::harnesses::authorize_harness_receipt(tx, target, result).await;
@@ -173,7 +173,7 @@ impl Permit {
         tx: &mut Tx<'_>,
         args: Map<String, Value>,
         encryption_configured: bool,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<Value, DirectoryError> {
         if let AgentReference::Account(read) = self.query {
             let value = Value::Object(args);
             let id = value["agent_id"]
@@ -234,7 +234,7 @@ impl Permit {
             .bind(limit)
             .fetch_all(&mut **tx)
             .await
-            .map_err(|_| InferenceError::Storage)?;
+            .map_err(|_| DirectoryError::Storage)?;
             (Value::Array(titles), 0)
         } else {
             sqlx::query_as(r#"SELECT coalesce(jsonb_agg(page.item ORDER BY page."order",page.name,page.id),'[]'::jsonb),
@@ -247,7 +247,7 @@ impl Permit {
                     FROM public.agent_groups team WHERE team.deleted_at IS NULL
                     ORDER BY team."order",team.name,team.id OFFSET $2 LIMIT $3 FOR SHARE OF team
                 ) page"#)
-                .bind(agent_id).bind(skip).bind(limit).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?
+                .bind(agent_id).bind(skip).bind(limit).fetch_one(&mut **tx).await.map_err(|_|DirectoryError::Storage)?
         };
         let mut page = json!({"agent_id":agent_id,"items":items,"skip":skip,"limit":limit});
         if memberships {
@@ -257,10 +257,10 @@ impl Permit {
     }
 }
 
-async fn has_all(tx: &mut Tx<'_>, manager: i32, codes: &[&str]) -> Result<bool, InferenceError> {
+async fn has_all(tx: &mut Tx<'_>, manager: i32, codes: &[&str]) -> Result<bool, DirectoryError> {
     let grants = authorize::lock_granted_codes_in(tx, manager, None, codes)
         .await
-        .map_err(|_| InferenceError::Storage)?;
+        .map_err(|_| DirectoryError::Storage)?;
     Ok(codes.iter().all(|&code| grants.contains(code)))
 }
 
@@ -284,7 +284,7 @@ impl Permit {
         tx: &mut Tx<'_>,
         args: Map<String, Value>,
         encryption: Option<&crate::core::crypto::Encryption>,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<Value, DirectoryError> {
         use crate::app::harnesses::{self, DriverChoice};
         let choice = match self.query {
             AgentReference::Change(change) => {
@@ -302,7 +302,7 @@ impl Permit {
                     Reference::AccountCreate | Reference::AccountDelete | Reference::AccountFunction
                     | Reference::AccountRemoveParam | Reference::AccountParams | Reference::AccountUpdate => return Ok(result),
                 };
-                store::stage(tx, tables).await.map_err(|_| InferenceError::Storage)?;
+                store::stage(tx, tables).await.map_err(|_| DirectoryError::Storage)?;
                 return Ok(result);
             }
             AgentReference::SetHarness => DriverChoice::Endpoint(
@@ -332,10 +332,10 @@ impl Permit {
             self.manager,
             self.global_manager,
             choice,
-            encryption.ok_or(InferenceError::Forbidden)?,
+            encryption.ok_or(DirectoryError::Forbidden)?,
         )
         .await?;
-        store::stage(tx, &["agents"]).await.map_err(|_| InferenceError::Storage)?;
+        store::stage(tx, &["agents"]).await.map_err(|_| DirectoryError::Storage)?;
         Ok(result)
     }
 
@@ -345,7 +345,7 @@ impl Permit {
         agent: i32,
         result: &Value,
         encryption_configured: bool,
-    ) -> Result<(), InferenceError> {
+    ) -> Result<(), DirectoryError> {
         self.target(tx, agent).await?;
         let mut current = crate::app::harnesses::get_admin_harness(
             tx,
@@ -358,7 +358,7 @@ impl Permit {
         current["operation_status"] = json!("completed");
         (current == *result)
             .then_some(())
-            .ok_or(InferenceError::Forbidden)
+            .ok_or(DirectoryError::Forbidden)
     }
 }
 
@@ -407,7 +407,7 @@ pub(crate) async fn lock_shared_team(
     tx: &mut Tx<'_>,
     caller: i32,
     id: i32,
-) -> Result<(), InferenceError> {
+) -> Result<(), DirectoryError> {
     lock_shared_teams(tx, caller, &[id]).await
 }
 
@@ -417,7 +417,7 @@ pub(crate) async fn lock_shared_teams(
     tx: &mut Tx<'_>,
     caller: i32,
     ids: &[i32],
-) -> Result<(), InferenceError> {
+) -> Result<(), DirectoryError> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -435,9 +435,9 @@ pub(crate) async fn lock_shared_teams(
     .bind(&ids)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|_| InferenceError::Storage)?;
+    .map_err(|_| DirectoryError::Storage)?;
     if granted != ids {
-        return Err(InferenceError::Forbidden);
+        return Err(DirectoryError::Forbidden);
     }
     Ok(())
 }

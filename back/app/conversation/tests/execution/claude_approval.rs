@@ -21,8 +21,8 @@ mod prior_turn;
 #[path = "claude_approval/remember.rs"]
 mod remember;
 use crate::app::{
-    harness::{checkpoint::Checkpoint, claude::PendingToolSession},
-    llm::rig::provider_transport,
+    orchestration::{checkpoint::Checkpoint, claude::PendingToolSession},
+    inference::transport::provider_transport,
     services::{authorization_read_router, team_directory::DirectoryRead},
 };
 

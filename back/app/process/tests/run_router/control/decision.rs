@@ -1,10 +1,10 @@
 use super::*;
-use crate::app::llm::{store::InferenceStore, worker};
+use crate::app::inference::{store::InferenceStore, worker};
 use axum::{Json, routing::post};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 async fn verify_legacy_prompt(pool: &PgPool, store: &InferenceStore, id: Uuid) {
-    use crate::app::{llm::process::Decision, process::authorize_decision};
+    use crate::app::{inference::process::Decision, process::authorize_decision};
     use sha2::{Digest, Sha256};
 
     // Reproduce the original attempt representation in a rollback-only
@@ -259,7 +259,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
     assert_eq!(count.load(Ordering::SeqCst), 1);
     assert_eq!(
         store.read(pending).await.unwrap().status,
-        crate::app::llm::store::InferenceState::Stopped
+        crate::app::inference::store::InferenceState::Stopped
     );
     let (before, _) = xml.split_once("<exclusiveGateway").unwrap();
     let (_, after) = xml.split_once("</exclusiveGateway>").unwrap();

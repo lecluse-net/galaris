@@ -4,7 +4,7 @@
 use super::{Scope, Tx, detail, storage};
 use crate::{
     app::{
-        harness::contracts::InferenceError, messenger::process_choices::Recipient,
+        inference::contracts::InferenceError, messenger::process_choices::Recipient,
         services::authorization_read_router::titles_for,
     },
     core::{authorize, http::AppState, crypto::Encryption},
@@ -231,7 +231,7 @@ async fn deliver(db: &mut Tx<'_>, key: &Encryption, lease: &Lease) -> Result<boo
     // Work takes the attempt and approval owner before its room, also
     // when dispatching a directory prompt inline. Keep that lock order.
     let room = if let Some(work) = work {
-        crate::app::work::execution::approval_room(db, work, lease.agent, user).await?
+        crate::app::orchestration::work::execution::approval_room(db, work, lease.agent, user).await?
     } else {
         room
     };

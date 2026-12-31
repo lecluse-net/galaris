@@ -6,7 +6,7 @@ pub(in crate::app::lab) mod work_analysis;
 use super::{create, store};
 use crate::{
     app::{
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         lab::{
             from_source::{self, Capture},
             mcp::source_import::{dispatch, trace},

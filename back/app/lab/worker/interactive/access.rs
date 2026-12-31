@@ -4,7 +4,7 @@ use super::{Actor, ApiError, PgConnection, Uuid, invalid, profile_id};
 use crate::{
     app::{
         lab::{datasets::runs::start::configuration, privileges::read_privileges},
-        llm::model_admission::contact_budget_blocked,
+        inference::model_admission::contact_budget_blocked,
     },
     core::authorize,
 };

@@ -1,6 +1,5 @@
 //! Memory selects the capture policy. Work pins the exact requester,
 //! visibility and terminal receipt before returning any private context.
-use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -60,48 +59,4 @@ pub(crate) async fn file_memory_allowed(
     .bind(user)
     .fetch_one(db)
     .await
-}
-
-#[derive(sqlx::FromRow)]
-pub(crate) struct MemoryCapture {
-    pub(crate) agent_id: i32,
-    pub(crate) label: String,
-    pub(crate) objective: String,
-    pub(crate) answer: String,
-    pub(crate) result_ref: Option<Value>,
-    pub(crate) tools_used: Value,
-    pub(crate) message_platform: Option<String>,
-    pub(crate) message_group_id: Option<String>,
-    pub(crate) contact_memory_item_id: Option<Uuid>,
-    pub(crate) data: Value,
-}
-
-pub(crate) async fn memory_capture(
-    db: &mut PgConnection,
-    work: Uuid,
-) -> Result<Option<MemoryCapture>, sqlx::Error> {
-    let mut row = sqlx::query_as::<_, MemoryCapture>(
-        "SELECT w.agent_id,COALESCE(w.label,'') AS label,COALESCE(w.objective,'') AS objective,
-                COALESCE(w.execution_result->>'result','') AS answer,
-                w.execution_result->'native_result' AS result_ref,
-                COALESCE(w.execution_result->'tools_used','[]'::jsonb) AS tools_used,
-                w.message_platform,w.message_group_id,w.contact_memory_item_id,COALESCE(w.data,'{}'::jsonb) AS data
-         FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
-         WHERE w.id=$1 AND w.status='SUCCESS' AND w.deleted_at IS NULL
-           AND w.parent_id IS NULL AND w.goal_id IS NULL
-           AND w.execution_result->'success'='true'::jsonb
-           AND COALESCE(w.execution_result->>'disposition','completed')='completed'
-           AND COALESCE(jsonb_typeof(w.execution_result->'result'),'string')='string'
-         FOR SHARE OF w,a",
-    )
-    .bind(work)
-    .fetch_optional(&mut *db)
-    .await?;
-    if let Some(terminal) = &mut row
-        && let Some(reference) = &terminal.result_ref
-    {
-        (terminal.answer, terminal.tools_used) =
-            crate::app::work::result_content::answer_and_tools(db, work, reference).await?;
-    }
-    Ok(row)
 }

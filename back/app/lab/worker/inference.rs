@@ -3,19 +3,16 @@
 use super::RunClaim;
 use crate::{
     app::{
-        agent::execution::{matches_owned_input, submit_owned_in},
-        harness::{
+        inference::submission::{matches_owned_input, submit_owned_in},
+        inference::{
             contracts::{
                 AIResult, InferenceOrigin, InferenceRequest, ModelParameters, Output,
                 PromptMessage, PromptRole,
             },
             decision::DecisionQuestions,
-            inference::InferenceFacade,
+            facade::InferenceFacade,
         },
-        llm::{
-            self, cost,
-            store::{InferenceAuthority, InferenceState, InferenceStore},
-        },
+        inference::{self, cost,store::{InferenceAuthority, InferenceState, InferenceStore}},
     },
     core::http::AppState,
 };
@@ -112,7 +109,7 @@ async fn execute(
     let transport = state.clone();
     let execution = async move {
         let journal = InferenceStore::new(transport.pool.clone());
-        llm::worker::execute(
+        inference::worker::execute(
             id,
             &journal,
             &transport.pool,
@@ -127,7 +124,7 @@ async fn execute(
     // status while waiting, even for a large captured dataset or retry.
     let status = async {
         execution.map_err(|_| STORAGE)?;
-        let mut changes = llm::store::Changes::new(id);
+        let mut changes = inference::store::Changes::new(id);
         loop {
             let status = store.status(id).await.map_err(|_| STORAGE)?;
             if status.is_terminal() {

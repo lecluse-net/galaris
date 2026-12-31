@@ -2,7 +2,7 @@
 //! instant but always reapply current validity, ownership and source checks.
 use super::{calendar_match, request::timezone_name, selection_with_catalogue};
 use crate::{
-    app::{file_share, harness::contracts::InferenceError, messenger},
+    app::{file_share, inference::contracts::InferenceError, messenger},
     core::{crypto::Encryption, params},
 };
 use chrono::{DateTime, Datelike, TimeDelta, Utc};

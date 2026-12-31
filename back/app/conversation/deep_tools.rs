@@ -13,8 +13,8 @@ use uuid::Uuid;
 use crate::{
     app::{
         services::team_directory::receipts::{current_list_visible, directory_receipt_visible},
-        harness::contracts::{AIResult, InferenceError, MessageType},
-        harness::{
+        inference::contracts::{AIResult, InferenceError, MessageType},
+        orchestration::{
             checkpoint::{
                 Checkpoint,
                 effects::{EffectCall, EffectJournal, EffectPolicy, Receipt, Recovery},
@@ -644,7 +644,7 @@ pub(super) async fn validate_history_pair(
     agent_id: i32,
     submission_id: Uuid,
     pending_lease: Option<Uuid>,
-    pair: &crate::app::harness::claude::ToolExchange,
+    pair: &crate::app::orchestration::claude::ToolExchange,
 ) -> Result<bool, InferenceError> {
     let checkpoint: Option<String> = sqlx::query_scalar(
         "SELECT d.encrypted_checkpoint FROM public.deep_submissions d

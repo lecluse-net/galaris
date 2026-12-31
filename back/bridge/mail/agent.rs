@@ -4,7 +4,7 @@ use super::{administration, imap, indexed};
 use crate::{
     app::{
         connection::runtime,
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         services::native_capabilities::mail::{Change, Permit, Read},
     },
     core::crypto::Encryption,

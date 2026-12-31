@@ -4,7 +4,7 @@
 use super::{
     AIMessage, AIResult, INLINE_SECRET, NATIVE_TEXT_WORKER, StreamMode, Uuid, Value, json,
 };
-use crate::app::harness::contracts::MessageType;
+use crate::app::inference::contracts::MessageType;
 use sqlx::PgConnection;
 
 async fn settled(

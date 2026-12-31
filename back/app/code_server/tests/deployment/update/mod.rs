@@ -113,7 +113,7 @@ async fn editor_install_requires_login_before_accessing_console() {
         shutdown: tokio_util::sync::CancellationToken::new(),
     });
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let transport = crate::app::llm::rig::provider_transport().unwrap();
+    let transport = crate::app::inference::transport::provider_transport().unwrap();
     let client = transport.inner().unwrap();
     use reqwest::Method;
     let response = client

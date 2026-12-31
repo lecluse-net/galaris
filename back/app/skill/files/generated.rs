@@ -2,7 +2,7 @@
 //! Work owns the grant for the exact target. Skills owns live delegation,
 //! package validation, publication and the assignment matrix.
 use crate::app::{
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     services::native_capabilities::{local_management_scope, lock_skill_account},
     skill::{archives::Files, change::files::Pending, metadata, runtime, service, storage},
 };

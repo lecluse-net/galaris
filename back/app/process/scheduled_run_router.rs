@@ -56,7 +56,7 @@ async fn decision_models(
     authorize::require_any(&state.pool, &actor, &headers, READ).await?;
     let mut db = state.pool.acquire().await?;
     Ok(Json(
-        crate::app::llm::process::decision_models(&mut db).await?,
+        crate::app::inference::process::decision_models(&mut db).await?,
     ))
 }
 
@@ -69,7 +69,7 @@ async fn llm_profiles(
     let mut tx = state.pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    let options = crate::app::llm::process::profiles(&mut tx).await?;
+    let options = crate::app::inference::process::profiles(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(options))
 }

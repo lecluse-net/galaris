@@ -13,8 +13,8 @@ use super::{
     round_control::{HAS_INPUTS, NATIVE_ATTEMPT_FROM, NATIVE_ATTEMPT_WHERE, NATIVE_INPUT_LINKS, STOPPABLE},
     work_command::PREPARATION_WORKER,
 };
-use crate::app::harness::contracts::{AIMessage, AIResult, StreamMode};
-use crate::app::llm::store::{Changes, stream};
+use crate::app::inference::contracts::{AIMessage, AIResult, StreamMode};
+use crate::app::inference::store::{Changes, stream};
 use crate::core::crypto::Encryption;
 
 mod persisted;

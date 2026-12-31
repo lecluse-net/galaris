@@ -109,7 +109,12 @@ async fn set_capacity(
     Ok(Json(json!({"max_concurrent_calls": limit})))
 }
 
-pub(crate) fn routes() -> Router<AppState> {
+#[derive(Clone, Copy)]
+pub(crate) struct ConnectionProbe(pub for<'a> fn(
+    &'a str, Option<&'a str>, Option<&'a str>,
+) -> futures_util::future::BoxFuture<'a, Result<String, ApiError>>);
+
+pub(crate) fn routes(probe: ConnectionProbe) -> Router<AppState> {
     Router::new()
         .route("/api/llm-providers/catalog", get(catalog))
         .route("/api/llm-providers", get(providers).post(create_provider))
@@ -119,7 +124,7 @@ pub(crate) fn routes() -> Router<AppState> {
             get(catalog_resources),
         )
         .route("/api/llm-providers/fetch-pricing", post(fetch_pricing))
-        .route("/api/llm-providers/test", post(test_connection))
+        .route("/api/llm-providers/test", post(test_connection).layer(axum::Extension(probe)))
         .route("/api/llm-providers/{id}/quota", get(quota::read))
         .route(
             "/api/llm-providers/{id}/oauth",
@@ -611,6 +616,7 @@ struct ConnectionTest {
 }
 
 async fn test_connection(
+    axum::Extension(probe): axum::Extension<ConnectionProbe>,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -725,7 +731,7 @@ async fn test_connection(
         .or(requested_type)
         .unwrap_or("openai_compatible");
     if provider_type == "decision" {
-        let result = provider_resources::test_decision(
+        let result = (probe.0)(
             &base,
             key.as_deref(),
             data.decision_model.as_deref(),
@@ -764,59 +770,28 @@ async fn test_connection(
         });
     }
     let name = profile.map(|p| p.display_name);
-    let count = if profile.is_some_and(|p| p.code == CHATGPT) {
+    let code = profile.map(|p| p.code);
+    let adapter = super::provider_catalog::management(code);
+    let count = if let Some(account) = &adapter.account {
         if let Some(p) = &stored {
-            bridge::openai::codex::catalog::models(&state, p.id, p.user_id)
-                .await
-                .map(|data| data.len())
+            (account.models)(&state, p.id, p.user_id).await.map(|rows| rows.len())
         } else {
-            Err(provider_admin::invalid(
-                "Configure the ChatGPT subscription first",
-            ))
-        }
-    } else if let Some(profile) = profile.filter(|p| {
-        matches!(
-            p.code,
-            "elevenlabs"
-                | "google-cloud-tts"
-                | "azure-speech"
-                | "sunoapi"
-                | "mammouth"
-        )
-    }) {
-        let mut p = provider_admin::preview(profile)?;
-        p.configuration = data
-            .configuration
-            .or_else(|| stored.as_ref().map(|p| p.configuration.clone()))
-            .unwrap_or_else(|| json!({}));
-        if profile.code == "mammouth" {
-            match provider_specialized::mammouth(&base, "chat").await {
-                Ok(data) => provider_specialized::verify_mammouth(&base, key.as_deref(), &data)
-                    .await
-                    .map(|()| data.len()),
-                Err(error) => Err(error),
-            }
-        } else {
-            provider_specialized::resources(&p, key.as_deref(), profile.capabilities[0], true)
-                .await
-                .map(|data| data.len())
-        }
-    } else if profile.is_some_and(|p| p.code == "openrouter") {
-        match provider_specialized::verify_openrouter(&base, key.as_deref()).await {
-            Ok(()) => {
-                provider_resources::test(&base, key.as_deref(), provider_type, Some("openrouter"))
-                    .await
-            }
-            Err(error) => Err(error),
+            Err(provider_admin::invalid(account.missing))
         }
     } else {
-        provider_resources::test(
-            &base,
-            key.as_deref(),
-            provider_type,
-            profile.map(|p| p.code),
-        )
-        .await
+        let configuration = data.configuration
+            .or_else(|| stored.as_ref().map(|p| p.configuration.clone()))
+            .unwrap_or_else(|| json!({}));
+        let request = provider_specialized::CatalogRequest {
+            base: &base, key: key.as_deref(), configuration: &configuration,
+            capability: profile.and_then(|p| p.capabilities.first().copied()).unwrap_or("chat"),
+            refresh: true, probe: true,
+        };
+        match adapter.catalog.discover(request).await {
+            Ok(Some(rows)) => Ok(rows.len()),
+            Ok(None) => provider_resources::test(&base, key.as_deref(), provider_type, code).await,
+            Err(error) => Err(error),
+        }
     };
     Ok(connection_result(&headers, count, name))
 }

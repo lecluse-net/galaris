@@ -868,7 +868,7 @@ pub(super) async fn read_files(
         .await?;
     assert_eq!(bytes, b"diagram data");
     crate::app::mcp::exercise_archive_read(&state, scope.agent_id, image, audio).await?;
-    crate::app::work::execution::exercise_attachment(pool, key, scope.agent_id, requester, image)
+    crate::app::orchestration::work::execution::exercise_attachment(pool, key, scope.agent_id, requester, image)
         .await?;
     assert!(read(audio, 20).await?.is_none());
     assert!(

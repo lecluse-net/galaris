@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     app::{
         messenger::native_input::Target,
-        work::{LaunchError, native_text},
+        orchestration::work::{LaunchError, native_text},
     },
     core::crypto::Encryption,
 };

@@ -1,8 +1,8 @@
 //! Public accounting for Claude directory reads. Only the encrypted checkpoint
 //! owns the arguments, result and provider ID. This projection grants no access.
 use super::*;
-pub(in crate::app::conversation) use crate::app::llm::store::DeepToolOutcome;
-use crate::app::{harness::contracts::AIMessage, llm::store};
+pub(in crate::app::conversation) use crate::app::inference::store::DeepToolOutcome;
+use crate::app::{inference::contracts::AIMessage, inference::store};
 
 fn identity(
     key: &Encryption,

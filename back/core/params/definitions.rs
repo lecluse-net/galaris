@@ -119,7 +119,7 @@ impl Parameter {
                     .trim_end_matches('\n')
             }
             "ai.planner-system-prompt" => {
-                include_str!("../../app/work/native_plan/planner-default.md").trim_end_matches('\n')
+                include_str!("../../app/orchestration/work/native_plan/planner-default.md").trim_end_matches('\n')
             }
             _ => prompt
                 .default

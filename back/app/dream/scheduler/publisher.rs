@@ -2,7 +2,7 @@
 //! with respect to the mechanisms and never holds the singleton while scanning.
 use super::{Claim, process};
 use crate::{
-    app::{llm::configured_embeddings, signals},
+    app::{inference::configured_embeddings, signals},
     core::{params, websocket},
 };
 use chrono::{DateTime, Utc};

@@ -5,7 +5,7 @@ use super::{Execution, Operation, Tx};
 use crate::{
     app::{
         connection::capabilities::{self, Capability, Kind, State},
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         lab::{datasets::runs, privileges::read_privileges},
         services::{
             deferred,

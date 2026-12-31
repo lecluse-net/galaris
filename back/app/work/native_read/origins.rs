@@ -60,36 +60,6 @@ pub(crate) async fn lock_managed_revision(
     .await
 }
 
-/// Hydrate only the source execution. Lab applies its own redaction before
-/// making a trace independently readable. No checkpoint is exported.
-pub(crate) async fn lock_execution_evidence(
-    db: &mut PgConnection,
-    id: Uuid,
-    manager: Option<i32>,
-) -> Result<Option<Value>, sqlx::Error> {
-    let Some(mut row) = sqlx::query_scalar::<_, Value>(
-        "SELECT jsonb_build_object('label',w.label,'revision',w.revision,'objective',w.objective,
-            'status',w.status,'language',w.data->>'language','driver',coalesce(a.agent_driver,''),
-            'execution_result',w.execution_result,'agent',jsonb_build_object('first_name',a.first_name,
-            'last_name',a.last_name,'code',a.code,'job_title',a.job_title,'personality',a.personality,
-            'job_description',a.job_description))
-         FROM public.work w LEFT JOIN LATERAL (
-            SELECT user_id,agent_driver,first_name,last_name,code,job_title,personality,job_description
-            FROM public.agents WHERE id=w.agent_id AND deleted_at IS NULL FOR SHARE
-         ) a ON true
-         WHERE w.id=$1 AND w.deleted_at IS NULL AND ($2::integer IS NULL OR a.user_id=$2)
-         FOR SHARE OF w",
-    )
-    .bind(id)
-    .bind(manager)
-    .fetch_optional(&mut *db)
-    .await? else {
-        return Ok(None);
-    };
-    crate::app::work::result_content::hydrate(db, id, &mut row["execution_result"]).await?;
-    Ok(Some(row))
-}
-
 /// Lab has already established the visible Work graph under the caller's
 /// locks. Preserve chronological order across its related attempts.
 pub(crate) async fn analysis_attempts(

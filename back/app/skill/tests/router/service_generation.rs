@@ -44,7 +44,7 @@ async fn postgres_skill_service_generation_authorizes_and_replays_one_work() {
     let jwt = session(&pool, manager, &key).await;
     let denied = session(&pool, editor, &key).await;
     let app = routes()
-        .merge(crate::app::work::native_router::routes())
+        .merge(crate::app::orchestration::work::native_router::routes())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,

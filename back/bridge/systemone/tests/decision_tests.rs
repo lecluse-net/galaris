@@ -11,10 +11,10 @@ use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle};
 
 use super::{DecisionError, DecisionEvidence, DecisionFailure, Protocol};
 use crate::app::{
-    harness::decision::{
+    inference::decision::{
         DecisionQuestions, DecisionRequest, DecisionUsage, DecisionValidationError,
     },
-    llm::rig::provider_transport,
+    inference::transport::provider_transport,
 };
 
 async fn decide(

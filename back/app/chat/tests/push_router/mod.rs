@@ -14,7 +14,7 @@ use crate::{
             message_router::tests::{new_user, token},
             push_delivery::{self, Outcome, tests::Fixture},
         },
-        llm::rig::provider_transport,
+        inference::transport::provider_transport,
     },
     core::{crypto::Encryption, params},
 };

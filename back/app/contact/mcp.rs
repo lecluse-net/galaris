@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::app::{
     agent::directory::active_team_agent_ids,
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     services::native_capabilities::{ContactDelegation, contact_delegation},
 };
 

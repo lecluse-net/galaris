@@ -114,8 +114,8 @@ async fn prepare(pool: &PgPool, job: &Job, provider: &impl Provider) -> Result<(
         }
         Some(_) => return Ok(()),
         None => {
-            let instructions = crate::app::agent::prompts::render(
-                &mut *pool.acquire().await?, job.agent_id, "contact-owner", &[crate::app::agent::prompts::CHAT],
+            let instructions = crate::app::orchestration::prompts::render(
+                &mut *pool.acquire().await?, job.agent_id, "contact-owner", &[crate::app::orchestration::prompts::CHAT],
             ).await?;
             provider
                 .owner(job, &instructions, job.prompt())
@@ -126,8 +126,8 @@ async fn prepare(pool: &PgPool, job: &Job, provider: &impl Provider) -> Result<(
     queue::checkpoint(pool, job, json!({"stage":"owner","owner":owner}), cost).await?;
     let (proposal, instructions) = {
         let mut db = pool.acquire().await?;
-        let instructions = crate::app::agent::prompts::render(
-            &mut db, job.agent_id, "contact-match", &[crate::app::agent::prompts::CHAT],
+        let instructions = crate::app::orchestration::prompts::render(
+            &mut db, job.agent_id, "contact-match", &[crate::app::orchestration::prompts::CHAT],
         ).await?;
         (Proposal::load(&mut db, job, &info, &owner).await?, instructions)
     };
@@ -318,7 +318,7 @@ pub(crate) async fn capture_in(
     kind: &str,
     reference: Uuid,
     text: &str,
-    history: &[crate::app::harness::contracts::PromptMessage],
+    history: &[crate::app::inference::contracts::PromptMessage],
     speakers: (&str, &str),
 ) -> Result<u64, sqlx::Error> {
     let (inserted, _) = observations_in(db, agent, kind, reference, text, history, speakers).await?;
@@ -343,10 +343,10 @@ async fn observations_in(
     kind: &str,
     reference: Uuid,
     text: &str,
-    history: &[crate::app::harness::contracts::PromptMessage],
+    history: &[crate::app::inference::contracts::PromptMessage],
     speakers: (&str, &str),
 ) -> Result<(u64, Vec<Value>), sqlx::Error> {
-    use crate::app::harness::contracts::PromptRole;
+    use crate::app::inference::contracts::PromptRole;
     let current_text = detection::visible(text);
     if current_text.is_empty() {
         return Ok((0, Vec::new()));

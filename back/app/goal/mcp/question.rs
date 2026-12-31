@@ -7,7 +7,7 @@ use crate::app::{
         process_choices::{Participant, Recipient},
     },
     services::native_capabilities as caps,
-    work::scheduled_admission::referrer,
+    orchestration::work::scheduled_admission::referrer,
 };
 use serde_json::Map;
 pub(crate) mod external;

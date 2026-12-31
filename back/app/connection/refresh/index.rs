@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::llm::configured_embeddings;
+use crate::app::inference::configured_embeddings;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 use tokio::sync::Mutex;

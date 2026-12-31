@@ -6,7 +6,7 @@ use sqlx::PgPool;
 use super::*;
 use crate::app::{
     chat::deep_router,
-    llm::{embedded_anthropic, store::InferenceStore},
+    inference::{embedded_anthropic, store::InferenceStore},
 };
 
 #[derive(sqlx::FromRow)]
@@ -100,7 +100,7 @@ async fn setup(pool: PgPool, upstream_url: &str) -> Chat {
     let server = routes()
         .merge(deep_router::routes())
         .merge(embedded_anthropic::routes())
-        .merge(crate::app::llm::inference_router::routes())
+        .merge(crate::app::inference::inference_router::routes())
         .merge(crate::app::llm::profile_admin::routes())
         .with_state(AppState {
             pool: pool.clone(),

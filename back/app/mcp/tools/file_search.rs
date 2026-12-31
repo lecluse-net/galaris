@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
     file_share::managed::Search,
-    llm::embedding_router::{self, Accepted},
+    inference::embedding_router::{self, Accepted},
     memory,
 };
 use sqlx::Acquire;

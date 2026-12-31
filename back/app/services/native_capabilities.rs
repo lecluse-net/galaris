@@ -5,9 +5,10 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use super::builtin_documentation::{FILE_SHARING, GALARIS};
 use crate::app::multimedia::contracts::Operation as MediaOperation;
 use crate::app::{
+    agent::directory::DirectoryError,
     connection::capabilities::{self, Capability, Kind, State},
     connection::runtime::MANAGEMENT_SCOPE,
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     harnesses::configuration::{ReadError, load_for_execution},
 };
 
@@ -583,6 +584,15 @@ pub(crate) enum AgentReference {
     ResetHarness,
 }
 
+
+// Account locks and policy reads distinguish denied access from database failures.
+pub(super) fn directory_access_error(error: InferenceError) -> DirectoryError {
+    match error {
+        InferenceError::Forbidden => DirectoryError::Forbidden,
+        _ => DirectoryError::Storage,
+    }
+}
+
 impl AgentReference {
     pub(crate) const fn tool(self) -> &'static Tool {
         match self {
@@ -606,29 +616,29 @@ impl AgentReference {
         db: &mut Transaction<'_, Postgres>,
         agent: i32,
         asking: bool,
-    ) -> Result<(i32, i32, bool), InferenceError> {
-        lock_active_manager(db, agent).await?;
-        lock_internal_execute(db).await?;
-        let (service, connection) = lock_native_account(db, agent, "agent").await?;
+    ) -> Result<(i32, i32, bool), DirectoryError> {
+        lock_active_manager(db, agent).await.map_err(directory_access_error)?;
+        lock_internal_execute(db).await.map_err(directory_access_error)?;
+        let (service, connection) = lock_native_account(db, agent, "agent").await.map_err(directory_access_error)?;
         if asking {
             // A remembered local allow still uses the sealed management
             // operation, including the manager and delegation checks below.
-            let rule = policy(db, service, connection, self.tool().capability()).await?;
+            let rule = policy(db, service, connection, self.tool().capability()).await.map_err(directory_access_error)?;
             if !matches!(
                 self,
                 Self::SetHarness | Self::ResetHarness | Self::Change(_)
             ) || !(rule.effective_state == State::Ask
                 || (rule.effective_state == State::Enabled && rule.policy_source() == "connection"))
             {
-                return Err(InferenceError::Forbidden);
+                return Err(DirectoryError::Forbidden);
             }
         } else {
-            require_enabled(db, service, connection, self.tool()).await?;
+            require_enabled(db, service, connection, self.tool()).await.map_err(directory_access_error)?;
         }
-        let all = match local_management_scope(db, connection).await?.as_deref() {
+        let all = match local_management_scope(db, connection).await.map_err(directory_access_error)?.as_deref() {
             Some("team") => false,
             Some("all") => true,
-            _ => return Err(InferenceError::Forbidden),
+            _ => return Err(DirectoryError::Forbidden),
         };
         Ok((service, connection, all))
     }

@@ -2,7 +2,7 @@
 //! Human decisions stay on the authenticated action-authorizations surface.
 use super::runtime_grants::{self, Grant as Scope, fingerprint};
 use crate::{
-    app::{harness::contracts::InferenceError, mcp::system},
+    app::{inference::contracts::InferenceError, mcp::system},
     core::{
         http::{ApiError, AppState},
         crypto::Encryption,

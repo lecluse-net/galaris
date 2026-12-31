@@ -406,7 +406,7 @@ async fn execute_cancel(
        JOIN public.process_node_attempts a ON a.node_run_id=n.id WHERE n.run_id=$1 AND n.status='waiting' AND a.status='accepted'
        AND a.work_id::text=n.context->>'native_work' FOR UPDATE OF n,a").bind(id).fetch_optional(&mut *tx).await?;
     let stopping = if let Some((node, attempt, work)) = activity {
-        let stop = crate::app::work::scheduled_admission::stop_process(transaction, work, id, node)
+        let stop = crate::app::orchestration::work::scheduled_admission::stop_process(transaction, work, id, node)
             .await
             .map_err(|_| invalid("This Process activity is busy"))?;
         sqlx::query("UPDATE public.process_node_attempts SET status='cancelled',finished_at=clock_timestamp() WHERE id=$1").bind(attempt).execute(&mut **transaction).await?;
@@ -427,7 +427,7 @@ async fn execute_cancel(
     .await?;
     let mut remote = if let Some((node, attempt, inference)) = pending {
         let running =
-            crate::app::llm::store::stop_process_decision(tx, id, node, attempt, inference)
+            crate::app::inference::store::stop_process_decision(tx, id, node, attempt, inference)
                 .await
                 .map_err(|_| ApiError::internal())?;
         sqlx::query("UPDATE public.process_node_attempts SET status='cancelled',finished_at=clock_timestamp() WHERE id=$1")

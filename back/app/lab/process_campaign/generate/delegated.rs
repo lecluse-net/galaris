@@ -1,6 +1,6 @@
 //! Agent generation uses the same model selection and validation as the editor.
 use super::*;
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 type Tx<'a> = Transaction<'a, Postgres>;
 const DENY: InferenceError = InferenceError::Forbidden;
 fn error(e: ApiError) -> InferenceError {

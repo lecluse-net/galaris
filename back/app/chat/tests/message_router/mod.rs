@@ -14,8 +14,8 @@ use super::*;
 use crate::{
     app::{
         conversation::execution,
-        harness::contracts::{AIResult, InferenceRequest},
-        llm::{rig::provider_transport, worker},
+        inference::contracts::{AIResult, InferenceRequest},
+        inference::{transport::provider_transport, worker},
     },
     core::{
         health,
@@ -492,7 +492,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
          JOIN conversation_round_attempts c ON c.id=i.id
          WHERE i.id=$1 AND c.inference_admission ? 'native_directory'",
     ).bind(attempt).fetch_one(&pool).await.unwrap();
-    assert_eq!(crate::app::llm::store::stream::highwater(attempt, active_attempt).await.unwrap(), 0);
+    assert_eq!(crate::app::inference::store::stream::highwater(attempt, active_attempt).await.unwrap(), 0);
     release_first.notify_one();
     call.await.unwrap();
     let (reply_id, reply_remote, reply_text): (Uuid, String, String) = sqlx::query_as(
@@ -760,7 +760,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     let pending = store.read(claude_id).await.unwrap();
     assert_eq!(
         pending.status,
-        crate::app::llm::store::InferenceState::Queued
+        crate::app::inference::store::InferenceState::Queued
     );
     assert!(
         !store

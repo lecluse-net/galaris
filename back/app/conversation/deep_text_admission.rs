@@ -13,10 +13,10 @@ use super::{
 use crate::{
     app::{
         code::checkout::CheckoutScope,
-        harness::contracts::{
+        inference::contracts::{
             InferenceError, InferenceRequest, ModelParameters, Output, PromptMessage, PromptRole,
         },
-        llm::{embedded_limit, profile_selection, store::InferenceStore},
+        inference::{embedded_limit,store::InferenceStore}, llm::profile_selection,
         messenger::native_input::{context, Anchor, ConversationImage, Target},
         services::team_directory::{self, DirectoryRead},
     },
@@ -477,7 +477,7 @@ async fn check_model(
     if driver != DeepDriver::ClaudeEmbedded {
         return Err(TextRejection::Unsupported);
     }
-    let selected = crate::app::llm::model_admission::work::load_embedded_model(db, model.id, requester)
+    let selected = crate::app::inference::model_admission::work::load_embedded_model(db, model.id, requester)
         .await?
         .filter(|selected| selected.code == model.code)
         .ok_or(TextRejection::ModelUnavailable(ModelIssue::Deep))?;

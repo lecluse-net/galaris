@@ -263,7 +263,7 @@ async fn pipeline_call(personal: bool) {
     assert!(mp3.status.success());
     let bytes = mp3.stdout;
     let model = format!("synthetic-codex-sse-{}", room.simple());
-    let _fixture = personal.then(|| crate::app::llm::rig::codex_test_endpoint::Fixture::loopback(
+    let _fixture = personal.then(|| crate::app::inference::rig::codex_test_endpoint::Fixture::loopback(
         &model, format!("{}/backend-api/codex", endpoint.trim_end_matches("/v1")),
     ));
     let app = Router::new()
@@ -427,9 +427,9 @@ async fn pipeline_call(personal: bool) {
             sleep(Duration::from_millis(25)).await;
         }
     }).await.unwrap();
-    Box::pin(crate::app::llm::worker::execute(
+    Box::pin(crate::app::inference::worker::execute(
         attempt,
-        &crate::app::llm::store::InferenceStore::new(pool.clone()),
+        &crate::app::inference::store::InferenceStore::new(pool.clone()),
         &pool,
         state.encryption.as_deref(),
         &CancellationToken::new(),

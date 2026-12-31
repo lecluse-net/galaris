@@ -4,6 +4,7 @@ use crate::modules::Module;
 pub(crate) mod native_image;
 
 pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+    adapter: &llm::PROVIDER_MANAGEMENT,
     code: "mammouth",
     display_name: "Mammouth AI",
     provider_type: "openai_compatible",
@@ -29,3 +30,7 @@ pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
 };
 
 pub(crate) const MODULE: Module = Module::new("bridge.mammouth");
+
+pub(crate) mod llm;
+
+pub(crate) mod catalog;

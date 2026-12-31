@@ -222,8 +222,8 @@ async fn lock_owned_files(
 #[cfg(target_os = "linux")]
 pub(crate) async fn readable_attachment(
     db:&mut Transaction<'_,Postgres>,document:Uuid,attachment:Uuid,agent:i32,requester:i32,
-)->Result<(Entry,String),crate::app::harness::contracts::InferenceError>{
-    use crate::app::harness::contracts::InferenceError;
+)->Result<(Entry,String),crate::app::inference::contracts::InferenceError>{
+    use crate::app::inference::contracts::InferenceError;
     super::work_files::require_document_access(db, requester).await?;
     let sql = format!(
         "WITH candidate AS MATERIALIZED (

@@ -16,7 +16,7 @@ use crate::app::chat::history_router::tests::get_during_write;
 use crate::{
     app::{
         chat::message_router::tests::{new_user, token},
-        llm::rig::provider_transport,
+        inference::transport::provider_transport,
     },
     core::{crypto::Encryption, params},
 };
@@ -744,7 +744,7 @@ async fn assert_commands(
         get(client, endpoint, owner).await,
         (StatusCode::OK, json!({"commands": ["deep"]}))
     );
-    crate::app::llm::embedded_anthropic::fixture::configure(
+    crate::app::inference::embedded_anthropic::fixture::configure(
         pool,
         model,
         None,

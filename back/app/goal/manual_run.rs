@@ -15,7 +15,7 @@ use super::{
     schedule::Schedule, terminal, windows,
 };
 use crate::{
-    app::work::{
+    app::orchestration::work::{
         LaunchError,
         scheduled_admission::{GoalDraft, admit_goal},
     },
@@ -281,7 +281,7 @@ pub(super) async fn stage_cycle(
     }
     // Same transaction lock as the Work scheduler. Recheck pending drafts,
     // including paused work whose lease is still live.
-    if !crate::app::work::lock_idle_agent(tx, goal.agent_id).await? {
+    if !crate::app::orchestration::work::lock_idle_agent(tx, goal.agent_id).await? {
         return Ok(None);
     }
     let (work, run, engine) = if goal.process_definition_id.is_some() {

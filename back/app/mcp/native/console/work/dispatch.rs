@@ -67,7 +67,7 @@ impl WorkTools {
         if refused.is_none() && !binding.ask && !browser::needs_observation(&binding) {
             let previous = receipts.len();
             let operation = call.operation_id;
-            Box::pin(crate::app::llm::worker::execute_work_tool(
+            Box::pin(crate::app::orchestration::execute_work_tool(
                 &self.pool, tx, context.clone(), &self.parent, &self.request, key, &self.cancellation,
                 call, binding, receipts,
             )).await?;
@@ -185,7 +185,7 @@ impl WorkTools {
             attachment: None,
         });
         let last = receipts.last().ok_or(DENIED)?;
-        Box::pin(crate::app::llm::worker::complete_work_tool(&mut tx, &self.claim, last)).await?;
+        Box::pin(crate::app::orchestration::complete_work_tool(&mut tx, &self.claim, last)).await?;
         let reply = result_reference(key, last);
         for receipt in receipts.iter() {
             Box::pin(receipt.verify(&mut tx, &context, key)).await?;

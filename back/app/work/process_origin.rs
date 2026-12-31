@@ -49,7 +49,7 @@ pub(crate) async fn lock_process_origin(
 /// A Process wait is a coordination record owned by a Work, not another
 /// leaf in its frozen plan. Keep an active lease alive while it runs, and
 /// wait for any outstanding contribution before advancing the parked plan.
-pub(super) async fn plan_waiting(
+pub(crate) async fn plan_waiting(
     tx: &mut Transaction<'_, Postgres>,
     root: Uuid,
 ) -> Result<bool, sqlx::Error> {

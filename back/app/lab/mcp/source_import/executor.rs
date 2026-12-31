@@ -76,7 +76,7 @@ async fn work(tx: &mut Tx<'_>, id: Uuid) -> Result<Value, InferenceError> {
         'job_description',a.job_description))
         FROM work w JOIN agents a ON a.id=w.agent_id WHERE w.id=$1 AND w.deleted_at IS NULL
         AND a.deleted_at IS NULL FOR SHARE OF w,a").bind(id).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(INVALID)?;
-    crate::app::work::result_content::hydrate(tx, id, &mut row["execution_result"])
+    crate::app::orchestration::work::result_content::hydrate(tx, id, &mut row["execution_result"])
         .await.map_err(storage)?;
     work_projection(&row, id)
 }

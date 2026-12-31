@@ -5,7 +5,7 @@ use super::{REGISTRY, operation};
 use super::super::process_campaign::start::delegated;
 pub(crate) mod generation;
 use crate::app::{
-    harness::contracts::InferenceError, services::native_capabilities::LabChange as Op,
+    inference::contracts::InferenceError, services::native_capabilities::LabChange as Op,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

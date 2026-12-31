@@ -163,7 +163,7 @@ async fn postgres_chat_rig_receives_eager_product_guide_only_while_both_grants_h
         assert_eq!(status, "SUCCEEDED");
         assert!(compact, "Chat must not duplicate the run transcript in SQL");
         let trace =
-            crate::app::llm::store::hydrate_trace(&mut *pool.acquire().await.unwrap(), call)
+            crate::app::inference::store::hydrate_trace(&mut *pool.acquire().await.unwrap(), call)
                 .await
                 .unwrap()
                 .unwrap();

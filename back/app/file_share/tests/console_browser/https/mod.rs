@@ -128,7 +128,7 @@ async fn postgres_https_browser_checks_role_and_agent_before_public_egress() {
             console_browser::read_routes,
             test_support::{agent, user},
         },
-        llm::rig::provider_transport,
+        inference::transport::provider_transport,
     };
     let pool =
         sqlx::PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())

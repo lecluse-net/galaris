@@ -12,7 +12,7 @@ use crate::{
             message_router::tests::{create_room, new_user, token},
             room_list_router,
         },
-        llm::rig::provider_transport,
+        inference::transport::provider_transport,
     },
     core::{crypto::Encryption, params},
 };

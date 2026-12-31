@@ -1,6 +1,6 @@
 use super::read;
 use crate::{
-    app::harness::contracts::InferenceError,
+    app::inference::contracts::InferenceError,
     core::{database, settings::Settings},
 };
 use serde_json::{Value, json};

@@ -3,7 +3,7 @@
 //! authorize opening another agent's private file.
 use super::resources;
 use crate::app::{
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     services::native_capabilities::{ContactTool, contact_delegation},
 };
 use serde_json::Value;

@@ -1,8 +1,8 @@
 use super::*;
 use crate::app::{
-    agent::execution::media::WorkSource,
+    inference::media::WorkSource,
     multimedia::analysis::{Plan, Read},
-    work::inference::tool_effects,
+    orchestration::work::inference::tool_effects,
 };
 const DENY: InferenceError = InferenceError::Forbidden;
 pub(super) async fn bind(

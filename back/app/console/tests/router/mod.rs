@@ -23,7 +23,7 @@ async fn console_requires_login_before_executor_access_ssh_or_configuration_chan
         shutdown: tokio_util::sync::CancellationToken::new(),
     });
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let transport = crate::app::llm::rig::provider_transport().unwrap();
+    let transport = crate::app::inference::transport::provider_transport().unwrap();
     let client = transport.inner().unwrap();
     use reqwest::Method;
     for (method, path, expected) in [

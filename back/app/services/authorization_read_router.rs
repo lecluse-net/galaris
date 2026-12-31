@@ -10,7 +10,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::harness::contracts::InferenceError,
+    app::inference::contracts::InferenceError,
     core::{
         authorize,
         http::{ApiError, AppState, localized},

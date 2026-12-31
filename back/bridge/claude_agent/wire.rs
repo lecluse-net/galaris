@@ -5,10 +5,10 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
 use crate::app::{
-    harness::contracts::{
+    inference::contracts::{
         AIMessage, Completion, InferenceError, InferenceRequest, Usage, UsageQuality,
     },
-    llm::embedded_anthropic::ClaudeInputImage,
+    inference::embedded_anthropic::ClaudeInputImage,
 };
 
 pub(super) fn user_prompt(

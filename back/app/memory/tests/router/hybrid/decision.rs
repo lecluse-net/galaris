@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::llm::{store::InferenceStore, worker};
+use crate::app::inference::{store::InferenceStore, worker};
 
 // Keep each queued evaluation deterministic without claiming unrelated jobs.
 pub(super) async fn exercise<F: Future<Output = reqwest::Result<reqwest::Response>> + Send + 'static>(

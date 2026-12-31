@@ -5,14 +5,14 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tokio_util::sync::CancellationToken;
 
 use crate::app::{
-    harness::contracts::AgentEvent,
+    inference::contracts::AgentEvent,
     code::checkout,
     conversation::{approval_wait::open_resume, deep_checkout, deep_text_admission::pending_text},
-    harness::{
+    orchestration::{
         claude::{ApprovalReceipt, SessionReceipt, SteeringSignal},
         claude_execution::ClaudeExecution,
     },
-    llm::store::{Claim, ExecutionControl, StoreError},
+    inference::store::{Claim, ExecutionControl, StoreError},
 };
 
 use super::{
@@ -103,7 +103,7 @@ async fn drive(
     }
     let resumed = claim.authority.scheduled_worker.as_deref() == Some(claude_queue::RESUME_WORKER);
     let image = claim.authority.conversation_image.as_ref();
-    let mut changes = crate::app::llm::store::Changes::new(claim.lease.inference_id);
+    let mut changes = crate::app::inference::store::Changes::new(claim.lease.inference_id);
     if let Err(error) = renew_origin(
         pool,
         claim.lease.inference_id,
@@ -216,7 +216,7 @@ async fn drive(
             return (result, error == InferenceError::Cancelled);
         }
     };
-    let mut events = crate::app::harness::events::AgentAttempt {
+    let mut events = crate::app::orchestration::events::AgentAttempt {
         call_id: request.run_id,
         attempt_id: claim.lease.attempt_id,
     }

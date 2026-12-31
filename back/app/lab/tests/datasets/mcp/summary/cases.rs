@@ -223,7 +223,7 @@ async fn postgres_lab_summary_pages_keep_public_values_and_skip_large_evidence()
                 .bind(campaign).bind(result).execute(&mut *tx).await?;
             assert!(matches!(
                 authorize_observation(&mut tx, agent, ReviewGet, args.as_object().unwrap(), &candidate).await,
-                Err(crate::app::harness::contracts::InferenceError::Forbidden)
+                Err(crate::app::inference::contracts::InferenceError::Forbidden)
             ));
         }
     }

@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        llm::store::InferenceAuthority,
+        inference::store::InferenceAuthority,
         services::{deferred::{self, Context}, native_capabilities},
     },
     core::crypto::Encryption,
@@ -124,9 +124,9 @@ async fn live_in(
     Ok((manager, configuration, files))
 }
 
-fn access_error(error: crate::app::harness::contracts::InferenceError) -> RunError {
+fn access_error(error: crate::app::inference::contracts::InferenceError) -> RunError {
     match error {
-        crate::app::harness::contracts::InferenceError::Storage => RunError::StorageUnavailable,
+        crate::app::inference::contracts::InferenceError::Storage => RunError::StorageUnavailable,
         _ => RunError::Unauthorized,
     }
 }

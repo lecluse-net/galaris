@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     app::{
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         memory::{privileges::READ, recall},
     },
     core::{authorize, params},
@@ -744,7 +744,7 @@ pub(crate) async fn seed_indexed_text(
     agent: i32,
 ) -> Result<Uuid, sqlx::Error> {
     let id = seed_private_text(db, agent, "<p>Quartzpetal</p>").await?;
-    let key = crate::app::llm::configured_embeddings::current(db)
+    let key = crate::app::inference::configured_embeddings::current(db)
         .await?
         .unwrap()
         .key();

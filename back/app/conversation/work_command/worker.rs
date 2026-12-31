@@ -7,11 +7,11 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        harness::{
+        inference::{
             contracts::{InferenceError, InferenceRequest, Output},
-            inference::OutputValidator,
+            facade::OutputValidator,
         },
-        llm::{
+        inference::{
             embedded_limit::{self, LimitError},
             store::{InferenceAuthority, InferenceStore},
         },
@@ -129,7 +129,7 @@ impl ObjectiveSource {
         inference: Uuid,
         frozen: &Value,
         authority: &InferenceAuthority,
-        call: &crate::app::llm::store::CallAdmission<'_>,
+        call: &crate::app::inference::store::CallAdmission<'_>,
     ) -> bool {
         authority.requester_user_id == Some(self.requester)
             && call.agent_id == Some(self.round.agent_id)
@@ -326,7 +326,7 @@ pub(crate) async fn project_terminal_in(
     frozen: &Value,
     authority: &InferenceAuthority,
     success: bool,
-    result: &crate::app::harness::contracts::AIResult,
+    result: &crate::app::inference::contracts::AIResult,
     encryption: Option<&Encryption>,
 ) -> Result<(), InferenceError> {
     let (seal, _) = decode_frozen(inference_id, frozen, authority)?;

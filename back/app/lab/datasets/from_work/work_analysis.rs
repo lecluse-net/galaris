@@ -1,7 +1,7 @@
 //! Live evidence for a Work analysis case. The caller locks the source and
 //! checks Lab edit rights. Follow only currently visible graph edges.
 use crate::{
-    app::{llm, process},
+    app::{inference, process},
     core::{
         http::{ApiError, AppState},
         user::Actor,
@@ -68,7 +68,7 @@ async fn graph(
         )
     };
     let mut work_items = items.iter_mut().map(|item| (item.id, &mut item.payload)).collect::<Vec<_>>();
-    crate::app::work::result_content::hydrate_works(db, &mut work_items).await?;
+    crate::app::orchestration::work::result_content::hydrate_works(db, &mut work_items).await?;
     drop(work_items);
     for item in &mut items {
         item.payload["parent_uri"] = link(item.parent_id);
@@ -92,7 +92,7 @@ pub(in crate::app::lab) async fn work_analysis(
 ) -> Result<Value, ApiError> {
     let (selected, related, ids) = graph(tx, work, owner).await?;
     let attempts = crate::app::work::analysis_attempts(tx, &ids).await?;
-    let calls = llm::inspection::work_evidence(tx, owner, &ids)
+    let calls = inference::inspection::work_evidence(tx, owner, &ids)
         .await?
         .into_iter()
         .map(|call| json!(call))

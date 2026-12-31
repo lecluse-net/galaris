@@ -24,9 +24,9 @@ use crate::{
             },
         },
         conversation::execution::{self, Projection},
-        harness::contracts::{AIResult, InferenceRequest},
-        llm::{
-            rig::provider_transport,
+        inference::contracts::{AIResult, InferenceRequest},
+        inference::{
+            transport::provider_transport,
             store::{InferenceAuthority, InferenceState, InferenceStore},
             worker,
         },
@@ -347,13 +347,13 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0]["text"], "Only the new reply is delivered");
     let mut db = pool.acquire().await.unwrap();
-    let exported = crate::app::llm::inspection::round_calls(&mut db, Some(owner), agent, delivered)
+    let exported = crate::app::inference::inspection::round_calls(&mut db, Some(owner), agent, delivered)
         .await
         .unwrap();
     assert_eq!(exported.len(), 1);
     assert_eq!(exported[0]["response_text"], replies[0]["text"]);
     assert!(exported[0]["prompt"].as_str().unwrap().contains("A new synthetic turn"));
-    let foreign = crate::app::llm::inspection::round_calls(&mut db, Some(other), agent, delivered)
+    let foreign = crate::app::inference::inspection::round_calls(&mut db, Some(other), agent, delivered)
         .await
         .unwrap();
     assert!(foreign.is_empty());
@@ -532,7 +532,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     assert!(frozen.1.get("conversation_input_id").is_none());
     assert_eq!(frozen.1["profile_fallback"]["llm_id"], backup_model);
     assert!(frozen.0.get("prompt").is_none());
-    let input = crate::app::llm::store::hydrate_input(successor_attempt, frozen.0).await.unwrap();
+    let input = crate::app::inference::store::hydrate_input(successor_attempt, frozen.0).await.unwrap();
     let prompt = input["prompt"].as_str().unwrap();
     assert!(
         prompt.find("First unanswered synthetic message").unwrap()
@@ -970,13 +970,13 @@ async fn check_control_boundary(pool: &PgPool, run: Uuid, requested: &str, settl
     .fetch_all(pool)
     .await
     .unwrap();
-    let code = crate::app::harness::contracts::InferenceError::Cancelled.code();
+    let code = crate::app::inference::contracts::InferenceError::Cancelled.code();
     assert_eq!(calls, [("cancelled".into(), Some(code.into()))]);
 }
 
 async fn check_execution_controls(state: &AppState, run: Uuid, owner: &str, reader: &str) {
-    use crate::app::agent::execution::{Context, command, wire};
-    use crate::app::llm::store::approvals::tests::snapshot;
+    use crate::app::orchestration::execution::{Context, command, wire};
+    use crate::app::inference::store::approvals::tests::snapshot;
     use crate::core::user::Actor;
 
     let headers = axum::http::HeaderMap::new();

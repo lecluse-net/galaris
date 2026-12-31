@@ -14,9 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     app::{
-        agent::execution::media::{ImageCall as Call, ImageOutcome as Outcome, SpecialistError, admit_image},
-        harness::contracts::InferenceError,
-        llm::model_admission::{
+        inference::media::{ImageCall as Call, ImageOutcome as Outcome, SpecialistError, admit_image},
+        inference::contracts::InferenceError,
+        inference::model_admission::{
             AdmissionError,
             specialist::avatar::{AvatarModel, select_default_in, select_delegated_in},
         },
@@ -99,7 +99,7 @@ enum Source {
     Agent(i32),
 }
 
-pub(crate) use crate::app::agent::execution::media::WorkSource;
+pub(crate) use crate::app::inference::media::WorkSource;
 struct Job {
     preferred: Option<Pixels>,
     work: Option<WorkSource>,

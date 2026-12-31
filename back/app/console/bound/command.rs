@@ -6,7 +6,7 @@ use super::{BoundConsole, ConsoleError, sftp};
 use crate::{
     app::{
         console::{native, transport},
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         services::native_capabilities::console::Operation,
     },
     core::crypto::Encryption,

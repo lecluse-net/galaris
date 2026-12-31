@@ -6,13 +6,13 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        harness::contracts::InferenceError,
-        llm::store::InferenceStore,
+        inference::contracts::InferenceError,
+        inference::store::InferenceStore,
         messenger::{
             native_input::Target,
             native_reply::{Reply, ReplySource, publish_reply},
         },
-        work::{
+        orchestration::work::{
             LaunchError,
             chat_admission::{PreparedChatWork, admit_prepared_in},
         },
@@ -120,7 +120,7 @@ async fn settle_locked(
         .bind(target.agent_id)
         .bind(target.requester)
         .bind(json!(prepared.role_id))
-        .bind(crate::app::work::chat_admission::OWNER)
+        .bind(crate::app::orchestration::work::chat_admission::OWNER)
         .fetch_optional(&mut **db)
         .await
         .map_err(storage)?

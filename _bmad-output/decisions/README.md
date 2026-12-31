@@ -4,6 +4,8 @@
 
 - [0366 — Chiffrement partagé et dépendances de DbAdmin](0366-core-crypto.md)
 
+- [0365 — Gestion, orchestration agentique et inférence](0365-orchestration-inference.md)
+
 - [0363 — Détection et masquage des secrets dans le texte](0363-text-secrets.md)
 
 - [0362 — Adaptateurs de fournisseurs LLM](0362-llm-provider-adapters.md)

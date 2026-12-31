@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        conversation::activity, harness::contracts::InferenceError,
+        conversation::activity, inference::contracts::InferenceError,
         messenger::external_ingress::Scope,
     },
     bridge::{matrix, nextcloud::talk, one_bot, telegram::live::reply_to_admitted, whatsapp},

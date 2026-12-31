@@ -1,7 +1,7 @@
 //! Chat Work effects commit with their sealed turn, outside Work-only approval.
 use super::*;
-use crate::app::harness::contracts::ModelSetting;
-use crate::app::work::progress::amendment;
+use crate::app::inference::contracts::ModelSetting;
+use crate::app::orchestration::work::progress::amendment;
 
 const MODEL_UNAVAILABLE: &str =
     "Work was not created. No usable model is configured for the requested Work route.";

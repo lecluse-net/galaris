@@ -4,7 +4,7 @@ use crate::app::{
     file_share::{
         agent_directory, goal_directory, process_directory, resource_directory, skill_directory,
     },
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
 };
 use serde_json::{Map, Value};
 use sqlx::{Postgres, Transaction};

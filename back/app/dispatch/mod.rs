@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::harness::{
+use super::inference::{
     contracts::{InferenceError, Output},
     structured_output::{StructuredMode, StructuredOutputSpec},
 };
@@ -114,7 +114,7 @@ pub(crate) fn work_model_route(frozen: &Value, output: &Value) -> Option<Value> 
     let selected = match frozen["output"]["kind"].as_str()? {
         "decision" => {
             let questions = serde_json::from_value(frozen["output"]["questions"].clone()).ok()?;
-            let result: super::harness::decision::DecisionResult =
+            let result: super::inference::decision::DecisionResult =
                 serde_json::from_value(output.clone()).ok()?;
             result.validate(&questions).ok()?;
             let code = result.answers.get("dispatch")?.choice.as_str();

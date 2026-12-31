@@ -2,7 +2,7 @@
 //! Return only immutable identity and type information, never the contents.
 use crate::app::{
     document,
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     services::native_capabilities::{FILE_INFO, file_delivery_access, require_enabled},
 };
 use serde_json::{Value, json};

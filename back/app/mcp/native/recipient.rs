@@ -16,7 +16,7 @@ pub(super) async fn require_send(
     claim: &WorkClaim,
     requester: i32,
 ) -> Result<Option<i32>, InferenceError> {
-    let role = crate::app::work::inference::tool_effects::requester_role(tx, claim).await?;
+    let role = crate::app::orchestration::work::inference::tool_effects::requester_role(tx, claim).await?;
     if !crate::core::authorize::lock_any(tx, requester, role, &["CHAT_SEND"])
         .await
         .map_err(|_| InferenceError::Storage)?
@@ -56,7 +56,7 @@ pub(super) async fn direct(
     let agent = claim.agent_id;
     let requester = access.work_owner()?;
     let (service, connection) = caps::room_account(tx, agent, Some(tool)).await?;
-    crate::app::work::inference::tool_effects::room_reader(tx, claim, requester, connection)
+    crate::app::orchestration::work::inference::tool_effects::room_reader(tx, claim, requester, connection)
         .await?;
     require_send(tx, claim, requester).await?;
     let grant = direct_recipient(tx, claim, requester, service, connection).await?;

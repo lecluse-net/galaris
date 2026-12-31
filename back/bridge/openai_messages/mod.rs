@@ -1,12 +1,12 @@
 //! OpenAI Messages transport. The remote harness owns its model and billing.
 //! Buffer untrusted deltas until the complete answer passes validation.
 use crate::app::{
-    harness::contracts::{
+    inference::contracts::{
         AIMessage, AIResult, AgentEvent, AgentStream, InferenceError, PromptMessage, PromptRole,
         Usage, UsageQuality,
     },
     harnesses::configuration::ExecutionPolicy,
-    llm::rig::provider_transport,
+    inference::transport::provider_transport,
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -281,7 +281,7 @@ impl Transport {
         trace.messages.push(AIMessage {
             stream_id: None,
             stream_complete: Some(true),
-            stream_mode: crate::app::harness::contracts::StreamMode::Snapshot,
+            stream_mode: crate::app::inference::contracts::StreamMode::Snapshot,
             ..AIMessage::text(text.clone(), "external")
         });
         let result = AIResult {

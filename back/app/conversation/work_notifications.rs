@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::{
     app::{
         agent::dialogue::lock_human_dialogue_for_role,
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         messenger::{
             native_input::lock_target,
             native_reply::{Reply, ReplySource, publish_reply, work_reply_remote_id},
@@ -429,7 +429,7 @@ async fn terminal(
             return Ok(None);
         }
         if let Some(reference) = &terminal.result_ref {
-            terminal.result = Some(crate::app::work::result_content::answer(
+            terminal.result = Some(crate::app::orchestration::work::result_content::answer(
                 db, terminal.work_id, reference,
             ).await.map_err(storage)?);
         }
@@ -488,10 +488,10 @@ async fn has_bare_dispatch_proof(
     terminal: &Terminal,
 ) -> Result<bool, InferenceError> {
     let contributed=terminal.phase=="DISPATCH" && terminal.attempt_count==3 &&
-        crate::app::work::native_text::delegation::synthesis(db,terminal.work_id,terminal.attempt_id,true)
+        crate::app::orchestration::work::native_text::delegation::synthesis(db,terminal.work_id,terminal.attempt_id,true)
         .await.map_err(storage)?;
     let retried = terminal.phase == "DISPATCH" && terminal.attempt_count > 2 && !contributed
-        && crate::app::work::inference::valid_chat_retry_in(db, terminal.work_id, terminal.attempt_id)
+        && crate::app::orchestration::work::inference::valid_chat_retry_in(db, terminal.work_id, terminal.attempt_id)
             .await.map_err(storage)?;
     sqlx::query_scalar(
         r#"SELECT EXISTS (

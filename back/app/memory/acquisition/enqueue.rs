@@ -3,7 +3,7 @@
 //! Work completion. Do not start collecting new Work histories implicitly.
 use super::{Tx, Uuid, Value, json};
 use crate::{
-    app::work::{MemoryCapture, memory_capture},
+    app::orchestration::work::{MemoryCapture, memory_capture},
     core::params,
 };
 

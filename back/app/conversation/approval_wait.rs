@@ -7,12 +7,12 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        harness::checkpoint::{
+        orchestration::checkpoint::{
             Checkpoint,
             effects::{EffectCall, EffectJournal, EffectPolicy, Receipt, Recovery},
         },
-        harness::claude::PendingToolSession,
-        harness::contracts::InferenceError,
+        orchestration::claude::PendingToolSession,
+        inference::contracts::InferenceError,
         messenger::native_reply::lock_text_room,
         services::team_directory::{
             self, DirectoryRead, PolicyScope,
@@ -741,7 +741,7 @@ pub(super) async fn fail_waiting_approval(
         json!({"code":code,"http_status":null}),
     )
     .await?;
-    crate::app::llm::store::profile_controls::deep_approval_failed(db, original, requester).await
+    crate::app::inference::store::profile_controls::deep_approval_failed(db, original, requester).await
 }
 
 /// Confirm the exact pending Deep lineage for Services' already scoped human

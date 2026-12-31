@@ -140,7 +140,7 @@ pub(super) async fn stop_failed_judgement(
         if let Some(work) = work {
             // This manual stop takes the current terminal revision under
             // the Work lock. It does not replay a previously observed result.
-            crate::app::work::release_goal_judgement_for_terminal_work(db, work, None).await?;
+            crate::app::orchestration::work::release_goal_judgement_for_terminal_work(db, work, None).await?;
         }
     }
     Ok(())

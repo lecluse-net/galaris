@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use url::Url;
 
 use crate::app::{
-    harness::contracts::{
+    inference::contracts::{
         DriverEvent, InferenceDriver, InferenceOrigin, InferenceRequest, ModelParameters, Output,
     },
 };

@@ -6,10 +6,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::{app::llm::inference_router::ownership_tests::token, core::crypto::Encryption};
+use crate::{provider_fixtures::{token, json_response}, core::crypto::Encryption};
 
 mod oauth;
-mod signed;
 
 #[test]
 fn patch_distinguishes_omitted_and_cleared_provider_secrets() {
@@ -30,18 +29,6 @@ fn patch_distinguishes_omitted_and_cleared_provider_secrets() {
     assert!(
         serde_json::from_value::<provider_admin::Update>(json!({"max_concurrent_calls":0})).is_ok()
     );
-}
-
-async fn json_response(request: reqwest::RequestBuilder, expected: StatusCode) -> Value {
-    let response = request.send().await.unwrap();
-    let status = response.status();
-    let bytes = response.bytes().await.unwrap();
-    assert_eq!(status, expected, "{}", String::from_utf8_lossy(&bytes));
-    if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap()
-    }
 }
 
 #[tokio::test]
@@ -127,7 +114,7 @@ async fn postgres_provider_model_admin_preserves_credentials_and_profile_referen
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
-            routes()
+            routes(crate::modules::CONNECTION_PROBE)
                 .layer(axum::middleware::from_fn(move |request, next| {
                     crate::bridge::openai::codex::catalog::local_issuer(issuer, request, next)
                 }))

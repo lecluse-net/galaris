@@ -145,7 +145,7 @@ struct Detail {
     #[sqlx(flatten)]
     context: Context,
     #[sqlx(skip)]
-    llm_calls: Vec<crate::app::llm::CallRead>,
+    llm_calls: Vec<crate::app::inference::CallRead>,
 }
 
 async fn detail(
@@ -179,7 +179,7 @@ async fn read_detail(db: &mut PgConnection, id: Uuid) -> Result<Option<Detail>, 
     let work = is_work
         .then(|| summary.subject_id.split(':').next()?.parse::<Uuid>().ok())
         .flatten();
-    detail.llm_calls = crate::app::llm::dream_receipt_calls(
+    detail.llm_calls = crate::app::inference::dream_receipt_calls(
         db,
         &format!("dream-receipt:{id}"),
         summary.created_at,

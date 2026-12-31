@@ -2,7 +2,7 @@
 //! authorized participants. Never derive them from the model's text.
 use super::{FileOrigin, browse::file_search::ranked_page, file_search_allowed, indexed_query};
 use crate::{
-    app::{harness::contracts::InferenceError, services::native_capabilities as caps},
+    app::{inference::contracts::InferenceError, services::native_capabilities as caps},
     core::params,
 };
 use serde_json::{Value, json};

@@ -3,23 +3,23 @@
 use super::*;
 use crate::core::store::Store;
 use crate::app::{
-    llm::inference_router::{require_llm_api, runtime_required},
+    llm::api_access::{require_llm_api, runtime_required},
     mcp::system,
     services::runtime_grants,
 };
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 
-pub(in crate::app::llm) enum Scope<'a> {
+pub(crate) enum Scope<'a> {
     User(&'a PgPool),
     Managed(Transaction<'static, Postgres>),
 }
 
-pub(in crate::app::llm) async fn scope<'a>(
+pub(crate) async fn scope<'a>(
     state: &'a AppState,
     headers: &HeaderMap,
     key: Option<&str>,
 ) -> Result<Scope<'a>, ApiError> {
-    let invalid_token = || crate::app::llm::inference_router::invalid_token(headers);
+    let invalid_token = || crate::app::llm::api_access::invalid_token(headers);
     let bearer = key
         .or_else(|| {
             headers
@@ -113,10 +113,11 @@ async fn selector_rows(db: impl PgExecutor<'_>) -> Result<Vec<Selector>, sqlx::E
         AS x(position,usage,capability,model_id)
         JOIN public.llms l ON l.id=x.model_id AND l.deleted_at IS NULL
         JOIN public.llm_providers c ON c.id=l.llm_provider_id AND c.deleted_at IS NULL
-            AND (c.is_active OR (x.capability='chat' AND c.catalog_code='openai-chatgpt'))
+            AND (c.is_active OR (x.capability='chat' AND c.catalog_code=$1))
         WHERE l.primary_capability=x.capability OR l.service_capabilities ? x.capability
         ORDER BY p.code,x.position",
     )
+    .bind(crate::modules::SUBSCRIPTION.code)
     .fetch_all(db)
     .await
 }
@@ -139,7 +140,7 @@ impl Scope<'_> {
             .collect())
     }
 
-    pub(in crate::app::llm) async fn models(
+    pub(crate) async fn models(
         self,
     ) -> Result<Vec<(String, String, Option<i32>, String)>, ApiError> {
         let rows = match self {

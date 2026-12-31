@@ -2,7 +2,7 @@
 //! File Sharing handles canonical URIs, descriptors and character paging.
 use super::{documentation_navigation as nav, documentation_read};
 use crate::app::{
-    calendar, code, contact, conversation, harness::contracts::InferenceError, project, topic, work,
+    calendar, code, contact, conversation, inference::contracts::InferenceError, project, topic, orchestration::work,
 };
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};

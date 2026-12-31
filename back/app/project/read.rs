@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{agent::share_directory::directory, share, work};
+use crate::app::{agent::share_directory::directory, share, orchestration::work};
 
 /// A visible task can still be read-only. Determine both the write right
 /// and inherited project from one current graph, without loading the task.

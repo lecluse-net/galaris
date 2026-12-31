@@ -16,7 +16,7 @@ fn lab_requests_do_not_override_model_or_call_budgets() {
 
 #[test]
 fn thinking_is_not_a_tool_proposal() {
-    use crate::app::harness::contracts::AIMessage;
+    use crate::app::inference::contracts::AIMessage;
     let request = request(&RunClaim::default(), "system", "prompt", Output::Text);
     let mut result = AIResult::new(&request);
     result

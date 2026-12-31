@@ -30,7 +30,6 @@ pub(crate) use entities::{
         lock_work_profile, managed_driver, profile_in, profiles_in, voice_profile,
     },
 };
-pub(crate) mod execution;
 pub(crate) mod management_read;
 pub(crate) mod manager_transfer;
 pub(crate) mod memory_source;
@@ -38,7 +37,6 @@ mod models;
 pub(crate) mod openai;
 pub(crate) mod preparation;
 mod privileges;
-pub(crate) mod prompts;
 mod service;
 pub(crate) use service::get;
 pub(crate) mod setup_status;

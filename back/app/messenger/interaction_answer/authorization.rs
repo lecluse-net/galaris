@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         services::authorization_read::{self, Scope},
     },
     core::{http::ApiError, crypto::Encryption, user::Actor},

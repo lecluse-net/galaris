@@ -2,6 +2,7 @@ use crate::app::llm::provider_catalog::{ConfigurationField, ProviderProfile};
 use crate::modules::Module;
 
 pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+    adapter: &llm::PROVIDER_MANAGEMENT,
     code: "azure-speech",
     display_name: "Azure AI Speech",
     provider_type: "azure_speech",
@@ -122,3 +123,9 @@ pub(crate) fn ssml(
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) mod llm;
+
+pub(crate) mod catalog;
+
+pub(crate) mod llm_audio;

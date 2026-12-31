@@ -31,7 +31,7 @@ pub(super) async fn exercise(
         .bind(&profile)
         .execute(&mut *db)
         .await?;
-    let model = crate::app::llm::configured_embeddings::current(&mut db)
+    let model = crate::app::inference::configured_embeddings::current(&mut db)
         .await?
         .unwrap();
     for owner in [agent, agent, peer] {

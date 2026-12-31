@@ -18,11 +18,11 @@ pub(crate) enum DescriptionInput {
 /// One private, already admitted call. Data is supplied by the owning
 /// resource adapter, never by asking the remote provider to dereference it.
 pub(crate) async fn describe(
-    model: crate::app::llm::model_admission::specialist::Model,
+    model: crate::app::inference::model_admission::specialist::Model,
     input: DescriptionInput,
     instruction: String,
-) -> Result<(String, Option<f64>), crate::app::harness::contracts::InferenceError> {
-    use crate::app::harness::contracts::InferenceError;
+) -> Result<(String, Option<f64>), crate::app::inference::contracts::InferenceError> {
+    use crate::app::inference::contracts::InferenceError;
     let unavailable = || InferenceError::Unavailable("Media description unavailable.");
     let part = match input {
         DescriptionInput::Speech(bytes) => return model.transcribe(bytes, String::new()).await,

@@ -7,13 +7,13 @@ use uuid::Uuid;
 use crate::{
     app::{
         agent::dialogue::lock_human_dialogue_for_role,
-        harness::contracts::InferenceError,
-        llm::store::InferenceStore,
+        inference::contracts::InferenceError,
+        inference::store::InferenceStore,
         messenger::{
             native_input::lock_work_target,
             native_reply::{Reply, ReplySource, publish_reply},
         },
-        work::chat_admission::{
+        orchestration::work::chat_admission::{
             AcceptedChatWork, PreparedChatWork, QueueFailure, QueueKey, QueuedClaim,
             available_slots, claim_queued_in, close_queued_in,
         },

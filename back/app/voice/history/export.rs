@@ -12,7 +12,7 @@ use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::{harness::contracts::InferenceError, llm::voice_turn_calls},
+    app::{inference::contracts::InferenceError, inference::voice_turn_calls},
     core::http::ApiError,
 };
 
@@ -160,8 +160,8 @@ pub(crate) async fn inspect_turn(
     owner: Option<i32>,
     members: Option<&[i32]>,
     id: Uuid,
-) -> Result<String, crate::app::harness::contracts::InferenceError> {
-    use crate::app::harness::contracts::InferenceError as Error;
+) -> Result<String, crate::app::inference::contracts::InferenceError> {
+    use crate::app::inference::contracts::InferenceError as Error;
     let turn = super::read::turn(db, owner, id)
         .await
         .map_err(|_| Error::Storage)?

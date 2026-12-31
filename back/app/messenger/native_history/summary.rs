@@ -2,7 +2,7 @@
 //! message or external bridge observation is implicitly a direct Chat.
 use super::Tx;
 use crate::{
-    app::{harness::contracts::InferenceError, messenger::native_input},
+    app::{inference::contracts::InferenceError, messenger::native_input},
     core::util::redact_secrets,
 };
 use serde_json::Value;

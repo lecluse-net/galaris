@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     app::{
         file_share::test_support::{agent, user},
-        llm::rig::provider_transport,
+        inference::transport::provider_transport,
     },
     core::crypto::Encryption,
 };

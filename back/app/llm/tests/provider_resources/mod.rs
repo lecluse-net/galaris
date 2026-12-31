@@ -1,72 +1,5 @@
-#[tokio::test]
-async fn decision_discovery_and_explicit_probe_use_the_configured_protocol() {
-    use axum::{
-        Json, Router,
-        http::HeaderMap,
-        routing::{get, post},
-    };
-    use tokio::net::TcpListener;
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let (tx, mut calls) = tokio::sync::mpsc::unbounded_channel();
-    let server = Router::new()
-        .route("/service/v1/models", get(|headers: HeaderMap| async move {
-            assert_eq!(headers["authorization"], "Bearer test-key");
-            Json(json!({"models":[{"name":"choice-latest","description":"Synthetic classifier"}]}))
-        }))
-        .route("/api/tags", get(|| async {
-            Json(json!({"models":[{"name":"choice:v1","capabilities":["decision"]},
-                                  {"name":"synthetic-chat","capabilities":["completion"]},
-                                  {"name":"legacy"}]}))
-        }))
-        .route("/{*path}", post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
-            tx.send((headers, body.clone())).unwrap();
-            let choice = if body["model"] == "broken" { "unknown" } else { "blue" };
-            Json(json!({"model":"fixture","answers":{"color":{"choice":choice}}}))
-        }));
-    let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
-    let url = format!("{base}/service/v1/systemone");
-    let models = decision_models(&url, Some("test-key")).await.unwrap();
-    assert_eq!(models.len(), 1);
-    assert_eq!(models[0]["id"], "choice-latest");
-    assert_eq!(models[0]["description"], "Synthetic classifier");
-    assert!(decision_models(&base, None).await.unwrap().is_empty());
-    let ollama = standard_models(&base, None, "ollama", None, "decision")
-        .await
-        .unwrap();
-    assert_eq!(ollama.len(), 1);
-    assert_eq!(ollama[0]["id"], "choice:v1");
-    let chat = standard_models(&base, None, "ollama", None, "chat")
-        .await
-        .unwrap();
-    assert_eq!(chat.len(), 2);
-    assert!(chat.iter().all(|m| m["id"] != "choice:v1"));
-    assert!(calls.try_recv().is_err());
-    assert_eq!(
-        test_decision(&url, Some("test-key"), Some("choice-latest"))
-            .await
-            .unwrap(),
-        "fixture"
-    );
-    let (headers, body) = calls.try_recv().unwrap();
-    assert_eq!(headers["authorization"], "Bearer test-key");
-    assert_eq!(body["model"], "choice-latest");
-    assert_eq!(
-        body["questions"]["color"]["criteria"]
-            .as_object()
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(test_decision(&base, None, None).await.unwrap(), "fixture");
-    let (headers, body) = calls.try_recv().unwrap();
-    assert!(!headers.contains_key("authorization"));
-    assert!(body.get("model").is_none());
-    assert!(test_decision(&url, None, Some("broken")).await.is_err());
-    task.abort();
-}
-
+mod fireworks;
+mod together;
 use super::*;
 
 #[test]
@@ -74,10 +7,12 @@ fn video_is_an_input_only_even_when_the_provider_lists_video_outputs() {
     assert!(super::super::provider_catalog::by_code("byteplus").is_none());
     assert!(validate_capability("video_generation").is_err());
     assert!(validate_capability("video_understanding").is_ok());
-    let resource = |outputs: Value| json!({
-        "id": "synthetic/multimodal",
-        "architecture": {"input_modalities": ["text", "video"], "output_modalities": outputs}
-    });
+    let resource = |outputs: Value| {
+        json!({
+            "id": "synthetic/multimodal",
+            "architecture": {"input_modalities": ["text", "video"], "output_modalities": outputs}
+        })
+    };
     assert!(model_from_wire(&resource(json!(["video"])), false).is_none());
     let model = model_from_wire(&resource(json!(["text", "video"])), false).unwrap();
     assert!(capability_matches(&model, "video_understanding"));
@@ -88,12 +23,16 @@ fn video_is_an_input_only_even_when_the_provider_lists_video_outputs() {
 
 #[test]
 fn compatible_catalog_preserves_units_modalities_and_model_names() {
-    let model = model_from_wire(&json!({
-        "id":"owner/model / opaque",
-        "pricing":{"prompt":"0.000002","completion":"0.000003","input_cache_read":"0"},
-        "architecture":{"input_modalities":["text","image","pdf"],"output_modalities":["text"]},
-        "context_length":2048, "top_provider":{"context_length":1024},
-    }), false).unwrap();
+    let model = model_from_wire(
+        &json!({
+            "id":"owner/model / opaque",
+            "pricing":{"prompt":"0.000002","completion":"0.000003","input_cache_read":"0"},
+            "architecture":{"input_modalities":["text","image","pdf"],"output_modalities":["text"]},
+            "context_length":2048, "top_provider":{"context_length":1024},
+        }),
+        false,
+    )
+    .unwrap();
     assert_eq!(model["id"], "owner/model / opaque");
     assert_eq!(
         model["pricing"],
@@ -128,7 +67,13 @@ async fn live_discovery_enriches_unknown_modalities_and_keeps_codex_variants() {
     )];
     codex[0]["modalities"] = directional(&json!(["text"]), &json!(["text"]), false);
     codex[0]["known_modalities"] = json!(["input_text", "input_image", "output_text"]);
-    enrich_provider_models(&catalog, &bridge::openai::CHATGPT_PROFILE, &mut codex, false).await;
+    enrich_provider_models(
+        &catalog,
+        &bridge::openai::CHATGPT_PROFILE,
+        &mut codex,
+        false,
+    )
+    .await;
     assert_eq!(codex[0]["id"], "catalog/model:fast");
     assert_eq!(codex[0]["name"], "Model Fast");
     assert_eq!(codex[0]["pricing"]["input"], 2.0);

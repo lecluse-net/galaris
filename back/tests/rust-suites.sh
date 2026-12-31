@@ -4,7 +4,7 @@
 media_test=app::multimedia::tests::multimedia_managed_store_mounts_gate_admission_startup_and_physical_calls
 account_test=core::user::accounts::tests::account_lifecycle_observer_sees_only_committed_changes
 console_test=app::console::bound::command::tests::embedded_ssh_console_preserves_command_identity
-benchmark_test=app::agent::execution::benchmark::compare_run_journals
+benchmark_test=app::orchestration::execution::benchmark::compare_run_journals
 live_image_test=app::chat::message_router::tests::image_http::live::live_three_images
 recovery_test=core::dbadmin::recovery_tests::degraded_dataset_resumes_without_rewriting_independent_rows
 
@@ -202,19 +202,19 @@ quick_tests() {
     ordinary_tests "${ordinary[@]}" || return "$?"
     cases+=(
         app::topic::tools::tests::postgres_topic_reads_are_bounded_by_live_function_policy_and_the_exact_account
-        app::llm::store::tests::postgres_inference_leases_receipts_and_partial_output
-        app::llm::chat_proxy::tests::postgres_generic_openai_chat_completions_keeps_native_authority_and_streaming
+        app::inference::store::tests::postgres_inference_leases_receipts_and_partial_output
+        app::inference::chat_proxy::tests::postgres_generic_openai_chat_completions_keeps_native_authority_and_streaming
         app::mcp::tests::postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope
         app::memory::cleanup_journal::tests::postgres_cleanup_journal_merges_only_proven_intents_and_bounds_claims
         app::memory::cleanup_journal::tests::postgres_cleanup_journal_resumes_committed_intents_without_replaying_historical_jobs
         app::project::resources::tests::postgres_project_directory_rechecks_agent_grants_and_each_action
         app::document::sharing_level::tests::postgres_document_sharing_http_rechecks_access_and_invalidates_after_commit
         app::file_share::catalogue_resources::preview::tests::postgres_file_catalogue_validates_live_content_and_rejects_replaced_bytes
-        app::work::legacy_recovery::tests::postgres_work_legacy_recovery_preserves_unconfirmed_effects_without_replay
-        app::work::legacy_recovery::tests::postgres_work_legacy_recovery_only_requeues_signed_pre_admission_claims
+        app::orchestration::work::legacy_recovery::tests::postgres_work_legacy_recovery_preserves_unconfirmed_effects_without_replay
+        app::orchestration::work::legacy_recovery::tests::postgres_work_legacy_recovery_only_requeues_signed_pre_admission_claims
         app::messenger::native_input::recovery::tests::postgres_internal_admission_recovery
         app::process::run_router::tests::control::postgres_process_cancel_confirms_only_local_stops_under_live_control_rights
-        app::work::native_text::runtime::tests::incident::postgres_work_terminal_incident_is_redacted_once_and_subordinate_to_work
+        app::orchestration::work::native_text::runtime::tests::incident::postgres_work_terminal_incident_is_redacted_once_and_subordinate_to_work
         "${event_consumer_cases[@]}"
     )
     postgres_cases "${cases[@]}"

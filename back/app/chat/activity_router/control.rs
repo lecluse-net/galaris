@@ -12,8 +12,8 @@ use crate::{
     app::{
         agent::dialogue::lock_human_dialogue_for_role,
         conversation::round_control::{self, Control, Receipt},
-        harness::contracts::InferenceError,
-        llm::store::InferenceStore,
+        inference::contracts::InferenceError,
+        inference::store::InferenceStore,
         messenger::native_input::{channel_enabled, lock_draft_target},
     },
     core::{

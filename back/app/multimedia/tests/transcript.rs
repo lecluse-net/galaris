@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::llm::{
+use crate::app::inference::{
     model_admission::specialist::{self, Specialty},
     rig::scripted::{Exchange, Reply, ScriptedRig},
 };
@@ -104,7 +104,7 @@ async fn postgres_transcript_summaries_keep_usage_but_no_private_text() {
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_transcription_releases_permits_on_cancellation_and_lost_replies() {
-    use crate::app::{agent::execution::media::Analysis, harness::contracts::InferenceError};
+    use crate::app::{inference::media::Analysis, inference::contracts::InferenceError};
     use std::sync::Arc;
 
     let (pool, owner, agent) = fixture("http://127.0.0.1:12345/v1").await;

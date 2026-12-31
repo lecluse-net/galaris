@@ -4,7 +4,7 @@ use super::{
     mcp_reads::{Permit, Tx, storage},
     work_files,
 };
-use crate::app::{harness::contracts::InferenceError, services::native_capabilities as caps};
+use crate::app::{inference::contracts::InferenceError, services::native_capabilities as caps};
 use serde_json::{Value, json};
 
 mod data;

@@ -31,8 +31,8 @@ pub(super) async fn retire(tx: &mut Tx<'_>, actor: i32, id: i32) -> Result<(), A
     require_present(tx, id).await?;
     sqlx::query("UPDATE public.llm_providers SET user_id=NULL,is_active=false,
         subscription_acknowledged=false,oauth_credentials=NULL,oauth_device_challenge=NULL,
-        chatgpt_configured=false,updated_at=now(),updated_by=$2 WHERE id=$1 AND catalog_code='openai-chatgpt'")
-        .bind(id).bind(actor).execute(&mut **tx).await?;
+        chatgpt_configured=false,updated_at=now(),updated_by=$2 WHERE id=$1 AND catalog_code=$3")
+        .bind(id).bind(actor).bind(crate::modules::SUBSCRIPTION.code).execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -42,8 +42,8 @@ async fn reserve(tx: &mut Tx<'_>, user: Option<i32>) -> Result<(), ApiError> {
         return Err(invalid("The subscription owner must be an active user"));
     }
     let previous: Option<(i32,bool)> = sqlx::query_as("SELECT id,chatgpt_configured OR is_active OR subscription_acknowledged
-        OR NULLIF(oauth_credentials,'') IS NOT NULL FROM public.llm_providers WHERE catalog_code='openai-chatgpt'
-        AND user_id=$1 AND deleted_at IS NULL FOR UPDATE").bind(user).fetch_optional(&mut **tx).await?;
+        OR NULLIF(oauth_credentials,'') IS NOT NULL FROM public.llm_providers WHERE catalog_code=$2
+        AND user_id=$1 AND deleted_at IS NULL FOR UPDATE").bind(user).bind(crate::modules::SUBSCRIPTION.code).fetch_optional(&mut **tx).await?;
     match previous {
         Some((_, true)) => return Err(invalid("This user already has a ChatGPT connection")),
         Some((id, false)) => {
@@ -59,7 +59,7 @@ async fn fresh(tx: &mut Tx<'_>, name: &str) -> Result<Provider, ApiError> {
     let used = sqlx::query_scalar("SELECT name FROM public.llm_providers WHERE deleted_at IS NULL")
         .fetch_all(&mut **tx)
         .await?;
-    let profile = &crate::bridge::openai::CHATGPT_PROFILE;
+    let profile = crate::modules::SUBSCRIPTION;
     let mut provider = new_provider(
         &available_name(&used, name),
         profile.provider_type,
@@ -99,7 +99,7 @@ pub(super) async fn create(
     lock_editor(&mut tx, actor, headers).await?;
     let owner = data.user_id.flatten();
     reserve(&mut tx, owner).await?;
-    let mut provider = fresh(&mut tx, crate::bridge::openai::CHATGPT_PROFILE.display_name).await?;
+    let mut provider = fresh(&mut tx, crate::modules::SUBSCRIPTION.display_name).await?;
     if let Some(label) = data.connection_label {
         set_label(&mut provider, &label)?;
     }

@@ -5,7 +5,7 @@ use super::{
     mcp_reads::{Sharing, sharing},
 };
 use crate::app::{
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     share::{Kind, SingleGrantUpdate, UpdateError},
 };
 use crate::core::{user::try_lock_account_sharing, websocket};

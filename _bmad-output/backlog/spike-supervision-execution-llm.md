@@ -37,7 +37,7 @@ la taille en paramètres, lorsqu'elle est publique, ne suffit pas à les classer
 
 Figer les choix de [profil](../../back/app/llm/profile_selection.rs), le modèle,
 les outils, les limites et l’effort par rôle. Utiliser la [façade Rust](../decisions/0340-agent-execution-journal.md)
-et l’[exécution des plans Work](../../back/app/work/native_plan.rs).
+et l’[exécution des plans Work](../../back/app/orchestration/work/native_plan.rs).
 Vérifier les usages partagés par le dialogue, le routage, les Objectifs et
 les feuilles du plan avant de modifier un candidat expérimental. Les anciens
 profils du serveur Python ne définissent plus cette répartition.

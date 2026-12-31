@@ -2,8 +2,8 @@ use super::super::{NATIVE_TEXT_WORKER, enqueue_round, native_round_source};
 use super::{Room, test_pool};
 use crate::{
     app::{
-        harness::contracts::{AIResult, InferenceError, InferenceRequest, ModelParameters, Output},
-        llm::{
+        inference::contracts::{AIResult, InferenceError, InferenceRequest, ModelParameters, Output},
+        inference::{
             model_admission::{AdmissionError, admit_direct_model, admit_native_codex_model},
             store::{CallAccounting, CallAdmission, InferenceStore, StoreError},
         },

@@ -8,16 +8,12 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        harness::{
+        inference::{
             contracts::{AIResult, InferenceError, InferenceOrigin, InferenceRequest, Output},
-            inference::InferenceFacade,
+            facade::InferenceFacade,
         },
         incident::{ConversationRecovery, mark_conversation_recovered},
-        llm::{
-            embedded_limit::{self, LimitError},
-            profile_selection::{FallbackModel, resolve_chat_fallback_in},
-            store::{InferenceAuthority, InferenceState, InferenceStore, StoreError},
-        },
+        inference::{embedded_limit::{self, LimitError},store::{InferenceAuthority, InferenceState, InferenceStore, StoreError}}, llm::profile_selection::{FallbackModel, resolve_chat_fallback_in},
         messenger::native_reply::{Reply, ReplySource, lock_text_room, publish_reply},
     },
     core::crypto::Encryption,
@@ -407,7 +403,7 @@ pub(super) async fn submit_profile(
     deadline_at: Option<DateTime<Utc>>,
 ) -> Result<Uuid, InferenceError> {
     let prompt = payload["prompt"].as_str().ok_or(InferenceError::Forbidden)?;
-    let (profile, command) = crate::app::agent::execution::Profile::bind(
+    let (profile, command) = crate::app::orchestration::execution::Profile::bind(
         store,
         transaction,
         run,
@@ -417,7 +413,7 @@ pub(super) async fn submit_profile(
         super::routing::human_dispatch(prompt)?,
     )
     .map_err(store_error)?;
-    crate::app::agent::execution::submit(profile, command)
+    crate::app::orchestration::execution::submit(profile, command)
         .await
         .map(|_| run)
         .map_err(|error| store_error(error.store_error()))
@@ -1404,7 +1400,7 @@ pub(super) async fn account_retry(
     if let Some(count) = operations.as_ref().and_then(Value::as_u64) {
         outcome["usage"]["tool_calls"] = json!(count);
     }
-    crate::app::llm::store::account_run_calls(tx, &ids, outcome)
+    crate::app::inference::store::account_run_calls(tx, &ids, outcome)
         .await
         .map_err(store_error)?;
     outcome["metadata"]["conversation_attempt_count"] = json!(number);

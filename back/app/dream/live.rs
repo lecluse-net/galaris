@@ -2,20 +2,16 @@
 //! model can select only an existing topic. Creation is a separate action.
 use crate::{
     app::{
-        harness::{
+        inference::{
             contracts::{
                 InferenceError, InferenceOrigin, InferenceRequest, ModelParameters, Output,
             },
-            inference::InferenceFacade,
+            facade::InferenceFacade,
         },
-        llm::{
-            self,
-            model_admission::{
+        inference::{self, model_admission::{
                 contact_budget_blocked,
                 decision::{DecisionProfileBinding, resolve_topic_in},
-            },
-            store::{InferenceAuthority, InferenceState, InferenceStore, StoreError},
-        },
+            },store::{InferenceAuthority, InferenceState, InferenceStore, StoreError}},
         messenger,
     },
     core::{authorize::lock_default_role, crypto::Encryption},
@@ -141,7 +137,7 @@ impl Source {
         } else {
             "ai.topic-continuity-system-prompt"
         };
-        let system_prompt = crate::app::agent::prompts::render(tx, self.agent, "topic", &[parameter]).await.map_err(storage)?;
+        let system_prompt = crate::app::orchestration::prompts::render(tx, self.agent, "topic", &[parameter]).await.map_err(storage)?;
         let questions=if self.reuse{
             let mut candidates=crate::app::topic::shortlist(tx,context["current"].as_str().ok_or(DENIED)?).await.map_err(storage)?;
             if candidates.is_empty(){return Err(DENIED)}

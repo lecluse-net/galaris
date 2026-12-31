@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    app::llm::rig::provider_transport,
+    app::inference::transport::provider_transport,
     core::{crypto::Encryption, params},
 };
 use jsonwebtoken::{EncodingKey, Header, encode};

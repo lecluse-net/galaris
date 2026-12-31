@@ -1,0 +1,110 @@
+//! Private transcript synthesis. Only token and cost evidence reaches the
+//! physical journal. Source and generated text stay in the owner’s media path.
+use super::{Model, Specialty};
+use crate::app::{
+    inference::media,
+    inference::{
+        contracts::{
+            AIResult, InferenceError, InferenceOrigin, InferenceRequest, ModelParameters, Output,
+        },
+        facade::{InferenceFacade, PhysicalAgentEvent},
+    },
+    inference::{
+        rig::{RigDriver, RigProtocol, RigProviderSettings},
+        worker::account_physical,
+    },
+};
+use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Postgres, Transaction};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+impl Model {
+    pub(crate) async fn summarize_transcript(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
+        pool: PgPool,
+        owner: i32,
+        agent: i32,
+        stage: Specialty,
+        identity: &str,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> Result<String, InferenceError> {
+        use crate::app::inference::preparation::PromptBuilder;
+        let system = crate::modules::Prompts::transcript(&mut tx, stage).await?;
+        let model = &self.binding;
+        let driver = RigDriver::new(RigProviderSettings {
+            protocol: RigProtocol::for_provider(
+                "openai_compatible",
+                (model.provider_code != "openai_compatible")
+                    .then_some(model.provider_code.as_str()),
+            )?,
+            model: model.model.clone(),
+            base_url: model.provider_base_url.clone(),
+            api_key: self.credential.clone(),
+        })?;
+        let request = InferenceRequest {
+            run_id: Uuid::new_v4(),
+            llm_id: model.llm_id,
+            origin: InferenceOrigin::Standalone,
+            purpose: stage.purpose().into(),
+            output: Output::Text,
+            parameters: ModelParameters {
+                temperature: Some(if stage == Specialty::AudioSegment {
+                    0.
+                } else {
+                    0.1
+                }),
+                ..Default::default()
+            },
+            prompt,
+            system_prompt: system,
+            history: vec![],
+            deadline_seconds: None,
+        };
+        InferenceFacade::validate(&request)?;
+        driver.validate_request(&request)?;
+        let proof = hex::encode(Sha256::digest(format!("{identity}:{}", request.prompt)));
+        let call = media::Analysis::admit(&mut tx, owner, agent, stage, self, &proof, None).await?;
+        let pricing = self.pricing;
+        media::after_commit(tx, move || async move {
+            let physical = driver.physical_call_for(call.id());
+            let mut events = InferenceFacade::physical_stream(&physical, request, cancel.clone());
+            let mut result = loop {
+                match events.next().await {
+                    Some(PhysicalAgentEvent::Message { .. }) => (),
+                    Some(PhysicalAgentEvent::Result { result, .. }) => break *result,
+                    None => {
+                        let mut empty = AIResult::from_prompts(String::new(), String::new());
+                        empty.success = false;
+                        break empty;
+                    }
+                }
+            };
+            if let Some(usage) = physical.partial_failure().and_then(|p| p.usage) {
+                result.usage = usage
+            }
+            let accounting = account_physical(&mut result, pricing);
+            let mut write = pool.begin().await?;
+            call.settle_summary(
+                &mut write,
+                &result,
+                accounting,
+                cancel.is_cancelled() && !result.success,
+            )
+            .await?;
+            write.commit().await?;
+            if cancel.is_cancelled() {
+                return Ok(Err(InferenceError::Cancelled));
+            }
+            if !result.success || result.result.trim().is_empty() {
+                return Ok(Err(InferenceError::InvalidOutput("Missing transcript summary.")));
+            }
+            Ok(Ok(result.result.trim().to_owned()))
+        })
+        .await
+        .map_err(|_| InferenceError::Storage)?
+    }
+}

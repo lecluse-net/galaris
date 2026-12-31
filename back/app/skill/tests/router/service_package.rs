@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
     connection::runtime::MANAGEMENT_SCOPE,
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     skill::{
         files::{
             authorize_service_skill, stage_service_skill, validate_service_skill,

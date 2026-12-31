@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        llm::configured_embeddings::{self, ConfiguredEmbedding},
+        inference::configured_embeddings::{self, ConfiguredEmbedding},
         memory::projection::INDEX_VERSION,
     },
     core::{crypto::Encryption, params},

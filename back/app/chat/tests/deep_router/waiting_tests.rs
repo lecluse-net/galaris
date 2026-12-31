@@ -16,7 +16,7 @@ use crate::{
             execution,
             inference::{DeepClaim, DeepDriver},
         },
-        llm::{rig::provider_transport, store::InferenceStore},
+        inference::{transport::provider_transport, store::InferenceStore},
     },
     core::{crypto::Encryption, params},
 };

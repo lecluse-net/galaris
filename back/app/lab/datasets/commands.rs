@@ -2,7 +2,7 @@
 //! The actor is recorded on lab_commands. Never write a human creator for an agent.
 use super::{configuration, create, edit, mcp, store};
 use crate::app::{
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     services::native_capabilities::{LabChange as Op, LabRead},
 };
 use serde_json::{Value, json};

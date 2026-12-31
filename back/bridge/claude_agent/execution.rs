@@ -15,16 +15,16 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        harness::{
+        inference::{
             contracts::{AgentEvent, AgentStream, InferenceError, InferenceRequest},
-            inference::InferenceFacade,
+            facade::InferenceFacade,
         },
         conversation::{
             deep_tools::DeepTeamDirectory,
             image_input::{authorize_claude_image, input_budget},
             inference::{DeepClaim, DeepDriver, has_bound_checkout},
         },
-        llm::{
+        inference::{
             embedded_anthropic::{
                 ClaudeInputImage, DirectoryBindings, EmbeddedOrigin,
             },
@@ -33,7 +33,7 @@ use crate::{
         messenger::native_input::ConversationImage,
         mcp::native::console::work::WorkTools,
         services::team_directory::{self, DirectoryRead},
-        work::inference::{WorkClaim, WorkDriver},
+        orchestration::work::inference::{WorkClaim, WorkDriver},
     },
     core::{crypto::Encryption, storage},
 };
@@ -106,7 +106,7 @@ impl ClaudeClaim<'_> {
 #[derive(Clone)]
 pub(crate) struct ClaudeExecution {
     inference_attempt: Option<Uuid>,
-    work_parent: Option<Arc<crate::app::llm::store::Claim>>,
+    work_parent: Option<Arc<crate::app::inference::store::Claim>>,
     pool: PgPool,
     encryption: Arc<Encryption>,
     binary: PathBuf,
@@ -144,7 +144,7 @@ impl ClaudeExecution {
         Self { inference_attempt: Some(id), work_parent: None, ..self.clone() }
     }
 
-    pub(crate) fn for_work_attempt(&self, parent: Arc<crate::app::llm::store::Claim>) -> Self {
+    pub(crate) fn for_work_attempt(&self, parent: Arc<crate::app::inference::store::Claim>) -> Self {
         Self { inference_attempt: Some(parent.lease.attempt_id), work_parent: Some(parent), ..self.clone() }
     }
 

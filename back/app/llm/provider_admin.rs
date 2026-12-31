@@ -18,7 +18,7 @@ mod personal;
 
 pub(super) const EDIT: &[&str] = &["LLM_PROVIDER_EDIT"];
 
-pub(super) const CHATGPT: &str = crate::bridge::openai::CHATGPT_PROFILE.code;
+pub(super) const CHATGPT: &str = crate::modules::SUBSCRIPTION.code;
 pub(super) const CHAT_CAPABILITIES: &[&str] = &[
     "chat",
     "vision",
@@ -27,7 +27,6 @@ pub(super) const CHAT_CAPABILITIES: &[&str] = &[
     "transcription",
     "speech",
 ];
-pub(super) const OLLAMA_CAPABILITIES: &[&str] = &["chat", "vision", "embedding", "decision"];
 
 // The stored credentials are deliberately not serializable. Catalogue reads
 // project only presence flags and cannot be passed to provider transports.
@@ -109,8 +108,12 @@ impl<T: Credential> Provider<T> {
         }
     }
 
+    pub fn managed_provider(&self) -> Option<&'static provider_catalog::ManagedProvider> {
+        provider_catalog::managed(&self.provider_type).filter(|_| self.signed_code().is_none())
+    }
+
     pub fn manages_models(&self) -> bool {
-        self.signed_code().is_none() && self.provider_type == "ollama"
+        self.managed_provider().is_some()
     }
 
     pub fn capabilities(&self) -> &'static [&'static str] {
@@ -122,11 +125,8 @@ impl<T: Credential> Provider<T> {
         }
         self.profile().map_or_else(
             || {
-                if self.manages_models() {
-                    OLLAMA_CAPABILITIES
-                } else {
-                    CHAT_CAPABILITIES
-                }
+                self.managed_provider()
+                    .map_or(CHAT_CAPABILITIES, |provider| provider.capabilities)
             },
             |profile| profile.capabilities,
         )
@@ -250,10 +250,11 @@ pub(super) async fn read_catalog(
     owner: i32,
 ) -> Result<Option<Provider>, ApiError> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{SELECT} AND catalog_code = $1 AND ($1 <> 'openai-chatgpt' OR user_id = $2)"
+        "{SELECT} AND catalog_code = $1 AND ($1 <> $3 OR user_id = $2)"
     )))
     .bind(code)
     .bind(owner)
+    .bind(crate::modules::SUBSCRIPTION.code)
     .fetch_optional(pool)
     .await?)
 }
@@ -263,11 +264,12 @@ pub(super) async fn personal_chatgpt(
     owner: i32,
 ) -> Result<Option<Provider>, ApiError> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{SELECT} AND catalog_code='openai-chatgpt' AND user_id=$1
+        "{SELECT} AND catalog_code=$2 AND user_id=$1
            AND (chatgpt_configured OR is_active OR subscription_acknowledged
                 OR NULLIF(oauth_credentials, '') IS NOT NULL)"
     )))
     .bind(owner)
+    .bind(crate::modules::SUBSCRIPTION.code)
     .fetch_optional(pool)
     .await?)
 }
@@ -449,10 +451,11 @@ async fn configure_in_scope(
         (None, None) => return Err(invalid(format!("Unknown provider catalog code: {code}"))),
     };
     let existing: Option<Provider> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{SELECT} AND catalog_code = $1 AND ($1 <> 'openai-chatgpt' OR user_id = $2) FOR UPDATE"
+        "{SELECT} AND catalog_code = $1 AND ($1 <> $3 OR user_id = $2) FOR UPDATE"
     )))
     .bind(code)
     .bind(owner)
+    .bind(crate::modules::SUBSCRIPTION.code)
     .fetch_optional(&mut *tx)
     .await?;
     let mut provider = if let Some(existing) = existing {
@@ -523,7 +526,7 @@ pub(super) async fn update(
         }
         if let Some(provider_type) = data.provider_type {
             // Fixed personal OAuth identities can only be created via the catalog.
-            if provider_type == "openai_chatgpt" {
+            if provider_type == crate::modules::SUBSCRIPTION.provider_type {
                 return Err(invalid(
                     "Configure the ChatGPT subscription through its catalog entry",
                 ));
@@ -882,7 +885,7 @@ async fn persist(
         transcription_base_url=$5, api_key=$6, management_api_key=$7, user_id=$8,
         subscription_acknowledged=$9, configuration=$10, is_active=$11,
         max_concurrent_calls=$12, oauth_credentials=$13, updated_at=now(), updated_by=$14,
-        oauth_device_challenge=CASE WHEN catalog_code='openai-chatgpt' AND
+        oauth_device_challenge=CASE WHEN catalog_code=$15 AND
             (NOT $11 OR NOT $9 OR user_id IS DISTINCT FROM $8)
             THEN NULL ELSE oauth_device_challenge END
         WHERE id=$1 {RETURNING}"
@@ -901,6 +904,7 @@ async fn persist(
     .bind(p.max_concurrent_calls)
     .bind(&p.oauth_credentials)
     .bind(actor)
+    .bind(crate::modules::SUBSCRIPTION.code)
     .fetch_one(&mut **tx)
     .await
     .map_err(conflict)

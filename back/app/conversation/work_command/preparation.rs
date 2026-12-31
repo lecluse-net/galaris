@@ -12,11 +12,11 @@ use crate::{
         agent::dialogue::lock_human_dialogue_for_role,
         conversation::inference::RoundClaim,
         dispatch::Effort,
-        harness::{
+        inference::{
             contracts::{InferenceError, InferenceOrigin, InferenceRequest, Output},
-            inference::InferenceFacade,
+            facade::InferenceFacade,
         },
-        llm::store::{AttemptSnapshot, InferenceAuthority, InferenceState, InferenceStore},
+        inference::store::{AttemptSnapshot, InferenceAuthority, InferenceState, InferenceStore},
         messenger::native_input::{self, Target},
     },
     core::authorize,
@@ -513,7 +513,7 @@ fn validated_context(candidate: &Value) -> Result<Generated, InferenceError> {
             "Invalid Work label or context.",
         )
     })?;
-    output.objective = crate::app::work::chat_admission::normalize_context_html(&output.objective)
+    output.objective = crate::app::orchestration::work::chat_admission::normalize_context_html(&output.objective)
         .ok_or(InferenceError::InvalidOutput(
             "Invalid textual Work objective.",
         ))?;

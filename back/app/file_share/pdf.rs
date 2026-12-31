@@ -3,7 +3,7 @@
 mod image;
 mod office;
 use super::{lock_operation_memos, managed, read_operation_memo, store_conversion_memo};
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};

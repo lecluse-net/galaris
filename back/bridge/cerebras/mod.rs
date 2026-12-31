@@ -8,6 +8,7 @@ use crate::app::llm::provider_catalog::ProviderProfile;
 use crate::modules::Module;
 
 pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+    adapter: &crate::app::llm::provider_catalog::Management::DEFAULT,
     code: "cerebras",
     display_name: "Cerebras",
     provider_type: "openai_compatible",
@@ -79,3 +80,5 @@ pub(crate) fn adapt_chat_request(model: Option<&str>, request: &mut CompletionRe
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) mod llm;

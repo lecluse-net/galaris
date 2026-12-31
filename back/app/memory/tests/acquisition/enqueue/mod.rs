@@ -45,7 +45,7 @@ fn excludes_explicit_capture_tools_and_private_keys_and_requires_messenger_conse
 #[ignore = "requires disposable PostgreSQL after DbAdmin"]
 async fn postgres_memory_work_capture_rechecks_success_and_parent_before_extraction()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::app::llm::store::files;
+    use crate::app::inference::store::files;
 
     let settings = Settings::from_env()?;
     assert_eq!(settings.app_env, "test");

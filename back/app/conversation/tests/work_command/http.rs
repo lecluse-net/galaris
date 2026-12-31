@@ -21,7 +21,7 @@ use crate::{
     app::{
         chat::{history_router, message_router},
         conversation::work_notifications,
-        llm::{embedded_anthropic::fixture as anthropic, rig::provider_transport},
+        inference::{embedded_anthropic::fixture as anthropic, transport::provider_transport},
     },
     core::{
         http::AppState,
@@ -147,7 +147,7 @@ async fn explicit_chat(pool: PgPool) {
     let app = message_router::routes()
         .merge(crate::app::chat::activity_router::routes())
         .merge(history_router::routes())
-        .merge(crate::app::llm::embedded_anthropic::routes())
+        .merge(crate::app::inference::embedded_anthropic::routes())
         .with_state(state);
     let server = tokio::spawn(async move {
         axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
@@ -260,7 +260,7 @@ async fn explicit_chat(pool: PgPool) {
         .unwrap();
         assert!(compact["run_file"].is_string());
         assert!(compact.get("prompt").is_none());
-        let request = crate::app::llm::store::hydrate_input(run, compact).await.unwrap();
+        let request = crate::app::inference::store::hydrate_input(run, compact).await.unwrap();
         assert_eq!(metadata["work_reasoning_effort"], json!(reasoning));
         if hidden {
             assert_eq!(metadata["work_requested"], true);

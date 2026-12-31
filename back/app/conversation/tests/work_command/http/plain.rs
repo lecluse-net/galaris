@@ -228,7 +228,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
     let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
-    crate::app::llm::embedded_anthropic::fixture::configure(
+    crate::app::inference::embedded_anthropic::fixture::configure(
         &pool, source.model, Some(high), &upstream_url, &encryption,
     ).await;
     if fixture.retry {
@@ -264,9 +264,9 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     );
     let app = message_router::routes()
         .merge(crate::app::chat::activity_router::routes())
-        .merge(crate::app::llm::call_router::routes())
+        .merge(crate::app::inference::call_router::routes())
         .merge(crate::app::conversation::rounds::routes())
-        .merge(crate::app::work::native_router::routes())
+        .merge(crate::app::orchestration::work::native_router::routes())
         .merge(retry::gateway(&fixture))
         .with_state(state);
     let server = tokio::spawn(async move {
@@ -485,7 +485,7 @@ async fn direct_work(
                AND t.phase='CREATE' AND t.attempt_number=1 AND a.result IS NOT NULL AND a.final_sequence IS NOT NULL)",
         ).bind(dispatched).bind(outcome.work).bind(low).fetch_one(&pool).await.unwrap();
         assert!(traced);
-        let frozen = crate::app::llm::store::InferenceStore::new(pool.clone())
+        let frozen = crate::app::inference::store::InferenceStore::new(pool.clone())
             .read(dispatched)
             .await
             .unwrap();

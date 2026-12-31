@@ -3,7 +3,7 @@
 use crate::{
     app::{
         conversation::inference::runtime_snapshot, harnesses::configuration,
-        work::inference::tool_effects,
+        orchestration::work::inference::tool_effects,
     },
     core::crypto::Encryption,
 };
@@ -377,7 +377,7 @@ async fn find_grant(
         match tool_effects::runtime_snapshot(tx, agent, work, attempt).await? {
             Some(legacy) => Some(legacy),
             None => {
-                crate::app::work::native_text::managed_snapshot(
+                crate::app::orchestration::work::native_text::managed_snapshot(
                     tx, key, agent, work, attempt, g.run_key, g.id, token, control,
                 )
                 .await?
@@ -455,7 +455,7 @@ pub(crate) async fn issue_work(
     if marked.rows_affected() != 1 {
         return Ok(None);
     }
-    let Some(snapshot) = crate::app::work::native_text::managed_snapshot(
+    let Some(snapshot) = crate::app::orchestration::work::native_text::managed_snapshot(
         tx, key, agent, work, attempt, run, id, token, false,
     )
     .await?

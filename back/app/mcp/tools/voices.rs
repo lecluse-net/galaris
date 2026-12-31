@@ -1,6 +1,7 @@
 //! An options request may require provider discovery. Preserve the authorized
 //! account and selection and release database locks before network I/O.
 use super::*;
+use crate::app::agent::directory::DirectoryError;
 use crate::{app::llm::personal_preferences::LiveVoices, core::http::AppState};
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -20,7 +21,7 @@ pub(super) async fn prepare(
     let (service, connection, permit) =
         match agent_management::Permit::authorize(tx, principal.agent_id, OPTIONS).await {
             Ok(data) => data,
-            Err(InferenceError::Storage) => return Err(ApiError::internal()),
+            Err(DirectoryError::Storage) => return Err(ApiError::internal()),
             Err(_) => return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE))),
         };
     let schema = permit.schema();
@@ -30,7 +31,7 @@ pub(super) async fn prepare(
     let warning = remove_extra_arguments(&mut args, &schema, OPTIONS.tool().name);
     match permit.read(tx, args.clone(), false).await {
         Ok(_) => (),
-        Err(InferenceError::Storage) => return Err(ApiError::internal()),
+        Err(DirectoryError::Storage) => return Err(ApiError::internal()),
         Err(_) => return Ok(Dispatch::Complete(invalid_call(&schema, params))),
     }
     Ok(Dispatch::Voices(Box::new(VoicePlan {
@@ -57,7 +58,7 @@ impl VoicePlan {
         let (service, connection, permit) =
             match agent_management::Permit::authorize(tx, principal.agent_id, OPTIONS).await {
                 Ok(data) => data,
-                Err(InferenceError::Storage) => return Err(ApiError::internal()),
+                Err(DirectoryError::Storage) => return Err(ApiError::internal()),
                 Err(_) => return Ok(tool_error(NOT_AVAILABLE)),
             };
         if (service, connection, permit.scope()) != self.authority

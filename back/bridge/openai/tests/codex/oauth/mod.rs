@@ -180,7 +180,7 @@ async fn postgres_codex_refresh_serializes_credential_rotation() {
     let host = format!("http://{}", listener.local_addr().unwrap());
     let issuer = format!("{host}/oauth/token");
     let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
-    let transport = crate::app::llm::rig::provider_transport().unwrap();
+    let transport = crate::app::inference::transport::provider_transport().unwrap();
     let client = transport.inner().unwrap();
 
     let prepared = load_with_issuer(&pool, client, &key, provider, owner, false, &issuer)
@@ -315,7 +315,7 @@ async fn postgres_codex_forced_refresh_reuses_only_a_new_bearer_for_the_same_acc
         .route("/oauth/foreign", post(rotate))
         .with_state((next.clone(), foreign.clone(), observed));
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let transport = crate::app::llm::rig::provider_transport().unwrap();
+    let transport = crate::app::inference::transport::provider_transport().unwrap();
     let client = transport.inner().unwrap();
 
     // Both calls used a still-fresh rejected bearer. The first rotates it,

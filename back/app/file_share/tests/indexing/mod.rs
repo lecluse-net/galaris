@@ -9,7 +9,7 @@ use crate::app::{
         routes as file_routes,
         test_support::{agent, user},
     },
-    llm::rig::provider_transport,
+    inference::transport::provider_transport,
 };
 
 async fn send(request: RequestBuilder, expected: StatusCode) -> Response {

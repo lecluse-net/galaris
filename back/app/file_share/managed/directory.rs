@@ -1,7 +1,7 @@
 //! Exact file reads use File Sharing grants. Directory discovery stays private.
 use super::super::{archive_read, documentation_navigation as nav, documentation_read, downloads, uploads};
 use crate::{
-    app::harness::contracts::InferenceError,
+    app::inference::contracts::InferenceError,
     core::{authorize, http::ApiError, storage},
 };
 use serde_json::{Map, Value, json};

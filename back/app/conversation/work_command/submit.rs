@@ -4,10 +4,10 @@ use super::*;
 use crate::app::{
     conversation::inference::RoundClaim,
     dispatch::Effort,
-    harness::checkpoint::effects::EffectCall,
+    orchestration::checkpoint::effects::EffectCall,
     messenger::native_input,
     services::native_capabilities as caps,
-    work::{
+    orchestration::work::{
         chat_admission::{self, Submission},
         progress,
     },

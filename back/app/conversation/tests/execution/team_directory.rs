@@ -330,7 +330,7 @@ async fn qualify_directory_history(
     .unwrap();
     assert_eq!(admission["tool_calls_used"], 1);
     assert!(!checkpoint.contains(probe.team_name.as_str()));
-    let evidence = crate::app::harness::checkpoint::Checkpoint::read_encrypted(
+    let evidence = crate::app::orchestration::checkpoint::Checkpoint::read_encrypted(
         &checkpoint,
         &encryption,
         "claude_embedded",

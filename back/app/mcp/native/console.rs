@@ -5,7 +5,7 @@ use crate::app::{
     connection::capabilities::State,
     console::{BoundConsole, CommandPlan, CommandRequest},
     services::native_capabilities::console::Operation,
-    work::inference::tool_effects,
+    orchestration::work::inference::tool_effects,
 };
 use serde_json::json;
 
@@ -140,7 +140,7 @@ async fn authority(tx: &mut Tx<'_>, context: &Context) -> Result<(i32, Uuid), In
         || active.leaf.is_some()
         || active.goal_review
         || active.process_activity
-        || crate::app::work::skill_admission::authorized(tx, claim.agent_id, claim.work_id)
+        || crate::app::orchestration::work::skill_admission::authorized(tx, claim.agent_id, claim.work_id)
             .await?
             .is_some()
     {

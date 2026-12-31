@@ -321,8 +321,8 @@ pub(in crate::app::conversation) async fn fixture(
     key: &crate::core::crypto::Encryption,
 ) -> Result<(Scope, Uuid, Uuid), Box<dyn Error>> {
     use crate::app::{
-        conversation::execution::external_text, harness::contracts::InferenceError,
-        llm::store::InferenceStore,
+        conversation::execution::external_text, inference::contracts::InferenceError,
+        inference::store::InferenceStore,
     };
     let scope = account(db).await?;
     sqlx::query(
@@ -381,8 +381,8 @@ pub(in crate::app::conversation) async fn complete_round(
 ) -> Result<(), Box<dyn Error>> {
     use crate::app::{
         conversation::execution::{self, external_text},
-        harness::contracts::{AIResult, InferenceError, InferenceRequest},
-        llm::store::{InferenceAuthority, InferenceState, InferenceStore, files, record_control},
+        inference::contracts::{AIResult, InferenceError, InferenceRequest},
+        inference::store::{InferenceAuthority, InferenceState, InferenceStore, files, record_control},
     };
     use serde_json::{Value,json};
     sqlx::query(
@@ -438,7 +438,7 @@ pub(in crate::app::conversation) async fn complete_round(
     assert_eq!(request["execution"]["origin"], "conversation");
     assert_eq!(request["execution"]["dispatch"]["route"], "exec");
     assert!(request.get("prompt").is_none() && request["run_file"].is_string());
-    let request = crate::app::llm::store::hydrate_input(id, request).await?;
+    let request = crate::app::inference::store::hydrate_input(id, request).await?;
     assert!(!request.to_string().contains("synthetic_token"));
     assert!(!request.to_string().contains("matrix-synthetic-credential"));
     let request: InferenceRequest = serde_json::from_value(request)?;

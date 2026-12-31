@@ -1,7 +1,7 @@
 //! Match an SDK callback to the *actual* provider turn. Only a keyed operation
 //! ID and a public tool name are projected into the physical call journal.
 use super::*;
-use crate::app::llm::store::tool_journal;
+use crate::app::inference::store::tool_journal;
 
 fn operation(
     key: &Encryption,

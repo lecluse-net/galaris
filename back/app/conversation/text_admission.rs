@@ -13,8 +13,8 @@ use super::{
     },
 };
 use crate::app::{
-    harness::contracts::{InferenceError, InferenceRequest, ModelParameters, ModelSetting, Output},
-    llm::{embedded_limit, profile_selection, store::InferenceStore},
+    inference::contracts::{InferenceError, InferenceRequest, ModelParameters, ModelSetting, Output},
+    inference::{embedded_limit,store::InferenceStore}, llm::profile_selection,
     messenger::native_input::{self, Anchor, Target},
 };
 
@@ -165,7 +165,7 @@ pub(crate) async fn prepare(
     };
     let (model, mut system_prompt) =
         model_context(db, target.agent_id, language, TextTier::Conversation).await?;
-    let policy = crate::app::agent::prompts::render(db, target.agent_id, "chat", &["ai.conversation-action-policy"]).await?;
+    let policy = crate::app::orchestration::prompts::render(db, target.agent_id, "chat", &["ai.conversation-action-policy"]).await?;
     system_prompt.push_str(&format!("\n\n{policy}"));
     let (request_limit, tool_call_limit) = embedded_limit::limits(db, true).await?;
     Ok(Plan(Admission::New(NewRound {
@@ -239,7 +239,7 @@ pub(super) async fn model_context_for_room(
         .and_then(|effort| normalized_effort(&effort).map(str::to_owned));
     let name = format!("{} {}", profile.first_name, profile.last_name);
     let room = if group { "group chat visible to all participants" } else { "direct Chat" };
-    let instructions = crate::app::agent::prompts::render(db, agent_id, "chat", &[
+    let instructions = crate::app::orchestration::prompts::render(db, agent_id, "chat", &[
         "ai.galaris-operating-prompt", "ai.conversation-executor-system-prompt",
     ]).await?;
     let system_prompt = format!(

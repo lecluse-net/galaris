@@ -5,7 +5,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::native_input;
-use crate::app::harness::contracts::{InferenceError, InferenceOrigin};
+use crate::app::inference::contracts::{InferenceError, InferenceOrigin};
 
 #[derive(Clone, Copy)]
 pub(crate) enum ReplySource<'a> {

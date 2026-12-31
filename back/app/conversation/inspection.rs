@@ -1,6 +1,6 @@
 //! Round supervision uses an explicit allowlist. Execution leases, checkpoints,
 //! serialized grants and credentials stay with the worker.
-use crate::app::{harness::contracts::InferenceError as Error, llm, work};
+use crate::app::{inference::contracts::InferenceError as Error, inference, orchestration::work};
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -49,7 +49,7 @@ pub(super) async fn export_medium(
         use futures_util::{TryStreamExt, pin_mut};
         let session = serde_json::from_value(body["round"]["voice_session_id"].clone())
             .map_err(|_| Error::Storage)?;
-        let stream = llm::voice_turn_calls(db, round, session, agent);
+        let stream = inference::voice_turn_calls(db, round, session, agent);
         pin_mut!(stream);
         let mut calls = Vec::new();
         while let Some(call) = stream.try_next().await.map_err(|_| Error::Storage)? {
@@ -58,7 +58,7 @@ pub(super) async fn export_medium(
         }
         calls
     } else {
-        llm::inspection::round_calls(db, owner, agent, round).await?
+        inference::inspection::round_calls(db, owner, agent, round).await?
     };
     let ids = calls
         .iter()

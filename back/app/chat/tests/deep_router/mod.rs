@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     app::{
         chat::message_router::tests::{create_room, new_user, token},
-        llm::rig::provider_transport,
+        inference::transport::provider_transport,
     },
     core::{crypto::Encryption, params},
 };

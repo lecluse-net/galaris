@@ -1,6 +1,6 @@
 //! Bind approval to the calling Agent, source revision and current Process.
 use super::*;
-use crate::app::{document::work_files::data, harness::contracts::InferenceError, process};
+use crate::app::{document::work_files::data, inference::contracts::InferenceError, process};
 type Tx<'a> = Transaction<'a, Postgres>;
 const INVALID: InferenceError =
     InferenceError::InvalidRequest("Invalid Process campaign or synthetic Dataset.");

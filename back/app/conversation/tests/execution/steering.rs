@@ -11,7 +11,7 @@ use super::{
 };
 use crate::app::{
     chat::{deep_router, history_router, message_router},
-    llm::rig::provider_transport,
+    inference::transport::provider_transport,
 };
 
 const ORIGINAL: &str = "Question synthétique interrompue.";

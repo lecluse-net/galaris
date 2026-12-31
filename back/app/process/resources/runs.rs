@@ -1,6 +1,6 @@
 //! Agent-facing run observations never refresh an engine or start a worker.
 use super::super::run_access::{LOCKED_NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

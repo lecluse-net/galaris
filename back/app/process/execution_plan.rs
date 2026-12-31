@@ -331,7 +331,7 @@ pub(crate) struct HumanDecision<'a> {
 }
 
 pub(super) struct ModelPrompt {
-    pub selector: crate::app::llm::process::Selector,
+    pub selector: crate::app::inference::process::Selector,
     pub prompt: String,
     pub inputs: Value,
     pub task: bool,
@@ -375,7 +375,7 @@ pub(super) fn model_condition(config: &BTreeMap<String, Value>, task: bool) -> b
                 || k == "prompt_media_type" && config[k] == "text/html"
                 || task && k == "actor" && config[k].is_string()
         })
-        && crate::app::llm::process::Selector::parse(
+        && crate::app::inference::process::Selector::parse(
             config.get("llm_id"),
             config.get("llm_profile"),
             task,
@@ -1305,7 +1305,7 @@ impl Plan {
             inputs.push(field);
         }
         let task = node.kind == NodeKind::Task;
-        let selector = crate::app::llm::process::Selector::parse(
+        let selector = crate::app::inference::process::Selector::parse(
             node.config.get("llm_id"),
             node.config.get("llm_profile"),
             task,

@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
-    agent::execution::media::{Analysis, MediaOutcome},
-    llm::{
+    inference::media::{Analysis, MediaOutcome},
+    inference::{
         model_admission::specialist::{self, Specialty},
         store::specialist::settle_analysis,
     },
@@ -47,7 +47,7 @@ pub(super) async fn exercise(
                     }
                     _ => panic!("repeated synthesis"),
                 };
-                crate::app::llm::worker::tests::stream_answer("meeting", answer)
+                crate::app::inference::worker::tests::stream_answer("meeting", answer)
             }
         }),
     );

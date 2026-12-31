@@ -36,7 +36,7 @@ pub(super) async fn capture(
     // interactive session. A Chat button must enforce those same constraints.
     actor.require_web_session(&headers)?;
     let mut db = state.pool.begin().await?;
-    crate::app::work::execution::lock_chat_approval(&mut db, room, id, actor.user.id).await?;
+    crate::app::orchestration::work::execution::lock_chat_approval(&mut db, room, id, actor.user.id).await?;
     actor.lock_web_session(&mut db, &headers).await?;
     let language = authorize::lock_grant_language(&mut db, &actor, &["CHAT_SEND"])
         .await?

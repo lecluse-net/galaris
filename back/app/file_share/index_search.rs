@@ -1,6 +1,6 @@
 //! Candidate selection and provider verification for federated Memory recall.
 use crate::{
-    app::{document, llm::configured_embeddings},
+    app::{document, inference::configured_embeddings},
     core::{
         http::{ApiError, AppState},
         user::Actor,

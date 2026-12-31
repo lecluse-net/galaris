@@ -17,8 +17,8 @@ use super::{
 use crate::{
     app::{
         chat::{deep_router, message_router},
-        llm::{
-            rig::provider_transport,
+        inference::{
+            transport::provider_transport,
             store::{hydrate_result, hydrate_trace},
         },
         messenger::native_resources::image_fixture::{PNG, publish_image},

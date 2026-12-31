@@ -3,7 +3,7 @@
 use super::*;
 use crate::app::{
     console::{native, transport},
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     services::native_capabilities::console,
 };
 use sqlx::{Postgres, Transaction};

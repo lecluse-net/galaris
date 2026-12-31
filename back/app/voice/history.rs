@@ -16,7 +16,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::llm::store::StoreError,
+    app::inference::store::StoreError,
     core::{
         authorize,
         http::{ApiError, AppState, localized},

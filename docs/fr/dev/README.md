@@ -236,7 +236,7 @@ pour préserver le rafraîchissement à chaud. Travail héberge toujours leur ex
 obligatoires propagent les erreurs d'import. Le contexte conversationnel lit des projections
 Travail par sa façade, sans exposer ses modèles ORM.
 
-Le modèle vectoriel est résolu par `app.llm.configured_embedding_model` ou sa variante obligatoire.
+Le modèle vectoriel est résolu par `app.inference.configured_embeddings` ou sa variante obligatoire.
 Memory, Services et la documentation partagent ce contrat ; leurs délais et replis restent propres
 à chaque usage. Les empreintes persistées de Memory/Services sont conservées ; l'index documentaire
 converge automatiquement vers cette même identité, avec recherche lexicale pendant sa reconstruction.
@@ -268,15 +268,11 @@ ou un cycle nouveau/élargi fait échouer `make architecture-check`.
 
 ### Responsabilités
 
-`app.agent` est le point d’entrée unique du sous-système agentique. Il contient :
+La [décision 0365](../../../_bmad-output/decisions/0365-orchestration-inference.md) distingue les deux parcours.
 
-- les contrats indépendants du runtime (`AgentDriver`, `AgentRunRequest`, événements,
-  résultats, politiques) ;
-- le registre et l’état de disponibilité des drivers ;
-- la résolution des modèles et stratégies d’exécution `standard` et `high` ;
-- le dispatcher, le planner et le workflow commun ;
-- la façade publique `run`, `stream`, `cancel`, ainsi que les adaptateurs de travaux ;
-- le port vers la persistance durable.
+- `app.agent` gère les agents et `app.llm` gère les fournisseurs, modèles et profils.
+- `app.orchestration.execution` reçoit les demandes agentiques. L’orchestration prépare les instructions, les compétences et les outils, puis reprend le tour après une approbation ou un résultat d’outil.
+- `app.inference` reçoit également les demandes simples sans créer de tour. Il gère l’admission, le flux et le journal commun `llm_calls`. Les adaptateurs des moteurs résident dans `bridge.rig` et `bridge.claude_agent`.
 
 Le serveur Rust utilise Rig et Claude Agent. Les endpoints OpenAI Messages exploités indépendamment restent configurables dans **Administrer → Préférences → Harnais → Harnais externes**. `app.harnesses` porte le catalogue des endpoints externes, leur affectation et les politiques d’exécution. Aucun conteneur n’est provisionné.
 
@@ -308,11 +304,11 @@ et la réponse ne détaille les modifications que sur demande ou pour une décis
 
 ### Contexte commun, session et mémoire durable
 
-`app.agent.context` compose des providers nommés avant l'entrée dans un driver. Un provider peut
+`app.orchestration.turn_prompt` compose des providers nommés avant l'entrée dans un driver. Un provider peut
 apporter des instructions, un contexte partagé, un historique conversationnel, des candidats
 structurés et des métadonnées,
 mais ne doit pas modifier le travail. Chaque échec est fail-open et enregistré dans les métadonnées du
-run. `app.agent.observers` est un petit bus de projection, pas un gestionnaire du cycle de vie du
+run. `app.orchestration.events` est un petit bus de projection, pas un gestionnaire du cycle de vie du
 runtime : il notifie les changements de profil et les travaux terminales. Ses observers doivent
 inscrire un travail court et idempotent, jamais effectuer une extraction coûteuse sur le chemin de
 réponse. La projection Memory des profils d’agent est son consommateur actif principal.
@@ -763,7 +759,7 @@ puisque leur résultat appartient à la projection `GoalCycle`.
 Work (SQLx)
     │  app.work.agent_adapter
     ▼
-AgentWork + app.agent facade
+app.orchestration.execution
     │
     ├── dispatcher ──► EXEC / PLAN
     ├── politique du driver ──► exécution directe
@@ -779,7 +775,7 @@ AgentRunRequest immuable
 AgentEvent* + un unique ExecutionResult terminal
     │
     ▼
-app.agent applique le résultat, app.work le persiste et reprend le workflow
+app.orchestration applique le résultat, app.work le persiste et reprend le workflow
 ```
 
 La résolution du modèle et du `reasoning_effort` associé à son palier a lieu une fois avant
@@ -883,10 +879,7 @@ ensuite cette décision ; elles ne relancent pas une seconde décision cachée.
 
 ### Port de travaux
 
-`app.agent` n’importe jamais `app.work`. Il dépend d’`AgentWorkPort`, enregistré par
-`app.work.agent_adapter` au bootstrap. Le port expose seulement les opérations nécessaires :
-charger, lister les candidats, créer, amender, lire l’état opérationnel, sauver, changer de phase,
-suspendre, reprendre et coordonner les enfants.
+La gestion des agents reste indépendante de `app.work`. Pour suivre la soumission d’un travail, partir de `back/app/orchestration/work/execution.rs` puis suivre `app.orchestration.execution`.
 
 ### Ajouter un futur driver
 
@@ -1362,7 +1355,7 @@ Le message de progression passe directement par Messenger sans appeler `note_rep
 livraison finale automatique ne soit pas supprimée par le garde anti-doublon.
 
 Les compétences différées volumineuses ne doivent pas annuler cette économie de contexte. Au-delà de
-12 000 caractères, `app.harness.skills` n'injecte qu'un index de titres dans la capability
+12 000 caractères, `app.orchestration.native_skills` n'injecte qu'un index de titres dans la capability
 du harnais interne. Le tool `skill_<code>_read_file` accepte alors `section` pour lire un seul chapitre
 Markdown. En parallèle, le processeur d'historique vide le contenu déjà réinjecté du résultat
 typé `load_capability`, tout en conservant l'appel et son identifiant afin que la capability reste

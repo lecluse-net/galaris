@@ -288,7 +288,7 @@ pub(super) async fn cycle_requester(
     use crate::app::services::native_capabilities::ReviewOperation;
     match ReviewOperation::cycle_account(tx, goal.agent_id).await {
         Ok(_) => Ok(Some(goal.manager_user_id)),
-        Err(crate::app::harness::contracts::InferenceError::Storage) => {
+        Err(crate::app::inference::contracts::InferenceError::Storage) => {
             Err(sqlx::Error::Protocol("Goal review Service unavailable".into()))
         }
         Err(_) => Ok(None),

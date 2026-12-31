@@ -3,7 +3,7 @@
 use super::{AppState, Outcome, RunClaim, inference, preview};
 use crate::app::{
     dispatch::{DispatchChoices, DispatchSelection, Effort, Route},
-    harness::decision::DecisionQuestions,
+    inference::decision::DecisionQuestions,
 };
 use serde_json::{Value, json};
 use std::sync::LazyLock;

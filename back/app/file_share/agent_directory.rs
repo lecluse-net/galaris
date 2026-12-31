@@ -1,7 +1,7 @@
 //! Character-paged profiles and binary avatars. Work and File Sharing
 //! admission precede dispatch and are repeated for every receipt verification.
 use super::{documentation_navigation as nav, documentation_read};
-use crate::app::{agent::directory::profile, harness::contracts::InferenceError};
+use crate::app::{agent::directory::profile, inference::contracts::InferenceError};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};

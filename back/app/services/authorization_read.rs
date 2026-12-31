@@ -16,7 +16,7 @@ use crate::{
         conversation::approval_wait::{
             cancel_parked_for, cancellation_matches_for, history_matches_for, parked_proposal_for,
         },
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
     },
     core::{crypto::Encryption, user::Actor},
 };
@@ -426,7 +426,7 @@ impl StoredApproval {
             return Ok(None);
         };
         let parked =
-            crate::app::work::execution::parked_tool(db, encryption, work_id, self.id, for_update)
+            crate::app::orchestration::work::execution::parked_tool(db, encryption, work_id, self.id, for_update)
                 .await;
         let (claim, requester, binding, call) = match parked {
             Ok(Some(held)) => held,
@@ -885,7 +885,7 @@ pub(crate) async fn answer(
     };
     let accepted = decide(db, encryption, &request, actor, approved, remember).await?;
     if accepted == Some(true) {
-        crate::app::llm::store::approvals::decision_in(db, request.id, &request.context_key)
+        crate::app::inference::store::approvals::decision_in(db, request.id, &request.context_key)
             .await.map_err(|_| InferenceError::Storage)?;
     }
     Ok(accepted)
@@ -1006,7 +1006,7 @@ pub(crate) async fn cancel(
     }
     let cancelled = cancel_visible(db, encryption, &request, actor).await?;
     if cancelled == Some(true) {
-        crate::app::llm::store::approvals::decision_in(db, request.id, &request.context_key)
+        crate::app::inference::store::approvals::decision_in(db, request.id, &request.context_key)
             .await.map_err(|_| InferenceError::Storage)?;
     }
     Ok(cancelled)

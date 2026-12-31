@@ -1163,8 +1163,8 @@ pilote, les contrôles d’accès et, pour les parcours avec état, un PostgreSQ
 
 | Commande | Garantie vérifiée |
 |---|---|
-| `make tests ARGS=app::llm::rig::scripted` | Le scénario échoue si une génération est inattendue, en trop ou manquante. |
-| `make tests ARGS=app::agent::execution::` | Le client peut se reconnecter sans nouvelle facturation. Une commande périmée est refusée après deux attentes successives. Le test de streaming compte les requêtes SQL pour 10 et 10 000 fragments. |
+| `make tests ARGS=bridge::rig::scripted` | Le scénario échoue si une génération est inattendue, en trop ou manquante. |
+| `make tests ARGS=app::orchestration::execution::` | Le client peut se reconnecter sans nouvelle facturation. Une commande périmée est refusée après deux attentes successives. Le test de streaming compte les requêtes SQL pour 10 et 10 000 fragments. |
 | `make tests ARGS=postgres_chat_approval_survives_worker_loss_without_repeating_the_effect` | Après une interruption, Chat transmet au modèle le résultat du même appel d’outil et le projet contient une seule tâche. |
 | `make tests ARGS=official_cli_` | Le binaire Claude fourni dialogue avec un serveur Messages local, y compris lors de la reprise d’une décision et de l’interruption d’un flux. |
 

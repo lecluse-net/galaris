@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
     lab::routes::tests::{reader, serve},
-    llm::rig::provider_transport,
+    inference::transport::provider_transport,
 };
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;

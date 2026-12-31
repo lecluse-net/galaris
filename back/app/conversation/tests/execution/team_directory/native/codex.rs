@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::llm::rig::codex_test_endpoint::Fixture;
+use crate::app::inference::rig::codex_test_endpoint::Fixture;
 
 pub(super) async fn configure(
     pool: &PgPool,

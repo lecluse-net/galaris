@@ -1,5 +1,5 @@
 //! Native file_create destinations share the same approval and receipt path.
-use crate::app::{document::work_files::data, harness::contracts::InferenceError};
+use crate::app::{document::work_files::data, inference::contracts::InferenceError};
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

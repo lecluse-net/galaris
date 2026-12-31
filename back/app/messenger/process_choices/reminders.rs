@@ -167,7 +167,7 @@ impl Question {
         let user = target.requester;
         let role = if self.planner {
             let Some(role) =
-                crate::app::work::native_text::clarification_reminder_role(tx, self.id, user)
+                crate::app::orchestration::work::native_text::clarification_reminder_role(tx, self.id, user)
                     .await?
             else {
                 return Ok(false);

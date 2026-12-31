@@ -1,12 +1,5 @@
 use super::*;
-use crate::app::harness::contracts::{
-    InferenceOrigin, InferenceRequest, ModelParameters, Output,
-};
-use crate::app::llm::{
-    inference_router::ownership_tests::token,
-    store::{InferenceAuthority, InferenceStore},
-    worker::{execute, tests::stream_answer},
-};
+use crate::provider_fixtures::{token, priced_call, stream_answer};
 use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::get};
 use futures_util::FutureExt;
 use sqlx::PgPool;
@@ -17,34 +10,6 @@ use std::sync::{
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-
-async fn priced_call(state: &AppState, user: i32, llm_id: i32) {
-    let run_id = Uuid::new_v4();
-    let request = InferenceRequest {
-        run_id,
-        llm_id,
-        origin: InferenceOrigin::Standalone,
-        prompt: "Synthetic price check".into(),
-        system_prompt: String::new(),
-        history: vec![],
-        parameters: ModelParameters::default(),
-        output: Output::Text,
-        purpose: "inference.fixture".into(),
-        deadline_seconds: Some(10.0),
-    };
-    let authority = InferenceAuthority {
-        requester_user_id: Some(user),
-        authenticated_direct: true,
-        ..Default::default()
-    };
-    let store = InferenceStore::new(state.pool.clone());
-    crate::app::agent::execution::submit_owned(&store, run_id, &json!(request), &authority, false)
-        .await
-        .unwrap();
-    execute(run_id, &store, &state.pool, None, &state.shutdown)
-        .await
-        .unwrap();
-}
 
 #[test]
 fn public_rates_are_only_replaced_by_valid_live_rates() {
@@ -178,10 +143,7 @@ async fn postgres_provider_pricing_does_not_overwrite_a_newer_model_edit() {
     assert_eq!(rows[1].1["input"], 2.0);
     assert_eq!(rows[1].2["input"]["source"], "provider");
     priced_call(&state, user, ids[1]).await;
-    let paid:Vec<(i32, f64, f64)>=sqlx::query_as(
-        "SELECT total_tokens, round(cost::numeric,9)::float8, (usage#>>'{_galaris_cost,input_rate}')::float8
-         FROM public.llm_calls WHERE llm_id=$1 AND status='completed' ORDER BY started_at"
-    ).bind(ids[1]).fetch_all(&state.pool).await.unwrap();
+    let paid = crate::provider_fixtures::completed_costs(&state.pool, ids[1]).await;
     assert_eq!(paid, vec![(10, 0.000010, 1.0), (10, 0.000017, 2.0)]);
     server.abort();
     // A restart before the next 03:00 local cutoff does not reprice the

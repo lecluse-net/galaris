@@ -22,10 +22,10 @@ use super::{
 use crate::{
     app::{
         process::{scheduled_admission as process_admission, scheduled_status as process},
-        work::{
+        orchestration::work::{
             scheduled_admission::{CalendarDraft, admit_calendar, calendar_receipts},
-            scheduled_status as work,
         },
+        work::scheduled_status as work,
     },
     core::{
         http::{ApiError, AppState},

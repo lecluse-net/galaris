@@ -2,7 +2,7 @@
 //! resolve the committed transcript.
 
 use super::{AIResult, InferenceError, RoundClaim, Uuid, Value, json};
-use crate::app::llm::store::{files, hydrate_result};
+use crate::app::inference::store::{files, hydrate_result};
 use crate::app::mcp::native::ToolReceipt;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;

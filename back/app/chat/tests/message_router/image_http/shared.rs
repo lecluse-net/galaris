@@ -3,7 +3,7 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crate::app::{
     file_share::managed,
-    llm::rig::scripted::{Exchange, Reply, ScriptedRig},
+    inference::rig::scripted::{Exchange, Reply, ScriptedRig},
     messenger::native_resources::image_fixture::publish_file,
 };
 

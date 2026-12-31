@@ -95,8 +95,8 @@ async fn postgres_document_summary_http_preserves_source_and_rejects_late_change
     let app = Router::new().route("/v1/chat/completions", post(provider)).with_state(send)
         .merge(crate::app::document::routes().with_state(state.clone()));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let worker = tokio::spawn(crate::app::llm::worker::serve(pool.clone(), None, state.shutdown.clone()));
-    let transport = crate::app::llm::rig::provider_transport().unwrap();
+    let worker = tokio::spawn(crate::app::inference::worker::serve(pool.clone(), None, state.shutdown.clone()));
+    let transport = crate::app::inference::transport::provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let url = format!("{origin}/api/documents/{id}/summary");
     let regenerate = |version| client.post(format!("{url}/regenerate")).bearer_auth(&token)

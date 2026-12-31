@@ -10,7 +10,7 @@ use axum::{Json, response::IntoResponse};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-use super::{management_read, principal, *};
+use super::*;
 
 struct Provider {
     pool: PgPool,
@@ -202,16 +202,12 @@ async fn postgres_public_portrait_generation_admits_journals_and_guards_publicat
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
     let encryption =
         crate::core::crypto::Encryption::from_master_key(Some(&master), false)?;
-    let app = routes()
-        .merge(management_read::routes())
-        .merge(crate::app::llm::call_router::routes())
-        .merge(crate::core::user::routes())
-        .with_state(AppState {
-            pool: pool.clone(),
-            secure_cookies: false,
-            encryption: Some(Arc::new(encryption)),
-            shutdown: CancellationToken::new(),
-        });
+    let app = crate::portrait_test_routes().with_state(AppState {
+        pool: pool.clone(),
+        secure_cookies: false,
+        encryption: Some(Arc::new(encryption)),
+        shutdown: CancellationToken::new(),
+    });
     let app_server = tokio::spawn(async move {
         axum::serve(web, app.into_make_service_with_connect_info::<SocketAddr>()).await
     });

@@ -1,9 +1,9 @@
 use crate::{
     app::{
-        harness::checkpoint::effects::EffectCall,
+        orchestration::checkpoint::effects::EffectCall,
         mcp::native::{self, Context, Outcome},
         services::authorization_read::{self, Scope},
-        work::execution::WaitingTool,
+        orchestration::work::execution::WaitingTool,
     },
     core::{
         crypto::Encryption,

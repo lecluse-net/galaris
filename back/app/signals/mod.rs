@@ -235,7 +235,7 @@ fn observe(event: Option<(&str, &serde_json::Value)>) {
 #[cfg(test)]
 pub(crate) async fn test_work_listener(state: crate::core::http::AppState) {
     use crate::{
-        app::{llm, realtime::POLICIES, work},
+        app::{inference, realtime::POLICIES, work},
         core::websocket,
     };
     let ready = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -245,8 +245,8 @@ pub(crate) async fn test_work_listener(state: crate::core::http::AppState) {
         "https://example.invalid",
         &POLICIES,
         vec![
-            llm::worker::capacity_wakeup(),
-            llm::store::result_wakeup(),
+            inference::worker::capacity_wakeup(),
+            inference::store::result_wakeup(),
             work::control_wakeup(),
             wakeup(),
             Wakeup::Notice("test.ready", ready.clone()),

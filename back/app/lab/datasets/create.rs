@@ -53,8 +53,8 @@ fn suffix(stored: &BTreeMap<String, Option<String>>, key: &str) -> Result<String
         .join("\n\n");
     // A Lab template has no selected agent or active accounts.
     let stage = match key {
-        crate::app::agent::prompts::WORK => "work",
-        crate::app::agent::prompts::CHAT => "chat",
+        crate::app::orchestration::prompts::WORK => "work",
+        crate::app::orchestration::prompts::CHAT => "chat",
         _ => "voice",
     };
     Ok(params::prompt::render(&source, stage, &[])

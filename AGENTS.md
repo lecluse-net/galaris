@@ -175,7 +175,15 @@ imports in bootstrap code.
   Load the complete index on first use and share it across the server instance
   for all users. Refresh after committed changes. Keep permissions separate and
   exclude files and rounds. See decision 0354.
-- Only the high-level agent execution layer selects the model and engine, prepares
+- Follow [decision 0365](_bmad-output/decisions/0365-orchestration-inference.md).
+  Reserve `app.agent`, `app.llm` and `app.work` for managing agents, model
+  configuration and work records. Agent management must not depend on
+  `app.inference` or expose its types. Neither `app.work` nor `app.llm` depends on
+  `app.inference` or `app.orchestration` or exposes their types. Target `app.orchestration` for agent runs
+  and `app.inference` for standalone requests and physical model calls from
+  both paths, including streaming, concurrency, usage and the shared `llm_calls`
+  journal. Keep shared prompt construction in `app.orchestration`. The inference layer accepts prepared prompts.
+- For agent runs, only the orchestration layer selects the model and engine, prepares
   prompts, tools and skills, and dispatches to the low-level adapter. All other
   application domains use the common execution, stream and result contracts.
   Never call Rig or Claude Agent directly from a business domain.
@@ -184,8 +192,9 @@ imports in bootstrap code.
   conversation or run. Append authorized VNC tools and guidance only after the
   cache lookup in Chat, with VNC off by default. Keep execution grants separate.
   Test reuse, invalidation, isolation and both VNC states.
-- Keep agent execution behind `app.agent`. It never imports `app.work`, which owns
-  scheduling and persistence. Streams end with exactly one terminal result.
+- Keep `app.agent` independent of `app.work`. Isolate engine integrations in
+  `bridge.rig` and `bridge.claude_agent` and provider specifics in their
+  respective bridges. Streams end with exactly one terminal result.
   Before changing execution, consult `docs/fr/architecture/flows/agent-execution.md`
   and `docs/fr/architecture/state-machines.md`.
 - Keep file operations provider-agnostic. Treat resource URIs as opaque and use the

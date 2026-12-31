@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use crate::{
-    app::{connection::runtime::MANAGEMENT_SCOPE, harness::contracts::InferenceError},
+    app::{connection::runtime::MANAGEMENT_SCOPE, inference::contracts::InferenceError},
     core::dbadmin::DbAdminError,
 };
 

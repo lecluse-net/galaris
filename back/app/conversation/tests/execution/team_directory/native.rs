@@ -555,7 +555,7 @@ async fn journey(scenario: Scenario) -> Result<(), Box<dyn std::error::Error>> {
 async fn postgres_claude_deep_native_skills_are_agent_scoped()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::app::{
-        harness::checkpoint::effects::EffectCall,
+        orchestration::checkpoint::effects::EffectCall,
         mcp::native::{Context, Outcome, console::work::Grant, invoke},
         skill::runtime,
     };
@@ -642,7 +642,7 @@ async fn postgres_claude_deep_native_skills_are_agent_scoped()
 async fn postgres_claude_deep_native_document_receipt_is_submission_bound()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::app::{
-        harness::checkpoint::effects::EffectCall,
+        orchestration::checkpoint::effects::EffectCall,
         mcp::native::{Context, Outcome, console::work::Grant, invoke, verify_receipt},
     };
     let pool = test_pool().await;

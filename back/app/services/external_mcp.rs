@@ -4,7 +4,7 @@ use super::{configuration_fields as config, native_capabilities as native};
 use crate::{
     app::{
         connection::{capabilities, runtime},
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
     },
     core::crypto::Encryption,
 };

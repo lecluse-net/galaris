@@ -1,6 +1,6 @@
 //! Resolve a dataset item without submitting a model request.
 use super::{case_edit, create, edit};
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
@@ -387,7 +387,7 @@ pub(in crate::app::lab) fn prompts(
     };
     let mut prompt = system(key, config).ok_or(INVALID)?;
     if key == "planner" {
-        prompt = crate::app::work::planner_evaluation_prompt(
+        prompt = crate::app::orchestration::work::planner_evaluation_prompt(
             &prompt,
             native["max_depth"].as_u64().ok_or(INVALID)?,
             native["max_leaves"].as_u64().ok_or(INVALID)?,

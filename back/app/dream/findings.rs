@@ -2,7 +2,7 @@
 use crate::{
     app::{
         contact,
-        llm::configured_embeddings,
+        inference::configured_embeddings,
         memory::{self, FindingCandidate as Note, ProposedFinding},
     },
     core::{http::ApiError, params},

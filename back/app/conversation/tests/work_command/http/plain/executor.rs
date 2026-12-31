@@ -1,7 +1,7 @@
 //! Chat and dispatch use the low-cost Rig provider. The admitted EXEC model
 //! is served over the Anthropic protocol through the real loopback gateway.
 use super::*;
-use crate::app::llm::embedded_anthropic::fixture::{
+use crate::app::inference::embedded_anthropic::fixture::{
     self as wire, EXECUTOR, PLANNER, SECRET, message,
 };
 use axum::http::HeaderMap;

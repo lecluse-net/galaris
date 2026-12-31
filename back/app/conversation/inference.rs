@@ -11,8 +11,8 @@ use uuid::Uuid;
 use crate::{
     app::{
         agent::dialogue::{human_dialogue_allowed, lock_human_dialogue},
-        harness::checkpoint::Checkpoint,
-        harness::contracts::{InferenceError, InferenceOrigin, InferenceRequest},
+        orchestration::checkpoint::Checkpoint,
+        inference::contracts::{InferenceError, InferenceOrigin, InferenceRequest},
     },
     core::crypto::Encryption,
 };

@@ -2,7 +2,7 @@
 //! lineage and filtering. No resource read advances or refreshes an engine.
 use super::{documentation_navigation as nav, documentation_read, documentation_uri::decode};
 use crate::app::{
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     process::resources::{self, attachments, provenance, runs},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};

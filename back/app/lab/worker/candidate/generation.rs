@@ -2,7 +2,7 @@
 //! No topic, contact or memory record is looked up or modified by these runs.
 use super::super::inference;
 use super::{Outcome, RunClaim};
-use crate::{app::harness::decision::DecisionQuestions, core::http::AppState};
+use crate::{app::inference::decision::DecisionQuestions, core::http::AppState};
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::sync::LazyLock;

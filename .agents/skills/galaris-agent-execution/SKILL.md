@@ -1,6 +1,6 @@
 ---
 name: galaris-agent-execution
-description: Architecture d’exécution agentique propre à Galaris — app.agent, app.harness, app.work, goals, drivers, dispatcher, planner, streaming, leases et reprise. À utiliser pour tracer, diagnostiquer ou modifier un travail, un driver, une politique d’effort, une transition ou un résultat agentique.
+description: Architecture d’exécution de Galaris. À utiliser pour tracer ou modifier l’orchestration agentique, les inférences simples, les appels physiques, les moteurs Rig et Claude Agent, les flux et la reprise des travaux.
 ---
 
 # Maîtriser l’exécution agentique Galaris
@@ -24,17 +24,38 @@ mais vérifier toute règle métier dans le code.
 
 ## Garder les responsabilités séparées
 
+Appliquer la [décision 0365](../../../_bmad-output/decisions/0365-orchestration-inference.md).
+Le tableau fixe les responsabilités. L’[inventaire initial](../../../_bmad-output/audits/2026-12-30-isolation-agents-inference.md)
+conserve la liste des fichiers avant leur déplacement.
+
 | Domaine | Responsabilité |
 |---|---|
-| `app.agent` | Identité, préparation, façade d’exécution et contexte de l’agent |
+| `app.agent` | Gestion des agents, de leur identité, de leurs droits et de leur configuration |
+| `app.llm` | Gestion des fournisseurs, modèles, tarifs, capacités et profils |
+| `app.work` | Gestion des travaux et de leur état métier durable |
+| `app.orchestration` | Conduite des tours, choix du moteur et du modèle, contexte, instructions, outils, approbations et reprise |
+| `app.inference` | Demandes simples et appels physiques des deux parcours, admission, concurrence, flux, coûts et journal commun `llm_calls` |
+| `bridge.rig`, `bridge.claude_agent` | Intégration des moteurs |
+| Bridges fournisseurs | Adaptations propres à chaque fournisseur |
 | `app.dispatch` | Sélection de la route selon les contraintes du travail et du pilote |
-| `app.harness` | Contrat d’inférence, historique, outils, médias et normalisation du flux |
-| `app.llm` | Résolution du modèle, admission, transport et journal des appels |
-| `app.work` | Modèles durables, transitions, leases, tentatives, commandes et scheduler |
 | `app.goal` | Objectif durable, cycles de jugement et décision de continuation |
 | `app.harnesses` | Sélection des points de terminaison OpenAI Messages et politiques des moteurs |
 
-`app.agent` ne dépend jamais de `app.work`. Partir du [consommateur Work](../../../back/app/work/execution.rs)
+Construire les prompts dans [l’orchestration](../../../back/app/orchestration/prompts.rs),
+y compris pour la préparation commune aux appels simples et aux tours. Un client
+peut transmettre un texte déjà prêt. Garder la traduction de son format et la
+journalisation distinctes de la construction des instructions. Pour suivre un
+retour d’outil, lire le [contrat](../../../back/app/inference/turns.rs) puis son
+[implémentation](../../../back/app/orchestration/turns.rs).
+
+Les contrats et les flux résident dans `app.inference`. Les points de reprise
+agentiques résident dans `app.orchestration`. Distinguer une demande
+simple d’un tour selon qui décide de la suite. Les deux peuvent produire
+plusieurs lignes dans `llm_calls`.
+
+`app.work` et `app.llm` ne dépendent ni de `app.inference` ni de `app.orchestration`.
+Les contrats de gestion ne transportent aucun type de ces modules.
+`app.agent` ne dépend jamais de `app.work`. Pour un travail, partir du [consommateur Work](../../../back/app/orchestration/work/execution.rs)
 pour suivre l’appel. Le pilote conserve le modèle sélectionné et respecte la
 décision de planification.
 
@@ -44,7 +65,7 @@ décision de planification.
 2. Identifier la route autorisée et retenue. Ne suivre le planificateur que si la route l’utilise.
 3. Suivre la résolution du modèle et la construction de l’`InferenceRequest`
    jusqu’à la façade d’inférence puis au pilote.
-4. Suivre les événements du [contrat Rust](../../../back/app/harness/contracts.rs)
+4. Suivre les événements du [contrat Rust](../../../back/app/inference/contracts.rs)
    jusqu’au résultat terminal et à la transition persistée par le domaine appelant.
 
 Lors d’un diagnostic, relever l’identifiant de travail, le driver, l’effort, la phase, la

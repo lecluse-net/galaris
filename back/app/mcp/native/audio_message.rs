@@ -1,9 +1,9 @@
 //! A Work may synthesize a voice message only for its own Chat requester.
 use super::*;
 use crate::app::{
-    llm::chat_speech,
+    inference::chat_speech,
     messenger::native_history::delivery::{Send, files::Pending},
-    work::inference::tool_effects,
+    orchestration::work::inference::tool_effects,
 };
 use serde_json::json;
 const DENY: InferenceError = InferenceError::Forbidden;
@@ -164,7 +164,7 @@ impl Grant {
             tx,
             self.recipient.requester,
             claim.agent_id,
-            crate::app::agent::execution::media::WorkSource {
+            crate::app::inference::media::WorkSource {
                 work_id: claim.work_id,
                 attempt_id: claim.attempt_id,
                 run_id: claim.run_id,

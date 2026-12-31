@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::app::llm::process::{ProcessCall, calls};
+use crate::app::inference::process::{ProcessCall, calls};
 
 use axum::{
     Json, Router,

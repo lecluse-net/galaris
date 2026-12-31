@@ -1,6 +1,6 @@
 //! Bind human approval to an readable immutable PDF and the exact physical page.
 use super::*;
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use serde_json::{Value, json};
 const DENY: InferenceError = InferenceError::Forbidden;
 pub(crate) fn request(args: &Value) -> Result<Request<'_>, InferenceError> {

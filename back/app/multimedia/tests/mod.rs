@@ -1125,7 +1125,7 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
         permit,
     };
     use crate::{
-        app::{llm::store::InferenceAuthority, services::deferred::Context},
+        app::{inference::store::InferenceAuthority, services::deferred::Context},
         core::{crypto::Encryption, storage},
     };
     struct Allowed {

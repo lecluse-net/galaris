@@ -94,7 +94,7 @@ pub(super) async fn read(
         let work = if ids.is_empty() {
             HashMap::new()
         } else {
-            crate::app::work::inspect_workflow_work_items(&mut *db, &ids).await?
+            crate::app::orchestration::work::inspect_workflow_work_items(&mut *db, &ids).await?
         };
         for item in work.values() {
             if let Some(at) = item["updated_at"]

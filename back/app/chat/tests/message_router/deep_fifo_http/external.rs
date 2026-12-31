@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::agent::execution::{self as facade, wire};
+use crate::app::orchestration::execution::{self as facade, wire};
 
 fn snapshot(run: Uuid) -> wire::Get {
     wire::Get::try_from(json!({
@@ -89,7 +89,7 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
     sqlx::query("INSERT INTO llms(llm_provider_id,code,llm_name,label,service_capabilities,cost_per_input_token,cost_per_output_token,pricing_updated_at)
         VALUES($1,'synthetic-deep','synthetic-deep-model','Deep','[\"chat\"]',0.001,0.002,now())")
         .bind(provider_id).execute(&pool).await.unwrap();
-    let inference = tokio::spawn(crate::app::llm::worker::serve(
+    let inference = tokio::spawn(crate::app::inference::worker::serve(
         pool.clone(),
         Some(encryption.clone()),
         shutdown.clone(),

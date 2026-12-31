@@ -1,5 +1,5 @@
 //! An editable Galaris chart is one inert figure with a percent-encoded payload.
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use crate::core::editorial::fragment::escape_text;
 use serde_json::{Value, json};
 use std::fmt::Write;

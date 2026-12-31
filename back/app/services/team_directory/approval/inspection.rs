@@ -17,12 +17,12 @@ impl Grant {
     pub(crate) async fn authorize_observation(
         self, db: &mut Tx<'_>, op: Inspection, args: Value, result: &Value,
     ) -> Result<(), InferenceError> {
-        use crate::app::{conversation, incident, llm, multimedia};
+        use crate::app::{conversation, incident, inference, multimedia};
         let denied = InferenceError::Forbidden;
         let id = |field: &str| serde_json::from_value::<Uuid>(args[field].clone()).map_err(|_| denied);
         match op {
-            Inspection::Calls => llm::inspection::verify_list(db, self.owner, self.members, args, result).await,
-            Inspection::Call => llm::inspection::verify_detail(db, self.owner, self.members.as_deref(), args, result).await,
+            Inspection::Calls => inference::inspection::verify_list(db, self.owner, self.members, args, result).await,
+            Inspection::Call => inference::inspection::verify_detail(db, self.owner, self.members.as_deref(), args, result).await,
             Inspection::Incidents | Inspection::Incident => incident::inspection::authorize_observation(
                 db, self.members.as_deref(), op == Inspection::Incidents, &args, result,
             ).await,
@@ -122,7 +122,7 @@ impl Grant {
             )
             .await;
         }
-        crate::app::llm::inspection::inspect(
+        crate::app::inference::inspection::inspect(
             db,
             self.owner,
             self.members,

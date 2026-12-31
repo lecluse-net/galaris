@@ -82,7 +82,7 @@ pub(in crate::app::lab) async fn restore_call(
     if trace["system"] != "" {
         return Ok(true); // The legacy query already checked the marker.
     }
-    let Some(mut detail) = crate::app::llm::store::hydrate_trace(db, id).await? else {
+    let Some(mut detail) = crate::app::inference::store::hydrate_trace(db, id).await? else {
         return Ok(false);
     };
     if !matches_system(detail["system_prompt"].as_str().unwrap_or(""), markers) {

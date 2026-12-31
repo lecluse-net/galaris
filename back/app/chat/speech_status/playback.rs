@@ -1,7 +1,7 @@
 //! Speak the journal text as its author. A client cannot supply a prompt,
 //! substitute the room's agent for the speaker or select a different voice.
 use super::*;
-use crate::app::{agent::dialogue::lock_human_dialogue_for_role, llm::chat_speech};
+use crate::app::{agent::dialogue::lock_human_dialogue_for_role, inference::chat_speech};
 use axum::{
     body::{Body, Bytes},
     extract::rejection::PathRejection,

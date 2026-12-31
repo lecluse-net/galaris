@@ -32,7 +32,7 @@ pub(super) async fn browser(
 ) {
     let privileged = session(pool, editor).await;
     let personal = session(pool, owner).await;
-    signed::deny_queued_writer(
+    crate::provider_fixtures::deny_queued_writer(
         pool,
         editor,
         "LLM_PROVIDER_EDIT",

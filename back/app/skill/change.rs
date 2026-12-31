@@ -3,7 +3,7 @@ pub(crate) mod files;
 use super::{authorization as policy, personal, service, storage::Library};
 use crate::{
     app::{
-        harness::contracts::InferenceError, services::native_capabilities::SkillChange as Change,
+        inference::contracts::InferenceError, services::native_capabilities::SkillChange as Change,
     },
     core::authorize::lock_any,
 };

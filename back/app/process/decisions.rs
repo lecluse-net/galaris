@@ -3,7 +3,7 @@ use super::{
     execution_plan::Plan,
     scheduled_admission::{PROFILE, visible_definition},
 };
-use crate::app::llm::process::Decision;
+use crate::app::inference::process::Decision;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
@@ -32,7 +32,7 @@ pub(super) async fn restore_occurrence(
         }
         let attempt = serde_json::from_value(row["id"].clone()).map_err(|_| invalid())?;
         let (prompt, inputs) =
-            crate::app::llm::process::occurrence_input(db, run, node, attempt).await?;
+            crate::app::inference::process::occurrence_input(db, run, node, attempt).await?;
         if row["input"] != input_marker(&prompt) {
             return Err(invalid());
         }
@@ -109,7 +109,7 @@ pub(super) async fn advance(
     context: &Value,
     started: bool,
 ) -> Result<Outcome, sqlx::Error> {
-    use crate::app::llm::process::ResultState;
+    use crate::app::inference::process::ResultState;
     let prompt = spec.prompt.as_str();
     let Some((model, tier)) = spec.selector.resolve(tx).await? else {
         return Ok(Outcome::Failed);

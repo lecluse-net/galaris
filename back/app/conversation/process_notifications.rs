@@ -3,7 +3,7 @@
 use crate::{
     app::{
         agent::dialogue::lock_human_dialogue,
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
         messenger::{
             native_input::lock_target,
             native_reply::{Reply, ReplySource, publish_reply},

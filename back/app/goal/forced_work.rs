@@ -3,7 +3,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::cycles;
-use crate::app::work::release_goal_judgement_for_terminal_work;
+use crate::app::orchestration::work::release_goal_judgement_for_terminal_work;
 
 /// Reconcile the exact Goal cycle of an already committed Work force stop.
 ///

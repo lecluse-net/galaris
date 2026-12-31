@@ -9,7 +9,7 @@ use crate::{
     app::{
         agent::directory::active_team_agent_ids,
         connection::{agent_change, delegated_catalogue::selected},
-        harness::contracts::InferenceError,
+        inference::contracts::InferenceError,
     },
     core::{authorize::lock_granted_codes_in, crypto::Encryption},
 };
@@ -48,10 +48,10 @@ pub(crate) fn schema(op: Op) -> Value {
         return json!({"additionalProperties":false,"properties":{"file":{"type":"string"},"destination":{"type":"string"},"page":{"default":1,"description":"Physical PDF page number, starting at 1.","minimum":1,"type":"integer"}},"required":["file","destination"],"type":"object"});
     }
     if op == Op::AnalysisStart {
-        return crate::app::llm::analysis_read::analyze::schema();
+        return crate::app::orchestration::analysis_read::analyze::schema();
     }
     if op == Op::AnalysisCancel {
-        return crate::app::llm::analysis_read::schema();
+        return crate::app::orchestration::analysis_read::schema();
     }
     if let Op::Goal(change)=op{return crate::app::goal::mcp::schema(change);}
     if let Op::Skill(change) = op {
@@ -529,11 +529,11 @@ impl Request {
             return Ok(json!({"authority":self.hash,"reference_before":proof}));
         }
         if self.op == Op::AnalysisStart {
-            let state=crate::app::llm::analysis_read::analyze::snapshot(tx,caller,&self.args).await?;
+            let state=crate::app::orchestration::analysis_read::analyze::snapshot(tx,caller,&self.args).await?;
             return Ok(json!({"authority":self.hash,"reference_before":state}));
         }
         if self.op == Op::AnalysisCancel {
-            let state = crate::app::llm::analysis_read::cancel_snapshot(
+            let state = crate::app::orchestration::analysis_read::cancel_snapshot(
                 tx,
                 caller,
                 permit.manager,
@@ -679,7 +679,7 @@ impl Request {
             return change.apply(tx,&self.args,before).await;
         }
         if self.op == Op::AnalysisStart {
-            return crate::app::llm::analysis_read::analyze::enqueue(tx,caller,&self.args,before,work).await;
+            return crate::app::orchestration::analysis_read::analyze::enqueue(tx,caller,&self.args,before,work).await;
         }
         if let Op::Goal(change)=self.op{
             return crate::app::goal::mcp::apply(tx,change,&self.args,before).await;
@@ -688,7 +688,7 @@ impl Request {
             return crate::app::skill::change::apply(tx, change, &self.args, before).await;
         }
         if self.op == Op::AnalysisCancel {
-            return crate::app::llm::analysis_read::cancel(tx, before).await;
+            return crate::app::orchestration::analysis_read::cancel(tx, before).await;
         }
         if let Op::Process(change) = self.op {
             let manager = grant(tx, caller, self.op).await?.manager;

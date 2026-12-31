@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 
 use super::wire::{FrameReader, send_frame};
 

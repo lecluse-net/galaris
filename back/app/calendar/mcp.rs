@@ -3,7 +3,7 @@
 use super::{event_read, event_store, feeds};
 use crate::app::{
     agent::directory::active_team_agent_ids,
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     services::{
         calendar::{self, CalendarConnection, CalendarConnectionError, ManagementScope},
         native_capabilities::calendar as grants,

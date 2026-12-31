@@ -9,7 +9,7 @@ pub(crate) mod preparation;
 pub(crate) mod reply;
 use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::app::{
-    agent::directory::active_team_agent_ids, harness::contracts::InferenceError,
+    agent::directory::active_team_agent_ids, inference::contracts::InferenceError,
     services::native_capabilities::ProcessRead as Op,
 };
 use chrono::{DateTime, Utc};

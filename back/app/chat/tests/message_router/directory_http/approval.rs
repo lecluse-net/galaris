@@ -2,8 +2,8 @@
 //! execution facade. The original model turn must survive losing its worker.
 use super::*;
 use crate::app::{
-    agent::execution as facade,
-    llm::{
+    orchestration::execution as facade,
+    inference::{
         rig::scripted::{Exchange, Reply, ScriptedRig},
         store::approvals::tests as checks,
     },

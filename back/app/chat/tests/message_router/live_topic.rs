@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
     dream::live,
-    llm::{fixture_catalog::with_catalog_slot, store::InferenceStore},
+    llm::fixture_catalog::with_catalog_slot, inference::store::InferenceStore,
     messenger::native_input::{self as journal, TextInput},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -2,7 +2,7 @@
 //! locked before consulting the derivative and until its publication.
 use super::super::open_managed_file;
 use crate::{
-    app::harness::contracts::InferenceError,
+    app::inference::contracts::InferenceError,
     core::{authorize, storage},
 };
 use serde_json::{Value, json};
@@ -107,7 +107,7 @@ pub(crate) async fn search(
     let limit = input["max_results"].as_u64().unwrap_or(5) as usize;
     let (passages, updated) = tokio::task::spawn_blocking({
         let query = query.to_owned();
-        move || crate::app::llm::file_passages(&text, &query, cache, limit)
+        move || crate::app::inference::file_passages(&text, &query, cache, limit)
     })
     .await
     .map_err(|_| InferenceError::Storage)?;

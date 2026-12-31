@@ -189,7 +189,7 @@ pub(super) async fn save(
     let prepared = restore::prepare_import(tx, mechanism, info, &mut source.capture, &confirmation)
         .await
         .map_err(|error| match error {
-            crate::app::harness::contracts::InferenceError::Storage => ApiError::internal(),
+            crate::app::inference::contracts::InferenceError::Storage => ApiError::internal(),
             _ => invalid(),
         })?;
     let (input, output, mut readiness) = match prepared {

@@ -4,7 +4,7 @@ use crate::app::{
         routes as file_routes,
         test_support::{agent, user},
     },
-    llm::rig::provider_transport,
+    inference::transport::provider_transport,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;

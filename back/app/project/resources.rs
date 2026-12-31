@@ -1,7 +1,7 @@
 //! Project and task resources always use the agent's own shares and live Project connection.
 pub(crate) use super::observations::Observation;
 use super::{Caller, Tx, resource_tasks};
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use serde_json::Value;
 
 pub(crate) async fn fetch(tx: &mut Tx<'_>, agent: i32, id: i32) -> Result<Value, InferenceError> {

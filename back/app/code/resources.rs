@@ -1,7 +1,7 @@
 //! Metadata for registered checkouts. File Sharing admits the operation and
 //! Code rechecks the exact agent grant without opening a Console or editor.
 use super::repositories;
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

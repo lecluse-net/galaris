@@ -21,8 +21,8 @@ pub(crate) enum RunError {
     Unauthorized,
     UnsupportedScope,
     StorageUnavailable,
-    Admission(crate::app::llm::model_admission::AdmissionError),
-    Journal(crate::app::llm::store::StoreError),
+    Admission(crate::app::inference::model_admission::AdmissionError),
+    Journal(crate::app::inference::store::StoreError),
 }
 
 impl From<sqlx::Error> for RunError {
@@ -445,7 +445,7 @@ pub(crate) async fn provider_retry(pool: &PgPool, lease: &Lease) -> Result<(), R
 pub(super) async fn close_retired_operation(pool: &PgPool, lease: &Lease) -> Result<(), RunError> {
     let mut tx = pool.begin().await?;
     let checkpoint = lock(&mut tx, lease).await?;
-    crate::app::agent::execution::media::retire_video_calls_in(
+    crate::app::inference::media::retire_video_calls_in(
         &mut tx, lease.id, lease.agent_id, lease.work_id,
     )
     .await

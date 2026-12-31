@@ -2,7 +2,7 @@
 //! administration grant and, for personal scope, native Process sharing.
 use super::super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use super::*;
-use crate::{app::harness::contracts::InferenceError, core::params};
+use crate::{app::inference::contracts::InferenceError, core::params};
 use serde_json::json;
 const DENIED: InferenceError = InferenceError::Forbidden;
 fn storage(_: sqlx::Error) -> InferenceError {

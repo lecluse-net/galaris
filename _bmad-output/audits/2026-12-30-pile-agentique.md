@@ -36,5 +36,5 @@ Points de départ dans le code
 
 Deux appels directs à `ClaudeExecution::configured` sont déjà identifiés dans
 [Conversation](../../back/app/conversation/execution/claude_queue.rs) et
-[Work](../../back/app/work/native_text/runtime.rs). Suivre ces chemins séparément
+[Work](../../back/app/orchestration/work/native_text/runtime.rs). Suivre ces chemins séparément
 et repérer les lectures qui contournent encore les services de référentiels.

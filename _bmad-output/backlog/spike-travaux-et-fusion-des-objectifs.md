@@ -9,7 +9,7 @@ documentation: true
 # Travaux et fusion des Objectifs
 
 Les [tâches Projet](../decisions/0338-project-tasks.md) portent déjà un suivi
-arborescent, un journal et des liens vers les [exécutions](../../back/app/work/project.rs).
+arborescent, un journal et des liens vers les [exécutions](../../back/app/orchestration/work/project.rs).
 Déterminer ce qui peut réutiliser cette fiche avant de retenir un suivi distinct.
 Les cycles d’Objectifs et le suivi métier proposé ci-dessous restent à arbitrer.
 

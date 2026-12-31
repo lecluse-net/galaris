@@ -172,8 +172,8 @@ if [[ "$scope" == "--upgrade" ]]; then
 fi
 
 agent_database_tests() {
-    local browser_test=app::work::native_router::tests::explicit_exec::browser::postgres_work_http_browser_session_is_private_and_released
-    local claude_browser_test=app::work::native_router::tests::claude::browser::postgres_work_official_claude_recovers_before_browser_approval
+    local browser_test=app::orchestration::work::native_router::tests::explicit_exec::browser::postgres_work_http_browser_session_is_private_and_released
+    local claude_browser_test=app::orchestration::work::native_router::tests::claude::browser::postgres_work_official_claude_recovers_before_browser_approval
     local html_test=app::chat::history_router::previews::tests::postgres_chat_html_thumbnail_renders_script_and_rechecks_visibility
     local options=()
     if [[ -z "$scope" || "$scope" == --agentic || "$scope" == --quick || "$scope" == --filter ]]; then
@@ -251,9 +251,9 @@ agent_database_tests() {
                 exit 0
             fi
             if [ "$1" = "--work" ]; then
-                test_batch app::work::
+                test_batch app::work:: app::orchestration::work::
                 echo "Work SSH interactions use make tests-rust-checkout."
-                test_batch app::work:: --ignored --skip ::work_console_with_ssh --test-threads=1
+                test_batch app::work:: app::orchestration::work:: --ignored --skip ::work_console_with_ssh --test-threads=1
                 exit 0
             fi
             if [ "$1" = "--memory" ]; then
@@ -281,9 +281,9 @@ agent_database_tests() {
                     app::agent::creation::tests::postgres_agent_creation_http_is_scoped_and_atomic \
                     app::agent::edit::tests::postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_memberships \
                     app::agent::archive::tests::postgres_agent_archive_http_releases_code_and_revokes_derived_access_atomically \
-                    app::llm::model_admission::tests::postgres_codex_rechecks_confirmation_owner_and_credential_before_permit \
-                    app::llm::model_admission::tests::postgres_capped_requester_and_provider_limits_are_enforced_before_physical_admission \
-                    app::llm::call_router::tests::postgres_running_calls_http_keeps_live_scope_filters_and_private_traces \
+                    app::inference::model_admission::tests::postgres_codex_rechecks_confirmation_owner_and_credential_before_permit \
+                    app::inference::model_admission::tests::postgres_capped_requester_and_provider_limits_are_enforced_before_physical_admission \
+                    app::inference::call_router::tests::postgres_running_calls_http_keeps_live_scope_filters_and_private_traces \
                     core::params::routes::tests::postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grants \
                     app::lab::routes::tests::postgres_lab_judge_repeatability_checks_live_rights_and_reads_only_historical_evidence \
                     app::lab::routes::tests::postgres_lab_work_follows_agent_ownership_without_copying_work \

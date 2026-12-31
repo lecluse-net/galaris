@@ -2,7 +2,7 @@
 //! Only private file references and authorized observations enter the journal.
 use super::{render::settings_in, render_browser};
 use crate::app::{
-    connection::runtime, harness::contracts::InferenceError,
+    connection::runtime, inference::contracts::InferenceError,
     services::native_capabilities::browser,
 };
 use serde_json::{Value, json};

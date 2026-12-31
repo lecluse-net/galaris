@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    app::harness::claude::ToolExchange,
+    app::orchestration::claude::ToolExchange,
     core::{database, settings::Settings},
 };
 use sqlx::Acquire;

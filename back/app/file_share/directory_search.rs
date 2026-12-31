@@ -4,7 +4,7 @@ use super::{
     agent_directory, documentation_navigation as nav, goal_directory, process_directory,
     resource_directory, skill_directory,
 };
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 

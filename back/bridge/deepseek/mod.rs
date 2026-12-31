@@ -2,6 +2,7 @@ use crate::app::llm::provider_catalog::ProviderProfile;
 use crate::modules::Module;
 
 pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
+    adapter: &llm::PROVIDER_MANAGEMENT,
     code: "deepseek",
     display_name: "DeepSeek",
     provider_type: "openai_compatible",
@@ -141,3 +142,7 @@ pub(crate) fn adapt(
     }
     Ok(())
 }
+
+pub(crate) mod llm;
+
+pub(crate) mod catalog;

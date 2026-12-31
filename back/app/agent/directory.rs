@@ -7,7 +7,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
-use crate::app::harness::contracts::InferenceError;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DirectoryError {
+    InvalidRequest(&'static str),
+    Unavailable(&'static str),
+    Forbidden,
+    Storage,
+}
+
+impl std::fmt::Display for DirectoryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidRequest(detail) | Self::Unavailable(detail) => detail,
+            Self::Forbidden => "Access to the agent directory is denied.",
+            Self::Storage => "The agent directory is unavailable.",
+        })
+    }
+}
+
+impl std::error::Error for DirectoryError {}
 
 // Match Python's str.strip(), including the four additional separators it treats as whitespace.
 const WHITESPACE: &str = "\t\n\u{b}\u{c}\r\u{1c}\u{1d}\u{1e}\u{1f} \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
@@ -70,7 +88,7 @@ impl Default for AgentList {
 }
 
 impl AgentList {
-    pub(crate) fn validate(&self) -> Result<(), InferenceError> {
+    pub(crate) fn validate(&self) -> Result<(), DirectoryError> {
         if self.limit < 1
             || self.offset < 0
             || self.team_id.is_some_and(|id| id < 1)
@@ -78,7 +96,7 @@ impl AgentList {
                 name.trim_matches(is_whitespace).is_empty()
             })
         {
-            return Err(InferenceError::InvalidRequest(
+            return Err(DirectoryError::InvalidRequest(
                 "Invalid agent_list arguments.",
             ));
         }
@@ -148,7 +166,7 @@ struct AgentPage {
 pub(crate) async fn list(
     db: &mut Transaction<'_, Postgres>,
     arguments: AgentList,
-) -> Result<String, InferenceError> {
+) -> Result<String, DirectoryError> {
     arguments.validate()?;
     let rows = sqlx::query_as::<_, AgentRow>(sqlx::AssertSqlSafe(format!(
         r#"SELECT agent.id, agent.code,
@@ -168,11 +186,11 @@ pub(crate) async fn list(
     .bind(WHITESPACE)
     .fetch_all(&mut **db)
     .await
-    .map_err(|_| InferenceError::Storage)?;
+    .map_err(|_| DirectoryError::Storage)?;
     render_page(rows, &arguments)
 }
 
-fn render_page(rows: Vec<AgentRow>, arguments: &AgentList) -> Result<String, InferenceError> {
+fn render_page(rows: Vec<AgentRow>, arguments: &AgentList) -> Result<String, DirectoryError> {
     let limit = usize::try_from(arguments.limit).unwrap_or(usize::MAX);
     let has_more = rows.len() > limit;
     let count = rows.len().min(limit);
@@ -184,7 +202,7 @@ fn render_page(rows: Vec<AgentRow>, arguments: &AgentList) -> Result<String, Inf
         has_more,
         next_offset: has_more.then(|| arguments.offset.saturating_add(count as i64)),
     };
-    serde_json::to_string(&page).map_err(|_| InferenceError::Storage)
+    serde_json::to_string(&page).map_err(|_| DirectoryError::Storage)
 }
 
 /// Recheck the identities and requested team scope of an authenticated prior receipt.
@@ -192,7 +210,7 @@ pub(crate) async fn receipt_visible(
     db: &mut Transaction<'_, Postgres>,
     args: &Map<String, Value>,
     content: &str,
-) -> Result<bool, InferenceError> {
+) -> Result<bool, DirectoryError> {
     let (Ok(arguments), Ok(page)) = (
         AgentList::deserialize(Value::Object(args.clone())),
         serde_json::from_str::<AgentPage>(content),
@@ -237,7 +255,7 @@ pub(crate) async fn receipt_visible(
     .bind(&ids)
     .fetch_all(&mut **db)
     .await
-    .map_err(|_| InferenceError::Storage)?;
+    .map_err(|_| DirectoryError::Storage)?;
     Ok(visible.len() == ids.len())
 }
 

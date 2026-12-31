@@ -1,7 +1,7 @@
 //! Remote telemetry is evidence only. Never import authorization, local
 //! producer identity or pending tool calls from the remote runtime.
 use super::{AIMessage, ExecutionPolicy, Value};
-use crate::app::harness::contracts::{MessageType, StreamMode};
+use crate::app::inference::contracts::{MessageType, StreamMode};
 
 #[derive(Default)]
 pub(super) struct Trace {

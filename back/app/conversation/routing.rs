@@ -2,7 +2,7 @@
 //! cannot turn a peer message into an authenticated human Chat request.
 use crate::app::{
     dispatch::{self, ConversationConstraints, DispatchReason, DispatchSelection, Effort, Route},
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     llm::profile_selection,
     messenger::inbound_work,
 };

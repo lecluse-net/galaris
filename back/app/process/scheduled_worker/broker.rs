@@ -131,9 +131,9 @@ pub(super) fn finish(job: &mut Value, result: Result<Value, rest::Error>) {
     }
 }
 
-use crate::app::harness::{checkpoint::effects::EffectCall, contracts::InferenceError};
+use crate::app::{orchestration::checkpoint::effects::EffectCall, inference::contracts::InferenceError};
 use crate::app::mcp::native;
-use crate::app::work::inference::process_operation;
+use crate::app::orchestration::work::inference::process_operation;
 use sha2::{Digest, Sha256};
 use sqlx::Acquire;
 

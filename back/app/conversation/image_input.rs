@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::app::{
     file_share::resolve_chat_image,
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     messenger::{native_input::{ConversationImage, lock_images}, native_reply::lock_origin_room},
 };
 use crate::core::{crypto::Encryption, params};

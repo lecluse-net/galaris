@@ -7,7 +7,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{catalogue, clarification, native_reply::lock_text_room};
-use crate::app::harness::contracts::{InferenceError, PromptMessage, PromptRole};
+use crate::app::inference::contracts::{InferenceError, PromptMessage, PromptRole};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 

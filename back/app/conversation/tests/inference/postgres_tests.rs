@@ -10,12 +10,12 @@ use super::{
 use crate::{
     app::{
         conversation::execution::{NATIVE_TEXT_WORKER, OriginClaim},
-        harness::contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
-        llm::{
+        inference::contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
+        inference::{
             embedded_limit::{LimitError, enforce},
             store::InferenceAuthority,
         },
-        work::inference::{WorkClaim, WorkDriver, WorkStep, authorize_work, authorize_work_step},
+        orchestration::work::inference::{WorkClaim, WorkDriver, WorkStep, authorize_work, authorize_work_step},
     },
     core::{database, settings::Settings},
 };
@@ -635,7 +635,7 @@ async fn assert_directory_boundaries(
     service: i32,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::app::{
-        harness::checkpoint::effects::{EffectCall, EffectPolicy},
+        orchestration::checkpoint::effects::{EffectCall, EffectPolicy},
         mcp::native::{self, Context, Outcome},
     };
     use crate::core::crypto::Encryption;

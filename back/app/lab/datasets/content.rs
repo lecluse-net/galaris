@@ -6,7 +6,7 @@ use super::{
     configuration,
     runs::{Campaign, ResultRow, Run},
 };
-use crate::app::harness::contracts::InferenceError;
+use crate::app::inference::contracts::InferenceError;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::{metrics, realtime};
 use crate::{
-    app::work::{ProcessResult, resolve_process_await},
+    app::orchestration::work::{ProcessResult, resolve_process_await},
     core::{
         http::{ApiError, AppState, localized},
         params,
@@ -200,7 +200,7 @@ impl Callback {
         run: Uuid,
         headers: &HeaderMap,
         when: Option<DateTime<Utc>>,
-        encryption: Option<&crypto::Encryption>,
+        encryption: Option<&crate::core::crypto::Encryption>,
     ) -> Result<Recorded, ApiError> {
         let LockedRun { engine, token, remote, pending, permit, state } = sqlx::query_as(
             "SELECT engine_code AS engine,callback_token AS token,engine_run_id AS remote,

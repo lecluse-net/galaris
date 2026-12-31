@@ -146,7 +146,7 @@ pub(super) async fn agent_grant(
     ))
     .await
     .map_err(|error| match error {
-        crate::app::harness::contracts::InferenceError::Storage => rest::Error::Unknown,
+        crate::app::inference::contracts::InferenceError::Storage => rest::Error::Unknown,
         _ => rest::Error::Denied,
     })?;
     let generation = crate::app::agent::lock_authorization_version(tx, agent)

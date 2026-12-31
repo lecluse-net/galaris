@@ -8,6 +8,9 @@ use dbadmin::{
     schema_projection::SchemaProjection,
 };
 
+// Bind application services once, outside the physical call implementation.
+pub(crate) use app::orchestration::{prompts::Prompts, turns::Turns};
+
 type Dataset = dbadmin::Dataset<database::Input>;
 pub(crate) type ModuleDataset = dbadmin::ModuleDataset<database::Input>;
 
@@ -46,6 +49,73 @@ impl Module {
 /// The Console owns signed releases. Bind their payload and lease coordination here.
 pub(crate) const CONSOLE_PAYLOAD: &dyn app::console::ReleasePayload = &app::code_server::Payload;
 pub(crate) const CONSOLE_SESSIONS: &dyn app::console::ReleaseSessions = &app::code::EditorSessions;
+
+/// Bind model management adapters at composition time.
+pub(crate) const MANAGED_LLM_PROVIDERS: &[&app::llm::provider_catalog::ManagedProvider] =
+    &[&bridge::ollama::PROVIDER];
+
+pub(crate) use bridge::anthropic::messages;
+pub(crate) use bridge::openai::llm::{specialist as compatible_specialist, subscription_wire};
+pub(crate) const SUBSCRIPTION: &app::llm::provider_catalog::ProviderProfile = &bridge::openai::CHATGPT_PROFILE;
+pub(crate) use bridge::openrouter::llm_defaults::{DEFAULT_MODELS, SELECTIONS};
+pub(crate) const LEGACY_DECISION_PROVIDER: &str = bridge::openrouter::PROVIDER_PROFILE.code;
+pub(crate) const INITIAL_PROVIDER: &app::llm::provider_catalog::ProviderProfile = &bridge::openrouter::PROVIDER_PROFILE;
+pub(crate) const COMPATIBLE_SPEECH: &dyn app::inference::speech_transport::SpeechWire = &bridge::openai::llm_audio::Playback;
+pub(crate) const COMPATIBLE_TRANSCRIPTION: &dyn app::inference::audio_transport::TranscriptionWire = &bridge::openai::llm_audio::Transcribe;
+
+pub(crate) const MANAGED_LLM_TRANSPORTS: &[&app::inference::adapters::ManagedTransport] =
+    &[&bridge::ollama::TRANSPORT];
+
+pub(crate) const CONNECTION_PROBE: app::llm::provider_router::ConnectionProbe =
+    app::llm::provider_router::ConnectionProbe(|base, key, model| {
+        Box::pin(app::inference::probe::test_decision(base, key, model))
+    });
+
+// One registration per provider, two independent contracts.
+macro_rules! llm_providers {
+    ($($vendor:ident => $profile:ident : $adapter:ident),+ $(,)?) => {
+        pub(crate) const LLM_PROFILES: &[&app::llm::provider_catalog::ProviderProfile] =
+            &[$(&bridge::$vendor::$profile),+];
+        pub(crate) const LLM_ADAPTERS: &[(&str, &app::inference::adapters::Adapter)] =
+            &[$((bridge::$vendor::$profile.code, &bridge::$vendor::llm::$adapter)),+];
+    };
+}
+
+llm_providers! {
+    openrouter => PROVIDER_PROFILE: PROVIDER,
+    mammouth => PROVIDER_PROFILE: PROVIDER,
+    openai => API_PROFILE: API,
+    openai => CHATGPT_PROFILE: CHATGPT,
+    anthropic => PROVIDER_PROFILE: PROVIDER,
+    deepseek => PROVIDER_PROFILE: PROVIDER,
+    fireworks => PROVIDER_PROFILE: PROVIDER,
+    groq => PROVIDER_PROFILE: PROVIDER,
+    mistral => PROVIDER_PROFILE: PROVIDER,
+    together => PROVIDER_PROFILE: PROVIDER,
+    cerebras => PROVIDER_PROFILE: PROVIDER,
+    google => GEMINI_PROFILE: GEMINI,
+    google => TTS_PROFILE: TTS,
+    xai => PROVIDER_PROFILE: PROVIDER,
+    nvidia => PROVIDER_PROFILE: PROVIDER,
+    huggingface => PROVIDER_PROFILE: PROVIDER,
+    cohere => PROVIDER_PROFILE: PROVIDER,
+    perplexity => PROVIDER_PROFILE: PROVIDER,
+    elevenlabs => PROVIDER_PROFILE: PROVIDER,
+    sunoapi => PROVIDER_PROFILE: PROVIDER,
+    azure_speech => PROVIDER_PROFILE: PROVIDER,
+}
+
+pub(crate) static SPEECH_PROFILES: std::sync::LazyLock<Vec<&str>> =
+    std::sync::LazyLock::new(|| {
+        LLM_PROFILES
+            .iter()
+            .filter(|p| {
+                let adapter = app::inference::adapters::by_code(Some(p.code));
+                adapter.speech.is_some() || adapter.pcm_only
+            })
+            .map(|p| p.code)
+            .collect()
+    });
 
 /// Galaris supplies the schema, dataset inputs and transaction observers.
 pub(crate) mod database {
@@ -291,7 +361,8 @@ pub const ACTIVE: &[Module] = &[
         ..app::agent::MODULE
     },
     app::share::MODULE,
-    app::harness::MODULE,
+    app::orchestration::MODULE,
+    app::inference::MODULE,
     app::harnesses::MODULE,
     app::connection::MODULE,
     app::calendar::MODULE,
@@ -355,4 +426,6 @@ pub const ACTIVE: &[Module] = &[
     bridge::sunoapi::MODULE,
     bridge::azure_speech::MODULE,
     bridge::ollama::MODULE,
+    bridge::rig::MODULE,
+    bridge::claude_agent::MODULE,
 ];

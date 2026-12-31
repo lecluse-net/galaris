@@ -1,5 +1,5 @@
 use crate::{
-    app::{file_share::goal_directory::read, harness::contracts::InferenceError},
+    app::{file_share::goal_directory::read, inference::contracts::InferenceError},
     core::{database, settings::Settings},
 };
 use serde_json::{Value, json};

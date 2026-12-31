@@ -27,8 +27,8 @@ use crate::{
                 tests::{call, user},
             },
         },
-        llm::{embedded_anthropic, fixture_catalog::with_catalog_slot, worker},
-        work::native_text,
+        inference::{embedded_anthropic,worker}, llm::fixture_catalog::with_catalog_slot,
+        orchestration::work::native_text,
     },
     core::{http::AppState, crypto::Encryption},
 };

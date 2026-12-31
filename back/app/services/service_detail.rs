@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Row, Transaction};
 
-use crate::{app::harness::contracts::InferenceError, core::crypto::Encryption};
+use crate::{app::inference::contracts::InferenceError, core::crypto::Encryption};
 
 use super::{
     management_read::{self, COLUMNS},

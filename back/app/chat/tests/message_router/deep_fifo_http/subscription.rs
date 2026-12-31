@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::llm::rig::codex_test_endpoint::Fixture;
+use crate::app::inference::rig::codex_test_endpoint::Fixture;
 
 async fn reply(headers: axum::http::HeaderMap, Json(body): Json<Value>) -> impl axum::response::IntoResponse {
     assert_eq!(headers["authorization"], "Bearer synthetic-deep-access");

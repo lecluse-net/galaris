@@ -3,7 +3,7 @@
 use super::{InferenceError, Outcome, Tx, caps};
 use crate::app::{
     file_share::documentation_navigation::{self as navigation, Error as NavigationError},
-    llm::configured_embeddings,
+    inference::configured_embeddings,
     mcp::documentation::{self, Operation, ReadOutcome, Sources},
 };
 use serde_json::{Map, Value};

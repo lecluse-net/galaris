@@ -21,3 +21,10 @@ fn cold_start_builds_the_first_worker_http_client() {
     configure_runtime(tracing::Level::WARN);
     reqwest::Client::builder().no_proxy().build().unwrap();
 }
+
+fn portrait_test_routes() -> axum::Router<AppState> {
+    app::agent::avatar::routes()
+        .merge(app::agent::management_read::routes())
+        .merge(app::inference::call_router::routes())
+        .merge(core::user::routes())
+}

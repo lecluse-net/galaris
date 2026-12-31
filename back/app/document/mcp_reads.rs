@@ -1,6 +1,6 @@
 //! Native Document history and sharing reads under both actors’ live rights.
 use crate::app::{
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     services::native_capabilities::{self, DocumentRead},
 };
 use serde_json::{Map, Value, json};

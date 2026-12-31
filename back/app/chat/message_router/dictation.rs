@@ -1,7 +1,7 @@
 //! Microphone segments are transient. Only the room's agent can select the
 //! transcription profile and no message, attachment or draft is created.
 use super::*;
-use crate::app::{llm::chat_dictation, messenger::native_history::direct_room_agent};
+use crate::app::{inference::chat_dictation, messenger::native_history::direct_room_agent};
 use axum::extract::{
     DefaultBodyLimit, Multipart,
     multipart::{MultipartError, MultipartRejection},

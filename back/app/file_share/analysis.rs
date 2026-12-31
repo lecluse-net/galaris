@@ -1,7 +1,7 @@
 //! Same scalar-option fingerprint as Python's resource_analysis. This is
 //! a cache identity; callers must retain the live Service permit as well.
 use crate::app::{
-    harness::contracts::InferenceError,
+    inference::contracts::InferenceError,
     memory::{media_analysis, topic_projection::ProjectionError},
 };
 use serde_json::{Value, json};

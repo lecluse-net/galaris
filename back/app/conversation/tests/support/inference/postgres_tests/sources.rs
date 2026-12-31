@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
     documentation::Snapshots,
-    harness::checkpoint::effects::EffectCall,
+    orchestration::checkpoint::effects::EffectCall,
     mcp::native::{self, Context, Outcome},
 };
 use sqlx::{Acquire, Postgres, Transaction};

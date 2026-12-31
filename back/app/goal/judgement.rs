@@ -9,19 +9,15 @@ use uuid::Uuid;
 use super::{calendar, commands, cycles, windows};
 use crate::{
     app::{
-        agent::execution::submit_owned_in,
+        inference::submission::submit_owned_in,
         document::{GoalTrackingSnapshot, load_goal_tracking_for_judgement},
-        harness::{
+        inference::{
             contracts::{InferenceError, InferenceOrigin, InferenceRequest, Output},
             decision::{DecisionQuestions, DecisionResult, DecisionSource},
-            inference::InferenceFacade,
+            facade::InferenceFacade,
         },
-        llm::{
-            model_admission::{AdmissionError, decision::resolve_goal_tracking_decision_in},
-            profile_selection::goal_decision_model_id,
-            store::{InferenceAuthority, InferenceState, InferenceStore, StoreError},
-        },
-        work::{
+        inference::{model_admission::{AdmissionError, decision::resolve_goal_tracking_decision_in},store::{InferenceAuthority, InferenceState, InferenceStore, StoreError}}, llm::profile_selection::goal_decision_model_id,
+        orchestration::work::{
             goal_outcome::{TerminalOutcome, load_terminal},
             release_goal_judgement_for_terminal_work,
         },
@@ -385,7 +381,7 @@ async fn response_request(
     tracking: &GoalTrackingSnapshot,
     work: &TerminalOutcome,
 ) -> Result<InferenceRequest, sqlx::Error> {
-    let system = crate::app::agent::prompts::render(tx, goal.agent_id, "goal-tracking", &["ai.goal-tracking-system-prompt"]).await?;
+    let system = crate::app::orchestration::prompts::render(tx, goal.agent_id, "goal-tracking", &["ai.goal-tracking-system-prompt"]).await?;
     let prompt = format!(
         "Original Goal title:\n{}\n\nOriginal criteria (HTML):\n{}\n\nCurrent tracking Document (HTML):\n{}\n\nRecorded terminal Work ({:?}):\n{}",
         goal.title,
@@ -424,7 +420,7 @@ async fn unavailable_proof(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
 ) -> Result<Proof, sqlx::Error> {
-    let authority = crate::app::llm::store::terminal_decision_authority(tx, id, PURPOSE).await?;
+    let authority = crate::app::inference::store::terminal_decision_authority(tx, id, PURPOSE).await?;
     Proof::from_authority(id, &authority).map_err(storage)
 }
 
@@ -485,7 +481,7 @@ pub(super) async fn poll(
         return Ok(Poll::Waiting);
     }
     // Account from the physical journal without loading private content twice.
-    let (calls, cost) = crate::app::llm::store::inference_cost(tx, id).await?;
+    let (calls, cost) = crate::app::inference::store::inference_cost(tx, id).await?;
     if !cost.is_finite() || cost < 0.0 {
         return Err(sqlx::Error::Protocol(
             "Invalid Goal Decision journal cost".into(),

@@ -188,7 +188,7 @@ impl Question {
         if changed != 1 {
             return Err(DENIED);
         }
-        crate::app::work::scheduled_admission::request_input(tx, self.work, self.agent, id).await?;
+        crate::app::orchestration::work::scheduled_admission::request_input(tx, self.work, self.agent, id).await?;
         Ok(waiting)
     }
 }

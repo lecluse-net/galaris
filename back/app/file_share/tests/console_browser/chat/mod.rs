@@ -82,7 +82,7 @@ async fn postgres_chat_browser_scopes_deduplicates_and_preserves_old_attachment_
         pool: pool.clone(), encryption:None, secure_cookies:false, shutdown:CancellationToken::new()
     });
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let transport = crate::app::llm::rig::provider_transport().unwrap();
+    let transport = crate::app::inference::transport::provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let get = |op: &str, reference: &str, bearer: &str| {
         let mut endpoint = url::Url::parse(&format!("http://{address}/api/file-share/browser/{op}")).unwrap();
