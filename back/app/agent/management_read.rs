@@ -17,7 +17,7 @@ use super::dialogue::{self, lock_human_dialogue_for_role};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
-    team::Team,
+    user::team::Team,
     user::Actor,
 };
 

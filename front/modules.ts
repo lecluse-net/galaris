@@ -1,6 +1,5 @@
 export const modules = [
     'core/user',
-    'core/team',
     'core/authorize',
     'core/params',
     'app/index',

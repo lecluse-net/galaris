@@ -437,13 +437,6 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
-    '//team/': RouteRecordInfo<
-      '//team/',
-      '/team',
-      Record<never, never>,
-      Record<never, never>,
-      | never
-    >,
     '//topic/': RouteRecordInfo<
       '//topic/',
       '/topic',
@@ -456,6 +449,13 @@ declare module 'vue-router/auto-routes' {
       '/topic/:id',
       { id: ParamValue<true> },
       { id: ParamValue<false> },
+      | never
+    >,
+    '//user/team': RouteRecordInfo<
+      '//user/team',
+      '/team',
+      Record<never, never>,
+      Record<never, never>,
       | never
     >,
     '//user/users': RouteRecordInfo<
@@ -970,14 +970,6 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
-    'core/team/pages/index.vue': {
-      routes:
-        | '//team/'
-      views:
-        | never
-      pathParamNames:
-        | never
-    }
     'app/topic/pages/index.vue': {
       routes:
         | '//topic/'
@@ -993,6 +985,14 @@ declare module 'vue-router/auto-routes' {
         | never
       pathParamNames:
         | 'id'
+    }
+    'core/user/pages/team.vue': {
+      routes:
+        | '//user/team'
+      views:
+        | never
+      pathParamNames:
+        | never
     }
     'core/user/pages/users.vue': {
       routes:

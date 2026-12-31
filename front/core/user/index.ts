@@ -11,6 +11,10 @@ export type { DocumentOpenMode, DocumentLibraryMode } from './services/authServi
 export { default as UserAvatar } from './components/UserAvatar.vue'
 export { default as UserSelect } from './components/UserSelect.vue'
 export type { UserTabContribution } from './userTabs'
-export type { UserTeams } from './userTeamAccess'
 export type { TokenActionContribution } from './tokenActions'
 export { default as UserMenu } from './components/UserMenu.vue'
+export const TeamManager = /* @__PURE__ */ defineAsyncView(() => import('./components/TeamManager.vue'))
+export const TeamMembersDialog = /* @__PURE__ */ defineAsyncView(() => import('./components/TeamMembersDialog.vue'))
+export { teamService } from './services/teamService'
+export type { Team, TeamWrite, Human } from './services/teamService'
+export type { TeamContribution, TeamMember } from './contributions'

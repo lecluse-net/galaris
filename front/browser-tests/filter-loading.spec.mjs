@@ -66,7 +66,7 @@ test('a stale human search failure cannot abort the next search', async ({ page 
       await route.fulfill({ json: search === 'New' ? [{ id: 2, label: 'New human', active: true, avatar_url: null }] : [] })
     }
   })
-  await mount(page, 'core/team/components/TeamEditor.vue', {
+  await mount(page, 'core/user/components/TeamEditor.vue', {
     privileges: ['TEAM_ACCESS', 'TEAM_EDIT', 'TEAM_MEMBERS_EDIT'], props: { contributions: [] },
   })
   const input = page.getByRole('combobox', { name: 'Add a human', exact: true })

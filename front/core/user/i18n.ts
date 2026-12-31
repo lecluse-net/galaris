@@ -1,5 +1,20 @@
 export default {
   fr: {
+    team: {
+      intro: 'Les humains et les agents de vos équipes.',
+      title: 'Équipes', create: 'Nouvelle équipe', edit: 'Modifier l’équipe', details: 'Équipe',
+      addMembers: 'Ajouter des membres', membersOf: 'Membres de {name}',
+      name: 'Nom', description: 'Description', humans: 'Humains', agents: 'Agents IA',
+      manager: 'Chef d’équipe', managerFor: 'Chef d’équipe pour {name}',
+      managerRequired: 'Choisissez un chef d’équipe', replaceManager: 'Remplacer le chef de l’équipe {name} ?',
+      moveNamed: 'Déplacer {name}', moveHint: 'Glisser pour déplacer, ou utiliser les flèches haut et bas.',
+      addHuman: 'Ajouter un humain', addAgent: 'Ajouter un agent', add: 'Ajouter', inactive: 'Inactif',
+      empty: 'Aucun membre', removeNamed: 'Retirer {name} de l’équipe', required: 'Le nom est obligatoire',
+      retry: 'Réessayer', error: 'Impossible de charger ou enregistrer les équipes.',
+      saveError: 'Impossible d’enregistrer toutes les modifications. Réessayez.',
+      confirm: 'Confirmer', deleteTitle: 'Supprimer l’équipe',
+      deleteImpact: 'Supprimer {name} retire les accès issus de cette équipe. Les conversations sont conservées.',
+    },
     userInvitation: {
       send: "Envoyer une invitation par e-mail",
       pending: "Invitation en attente",
@@ -248,6 +263,21 @@ export default {
     },
   },
   en: {
+    team: {
+      intro: 'The humans and agents in your teams.',
+      title: 'Teams', create: 'New team', edit: 'Edit team', details: 'Team',
+      addMembers: 'Add members', membersOf: 'Members of {name}',
+      name: 'Name', description: 'Description', humans: 'Humans', agents: 'AI agents',
+      manager: 'Team lead', managerFor: 'Team lead for {name}',
+      managerRequired: 'Choose a team lead', replaceManager: 'Replace the team lead for {name}?',
+      moveNamed: 'Move {name}', moveHint: 'Drag to move, or use the up and down arrow keys.',
+      addHuman: 'Add a human', addAgent: 'Add an agent', add: 'Add', inactive: 'Inactive',
+      empty: 'No members', removeNamed: 'Remove {name} from team', required: 'A name is required',
+      retry: 'Retry', error: 'Could not load or save teams.',
+      saveError: 'Could not save all changes. Please retry.',
+      confirm: 'Confirm', deleteTitle: 'Delete team',
+      deleteImpact: 'Deleting {name} removes access inherited from this team. Conversations are retained.',
+    },
     userInvitation: {
       send: "Send an invitation by email",
       pending: "Invitation pending",
@@ -496,6 +526,21 @@ export default {
     },
   },
   zh: {
+    team: {
+      intro: '团队中的人类用户和智能体。',
+      title: '团队', create: '新建团队', edit: '编辑团队', details: '团队',
+      addMembers: '添加成员', membersOf: '{name}的成员',
+      name: '名称', description: '描述', humans: '人类用户', agents: 'AI 智能体',
+      manager: '团队负责人', managerFor: '{name}的团队负责人',
+      managerRequired: '请选择团队负责人', replaceManager: '是否更换{name}的团队负责人？',
+      moveNamed: '移动 {name}', moveHint: '拖动以移动，或使用上下方向键。',
+      addHuman: '添加用户', addAgent: '添加智能体', add: '添加', inactive: '未激活',
+      empty: '暂无成员', removeNamed: '将 {name} 从团队移除', required: '名称不能为空',
+      retry: '重试', error: '无法加载或保存团队。',
+      saveError: '无法保存所有更改，请重试。',
+      confirm: '确认', deleteTitle: '删除团队',
+      deleteImpact: '删除 {name} 将移除通过此团队获得的访问权限。已有对话将保留。',
+    },
     userInvitation: {
       send: "通过邮件发送邀请",
       pending: "等待接受邀请",

@@ -298,7 +298,7 @@ current decision privilege; restoring revoked rights does not replay an earlier 
 Native calls also require `CHAT_CALL` in a personal conversation; teams are not their sole control.
 
 Sources: [accounts](../../../back/core/user/mod.rs), [authorization](../../../back/core/authorize/mod.rs),
-[teams](../user/teams.md), [team contract](../../../back/core/team/mod.rs).
+[teams](../user/teams.md), [team contract](../../../back/core/user/team/mod.rs).
 
 <a id="agents"></a>
 ## 4. Agent identity and management
@@ -4862,8 +4862,7 @@ Each declared module maps to one or more sections. Runtime activation and config
 
 | Module | Capability/section |
 |---|---|
-| `core.user` | [Accounts, sessions, MFA, tokens, profile](#comptes) |
-| `core.team` | [Mixed teams, membership and ordering](#comptes) |
+| `core.user` | [Accounts, sessions, MFA, tokens, profile, mixed teams and memberships](#comptes) |
 | `core.authorize` | [Privileges, roles, assignments and access](#comptes) |
 | `core.params` | [Persistent settings and governed defaults](#exploitation) |
 | `core.dbadmin` | [Schema/dataset convergence and updates](#exploitation) |
@@ -4945,8 +4944,7 @@ rather than independent applications.
 
 | Module | Screens/contribution |
 |---|---|
-| `core/user` | Login, registration, users, tokens, account preferences and help acknowledgements |
-| `core/team` | Teams/membership |
+| `core/user` | Login, registration, users, teams, memberships, tokens, account preferences and help acknowledgements |
 | `core/authorize` | Roles, privileges, assignments and profile |
 | `core/params` | Categorised preferences, harnesses and file indexing |
 | `app/index` | Home, welcome, dashboard, composite Agents/Services/Activity pages, About, credits, licence and unknown-page handling |

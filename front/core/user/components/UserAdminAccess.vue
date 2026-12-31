@@ -91,7 +91,7 @@ import { userTeams } from '../userTeamAccess'
 
 type AccessKind = 'role' | 'team'
 type Option = { id: number; label: string }
-type Team = Awaited<ReturnType<NonNullable<typeof userTeams>['listMemberships']>>[number]
+type Team = Awaited<ReturnType<(typeof userTeams)['listMemberships']>>[number]
 type AssignedRole = Pick<AssignmentWithRole, 'id' | 'role' | 'is_default'>
 
 const { userId, disabled, eligibleManager, refreshUserList } = defineProps<{
@@ -107,7 +107,7 @@ const privilegeStore = usePrivilegeStore()
 const authStore = useAuthStore()
 const authorizeStore = useAuthorizeStore()
 const canManageRoles = computed(() => privilegeStore.hasPrivilege(privileges.MANAGE_ASSIGNMENT))
-const canReadTeams = computed(() => !!userTeams && privilegeStore.hasPrivilege(privileges.TEAM_ACCESS))
+const canReadTeams = computed(() => privilegeStore.hasPrivilege(privileges.TEAM_ACCESS))
 const canManageTeams = computed(() => canReadTeams.value && privilegeStore.hasPrivilege(privileges.TEAM_MEMBERS_EDIT))
 const canAssignManager = computed(() => (userId ? canReadTeams.value : canManageTeams.value)
   && privilegeStore.hasPrivilege(privileges.TEAM_EDIT))
@@ -121,7 +121,7 @@ const catalogue = useAuthorizeCatalogueStore()
 const active = useActiveCatalogueReader(() => canManageRoles.value || undefined, () => catalogue.retainRoleOptions())
 useActiveCatalogueReader(() => canManageTeams.value ? userTeams : undefined, access => access.retainCatalogue())
 const roles = computed(() => catalogue.roleOptions ?? [])
-const teams = computed(() => canReadTeams.value ? userTeams?.catalogue() ?? [] : [])
+const teams = computed(() => canReadTeams.value ? userTeams.catalogue() : [])
 const teamById = computed(() => new Map(teams.value.map(team => [team.id, team])))
 const assignments = ref<AssignedRole[]>([])
 const memberships = ref<Team[]>([])
@@ -184,7 +184,7 @@ async function load(kind: AccessKind) {
         catalogue.loadRoleOptions(), userId ? authorizeService.getUserAssignments(userId) : [],
       ])
       assignments.value = current
-    } else if (userTeams) {
+    } else {
       const [, current] = await Promise.all([
         canManageTeams.value ? userTeams.loadCatalogue() : undefined, userId ? userTeams.listMemberships(userId) : [],
       ])
@@ -226,7 +226,7 @@ function add(kind: AccessKind, selected: Option) {
       } else {
         draft.value = { ...draft.value, role_ids: [...draft.value.role_ids, role.id] }
       }
-    } else if (userTeams) {
+    } else {
       const team = teams.value.find(team => team.id === selected.id)
       if (!team || teamRows.value.some(row => row.id === selected.id)) return
       if (userId) {
@@ -269,7 +269,7 @@ function remove(kind: AccessKind, row: Option) {
         if (row.id === authorizeStore.activeRole?.id) void privilegeStore.refreshPrivileges()
       }
       refreshUserList?.()
-    } else if (userTeams) {
+    } else {
       await userTeams.membership(row.id, currentUserId, false)
       memberships.value = memberships.value.filter(item => item.id !== row.id)
       refreshUserList?.()
@@ -283,7 +283,7 @@ function isTeamManager(teamId: number): boolean {
 }
 
 function setTeamManager(row: Option) {
-  if (!canAssignManager.value || !eligibleManager || disabled || states.team.saving || !userTeams) return
+  if (!canAssignManager.value || !eligibleManager || disabled || states.team.saving) return
   const team = currentTeams.value.find(team => team.id === row.id)
   if (!team) return
   const service = userTeams

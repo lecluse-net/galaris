@@ -12,10 +12,9 @@ import { configureNavigation } from '@/core/navigation/composables/useNavigation
 import type { NavigationModule } from '@/core/navigation/types'
 import { configureSettings, messagingBridgeSettings, type SettingsModule } from '@/core/params/bridgeSettings'
 import { configureLogCleanup, type CleanupContribution } from '@/core/params/services/logCleanupService'
-import { configureTeams, type TeamContribution } from '@/core/team/contributions'
+import { configureTeams, type TeamContribution } from '@/core/user/contributions'
 import { configureTokenActions, type TokenActionContribution } from '@/core/user/tokenActions'
 import { configureUserTabs, type UserTabContribution } from '@/core/user/userTabs'
-import { configureUserTeams, type UserTeams } from '@/core/user/userTeamAccess'
 import { configureConversationPanel, type ConversationPanelContribution } from '@/core/util/conversationPanel'
 import { configureEditorVoice, type EditorVoiceProvider } from '@/core/util/editorVoice'
 import { configureNetworkRequirements, type NetworkAccessRequirement } from '@/core/util/networkAddress'
@@ -52,7 +51,6 @@ configureNetworkRequirements(Object.values(import.meta.glob<NetworkAccessRequire
 configureRichContent(Object.values(import.meta.glob<RichContentContribution>('../app/*/richContent.ts', { eager: true, import: 'default' })))
 configureDocumentEditors(Object.values(import.meta.glob<WorkingDocumentEditorContribution>('../app/*/documentEditor.ts', { eager: true, import: 'default' })))
 configureTeams(active(import.meta.glob<TeamContribution>('../app/*/team.ts', { eager: true, import: 'default' })))
-configureUserTeams(active(import.meta.glob<UserTeams>('../core/*/userTeams.ts', { eager: true, import: 'default' }))[0])
 configureTokenActions(active(import.meta.glob<TokenActionContribution>('../app/*/tokenAction.ts', { eager: true, import: 'default' })))
 configureUserTabs(active(import.meta.glob<UserTabContribution>('../app/*/userTab.ts', { eager: true, import: 'default' })))
 configureConversationPanel(active(import.meta.glob<ConversationPanelContribution>('../app/*/conversationPanel.ts', { eager: true, import: 'default' }))[0])

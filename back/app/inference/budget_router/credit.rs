@@ -1,7 +1,7 @@
 use super::*;
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
-use crate::core::team::has_active_manager;
+use crate::core::user::team::has_active_manager;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

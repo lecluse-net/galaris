@@ -123,7 +123,7 @@ async fn directory(
     let result = if own {
         let account = items.pop().ok_or_else(missing)?;
         let edit = admin || grants.contains("LLM_BUDGET_EDIT_OWN");
-        let request = crate::core::team::has_active_manager(&mut tx, actor.user.id, None).await?;
+        let request = crate::core::user::team::has_active_manager(&mut tx, actor.user.id, None).await?;
         json!({"account":account,"can_configure_own":edit,"can_request_credit":request})
     } else {
         json!({"items":items,"total":total})

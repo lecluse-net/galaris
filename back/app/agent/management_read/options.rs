@@ -7,7 +7,7 @@ use sqlx::{FromRow, PgExecutor, PgPool, types::Json};
 
 use crate::{
     app::agent::dialogue,
-    core::{authorize, store::Store, team::Team, user::Actor},
+    core::{authorize, store::Store, user::team::Team, user::Actor},
 };
 
 #[derive(FromRow)]

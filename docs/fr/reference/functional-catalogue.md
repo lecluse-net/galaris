@@ -371,7 +371,7 @@ de compte. `agent_list` accepte aussi un filtre d’équipe. Cette découverte n
 droit de contact, de partage ou de gestion.
 
 Sources : [comptes](../../../back/core/user/mod.rs), [autorisations](../../../back/core/authorize/mod.rs),
-[équipes](../user/teams.md), [contrat des équipes](../../../back/core/team/mod.rs).
+[équipes](../user/teams.md), [contrat des équipes](../../../back/core/user/team/mod.rs).
 
 <a id="agents"></a>
 ## 4. Identité et gestion des agents
@@ -6012,8 +6012,7 @@ d’activation et de configuration restent celles du runtime.
 
 | Module | Fonction couverte / section |
 |---|---|
-| `core.user` | [Comptes, sessions, MFA, tokens, profil](#comptes) |
-| `core.team` | [Équipes mixtes, membres et ordre](#comptes) |
+| `core.user` | [Comptes, sessions, MFA, tokens, profil, équipes mixtes et appartenances](#comptes) |
 | `core.authorize` | [Privilèges, rôles, affectations et accès](#comptes) |
 | `core.params` | [Réglages persistants et défauts gouvernés](#exploitation) |
 | `core.dbadmin` | [Convergence de schéma, datasets et mises à jour](#exploitation) |
@@ -6095,8 +6094,7 @@ des formulaires/guides aux écrans communs, plutôt qu’une application indépe
 
 | Module | Écrans ou contribution |
 |---|---|
-| `core/user` | Connexion, inscription, utilisateurs, tokens, préférences du compte et acquittements des aides |
-| `core/team` | Équipes et composition des membres |
+| `core/user` | Connexion, inscription, utilisateurs, équipes, appartenances, tokens, préférences du compte et acquittements des aides |
 | `core/authorize` | Rôles, privilèges, affectations et profil |
 | `core/params` | Préférences par rubrique, harnais et indexation des fichiers |
 | `app/index` | Accueil, bienvenue, dashboard, pages composites Agents/Services/Activité, À propos, crédits, licence et page inconnue |

@@ -36,7 +36,7 @@
         <UserManager :authorization-label="userAuthorizationLabel" @open-authorizations="openAuthorizations" />
       </q-tab-panel>
 
-      <q-tab-panel v-if="canView('teams') && userTeams" name="teams" class="q-pa-none q-pt-md">
+      <q-tab-panel v-if="canView('teams')" name="teams" class="q-pa-none q-pt-md">
         <component :is="userTeams.manager" />
       </q-tab-panel>
 

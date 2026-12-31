@@ -40,9 +40,9 @@ function administration(t) {
     '../catalogueAccess': access,
     '../services/authorize.service': load('../authorize/services/authorize.service.ts'),
   }).useAuthorizeCatalogueStore(instance)
-  const teams = load('../team/stores/teamStore.ts', {
+  const teams = load('./stores/teamStore.ts', {
     '@/core/authorize/facade': access,
-    '../services/teamService': load('../team/services/teamService.ts'),
+    '../services/teamService': load('./services/teamService.ts'),
     '@/core/util/composition/people/userAvatarEvents': { observeUserAvatarChanges: refresh => { state.avatar = refresh; return () => {} } },
   }).useTeamStore(instance)
   t.after(() => { teams.$dispose(); roles.$dispose() })

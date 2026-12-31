@@ -14,7 +14,7 @@
     },
     {
       "source": "app/agent",
-      "target": "core/team"
+      "target": "core/user"
     },
     {
       "source": "app/agent",
@@ -438,10 +438,6 @@
     },
     {
       "source": "app/index",
-      "target": "core/team"
-    },
-    {
-      "source": "app/index",
       "target": "core/user"
     },
     {
@@ -862,22 +858,6 @@
     },
     {
       "source": "core/params",
-      "target": "core/util"
-    },
-    {
-      "source": "core/team",
-      "target": "core/api"
-    },
-    {
-      "source": "core/team",
-      "target": "core/authorize"
-    },
-    {
-      "source": "core/team",
-      "target": "core/user"
-    },
-    {
-      "source": "core/team",
       "target": "core/util"
     },
     {

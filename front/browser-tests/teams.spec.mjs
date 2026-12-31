@@ -171,7 +171,7 @@ for (const viewport of [{ width: 1400, height: 1000 }, { width: 390, height: 850
 
 test('new team retries a failed membership save without recreating the team or losing its draft', async ({ page }) => {
   const writes = await teamFixtures(page, { failFirstAgentSave: true })
-  await mount(page, 'core/team/components/TeamManager.vue', { privileges: ['TEAM_ACCESS', 'TEAM_EDIT', 'TEAM_MEMBERS_EDIT'] })
+  await mount(page, 'core/user/components/TeamManager.vue', { privileges: ['TEAM_ACCESS', 'TEAM_EDIT', 'TEAM_MEMBERS_EDIT'] })
   await page.getByRole('button', { name: 'New team' }).click()
   await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill('Support')
   await page.getByRole('combobox', { name: 'Team lead' }).click()
@@ -190,7 +190,7 @@ test('new team retries a failed membership save without recreating the team or l
 
 test('dragging a team persists its position and later editing preserves the order', async ({ page }) => {
   const writes = await teamFixtures(page)
-  await mount(page, 'core/team/components/TeamManager.vue', { privileges: ['TEAM_ACCESS', 'TEAM_EDIT'] })
+  await mount(page, 'core/user/components/TeamManager.vue', { privileges: ['TEAM_ACCESS', 'TEAM_EDIT'] })
   const rows = page.locator('tbody tr')
   const handle = page.getByRole('button', { name: 'Move Direction', exact: true })
   await expect(handle).toBeEnabled()
@@ -222,7 +222,7 @@ test('dragging a team persists its position and later editing preserves the orde
 test('touch dragging supports cancellation and moves teams in the mobile list', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 850 })
   const writes = await teamFixtures(page)
-  await mount(page, 'core/team/components/TeamManager.vue', { privileges: ['TEAM_ACCESS', 'TEAM_EDIT'] })
+  await mount(page, 'core/user/components/TeamManager.vue', { privileges: ['TEAM_ACCESS', 'TEAM_EDIT'] })
   const handle = page.getByRole('button', { name: 'Move Direction', exact: true })
   await expect(handle).toBeEnabled()
   await page.evaluate(() => document.fonts.ready)

@@ -453,7 +453,7 @@ async fn create(
         &role_ids,
         body.default_role_id,
     ).await?;
-    crate::core::team::assign_initial_teams(
+    crate::core::user::team::assign_initial_teams(
         &mut tx,
         actor.user.id,
         &account,

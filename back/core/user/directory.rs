@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, PgExecutor, types::Json as SqlJson};
 
 use super::{PROFILE_COLUMNS, Profile};
-use crate::core::{authorize, http::ApiError, team};
+use crate::core::{authorize, http::ApiError, user::team};
 
 static USERS: crate::core::store::Snapshot<HashMap<i32, Arc<Profile>>> =
     crate::core::store::Snapshot::new(&["users"]);

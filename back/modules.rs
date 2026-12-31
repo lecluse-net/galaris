@@ -326,6 +326,9 @@ pub const ACTIVE: &[Module] = &[
             &user::models::USER_HELP_DISMISSAL,
             &user::models::USER_TOKEN,
             &user::models::REFRESH_SESSION,
+            &user::models::AGENT_GROUPS,
+            &user::models::TEAM_AUDIT,
+            &user::models::TEAM_USERS,
         ],
         privileges: user::privileges::DEFINITIONS,
         dataset: None,
@@ -355,7 +358,6 @@ pub const ACTIVE: &[Module] = &[
         }),
         ..Module::new("core.authorize")
     },
-    core::team::MODULE,
     core::storage::MODULE,
     app::incident::MODULE,
     app::services::MODULE,

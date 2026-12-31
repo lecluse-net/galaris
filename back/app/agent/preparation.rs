@@ -12,7 +12,7 @@ use sqlx::{FromRow, PgPool};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
-    team,
+    user::team,
     user::{self, Actor, Manager},
 };
 

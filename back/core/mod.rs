@@ -37,7 +37,6 @@ pub mod settings;
 pub use galaris_core_settings as settings;
 pub(crate) mod storage;
 pub(crate) mod store;
-pub(crate) mod team;
 #[cfg(any(test, galaris_coverage))]
 pub(crate) mod tls;
 #[cfg(not(any(test, galaris_coverage)))]

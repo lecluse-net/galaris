@@ -1847,7 +1847,7 @@ keeping the former owner as an editor. The internal process E2E journey transfer
 and reopens the definition in the assembled application.
 Team sections contain Agents then Users, preserving separate identities even when IDs overlap,
 and repeating members belonging to several teams. Human membership HTTP tests in
-`core/team/tests/test_authorization.py` restrict metadata to the authorized directory or self,
+`back/app/document/tests/team_tests.rs` restrict metadata to the authorized directory or self,
 exclude deleted teams and retain team order.
 The common selector also checks actual user and agent images and avatar reuse across
 openings. `front/app/share/ownerCache.test.mjs` exercises the Documents, Dataset and Process

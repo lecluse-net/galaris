@@ -518,7 +518,7 @@ import { hasStoreCatalogueRead, onReadSessionChanged, onSessionReadInvalidation,
 import { AgentAuxiliaryDialogs, AvatarGenerationDialog, AgentMcpPanel } from '@/app/agent'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { captureAdministrationAccess } from '@/core/authorize/facade'
-import { TeamMembersDialog } from '@/core/team'
+import { TeamMembersDialog } from '@/core/user'
 
 const props = defineProps<{ previewAgent?: Agent; requestedAgentId?: number }>()
 const previewAgentId = computed(() => props.previewAgent?.id)

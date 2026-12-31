@@ -156,7 +156,7 @@ const canDelete = computed(() => privilegeStore.hasPrivilege(privileges.DELETE_U
 const canReadAssignments = computed(() => privilegeStore.hasAnyPrivilege([
   privileges.READ_ASSIGNMENT, privileges.MANAGE_ASSIGNMENT,
 ]))
-const canReadTeams = computed(() => !!userTeams && privilegeStore.hasPrivilege(privileges.TEAM_ACCESS))
+const canReadTeams = computed(() => privilegeStore.hasPrivilege(privileges.TEAM_ACCESS))
 const users = ref<UserListEntry[]>([])
 const loading = ref(false)
 const submitting = ref(false)
@@ -168,7 +168,7 @@ const catalogue = useAuthorizeCatalogueStore()
 const active = useActiveCatalogueReader(() => canReadAssignments.value || undefined, () => catalogue.retainRoleOptions())
 useActiveCatalogueReader(() => canReadTeams.value ? userTeams : undefined, access => access.retainCatalogue())
 const roles = computed(() => catalogue.roleOptions ?? [])
-const teams = computed(() => canReadTeams.value ? userTeams?.catalogue() ?? [] : [])
+const teams = computed(() => canReadTeams.value ? userTeams.catalogue() : [])
 const teamById = computed(() => new Map(teams.value.map(team => [team.id, team])))
 const loadingOptions = ref(false)
 const roleOptions = computed(() => roles.value.map(role => ({ value: role.id, label: localizedAuthorizeLabel(role) })))
@@ -251,7 +251,7 @@ async function loadFilterOptions() {
   loadingOptions.value = true
   const [roleResult, teamResult] = await Promise.allSettled([
     canReadAssignments.value ? catalogue.loadRoleOptions() : undefined,
-    canReadTeams.value && userTeams ? userTeams.loadCatalogue() : undefined,
+    canReadTeams.value ? userTeams.loadCatalogue() : undefined,
   ])
   if (version !== optionsVersion) return
   loadingOptions.value = false

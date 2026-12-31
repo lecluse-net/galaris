@@ -78,7 +78,7 @@ pub(in crate::app::agent) async fn validate_teams(
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
     if !team_ids.is_empty() {
-        let found = crate::core::team::lock_active(db, team_ids).await?;
+        let found = crate::core::user::team::lock_active(db, team_ids).await?;
         if found != team_ids {
             return Err(bad_selection(
                 headers,

@@ -415,7 +415,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         user::routes()
             .merge(account_routes())
             .merge(authorize::routes())
-            .merge(core::team::user_routes(project_team_access))
+            .merge(core::user::team::user_routes(project_team_access))
             .merge(app::inference::budget_router::routes())
             .merge(app::llm::provider_router::chatgpt_routes())
             .merge(params::routes())

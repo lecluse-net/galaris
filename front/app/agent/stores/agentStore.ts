@@ -4,7 +4,7 @@ import {
 } from '@/core/util/facade'
 import { defineStore } from 'pinia'
 import { sessionGeneration } from '@/core/api'
-import { useTeamStore } from '@/core/team/facade'
+import { useTeamStore } from '@/core/user/facade'
 import { titleLabel } from '../titleLabels'
 import { agentService, titleService, agentGroupService, type Agent, type AgentCreate, type AgentUpdate, type Title, type TitleCreate, type TitleUpdate, type ExecutorDriverInfo } from '../services/agentService'
 import { getAgentSelection as readAgentSelection, type AgentSelectionOption, type AgentSelectionScope } from '../services/agentSelectionService'

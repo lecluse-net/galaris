@@ -15,6 +15,7 @@ pub mod privileges;
 mod session_reads;
 mod sessions;
 mod smtp;
+pub(crate) mod team;
 mod tokens;
 
 use axum::{

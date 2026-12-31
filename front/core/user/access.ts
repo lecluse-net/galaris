@@ -1,7 +1,4 @@
 import { privilegeCatalogueEnabled, privileges } from '@/core/authorize'
-import { modules } from '@/modules'
-
-const teamsEnabled = modules.includes('core/team')
 
 export const userAdministrationTabs = [
   { name: 'users', labelKey: 'usersAdmin.tabUsers', icon: 'people',
@@ -17,6 +14,5 @@ export const userAdministrationTabs = [
 export function visibleUserAdministrationTabs(hasAnyPrivilege: (codes: readonly string[]) => boolean) {
   return userAdministrationTabs.filter(tab =>
     (tab.name !== 'privileges' || privilegeCatalogueEnabled)
-    && (tab.name !== 'teams' || teamsEnabled)
     && hasAnyPrivilege(tab.privileges))
 }

@@ -1,5 +1,5 @@
 import { defineAsyncComponent } from 'vue'
-import type { TeamContribution } from '@/core/team'
+import type { TeamContribution } from '@/core/user'
 import { retainStoreCatalogue } from '@/core/util/facade'
 import { teamService } from './services/teamService'
 import { useAgentStore } from './stores/agentStore'

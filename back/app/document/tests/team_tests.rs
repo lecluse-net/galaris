@@ -215,7 +215,7 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let app = user::routes()
         .merge(crate::account_routes())
-        .merge(crate::core::team::user_routes(crate::project_team_access))
+        .merge(crate::core::user::team::user_routes(crate::project_team_access))
         .with_state(state.clone());
     let server = tokio::spawn(async move {
         axum::serve(
@@ -493,9 +493,9 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
     let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
         else { unreachable!() };
     connected(&pool, true);
-    let before = crate::core::team::get(&pool, primary).await.unwrap().unwrap();
+    let before = crate::core::user::team::get(&pool, primary).await.unwrap().unwrap();
     assert_eq!(before.name, saved["name"]);
-    assert!(before.order < crate::core::team::get(&pool, secondary).await.unwrap().unwrap().order);
+    assert!(before.order < crate::core::user::team::get(&pool, secondary).await.unwrap().unwrap().order);
     expect(
         json_body(
             endpoint(Method::PUT, &position, &edit_token),
@@ -522,10 +522,10 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
     .await
     .unwrap();
     assert_eq!(order, [secondary, primary]);
-    let after = crate::core::team::get(&pool, primary).await.unwrap().unwrap();
-    let preceding = crate::core::team::get(&pool, secondary).await.unwrap().unwrap();
+    let after = crate::core::user::team::get(&pool, primary).await.unwrap().unwrap();
+    let preceding = crate::core::user::team::get(&pool, secondary).await.unwrap().unwrap();
     assert!(after.order > preceding.order);
-    let page = crate::core::team::page(&pool, i64::from(preceding.order), 2).await.unwrap();
+    let page = crate::core::user::team::page(&pool, i64::from(preceding.order), 2).await.unwrap();
     assert_eq!(page.iter().map(|team| team.id).collect::<Vec<_>>(), order);
     connected(&pool, false);
     let audits = |action| {
@@ -554,7 +554,7 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
         "http://{}/api/teams/{primary}",
         listener.local_addr().unwrap()
     );
-    let failing_app = crate::core::team::user_routes(projection_failure).with_state(state);
+    let failing_app = crate::core::user::team::user_routes(projection_failure).with_state(state);
     let failing_server =
         tokio::spawn(async move { axum::serve(listener, failing_app).await.unwrap() });
     expect(

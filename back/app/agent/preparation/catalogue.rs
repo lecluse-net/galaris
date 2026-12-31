@@ -6,7 +6,7 @@ use crate::{
     core::{
         authorize,
         http::{ApiError, AppState, localized},
-        store, team,
+        store, user::team,
         user::{Actor, lock_account_sharing},
     },
 };

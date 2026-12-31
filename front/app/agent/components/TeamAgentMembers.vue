@@ -45,7 +45,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { TeamMember } from '@/core/team'
+import type { TeamMember } from '@/core/user'
 import AgentAvatar from './AgentAvatar.vue'
 import AgentSelect from './AgentSelect.vue'
 import AgentTeamSelect from './AgentTeamSelect.vue'

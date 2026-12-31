@@ -38,7 +38,7 @@ function setup() {
     vue, pinia, axios,
     '@/core/api': api,
     '@/core/util/facade': catalogue,
-    '@/core/team/facade': { useTeamStore: () => ({ agentGroups: [] }) },
+    '@/core/user/facade': { useTeamStore: () => ({ agentGroups: [] }) },
     '../services/agentSelectionService': loadTypescript(new URL('./services/agentSelectionService.ts', import.meta.url), { '@/core/api': api }),
     '../titleLabels': titleLabels,
     '../services/teamService': loadTypescript(new URL('./services/teamService.ts', import.meta.url), {

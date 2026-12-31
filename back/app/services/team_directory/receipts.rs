@@ -53,7 +53,7 @@ async fn member_receipt_visible(
     if DirectoryRead::member_team_id(arguments) != Some(i64::from(team_id)) {
         return Ok(false);
     }
-    if crate::core::team::lock_active_groups(db, &[team_id])
+    if crate::core::user::team::lock_active_groups(db, &[team_id])
         .await
         .map_err(|_| InferenceError::Storage)?
         .is_empty()
@@ -79,7 +79,7 @@ async fn member_receipt_visible(
     if users.is_empty() {
         return Ok(true);
     }
-    let visible = crate::core::team::lock_member_users(db, team_id, &users)
+    let visible = crate::core::user::team::lock_member_users(db, team_id, &users)
         .await
         .map_err(|_| InferenceError::Storage)?;
     Ok(visible.len() == users.len())
@@ -115,7 +115,7 @@ pub(crate) async fn current_list_visible(
     if ids.is_empty() {
         return Ok(true);
     }
-    let visible = crate::core::team::lock_active_groups(db, &ids)
+    let visible = crate::core::user::team::lock_active_groups(db, &ids)
         .await
         .map_err(|_| InferenceError::Storage)?;
     Ok(ids.len() == visible.len())

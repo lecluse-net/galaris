@@ -11,7 +11,7 @@
 </template>
 
 <script setup lang="ts">
-import { UserAvatar } from '@/core/user'
+import UserAvatar from './UserAvatar.vue'
 import type { Team } from '../services/teamService'
 defineProps<{ team: Team }>()
 </script>

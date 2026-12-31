@@ -14,7 +14,7 @@ use crate::core::{
     authorize,
     store::Invalidation,
     http::{ApiError, AppState, localized},
-    team::{audit_agent_membership, audit_agent_memberships},
+    user::team::{audit_agent_membership, audit_agent_memberships},
     user::{Actor, lock_account_sharing},
 };
 
@@ -115,7 +115,7 @@ pub(super) async fn set_membership(
     agent: i32,
     present: bool,
 ) -> Result<bool, ApiError> {
-    if crate::core::team::lock_active(db, &[team]).await?.is_empty() {
+    if crate::core::user::team::lock_active(db, &[team]).await?.is_empty() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Team not found"));
     }
     let agent_found = sqlx::query_scalar::<_, i32>(

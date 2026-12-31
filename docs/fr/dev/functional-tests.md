@@ -2016,7 +2016,7 @@ hors périmètre ou par un simple éditeur et préservent l’ancien propriétai
 Le parcours E2E des processus internes transfère puis rouvre une définition dans l’application.
 Chaque équipe présente les Agents puis les Utilisateurs, avec des identités distinctes même
 lorsque les identifiants se recoupent et des membres répétés dans leurs différentes équipes.
-Les tests HTTP de `core/team/tests/test_authorization.py` limitent les appartenances humaines
+Les tests HTTP de `back/app/document/tests/team_tests.rs` limitent les appartenances humaines
 à l’annuaire autorisé ou à soi-même, excluent les équipes supprimées et conservent leur ordre.
 La recherche d’agent sans distinction de casse ni d’accents conserve le choix courant et les
 sections d’équipe dans `agent-selection.spec.mjs`.
