@@ -8,7 +8,7 @@ use crate::{
         worker as inference,
     },
     core::{
-        params::crypto::Encryption,
+        crypto::Encryption,
         util::redact_secrets,
     },
 };

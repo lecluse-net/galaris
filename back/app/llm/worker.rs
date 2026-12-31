@@ -29,7 +29,7 @@ use crate::{
         work,
     },
     core::{
-        params::{self, crypto::Encryption},
+        crypto::Encryption, params,
         storage,
     },
 };

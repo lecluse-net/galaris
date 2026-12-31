@@ -34,7 +34,7 @@ use crate::{
         },
         work::inference::{WorkClaim, WorkDriver},
     },
-    core::{database, http::AppState, params::crypto::Encryption, settings::Settings},
+    core::{database, http::AppState, crypto::Encryption, settings::Settings},
 };
 
 use super::{EmbeddedOrigin, routes};

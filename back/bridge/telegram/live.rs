@@ -11,7 +11,7 @@ use crate::{
         connection::messenger_account::messenger_values_in,
         messenger::external_ingress::{self, IngressError, ObservedText, RoomKind, Scope},
     },
-    core::{http::AppState, params::crypto::Encryption},
+    core::{http::AppState, crypto::Encryption},
 };
 
 use super::{

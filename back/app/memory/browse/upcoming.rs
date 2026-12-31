@@ -3,7 +3,7 @@
 use super::{calendar_match, request::timezone_name, selection_with_catalogue};
 use crate::{
     app::{file_share, harness::contracts::InferenceError, messenger},
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 use chrono::{DateTime, Datelike, TimeDelta, Utc};
 use chrono_tz::Tz;

@@ -6,7 +6,7 @@ use crate::{
         harness::contracts::{InferenceError, InferenceRequest},
         skill,
     },
-    core::{authorize, params::crypto::Encryption, websocket::notify},
+    core::{authorize, crypto::Encryption, websocket::notify},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

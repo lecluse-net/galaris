@@ -2,7 +2,7 @@
 //! records dispatch in the same transaction as account resolution. Only a
 //! committed dispatch may consume the prepared request, exactly once.
 use super::{catalog_validation, configuration_fields};
-use crate::{app::connection::runtime::ConnectionValues, core::params::crypto::Encryption};
+use crate::{app::connection::runtime::ConnectionValues, core::crypto::Encryption};
 use reqwest::{Client, Request};
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};

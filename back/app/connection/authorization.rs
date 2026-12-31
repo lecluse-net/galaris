@@ -9,7 +9,7 @@ use super::{
     management_write::{lock_mutability, lock_personal, recheck},
     oauth::invalid,
 };
-use crate::core::{http::ApiError, params::crypto::Encryption, user::Actor};
+use crate::core::{http::ApiError, crypto::Encryption, user::Actor};
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

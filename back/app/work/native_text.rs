@@ -17,7 +17,7 @@ use crate::{
         },
         llm::store::InferenceStore,
     },
-    core::{authorize, params::crypto::Encryption},
+    core::{authorize, crypto::Encryption},
 };
 
 use super::{

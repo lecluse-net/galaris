@@ -2,7 +2,7 @@ use super::{native_capabilities as caps, service_detail::HUMAN_ONLY, service_rea
 use crate::app::connection::parameters::{self, GlobalParams, GlobalUpdate};
 use crate::{
     app::{connection::capabilities, harness::contracts::InferenceError},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

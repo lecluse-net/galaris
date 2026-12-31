@@ -5,7 +5,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 const DOMAIN: &[u8] = b"galaris-action-v1:";
 

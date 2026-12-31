@@ -30,7 +30,7 @@ use crate::{
         caldav::{self, Changes},
         transport::{self, Authorization, Request},
     },
-    core::{http::ApiError, params::crypto::Encryption},
+    core::{http::ApiError, crypto::Encryption},
 };
 
 #[derive(FromRow)]

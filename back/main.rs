@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::core::{
     authorize, database, dbadmin, health,
     http::{AppState, rate_limit::RateLimit},
-    params::{self, crypto::Encryption},
+    crypto::Encryption, params,
     settings::Settings,
     user, websocket,
 };

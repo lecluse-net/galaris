@@ -63,7 +63,7 @@ impl InferenceStore {
     pub(crate) async fn start_decision_call_in(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
-        encryption: Option<&crate::core::params::crypto::Encryption>,
+        encryption: Option<&crate::core::crypto::Encryption>,
         lease: &Lease,
         binding: &DecisionProfileBinding,
         permit: &DecisionPermit,

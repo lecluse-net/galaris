@@ -13,7 +13,7 @@ use crate::{
         llm::store::InferenceAuthority,
         services::{deferred::{self, Context}, native_capabilities},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::{

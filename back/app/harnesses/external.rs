@@ -12,7 +12,7 @@ use super::{
     configuration::{self, ReadError},
     endpoints::normalized,
 };
-use crate::core::params::{crypto::Encryption, reveal_managed_secret};
+use crate::core::{crypto::Encryption, params::reveal_managed_secret};
 
 pub(crate) const DRIVER: &str = "openai_messages";
 

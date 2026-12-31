@@ -17,7 +17,7 @@ use crate::{
         decision::{DecisionQuestions, DecisionRequest, ProviderDecisionResponse},
     },
     bridge::systemone::{self, DecisionError, Protocol},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::super::{profile_selection::effective_goal_profile_id, store::Claim};

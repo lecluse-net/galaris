@@ -28,7 +28,7 @@ use crate::{
         mcp::native::console::work::{WorkTool, WorkTools},
         services::team_directory::{DirectoryRead, DirectoryReads, PolicyScope},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::{PendingToolSession, refuse_callback, wire::send_frame};

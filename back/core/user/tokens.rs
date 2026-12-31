@@ -13,7 +13,7 @@ use sqlx::{FromRow, PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 use super::{WebAccount, password::random_token};
 use crate::core::{
     http::{ApiError, AppState, localized},
-    params::crypto::Encryption,
+    crypto::Encryption,
 };
 
 /// Bind only the durable token ID to a job. Each later check must pin that

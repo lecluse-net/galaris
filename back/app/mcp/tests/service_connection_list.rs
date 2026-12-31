@@ -105,7 +105,7 @@ async fn postgres_mcp_service_connection_list_enforces_live_scope_and_masks_cred
         .bind(sealed_connection).execute(&mut *tx).await?;
     tx.commit().await?;
 
-    let key = crate::core::params::crypto::Encryption::from_master_key(
+    let key = crate::core::crypto::Encryption::from_master_key(
         Some("synthetic fixture master passphrase 01"),
         false,
     )?;

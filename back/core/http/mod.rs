@@ -10,7 +10,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
-use super::params::crypto::Encryption;
+use super::crypto::Encryption;
 
 pub(crate) mod rate_limit;
 pub(crate) mod body;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 fn chunk(id: u128, owner: Option<i32>, x: f32, y: f32) -> Chunk {
     let mut bytes = vec![0, 2, 0, 0];

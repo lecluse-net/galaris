@@ -7,7 +7,7 @@ use crate::{
         mcp::native::Binding,
         work::inference::{WorkClaim, authorize_work},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

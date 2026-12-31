@@ -21,7 +21,7 @@ use crate::{
             specialist::avatar::{AvatarModel, select_default_in, select_delegated_in},
         },
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::{dimensions::Pixels, native};

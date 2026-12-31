@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::app::document::project_agent_team_access;
-use crate::core::params::{self, crypto::Encryption};
+use crate::core::{crypto::Encryption, params};
 
 async fn principal(
     db: &mut Transaction<'_, Postgres>, label: &str, privileges: &[&str],

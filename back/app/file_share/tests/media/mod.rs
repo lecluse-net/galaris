@@ -4,7 +4,7 @@ use crate::{
         downloads::tests::StoreFixture,
         test_support::{agent, user},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use reqwest::Client;
 use serde_json::Value;

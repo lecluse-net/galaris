@@ -118,7 +118,7 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
     let router = file_routes().with_state(AppState {
         pool: pool.clone(),
         encryption: Some(std::sync::Arc::new(
-            crate::core::params::crypto::Encryption::from_master_key(
+            crate::core::crypto::Encryption::from_master_key(
                 Some("synthetic-indexing-key"),
                 true,
             )

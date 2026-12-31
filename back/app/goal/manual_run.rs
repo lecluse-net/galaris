@@ -19,7 +19,7 @@ use crate::{
         LaunchError,
         scheduled_admission::{GoalDraft, admit_goal},
     },
-    core::{authorize, http::ApiError, params::crypto::Encryption, user::Actor},
+    core::{authorize, http::ApiError, crypto::Encryption, user::Actor},
 };
 
 pub(super) const EDIT: &[&str] = &["GOAL_EDIT"];

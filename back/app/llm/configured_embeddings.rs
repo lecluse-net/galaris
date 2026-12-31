@@ -6,7 +6,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
-use crate::{app::harness::contracts::InferenceError, core::params::crypto::Encryption};
+use crate::{app::harness::contracts::InferenceError, core::crypto::Encryption};
 
 use super::{
     embedding::{EmbeddingBatch, EmbeddingDriver},

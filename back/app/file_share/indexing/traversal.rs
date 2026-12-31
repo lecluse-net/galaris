@@ -2,7 +2,7 @@
 //! No catalogue transaction or connection lock spans a provider request.
 use super::super::{browser, connected};
 use super::{Scope, Uuid, Value, json, projection::invalid, repair};
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, types::Json};

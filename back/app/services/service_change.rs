@@ -11,7 +11,7 @@ use crate::{
         connection::{agent_change, delegated_catalogue::selected},
         harness::contracts::InferenceError,
     },
-    core::{authorize::lock_granted_codes_in, params::crypto::Encryption},
+    core::{authorize::lock_granted_codes_in, crypto::Encryption},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     app::llm::rig::provider_transport,
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 use jsonwebtoken::{EncodingKey, Header, encode};
 use sqlx::PgPool;

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     app::services::rest,
-    core::{http::ApiError, params::crypto::Encryption},
+    core::{http::ApiError, crypto::Encryption},
 };
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};

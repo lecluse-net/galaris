@@ -171,7 +171,7 @@ struct Pending {
 
 pub(crate) async fn park(
     tx: &mut Tx<'_>,
-    encryption: &crate::core::params::crypto::Encryption,
+    encryption: &crate::core::crypto::Encryption,
     claim: &WorkClaim,
     token: Uuid,
     request: Uuid,
@@ -211,7 +211,7 @@ pub(crate) async fn park(
 
 pub(crate) async fn parked(
     tx: &mut Tx<'_>,
-    encryption: &crate::core::params::crypto::Encryption,
+    encryption: &crate::core::crypto::Encryption,
     work: Uuid,
     request: Uuid,
 ) -> Result<Option<(WorkClaim, i32, crate::app::mcp::native::Binding, EffectCall)>, InferenceError>

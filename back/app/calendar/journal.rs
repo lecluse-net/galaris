@@ -18,7 +18,7 @@ use crate::{
     app::services::management_read::is_sealed_connection_value,
     core::{
         http::{ApiError, AppState},
-        params::crypto::Encryption,
+        crypto::Encryption,
         user::Actor,
     },
 };

@@ -5,7 +5,7 @@ use crate::{
         routes::tests::{reader, serve},
         worker::process_next,
     },
-    core::{http::AppState, params::crypto::Encryption},
+    core::{http::AppState, crypto::Encryption},
 };
 use axum::{Json, Router, extract::State, http::header::CONTENT_TYPE, routing::post};
 use serde_json::{Value, json};

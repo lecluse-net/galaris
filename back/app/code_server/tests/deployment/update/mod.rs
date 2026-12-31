@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::console::fixture::Fixture;
 
-use crate::{app::console::release_targets as targets, core::params::crypto::Encryption};
+use crate::{app::console::release_targets as targets, core::crypto::Encryption};
 use uuid::Uuid;
 use crate::app::code_server::maintain;
 use sqlx::PgPool;

@@ -6,7 +6,7 @@ use crate::{
         document::mcp_reads::Permit,
         llm::{PassageSearch, embedding_router},
     },
-    core::{http::ApiError, params::crypto::Encryption, storage},
+    core::{http::ApiError, crypto::Encryption, storage},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

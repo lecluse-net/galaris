@@ -75,7 +75,7 @@ pub(crate) async fn check_archive(
     agent: i32,
     connection: i32,
     uri: &str,
-    key: Option<&crate::core::params::crypto::Encryption>,
+    key: Option<&crate::core::crypto::Encryption>,
     verified: &[VerifiedArchive],
 ) -> Result<bool, sqlx::Error> {
     let accounts = archived_accounts(db, agent, key, verified).await?;

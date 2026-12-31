@@ -25,7 +25,7 @@ use crate::{
         messenger::native_input::{self, Target},
         work::{LaunchError, chat_admission::validate_auto_models_in},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 pub(super) const LEASE_SECONDS: i32 = 45;

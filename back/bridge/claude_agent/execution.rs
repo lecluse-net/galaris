@@ -35,7 +35,7 @@ use crate::{
         services::team_directory::{self, DirectoryRead},
         work::inference::{WorkClaim, WorkDriver},
     },
-    core::{params::crypto::Encryption, storage},
+    core::{crypto::Encryption, storage},
 };
 
 use super::{

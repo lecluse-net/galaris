@@ -19,7 +19,7 @@ use crate::{
     },
     core::{
         health,
-        params::{self, crypto::Encryption},
+        crypto::Encryption, params,
     },
 };
 

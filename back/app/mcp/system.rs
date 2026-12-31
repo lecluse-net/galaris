@@ -1,7 +1,7 @@
 //! Provisioning of a managed runtime's hidden MCP principal. Synchronisation
 //! is distinct from explicit rotation. A credential is never a per-run grant.
 use super::credentials;
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 #[cfg(test)]
 use crate::core::http::ApiError;
 use sqlx::{Postgres, Transaction};

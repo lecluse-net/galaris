@@ -19,7 +19,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::{PgConnection, PgExecutor, PgPool};
 use subtle::ConstantTimeEq;
 
-use super::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 pub(super) const KEY_NAME: &str = "WEB_PUSH_VAPID_KEYS";
 

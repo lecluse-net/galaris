@@ -6,7 +6,7 @@ use crate::{
         },
         messenger::external_ingress::{ObservedText, RoomKind, matrix as journal, push},
     },
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 use axum::{
     Json, Router,

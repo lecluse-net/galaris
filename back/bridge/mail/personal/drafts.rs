@@ -2,7 +2,7 @@
 //! provider message or an approved agent submission.
 use super::*;
 use accounts::Page;
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 

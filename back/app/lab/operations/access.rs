@@ -12,7 +12,7 @@ use crate::{
             native_capabilities::{LabRead, lock_internal_execute},
         },
     },
-    core::{authorize, params::crypto::Encryption},
+    core::{authorize, crypto::Encryption},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

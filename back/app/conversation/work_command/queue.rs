@@ -18,7 +18,7 @@ use crate::{
             available_slots, claim_queued_in, close_queued_in,
         },
     },
-    core::{authorize, params::crypto::Encryption},
+    core::{authorize, crypto::Encryption},
 };
 
 use super::{

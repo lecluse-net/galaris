@@ -3,7 +3,7 @@
 use super::{administration, imap};
 use crate::{
     app::connection::runtime::{ConnectionValues, indexed_mail_account},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;

@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::app::process::sharing_router::tests::{token, user};
-use crate::core::params::{self, crypto::Encryption};
+use crate::core::{crypto::Encryption, params};
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]

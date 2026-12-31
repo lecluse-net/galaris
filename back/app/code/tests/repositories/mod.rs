@@ -2,7 +2,7 @@ use super::*;
 mod room;
 use crate::core::{
     database,
-    params::{self, crypto::Encryption},
+    crypto::Encryption, params,
     settings::Settings,
 };
 use chrono::Utc;

@@ -23,7 +23,7 @@ use crate::{
         },
         services::team_directory::{self, DirectoryRead, DirectoryReadOutcome},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::inference::{DeepClaim, DeepDriver, authorize_deep};

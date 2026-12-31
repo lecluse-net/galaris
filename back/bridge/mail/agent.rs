@@ -7,7 +7,7 @@ use crate::{
         harness::contracts::InferenceError,
         services::native_capabilities::mail::{Change, Permit, Read},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};

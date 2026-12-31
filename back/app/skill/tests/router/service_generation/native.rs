@@ -7,7 +7,7 @@ use crate::{
         skill::runtime::with_fixture,
         work::{inference::WorkClaim, skill_admission},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 #[path = "native/ask.rs"]

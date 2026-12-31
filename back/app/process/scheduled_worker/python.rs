@@ -187,7 +187,7 @@ pub(super) async fn poll(
     mut tx: Transaction<'_, Postgres>,
     pool: &PgPool,
     run: Run,
-    encryption: Option<&crate::core::params::crypto::Encryption>,
+    encryption: Option<&crate::core::crypto::Encryption>,
 ) -> Result<Next, sqlx::Error> {
     let mut job = run.engine_metadata["native"]["python"].clone();
     let Ok(id) = serde_json::from_value::<Uuid>(job["id"].clone()) else {

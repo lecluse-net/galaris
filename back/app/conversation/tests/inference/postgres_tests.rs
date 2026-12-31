@@ -638,7 +638,7 @@ async fn assert_directory_boundaries(
         harness::checkpoint::effects::{EffectCall, EffectPolicy},
         mcp::native::{self, Context, Outcome},
     };
-    use crate::core::params::crypto::Encryption;
+    use crate::core::crypto::Encryption;
     use sqlx::Acquire;
     let mut probe = tx.begin().await?;
     let ctx = Context::Conversation {

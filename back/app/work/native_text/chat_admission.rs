@@ -14,7 +14,7 @@ use crate::{
         messenger::native_input::{self, Target},
         work::native_create::editorial_html,
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 pub(crate) const OWNER: &str = WORKER;

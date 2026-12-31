@@ -5,7 +5,7 @@ use subtle::ConstantTimeEq;
 use super::console_browser::uri;
 use crate::{
     app::console::{ConsoleFiles, ConsoleReadError, FileError},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 #[derive(Debug)]

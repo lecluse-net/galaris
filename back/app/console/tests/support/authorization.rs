@@ -3,7 +3,7 @@ use super::{
     CommandPlan, CommandRequest, ReleaseTarget, accounts::shares_legacy_helper, credentials::Releases,
     native::{self, StoredKey}, transport,
 };
-use crate::{app::{connection, harness::contracts::InferenceError}, core::params::crypto::Encryption};
+use crate::{app::{connection, harness::contracts::InferenceError}, core::crypto::Encryption};
 use sqlx::PgPool;
 use uuid::Uuid;
 

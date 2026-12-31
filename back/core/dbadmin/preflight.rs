@@ -75,7 +75,7 @@ async fn python_database() -> Result<(), String> {
 }
 
 async fn verify_identity() -> Result<(), String> {
-    use crate::core::params::{crypto::Encryption, reveal_auth_key};
+    use crate::core::{crypto::Encryption, params::reveal_auth_key};
     let mut db = read_only_database(None).await?;
     let stored = sqlx::query_scalar::<_, String>(
         "SELECT value FROM public.params WHERE name='AUTH_SECRET_KEY'

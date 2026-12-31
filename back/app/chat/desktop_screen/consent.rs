@@ -5,7 +5,7 @@ use crate::{
         conversation::inference::{RoundClaim, authorize_native_round_source},
         harness::contracts::InferenceError,
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 const STORAGE: InferenceError = InferenceError::Storage;

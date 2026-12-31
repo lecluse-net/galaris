@@ -3,7 +3,7 @@
 //! Existing workers and retry predicates expect string fields. A colon cannot
 //! occur in the URL-safe base64 used for historical Fernet tokens.
 use super::{InferenceError, Postgres, Transaction, Uuid, Value, WaitingTool, WorkClaim, json};
-use crate::{app::llm::store::files, core::params::crypto::Encryption};
+use crate::{app::llm::store::files, core::crypto::Encryption};
 use crate::app::mcp::native::ToolReceipt;
 
 mod recovery;

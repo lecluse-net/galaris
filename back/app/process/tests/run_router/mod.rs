@@ -7,7 +7,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
-use crate::core::params::{self, crypto::Encryption};
+use crate::core::{crypto::Encryption, params};
 
 use super::*;
 

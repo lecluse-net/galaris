@@ -8,7 +8,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::core::{params::crypto::Encryption, user};
+use crate::core::{crypto::Encryption, user};
 
 const ADMIN: &str = "observer-admin@example.invalid";
 const MANAGED: &str = "observer-managed@example.invalid";

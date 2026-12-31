@@ -279,7 +279,7 @@ impl Permit {
         tx: &mut Tx<'_>,
         op: Reference,
         arguments: Value,
-        encryption: Option<&crate::core::params::crypto::Encryption>,
+        encryption: Option<&crate::core::crypto::Encryption>,
     ) -> Result<Value, InferenceError> {
         let id = reference_target(op, &arguments)?;
         let previous = self.reference_state(tx, id, &arguments).await?;

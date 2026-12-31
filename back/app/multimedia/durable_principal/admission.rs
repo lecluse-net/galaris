@@ -15,7 +15,7 @@ use crate::{
             store::{check_managed_store_in, read_in},
         },
     },
-    core::{params::crypto::Encryption, storage},
+    core::{crypto::Encryption, storage},
 };
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};

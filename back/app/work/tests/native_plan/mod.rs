@@ -22,7 +22,7 @@ use crate::{
     core::{
         database,
         http::AppState,
-        params::{self, crypto::Encryption},
+        crypto::Encryption, params,
         settings::Settings,
     },
 };

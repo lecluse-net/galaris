@@ -10,7 +10,7 @@ use crate::{
         llm::profile_selection::goal_decision_declared,
         work::{goal_outcome::load_terminal, release_goal_judgement_for_terminal_work},
     },
-    core::{params::crypto::Encryption, user::lock_account_sharing},
+    core::{crypto::Encryption, user::lock_account_sharing},
 };
 
 const LIMIT: i64 = 16;

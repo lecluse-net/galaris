@@ -17,7 +17,7 @@ use crate::{
             native_text::{LEASE_SECONDS, WORKER, catalog, check_capacity},
         },
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::{

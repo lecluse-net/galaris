@@ -315,7 +315,7 @@ async fn exercise_ask(
     manager: i32,
     role: i32,
 ) -> Result<(), sqlx::Error> {
-    use crate::core::params::{self, crypto::Encryption};
+    use crate::core::{crypto::Encryption, params};
     use std::sync::Arc;
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());

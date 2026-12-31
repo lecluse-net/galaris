@@ -162,7 +162,7 @@ async fn postgres_project_tasks() {
         "rust_test"
     );
     let encryption = std::sync::Arc::new(
-        crate::core::params::crypto::Encryption::from_master_key(
+        crate::core::crypto::Encryption::from_master_key(
             Some("synthetic project signing key for tests"),
             false,
         )

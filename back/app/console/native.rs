@@ -18,7 +18,7 @@ use super::{
     sftp::{self, ConsoleCredentials, ReadError},
 };
 use crate::core::http::ApiError;
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct StoredKey {

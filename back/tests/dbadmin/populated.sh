@@ -1,7 +1,7 @@
 # Start with the installed schema and reintroduce synthetic historical data.
 database -c 'CREATE DATABASE rust_legacy' >/dev/null
 "${compose[@]}" exec -T -e POSTGRES_DB=rust_legacy backend galaris-backend dbadmin synchronize --mode test >/dev/null
-# Independently generated Fernet vector, also verified by core::params::crypto.
+# Independently generated Fernet vector, also verified by core::crypto.
 legacy_smtp_ciphertext='gAAAAABrFDXnUCCPTwvEAHSvFUTISFUoEyexAtLqD4TdxlFyg4m4iVEkLLhhl6MuZSge-rNAYPHs6Gcmdqm2BM0WE_H3hfoVubC4p3I2Eodr78Se-uNIviK_nsqzUjF4ALHVt1PZig2I'
 database -d rust_legacy -v smtp_ciphertext="$legacy_smtp_ciphertext" <<'SQL' >/dev/null
 INSERT INTO public.services(code,label,description,connection_schema,can_disable)

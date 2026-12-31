@@ -185,7 +185,7 @@ fn configuration(
 }
 
 pub(crate) fn prepare_discovery(
-    key: &crate::core::params::crypto::Encryption,
+    key: &crate::core::crypto::Encryption,
     values: &BTreeMap<String, Option<String>>,
 ) -> Option<Engine> {
     configuration_with_key(Some(key), values, "")
@@ -196,7 +196,7 @@ pub(crate) fn prepare_discovery(
 /// Build from the settings bound to the dispatch claim. Neither the workflow
 /// nor the caller can supply a webhook origin or choose the callback host.
 pub(crate) fn prepare_launch(
-    encryption: Option<&crate::core::params::crypto::Encryption>,
+    encryption: Option<&crate::core::crypto::Encryption>,
     values: &BTreeMap<String, Option<String>>,
     app_host: &str,
 ) -> Result<Engine, Error> {
@@ -204,7 +204,7 @@ pub(crate) fn prepare_launch(
 }
 
 fn configuration_with_key(
-    key: Option<&crate::core::params::crypto::Encryption>,
+    key: Option<&crate::core::crypto::Encryption>,
     values: &BTreeMap<String, Option<String>>,
     app_host: &str,
 ) -> Result<Configuration, Error> {

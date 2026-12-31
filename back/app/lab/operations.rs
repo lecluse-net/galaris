@@ -13,7 +13,7 @@ use super::{
 };
 use crate::core::{
     http::{ApiError, AppState},
-    params::crypto::Encryption,
+    crypto::Encryption,
 };
 
 mod access;

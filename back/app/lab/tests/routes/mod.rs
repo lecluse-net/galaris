@@ -536,7 +536,7 @@ async fn serve_app(
 pub(in crate::app::lab) async fn serve_inference(
     pool: &PgPool,
 ) -> (String, CancellationToken, tokio::task::JoinHandle<()>) {
-    let key = crate::core::params::crypto::Encryption::from_master_key(
+    let key = crate::core::crypto::Encryption::from_master_key(
         Some("synthetic Lab generation test key"), false,
     ).unwrap();
     serve_with_key(pool, routes(true), Some(std::sync::Arc::new(key))).await
@@ -545,7 +545,7 @@ pub(in crate::app::lab) async fn serve_inference(
 async fn serve_with_key(
     pool: &PgPool,
     app: Router<AppState>,
-    encryption: Option<std::sync::Arc<crate::core::params::crypto::Encryption>>,
+    encryption: Option<std::sync::Arc<crate::core::crypto::Encryption>>,
 ) -> (String, CancellationToken, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/api/evaluation", listener.local_addr().unwrap());

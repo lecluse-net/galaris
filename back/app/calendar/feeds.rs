@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::{
     app::services::{calendar, management_read::is_sealed_connection_value},
     bridge::calendar::transport::parse_https,
-    core::{http::ApiError, params::crypto::Encryption},
+    core::{http::ApiError, crypto::Encryption},
 };
 
 #[derive(FromRow)]

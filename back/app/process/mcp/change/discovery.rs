@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     bridge::n8n,
-    core::params::{crypto::Encryption, lock_stored_values},
+    core::{crypto::Encryption, params::lock_stored_values},
 };
 use sha2::{Digest, Sha256};
 

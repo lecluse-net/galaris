@@ -3,7 +3,7 @@
 use super::{Plan, Run};
 use crate::app::process::{native_launch, python_runner};
 use crate::app::services::rest;
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;

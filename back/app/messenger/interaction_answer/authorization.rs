@@ -11,7 +11,7 @@ use crate::{
         harness::contracts::InferenceError,
         services::authorization_read::{self, Scope},
     },
-    core::{http::ApiError, params::crypto::Encryption, user::Actor},
+    core::{http::ApiError, crypto::Encryption, user::Actor},
 };
 
 fn closed() -> ApiError {

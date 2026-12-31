@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     app::document,
-    core::{http::AppState, params::crypto::Encryption, user},
+    core::{http::AppState, crypto::Encryption, user},
 };
 
 const PASSWORD: &str = "Synthetic Team Password 8061!";

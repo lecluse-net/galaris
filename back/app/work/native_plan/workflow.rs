@@ -17,7 +17,7 @@ use crate::{
             native_text::LEASE_SECONDS,
         },
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::{

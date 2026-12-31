@@ -19,7 +19,7 @@ use crate::{
         llm::configured_embeddings::{self, ConfiguredEmbedding},
         services::native_capabilities::{DocumentationTool, FILE_READ, documentation_access},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 #[derive(Clone)]

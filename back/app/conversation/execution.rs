@@ -20,7 +20,7 @@ use crate::{
         },
         messenger::native_reply::{Reply, ReplySource, lock_text_room, publish_reply},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::inference::{

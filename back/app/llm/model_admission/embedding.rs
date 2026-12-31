@@ -8,7 +8,7 @@ use super::{
 use crate::{
     app::{harness::contracts::InferenceError, llm::embedding::EmbeddingDriver},
     bridge::perplexity,
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 pub(in crate::app::llm) const PRIORITY: i32 = 2;

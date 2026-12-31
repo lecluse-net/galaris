@@ -1126,7 +1126,7 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
     };
     use crate::{
         app::{llm::store::InferenceAuthority, services::deferred::Context},
-        core::{params::crypto::Encryption, storage},
+        core::{crypto::Encryption, storage},
     };
     struct Allowed {
         requester: i32,
@@ -1974,7 +1974,7 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
 async fn historical_generation(
     pool: &PgPool,
     effects: &impl Effects,
-    encryption: &crate::core::params::crypto::Encryption,
+    encryption: &crate::core::crypto::Encryption,
     run: Uuid,
     submitted: bool,
 ) {

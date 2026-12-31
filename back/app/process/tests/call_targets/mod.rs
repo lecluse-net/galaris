@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     app::process::sharing_router::tests::{token, user},
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;

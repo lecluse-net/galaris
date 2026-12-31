@@ -7,7 +7,7 @@ use crate::{
         harness::contracts::InferenceError, messenger::process_choices::Recipient,
         services::authorization_read_router::titles_for,
     },
-    core::{authorize, http::AppState, params::crypto::Encryption},
+    core::{authorize, http::AppState, crypto::Encryption},
 };
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};

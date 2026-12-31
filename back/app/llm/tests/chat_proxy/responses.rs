@@ -106,7 +106,7 @@ async fn postgres_external_responses_returns_native_json_and_settles_visible_tex
     .unwrap();
     let shutdown = CancellationToken::new();
     let key = Arc::new(
-        crate::core::params::crypto::Encryption::from_master_key(
+        crate::core::crypto::Encryption::from_master_key(
             Some("synthetic legacy master passphrase 01"),
             false,
         )

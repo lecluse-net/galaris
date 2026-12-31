@@ -18,7 +18,7 @@ use crate::{
             },
         },
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::{

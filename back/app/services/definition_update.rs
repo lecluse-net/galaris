@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 use sqlx::{Error, PgConnection, Postgres, Row, Transaction, query, query_scalar};
 
-use crate::{app::connection::parameters::is_local_scope, core::params::crypto::Encryption};
+use crate::{app::connection::parameters::is_local_scope, core::crypto::Encryption};
 
 use super::catalog_validation as validation;
 use super::parameter_schema::{ParameterSources, effective_schema};

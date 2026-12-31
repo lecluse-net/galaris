@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 use tokio::time::{Duration, timeout};
 

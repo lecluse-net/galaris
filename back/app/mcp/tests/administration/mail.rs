@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     bridge::mail::agent::{serve_mail, serve_smtp},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use tokio::time::{Duration, timeout};
 

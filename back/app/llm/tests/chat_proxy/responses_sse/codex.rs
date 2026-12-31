@@ -2,7 +2,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
 
 use super::*;
-use crate::{app::llm::rig::codex_test_endpoint::Fixture, core::params::crypto::Encryption};
+use crate::{app::llm::rig::codex_test_endpoint::Fixture, core::crypto::Encryption};
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]

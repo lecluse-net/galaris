@@ -59,7 +59,7 @@ pub(crate) async fn retire_service_auth(
     db: &mut sqlx::PgConnection,
     service: i32,
     names: &[String],
-    key: Option<&crate::core::params::crypto::Encryption>,
+    key: Option<&crate::core::crypto::Encryption>,
 ) -> Result<(), sqlx::Error> {
     authorization::revoke(db, authorization::Revocation::ServiceMcp(service), key).await?;
     if !names.is_empty() {

@@ -25,7 +25,7 @@ use crate::{
     },
     core::{
         http::AppState,
-        params::{self, crypto::Encryption},
+        crypto::Encryption, params,
     },
 };
 

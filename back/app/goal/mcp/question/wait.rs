@@ -4,7 +4,7 @@ use crate::{
         messenger::native_input::Target,
         work::{LaunchError, native_text},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use sqlx::PgPool;
 

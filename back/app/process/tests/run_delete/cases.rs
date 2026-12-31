@@ -13,7 +13,7 @@ async fn postgres_process_run_delete_preserves_ancestry_and_retires_only_owned_a
             run_router::tests::seed_run,
             sharing_router::tests::{token, user},
         },
-        core::params::{self, crypto::Encryption},
+        core::{crypto::Encryption, params},
     };
 
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())

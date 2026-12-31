@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::{catalogue_entries_sql, console_browser::uri};
 use crate::{
     app::console::{ConsoleFiles, ConsoleReadError, FileError},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize, FromRow, Eq, PartialEq)]

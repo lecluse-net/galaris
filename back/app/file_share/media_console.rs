@@ -8,7 +8,7 @@ use sqlx::{FromRow, PgPool};
 use super::console_browser::uri;
 use crate::{
     app::console::{ConsoleFiles, ConsoleReadError, FileError},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 /// An embeddable relation for the selected Agent (`$1`). A binding represents

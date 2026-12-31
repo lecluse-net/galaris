@@ -9,7 +9,7 @@ use crate::{
         external_dispatch, external_refresh,
         sharing_router::tests::{token, user},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 #[tokio::test]

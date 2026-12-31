@@ -1,7 +1,7 @@
 use crate::app::work::inference::WorkDriver;
 use crate::{
     app::work::native_text::{self, PlannedLeaf},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 #[cfg(test)]

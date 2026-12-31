@@ -44,7 +44,7 @@ use uuid::Uuid;
 
 use crate::{
     core::{
-        params::{self, crypto::Encryption},
+        crypto::Encryption, params,
         settings::Settings,
     },
     modules::{ACTIVE, Module},

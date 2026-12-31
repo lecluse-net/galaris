@@ -10,7 +10,7 @@ use crate::{
         messenger::choices,
         services::{authorization_read, team_directory::approval::lock_human_privilege},
     },
-    core::{params::crypto::Encryption, user::Actor},
+    core::{crypto::Encryption, user::Actor},
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};

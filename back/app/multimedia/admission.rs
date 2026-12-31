@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::app::{connection::capabilities, services::native_capabilities::MULTIMEDIA_GET_RUN};
 use crate::{
     app::llm::{model_admission::specialist, store::InferenceAuthority},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::{

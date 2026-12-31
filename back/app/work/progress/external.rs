@@ -6,7 +6,7 @@ use crate::{
         services::native_capabilities as caps,
         work::{inference::tool_effects, native_text::WORKER},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use sqlx::Acquire;
 

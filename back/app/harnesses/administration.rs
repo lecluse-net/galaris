@@ -126,7 +126,7 @@ pub(crate) async fn change_admin_harness(
     manager: i32,
     global: bool,
     choice: DriverChoice,
-    encryption: &crate::core::params::crypto::Encryption,
+    encryption: &crate::core::crypto::Encryption,
 ) -> Result<Value, InferenceError> {
     use super::changes::{self, Choice, Error};
     use sqlx::Acquire;

@@ -15,7 +15,7 @@ use super::{
 };
 use crate::app::harness::contracts::{AIMessage, AIResult, StreamMode};
 use crate::app::llm::store::{Changes, stream};
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 mod persisted;
 pub(super) mod receipts;
@@ -881,7 +881,7 @@ pub(crate) async fn unindexed_documents(
     room: Uuid,
     anchor: Uuid,
     agent: i32,
-    key: Option<&crate::core::params::crypto::Encryption>,
+    key: Option<&crate::core::crypto::Encryption>,
 ) -> Result<HashMap<Uuid, DateTime<Utc>>, sqlx::Error> {
     use super::{
         execution::{directory, projection},

@@ -12,7 +12,7 @@ use crate::{
         run_router::tests::seed_run,
         sharing_router::tests::{token, user},
     },
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 
 struct Store(PathBuf);

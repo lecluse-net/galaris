@@ -1,5 +1,5 @@
 use super::*;
-use crate::{app::goal::commands::lock_scheduled_target, core::params::crypto::Encryption};
+use crate::{app::goal::commands::lock_scheduled_target, core::crypto::Encryption};
 
 const XML: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
     xmlns:g="https://galaris.ai/bpmn/v1"><process id="Process" isExecutable="true">

@@ -16,7 +16,7 @@ use serde::Serialize;
 use url::Url;
 
 use super::{push_delivery::Dispatch, push_service};
-use crate::core::params::{crypto::Encryption, web_push::Identity};
+use crate::core::{crypto::Encryption, params::web_push::Identity};
 
 // RFC 8030 §7.2 guarantees support up to this size. Providers may accept more.
 #[cfg(test)]

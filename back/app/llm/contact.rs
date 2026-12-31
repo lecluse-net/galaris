@@ -28,7 +28,7 @@ use crate::{
             structured_output::{StructuredMode, StructuredOutputSpec},
         },
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 const PURPOSE: &str = "contact_owner";

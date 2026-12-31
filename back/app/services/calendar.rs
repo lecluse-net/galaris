@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
 
-use crate::{app::connection::runtime, core::params::crypto::Encryption};
+use crate::{app::connection::runtime, core::crypto::Encryption};
 
 #[derive(Debug)]
 pub(crate) enum CalendarConnectionError {

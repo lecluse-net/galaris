@@ -9,7 +9,7 @@ use crate::{
         harness::contracts::InferenceError,
         services::native_capabilities::console::Operation,
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};

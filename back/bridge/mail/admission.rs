@@ -11,7 +11,7 @@ use crate::{
     core::{
         authorize,
         http::{ApiError, AppState},
-        params::crypto::Encryption,
+        crypto::Encryption,
         user::Actor,
     },
 };

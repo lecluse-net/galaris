@@ -3,7 +3,7 @@
 use super::{legacy_graph, scheduled_admission};
 use crate::{
     app::services::rest,
-    core::{health::rollout, params::crypto::Encryption},
+    core::{health::rollout, crypto::Encryption},
 };
 use serde_json::{Value, json};
 use sqlx::{Acquire, FromRow, PgConnection, PgPool, Postgres, Transaction};

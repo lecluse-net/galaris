@@ -29,7 +29,7 @@ use crate::{
         services::team_directory,
         work::inference::WorkClaim,
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 pub(super) use ask::qualify_ask;
 

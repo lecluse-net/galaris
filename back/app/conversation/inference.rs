@@ -14,7 +14,7 @@ use crate::{
         harness::checkpoint::Checkpoint,
         harness::contracts::{InferenceError, InferenceOrigin, InferenceRequest},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 pub(crate) mod runtime_snapshot;

@@ -11,7 +11,7 @@ use crate::{
         connection::delegated_catalogue as accounts,
         harness::contracts::InferenceError,
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

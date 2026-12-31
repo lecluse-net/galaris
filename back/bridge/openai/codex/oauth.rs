@@ -11,7 +11,7 @@ use url::form_urlencoded::Serializer;
 
 use crate::{
     app::{harness::contracts::InferenceError, llm::codex_accounts},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 pub(super) const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";

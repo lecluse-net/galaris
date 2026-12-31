@@ -318,7 +318,7 @@ async fn postgres_external_telegram_round_keeps_consent_scope_and_freezes_exact_
 pub(in crate::app::conversation) async fn fixture(
     db: &mut Tx<'_>,
     pool: &sqlx::PgPool,
-    key: &crate::core::params::crypto::Encryption,
+    key: &crate::core::crypto::Encryption,
 ) -> Result<(Scope, Uuid, Uuid), Box<dyn Error>> {
     use crate::app::{
         conversation::execution::external_text, harness::contracts::InferenceError,
@@ -375,7 +375,7 @@ pub(in crate::app::conversation) async fn fixture(
 pub(in crate::app::conversation) async fn complete_round(
     db: &mut Tx<'_>,
     pool: &sqlx::PgPool,
-    key: &crate::core::params::crypto::Encryption,
+    key: &crate::core::crypto::Encryption,
     scope: Scope,
     round: Uuid,
 ) -> Result<(), Box<dyn Error>> {

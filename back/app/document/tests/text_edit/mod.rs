@@ -50,7 +50,7 @@ async fn postgres_document_editor_publishes_canonical_rich_text_and_preserves_hi
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
     let encryption =
-        crate::core::params::crypto::Encryption::from_master_key(Some(&master), false).unwrap();
+        crate::core::crypto::Encryption::from_master_key(Some(&master), false).unwrap();
     let state = AppState {
         pool: pool.clone(),
         secure_cookies: false,

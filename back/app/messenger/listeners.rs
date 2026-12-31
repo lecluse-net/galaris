@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use super::external_ingress::Scope;
 use crate::{
     bridge::{matrix, telegram},
-    core::{http::AppState, params::crypto::Encryption},
+    core::{http::AppState, crypto::Encryption},
 };
 
 const INTERVAL: Duration = Duration::from_secs(2);

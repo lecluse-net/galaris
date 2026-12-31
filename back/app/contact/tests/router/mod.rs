@@ -14,7 +14,7 @@ use super::*;
 use crate::app::contact::resources;
 use crate::core::{
     database,
-    params::{self, crypto::Encryption},
+    crypto::Encryption, params,
     settings::Settings,
 };
 

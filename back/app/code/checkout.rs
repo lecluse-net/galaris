@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     app::console::{BoundConsole, CheckoutObservation, ConsoleError},
-    core::{authorize, params::crypto::Encryption},
+    core::{authorize, crypto::Encryption},
 };
 
 #[derive(Clone, Copy, Debug)]

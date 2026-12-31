@@ -5,7 +5,7 @@ use crate::{
     app::{harness::contracts::InferenceError, mcp::system},
     core::{
         http::{ApiError, AppState},
-        params::crypto::Encryption,
+        crypto::Encryption,
     },
 };
 use axum::{

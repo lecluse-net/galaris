@@ -10,7 +10,7 @@ use crate::{
         },
     },
     bridge::{matrix, nextcloud::talk, one_bot, telegram::live as telegram, whatsapp},
-    core::{http::AppState, params::crypto::Encryption},
+    core::{http::AppState, crypto::Encryption},
 };
 use std::time::Duration;
 mod polling;

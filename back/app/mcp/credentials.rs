@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgConnection};
 use subtle::ConstantTimeEq;
 
-use crate::core::{http::ApiError, params::crypto::Encryption, user::random_token};
+use crate::core::{http::ApiError, crypto::Encryption, user::random_token};
 
 #[derive(Serialize, FromRow)]
 pub(super) struct Token {

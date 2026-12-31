@@ -225,7 +225,7 @@ pub(crate) async fn search_profile(
 impl Accepted {
     pub(crate) async fn for_file_search(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        key: Option<&crate::core::params::crypto::Encryption>,
+        key: Option<&crate::core::crypto::Encryption>,
         requester: i32,
         agent: i32,
         texts: Vec<String>,

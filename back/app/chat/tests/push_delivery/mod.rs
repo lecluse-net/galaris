@@ -363,7 +363,7 @@ impl<'a> Fixture<'a> {
         let master = std::env::var("ENCRYPTION_MASTER_KEY")
             .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
         let encryption =
-            crate::core::params::crypto::Encryption::from_master_key(Some(&master), false).unwrap();
+            crate::core::crypto::Encryption::from_master_key(Some(&master), false).unwrap();
         assert!(
             super::super::push_service::identity(pool, &encryption)
                 .await

@@ -1,7 +1,7 @@
 //! One exact Chat choice and its journal entry commit together. Non-local
 //! delivery uses a fenced lease so a lost HTTP response cannot repeat capture.
 use super::{decisions, native_input::Target, notify_message};
-use crate::core::{authorize, http::ApiError, params::crypto::Encryption, user::Actor};
+use crate::core::{authorize, http::ApiError, crypto::Encryption, user::Actor};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

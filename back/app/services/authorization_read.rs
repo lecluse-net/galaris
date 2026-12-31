@@ -18,7 +18,7 @@ use crate::{
         },
         harness::contracts::InferenceError,
     },
-    core::{params::crypto::Encryption, user::Actor},
+    core::{crypto::Encryption, user::Actor},
 };
 
 use super::team_directory::{

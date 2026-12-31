@@ -14,7 +14,7 @@ use crate::{
         llm::configured_embeddings::{self, ConfiguredEmbedding},
         memory::projection::INDEX_VERSION,
     },
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 
 fn selection_statement(template: &str) -> String {

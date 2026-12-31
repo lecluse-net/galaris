@@ -206,7 +206,7 @@ impl Permit {
         tx: &mut Transaction<'_, Postgres>,
         args: &Map<String, Value>,
         result: &Value,
-        encryption: Option<&crate::core::params::crypto::Encryption>,
+        encryption: Option<&crate::core::crypto::Encryption>,
     ) -> Result<(), InferenceError> {
         let denied = InferenceError::Forbidden;
         let access_error = |error: ApiError| {
@@ -279,7 +279,7 @@ impl Permit {
         self,
         tx: &mut Transaction<'_, Postgres>,
         arguments: Map<String, Value>,
-        encryption: Option<&crate::core::params::crypto::Encryption>,
+        encryption: Option<&crate::core::crypto::Encryption>,
     ) -> Result<Value, ReadError> {
         if arguments.contains_key("service_code") {
             return Box::pin(super::carddav::delegated(

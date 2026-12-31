@@ -4,7 +4,7 @@ use crate::{
         file_share::test_support::{agent, user},
         llm::rig::provider_transport,
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use std::sync::{
     Arc,

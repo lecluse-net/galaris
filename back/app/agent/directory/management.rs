@@ -283,7 +283,7 @@ impl Permit {
         &self,
         tx: &mut Tx<'_>,
         args: Map<String, Value>,
-        encryption: Option<&crate::core::params::crypto::Encryption>,
+        encryption: Option<&crate::core::crypto::Encryption>,
     ) -> Result<Value, InferenceError> {
         use crate::app::harnesses::{self, DriverChoice};
         let choice = match self.query {

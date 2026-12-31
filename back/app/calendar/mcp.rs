@@ -9,7 +9,7 @@ use crate::app::{
         native_capabilities::calendar as grants,
     },
 };
-use crate::core::{http::ApiError, params::crypto::Encryption};
+use crate::core::{http::ApiError, crypto::Encryption};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};

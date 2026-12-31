@@ -3,7 +3,7 @@
 use super::{Caller, Tx, invalid, is_read, run};
 use crate::{
     app::services::native_capabilities::Tool,
-    core::{http::ApiError, params::crypto::Encryption},
+    core::{http::ApiError, crypto::Encryption},
 };
 use serde_json::{Value, json};
 use sqlx::Acquire;

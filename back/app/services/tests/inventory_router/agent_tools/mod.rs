@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::params::{self, crypto::Encryption};
+use crate::core::{crypto::Encryption, params};
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use jsonwebtoken::{EncodingKey, Header, encode};

@@ -17,7 +17,7 @@ use crate::{
         tests::{fixture, receive},
     },
     bridge::telegram::live::POLLING_PEER,
-    core::{params::crypto::Encryption, settings::Settings},
+    core::{crypto::Encryption, settings::Settings},
 };
 
 type Sends = Arc<Mutex<Vec<Value>>>;

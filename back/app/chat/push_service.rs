@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::core::params::{crypto::Encryption, web_push};
+use crate::core::{crypto::Encryption, params::web_push};
 
 /// Initialize a new installation lazily, never replace the identity of an
 /// installed device whose original shared key is missing or unreadable.

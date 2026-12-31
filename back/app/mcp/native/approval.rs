@@ -10,7 +10,7 @@ use crate::{
             DirectoryApprovalProposal,
         },
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 const DIRECTORY_REFUSED: &str =

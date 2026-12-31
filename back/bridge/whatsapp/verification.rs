@@ -11,7 +11,7 @@ use crate::{
     app::connection::messenger_account::matches_protocol,
     core::{
         http::{ApiError, AppState},
-        params::{self, crypto::Encryption},
+        crypto::Encryption, params,
     },
 };
 

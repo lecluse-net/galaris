@@ -12,7 +12,7 @@ use crate::{
     app::memory::router::tests::seed_agent,
     core::{
         database,
-        params::{self, crypto::Encryption},
+        crypto::Encryption, params,
         settings::Settings,
     },
 };

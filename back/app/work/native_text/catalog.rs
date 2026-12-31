@@ -20,7 +20,7 @@ use crate::{
             },
         },
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 pub(in crate::app::work) struct Target {

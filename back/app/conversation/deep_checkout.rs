@@ -10,7 +10,7 @@ use crate::{
         code::checkout::{self, CheckoutError, CheckoutFence, CheckoutScope},
         harness::contracts::InferenceError,
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::deep_text_admission::{canonical_history, native_target};

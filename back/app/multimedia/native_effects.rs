@@ -10,7 +10,7 @@ use crate::{
             store::InferenceAuthority,
         },
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::{

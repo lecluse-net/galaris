@@ -3,7 +3,7 @@
 
 use crate::{
     app::llm::store::{self, InferenceAuthority, InferenceStore, StoreError},
-    core::{params::crypto::Encryption, user::Actor},
+    core::{crypto::Encryption, user::Actor},
 };
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};

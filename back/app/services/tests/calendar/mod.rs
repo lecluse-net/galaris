@@ -5,7 +5,7 @@ use uuid::Uuid;
 use super::{CalendarConnectionError, ManagementScope, options, resolve};
 use crate::{
     app::{connection::capabilities, services::mandatory},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 async fn agent(db: &mut PgConnection, deleted: bool) -> i32 {

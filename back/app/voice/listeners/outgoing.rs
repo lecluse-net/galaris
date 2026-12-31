@@ -8,7 +8,7 @@ use crate::{
         services::native_capabilities as caps,
         voice::{history_notice, ownership::Ownership},
     },
-    core::{authorize, params::crypto::Encryption},
+    core::{authorize, crypto::Encryption},
 };
 use sqlx::{Postgres, Transaction};
 use std::time::Duration;

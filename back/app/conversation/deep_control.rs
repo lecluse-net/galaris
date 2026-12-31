@@ -12,7 +12,7 @@ use crate::{
         harness::contracts::InferenceError, llm::embedded_receipts::deep_schema_rejections,
         services::authorization_read::deep_pending_for_viewer,
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::{

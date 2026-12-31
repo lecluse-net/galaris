@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     app::{harness::contracts::InferenceError, services::native_capabilities as caps},
-    core::{authorize, params::crypto::Encryption},
+    core::{authorize, crypto::Encryption},
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};

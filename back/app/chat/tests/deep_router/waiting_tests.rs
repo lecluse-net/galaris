@@ -18,7 +18,7 @@ use crate::{
         },
         llm::{rig::provider_transport, store::InferenceStore},
     },
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 
 #[tokio::test]

@@ -3,7 +3,7 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 
 use super::{AdmissionError, ConfiguredModel, ModelAccess, TokenPricing, provider_credential};
-use crate::{app::harness::contracts::InferenceError, core::params::crypto::Encryption};
+use crate::{app::harness::contracts::InferenceError, core::crypto::Encryption};
 
 use super::super::{
     audio_transport::TranscriptionDriver, profile_selection::lock_current_profile_id,

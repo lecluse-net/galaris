@@ -5,7 +5,7 @@ use crate::{
     bridge::openai::realtime::Session,
     core::{
         http::{ApiError, AppState},
-        params::{self, crypto::Encryption},
+        crypto::Encryption, params,
     },
 };
 use axum::http::StatusCode;

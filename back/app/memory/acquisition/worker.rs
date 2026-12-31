@@ -1,7 +1,7 @@
 //! Consume only committed Work captures and interrupted acquisitions.
 //! Never schedule a capture by scanning users' historical Work.
 use super::*;
-use crate::{app::memory::indexing, core::params::crypto::Encryption};
+use crate::{app::memory::indexing, core::crypto::Encryption};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};

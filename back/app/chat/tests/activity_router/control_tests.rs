@@ -31,7 +31,7 @@ use crate::{
             worker,
         },
     },
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 
 #[tokio::test]

@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::core::{
     database,
-    params::{self, crypto::Encryption},
+    crypto::Encryption, params,
     settings::Settings,
 };
 

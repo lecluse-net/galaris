@@ -38,7 +38,7 @@ use crate::{
     },
     core::{
         http::{ApiError, AppState, localized},
-        params::crypto::Encryption,
+        crypto::Encryption,
         user::Actor,
     },
 };

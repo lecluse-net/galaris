@@ -1,6 +1,6 @@
 //! Locally constructed providers and remote accounts verified for this request.
 //! Credentials never enter the browse statement.
-use crate::{app::connection::messenger_account, core::params::crypto::Encryption};
+use crate::{app::connection::messenger_account, core::crypto::Encryption};
 use sqlx::PgConnection;
 
 /// Resolve account settings inside the same read snapshot as the journal

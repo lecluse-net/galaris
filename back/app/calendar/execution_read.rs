@@ -92,7 +92,7 @@ impl<'a> History<'a> {
     async fn reminders(
         self,
         filter: ReminderFilter,
-        key: Option<&crate::core::params::crypto::Encryption>,
+        key: Option<&crate::core::crypto::Encryption>,
         process_links: bool,
     ) -> Result<ReminderPage, ApiError> {
         const FILTER: &str = " FROM public.calendar_triggers t

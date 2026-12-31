@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     app::connection::runtime::ManagedMailAccount,
-    core::{http::ApiError, params::crypto::Encryption},
+    core::{http::ApiError, crypto::Encryption},
 };
 use axum::http::StatusCode;
 use serde_json::{Value, json};

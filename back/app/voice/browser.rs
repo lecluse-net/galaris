@@ -115,7 +115,7 @@ pub(crate) async fn can_ring(
 /// a voice session and obtains microphone access after explicit acceptance.
 pub(crate) async fn ring(
     db: &mut Transaction<'_, Postgres>, room: Uuid, user: i32, agent: i32, connection: i32,
-    operation: Uuid, encryption: Option<&crate::core::params::crypto::Encryption>,
+    operation: Uuid, encryption: Option<&crate::core::crypto::Encryption>,
 ) -> Result<bool, crate::app::harness::contracts::InferenceError> {
     use crate::app::harness::contracts::InferenceError::{Forbidden,Storage};
     if !can_ring(db, room, user, agent, connection).await.map_err(|_|Storage)?

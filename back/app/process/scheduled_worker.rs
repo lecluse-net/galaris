@@ -11,7 +11,7 @@ mod wait;
 mod timer_cycle;
 
 pub(crate) use schedule::wakeup;
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 use std::time::Duration;
 
 use serde_json::{Value, json};

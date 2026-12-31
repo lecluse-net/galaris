@@ -1,7 +1,7 @@
 //! Ordered inline media and text documents. No remote URL fetch, file reference resolution
 //! or binary payload in the public request, model events or call archive.
 use super::*;
-use crate::{app::llm::rig::RigMedia, core::params::crypto::Encryption};
+use crate::{app::llm::rig::RigMedia, core::crypto::Encryption};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 #[derive(serde::Serialize, serde::Deserialize)]

@@ -104,6 +104,7 @@ décrivent le passage à Rust et la façade d’inférence.
 
 | Réf. | Dates | Statut | Portée et consigne |
 |---|---|---|---|
+| R171 | 31/12/2026 | Active | Backend — Réduire les dépendances de DbAdmin au minimum. Centraliser le chiffrement et le déchiffrement des tokens dans la crate autonome `core.crypto`. Isoler les contrôles de Params pour supprimer le cycle avec DbAdmin. Voir [0366](../../../../_bmad-output/decisions/0366-core-crypto.md). |
 | R034 | 04/12 | Adaptée | Le serveur actif est en Rust. Préserver les contrats utilisés par le front ou adapter ensemble les consommateurs concernés lors d’une évolution approuvée. |
 | R035 | 03/12 · 04/12 | Adaptée | Utiliser les contrats d’inférence communs du moteur Rust. Conserver une entrée cohérente et un résultat terminal pour les différents parcours autorisés, sans figer trois modes historiques. |
 | R036 | 14/09 · 04/12 | Active | Isoler les particularités des fournisseurs et des harnais dans leurs adaptateurs. Garder les appelants génériques. |

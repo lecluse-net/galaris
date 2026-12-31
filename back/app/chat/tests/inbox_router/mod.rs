@@ -12,7 +12,7 @@ use super::super::{
 };
 use super::*;
 use crate::app::messenger::native_history::questions::enabled_channels;
-use crate::core::params::{self, crypto::Encryption};
+use crate::core::{crypto::Encryption, params};
 
 #[test]
 fn inbox_channel_filter_ignores_retired_bridges_and_keeps_tool_availability() {

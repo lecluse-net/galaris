@@ -2,7 +2,7 @@
 //! variables from the old frozen graph are eligible as caller inputs.
 use super::*;
 use crate::app::process::{native_retry, scheduled_admission};
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 use sha2::{Digest, Sha256};
 
 async fn resolve(

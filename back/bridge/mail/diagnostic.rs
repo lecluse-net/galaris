@@ -89,7 +89,7 @@ pub(crate) async fn check_connection(state: &AppState, scope: Scope) -> Option<(
 #[cfg(test)]
 pub(super) async fn verify(
     pool: &sqlx::PgPool,
-    key: &std::sync::Arc<crate::core::params::crypto::Encryption>,
+    key: &std::sync::Arc<crate::core::crypto::Encryption>,
     agent: i32,
 ) {
     use super::agent::fixture;

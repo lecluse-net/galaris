@@ -8,7 +8,7 @@ use crate::{
         harness::contracts::{AIMessage, AgentEvent, ModelParameters, Output},
         llm::store::InferenceState,
     },
-    core::{database, params::crypto::Encryption, settings::Settings},
+    core::{database, crypto::Encryption, settings::Settings},
 };
 use futures_util::StreamExt;
 use std::{path::PathBuf, sync::Arc};

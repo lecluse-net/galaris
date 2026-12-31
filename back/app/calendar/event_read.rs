@@ -22,7 +22,7 @@ use crate::{
     app::process::scheduled_definition,
     core::{
         http::{ApiError, AppState},
-        params::crypto::Encryption,
+        crypto::Encryption,
         user::Actor,
     },
 };

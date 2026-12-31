@@ -22,7 +22,7 @@ use crate::{
             store::{InferenceAuthority, direct_deadline},
         },
     },
-    core::{params::crypto::Encryption, user::Actor},
+    core::{crypto::Encryption, user::Actor},
 };
 
 const INVALID: &str = "invalid_request";

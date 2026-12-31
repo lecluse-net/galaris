@@ -14,7 +14,7 @@ use crate::{
             remote::{self, Account, json_response},
         },
     },
-    core::{http::AppState, params::crypto::Encryption},
+    core::{http::AppState, crypto::Encryption},
 };
 use serde_json::json;
 use sqlx::{Postgres, Transaction};

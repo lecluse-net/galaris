@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     app::harness::contracts::InferenceError,
     app::services::authorization_read::notifications,
-    core::{authorize, params::crypto::Encryption},
+    core::{authorize, crypto::Encryption},
 };
 
 use super::{

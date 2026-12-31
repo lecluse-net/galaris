@@ -1,5 +1,4 @@
 mod administration;
-pub mod crypto;
 mod definitions;
 pub mod models;
 pub mod privileges;
@@ -17,7 +16,7 @@ use std::{borrow::Cow, collections::BTreeMap};
 use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use crate::core::dbadmin::DbAdminError;
-use crypto::Encryption;
+use crate::core::crypto::{self, Encryption};
 pub(crate) use definitions::{
     WORK_BUDGET_NAMES, WORK_BUDGET_SHARE_GOAL, WORK_ROOT_MAX_COST, WORK_ROOT_MAX_SECONDS,
     WORK_ROOT_MAX_TOKENS, WORK_ROOT_RESERVE_COST, WORK_ROOT_RESERVE_TOKENS,

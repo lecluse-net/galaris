@@ -201,7 +201,7 @@ impl Portrait {
         &self,
         pool: &PgPool,
         listing: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        key: &crate::core::params::crypto::Encryption,
+        key: &crate::core::crypto::Encryption,
     ) -> Result<(), sqlx::Error> {
         let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut **listing)

@@ -4,7 +4,7 @@ use serde_json::Value;
 use sqlx::{FromRow, PgConnection, types::Json};
 
 use super::parameters::{self, GlobalParams, LocalParams};
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 pub(crate) use super::parameters::{MANAGEMENT_SCOPE, WORK_DELEGATION_SCOPE};
 mod mail;

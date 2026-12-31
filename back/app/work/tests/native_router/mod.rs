@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::{
     app::llm::{rig::provider_transport, worker},
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 
 mod claude;

@@ -18,7 +18,7 @@ mod archive;
 pub(crate) use archive::{archive_identity, download};
 mod messages;
 mod transport;
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 pub(crate) use messages::{admitted_binding, proof, reply, reply_to_admitted};
 use sqlx::{Postgres, Transaction};
 pub(crate) use transport::reverse_socket;

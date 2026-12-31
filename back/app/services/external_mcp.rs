@@ -6,7 +6,7 @@ use crate::{
         connection::{capabilities, runtime},
         harness::contracts::InferenceError,
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};

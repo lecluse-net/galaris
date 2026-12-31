@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     app::services::management_read::ConnectionConfiguration,
-    core::{http::ApiError, params::crypto::Encryption},
+    core::{http::ApiError, crypto::Encryption},
 };
 use axum::http::HeaderMap;
 use serde_json::{Value, json};

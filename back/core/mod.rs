@@ -6,6 +6,10 @@ pub(crate) mod buffers;
 #[cfg(not(any(test, galaris_coverage)))]
 pub(crate) use galaris_core_buffers as buffers;
 pub mod authorize;
+#[cfg(any(test, galaris_coverage))]
+pub mod crypto;
+#[cfg(not(any(test, galaris_coverage)))]
+pub use galaris_core_crypto as crypto;
 pub mod database;
 pub mod dbadmin;
 #[cfg(any(test, galaris_coverage))]

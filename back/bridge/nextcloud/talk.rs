@@ -8,7 +8,7 @@ use crate::{
         external_ingress::{RoomKind, Scope},
         remote::{self, Account},
     },
-    core::{http::AppState, params::crypto::Encryption},
+    core::{http::AppState, crypto::Encryption},
 };
 pub(crate) use inbox::{archive_matches, serve};
 use reqwest::{Method, RequestBuilder};

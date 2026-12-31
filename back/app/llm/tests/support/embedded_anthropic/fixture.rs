@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 /// enters through a scheduler and does not otherwise serve an HTTP API.
 pub(crate) async fn gateway(
     pool: &sqlx::PgPool,
-    key: &std::sync::Arc<crate::core::params::crypto::Encryption>,
+    key: &std::sync::Arc<crate::core::crypto::Encryption>,
     shutdown: &tokio_util::sync::CancellationToken,
 ) -> std::io::Result<tokio::task::JoinHandle<()>> {
     let app = super::routes().with_state(crate::core::http::AppState {
@@ -100,7 +100,7 @@ pub(crate) async fn configure(
     standard: i32,
     high: Option<i32>,
     endpoint: &str,
-    key: &crate::core::params::crypto::Encryption,
+    key: &crate::core::crypto::Encryption,
 ) {
     let rows = sqlx::query(
         "WITH executor AS (

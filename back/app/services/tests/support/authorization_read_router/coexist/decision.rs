@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     app::services::{authorization_views, runtime_permissions},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 type Tx<'a> = Transaction<'a, Postgres>;
 

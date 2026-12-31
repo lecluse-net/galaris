@@ -17,7 +17,7 @@ use crate::{
         },
         messenger::native_input::{self, Target},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::{

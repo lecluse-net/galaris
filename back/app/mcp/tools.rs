@@ -22,7 +22,7 @@ use crate::{
         },
         skill::mcp as skill,
     },
-    core::{http::ApiError, params::crypto::Encryption},
+    core::{http::ApiError, crypto::Encryption},
 };
 
 use super::{

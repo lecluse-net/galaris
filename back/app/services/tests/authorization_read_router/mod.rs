@@ -28,7 +28,7 @@ use crate::{
             team_directory::{PolicyScope, WIRE_NAME},
         },
     },
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 
 #[tokio::test]

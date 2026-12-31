@@ -15,7 +15,7 @@ use crate::{
             tests::{Fixture, test_pool},
         },
     },
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 
 #[tokio::test]

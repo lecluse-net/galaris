@@ -4,7 +4,7 @@ use crate::{
         message_router::tests::session_token,
         push_delivery::tests::{Fixture, test_pool},
     },
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::{Duration, sleep, timeout};

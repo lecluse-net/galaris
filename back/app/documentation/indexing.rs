@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     app::{llm::configured_embeddings, services::native_capabilities::documentation_index_needed},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::{SearchError, Snapshots, search::index_embeddings};

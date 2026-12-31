@@ -14,7 +14,7 @@ use crate::{
         },
     },
     core::{
-        params::crypto::Encryption,
+        crypto::Encryption,
         user::{self, Actor},
     },
 };

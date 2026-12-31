@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::{native, sftp::ConsoleCredentials, transport};
 use crate::{
     app::connection::runtime::ConnectionValues,
-    core::{params::crypto::Encryption, store::Store},
+    core::{crypto::Encryption, store::Store},
 };
 
 static EMBEDDED: Store<(), bool> = Store::new(

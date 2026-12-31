@@ -17,7 +17,7 @@ use crate::{
             chat_admission::{PreparedChatWork, admit_prepared_in},
         },
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 pub(crate) mod admission;

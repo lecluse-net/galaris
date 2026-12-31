@@ -90,7 +90,7 @@ async fn account(
 
 async fn resolve(
     db: &mut PgConnection,
-    encryption: Option<&crate::core::params::crypto::Encryption>,
+    encryption: Option<&crate::core::crypto::Encryption>,
     id: i32,
 ) -> Result<Book, ApiError> {
     let row = carddav_values(db, id).await?.ok_or_else(unavailable)?;
@@ -288,7 +288,7 @@ pub(super) async fn authorize_cards(
     service_code: &str,
     target: Option<&str>,
     rows: &[&Value],
-    encryption: Option<&crate::core::params::crypto::Encryption>,
+    encryption: Option<&crate::core::crypto::Encryption>,
 ) -> Result<(), ApiError> {
     let mut keys = vec![("address_book", id.to_string())];
     if let Some(locator) = target {
@@ -309,7 +309,7 @@ pub(super) async fn delegated(
     agent: i32,
     tool: super::mcp::Tool,
     fields: Value,
-    encryption: Option<&crate::core::params::crypto::Encryption>,
+    encryption: Option<&crate::core::crypto::Encryption>,
 ) -> Result<Value, ApiError> {
     use super::mcp::Tool;
     #[derive(Deserialize)]

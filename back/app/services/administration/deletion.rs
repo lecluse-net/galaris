@@ -6,7 +6,7 @@ use crate::app::{conversation, messenger, work::service_deleted as work};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, query_flag},
-    params::crypto::Encryption,
+    crypto::Encryption,
     user::Actor,
 };
 use axum::{

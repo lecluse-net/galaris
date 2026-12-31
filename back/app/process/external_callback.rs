@@ -200,7 +200,7 @@ impl Callback {
         run: Uuid,
         headers: &HeaderMap,
         when: Option<DateTime<Utc>>,
-        encryption: Option<&params::crypto::Encryption>,
+        encryption: Option<&crypto::Encryption>,
     ) -> Result<Recorded, ApiError> {
         let LockedRun { engine, token, remote, pending, permit, state } = sqlx::query_as(
             "SELECT engine_code AS engine,callback_token AS token,engine_run_id AS remote,

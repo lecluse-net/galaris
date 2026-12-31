@@ -2,7 +2,7 @@
 //! belongs to the exact configured account and query, not to the first reader.
 //! Do not put ACL projections, MIME source, attachments or credentials here.
 use super::{Account, ApiError, AppState, Value, accounts::Owner};
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 use sqlx::PgConnection;
 use uuid::Uuid;
 use sha2::{Digest, Sha256};

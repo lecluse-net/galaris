@@ -31,7 +31,7 @@ use crate::{
         services::team_directory,
         work::inference::WorkClaim,
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 const TOOL_CALL: &str = "toolu_synthetic_proposal";

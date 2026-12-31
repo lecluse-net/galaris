@@ -16,7 +16,7 @@ use crate::{
         harness::contracts::{InferenceError, InferenceOrigin, InferenceRequest, Usage, UsageQuality},
     },
     bridge::openai::codex::{self, CodexCredentialBinding, CodexSession},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::rig::{RigDriver, RigProtocol, RigProviderSettings};

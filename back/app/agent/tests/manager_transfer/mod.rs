@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::*;
 use crate::{
     app::services::deferred::{self, Context, Function, Phase, Scope},
-    core::{http::AppState, params::crypto::Encryption},
+    core::{http::AppState, crypto::Encryption},
 };
 
 async fn user(

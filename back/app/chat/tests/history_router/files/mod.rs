@@ -9,7 +9,7 @@ use crate::{
         },
         messenger::native_resources::image_fixture::publish_image,
     },
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;

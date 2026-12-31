@@ -8,7 +8,7 @@ use crate::app::{
     harness::contracts::InferenceError, messenger::native_input,
     services::native_capabilities as caps,
 };
-use crate::core::{authorize, params::crypto::Encryption, websocket};
+use crate::core::{authorize, crypto::Encryption, websocket};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

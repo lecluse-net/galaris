@@ -137,7 +137,7 @@ pub(super) async fn exercise(
     agent: i32,
     session: &str,
     approvals: &str,
-    key: &crate::core::params::crypto::Encryption,
+    key: &crate::core::crypto::Encryption,
 ) -> Result<(), sqlx::Error> {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();

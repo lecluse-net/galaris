@@ -8,7 +8,7 @@ use std::{
 };
 use uuid::Uuid;
 
-use crate::{app::connection::runtime::ConnectionValues, core::params::crypto::Encryption};
+use crate::{app::connection::runtime::ConnectionValues, core::crypto::Encryption};
 
 use super::{
     native::{self, Installation},

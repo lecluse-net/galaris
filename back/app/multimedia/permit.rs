@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     app::services::deferred::{self, Context, Function, Outcome, Phase, Scope},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 const RETIRED_VIDEO: &str = "video_generate";

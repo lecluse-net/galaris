@@ -67,7 +67,7 @@ pub(crate) async fn snapshot(
     op: Change,
     args: &Value,
     operation: Uuid,
-    encryption: Option<&crate::core::params::crypto::Encryption>,
+    encryption: Option<&crate::core::crypto::Encryption>,
 ) -> Result<Value, InferenceError> {
     if op==Change::Signal{return Box::pin(signal::snapshot(tx,agent,args)).await;}
     if op == Change::Sync {
@@ -207,7 +207,7 @@ pub(crate) async fn apply(
     before: &Value,
     work: Option<Uuid>,
     operation: Uuid,
-    encryption: Option<&crate::core::params::crypto::Encryption>,
+    encryption: Option<&crate::core::crypto::Encryption>,
 ) -> Result<Value, InferenceError> {
     if matches!(op, Change::Retry | Change::AdminRetry) {
         return retry::apply(tx, op, args, before, work, operation, encryption).await;

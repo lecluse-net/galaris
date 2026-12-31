@@ -29,7 +29,7 @@ use crate::{
             native_reply::{Reply, ReplySource, publish_reply},
         },
     },
-    core::{authorize, params::crypto::Encryption},
+    core::{authorize, crypto::Encryption},
 };
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};

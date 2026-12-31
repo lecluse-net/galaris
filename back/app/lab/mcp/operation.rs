@@ -169,7 +169,7 @@ pub(super) async fn cancellation(
     agent: i32,
     user: i32,
     args: &Value,
-    key: Option<&crate::core::params::crypto::Encryption>,
+    key: Option<&crate::core::crypto::Encryption>,
 ) -> Result<Value, InferenceError> {
     use crate::app::services::deferred;
     let denied = InferenceError::Forbidden;

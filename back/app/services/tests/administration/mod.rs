@@ -14,7 +14,7 @@ use crate::{
     app::{calendar, connection, services},
     core::{
         http::AppState,
-        params::{self, crypto::Encryption},
+        crypto::Encryption, params,
     },
 };
 

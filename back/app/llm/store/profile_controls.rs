@@ -19,7 +19,7 @@ use crate::{
         },
         work::{self, LaunchError},
     },
-    core::{authorize, params::crypto::Encryption, user::Actor},
+    core::{authorize, crypto::Encryption, user::Actor},
 };
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;

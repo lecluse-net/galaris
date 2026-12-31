@@ -72,7 +72,7 @@ async fn postgres_mcp_service_get_redacts_definitions_and_rechecks_its_own_grant
         .execute(&mut *tx).await?;
     tx.commit().await?;
 
-    let key = crate::core::params::crypto::Encryption::from_master_key(
+    let key = crate::core::crypto::Encryption::from_master_key(
         Some("synthetic fixture master passphrase 01"),
         false,
     )?;

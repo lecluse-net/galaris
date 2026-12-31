@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::projection::{INDEX_VERSION, digest, fingerprint};
 use crate::{
     app::llm::configured_embeddings::{self, ConfiguredEmbedding},
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 
 mod chunks;

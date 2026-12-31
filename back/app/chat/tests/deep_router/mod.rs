@@ -10,7 +10,7 @@ use crate::{
         chat::message_router::tests::{create_room, new_user, token},
         llm::rig::provider_transport,
     },
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 
 #[tokio::test]

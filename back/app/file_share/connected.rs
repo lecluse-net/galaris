@@ -1,7 +1,7 @@
 //! Rebind connected file accounts before credential use. The final library query
 //! checks the same stamp, URI routing and agent again after network I/O.
 use super::media_console::{MediaBinding, MediaCheck, MediaObservation, probe_console_media};
-use crate::{app::connection::runtime::{self, ProtocolValues}, core::params::crypto::Encryption};
+use crate::{app::connection::runtime::{self, ProtocolValues}, core::crypto::Encryption};
 use futures_util::{StreamExt, stream};
 use sqlx::{PgConnection, PgPool};
 use std::{collections::BTreeMap, sync::{Arc, LazyLock}};

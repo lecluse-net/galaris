@@ -9,7 +9,7 @@ use super::{
 };
 use crate::core::{
     http::{ApiError, AppState},
-    params::crypto::Encryption,
+    crypto::Encryption,
     user::Actor,
 };
 use axum::http::{HeaderMap, StatusCode};

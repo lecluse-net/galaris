@@ -3,7 +3,7 @@ use super::{definition_update, external_mcp::preview, management_read};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
-    params::crypto::Encryption,
+    crypto::Encryption,
     user::Actor,
 };
 use axum::{

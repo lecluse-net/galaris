@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     app::services::deferred::{self, Outcome},
-    core::{http::ApiError, params::crypto::Encryption},
+    core::{http::ApiError, crypto::Encryption},
 };
 
 #[derive(FromRow)]

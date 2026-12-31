@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 pub(crate) const MANAGEMENT_SCOPE: &str = "services.management_scope";
 pub(crate) const WORK_DELEGATION_SCOPE: &str = "services.work_delegation_scope";

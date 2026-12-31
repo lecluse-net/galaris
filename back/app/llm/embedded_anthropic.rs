@@ -28,7 +28,7 @@ use crate::{
         services::team_directory::{self, DirectoryRead, DirectoryReads},
         work::inference::{WorkClaim, WorkDriver, authorize_work_access},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 const WORK_TOKEN: &str = "galaris-work-v1.";

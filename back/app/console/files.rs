@@ -95,7 +95,7 @@ impl ConsoleFiles {
     pub(crate) async fn open_for_agent(
         db: &mut sqlx::PgConnection,
         agent: i32,
-        encryption: Option<&crate::core::params::crypto::Encryption>,
+        encryption: Option<&crate::core::crypto::Encryption>,
         lock: bool,
     ) -> Result<Option<(i32, Self, String)>, sqlx::Error> {
         let Some(account) = super::SelectedConsole::for_agent(db, agent, lock).await? else {

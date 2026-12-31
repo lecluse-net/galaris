@@ -5,7 +5,7 @@ use super::{Binding, MISSING, Model, Selected, reserve_in};
 use crate::app::llm::model_admission::{
     AdmissionError, ModelAccess, TokenPricing, provider_credential,
 };
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 use chrono::{DateTime, Utc};
 use sqlx::{Postgres, Transaction};
 

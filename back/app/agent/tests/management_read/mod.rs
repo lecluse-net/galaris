@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::core::params::{self, crypto::Encryption};
+use crate::core::{crypto::Encryption, params};
 
 async fn role(
     db: &mut Transaction<'_, Postgres>, name: &str, user: i32, codes: &[&str],

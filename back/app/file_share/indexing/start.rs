@@ -3,7 +3,7 @@ use super::super::{access, console_browser::uri};
 use super::*;
 use crate::app::connection::runtime::{ConnectionValues, ProtocolValues};
 use axum::extract::rejection::JsonRejection;
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 #[derive(Deserialize)]
 pub(super) struct Request {

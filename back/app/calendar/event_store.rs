@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     app::work::scheduled_admission::calendar_receipts,
-    core::{http::ApiError, params::crypto::Encryption},
+    core::{http::ApiError, crypto::Encryption},
 };
 
 #[derive(FromRow)]

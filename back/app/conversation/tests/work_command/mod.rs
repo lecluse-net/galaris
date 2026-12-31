@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-use crate::{app::llm::embedded_anthropic, core::params::crypto::Encryption};
+use crate::{app::llm::embedded_anthropic, core::crypto::Encryption};
 
 use super::{
     WorkReceipt,

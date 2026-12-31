@@ -10,7 +10,7 @@ use session::{Cookies, Grant, Session, session};
 use std::{collections::HashSet, sync::Arc, time::Instant};
 use url::Url;
 
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 pub(crate) struct Blobs {
     client: Client,

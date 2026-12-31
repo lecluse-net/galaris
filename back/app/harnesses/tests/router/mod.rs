@@ -9,7 +9,7 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_harness_switch_retires_authority_and_removal_preserves_busy_assignments() {
-    use crate::core::params::crypto::Encryption;
+    use crate::core::crypto::Encryption;
     use std::sync::Arc;
 
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
@@ -469,7 +469,7 @@ async fn postgres_harness_catalogue_keeps_disabled_selections_with_live_scope() 
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_harness_discovery_keeps_saved_credentials_on_their_endpoint() {
     use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
-    use crate::core::params::crypto::Encryption;
+    use crate::core::crypto::Encryption;
 
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
     let pool = PgPoolOptions::new().max_connections(6).connect(&url).await.unwrap();

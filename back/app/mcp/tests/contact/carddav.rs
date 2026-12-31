@@ -7,7 +7,7 @@ use crate::{
         contact::mcp::{ReadError, Tool, authorize},
     },
     bridge::calendar::transport::fixture,
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 pub(super) async fn exercise(pool: &PgPool, agent: i32) -> Result<(), Box<dyn std::error::Error>> {

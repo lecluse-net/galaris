@@ -16,7 +16,7 @@ use crate::{
             service_detail::HUMAN_ONLY,
         },
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};

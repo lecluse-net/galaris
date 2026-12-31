@@ -4,7 +4,7 @@ use crate::{
         dream,
         file_share::test_support::{agent, user},
     },
-    core::{http::AppState, params::crypto::Encryption},
+    core::{http::AppState, crypto::Encryption},
 };
 use axum::{Router, routing::post};
 use base64::{Engine as _, engine::general_purpose::STANDARD};

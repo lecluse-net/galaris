@@ -36,7 +36,7 @@ async fn postgres_skill_service_generation_authorizes_and_replays_one_work() {
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
     let encryption = std::sync::Arc::new(
-        crate::core::params::crypto::Encryption::from_master_key(Some(&master), false).unwrap(),
+        crate::core::crypto::Encryption::from_master_key(Some(&master), false).unwrap(),
     );
     let key = crate::core::params::auth_key(&pool, &encryption)
         .await

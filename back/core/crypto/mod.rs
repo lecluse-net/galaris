@@ -1,3 +1,5 @@
+//! Shared token encryption and keyed authentication.
+
 use base64::{Engine, engine::general_purpose::URL_SAFE};
 use fernet::Fernet;
 use hmac::{Hmac, Mac};
@@ -7,7 +9,7 @@ use sha2::Sha256;
 // Fernet binary tokens contain a version byte, timestamp, IV, at least one
 // ciphertext block and an HMAC. Check the encoding for legacy plaintext;
 // this function does not authenticate the token.
-pub(super) fn looks_encrypted(value: &str) -> bool {
+pub fn looks_encrypted(value: &str) -> bool {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     let payload = value.trim_end_matches('=');
@@ -82,7 +84,7 @@ impl Encryption {
 
     /// Authenticate canonical data with a caller-specific domain, using the
     /// configured key spelling shared by the Python authorization journal.
-    pub(crate) fn authenticate(&self, domain: &[u8], canonical: &[u8]) -> [u8; 32] {
+    pub fn authenticate(&self, domain: &[u8], canonical: &[u8]) -> [u8; 32] {
         let mut authentication = self.authentication.clone();
         authentication.update(domain);
         authentication.update(canonical);
@@ -91,5 +93,4 @@ impl Encryption {
 }
 
 #[cfg(test)]
-#[path = "tests/crypto/mod.rs"]
 mod tests;

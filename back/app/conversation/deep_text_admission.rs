@@ -20,7 +20,7 @@ use crate::{
         messenger::native_input::{context, Anchor, ConversationImage, Target},
         services::team_directory::{self, DirectoryRead},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 pub(super) mod canonical_history;

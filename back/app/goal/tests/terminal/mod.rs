@@ -30,7 +30,7 @@ use crate::{
         llm::{embedded_anthropic, fixture_catalog::with_catalog_slot, worker},
         work::native_text,
     },
-    core::{http::AppState, params::crypto::Encryption},
+    core::{http::AppState, crypto::Encryption},
 };
 
 pub(in crate::app::goal) mod executor;

@@ -3,7 +3,7 @@ use super::super::{
     PolicyMode, PolicySource, Snapshot,
 };
 use super::*;
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 use uuid::Uuid;
 
 #[test]

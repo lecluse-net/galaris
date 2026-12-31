@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::core::{authorize, database, params::{self, crypto::Encryption}, settings::Settings};
+use crate::core::{authorize, database, crypto::Encryption, params, settings::Settings};
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]

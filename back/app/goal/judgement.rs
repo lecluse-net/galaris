@@ -26,7 +26,7 @@ use crate::{
             release_goal_judgement_for_terminal_work,
         },
     },
-    core::{params::crypto::Encryption, user::lock_account_sharing},
+    core::{crypto::Encryption, user::lock_account_sharing},
 };
 
 const PURPOSE: &str = "goal.tracking";

@@ -7,7 +7,7 @@ use super::{
     AdmissionError, ConfiguredModel, ModelAccess, budget, check_provider_capacity,
     provider_credential,
 };
-use crate::{app::harness::contracts::InferenceError, core::params::crypto::Encryption};
+use crate::{app::harness::contracts::InferenceError, core::crypto::Encryption};
 
 pub(crate) mod avatar;
 mod transcript;

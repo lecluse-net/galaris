@@ -4,7 +4,7 @@ use crate::{
         catalogue::REGISTRY,
         routes::tests::{reader, serve},
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use axum::{
     Json, Router,

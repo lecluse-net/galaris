@@ -8,7 +8,7 @@ use crate::{
         conversation::execution::directory, harness::checkpoint::effects::EffectCall,
         mcp::native::trace, work::execution::checkpoint,
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

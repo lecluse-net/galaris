@@ -18,7 +18,7 @@ use crate::{
         store::InferenceStore,
         worker,
     },
-    core::{http::AppState, params::crypto::Encryption, user::Actor},
+    core::{http::AppState, crypto::Encryption, user::Actor},
 };
 
 const ANSWER: &str = "The sample contains three items.";

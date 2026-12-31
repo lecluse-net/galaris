@@ -5,7 +5,7 @@ use std::{error::Error, fmt};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 pub(crate) mod effects;
 pub(crate) mod pydantic;

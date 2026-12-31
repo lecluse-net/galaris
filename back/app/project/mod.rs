@@ -169,7 +169,7 @@ fn is_read(action: &str) -> bool {
 
 async fn run(
     db: &mut Tx<'_>,
-    encryption: Option<&crate::core::params::crypto::Encryption>,
+    encryption: Option<&crate::core::crypto::Encryption>,
     actor: Caller,
     action: &str,
     payload: Value,
@@ -180,7 +180,7 @@ async fn run(
 
 async fn run_with_files(
     db: &mut Tx<'_>,
-    encryption: Option<&crate::core::params::crypto::Encryption>,
+    encryption: Option<&crate::core::crypto::Encryption>,
     mut actor: Caller,
     action: &str,
     payload: Value,

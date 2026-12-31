@@ -1,7 +1,7 @@
 //! Write bounded batches in the event transaction. Expansion supplies unique
 //! recurrence keys. Several provider alarms can describe the same action.
 use super::{Event, Feed, ical, invalid};
-use crate::core::{http::ApiError, params::crypto::Encryption};
+use crate::core::{http::ApiError, crypto::Encryption};
 use chrono::{DateTime, TimeDelta, Utc};
 use ical::Occurrence;
 use serde_json::{Value, json};

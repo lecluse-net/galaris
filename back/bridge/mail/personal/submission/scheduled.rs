@@ -2,7 +2,7 @@
 //! envelope is consumed in the same commit as the unique pre-SMTP reservation.
 use super::*;
 use chrono::{DateTime, Utc};
-use crate::core::{authorize, params::crypto::Encryption};
+use crate::core::{authorize, crypto::Encryption};
 use sqlx::{Postgres, Transaction};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;

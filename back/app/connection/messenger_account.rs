@@ -8,7 +8,7 @@ use sqlx::{FromRow, PgConnection, Row};
 use super::runtime::ConnectionValues;
 use crate::{
     app::services::management_read::{CONNECTION_COLUMNS, effective_parameter_schema},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 pub(crate) fn matches_protocol(configured: &str, protocol: &str) -> bool {

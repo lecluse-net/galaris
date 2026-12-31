@@ -18,7 +18,7 @@ use subtle::ConstantTimeEq;
 use super::{SigningAccount, WebAccount, password, sessions};
 use crate::core::{
     http::{ApiError, AppState},
-    params::crypto::Encryption,
+    crypto::Encryption,
 };
 
 #[derive(FromRow)]

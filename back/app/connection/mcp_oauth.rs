@@ -1,7 +1,7 @@
 //! Access a stored MCP grant only on its bound account and resource.
 //! A 401 clears just the token used on this request, not a newer grant or
 //! the Calendar credentials that share this account.
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 use reqwest::{Url, header::HeaderValue};
 use serde_json::Value;
 use sha2::{Digest, Sha256};

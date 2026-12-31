@@ -9,7 +9,7 @@ use crate::{
         },
     },
     bridge::openai::codex::FIXTURE_LOCK,
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use chrono::Utc;
 use serde_json::json;

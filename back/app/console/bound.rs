@@ -10,7 +10,7 @@ use ssh2::{ExtendedData, Session, Sftp};
 
 use crate::{
     app::connection::runtime::{self, ConnectionValues},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::sftp::{self, ConsoleCredentials, ReadError};

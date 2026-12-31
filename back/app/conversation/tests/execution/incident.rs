@@ -349,7 +349,7 @@ async fn postgres_deep_native_sources_recheck_agent_and_requester()
         {
             use sqlx::Acquire;
             let mut recovery = tx.begin().await?;
-            let key = crate::core::params::crypto::Encryption::from_master_key(
+            let key = crate::core::crypto::Encryption::from_master_key(
                 Some("synthetic deep receipt encryption key"), false,
             )?;
             let receipt = native::ToolReceipt {

@@ -9,7 +9,7 @@ use crate::{
             external_ingress::Scope,
         },
     },
-    core::{http::AppState, params::crypto::Encryption},
+    core::{http::AppState, crypto::Encryption},
 };
 use reqwest::{Client, redirect::Policy};
 use serde_json::{Value, json};

@@ -1,7 +1,7 @@
 //! Update existing managed editors and report safe per-target diagnostics.
 use crate::{
     app::console::{ReleaseTarget, release_targets, Progress},
-    core::{http::AppState, params::crypto::Encryption, settings::Settings},
+    core::{http::AppState, crypto::Encryption, settings::Settings},
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;

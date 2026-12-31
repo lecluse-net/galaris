@@ -4,7 +4,7 @@ use crate::{
         message_router::tests::token,
         push_delivery::tests::{Fixture, test_pool},
     },
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;

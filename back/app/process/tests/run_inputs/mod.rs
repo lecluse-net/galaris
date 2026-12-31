@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     app::process::sharing_router::tests::{token, user},
     core::{
-        params::{self, crypto::Encryption},
+        crypto::Encryption, params,
         storage,
     },
 };

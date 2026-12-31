@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     app::lab::{operations, routes::tests::reader, worker::tests::chunks},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use axum::{Router, routing::post};
 use sqlx::PgPool;

@@ -24,7 +24,7 @@ use crate::{
         structured_output::{StructuredMode, StructuredOutputSpec},
     },
     bridge::systemone::{DecisionError, DecisionFailure},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use crate::app::{goal, work};

@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::params::{self, crypto::Encryption};
+use crate::core::{crypto::Encryption, params};
 use axum::{
     Json, Router,
     extract::{Query, State},

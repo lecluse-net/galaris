@@ -3,7 +3,7 @@
 use super::super::{catalog_validation, configuration_fields};
 use super::*;
 use crate::app::connection::parameters::{self, GlobalUpdate};
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::sync::{LazyLock, Mutex};
 

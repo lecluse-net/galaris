@@ -16,7 +16,7 @@ use crate::{
         },
         llm::rig::provider_transport,
     },
-    core::params::{self, crypto::Encryption},
+    core::{crypto::Encryption, params},
 };
 
 #[test]

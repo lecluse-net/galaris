@@ -3,7 +3,7 @@
 use super::external_ingress::{Scope, lock_configuration};
 use crate::{
     app::connection::messenger_account::{MessengerValues, messenger_values_in},
-    core::{http::AppState, params::crypto::Encryption},
+    core::{http::AppState, crypto::Encryption},
 };
 use reqwest::{Client, RequestBuilder, redirect::Policy};
 use serde_json::Value;

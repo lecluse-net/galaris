@@ -5,7 +5,7 @@ use crate::{
         conversation::inference::runtime_snapshot, harnesses::configuration,
         work::inference::tool_effects,
     },
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

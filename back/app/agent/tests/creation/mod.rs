@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::app::{document, goal, services, skill};
-use crate::core::params::{self, crypto::Encryption};
+use crate::core::{crypto::Encryption, params};
 
 static REJECTED_ID: AtomicI32 = AtomicI32::new(0);
 

@@ -1,5 +1,7 @@
 # Décisions d'architecture
 
+- [0366 — Chiffrement partagé et dépendances de DbAdmin](0366-core-crypto.md)
+
 - [0363 — Détection et masquage des secrets dans le texte](0363-text-secrets.md)
 
 - [0361 — Exploitation et sauvegarde des données d’une instance](0361-instance-backup.md)

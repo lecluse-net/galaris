@@ -89,7 +89,7 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
 
     let shutdown = CancellationToken::new();
     let key = Arc::new(
-        crate::core::params::crypto::Encryption::from_master_key(
+        crate::core::crypto::Encryption::from_master_key(
             Some("synthetic legacy master passphrase 01"),
             false,
         )

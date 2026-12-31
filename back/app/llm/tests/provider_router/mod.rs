@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::{app::llm::inference_router::ownership_tests::token, core::params::crypto::Encryption};
+use crate::{app::llm::inference_router::ownership_tests::token, core::crypto::Encryption};
 
 mod oauth;
 mod signed;

@@ -2,7 +2,7 @@
 //! Only the live connection supplies the destination and bearer credential.
 use crate::{
     app::connection::runtime::ProtocolValues, app::file_share::locator::Entry,
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 use reqwest::{Client, Method, Response, StatusCode, Url};
 

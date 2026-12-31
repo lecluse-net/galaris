@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::console::native::StoredKey;
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 #[tokio::test]
 #[ignore = "requires the isolated OpenSSH fixture and packaged native helper"]

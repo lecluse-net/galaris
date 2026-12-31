@@ -392,7 +392,7 @@ pub(crate) async fn personal_reader(
 /// Retain the identity of the private cache entry, never its media contents.
 #[cfg(target_os="linux")]
 pub(crate) async fn save_media(tx:&mut Transaction<'_,Postgres>,claim:&WorkClaim,call:&EffectCall,
-    proof:&serde_json::Value,key:&crate::core::params::crypto::Encryption)->Result<(),InferenceError>{
+    proof:&serde_json::Value,key:&crate::core::crypto::Encryption)->Result<(),InferenceError>{
     let id=digest((claim.run_id,call.operation_id))?;
     let payload=key.encrypt(&serde_json::json!([id,proof]).to_string());
     let saved=sqlx::query("UPDATE work_attempts SET data=jsonb_set(data,'{native_media}',coalesce(data->'native_media','{}'::jsonb)||jsonb_build_object($2::text,$3::text))
@@ -404,7 +404,7 @@ pub(crate) async fn save_media(tx:&mut Transaction<'_,Postgres>,claim:&WorkClaim
 
 #[cfg(target_os="linux")]
 pub(crate) async fn read_media(tx:&mut Transaction<'_,Postgres>,claim:&WorkClaim,call:&EffectCall,
-    key:&crate::core::params::crypto::Encryption)->Result<serde_json::Value,InferenceError>{
+    key:&crate::core::crypto::Encryption)->Result<serde_json::Value,InferenceError>{
     let id=digest((claim.run_id,call.operation_id))?;
     let raw=sqlx::query_scalar::<_,String>("SELECT data->'native_media'->>$2::text FROM work_attempts WHERE work_id=$1 AND data->'native_media' ? $2::text FOR SHARE")
         .bind(claim.work_id).bind(&id).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;

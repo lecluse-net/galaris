@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     app::dispatch::{DriverPolicy, human_work_controls},
-    core::params::crypto::Encryption,
+    core::crypto::Encryption,
 };
 
 use super::{

@@ -8,7 +8,7 @@ use super::{
     cadence::{Cadence, passage_id},
     commands, manual_run, schedule::Schedule,
 };
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 
 const MATERIALIZE_LIMIT: usize = 100;
 const CANDIDATE_LIMIT: i64 = 16;

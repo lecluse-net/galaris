@@ -294,7 +294,7 @@ pub(crate) async fn apply(
     op: Op,
     args: &Value,
     before: &Value,
-    encryption: &crate::core::params::crypto::Encryption,
+    encryption: &crate::core::crypto::Encryption,
 ) -> Result<Value, InferenceError> {
     if op == Op::GenerateDataset || before["eligible"] != true {
         return Err(INVALID);

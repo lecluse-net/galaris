@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::super::{Context, get, observe, submit, tests::serve_model, wire};
 use crate::{
     app::llm::{inference_router::ownership_tests::token, store::InferenceStore, worker},
-    core::{http::AppState, params::crypto::Encryption, user::Actor},
+    core::{http::AppState, crypto::Encryption, user::Actor},
 };
 
 #[derive(Clone, Copy, Default, Debug)]

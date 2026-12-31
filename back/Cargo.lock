@@ -1942,6 +1942,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "galaris-core-buffers",
+ "galaris-core-crypto",
  "galaris-core-editorial",
  "galaris-core-events",
  "galaris-core-health",
@@ -2011,6 +2012,18 @@ dependencies = [
 [[package]]
 name = "galaris-core-buffers"
 version = "0.1.0"
+
+[[package]]
+name = "galaris-core-crypto"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "fernet",
+ "hex",
+ "hmac 0.12.1",
+ "pbkdf2 0.12.2",
+ "sha2 0.10.9",
+]
 
 [[package]]
 name = "galaris-core-editorial"

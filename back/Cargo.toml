@@ -10,11 +10,16 @@ publish = false
 [workspace.dependencies]
 ammonia = "=4.2.6"
 axum = { version = "0.8.9", features = ["multipart"] }
+base64 = "0.23.1"
 chrono = { version = "0.4.46", features = ["serde"] }
+fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
 futures-util = "0.3.34"
 getrandom = "0.4.4"
+hex = "0.4.3"
+hmac = "0.12.1"
 libc = "0.2.192"
 markup5ever = "=0.40.0"
+pbkdf2 = "0.12.2"
 regex = "1.13.2"
 rustls = { version = "0.23.49", default-features = false, features = ["ring"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -52,6 +57,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(galaris_coverage)'] }
 
 [dependencies]
 galaris-core-buffers = { path = "core/buffers" }
+galaris-core-crypto = { path = "core/crypto" }
 galaris-core-editorial = { path = "core/editorial" }
 galaris-core-events = { path = "core/events" }
 galaris-core-health = { path = "core/health" }
@@ -67,7 +73,7 @@ webrtc = { version = "=0.21.4", default-features = false, features = ["runtime-t
 ammonia.workspace = true
 async-stream = "0.3.6"
 axum.workspace = true
-base64 = "0.23.1"
+base64.workspace = true
 bcrypt = "0.19.3"
 blake2 = "=0.11.0"
 caseless = "=0.2.2"
@@ -75,13 +81,13 @@ chrono.workspace = true
 chrono-tz = "0.10.4"
 data-encoding = "2.11.1"
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["alloc", "zeroize"] }
-fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
+fernet.workspace = true
 flate2 = "1.1.11"
 futures-util.workspace = true
 getrandom.workspace = true
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
-hex = "0.4.3"
-hmac = "0.12.1"
+hex.workspace = true
+hmac.workspace = true
 hyper = { version = "1.13.1", features = ["client", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 idna = "=1.1.0"
@@ -93,7 +99,7 @@ mail-parser = { version = "=0.11.9", default-features = false }
 markup5ever.workspace = true
 mime_guess = "2.0.5"
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "pkcs8"] }
-pbkdf2 = "0.12.2"
+pbkdf2.workspace = true
 png = "0.18.1"
 pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
 regex.workspace = true

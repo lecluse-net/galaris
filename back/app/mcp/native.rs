@@ -2,7 +2,7 @@
 //! and must persist its effect receipt in that transaction before commit.
 //! Public bearer tokens, tool output and provider annotations are never grants.
 
-use crate::core::params::crypto::Encryption;
+use crate::core::crypto::Encryption;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};

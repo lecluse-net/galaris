@@ -9,7 +9,7 @@ use super::{
     service_detail::HUMAN_ONLY,
     service_reads::{references, version},
 };
-use crate::{app::harness::contracts::InferenceError, core::params::crypto::Encryption};
+use crate::{app::harness::contracts::InferenceError, core::crypto::Encryption};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 type Tx<'a> = Transaction<'a, Postgres>;

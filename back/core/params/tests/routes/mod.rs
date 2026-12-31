@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::core::params::{AUTH_SECRET_KEY, crypto::Encryption, definitions::catalogue, seed_defaults, stored_value};
+use crate::core::{crypto::Encryption, params::{AUTH_SECRET_KEY, definitions::catalogue, seed_defaults, stored_value}};
 
 const MASTER_KEY: &str = "synthetic legacy master passphrase 01";
 const ENGLISH_PROMPT: &str = "ai.topic-continuity-system-prompt";
