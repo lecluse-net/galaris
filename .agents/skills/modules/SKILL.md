@@ -99,7 +99,8 @@ manuelle en parallèle du routage par fichiers.
 2. Définir la surface publique et les dépendances avant l’implémentation.
 3. Ajouter les fichiers strictement nécessaires et leurs tests.
 4. Déclarer le module backend et/ou frontend.
-5. Si un modèle change, utiliser le skill `database` puis `make sync-db`.
+5. Si un modèle change, suivre `database`. Une synchronisation locale avec
+   `make sync-db` reste soumise à l’[accord préalable R177](../general/references/directives.md#collaboration).
 6. Régénérer la cartographie et lancer les contrôles d’architecture.
 
 Pour générer un CRUD complet, utiliser aussi le skill `create-module`.

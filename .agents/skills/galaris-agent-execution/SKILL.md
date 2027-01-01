@@ -8,9 +8,8 @@ description: Architecture d’exécution de Galaris. À utiliser pour tracer ou 
 ## Charger le contexte minimal
 
 Appliquer les [directives des agents](../general/references/directives.md#agents).
-Pour Deep, suivre également le [catalogue partagé avec Work](../../../_bmad-output/decisions/0351-claude-deep-tool-catalogue.md)
-et vérifier les droits propres à la soumission. Pour les prompts, conserver les
-portées personnelles, les sources autorisées et le [contexte Agenda](../general/references/directives.md#ressources).
+Pour les prompts, conserver les portées personnelles, les sources autorisées
+et le [contexte Agenda](../general/references/directives.md#ressources).
 
 Lire dans cet ordre :
 
@@ -24,9 +23,8 @@ mais vérifier toute règle métier dans le code.
 
 ## Garder les responsabilités séparées
 
-Appliquer la [décision 0365](../../../_bmad-output/decisions/0365-orchestration-inference.md).
-Le tableau fixe les responsabilités. L’[inventaire initial](../../../_bmad-output/audits/2026-12-30-isolation-agents-inference.md)
-conserve la liste des fichiers avant leur déplacement.
+Suivre les décisions [0365](../../../_bmad-output/decisions/0365-orchestration-inference.md)
+et [0368](../../../_bmad-output/decisions/0368-module-dependencies.md).
 
 | Domaine | Responsabilité |
 |---|---|
@@ -39,7 +37,8 @@ conserve la liste des fichiers avant leur déplacement.
 | Bridges fournisseurs | Adaptations propres à chaque fournisseur |
 | `app.dispatch` | Sélection de la route selon les contraintes du travail et du pilote |
 | `app.goal` | Objectif durable, cycles de jugement et décision de continuation |
-| `app.harnesses` | Sélection des points de terminaison OpenAI Messages et politiques des moteurs |
+| `app.harnesses` | Catalogue, configuration et politiques des moteurs, sans lancement ni pilotage de l’exécution |
+| `app.tools` | Catalogues d’outils et de compétences par agent et destination |
 
 Construire les prompts dans [l’orchestration](../../../back/app/orchestration/prompts.rs),
 y compris pour la préparation commune aux appels simples et aux tours. Un client
@@ -55,9 +54,15 @@ plusieurs lignes dans `llm_calls`.
 
 `app.work` et `app.llm` ne dépendent ni de `app.inference` ni de `app.orchestration`.
 Les contrats de gestion ne transportent aucun type de ces modules.
-`app.agent` ne dépend jamais de `app.work`. Pour un travail, partir du [consommateur Work](../../../back/app/orchestration/work/execution.rs)
-pour suivre l’appel. Le pilote conserve le modèle sélectionné et respecte la
-décision de planification.
+`app.agent` reste indépendant de Work et d’Inference. Pour suivre un appel, partir du
+[consommateur Work](../../../back/app/orchestration/work/execution.rs). Le pilote conserve
+le modèle sélectionné et respecte la décision de planification.
+
+Orchestration sélectionne la [destination du catalogue](../../../back/app/orchestration/execution/catalogue.rs).
+Conversation et Deep utilisent Chat. Work utilise sa propre destination.
+Vérifier les [droits de la soumission Deep](../../../_bmad-output/decisions/0351-claude-deep-tool-catalogue.md)
+séparément. Les accords restent hors du cache. Ajouter VNC après lecture du cache
+pour la seule conversation privée autorisée.
 
 ## Tracer un run
 
@@ -75,8 +80,8 @@ tentative, le lease, la décision du dispatcher et l’événement terminal avan
 
 Les champs éditoriaux du run suivent `docs/fr/dev/editorial-html.md` : l'agent lit et rédige
 du HTML pour les objectifs Work, les descriptions/suivis Goal, sa personnalité/fiche de poste,
-les contenus Memory et les documents HTML. Les Datasets sont des ressources JSON indépendantes
-`data://`, créées avec `file_create(path="data://", content=..., name=...)`, sans normalisation HTML.
+les contenus Memory et les documents HTML. Créer les documents Données avec
+`file_create(path="data://", content=..., name=...)`, en JSON sans normalisation HTML.
 Le planner utilise cette URI pour les nouveaux inventaires ; seuls les anciens alias documentaires
 vérifiés restent lisibles. Toujours fournir le JSON complet dans `content`.
 Les formulaires et petites applications sont du HTML ordinaire avec `form`, `style` et
@@ -141,10 +146,16 @@ L'inspection agentique ordinaire des travaux et des rounds passe par `file_list`
 opérationnelle compacte d’un travail (progression, attentes, pause et amendabilité), tandis que
 `file_read` fournit son snapshot complet. `work_update` enregistre les jalons du travail
 courant. `work_run` admet du travail en conversation sans `agent_id` et délègue à un
-collègue en cours d'exécution avec `agent_id`. En conversation, `work_resume` choisit sous
-verrou entre lever une pause utilisateur et relancer un échec ou un blocage relançable.
-Son reçu indique `resumed`, `retried` ou `unchanged`. Les attentes automatiques conservent
-leurs conditions de reprise. `work_cancel` applique les contrôles d'arrêt propres au contexte.
+collègue en cours d'exécution avec `agent_id`.
+
+En conversation, sur demande explicite de l’utilisateur,
+[`work_resume`](../../../back/app/orchestration/work/progress/control/conversation.rs)
+lève une pause (`resumed`) ou lance une nouvelle tentative dans tout autre état
+(`retried`), même après un succès. Contrôler les droits et la révision sous verrou.
+Suivre `new_work_uri` si le reçu la fournit. Répéter la même commande dans le tour
+sans autre intervention renvoie `unchanged`. Une reprise automatique respecte les
+attentes et ne rejoue pas les effets accomplis.
+`work_cancel` applique les contrôles d'arrêt propres au contexte.
 La projection de travail et ses commandes lisent la portée de la connexion `work`. Les
 inspections enrichies des tours et appels lisent la portée de la connexion `service`
 en plus des permissions de fonction sur Chat ou Galaris.

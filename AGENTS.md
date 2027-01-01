@@ -29,11 +29,10 @@ data protections.
 
 ## Best effort and limits across all modules
 
-**Let legitimate processing continue. Only the user may authorize a new
-setting, quota, timeout or other discretionary limit.** Keep existing explicit
-settings effective as configured. Never add a setting, even an optional one,
-to replace an unauthorized restriction. This includes token budgets and run
-durations. Ask the user first.
+**Let legitimate processing continue. Every new setting and every new or stricter
+discretionary limit requires the user's explicit approval.** This includes quotas,
+timeouts, token budgets and run durations, even when configurable. Honor existing
+settings. Never replace an unauthorized restriction with an optional setting.
 
 - A hard rejection must follow from a concrete constraint on this operation.
   Identify the actual downstream protocol, tool or storage requirement and
@@ -49,6 +48,14 @@ durations. Ask the user first.
   genuine failures, access and data protections, required approvals, ownership,
   cancellation, recovery and protection against duplicate effects.
   Exercise legitimate cases beyond retired thresholds and actual refusals.
+- Respect `LLM_CALL_TIMEOUT_MINUTES` as configured. Without an authorized limit,
+  an inference must be able to run indefinitely. Renew leases independently of model output
+  and across tools. Preserve cancellation and recovery after worker loss.
+- Automated judgments may only produce warnings. Keep usable results and never
+  turn them into failures on that basis. Reuse successful tool results and receipts. Never repeat an
+  operation to judge its result. A later change in observed data alone cannot invalidate it.
+- Never propose or implement drift detection, scoring or extra checks of whether
+  a Work achieved its objective unless explicitly requested.
 
 ## Scope and instructions
 
@@ -56,7 +63,8 @@ durations. Ask the user first.
   domain guidance in its skill and task-specific instructions with the task.
   Update the [directive register](.agents/skills/general/references/directives.md)
   for lasting rules and corrections. Preserve the date, scope and reason for a
-  change. Never record secrets, private thread links or production data.
+  change. Retain earlier guidance outside the scope of a correction.
+  Never record secrets, private thread links or production data.
 - Before changing a domain, read the relevant sections of the register. Apply
   entries marked `Active` or `Adaptée` within their stated scope and check the
   result against them during review. Past exceptions grant no permission.
@@ -71,25 +79,12 @@ durations. Ask the user first.
   unrelated refactors and unsolicited follow-up work.
 - Get explicit consent before adding services, infrastructure, structural dependencies or
   significant configuration options. Integrate with existing external systems by default.
-- Inference is best effort. Never turn a usable result into an error or suppress it
-  solely because of an automated judgement. Such judgements may only produce warnings.
-  Do not rerun successful tools to judge their results. A later change in observed
-  data alone is not a failure. Preserve actual errors, access controls, approvals,
-  cancellation, ownership and protection against duplicate effects.
-- Never propose or implement drift detection, scoring or extra checks of whether a Work
-  achieved its objective unless explicitly requested. Preserve execution errors, permissions,
-  cancellation, recovery and accurate tool results.
-- Never introduce or tighten a cap or timeout without the user's explicit approval,
-  even if configurable. Respect existing explicit settings such as `LLM_CALL_TIMEOUT_MINUTES`.
-  Without an authorized limit, an inference must be able to run indefinitely, even for
-  1,000 years. Renew leases independently of model output and across tool calls. Preserve
-  cancellation, permission checks, genuine failures and recovery after worker loss.
 - Scale investigation and verification to risk. For a local change, inspect the affected
   implementation and relevant tests directly. Use the generated project map or
   `docs/fr/dev/README.md` when you need help locating a domain or its consumers.
-- Resolve conflicts using current contracts, models, implementation and tests first, then
+- To establish current behavior, consult contracts, models, implementation and tests first, then
   settings and module declarations, accepted decisions and developer docs, then generated
-  maps. Verify BMAD proposals against the code.
+  maps. Verify BMAD proposals against the code. A discrepancy can be a regression.
 
 ## Repository, production and data protection
 
@@ -177,6 +172,7 @@ imports in bootstrap code.
 
 - Define each event name (`module.event_type`) once as a string constant.
   Use the same constant when emitting and subscribing to the signal.
+  Notifications reach all subscribers. A request that triggers an effect has one responder.
 - Keep API, WebSocket and workers on the Rust server in `back/`. Use Axum, SQLx and
   existing RBAC. SeaORM is the ORM and shares the application SQLx pool. Decide
   RAM versus database reads with the user module by module. Avoid bulk conversions
@@ -186,46 +182,39 @@ imports in bootstrap code.
 - For entity access, caching or background work, follow the
   [backend rules](.agents/skills/general/references/backend.md) and decisions 0349 and 0348.
   Preserve durable state, bounded memory, committed events, recovery and idempotency.
-  Each owning module serves small reference datasets through one service per concept.
+  For small datasets selected for shared reference caching, use one service per concept.
   Load the complete index on first use and share it across the server instance
   for all users. Refresh after committed changes. Keep permissions separate and
   exclude files and rounds. See decision 0354.
 - Follow [decision 0365](_bmad-output/decisions/0365-orchestration-inference.md).
-  Reserve `app.agent`, `app.llm` and `app.work` for managing agents, model
-  configuration and work records. Agent management, `app.incident` and
-  `app.harnesses` must not depend on `app.inference` or expose its types.
-  Harnesses manages the list of harnesses and their configuration. It must never
-  launch or control executions. Orchestration owns termination of paused work
-  and launches skill generation. Connection owns connection settings
-  and should be independent of other application domains.
-  Neither `app.work` nor `app.llm` depends on
-  `app.inference` or `app.orchestration` or exposes their types. Target `app.orchestration` for agent runs
-  and `app.inference` for standalone requests and physical model calls from
-  both paths, including streaming, concurrency, usage and the shared `llm_calls`
-  journal. Keep shared prompt construction in `app.orchestration`. The inference layer accepts prepared prompts.
-- For agent runs, only the orchestration layer selects the model and engine, prepares
-  prompts, tools and skills, and dispatches to the low-level adapter. All other
-  application domains use the common execution, stream and result contracts.
-  Never call Rig or Claude Agent directly from a business domain.
+  `app.agent`, `app.llm` and `app.work` manage agents, model configuration and work records.
+  These modules, `app.incident` and `app.harnesses` must neither depend on
+  `app.inference` nor expose its types. Work and LLM must also stay independent of
+  `app.orchestration` and its types. Keep Agent independent of Work.
+  Harnesses manages the catalogue and configuration only. It never controls execution.
+- Only `app.orchestration` selects a run's model and engine, prepares prompts, tools
+  and skills, and dispatches to `bridge.rig` or `bridge.claude_agent`. It also owns
+  shared prompt construction, termination of paused work and skill generation.
+  Other domains use the common execution, stream and result contracts.
+- `app.inference` accepts prepared prompts and handles standalone requests and
+  physical calls on both paths, including streaming, concurrency, usage and the
+  shared `llm_calls` journal. Keep provider specifics in their bridges.
+  Each stream ends with one terminal result. Before changing execution, read
+  `docs/fr/architecture/flows/agent-execution.md` and `docs/fr/architecture/state-machines.md`.
 - Keep `app.services` and `app.connection` generic. They administer services and
   connections respectively. Each service has its own module containing its tools
   and the specific behavior of its connections. Keep both generic modules
-  independent of concrete services.
+  independent of concrete services. Connection should be independent of other application domains.
   `app.connection` publishes a connection availability event after commit only
   when an existing connection switches between active and inactive. Service
   administration and connection creation or deletion do not trigger this event.
   A separate signal can request a tool catalogue refresh for one service when
   its tools change, even if connection availability stays the same.
-- The high-level agent execution layer uses the Tools service for both catalogues. Cache
-  configuration by agent and destination (Chat or Work), independently of the
-  conversation or run. Append authorized VNC tools and guidance only after the
-  cache lookup in Chat, with VNC off by default. Keep execution grants separate.
+- Orchestration uses `app.tools` for both catalogues. Cache configuration by agent
+  and destination (Chat for Conversation and Deep, Work for work items), independently
+  of the conversation or run. After lookup, append VNC tools and guidance only for
+  the authorized private conversation. VNC is off by default. Keep grants separate.
   Test reuse, invalidation, isolation and both VNC states.
-- Keep `app.agent` independent of `app.work`. Isolate engine integrations in
-  `bridge.rig` and `bridge.claude_agent` and provider specifics in their
-  respective bridges. Streams end with exactly one terminal result.
-  Before changing execution, consult `docs/fr/architecture/flows/agent-execution.md`
-  and `docs/fr/architecture/state-machines.md`.
 - Document publishes committed creation, update, deletion, sharing and ownership
   changes. Subscribe to these events without coupling Document to Goal.
 - Keep file operations provider-agnostic. Treat resource URIs as opaque and use the
@@ -236,11 +225,12 @@ imports in bootstrap code.
 - Bridges translate protocols through `app.messenger`. Preserve original media URIs.
   Reserve Galaris names for the built-in Service. Select Services by exact `service_code`
   and bind approval to the authorized account. Treat returned URIs as opaque.
-- Model business processes in Process using Galaris concepts and vocabulary. The exchange
-  format is an implementation detail. Preserve existing files without treating standards
-  conformance as a product goal. Never wrap standalone tools or technical operations in a
-  Process. Keep `process-runner/` independent. Never execute user code on the server
-  or mount the runner's Docker socket in the application.
+- Model business processes in Process using Galaris concepts and vocabulary.
+  Preserve existing XML files and treat the exchange format as an implementation detail.
+  [Native graphs use v2 only](_bmad-output/decisions/0353-process-execution-compatibility.md)
+  and share one scheduler, including REST sequences. Never wrap standalone tools or
+  technical operations in a Process. Keep `process-runner/` independent. Never execute
+  user code on the server or mount the runner's Docker socket in the application.
 - Follow [resource ownership](.agents/skills/general/references/resources.md) for Documents,
   Memory and Process, and [editorial contracts](.agents/skills/general/references/editorial.md)
   for HTML fields and document apps. References never confer access.

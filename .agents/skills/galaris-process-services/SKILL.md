@@ -22,6 +22,7 @@ section MCP du guide `docs/fr/dev/README.md` avant de changer l’exposition d�
 |---|---|
 | `app.services` | Administration générique des services |
 | Module de chaque service | Déclaration et implémentation de ses outils, spécificités de ses connexions |
+| `app.tools` | Contrats communs et catalogues d’outils et de compétences par agent et destination Chat ou Work |
 | `app.mcp` | Contrats et serveur MCP Galaris |
 | `app.connection` | Administration générique des connexions et de leurs secrets |
 | `app.file_share` | URI canoniques, providers et transferts streamés de ressources |
@@ -60,18 +61,10 @@ Les secrets restent dans les Connexions. Ne pas introduire de fichier d'icône s
 Ne pas faire dépendre le catalogue d’outils d’un client concret. Un bridge externe traduit
 vers `app.process` et les façades métier au lieu de posséder un second état canonique.
 
-Un processus métier porte un workflow défini indépendamment des fonctions qui exécutent
-ses activités. Les workflows externes sont notamment exécutés par n8n. Le moteur natif Galaris
-exécute les processus Galaris décrits dans `docs/fr/dev/native-processes.md`. Process possède
-ses définitions, leur historique, les données et fichiers des exécutions. Préserver les
-identifiants de sérialisation des définitions historiques. Employer les termes de l'éditeur
-Galaris pour décrire les fonctionnalités. Vérifier le parcours depuis la collecte des entrées
-jusqu'au résultat avec `make tests-process-journeys`. Conserver les définitions et exécutions
-dans Process. La création dans le catalogue exige `PROCESS_EDIT` ou `PROCESS_ADMIN`
-dans tous les environnements.
-Ne jamais envelopper une fonction, un tool MCP ou une opération technique dans une
-`ProcessDefinition` ou un `ProcessRun`. Leur durée, leurs callbacks, leurs retries ou leur
-besoin de suivi durable ne changent pas leur nature : leur domaine possède cet état.
+Réserver Process aux processus métier natifs ou externes, dont n8n. Il possède les
+définitions, leur historique, les exécutions, leurs données et leurs fichiers. Créer une
+définition exige `PROCESS_EDIT` ou `PROCESS_ADMIN` dans tous les environnements.
+Un outil, même long ou relançable, garde son état dans son domaine.
 
 ## Ajouter ou modifier un outil MCP
 
@@ -126,8 +119,9 @@ Publier le code natif exact dans le catalogue assigné et utiliser `metadata.nat
 Refuser les paramètres d’identifiant de processus avant toute mutation de l’événement, car les
 ignorer reviendrait à programmer un travail par défaut. Les processus externes sans code métier
 restent sélectionnables dans l’IHM par les utilisateurs habilités.
-Les actions admettent le processus configuré ou une Work de manière idempotente, indépendamment des périodes consultées. Les
-modifications contrôlent les révisions et l'identité d'origine des occurrences. Une admission
+Calendar signale chaque échéance et Goal chaque cycle. Les abonnés lancent le processus
+ou le Work configuré de manière idempotente, indépendamment des périodes consultées.
+Les modifications contrôlent les révisions et l'identité d'origine des occurrences. Une admission
 dont le reçu a été perdu est réconciliée avant modification ou relance ; une création de Work
 ne vaut pas traitement réussi. `pending` ne vaut jamais confirmation d'une écriture externe.
 L’agenda porte les engagements datés et rappels ponctuels. Goal conserve le suivi d’un résultat
@@ -146,8 +140,14 @@ durable et ses cycles : ne pas créer un rappel qui duplique un cycle Goal déj�
 
 ## Gérer l'exécution d'un processus métier
 
-- Suivre les transitions de [Process](../../../back/app/process/mod.rs) et les
-  [parcours de compatibilité](../../../_bmad-output/decisions/0353-process-execution-compatibility.md).
+- Employer le vocabulaire de l’éditeur Galaris. Le [moteur natif](../../../docs/fr/dev/native-processes.md)
+  exécute uniquement les graphes `galaris.bpmn/v2`. Préserver l’espace de noms XML.
+  HTTP et MCP utilisent le même ordonnanceur, y compris pour REST. Voir la
+  [décision 0353 révisée](../../../_bmad-output/decisions/0353-process-execution-compatibility.md).
+- Après admission, [Process](../../../back/app/process/mod.rs) reste autonome si sa source
+  change ou disparaît. Conserver la provenance, les contrôles de Process et l’annulation.
+- Confier les [opérations externes](../../../_bmad-output/decisions/0368-module-dependencies.md#capacités-du-moteur-de-processus)
+  à leurs domaines par demande typée. Messenger gère les questions humaines.
   Une réponse humaine incomplète peut laisser une attente ouverte. Cette décision
   ne juge pas le succès d’un Work et ne justifie pas de relancer ses outils.
 - Considérer `success`, `error` et `cancelled` comme terminaux.
@@ -157,7 +157,7 @@ durable et ses cycles : ne pas créer un rappel qui duplique un cycle Goal déj�
 - Ne jamais remplacer un état terminal par un événement tardif.
 
 Documenter toute nouvelle transition dans `docs/fr/architecture/state-machines.md` et la couvrir
-par un test de matrice.
+par un test de matrice. Vérifier le parcours des entrées au résultat avec `make tests-process-journeys`.
 
 Les fichiers d'entrée d'un Process suivent exactement la même règle : chaque élément porte une
 clé `uri` canonique et une description optionnelle. Le snapshot de run conserve l'URI source ;
@@ -190,7 +190,7 @@ Les autres providers conservent leur format et leur unité d'offset. Adapter les
 skill runtime Galaris et tester la conservation du contenu, les conflits de révision et les
 refus de HTML hors profil ; ne pas figer un ancien bouton d'éditeur.
 
-Les documents Données appartiennent à `app.document.data` et se créent avec
+Les documents Données appartiennent à `app.document` et se créent avec
 `file_create(path="data://", name=..., content=...)`. Le contenu reste du JSON UTF-8 libre,
 sans schéma associé ; les métadonnées, droits et historique sont communs aux Documents. Les lectures JSON
 paginent en caractères et `file_edit` travaille en lignes ; chaque écriture produit un JSON

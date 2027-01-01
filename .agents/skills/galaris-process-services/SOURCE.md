@@ -18,3 +18,7 @@ automatique de nouveaux plafonds et délais.
 
 Le 1er janvier 2027, alignement sur la décision 0368 pour séparer les outils et
 les spécificités des connexions de leur administration générique.
+
+Le même jour, les consignes reprennent le moteur natif v2 de R199, les
+déclenchements et l’autonomie après admission de R188 et R189, ainsi que
+les catalogues de R191. Les exemples `data://` suivent la décision 0252.

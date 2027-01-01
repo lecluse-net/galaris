@@ -21,8 +21,8 @@ bridge concerné. Charger aussi `onebot-11` pour OneBot.
 
 ## Respecter la frontière canonique
 
-- `app.messenger` possède les contrats et capacités de messagerie, conversations,
-  journal, déduplication, dispatch entrant et déclenchement du workflow Galaris.
+- `app.messenger` gère les contrats de messagerie, les identités, le canal, le journal,
+  la déduplication et le rattachement des réponses aux questions en attente.
 - Chaque `bridge.*` possède l’authentification, le transport, le parsing et la traduction de
   son protocole externe.
 - Un bridge s’enregistre auprès de la façade canonique et ne crée pas sa propre variante du
@@ -48,11 +48,18 @@ sélectionnée, y compris sur un canal externe.
 5. Résoudre ou créer la conversation canonique.
 6. Normaliser les métadonnées et construire l'URI avec le code exact du Service d'origine ; ne pas
    remplacer cette identité par une copie locale.
-7. Appeler le dispatch `app.messenger`, qui décide de créer ou reprendre une tâche.
+7. Pour une [demande de réponse](../../../back/app/messenger/response.rs), Messenger émet
+   `messenger.response_requested` dans la transaction du message. Conversation s’y abonne
+   et appelle la pile agentique, y compris lors d’une reprise.
 8. Accuser réception au protocole seulement selon sa sémantique réelle de livraison.
 
 Tester redelivery, événement dupliqué entre connexions, payload incomplet, secret invalide,
 média trop grand et reprise après une erreur transitoire.
+
+Pour les [questions et autorisations](../../../_bmad-output/decisions/0368-module-dependencies.md#interactions-humaines-et-décisions),
+Messenger rapproche la réponse de la demande persistée. Work suspend et reprend
+l’exécution. Le domaine demandeur contrôle les droits. Le rapprochement par le
+modèle ne vaut jamais autorisation.
 
 ## Envoyer un message
 

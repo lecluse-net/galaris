@@ -4,11 +4,11 @@ Use the [resource directives](directives.md#ressources) for live references, Mem
 Dream, calendar context and document navigation. Use the [process directives](directives.md#processus)
 for variable ownership and run data.
 
-Documents are typed resources owned by `app.document`: `app.document.text` supplies
-editorial HTML and `app.document.data` supplies JSON. Identity, metadata, sharing,
-classification and revisions are common. Text is stored in `documents.content`;
-binary content references an immutable `core.storage` file retained by its revisions.
-The former `app.dataset` package and `data://` URI remain compatibility surfaces.
+`app.document` owns [Text and Data documents](../../../../_bmad-output/decisions/0252-typed-documents.md).
+Both types use the same identity, access, classification, metadata and revision model.
+Text uses HTML in `documents.content`. Binary content references an immutable
+`core.storage` file retained by its revisions. Data uses JSON and the canonical
+`data://` URI. The old Dataset interface in `app.dataset` delegates to Document.
 Personal memories belong to one agent in `app.memory` and cannot be shared. A native
 graph reference may point to an authorized Document, but never owns its content or permissions.
 Galaris stores internal process definitions as XML in `process_definitions.bpmn_xml`,

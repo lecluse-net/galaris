@@ -93,8 +93,8 @@ le contenu entier et les opérations sélectionnées appliquent aussi la portée
 Dans une carte mentale, lire `/nodes` pour découvrir les identifiants, sélectionner un
 identifiant pour lire ou remplacer un nœud, ou `<id>/body_html` pour cibler son HTML.
 `file_edit` avec `/nodes` applique un lot de commandes de branches fourni en JSON dans `content`.
-`file_create(path="data://", name=..., content=...)` crée un Dataset JSON indépendant.
-Le document Données possède son contenu, ses droits, son historique et ses pièces jointes.
+`file_create(path="data://", name=..., content=...)` crée un document Données (JSON)
+avec ses droits, son historique et ses pièces jointes.
 Le JSON reste libre et valide après chaque écriture. L'ancien `document_type="dataset"` dans
 `document://` reste un accès de compatibilité limité aux alias vérifiés. Les définitions de processus
 appartiennent à Processus. `file_list` découvre les définitions lisibles sous `galaris://processes/`

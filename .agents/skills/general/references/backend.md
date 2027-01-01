@@ -15,14 +15,17 @@
 
 ## Backend entity access and memory
 
-Follow [decision 0349](../../../../_bmad-output/decisions/0349-domain-entity-stores.md).
-Each domain supplies its entities through one low-level service facade. Reuse it across
-HTTP, workers, tools and bridges. Keep SQL in the owning domain's persistence layer.
-High-level code should rarely need SQL, even for searches over large collections.
+Keep SQL in the owning domain's persistence layer. Reuse its public interface
+across HTTP, workers, tools and bridges, including for large searches
+([0349](../../../../_bmad-output/decisions/0349-domain-entity-stores.md)).
+SeaORM shares the SQLx pool. Keep atomic operations in the caller's transaction.
+Decide with the user, module by module, which reads use RAM or PostgreSQL
+([0356](../../../../_bmad-output/decisions/0356-seaorm-sqlx.md)).
 
-- Cache small, bounded reference data and configuration in shared Rust memory by
-  default. Load on first use, support forced reload and coalesce concurrent misses.
-  Avoid catalogue preloads at startup and duplicate copies per user or session.
+- For [shared reference data](../../../../_bmad-output/decisions/0354-instance-reference-catalogues.md),
+  use one service per concept. Load the complete index on first use, coalesce concurrent
+  loads and support forced reload. Share it across the server instance and check each
+  caller's rights separately. Keep large searches and pagination in PostgreSQL.
 - Keep compact state and control signals for active executions independently of browser
   sessions. Persist durable transitions, recover on restart and release finished entries.
 - Bound both entry count and retained bytes. Keep document, memory item and file lists,

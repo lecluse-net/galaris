@@ -5,10 +5,9 @@ description: Retrouver et maintenir les consignes de Galaris, choisir les comman
 
 # Travailler dans Galaris
 
-Consulter le [référentiel des consignes](references/directives.md) pour les domaines
-touchés. Appliquer les entrées actives et adaptées dans leur périmètre. Une ancienne
-exception de chantier ne vaut pas autorisation pour le suivant. Consigner les
-corrections durables sous le même numéro et actualiser les guides concernés.
+Lire les rubriques concernées du [référentiel](references/directives.md).
+Pour corriger une consigne, conserver sa référence, suivre les
+[règles du registre](references/directives.md#utilisation) et aligner le guide concerné.
 
 Pour une correction locale, partir du code et des tests concernés. Utiliser la cartographie
 générée ou `docs/fr/dev/README.md` si le domaine ou ses consommateurs sont difficiles à situer.
@@ -23,6 +22,7 @@ vérifier ses noms, ports et volumes avant son démarrage.
 
 Exécuter Rust, Python, uv, Node, npm et PostgreSQL dans leurs conteneurs.
 Consulter `make help` pour l’application et `make help-dev` pour le développement.
+Les commandes restent soumises à l’[accord préalable de l’utilisateur](references/directives.md#collaboration) dans le périmètre de R177.
 
 | Commande | Usage |
 |---|---|
